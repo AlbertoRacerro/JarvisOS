@@ -193,6 +193,7 @@ try {
     });
     await step("tube_unit_opened_as_component", async () => {
       await page.getByTestId("node-PBR1").click();
+      await stages.getByRole("button", { name: "CAD", exact: true }).click();
       await gotoNode("Parameters");
       await page.getByRole("heading", { level: 2, name: "PBR1 · Parameters" }).waitFor();
       await shot("component-opened");
