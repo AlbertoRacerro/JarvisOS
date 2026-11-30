@@ -361,11 +361,11 @@ def test_resolve_claude_credentials_path_uses_cli_config_and_rejects_divergence(
 
     monkeypatch.delenv("JARVISOS_CLAUDE_CONFIG_DIR")
     monkeypatch.delenv("CLAUDE_CONFIG_DIR")
-    # When canonical is absent, retain the existing sandbox-state fallback.
+    # An unlinked sandbox login cannot be used by the CLI or the panel.
     canonical_file.unlink()
     target, configured = pq._resolve_claude_credentials_path()
-    assert configured is True
-    assert target == sandbox_file
+    assert configured is False
+    assert target is None
 
     sandbox_file.unlink()
     target, configured = pq._resolve_claude_credentials_path()

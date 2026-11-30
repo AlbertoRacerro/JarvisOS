@@ -62,6 +62,8 @@ from relay_continuity_common import (  # noqa: E402
 load_sibling("relay_continuity_turns", "relay_continuity_turns.py")
 from relay_continuity_turns import (  # noqa: E402
     AUTH_RE,
+    QUOTA_RE,
+    TRANSIENT_RE,
     ToolCall,
     TurnReport,
     classify_turn,
@@ -573,6 +575,14 @@ def _renewal_command(args: list[str]) -> str:
     except (OSError, subprocess.SubprocessError):
         return "transient"
     output = f"{proc.stdout}\n{proc.stderr}"
+    if TRANSIENT_RE.search(output) or QUOTA_RE.search(output):
+        # These phrases also occur in Claude's wrapper for transport failures.
+        # Keep other explicit auth evidence (for example invalid_grant or /login).
+        specific_auth = re.sub(
+            r"(?i)token refresh failed|refresh token failed|failed to refresh (?:oauth|access) token",
+            "", output,
+        )
+        return "auth_failed" if AUTH_RE.search(specific_auth) else "transient"
     if AUTH_RE.search(output):
         return "auth_failed"
     return "ok" if proc.returncode == 0 else "transient"
@@ -610,11 +620,9 @@ def renewal_check(root: Path, host: Host, *, safe: bool, on_auth_failed: Callabl
     except (OSError, ValueError):
         return None
     if previous.get("expires_at") == expiry:
-        outcome = previous.get("outcome")
-        if outcome not in ("transient", "in_progress"):
+        if previous.get("outcome") != "transient":
             return None
-        allowed = (parse_ts(previous.get("next_allowed_at")) if outcome == "transient" else
-                   (parse_ts(previous.get("attempted_at")) or now) + timedelta(minutes=10))
+        allowed = parse_ts(previous.get("next_allowed_at"))
         if allowed is None or allowed > now:
             return None
     prior_attempts = previous.get("attempts", 0)

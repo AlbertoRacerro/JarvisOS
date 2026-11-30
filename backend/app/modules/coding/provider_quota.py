@@ -138,7 +138,7 @@ def _fetch_claude_usage(token: str, *, timeout: float = CLAUDE_READ_TIMEOUT_S, o
 
 
 def _resolve_claude_credentials_path() -> tuple[Path | None, bool]:
-    """Returns (target_credentials_file, is_configured_or_sandbox)."""
+    """Returns the single CLI login path and whether it is configured or present."""
     canonical_cred = Path.home() / ".claude" / ".credentials.json"
     cli_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     target = Path(cli_dir).expanduser() / ".credentials.json" if cli_dir else canonical_cred
@@ -157,9 +157,6 @@ def _resolve_claude_credentials_path() -> tuple[Path | None, bool]:
         return target, True
     if canonical_cred.is_file():
         return canonical_cred, True
-    sandbox_cred = Path.home() / ".local" / "share" / "jarvisos-sandbox" / "state" / "claude" / ".credentials.json"
-    if sandbox_cred.is_file():
-        return sandbox_cred, True
     return None, False
 
 

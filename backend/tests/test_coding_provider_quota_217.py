@@ -733,7 +733,7 @@ def test_claude_credentials_resolution_paths(monkeypatch: pytest.MonkeyPatch, tm
     result, error = pq.read_claude_limits(opener=OkOpener())
     assert error is None and result["status"] == "ok"
 
-    # 3. Default sandbox path when env vars unset
+    # 3. An unlinked sandbox-state copy is not the CLI login.
     monkeypatch.delenv("CLAUDE_CONFIG_DIR")
     sandbox_claude = tmp_path / "sandbox_home" / ".local" / "share" / "jarvisos-sandbox" / "state" / "claude"
     sandbox_claude.mkdir(parents=True)
@@ -741,8 +741,10 @@ def test_claude_credentials_resolution_paths(monkeypatch: pytest.MonkeyPatch, tm
         "claudeAiOauth": {"accessToken": "sandbox-token", "expiresAt": 4000000000 * 1000}
     }))
     monkeypatch.setenv("HOME", str(tmp_path / "sandbox_home"))
+    assert pq._resolve_claude_credentials_path() == (None, False)
+    monkeypatch.setattr(pq, "read_relay_limits", lambda *, refresh=False: ({"agents": []}, None))
     result, error = pq.read_claude_limits(opener=OkOpener())
-    assert error is None and result["status"] == "ok"
+    assert result is None and error == "credentials_missing"
 
     # 4. Fallback cleanly to read_relay_limits when unset and sandbox absent
     clean_home = tmp_path / "clean_empty_home"

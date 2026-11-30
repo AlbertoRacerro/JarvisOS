@@ -50,6 +50,12 @@ if mode == "auth" and args[:2] == ["auth", "status"]:
 if mode == "transient":
     print("network error", file=sys.stderr)
     sys.exit(1)
+if mode == "combined":
+    print("Token refresh failed: network error", file=sys.stderr)
+    sys.exit(1)
+if mode == "auth_and_network":
+    print("Token refresh failed: network error; invalid_grant", file=sys.stderr)
+    sys.exit(1)
 if mode == "quota":
     print("usage limit reached", file=sys.stderr)
     sys.exit(1)
@@ -184,7 +190,7 @@ def test_auth_failure_notifies_once_and_panel_is_unauthenticated(tmp_path: Path,
     assert FAKE_ACCESS not in all_output and FAKE_REFRESH not in all_output
 
 
-@pytest.mark.parametrize("mode", ["transient", "quota"])
+@pytest.mark.parametrize("mode", ["transient", "combined", "quota"])
 def test_transient_backoff_and_no_notice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     home = tmp_path / "home"
     cred = home / ".claude" / ".credentials.json"
@@ -204,6 +210,41 @@ def test_transient_backoff_and_no_notice(tmp_path: Path, monkeypatch: pytest.Mon
     assert pq.normalize_window({"id": "five_hour", "used_percent": 100,
                                 "resets_at": "2026-11-30T11:00:00Z"}, NOW,
                                NOW - timedelta(hours=2))["exhausted"] is False
+
+
+def test_explicit_auth_error_survives_network_wrapper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    cred = home / ".claude" / ".credentials.json"
+    credentials(cred, EXPIRED)
+    monkeypatch.setenv("HOME", str(home))
+    fake_cli(tmp_path, monkeypatch, cred, "auth_and_network")
+    notices: list[int] = []
+
+    assert supervisor.renewal_check(tmp_path / "control", host(), safe=True,
+                                    on_auth_failed=notices.append) == "auth_failed"
+    assert notices == [EXPIRED]
+
+
+def test_interrupted_check_reserves_expiry_without_retry(tmp_path: Path) -> None:
+    root = tmp_path / "control"
+    root.mkdir()
+    (root / "claude-renewal.json").write_text(json.dumps({
+        "expires_at": EXPIRED, "attempted_at": (NOW - timedelta(hours=2)).isoformat(),
+        "outcome": "in_progress", "renewal_in_progress": True, "attempts": 1,
+    }), encoding="utf-8")
+    calls: list[str] = []
+    expiry = [EXPIRED]
+    h = supervisor.Host(relay=None, now=lambda: NOW, renewal_credentials=lambda: (expiry[0], True),
+                        renewal_status=lambda: calls.append("status") or "ok",
+                        renewal_probe=lambda: calls.append("probe") or "ok")
+
+    assert supervisor.renewal_check(root, h, safe=True) is None
+    assert calls == []
+    assert json.loads((root / "claude-renewal.json").read_text())["outcome"] == "in_progress"
+    expiry[0] += 1
+    assert supervisor.renewal_check(root, h, safe=True) == "transient"
+    assert calls == ["status", "probe"]
+    assert json.loads((root / "claude-renewal.json").read_text())["attempts"] == 1
 
 
 def test_timeout_is_transient(tmp_path: Path) -> None:
