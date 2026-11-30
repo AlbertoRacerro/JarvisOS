@@ -207,7 +207,7 @@ try {
     };
     await step("geometry_deepened_from_process_tube", async () => {
       await gotoNode("Geometry");
-      await page.getByText(/Deepen from Process: PhotobioreactorT1 → BlueCad tube/).waitFor();
+      await page.getByRole("form", { name: "Geometry from Process" }).waitFor();
       await deepen(WALL_FIRST);
       await shot("tube-geometry-attached");
     });
