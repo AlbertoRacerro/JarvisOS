@@ -2,7 +2,7 @@
 // Pure helpers so the selection rules are tested without rendering.
 import type { NodeBadge } from "../components/design/designNodeStatus";
 
-type RunLike = Readonly<{ run_id: string; state: string; queued_at: string; finished_at?: string }>;
+type RunLike = Readonly<{ run_id: string; state: string; queued_at: string; finished_at?: string; quality?: { label: string; reasons: readonly string[] } }>;
 
 const ACTIVE = new Set(["queued", "running", "stopping"]);
 const FAILED = new Set(["failed", "refused", "interrupted"]);
@@ -15,7 +15,13 @@ export function newestFirst<T extends RunLike>(runs: readonly T[]): T[] {
 
 /** One status word per run; the raw state stays in the tooltip. */
 export function runBadge(run: RunLike): NodeBadge {
-  if (run.state === "finished") return { state: "ready", detail: "Finished" };
+  if (run.state === "finished") {
+    const quality = run.quality;
+    if (quality?.label === "not_usable") return { state: "failed", detail: `Finished · ${quality.reasons[0] ?? "not reliable"}` };
+    if (quality?.label === "usable_with_warnings") return { state: "ready", detail: "Finished · converged · mesh independence not studied" };
+    if (quality?.label === "usable") return { state: "ready", detail: "Finished · converged" };
+    return { state: "ready", detail: "Finished" };
+  }
   if (ACTIVE.has(run.state)) return { state: "running", detail: run.state };
   if (FAILED.has(run.state)) return { state: "failed", detail: run.state };
   return { state: "empty", detail: run.state };

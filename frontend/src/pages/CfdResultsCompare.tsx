@@ -59,6 +59,7 @@ export function CfdResultBlocks({ projectId, versionId, componentId, runs, chose
       <div className="design-project__result-head">
         <h3 title={run.run_id}>{study(run)}</h3><span>{inputs(run)}</span><DesignStatus state={status.state} title={status.detail} />
       </div>
+      {run.state === "finished" && run.quality?.label === "not_usable" ? <p>Not converged: values are a last iterate</p> : null}
       <CfdFieldSlicePanel projectId={projectId} versionId={versionId} componentId={componentId} run={run} primary={index === 0} onFieldState={index === 0 ? onFieldState : undefined} />
       {run.state === "finished" ? <CfdField3dPanel projectId={projectId} versionId={versionId} componentId={componentId} run={run} /> : null}
     </article>; })}

@@ -49,12 +49,20 @@ assert.deepEqual(compare.toggleCompared(runs, both, "c"), ["a"], "unchecking rem
 assert.deepEqual(compare.comparedRuns(runs, ["gone", "a"]).map((run) => run.run_id), ["a"], "unknown ids are dropped");
 assert.deepEqual(compare.runBadge(runs[0]), { state: "ready", detail: "Finished" });
 assert.equal(compare.runBadge(runs[1]).state, "failed");
+const quality = (label, reasons = []) => ({ ...runs[0], quality: { label, reasons } });
+assert.deepEqual(compare.runBadge(quality("not_usable", ["residual target 1e-6 not met after 300 of 20000 iterations"])),
+  { state: "failed", detail: "Finished · residual target 1e-6 not met after 300 of 20000 iterations" });
+assert.deepEqual(compare.runBadge(quality("usable_with_warnings")), { state: "ready", detail: "Finished · converged · mesh independence not studied" });
+assert.deepEqual(compare.runBadge(quality("usable")), { state: "ready", detail: "Finished · converged" });
+assert.deepEqual(compare.runBadge(quality("unchecked")), { state: "ready", detail: "Finished" }, "unchecked keeps today's badge");
+assert.equal(compare.runBadge({ ...quality("not_usable", ["x"]), state: "failed" }).detail, "failed", "non-finished runs keep their state");
 assert.equal(compare.runBadge({ ...runs[1], state: "running" }).state, "running");
 
 // ---- Wiring on the page ----
 const page = read("src/pages/DesignProject.tsx");
 const blocks = read("src/pages/CfdResultsCompare.tsx");
 const slice = read("src/pages/CfdFieldSlicePanel.tsx");
+assert.ok(blocks.includes('run.state === "finished" && run.quality?.label === "not_usable"') && blocks.includes("Not converged: values are a last iterate"), "a not_usable finished run says its values are a last iterate");
 assert.ok(page.includes("<CfdResultBlocks") && page.includes("<CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />"), "Results shows the blocks and the picker");
 assert.ok(page.includes('node: stage === "CFD" ? "Results" : "Parameters"'), "selecting a component on CFD opens Results");
 assert.ok(/<summary>Study templates<\/summary>\s*<StudyTemplatesPanel/.test(page), "study templates are folded under the comparison");
