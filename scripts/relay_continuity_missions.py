@@ -281,7 +281,8 @@ def init_mission_state(store: Store, mission: dict[str, Any], state: dict[str, A
 
 def serve_step(root: Path, factory: Callable[[Store, dict[str, Any]], Supervisor], *,
                conflicts: Callable[[], list[str]], now: Callable[[], datetime] = now_utc,
-               log: Callable[[str], None] = lambda msg: print(msg, file=sys.stderr, flush=True)) -> str:
+               log: Callable[[str], None] = lambda msg: print(msg, file=sys.stderr, flush=True),
+               renewal: Callable[[], None] | None = None) -> str:
     """One scheduling decision of the persistent owner. Missions run strictly one at a time in submission
     order: a held or corrupt mission blocks the ones behind it rather than being skipped. Returns `busy`,
     `empty`, `held:<id>`, `corrupt:<id>`, `waiting:<id>:<reason>` or `ran:<id>:<supervisor result>`."""
@@ -289,6 +290,23 @@ def serve_step(root: Path, factory: Callable[[Store, dict[str, Any]], Supervisor
     if not lock.acquire():
         return "busy"  # a `run`, `release` or `cancel` holds it; look again later
     try:
+        if renewal is not None and not conflicts():
+            stores = [Store(root), *(mission_store(root, mission_id) for _, mission_id, _ in load_missions(root))]
+            safe = True
+            for item in stores:
+                try:
+                    state = item.load()
+                except StateCorrupt:
+                    safe = False
+                    break
+                if state.get("pending") or state.get("phase") in ("running", "launching", "starting"):
+                    safe = False
+                    break
+            if safe:
+                try:
+                    renewal()
+                except Exception as exc:  # noqa: BLE001 - renewal failure cannot stop mission scheduling
+                    log(f"Claude renewal check failed ({type(exc).__name__})")
         last_completed_agent = None
         for mission, mission_id, problem in load_missions(root):
             if mission is None:

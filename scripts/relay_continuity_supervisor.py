@@ -446,6 +446,9 @@ class Host:
     read_ledger: Callable[[], list[dict[str, Any]]] | None = None
     auth_probe: Callable[[str], bool] | None = None
     auth_cred_fingerprint: Callable[[str], str | None] | None = None
+    renewal_credentials: Callable[[], tuple[int, bool] | None] | None = None
+    renewal_status: Callable[[], str] | None = None
+    renewal_probe: Callable[[], str] | None = None
 
 
 def _auth_login_instruction(agent: str) -> str:
@@ -459,15 +462,7 @@ def _auth_login_instruction(agent: str) -> str:
 def default_auth_cred_fingerprint(agent: str) -> str | None:
     path = None
     if agent == "claude":
-        cand = Path.home() / ".claude" / ".credentials.json"
-        if cand.is_file():
-            path = cand
-        else:
-            claude_cfg = os.environ.get("CLAUDE_CONFIG_DIR")
-            if claude_cfg:
-                cfg_cand = Path(claude_cfg) / ".credentials.json"
-                if cfg_cand.is_file():
-                    path = cfg_cand
+        path = _claude_credentials_path()
     elif agent == "codex":
         codex_home = os.environ.get("CODEX_HOME")
         if codex_home:
@@ -498,15 +493,7 @@ def default_auth_cred_fingerprint(agent: str) -> str | None:
 def default_auth_probe(agent: str) -> bool:
     try:
         if agent == "claude":
-            claude_bin = shutil.which("claude")
-            if not claude_bin:
-                return False
-            cmd = [claude_bin, "-p", "ok", "--model", "haiku", "--max-turns", "1", "--no-session-persistence", "--tools", ""]
-            proc = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=20.0)
-            if proc.returncode != 0:
-                return False
-            combined = f"{proc.stdout}\n{proc.stderr}"
-            return not bool(AUTH_RE.search(combined))
+            return default_renewal_probe() == "ok"
         elif agent == "codex":
             codex_bin = shutil.which("codex")
             if not codex_bin:
@@ -533,6 +520,131 @@ def default_auth_probe(agent: str) -> bool:
     except (OSError, subprocess.SubprocessError, ValueError):
         return False
     return False
+
+
+def _claude_credentials_path() -> Path | None:
+    canonical = Path.home() / ".claude" / ".credentials.json"
+    if canonical.is_file():
+        return canonical
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    candidate = Path(configured) / ".credentials.json" if configured else None
+    return candidate if candidate is not None and candidate.is_file() else None
+
+
+def default_renewal_credentials() -> tuple[int, bool] | None:
+    """Read only the expiry and presence of a refresh token from the single Claude login."""
+    path = _claude_credentials_path()
+    if path is None:
+        return None
+    try:
+        oauth = json.loads(path.read_text(encoding="utf-8")).get("claudeAiOauth")
+        if not isinstance(oauth, dict):
+            return None
+        expiry = oauth.get("expiresAt")
+        if isinstance(expiry, bool) or not isinstance(expiry, (int, float)) or not math.isfinite(expiry):
+            return None
+        refresh = oauth.get("refreshToken")
+        return int(expiry), isinstance(refresh, str) and bool(refresh.strip())
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _renewal_command(args: list[str]) -> str:
+    binary = shutil.which("claude")
+    if binary is None:
+        return "transient"
+    try:
+        proc = subprocess.run([binary, *args], check=False, capture_output=True, text=True, timeout=20.0,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return "transient"
+    output = f"{proc.stdout}\n{proc.stderr}"
+    if AUTH_RE.search(output):
+        return "auth_failed"
+    return "ok" if proc.returncode == 0 else "transient"
+
+
+def default_renewal_status() -> str:
+    return _renewal_command(["auth", "status"])
+
+
+def default_renewal_probe() -> str:
+    return _renewal_command(["-p", "ok", "--model", "haiku", "--max-turns", "1",
+                             "--no-session-persistence", "--tools", ""])
+
+
+def renewal_check(root: Path, host: Host, *, safe: bool, on_auth_failed: Callable[[int], None] | None = None) -> str | None:
+    """Called only while supervisor.lock is held and no turn may start."""
+    if not safe:
+        return None
+    credentials = host.renewal_credentials or default_renewal_credentials
+    current = credentials()
+    if current is None:
+        return None
+    expiry, has_refresh = current
+    now = host.now()
+    expiry_s = expiry / 1000 if expiry > 1e11 else expiry
+    if not has_refresh or expiry_s > now.timestamp():
+        return None
+    path = root / "claude-renewal.json"
+    try:
+        previous = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(previous, dict):
+            return None
+    except FileNotFoundError:
+        previous = {}
+    except (OSError, ValueError):
+        return None
+    if previous.get("expires_at") == expiry:
+        outcome = previous.get("outcome")
+        if outcome not in ("transient", "in_progress"):
+            return None
+        allowed = (parse_ts(previous.get("next_allowed_at")) if outcome == "transient" else
+                   (parse_ts(previous.get("attempted_at")) or now) + timedelta(minutes=10))
+        if allowed is None or allowed > now:
+            return None
+    prior_attempts = previous.get("attempts", 0)
+    if isinstance(prior_attempts, bool) or not isinstance(prior_attempts, int) or prior_attempts < 0:
+        return None
+    attempts = prior_attempts + 1 if previous.get("expires_at") == expiry else 1
+
+    def write(outcome: str, via: str | None = None, next_allowed: datetime | None = None) -> None:
+        record = {"expires_at": expiry, "attempted_at": iso(now), "outcome": outcome, "via": via,
+                  "next_allowed_at": iso(next_allowed), "attempts": attempts, "renewal_in_progress": outcome == "in_progress"}
+        root.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(f".claude-renewal.{os.getpid()}.tmp")
+        with open(temp, "w", encoding="utf-8") as handle:
+            json.dump(record, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+        directory = os.open(root, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+    write("in_progress")
+    failed_auth = False
+    for via, operation in (("auth_status", host.renewal_status or default_renewal_status),
+                           ("minimal_turn", host.renewal_probe or default_renewal_probe)):
+        try:
+            result = operation()
+        except Exception:  # noqa: BLE001 - CLI failure must not stop the owner
+            result = "transient"
+        later = credentials()
+        if later is not None and later[0] > expiry:
+            write("renewed", via)
+            return "renewed"
+        failed_auth = failed_auth or result == "auth_failed"
+    if failed_auth:
+        if on_auth_failed is not None:
+            on_auth_failed(expiry)
+        write("auth_failed")
+        return "auth_failed"
+    delay = min(600 * 2 ** min(attempts - 1, 6), 21600)
+    write("transient", next_allowed=now + timedelta(seconds=delay))
+    return "transient"
 
 
 def _parse_iso_timestamp(value: str | None) -> datetime | None:
@@ -2434,7 +2546,10 @@ def permissions_digest(path: Path) -> str | None:
 
 def make_host(repo: Path, relay_env: dict[str, str] | None = None, *,
               auth_probe: Callable[[str], bool] | None = None,
-              auth_cred_fingerprint: Callable[[str], str | None] | None = None) -> Host:
+              auth_cred_fingerprint: Callable[[str], str | None] | None = None,
+              renewal_credentials: Callable[[], tuple[int, bool] | None] | None = None,
+              renewal_status: Callable[[], str] | None = None,
+              renewal_probe: Callable[[], str] | None = None) -> Host:
     env = devctx.default_env(repo)
     author = f"relay-continuity pid {os.getpid()}"
 
@@ -2459,6 +2574,9 @@ def make_host(repo: Path, relay_env: dict[str, str] | None = None, *,
                 reachable=default_reachable,
                 read_ledger=lambda: devctx.read_ledger(env),
                 auth_probe=auth_probe,
-                auth_cred_fingerprint=auth_cred_fingerprint)
+                auth_cred_fingerprint=auth_cred_fingerprint,
+                renewal_credentials=renewal_credentials,
+                renewal_status=renewal_status,
+                renewal_probe=renewal_probe)
 
 

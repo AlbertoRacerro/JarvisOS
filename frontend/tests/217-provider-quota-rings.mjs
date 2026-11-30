@@ -64,6 +64,13 @@ assert.ok(unauthenticated.includes("Accesso non effettuato"));
 
 const expired = render({ data: { ...data, providers: [{ provider: "claude", label: "Claude", source: "claude live", status: "unavailable", reason: "session_expired", windows: [] }] } });
 assert.ok(expired.includes("Login scaduto"));
+const waiting = render({ data: { ...data, providers: [{ ...data.providers[0], status: "waiting_renewal",
+  reason: "waiting_next_claude_use", as_of: "2026-10-24T10:00:00Z",
+  windows: [win("five_hour", null, { remaining_percent: null, last_used_percent: 96,
+    last_as_of: "2026-10-24T10:00:00Z", resets_at: "2026-10-24T11:00:00Z", stale: true })] }] } });
+assert.ok(waiting.includes("in attesa del prossimo uso di Claude"));
+assert.ok(waiting.includes("Ultima lettura") && waiting.includes("96% usato"));
+assert.ok(!waiting.includes("96% rimasto") && !waiting.includes(">Esaurito<"));
 const missingCreds = render({ data: { ...data, providers: [{ provider: "claude", label: "Claude", source: "claude live", status: "unavailable", reason: "credentials_missing", windows: [] }] } });
 assert.ok(missingCreds.includes("Credenziali assenti"));
 const twoHoursAgo = render({ data: { ...data, read_at: "2026-10-24T10:00:00Z" } });

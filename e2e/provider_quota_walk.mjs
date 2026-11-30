@@ -217,9 +217,31 @@ try {
     await panel.getByText(/aggiornamento fallito/).waitFor();
   });
   await shot("provider-usage-refresh-failed");
+  await page.route("**/api/coding/provider-quotas?**", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const claude = body.providers.find((provider) => provider.provider === "claude");
+    const oldAsOf = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    claude.status = "waiting_renewal";
+    claude.reason = "waiting_next_claude_use";
+    claude.as_of = oldAsOf;
+    claude.windows = [{ ...claude.windows[0], used_percent: null, remaining_percent: null,
+      last_used_percent: 96, last_as_of: oldAsOf, exhausted: false, stale: true,
+      resets_at: new Date(Date.now() - 60 * 60 * 1000).toISOString() }];
+    await route.fulfill({ response, json: body });
+  });
+  await refresh.click();
+  await check("expired Claude reading is dated and waits for Claude", async () => {
+    await panel.getByText(/in attesa del prossimo uso di Claude/).waitFor();
+    await panel.getByRole("group", { name: "5 ore" }).locator('[data-provider="claude"]')
+      .getByText("96% usato").waitFor();
+    assert(await panel.getByRole("group", { name: "5 ore" }).locator('[data-provider="claude"]')
+      .getByText("Esaurito").count() === 0, "past reset must not be exhausted");
+  });
+  await shot("provider-usage-waiting-renewal");
   assert(summary.console_errors.length === 0, `console errors: ${JSON.stringify(summary.console_errors)}`);
   assert(summary.page_errors.length === 0, `page errors: ${JSON.stringify(summary.page_errors)}`);
-  summary.passed = summary.checks.length === 5 && summary.checks.every((item) => item.status === "pass");
+  summary.passed = summary.checks.length === 6 && summary.checks.every((item) => item.status === "pass");
   await context.close();
 } finally {
   await browser?.close();
