@@ -57,12 +57,16 @@ assert.deepEqual(compare.runBadge(quality("usable")), { state: "ready", detail: 
 assert.deepEqual(compare.runBadge(quality("unchecked")), { state: "ready", detail: "Finished" }, "unchecked keeps today's badge");
 assert.equal(compare.runBadge({ ...quality("not_usable", ["x"]), state: "failed" }).detail, "failed", "non-finished runs keep their state");
 assert.equal(compare.runBadge({ ...runs[1], state: "running" }).state, "running");
+const residual = (status) => ({ ...quality("not_usable", ["x"]), quality: { label: "not_usable", reasons: ["x"], checks: [{ id: "residual_convergence", status }] } });
+assert.equal(compare.notConverged(residual("fail")), true, "a failed residual check is not converged");
+assert.equal(compare.notConverged(residual("pass")), false, "a converged but unmeasured run is not called unconverged");
+assert.equal(compare.notConverged({ ...residual("fail"), state: "failed" }), false, "only finished runs");
 
 // ---- Wiring on the page ----
 const page = read("src/pages/DesignProject.tsx");
 const blocks = read("src/pages/CfdResultsCompare.tsx");
 const slice = read("src/pages/CfdFieldSlicePanel.tsx");
-assert.ok(blocks.includes('run.state === "finished" && run.quality?.label === "not_usable"') && blocks.includes("Not converged: values are a last iterate"), "a not_usable finished run says its values are a last iterate");
+assert.ok(blocks.includes("{notConverged(run) ? <p>Not converged: values are a last iterate</p>"), "a finished run that missed its residual target says its values are a last iterate");
 assert.ok(page.includes("<CfdResultBlocks") && page.includes("<CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />"), "Results shows the blocks and the picker");
 assert.ok(page.includes('node: stage === "CFD" ? "Results" : "Parameters"'), "selecting a component on CFD opens Results");
 assert.ok(/<summary>Study templates<\/summary>\s*<StudyTemplatesPanel/.test(page), "study templates are folded under the comparison");

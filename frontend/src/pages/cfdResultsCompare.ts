@@ -2,7 +2,7 @@
 // Pure helpers so the selection rules are tested without rendering.
 import type { NodeBadge } from "../components/design/designNodeStatus";
 
-type RunLike = Readonly<{ run_id: string; state: string; queued_at: string; finished_at?: string; quality?: { label: string; reasons: readonly string[] } }>;
+type RunLike = Readonly<{ run_id: string; state: string; queued_at: string; finished_at?: string; quality?: { label: string; reasons: readonly string[]; checks?: readonly { id: string; status: string }[] } }>;
 
 const ACTIVE = new Set(["queued", "running", "stopping"]);
 const FAILED = new Set(["failed", "refused", "interrupted"]);
@@ -11,6 +11,11 @@ const when = (run: RunLike) => { const time = Date.parse(run.finished_at ?? run.
 /** Newest first; the server order is kept for runs without a readable time. */
 export function newestFirst<T extends RunLike>(runs: readonly T[]): T[] {
   return runs.map((run, index) => ({ run, index })).sort((a, b) => when(b.run) - when(a.run) || a.index - b.index).map((item) => item.run);
+}
+
+/** A finished run whose residual target was not met: its values are a last iterate, not a converged result. */
+export function notConverged(run: RunLike): boolean {
+  return run.state === "finished" && Boolean(run.quality?.checks?.some((c) => c.id === "residual_convergence" && c.status === "fail"));
 }
 
 /** One status word per run; the raw state stays in the tooltip. */
