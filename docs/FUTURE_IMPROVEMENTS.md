@@ -171,3 +171,11 @@ Each entry must contain:
   `freecad_relay.py` pattern) that restores and positions FreeCAD's main window through `user32`; one route in
   `backend/app/modules/bluecad/routes.py`; one button in `frontend/src/components/bluecad/FreecadPanel.tsx`. Needs a
   Windows execution proof and its own spec.
+
+### F25 — Hermes view of the residual analysis — PARK
+
+- **Origin:** spec 396 non-goal, 2026-11-30.
+- **Observation:** the residual analysis (`POST .../runs/{job_id}/residual-analysis`) takes measured rows in the request and stores nothing, so Hermes has no measured dataset to point at and no stable analysis to show.
+- **Disposition:** PARK until a measured-data store exists; a Hermes view then reads the stored dataset and the same pure `residual_analysis.analyse`.
+- **Expected benefit:** the diagnosis ("the model misses when light is high") appears where the run is discussed, without re-pasting rows.
+- **Likely surface:** a Hermes view over `backend/app/modules/process_stack/residual_analysis.py` plus the future measured-data store.

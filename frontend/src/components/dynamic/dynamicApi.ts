@@ -1,9 +1,9 @@
 import { StudioApiError, request } from "../../api/studio";
 import { DraftApiError } from "../../api/processDraft";
 import { listProcedureLinks, listProcedureRuns, type ProcedureLink } from "../../api/studioProcedure";
-import { collectSeries, type DynRun, type LinkInfo, type Manifest, type SeriesData, type SeriesFetch } from "./dynamicLogic";
+import { collectSeries, type DynRun, type LinkInfo, type Manifest, type MeasuredRow, type ResidualResult, type SeriesData, type SeriesFetch } from "./dynamicLogic";
 
-// Spec 173: the 172 dynamic run routes, read-only apart from start and cancel. No new route; the base is the draft's dynamic API.
+// Spec 173: the 172 dynamic run routes, read-only apart from start and cancel; spec 396 adds the read-only residual analysis POST.
 export type EnvProfile = { profile_id: string; digest: string; name: string; start: string; end: string; channels: Record<string, string>; integrity_error?: string };
 const base = (workspaceId: string, draftId: string) => `/workspaces/${encodeURIComponent(workspaceId)}/process/drafts/${encodeURIComponent(draftId)}/dynamic`;
 export const listDynamicRuns = (ws: string, draftId: string, limit = 50) => request<DynRun[]>(`${base(ws, draftId)}/runs?limit=${limit}`);
@@ -20,6 +20,8 @@ export const getDynamicSeries = (ws: string, draftId: string, jobId: string, que
   params.set("max_points", String(query.max_points ?? 5000));
   return request<SeriesData>(`${base(ws, draftId)}/runs/${encodeURIComponent(jobId)}/series?${params}`);
 };
+export const analyseResiduals = (ws: string, draftId: string, jobId: string, body: { channel: string; measured: MeasuredRow[]; utc_offset_hours: number }) =>
+  request<ResidualResult>(`${base(ws, draftId)}/runs/${encodeURIComponent(jobId)}/residual-analysis`, "POST", body);
 export const seriesFetcher = (ws: string, draftId: string, jobId: string): SeriesFetch => (query) => getDynamicSeries(ws, draftId, jobId, query);
 export const exportRunRows = (ws: string, draftId: string, jobId: string, channels: string[]) => collectSeries(seriesFetcher(ws, draftId, jobId), channels);
 export const listEnvProfiles = (ws: string) => request<EnvProfile[]>(`/workspaces/${encodeURIComponent(ws)}/environment/profiles`);

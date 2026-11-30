@@ -377,6 +377,32 @@ def read_series(workspace_id: str, draft_id: str, job_id: str, *, channels: list
             "total_points": int(mask.sum()), "stride": stride}
 
 
+def read_full_channels(workspace_id: str, draft_id: str, job_id: str, channels: list[str]) -> dict[str, np.ndarray]:
+    """Every row of ``t_s`` and the named channels of a succeeded run, digest verified, nothing written."""
+    directory, record = _owned(workspace_id, draft_id, job_id)
+    if record.get("status") != "succeeded":
+        raise DynamicJobError("RUN_NOT_SUCCEEDED", "Only a succeeded dynamic run can be analysed", 409)
+    path = _verify(directory, record, "series")
+    try:
+        with np.load(path, allow_pickle=False) as loaded:
+            if any(name not in loaded.files for name in channels):
+                raise DynamicJobError("UNKNOWN_CHANNEL", "Requested dynamic series channel does not exist", 422)
+            return {name: loaded[name] for name in dict.fromkeys(["t_s", *channels])}
+    except (OSError, ValueError, KeyError) as exc:
+        if isinstance(exc, DynamicJobError):
+            raise
+        raise DynamicJobError("ARTIFACT_CORRUPT", "Dynamic series artifact is unreadable", 409) from exc
+
+
+def read_start_epoch(workspace_id: str, draft_id: str, job_id: str) -> float:
+    """UTC seconds of the run start, from the pinned input snapshot."""
+    directory, _ = _owned(workspace_id, draft_id, job_id)
+    value = _read_json(directory / "input.json").get("start_epoch")
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise DynamicJobError("RUN_START_UNKNOWN", "The run does not record its start time", 422)
+    return float(value)
+
+
 def recover_interrupted() -> int:
     """Mark persisted nonterminal records interrupted after process restart."""
     root = build_paths().data_root / "process_dynamic"

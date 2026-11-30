@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from app.modules.process_stack import dynamic_jobs
+from app.modules.process_stack import dynamic_jobs, residual_analysis
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/process/drafts/{draft_id}/dynamic",
                     tags=["process-dynamic"])
@@ -17,6 +17,19 @@ router = APIRouter(prefix="/workspaces/{workspace_id}/process/drafts/{draft_id}/
 class StartRun(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scenario_id: str = Field(min_length=1, max_length=128)
+
+
+class MeasuredRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    t_s: float
+    value: float
+
+
+class ResidualRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    channel: str = Field(min_length=1, max_length=128)
+    measured: list[MeasuredRow] = Field(max_length=20_000)
+    utc_offset_hours: float = Field(default=0.0, ge=-14, le=14)
 
 
 def _error(exc: dynamic_jobs.DynamicJobError) -> HTTPException:
@@ -73,3 +86,22 @@ def series(workspace_id: str, draft_id: str, job_id: str,
                                         start_s=start_s, end_s=end_s, max_points=max_points)
     except dynamic_jobs.DynamicJobError as exc:
         raise _error(exc) from exc
+
+
+@router.post("/runs/{job_id}/residual-analysis")
+def residual_analysis_route(workspace_id: str, draft_id: str, job_id: str, payload: ResidualRequest) -> dict[str, Any]:
+    try:
+        if payload.channel == "t_s":
+            raise dynamic_jobs.DynamicJobError("UNKNOWN_CHANNEL", "Requested dynamic series channel does not exist", 422)
+        arrays = dynamic_jobs.read_full_channels(workspace_id, draft_id, job_id, [payload.channel, "par", "temperature"])
+        start_epoch = dynamic_jobs.read_start_epoch(workspace_id, draft_id, job_id)
+        unit = dynamic_jobs.read_manifest(workspace_id, draft_id, job_id).get("channels", {}).get(payload.channel)
+    except dynamic_jobs.DynamicJobError as exc:
+        raise _error(exc) from exc
+    result = residual_analysis.analyse(
+        arrays["t_s"], arrays[payload.channel], [row.t_s for row in payload.measured],
+        [row.value for row in payload.measured], {"par": arrays["par"], "temperature": arrays["temperature"]},
+        start_epoch, payload.utc_offset_hours)
+    if result["status"] != "ok":
+        raise HTTPException(422, detail={"code": result["code"], "message": result["reason"]})
+    return {"job_id": job_id, "channel": payload.channel, "unit": unit, **result}
