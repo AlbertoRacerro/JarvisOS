@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import NumericInput from "../ui/NumericInput";
 import { KPI_COLUMNS } from "../studio/procedureLogic";
-import { exportRunRows, failureText, getDynamicManifest, getDynamicSeries } from "./dynamicApi";
+import { analyseResiduals, exportRunRows, failureText, getDynamicManifest, getDynamicSeries } from "./dynamicApi";
 import {
-  buildCsv, channelLabel, chips, defaultChannels, ExportRefused, fmtKpi, fmtNum, groupChannelsByUnit, isTerminal, kpis, provenanceRows, SNAPSHOT_CAVEAT, staleness,
-  type DynRun, type LinkInfo, type Manifest, type SeriesData,
+  buildCsv, channelLabel, chips, defaultChannels, ExportRefused, fmtKpi, fmtNum, groupChannelsByUnit, isTerminal, kpis, parseMeasuredRows, provenanceRows, SNAPSHOT_CAVEAT, staleness,
+  type DynRun, type LinkInfo, type Manifest, type ResidualResult, type SeriesData,
 } from "./dynamicLogic";
 import { Refusal, SimulationNotice } from "./SimulationNotice";
 import { SyncCharts } from "./SyncCharts";
@@ -16,6 +17,45 @@ export type RunResultsViewProps = {
   workspaceId: string; draftId: string; run: DynRun; headSeq: number; link?: LinkInfo | null; onRerun?: () => void;
   onLoaded?: (jobId: string, manifest: Manifest | null, overview: SeriesData | null) => void;
 };
+
+// Spec 396: measured values pasted for one channel; the backend computes residuals against the run and names the input they follow.
+function ResidualSection({ workspaceId, draftId, jobId, units }: { workspaceId: string; draftId: string; jobId: string; units: Record<string, string> }) {
+  const channels = Object.keys(units).filter((name) => name !== "t_s").sort();
+  const [channel, setChannel] = useState("");
+  const [text, setText] = useState("");
+  const [offset, setOffset] = useState("0");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ResidualResult | null>(null);
+  const [problem, setProblem] = useState<Problem>(null);
+  const chosen = channel || defaultChannels(units)[0] || channels[0] || "";
+  const analyse = async () => {
+    const parsed = parseMeasuredRows(text);
+    const hours = Number(offset);
+    setResult(null);
+    if (parsed.error) { setProblem({ code: "invalid_rows", message: parsed.error }); return; }
+    if (!Number.isFinite(hours) || hours < -14 || hours > 14) { setProblem({ code: "invalid_offset", message: "The UTC offset must be a number of hours between -14 and 14." }); return; }
+    setBusy(true); setProblem(null);
+    try { setResult(await analyseResiduals(workspaceId, draftId, jobId, { channel: chosen, measured: parsed.rows, utc_offset_hours: hours })); }
+    catch (cause) { setProblem(failureText(cause)); }
+    finally { setBusy(false); }
+  };
+  return <details className="dyn-residuals" data-residuals><summary>Residui rispetto alle misure</summary>
+    <p className="dyn-hint">Paste measured rows as t_s, value (comma, semicolon or tab; a header line is optional). Values must be in the channel's unit{units[chosen] ? ` (${units[chosen]})` : ""}. Nothing is stored.</p>
+    <label>Channel <select value={chosen} onChange={(event) => setChannel(event.target.value)} aria-label="Residual channel">{channels.map((name) => <option key={name} value={name}>{channelLabel(name, units[name])}</option>)}</select></label>
+    <label>Measured rows <textarea value={text} rows={6} onChange={(event) => setText(event.target.value)} aria-label="Measured rows" placeholder={"t_s,value\n3600,0.52"} /></label>
+    <label>UTC offset [h] <NumericInput min={-14} max={14} value={offset} onValueChange={setOffset} aria-label="UTC offset hours" /></label>
+    <button type="button" onClick={() => void analyse()} disabled={busy || !chosen || !text.trim()}>Analizza</button>
+    {problem ? <Refusal code={problem.code} message={problem.message} /> : null}
+    {result ? <div data-residual-result>
+      <p role="status" data-residual-message><strong>{result.message}</strong></p>
+      <p data-residual-summary>{result.summary.n_used} points used ({result.summary.n_dropped_outside} outside the run, {result.summary.n_dropped_nonfinite} not finite) · bias {fmtNum(result.summary.bias)} · RMSE {fmtNum(result.summary.rmse)} · MAE {fmtNum(result.summary.mae)} · relative bias {result.summary.relative_bias === null ? "n/a" : fmtNum(result.summary.relative_bias)} · lag-1 autocorrelation {result.summary.lag1_autocorrelation === null ? "n/a" : fmtNum(result.summary.lag1_autocorrelation)}{result.unit ? ` · unit ${result.unit}` : ""}</p>
+      <div className="dyn-table-scroll"><table aria-label="Residuals by driver"><thead><tr><th scope="col">Driver</th><th scope="col">Spearman ρ</th><th scope="col">Mean residual by bin (driver range)</th><th scope="col">Flagged</th></tr></thead>
+        <tbody>{result.drivers.map((row) => <tr key={row.driver} data-driver={row.driver} data-flagged={row.flagged}><td>{row.driver}</td><td>{row.spearman_rho === null ? "n/a" : fmtNum(row.spearman_rho)}</td>
+          <td>{row.bins.map((bin) => `${bin.label}: ${bin.mean_residual === null ? "n/a" : fmtNum(bin.mean_residual)}${bin.driver_min === null ? "" : ` (${fmtNum(bin.driver_min)} to ${fmtNum(bin.driver_max)})`}`).join(" · ")}</td>
+          <td>{row.flagged ? `yes · ${row.hint ?? ""}` : "no"}</td></tr>)}</tbody></table></div>
+      <p className="dyn-hint">A screening aid on the sampled rows: it says where to check, not that the model is wrong.</p></div> : null}
+  </details>;
+}
 
 export default function RunResultsView({ workspaceId, draftId, run, headSeq, link, onRerun, onLoaded }: RunResultsViewProps) {
   const [manifest, setManifest] = useState<Manifest | null>(null);
@@ -125,6 +165,7 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
       <div className="dyn-actions"><button type="button" onClick={() => void exportCsv()} disabled={exporting !== null && exporting.startsWith("Reading")}>Export CSV</button>
         {exporting ? <span role="status" data-export-status>{exporting}</span> : null}</div>
       <p className="dyn-hint">The export reads every row in windows of at most 5000 points and carries job id, snapshot digest, fidelity and the Unqualified notice. A strided or truncated export is refused.</p>
+      {run.status === "succeeded" ? <ResidualSection key={run.job_id} workspaceId={workspaceId} draftId={draftId} jobId={run.job_id} units={units} /> : null}
     </> : null}
 
     {manifest ? <>

@@ -590,6 +590,31 @@ export function defaultChannels(channels: Record<string, string>): string[] {
 }
 export const channelLabel = (name: string, unit: string | undefined) => `${name} [${unit ?? "unit not recorded"}]`;
 
+// ------------------------------------------------------------------ residual analysis (spec 396)
+
+export type MeasuredRow = { t_s: number; value: number };
+export const MAX_MEASURED_ROWS = 20000;
+/** Parses pasted `t_s,value` rows. Comma, semicolon or tab separate the two fields; a first line that is not numeric is a header. */
+export function parseMeasuredRows(text: string): { rows: MeasuredRow[]; error: string | null } {
+  const rows: MeasuredRow[] = [];
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    const separator = line.includes("\t") ? "\t" : line.includes(";") ? ";" : ",";
+    const fields = line.split(separator).map((field) => field.trim());
+    const numbers = fields.map((field) => (field === "" ? NaN : Number(separator === "," ? field : field.replace(",", "."))));
+    if (fields.length === 2 && numbers.every(Number.isFinite)) { rows.push({ t_s: numbers[0]!, value: numbers[1]! }); continue; }
+    if (index === 0 && rows.length === 0 && fields.length === 2 && !Number.isFinite(numbers[0]!)) continue;
+    return { rows: [], error: `Line ${index + 1} is not "t_s, value" with two numbers.` };
+  }
+  if (rows.length > MAX_MEASURED_ROWS) return { rows: [], error: `At most ${MAX_MEASURED_ROWS} rows are accepted; ${rows.length} were pasted.` };
+  return { rows, error: null };
+}
+export type ResidualBin = { label: string; n: number; driver_min: number | null; driver_max: number | null; mean_residual: number | null };
+export type ResidualDriver = { driver: string; spearman_rho: number | null; bins: ResidualBin[]; bin_spread: number; flagged: boolean; hint: string | null; extreme_bin?: string; direction?: string };
+export type ResidualSummary = { n_used: number; n_dropped_outside: number; n_dropped_nonfinite: number; bias: number; rmse: number; mae: number; relative_bias: number | null; lag1_autocorrelation: number | null };
+export type ResidualResult = { job_id: string; channel: string; unit: string | null; status: "ok"; summary: ResidualSummary; drivers: ResidualDriver[]; flagged: string[]; message: string };
+
 // ------------------------------------------------------------------ series paging and CSV (decision 13)
 
 export type SeriesFetch = (query: { channels: string[]; start_s?: number; end_s?: number; max_points: number }) => Promise<SeriesData>;
