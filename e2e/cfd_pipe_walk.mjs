@@ -292,6 +292,18 @@ try {
         await slice.getByRole("img", { name: /Velocity magnitude on the axial section/ }).waitFor();
         await shot("fields-velocity"); await shot("fields-velocity-viewport", page.getByRole("region", { name: "Component viewport" }));
         const run = (await apiRuns()).find((r) => r.run_id === ids["100/1"]);
+        assert(run?.state === "finished" && run.quality, "finished run quality not found through API");
+        const converged = run.residual_converged === true;
+        assert(converged || run.residual_converged === false, "finished run has no residual convergence result");
+        assert(run.quality.label === (converged ? "usable_with_warnings" : "not_usable"),
+          `unexpected finished run quality: ${JSON.stringify(run.quality)}`);
+        const picker = inspector.getByRole("group", { name: "Compare runs" });
+        const row = picker.locator("li", { has: picker.locator(`label[title='${run.run_id}']`) });
+        const badge = row.locator(".status-word");
+        await badge.waitFor({ state: "visible" });
+        assert((await badge.innerText()).trim().endsWith(converged ? "Ready" : "Failed"), "unexpected visible run quality badge");
+        assert(await badge.getAttribute("title") === (converged ? "Finished · converged · mesh independence not studied" : `Finished · ${run.quality.reasons[0] ?? "not reliable"}`),
+          "run quality badge detail does not match API quality");
         return { run_id: ids["100/1"], slice_text: pText.slice(-260), dp_per_l_pa_m_from_api: run.measurement.pressure_gradient_pa_m };
       });
       await step(`${tag}_publish_reduced_model`, async () => {
