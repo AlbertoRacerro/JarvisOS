@@ -21,6 +21,12 @@ FAKE_ACCESS = "fake_access_marker_for_test_only"
 FAKE_REFRESH = "fake_refresh_marker_for_test_only"
 
 
+@pytest.fixture(autouse=True)
+def isolate_claude_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("JARVISOS_CLAUDE_CONFIG_DIR", raising=False)
+
+
 def credentials(path: Path, expiry: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"claudeAiOauth": {"accessToken": FAKE_ACCESS, "refreshToken": FAKE_REFRESH,
@@ -32,7 +38,10 @@ def fake_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cred: Path, mode: 
     binary.parent.mkdir()
     binary.write_text(f"#!{sys.executable}\n" + '''import json, os, sys
 from pathlib import Path
-path = Path(os.environ["FAKE_CREDENTIALS"])
+config = os.environ.get("CLAUDE_CONFIG_DIR")
+path = (Path(config) if config else Path.home() / ".claude") / ".credentials.json"
+if path.resolve() != Path(os.environ["FAKE_CREDENTIALS"]).resolve():
+    sys.exit(2)
 args = sys.argv[1:]
 mode = os.environ["FAKE_MODE"]
 if mode == "auth" and args[:2] == ["auth", "status"]:
@@ -81,6 +90,69 @@ def test_renewal_uses_claude_code_once(tmp_path: Path, monkeypatch: pytest.Monke
     assert error is None and fresh["status"] == "ok" and fresh["windows"][0]["used_percent"] == 40
     assert FAKE_ACCESS not in state_text and FAKE_REFRESH not in state_text
     assert FAKE_ACCESS not in json.dumps(fresh) and FAKE_REFRESH not in json.dumps(fresh)
+
+
+def test_renewal_uses_pinned_cli_login_through_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    canonical = home / ".claude" / ".credentials.json"
+    credentials(canonical, EXPIRED)
+    pinned_dir = tmp_path / "pinned_claude"
+    cred = pinned_dir / ".credentials.json"
+    credentials(cred, EXPIRED)
+    linked_dir = tmp_path / "linked_claude"
+    linked_dir.symlink_to(pinned_dir, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(linked_dir))
+    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(pinned_dir))
+    fake_cli(tmp_path, monkeypatch, cred, "status")
+
+    assert supervisor.default_renewal_credentials() == (EXPIRED, True)
+    assert supervisor.renewal_check(tmp_path / "control", host(), safe=True) == "renewed"
+    assert json.loads(cred.read_text())["claudeAiOauth"]["expiresAt"] == LATER
+    assert json.loads(canonical.read_text())["claudeAiOauth"]["expiresAt"] == EXPIRED
+    resolved, configured = pq._resolve_claude_credentials_path()
+    assert configured is True and resolved is not None and resolved.resolve() == cred.resolve()
+
+
+def test_quota_only_override_is_the_owner_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    canonical = home / ".claude" / ".credentials.json"
+    credentials(canonical, EXPIRED)
+    quota_dir = tmp_path / "quota_login"
+    cred = quota_dir / ".credentials.json"
+    credentials(cred, EXPIRED)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(quota_dir))
+    fake_cli(tmp_path, monkeypatch, cred, "status")
+
+    assert supervisor._claude_credentials_path() == cred
+    assert pq._resolve_claude_credentials_path() == (cred, True)
+    assert supervisor.renewal_check(tmp_path / "control", host(), safe=True) == "renewed"
+    assert json.loads(cred.read_text())["claudeAiOauth"]["expiresAt"] == LATER
+    assert json.loads(canonical.read_text())["claudeAiOauth"]["expiresAt"] == EXPIRED
+
+
+def test_renewal_fails_closed_for_divergent_cli_and_quota_logins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    credentials(home / ".claude" / ".credentials.json", EXPIRED)
+    cli_dir = tmp_path / "cli_login"
+    credentials(cli_dir / ".credentials.json", EXPIRED)
+    quota_dir = tmp_path / "quota_login"
+    credentials(quota_dir / ".credentials.json", EXPIRED)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cli_dir))
+    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(quota_dir))
+    calls: list[str] = []
+    h = supervisor.Host(relay=None, now=lambda: NOW, renewal_status=lambda: calls.append("status") or "ok")
+
+    assert supervisor.default_renewal_credentials() is None
+    assert pq._resolve_claude_credentials_path() == (None, True)
+    assert supervisor.renewal_check(tmp_path / "control", h, safe=True) is None
+    assert calls == []
 
 
 def test_auth_failure_notifies_once_and_panel_is_unauthenticated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -166,6 +238,44 @@ def test_active_or_starting_turn_blocks_check(tmp_path: Path) -> None:
         rc.Store(root).save(state, NOW)
         assert rc.serve_step(root, lambda *_: None, conflicts=lambda: [], renewal=lambda: calls.append("ran")) == "empty"
     assert calls == []
+
+
+def test_renewal_excludes_coordinator_starting_after_conflict_check(tmp_path: Path) -> None:
+    import fcntl
+
+    repo = tmp_path / "repo"
+    lease_path = repo / ".agent-relay" / "locks" / "coordinator.lease"
+    lease_path.parent.mkdir(parents=True)
+    root = tmp_path / "control"
+    external = None
+    calls: list[str] = []
+
+    def conflict_check_with_starting_coordinator() -> list[str]:
+        nonlocal external
+        external = lease_path.open("a+")
+        fcntl.flock(external, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return []
+
+    assert rc.serve_step(root, lambda *_: None, conflicts=conflict_check_with_starting_coordinator,
+                         renewal=lambda: calls.append("ran"), repo=repo) == "empty"
+    assert calls == []
+    assert external is not None
+    external.close()
+
+    def renewal_while_lease_is_exclusive() -> None:
+        contender = lease_path.open("a+")
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(contender, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        finally:
+            contender.close()
+        calls.append("ran")
+
+    assert rc.serve_step(root, lambda *_: None, conflicts=lambda: [],
+                         renewal=renewal_while_lease_is_exclusive, repo=repo) == "empty"
+    assert calls == ["ran"]
+    with lease_path.open("a+") as contender:
+        fcntl.flock(contender, fcntl.LOCK_SH | fcntl.LOCK_NB)
 
 
 def test_panel_keeps_dated_old_reading_without_exhaustion() -> None:

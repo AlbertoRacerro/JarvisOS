@@ -139,12 +139,22 @@ def _fetch_claude_usage(token: str, *, timeout: float = CLAUDE_READ_TIMEOUT_S, o
 
 def _resolve_claude_credentials_path() -> tuple[Path | None, bool]:
     """Returns (target_credentials_file, is_configured_or_sandbox)."""
-    env_dir = os.environ.get("JARVISOS_CLAUDE_CONFIG_DIR") or os.environ.get("CLAUDE_CONFIG_DIR")
-    if env_dir:
-        p = Path(env_dir)
-        target = p if p.is_file() else p / ".credentials.json"
-        return target, True
     canonical_cred = Path.home() / ".claude" / ".credentials.json"
+    cli_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    target = Path(cli_dir).expanduser() / ".credentials.json" if cli_dir else canonical_cred
+    quota_dir = os.environ.get("JARVISOS_CLAUDE_CONFIG_DIR")
+    if quota_dir:
+        configured = Path(quota_dir).expanduser()
+        quota_target = configured if configured.is_file() else configured / ".credentials.json"
+        try:
+            if cli_dir and target.resolve() != quota_target.resolve():
+                return None, True
+        except (OSError, RuntimeError):
+            return None, True
+        if not cli_dir:
+            target = quota_target
+    if cli_dir or quota_dir:
+        return target, True
     if canonical_cred.is_file():
         return canonical_cred, True
     sandbox_cred = Path.home() / ".local" / "share" / "jarvisos-sandbox" / "state" / "claude" / ".credentials.json"

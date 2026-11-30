@@ -523,12 +523,22 @@ def default_auth_probe(agent: str) -> bool:
 
 
 def _claude_credentials_path() -> Path | None:
-    canonical = Path.home() / ".claude" / ".credentials.json"
-    if canonical.is_file():
-        return canonical
     configured = os.environ.get("CLAUDE_CONFIG_DIR")
-    candidate = Path(configured) / ".credentials.json" if configured else None
-    return candidate if candidate is not None and candidate.is_file() else None
+    candidate = Path(configured).expanduser() / ".credentials.json" if configured else (
+        Path.home() / ".claude" / ".credentials.json"
+    )
+    quota_configured = os.environ.get("JARVISOS_CLAUDE_CONFIG_DIR")
+    if quota_configured:
+        quota_path = Path(quota_configured).expanduser()
+        quota_candidate = quota_path if quota_path.is_file() else quota_path / ".credentials.json"
+        try:
+            if configured and candidate.resolve() != quota_candidate.resolve():
+                return None
+        except (OSError, RuntimeError):
+            return None
+        if not configured:
+            candidate = quota_candidate
+    return candidate if candidate.is_file() else None
 
 
 def default_renewal_credentials() -> tuple[int, bool] | None:
@@ -553,9 +563,13 @@ def _renewal_command(args: list[str]) -> str:
     binary = shutil.which("claude")
     if binary is None:
         return "transient"
+    env = os.environ.copy()
+    if not env.get("CLAUDE_CONFIG_DIR") and env.get("JARVISOS_CLAUDE_CONFIG_DIR"):
+        quota_path = Path(env["JARVISOS_CLAUDE_CONFIG_DIR"]).expanduser()
+        env["CLAUDE_CONFIG_DIR"] = str(quota_path.parent if quota_path.is_file() else quota_path)
     try:
         proc = subprocess.run([binary, *args], check=False, capture_output=True, text=True, timeout=20.0,
-                              stdin=subprocess.DEVNULL)
+                              stdin=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.SubprocessError):
         return "transient"
     output = f"{proc.stdout}\n{proc.stderr}"

@@ -266,8 +266,14 @@ def test_real_host_readings_map_to_the_expected_rings() -> None:
     payload = pq.normalize({"relay": REAL_RELAY, "codex": REAL_RELAY["agents"][1], "agy": pq._json_document(REAL_AGY)}, now)
     rows = {p["provider"]: [(w["kind"], w["remaining_percent"], w["stale"]) for w in p["windows"]] for p in payload["providers"]}
     assert rows["claude"] == [("five_hour", 94.0, False), ("weekly", 20.0, False)]
-    # Relay's Codex reading was two days old on the host: shown, but flagged out of date.
-    assert rows["codex"] == [("five_hour", 96.0, True), ("weekly", 12.0, True)]
+    # The five-hour reset passed; the weekly reset is still in the future at this fixture's clock.
+    codex = next(p for p in payload["providers"] if p["provider"] == "codex")
+    assert rows["codex"] == [("five_hour", None, True), ("weekly", 12.0, True)]
+    assert [(w["last_used_percent"], w["last_as_of"], w["resets_at"], w["exhausted"])
+            for w in codex["windows"]] == [
+        (4.0, "2026-10-22T14:16:38.267000Z", "2026-10-22T17:37:26Z", False),
+        (None, None, "2026-10-27T07:45:12Z", False),
+    ]
     assert rows["antigravity"] == [("weekly", 100.0, False), ("five_hour", 100.0, False),
                                     ("pool", 100.0, False), ("pool", 100.0, False), ("frontier", 49.1, False)]
 
