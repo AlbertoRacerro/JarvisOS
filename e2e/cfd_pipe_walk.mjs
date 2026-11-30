@@ -309,7 +309,7 @@ try {
         assert(run.quality.label === (converged ? "usable_with_warnings" : "not_usable"),
           `unexpected finished run quality: ${JSON.stringify(run.quality)}`);
         const picker = inspector.getByRole("group", { name: "Compare runs" });
-        const row = picker.locator("li", { has: picker.locator(`label[title='${run.run_id}']`) });
+        const row = picker.locator(`li:has(label[title='${run.run_id}'])`);
         const badge = row.locator(".status-word");
         await badge.waitFor({ state: "visible" });
         assert((await badge.innerText()).trim().endsWith(converged ? "Ready" : "Failed"), "unexpected visible run quality badge");
