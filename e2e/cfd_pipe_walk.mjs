@@ -182,7 +182,8 @@ try {
     const phases = [{ name: "first", wall: WALL_FIRST }, { name: "after_geometry_change", wall: WALL_CHANGED }];
     let publishedIds = null;
     await step("plant_flowsheet_visible", async () => {
-      await page.goto(`${base}/design/project`, { waitUntil: "networkidle" });
+      await page.goto(`${base}/`, { waitUntil: "networkidle" });
+      await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Design", exact: true }).click();
       assert(await page.evaluate(() => document.documentElement.dataset.theme) === appearance, `Lumen ${appearance} not applied`);
       await page.getByRole("heading", { name: `216 CFD proof ${appearance}` }).waitFor();
       await page.getByTestId("node-PBR1").waitFor();
@@ -191,8 +192,7 @@ try {
       await shot("plant-flowsheet");
     });
     await step("tube_unit_opened_as_component", async () => {
-      const unit = page.getByTestId("node-PBR1");
-      await unit.click(); await page.waitForTimeout(300); await unit.dblclick();
+      await gotoNode("Parameters");
       await page.getByRole("heading", { level: 2, name: "PBR1 · Parameters" }).waitFor();
       await shot("component-opened");
     });
