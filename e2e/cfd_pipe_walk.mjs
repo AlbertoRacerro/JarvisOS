@@ -202,7 +202,7 @@ try {
       const input = page.locator("#design-geometry-wall");
       await input.fill(wall); await input.blur();
       await page.getByRole("button", { name: "Generate and attach geometry" }).click();
-      await page.getByText("A validated BlueCad candidate is attached to this component").waitFor({ timeout: 90_000 });
+      await page.getByRole("region", { name: "Geometry details" }).getByText(new RegExp(`Template tube: .*wall ${wall} mm`)).waitFor({ timeout: 90_000 });
       await page.getByRole("region", { name: "Component viewport" }).locator("canvas").waitFor({ timeout: 30_000 });
     };
     await step("geometry_deepened_from_process_tube", async () => {
