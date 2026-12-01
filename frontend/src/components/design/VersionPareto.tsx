@@ -74,12 +74,19 @@ export function VersionPareto({ projectId }: { projectId: string }) {
     }));
   };
 
+  // Rows equal to the saved set are sent as "use saved preferences", so the result names the stored revision.
+  const sameAsSaved = (objectives: ParetoObjective[]): boolean => {
+    const saved = prefs?.current?.objectives;
+    if (!saved || saved.length !== objectives.length) return false;
+    return saved.every((item) => objectives.some((o) => o.kpi === item.kpi && o.sense === item.sense && o.weight === item.weight));
+  };
+
   const compute = async () => {
     const objectives = chosen.length > 0 ? selectedObjectives() : null;
     if (chosen.length > 0 && !objectives) return;
     setBusy(true); setError(null);
     try {
-      const answer = await rankDesignVersions(projectId, objectives);
+      const answer = await rankDesignVersions(projectId, objectives && sameAsSaved(objectives) ? null : objectives);
       setKpis(answer.available_kpis); setResult(answer);
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusy(false); }
