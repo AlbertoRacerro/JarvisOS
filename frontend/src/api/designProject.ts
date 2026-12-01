@@ -251,6 +251,7 @@ export async function rankDesignVersions(projectId: string, objectives: ParetoOb
   if (response.status === 422 && detail && detail.status === "refused") return detail as ParetoRefusal;
   throw new StudioApiError(typeof data?.detail === "string" ? data.detail : `Request failed with ${response.status}`, null, []);
 }
+
 export type SimilarityGroup = { value: number; formula: string; regime: string | null };
 export type SimilarityRow = {
   group: string; formula: string; reference: number; candidate: number; ratio: number | null;

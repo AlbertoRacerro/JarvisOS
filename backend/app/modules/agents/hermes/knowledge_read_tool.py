@@ -1166,6 +1166,8 @@ def dispatch_knowledge_read_tool(
             pareto_request = ParetoRequest.model_validate(
                 {"version_ids": raw_args.get("version_ids"), "objectives": raw_args.get("objectives", [])})
         except ValidationError:
+            return None, "invalid_arguments"
+
     similarity_request: SimilarityRequest | None = None
     if view == "version_similarity":
         try:
@@ -1173,7 +1175,7 @@ def dispatch_knowledge_read_tool(
                 "reference_version_id": raw_args.get("reference_version_id"),
                 "candidate_version_id": raw_args.get("candidate_version_id"),
                 "tolerance": raw_args.get("tolerance", 0.1)})
-        except ValueError:
+        except ValidationError:
             return None, "invalid_arguments"
 
     home_str = str(Path.home())
@@ -1242,6 +1244,8 @@ def dispatch_knowledge_read_tool(
                     return None, "not_found"
                 return None, default_error
             result["view"] = "version_pareto"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
         elif view == "version_similarity":
             resolved_proj = _resolve_project_id(connection, target_workspace)
             if resolved_proj is None:
