@@ -12,6 +12,7 @@ from app.core.paths import build_paths
 from app.modules.events.service import log_event, utc_now
 from app.modules.process_stack import draft
 from app.modules.process_stack.draft import DraftError
+from app.modules.workspaces.evidence_distance import evidence_distance_for_version
 from app.modules.workspaces.version_diff import DesignVersionDiff, diff_design_versions
 from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
 from app.modules.workspaces.version_similarity import SimilarityRequest, compare_versions
@@ -251,3 +252,10 @@ def post_design_version_similarity(project_id: str, payload: SimilarityRequest) 
     """Read-only dimensionless-group comparison of the tubular units of two Design versions."""
     with open_sqlite_connection(read_only=True) as connection:
         return compare_versions(connection, project_id, payload)
+
+
+@router.get("/evidence-distance")
+def get_design_version_evidence_distance(project_id: str, version_id: str | None = None) -> dict[str, Any]:
+    """Read-only dimensionless-group distance from each tubular unit to the nearest validated case."""
+    with open_sqlite_connection(read_only=True) as connection:
+        return evidence_distance_for_version(connection, project_id, version_id)

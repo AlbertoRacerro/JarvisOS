@@ -216,3 +216,11 @@ Each entry must contain:
 - **Disposition:** PARK until a unit declares the needed inputs (gas phase, bend radius, dispersion coefficient, stored biomass result) or a mixing model exists; each is a binding non-goal of spec 399. Distance from validated evidence (directive item 20) needs its own contract.
 - **Expected benefit:** say whether a prototype reproduces gas exchange, free-surface and mixing behaviour at full scale, not only the hydraulic regime.
 - **Likely surface:** `backend/app/modules/process_stack/similarity.py` (new groups) and the "Similitudine di scala" section in the Versions fold.
+
+### F31 — Experimental CSV datasets, non-T1 units, and metadata-less CFD runs in evidence distance — PARK
+
+- **Origin:** spec 400 (EVIDENCE-DISTANCE-1) non-goal, 2026-12-01.
+- **Observation:** `evidence_distance_for_version` only measures dimensionless-group distance between candidate `PhotobioreactorT1` units and accepted passing `case_verdicts` backed by `PhotobioreactorT1` process drafts/runs. Experimental CSV datasets, non-T1 unit types, and converged CFD runs lacking dimensionless operating-point metadata cannot be positioned in dimensionless-group space.
+- **Disposition:** PARK until a measured-data CSV store exists, additional unit types expose dimensionless group evaluators, or CFD runs persist dimensionless operating-point metadata; each is a binding non-goal of spec 400 and needs its own accepted contract.
+- **Expected benefit:** extend reliability scoring beyond tubular `PhotobioreactorT1` units to experimental bench datasets, CFD-only studies, and other unit models.
+- **Likely surface:** `backend/app/modules/process_stack/similarity.py`, `backend/app/modules/workspaces/evidence_distance.py`, and `frontend/src/components/design/EvidenceDistance.tsx`.

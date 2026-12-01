@@ -272,3 +272,30 @@ export const compareDesignVersionSimilarity = (projectId: string, referenceVersi
   request<SimilarityResult>(`${base(projectId)}/similarity`, "POST", {
     reference_version_id: referenceVersionId, candidate_version_id: candidateVersionId, tolerance
   });
+
+export type EvidenceReliability = "near_validated" | "moderate_extrapolation" | "extrapolated" | "unvalidated";
+export type EvidenceDistanceGroupRow = {
+  group: string; formula: string; reference: number; candidate: number; ratio: number | null;
+  log_distance: number | null; comparable: boolean;
+  reference_regime: string | null; candidate_regime: string | null; regime_changed: boolean;
+};
+export type EvidenceNearestCase = {
+  case_id: string; verdict_id: string; workspace_name: string; unit: string; run_id: string; deviation: number;
+};
+export type EvidenceDistanceUnit = {
+  unit: string; draft_name: string; unit_tag: string;
+  groups: Record<string, SimilarityGroup>;
+  reliability: EvidenceReliability; score: number | null; rms_log_distance: number | null;
+  effective_factor: number | null; regime_changed: boolean; largest_gap_group: string | null;
+  nearest_case: EvidenceNearestCase | null; group_distances: EvidenceDistanceGroupRow[]; message: string;
+};
+export type EvidenceDistanceResult = {
+  project_id: string; version_id: string; version_label: string; validated_case_count: number;
+  overall_reliability: EvidenceReliability; message: string;
+  units: EvidenceDistanceUnit[];
+  invalid_parameters: { unit: string; reason: string; fields: string[] }[];
+};
+export const getDesignVersionEvidenceDistance = (projectId: string, versionId?: string) => {
+  const query = versionId ? `?version_id=${encodeURIComponent(versionId)}` : "";
+  return request<EvidenceDistanceResult>(`${base(projectId)}/evidence-distance${query}`);
+};
