@@ -209,3 +209,10 @@ Each entry must contain:
 - **Disposition:** PARK until each version can be run dynamically on several environment profiles and those runs store per-profile KPIs; needs its own spec.
 - **Expected benefit:** "which variant is best" also answers "which variant stays acceptable in the worst season".
 - **Likely surface:** `backend/app/modules/workspaces/version_pareto.py` (add a robust aggregate per KPI before ranking) over the environment profiles module.
+### F30 — Further dimensionless groups for scale similarity — PARK
+
+- **Origin:** spec 399 (SIMILARITY-REGIME-1), 2026-12-01.
+- **Observation:** the similarity check covers only the four groups the tubular `PhotobioreactorT1` unit already defines (Reynolds, Froude, aspect ratio, oxygen removal number). Bond, Weber, Eötvös and flow-pattern maps need a gas phase or free surface; Dean needs a bend radius; Péclet needs a dispersion coefficient; optical depth needs a stored biomass result; light-dark cycling needs a mixing model. No unit declares these inputs, and other unit types are not compared.
+- **Disposition:** PARK until a unit declares the needed inputs (gas phase, bend radius, dispersion coefficient, stored biomass result) or a mixing model exists; each is a binding non-goal of spec 399. Distance from validated evidence (directive item 20) needs its own contract.
+- **Expected benefit:** say whether a prototype reproduces gas exchange, free-surface and mixing behaviour at full scale, not only the hydraulic regime.
+- **Likely surface:** `backend/app/modules/process_stack/similarity.py` (new groups) and the "Similitudine di scala" section in the Versions fold.

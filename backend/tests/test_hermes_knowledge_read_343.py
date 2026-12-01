@@ -248,6 +248,7 @@ def test_knowledge_read_tool_registered_in_allowlists_and_broker() -> None:
         "design_versions",
         "version_diff",
         "version_pareto",
+        "version_similarity",
     }
     assert schema["properties"]["node_ref"]["type"] == "string"
     assert schema["properties"]["node_ref"]["maxLength"] == 160

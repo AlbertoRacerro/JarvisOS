@@ -795,35 +795,46 @@ def _pinned_reduced_model(pin: dict[str, Any], workspace_id: str | None) -> Any:
     return model
 
 
-def hydraulics(params: dict[str, float], deadline_s: float = 30.0, pin: dict[str, Any] | None = None,
-               workspace_id: str | None = None) -> dict[str, Any]:
-    """Re, ΔP and circulation power through the 104 stack (CoolProp water at T_mean and 1 atm), or a pinned CFD reduced model."""
+def _evaluation_request(evaluator_id: str, suffix: str, inputs: dict[str, tuple[float, str]], deadline_s: float) -> Any:
     from app.modules.engineering.evaluator_contracts import EvaluationRequest
     from app.modules.process_stack._common import quantities
-    from app.modules.process_stack.correlations import PIPE_EVALUATOR_ID, PipePressureDropEvaluator
+
+    now = datetime.now(UTC)
+    return EvaluationRequest.model_validate({
+        "request_ref": {"authority_owner": "process", "object_type": "evaluation_request",
+                        "object_id": f"pbr-unit/{suffix}", "workspace_id": "process", "revision": "1"},
+        "evaluator_id": evaluator_id,
+        "subject_ref": {"authority_owner": "process", "object_type": "material_state",
+                        "object_id": "pbr-unit/culture", "workspace_id": "process", "revision": "1"},
+        "inputs": [item.model_dump(mode="json") for item in quantities(inputs)],
+        "requested_at": now - timedelta(seconds=1), "deadline_at": now + timedelta(seconds=deadline_s),
+    })
+
+
+def water_properties(params: dict[str, float], deadline_s: float = 30.0) -> dict[str, float]:
+    """CoolProp water density and dynamic viscosity at the declared mean temperature and 1 atm."""
     from app.modules.process_stack.properties import EVALUATOR_ID as PROPERTY_EVALUATOR_ID
     from app.modules.process_stack.properties import CoolPropPropertyEvaluator
 
-    now = datetime.now(UTC)
-
-    def request(evaluator_id: str, suffix: str, inputs: dict[str, tuple[float, str]]) -> Any:
-        return EvaluationRequest.model_validate({
-            "request_ref": {"authority_owner": "process", "object_type": "evaluation_request",
-                            "object_id": f"pbr-unit/{suffix}", "workspace_id": "process", "revision": "1"},
-            "evaluator_id": evaluator_id,
-            "subject_ref": {"authority_owner": "process", "object_type": "material_state",
-                            "object_id": "pbr-unit/culture", "workspace_id": "process", "revision": "1"},
-            "inputs": [item.model_dump(mode="json") for item in quantities(inputs)],
-            "requested_at": now - timedelta(seconds=1), "deadline_at": now + timedelta(seconds=deadline_s),
-        })
-
-    water = CoolPropPropertyEvaluator().evaluate(request(
-        PROPERTY_EVALUATOR_ID, "water", {"temperature": (params["temperature_mean"], "K"), "pressure": (101325.0, "Pa")}))
+    water = CoolPropPropertyEvaluator().evaluate(_evaluation_request(
+        PROPERTY_EVALUATOR_ID, "water", {"temperature": (params["temperature_mean"], "K"), "pressure": (101325.0, "Pa")},
+        deadline_s))
     if water.status != "succeeded":
         raise PbrFailure("PBR_HYDRAULICS_UNAVAILABLE", "Water properties for the loop hydraulics are unavailable at the "
                          "declared mean temperature; check temperature_mean.",
                          {"backend_code": water.failure.backend_code if water.failure else "failed"})
-    props = {item.name: item.value.value for item in water.outputs}
+    return {item.name: item.value.value for item in water.outputs}
+
+
+def hydraulics(params: dict[str, float], deadline_s: float = 30.0, pin: dict[str, Any] | None = None,
+               workspace_id: str | None = None) -> dict[str, Any]:
+    """Re, ΔP and circulation power through the 104 stack (CoolProp water at T_mean and 1 atm), or a pinned CFD reduced model."""
+    from app.modules.process_stack.correlations import PIPE_EVALUATOR_ID, PipePressureDropEvaluator
+
+    def request(evaluator_id: str, suffix: str, inputs: dict[str, tuple[float, str]]) -> Any:
+        return _evaluation_request(evaluator_id, suffix, inputs, deadline_s)
+
+    props = water_properties(params, deadline_s)
     if pin:
         return _cfd_hydraulics(params, props, pin, workspace_id)
     pipe = PipePressureDropEvaluator().evaluate(request(PIPE_EVALUATOR_ID, "loop", {

@@ -251,3 +251,24 @@ export async function rankDesignVersions(projectId: string, objectives: ParetoOb
   if (response.status === 422 && detail && detail.status === "refused") return detail as ParetoRefusal;
   throw new StudioApiError(typeof data?.detail === "string" ? data.detail : `Request failed with ${response.status}`, null, []);
 }
+
+export type SimilarityGroup = { value: number; formula: string; regime: string | null };
+export type SimilarityRow = {
+  group: string; formula: string; reference: number; candidate: number; ratio: number | null;
+  reference_regime: string | null; candidate_regime: string | null; regime_changed: boolean;
+  preserved: boolean; reason: string | null;
+};
+export type SimilarityPair = {
+  reference_unit: string; candidate_unit: string; comparison: SimilarityRow[]; message: string;
+  reference_groups: Record<string, SimilarityGroup>; candidate_groups: Record<string, SimilarityGroup>;
+};
+export type SimilarityResult = {
+  project_id: string; reference_version_id: string; candidate_version_id: string; tolerance: number;
+  paired_by: "name" | "single_unit"; message: string; pairs: SimilarityPair[];
+  only_in_reference: string[]; only_in_candidate: string[];
+  invalid_parameters: { version: "reference" | "candidate"; unit: string; reason: string; fields: string[] }[];
+};
+export const compareDesignVersionSimilarity = (projectId: string, referenceVersionId: string, candidateVersionId: string, tolerance: number) =>
+  request<SimilarityResult>(`${base(projectId)}/similarity`, "POST", {
+    reference_version_id: referenceVersionId, candidate_version_id: candidateVersionId, tolerance
+  });

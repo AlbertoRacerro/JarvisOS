@@ -55,7 +55,7 @@ In scope:
 - New pure module `backend/app/modules/process_stack/similarity.py`:
   - `unit_groups(params: dict[str, float], props: dict[str, float]) -> dict` for one `PhotobioreactorT1` unit,
     returning each group with value, formula text and regime where one is defined:
-    - `reynolds` = ρ·v·D/μ, regime `laminar` (< 2040), `transitional` (2040–4000), `turbulent` (> 4000), the same
+    - `reynolds` = ρ·v·D/μ, regime `laminar` (< 2040), `transitional_regime` (2040 ≤ Re < 4000), `turbulent` (≥ 4000), the same
       bounds as `process_basics`;
     - `froude` = v/√(g·D) (no regime claimed);
     - `aspect_ratio` = L/D;

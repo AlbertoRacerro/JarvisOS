@@ -29,6 +29,7 @@ import NumericInput from "../components/ui/NumericInput";
 import DesignComponentTree, { componentNodeStatus, type DesignNode } from "../components/design/DesignComponentTree";
 import { cfdNodeStatus, type CfdOwnerRead, type NodeBadge } from "../components/design/designNodeStatus";
 import { DesignStatus, Empty } from "../components/design/DesignStatus";
+import VersionSimilarity from "../components/design/VersionSimilarity";
 import { readableKey, readableProse } from "../components/design/designText";
 import { libraryLabel } from "../components/design/libraryLabel";
 import DesignOpticsPanel from "./DesignOpticsPanel";
@@ -415,6 +416,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
         <button type="submit" disabled={!versions || busy || !newVersion.trim()}>{emptyVersion ? "Create empty version" : "Fork version"}</button>
       </form>
       <VersionPareto projectId={projectId} />
+      {versions && versions.versions.length > 1 ? <VersionSimilarity projectId={projectId} versions={versions.versions} activeVersionId={versions.active_version_id} /> : null}
     </details>
   </aside>;
 
