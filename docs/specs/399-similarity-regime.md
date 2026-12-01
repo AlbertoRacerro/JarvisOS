@@ -43,7 +43,7 @@ gas phase, and the distance from validated evidence (item 20).
 - `backend/app/modules/workspaces/version_diff.py::_collect_draft_units(workspace_id)` returns
   `{(draft_name_lower, tag_lower): {"draft_name", "unit_tag", "unit_type", "params"}}`.
 - `backend/app/modules/workspaces/version_diff.py::diff_design_versions` is the project/version validation pattern
-  (version must belong to the path's project, else 404); `design_versions.py::get_design_version_diff` is the
+  (version must belong to the path's project, else 404); `backend/app/modules/workspaces/design_versions.py::get_design_version_diff` is the
   read-only route pattern.
 - `backend/app/modules/agents/hermes/knowledge_read_tool.py` holds `version_diff` and (spec 398) `version_pareto`
   views; a new view follows them.
