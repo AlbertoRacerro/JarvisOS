@@ -107,14 +107,21 @@ try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
+  let allowSimulatedThreadError = false;
   page.on('pageerror', (error) => summary.page_errors.push(String(error)));
   page.on('console', (msg) => {
-    if (msg.type() === 'error') summary.console_errors.push(msg.text());
+    if (msg.type() === 'error') {
+      const text = msg.text();
+      if (allowSimulatedThreadError && text.includes('status of 500')) return;
+      summary.console_errors.push(text);
+    }
   });
   page.on('request', (request) => summary.requests.push(`${request.method()} ${new URL(request.url()).pathname}`));
   page.on('response', (response) => {
     if (response.status() >= 400) {
-      summary.http_errors.push(`${response.status()} ${new URL(response.url()).pathname}`);
+      const path = new URL(response.url()).pathname;
+      if (allowSimulatedThreadError && response.status() === 500 && path.startsWith('/ai/threads')) return;
+      summary.http_errors.push(`${response.status()} ${path}`);
     }
   });
   await context.route('**/*', (route) =>
@@ -197,19 +204,60 @@ try {
   assert(idlePresence === 'idle', `expected initial presence state idle, got ${idlePresence}`);
   await shot('04-fake-theme-1700.png');
 
-  // Open bubble -> presence transitions to answering, then close -> idle
+  // Open bubble -> presence transitions to answering, then drive thinking -> error, then close -> idle
   await page.locator('#bubu-launcher').click();
   await page.locator('#bubu-bubble').waitFor();
   const answeringPresence = await page.locator('#bubu-launcher [data-fake-presence="1"]').getAttribute('data-presence-state');
   assert(answeringPresence === 'answering', `expected answering presence state while bubble open, got ${answeringPresence}`);
-  await page.locator('#bubu-bubble').getByRole('button', { name: 'Close' }).click();
-  const afterClosePresence = await page.locator('#bubu-launcher [data-fake-presence="1"]').getAttribute('data-presence-state');
-  assert(afterClosePresence === 'idle', `expected idle presence state after close, got ${afterClosePresence}`);
 
-  // Reload with custom theme active and verify persistence
+  allowSimulatedThreadError = true;
+  const threadFailHandler = async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await delay(450);
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: JSON.stringify({ detail: 'Simulated presence error check' })
+    });
+  };
+  await page.route('**/ai/threads**', threadFailHandler);
+  await page.locator('#bubu-bubble .bubu-bubble__input').fill('presence state check');
+  await page.locator('#bubu-bubble .bubu-bubble__input').press('Enter');
+  await page.waitForFunction(
+    () => document.querySelector('#bubu-launcher [data-fake-presence="1"]')?.getAttribute('data-presence-state') === 'thinking'
+  );
+  await page.waitForFunction(
+    () => document.querySelector('#bubu-launcher [data-fake-presence="1"]')?.getAttribute('data-presence-state') === 'error'
+  );
+  await page.unroute('**/ai/threads**', threadFailHandler);
+  allowSimulatedThreadError = false;
+  await page.locator('#bubu-bubble').getByRole('button', { name: 'Close' }).click();
+
+  // Reload with custom theme active and verify persistence + idle state
   await page.reload({ waitUntil: 'networkidle' });
-  await page.waitForFunction(() => Boolean(document.querySelector('#bubu-launcher [data-fake-presence="1"]')));
-  summary.checks.push('fake theme stylesheet and PresenceSlot mounted, transitioned idle -> answering -> idle, and persisted across reload');
+  await page.waitForFunction(
+    () => document.querySelector('#bubu-launcher [data-fake-presence="1"]')?.getAttribute('data-presence-state') === 'idle'
+  );
+  summary.checks.push('fake theme stylesheet and PresenceSlot mounted, transitioned idle -> answering -> thinking -> error -> idle, and persisted across reload');
+
+  // Verify broken presence module falls back cleanly to default Bubu without crashing
+  const brokenPresenceHandler = async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/javascript',
+      headers: { 'X-Content-Type-Options': 'nosniff' },
+      body: 'export function mountPresence() { throw new Error("simulated broken presence module"); }\n'
+    });
+  };
+  await page.route('**/system/theme/assets/presence.mjs', brokenPresenceHandler);
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForFunction(() => {
+    const bubuImg = document.querySelector('#bubu-launcher img[src*="/mascots/bubu/"]');
+    const fakePresence = document.querySelector('#bubu-launcher [data-fake-presence="1"]');
+    return Boolean(bubuImg) && !fakePresence;
+  });
+  await page.unroute('**/system/theme/assets/presence.mjs', brokenPresenceHandler);
+  summary.checks.push('broken presence module fell back cleanly to default Bubu with zero uncaught page errors');
 
   // Toggle back to default and verify Bubu returns cleanly
   await page.locator('label.settings-choice', { hasText: 'Predefinito' }).click();

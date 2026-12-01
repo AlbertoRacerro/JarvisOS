@@ -8,9 +8,11 @@ Host filesystem paths are never exposed in descriptors or HTTP error details.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
+import stat
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -21,6 +23,7 @@ from app.core.config import get_settings
 MANIFEST_FILENAME = "theme.json"
 THEME_ASSET_URL_PREFIX = "/system/theme/assets/"
 VAULT_PATH_ENV = "JARVISOS_VAULT_PATH"
+MAX_THEME_ASSET_BYTES = 16 * 1024 * 1024
 
 _THEME_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _SCHEME_PREFIXES = ("http:", "https:", "//", "data:", "javascript:", "file:", "blob:", "vbscript:")
@@ -217,6 +220,89 @@ def get_theme_descriptor(theme_dir: str | None = None) -> dict[str, Any]:
         ),
         "fallback_reason": None,
     }
+
+
+def _open_pinned_regular_file(root_resolved: Path, target_resolved: Path) -> bytes:
+    """Open and read a file under ``root_resolved`` segment-by-segment with ``O_NOFOLLOW``.
+
+    This eliminates the TOCTOU window between containment checks and file serving: if any
+    path component is swapped to a symlink after resolution, ``O_NOFOLLOW`` fails closed
+    with ``ELOOP`` -> ``PermissionError``.
+    """
+    try:
+        rel_parts = target_resolved.relative_to(root_resolved).parts
+    except ValueError as exc:
+        raise PermissionError("theme asset escapes theme directory") from exc
+    if not rel_parts:
+        raise PermissionError("unsafe theme asset path")
+
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    file_flags = os.O_RDONLY | nofollow | getattr(os, "O_CLOEXEC", 0)
+
+    cur_fd: int | None = None
+    try:
+        try:
+            cur_fd = os.open(os.fspath(root_resolved), dir_flags)
+        except FileNotFoundError as exc:
+            raise LookupError("theme directory unavailable") from exc
+        except OSError as exc:
+            raise PermissionError("theme directory unavailable") from exc
+
+        for segment in rel_parts[:-1]:
+            try:
+                next_fd = os.open(segment, dir_flags | nofollow, dir_fd=cur_fd)
+            except FileNotFoundError as exc:
+                raise LookupError("theme asset missing") from exc
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EACCES):
+                    raise PermissionError("theme asset escapes theme directory") from exc
+                raise LookupError("theme asset unavailable") from exc
+            os.close(cur_fd)
+            cur_fd = next_fd
+
+        try:
+            file_fd = os.open(rel_parts[-1], file_flags, dir_fd=cur_fd)
+        except FileNotFoundError as exc:
+            raise LookupError("theme asset missing") from exc
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.EISDIR, errno.EACCES):
+                raise PermissionError("theme asset escapes theme directory") from exc
+            raise LookupError("theme asset unavailable") from exc
+
+        try:
+            st = os.fstat(file_fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise PermissionError("theme asset must be a regular file")
+            if st.st_size > MAX_THEME_ASSET_BYTES:
+                raise PermissionError("theme asset exceeds size limit")
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = os.read(file_fd, 65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_THEME_ASSET_BYTES:
+                    raise PermissionError("theme asset exceeds size limit")
+                chunks.append(chunk)
+            return b"".join(chunks)
+        finally:
+            os.close(file_fd)
+    finally:
+        if cur_fd is not None:
+            os.close(cur_fd)
+
+
+def read_theme_asset(asset_path: str, theme_dir: str | None = None) -> tuple[bytes, str]:
+    """Validate and read a manifest-listed asset through a pinned ``O_NOFOLLOW`` file descriptor."""
+    raw_dir = _raw_theme_dir(theme_dir)
+    if not raw_dir:
+        raise LookupError("theme is not configured")
+    root_resolved, _ = _resolve_theme_root(raw_dir)
+    resolved, media_type = resolve_theme_asset(asset_path, theme_dir=raw_dir)
+    content = _open_pinned_regular_file(root_resolved, resolved)
+    return content, media_type
 
 
 def resolve_theme_asset(asset_path: str, theme_dir: str | None = None) -> tuple[Path, str]:

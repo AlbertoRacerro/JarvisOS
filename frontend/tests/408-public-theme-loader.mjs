@@ -223,6 +223,24 @@ assert.match(mainSource, /syncExternalTheme\(\)/);
 const launcherSource = read("src/components/shell/BubuLauncher.tsx");
 assert.match(launcherSource, /<PresenceSlot fallbackSrc=\{fallbackSrc\} state=\{presenceState\} \/>/);
 
+// Malformed descriptor responses (null, array, missing fields) must fall back safely without throwing.
+theme.writeThemeModePreference("custom");
+const malformedNull = await theme.syncExternalTheme({
+  loadDescriptor: async () => null
+});
+assert.equal(malformedNull.active, false);
+assert.equal(malformedNull.mode, "default");
+assert.equal(malformedNull.error, "theme_descriptor_invalid");
+assert.equal(theme.readThemeModePreference(), "default");
+
+theme.writeThemeModePreference("custom");
+const malformedObj = await theme.syncExternalTheme({
+  loadDescriptor: async () => ({ configured: true, available: true })
+});
+assert.equal(malformedObj.active, false);
+assert.equal(malformedObj.mode, "default");
+assert.equal(malformedObj.error, "theme_descriptor_invalid");
+
 const settingsSource = read("src/pages/Settings.tsx");
 assert.match(settingsSource, /<legend>Dimensione testo<\/legend>/);
 assert.match(settingsSource, /TEXT_SCALE_OPTIONS\.map/);

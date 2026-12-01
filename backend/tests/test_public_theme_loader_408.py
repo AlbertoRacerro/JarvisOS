@@ -335,3 +335,37 @@ def test_theme_routes_are_strictly_read_only(monkeypatch: pytest.MonkeyPatch) ->
     for method in ("POST", "PUT", "PATCH", "DELETE"):
         resp = client.request(method, "/system/theme", json={"theme_dir": "/tmp/other"})
         assert resp.status_code == 405
+
+
+def test_pinned_fd_rejects_toctou_symlink_swap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core import theme_loader
+
+    outside = tmp_path / "outside.css"
+    outside.write_text("body { color: red; }\n", encoding="utf-8")
+    theme_dir = tmp_path / "theme"
+    theme_dir.mkdir()
+    asset = theme_dir / "style.css"
+    asset.write_text("body { color: blue; }\n", encoding="utf-8")
+    (theme_dir / "theme.json").write_text(
+        json.dumps({"id": "swap-test", "name": "Swap Test", "version": "1.0", "stylesheets": ["style.css"]}),
+        encoding="utf-8",
+    )
+
+    # Simulate a TOCTOU race where the validated file is replaced by a symlink
+    # between resolve_theme_asset() and _open_pinned_regular_file().
+    orig_resolve = theme_loader.resolve_theme_asset
+
+    def _racy_resolve(asset_path: str, theme_dir: str | None = None) -> tuple[Path, str]:
+        resolved, media_type = orig_resolve(asset_path, theme_dir=theme_dir)
+        resolved.unlink()
+        resolved.symlink_to(outside)
+        return resolved, media_type
+
+    monkeypatch.setenv("JARVISOS_THEME_DIR", str(theme_dir))
+    get_settings.cache_clear()
+    monkeypatch.setattr(theme_loader, "resolve_theme_asset", _racy_resolve)
+
+    client = TestClient(create_app())
+    resp = client.get("/system/theme/assets/style.css")
+    assert resp.status_code == 403
+    assert str(tmp_path) not in resp.text

@@ -469,6 +469,26 @@ function applyExternalStylesheets(
   }
 }
 
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+function isExternalThemeDescriptor(value: unknown): value is ExternalThemeDescriptor {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.configured === "boolean" &&
+    typeof record.available === "boolean" &&
+    isNullableString(record.id) &&
+    isNullableString(record.name) &&
+    isNullableString(record.version) &&
+    Array.isArray(record.stylesheets) &&
+    record.stylesheets.every((item) => typeof item === "string") &&
+    isNullableString(record.presence_module) &&
+    isNullableString(record.fallback_reason)
+  );
+}
+
 export async function syncExternalTheme(options?: {
   loadDescriptor?: () => Promise<ExternalThemeDescriptor>;
   resolveAssetUrl?: (assetPath: string) => string;
@@ -494,17 +514,17 @@ export async function syncExternalTheme(options?: {
     });
   }
 
-  let descriptor: ExternalThemeDescriptor;
+  let rawDescriptor: unknown;
   let resolveAsset = options?.resolveAssetUrl;
   try {
     if (options?.loadDescriptor) {
-      descriptor = await options.loadDescriptor();
+      rawDescriptor = await options.loadDescriptor();
       if (!resolveAsset) {
         resolveAsset = (assetPath: string) => assetPath;
       }
     } else {
       const client = await import("./api/client");
-      descriptor = await client.getExternalTheme();
+      rawDescriptor = await client.getExternalTheme();
       if (!resolveAsset) {
         resolveAsset = client.resolveThemeAssetUrl;
       }
@@ -515,6 +535,11 @@ export async function syncExternalTheme(options?: {
   }
 
   if (generation !== externalThemeGeneration) return externalThemeState;
+
+  if (!isExternalThemeDescriptor(rawDescriptor)) {
+    return fallbackToDefaultTheme(null, "theme_descriptor_invalid");
+  }
+  const descriptor = rawDescriptor;
 
   const validStylesheets = Array.isArray(descriptor.stylesheets) && descriptor.stylesheets.every(isSafeThemeAssetPath);
   const validPresence = descriptor.presence_module === null || isSafeThemeAssetPath(descriptor.presence_module);

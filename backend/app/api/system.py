@@ -5,14 +5,14 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 
 from app.core.bootstrap import initialize_storage
 from app.core.config import get_settings
 from app.core.database import get_database_info
 from app.core.packs import default_workspace_slug, load_packs
 from app.core.paths import build_paths
-from app.core.theme_loader import get_theme_descriptor, resolve_theme_asset
+from app.core.theme_loader import get_theme_descriptor, read_theme_asset
 from app.core.vault import vault_status
 from app.modules.ai.gateway import AIGateway
 from app.modules.ai.settings import ensure_ai_settings
@@ -165,15 +165,15 @@ def system_theme() -> dict[str, Any]:
 
 
 @router.get("/theme/assets/{asset_path:path}")
-def system_theme_asset(asset_path: str) -> FileResponse:
+def system_theme_asset(asset_path: str) -> Response:
     try:
-        resolved, media_type = resolve_theme_asset(asset_path)
+        content, media_type = read_theme_asset(asset_path)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail="Theme asset forbidden") from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Theme asset not found") from exc
-    return FileResponse(
-        path=resolved,
+    return Response(
+        content=content,
         media_type=media_type,
         headers={"X-Content-Type-Options": "nosniff"},
     )
