@@ -638,3 +638,37 @@ def test_supervisor_never_runs_renewal_during_active_turn_or_concurrently(
     renewal_state = json.loads((env.store.root / "claude-renewal.json").read_text())
     assert renewal_state["outcome"] == "renewed"
     assert renewal_state["attempts"] == 1
+
+
+def test_command_run_outside_sandbox_disables_claude_renewal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rc_missions = sys.modules["relay_continuity_missions"]
+    root = tmp_path / "continuity"
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    cred = tmp_path / "claude_login" / ".credentials.json"
+    credentials(cred, EXPIRED)
+    fake_cli(tmp_path, monkeypatch, cred, "status")
+
+    monkeypatch.setenv("RELAY_CONTINUITY_DIR", str(root))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cred.parent))
+    monkeypatch.setattr(rc_missions, "in_sandbox", lambda: False)
+    monkeypatch.setattr(rc_missions, "become_subreaper", lambda: True)
+    monkeypatch.setattr(rc_missions, "repo_root", lambda: repo)
+    monkeypatch.setattr(rc_missions, "live_conflicts", lambda *a: [])
+
+    seen: list[bool] = []
+
+    def fake_run(self: supervisor.Supervisor, session: str, task: str | None = None) -> str:
+        seen.append(self.allow_renewal)
+        assert self._maybe_renewal_check(at_turn_boundary=True) is None
+        return "idle"
+
+    monkeypatch.setattr(supervisor.Supervisor, "run", fake_run)
+    args = argparse.Namespace(session=HEAD, task_file=None, turns=1, no_notify=True)
+    assert rc_missions.command_run(args) == 0
+    assert seen == [False]
+    assert not (root / "claude-renewal.json").exists()
+    assert json.loads(cred.read_text())["claudeAiOauth"]["expiresAt"] == EXPIRED
+

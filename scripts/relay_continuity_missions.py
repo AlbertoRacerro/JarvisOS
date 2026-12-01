@@ -254,7 +254,8 @@ def command_run(args: argparse.Namespace) -> int:
         store = Store(root)
         store.stop_path.unlink(missing_ok=True)
         supervisor = Supervisor(store, make_host(repo), turns=args.turns,
-                                sender=None if args.no_notify else webhook_sender())
+                                sender=None if args.no_notify else webhook_sender(),
+                                allow_renewal=in_sandbox())
 
         def on_signal(signum: int, _frame: Any) -> None:
             supervisor.signalled = True

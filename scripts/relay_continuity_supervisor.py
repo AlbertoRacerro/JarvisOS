@@ -731,7 +731,8 @@ class _DecisionSnapshot:
 class Supervisor:
     def __init__(self, store: Store, host: Host, limits: Limits | None = None, *, turns: int = 1,
                  sender: Callable[[str], str | None] | None = None,
-                 control_dir: Path | None = None):
+                 control_dir: Path | None = None,
+                 allow_renewal: bool = True):
         self.store = store
         self.resume_turn: str | None = None
         self.resumed_hold: dict[str, Any] | None = None
@@ -740,6 +741,7 @@ class Supervisor:
         self.turns = turns
         self.sender = sender
         self.control_dir = control_dir
+        self.allow_renewal = allow_renewal
         self.state: dict[str, Any] = default_state()
         self.notifier = Notifier(self.state, sender=sender, log=host.log)
         self.signalled = False
@@ -759,6 +761,8 @@ class Supervisor:
 
     def _maybe_renewal_check(self, *, at_turn_boundary: bool = False) -> str | None:
         """Run a bounded Claude renewal check only at safe idle/waiting/turn boundaries."""
+        if not self.allow_renewal:
+            return None
         if self.stop_requested():
             return None
         if self.state.get("pending") is not None:
