@@ -141,7 +141,7 @@ def rank_versions(versions: list[dict], objectives: list[dict]) -> dict[str, Any
 
     rows = []
     for index, row in enumerate(comparable):
-        entry: dict[str, Any] = {
+        ranked: dict[str, Any] = {
             "id": row["id"], "label": row["label"], "on_front": index in front,
             "score": score(row), "values": row["values"], "dominated_by": [], "beaten_by": None,
         }
@@ -149,9 +149,9 @@ def rank_versions(versions: list[dict], objectives: list[dict]) -> dict[str, Any
             dominators = [other for other, vec in vectors.items() if other != index
                           and all(a <= b for a, b in zip(vec, vectors[index], strict=True))
                           and any(a < b for a, b in zip(vec, vectors[index], strict=True))]
-            entry["dominated_by"] = [{"id": comparable[d]["id"], "label": comparable[d]["label"]} for d in dominators]
+            ranked["dominated_by"] = [{"id": comparable[d]["id"], "label": comparable[d]["label"]} for d in dominators]
             first = comparable[dominators[0]]  # comparable is sorted by label, then id
-            entry["beaten_by"] = {
+            ranked["beaten_by"] = {
                 "id": first["id"], "label": first["label"],
                 "differences": [
                     {"kpi": o["kpi"], "unit": _unit_label(units[o["kpi"]]), "sense": o["sense"],
@@ -161,7 +161,7 @@ def rank_versions(versions: list[dict], objectives: list[dict]) -> dict[str, Any
                     for o in objs
                 ],
             }
-        rows.append(entry)
+        rows.append(ranked)
     rows.sort(key=lambda r: (not r["on_front"], -r["score"], r["label"], r["id"]))
 
     front_labels = [r["label"] for r in rows if r["on_front"]]
