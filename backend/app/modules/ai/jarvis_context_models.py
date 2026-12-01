@@ -47,6 +47,7 @@ JarvisResolutionState = Literal["current", "stale", "unavailable", "unknown"]
 CANONICAL_ROUTE_PAIRS: dict[str, str] = {
     "design-process": "/design/process",
     "design-bluecad": "/design/bluecad",
+    "design-versions": "/design/versions",
     "memory-project-basis": "/memory/project-basis",
     "memory-models": "/memory/models",
     "memory-literature": "/memory/literature",

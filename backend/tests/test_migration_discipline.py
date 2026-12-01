@@ -56,7 +56,8 @@ LEGACY_CREATE_ONLY_COLUMNS: dict[tuple[str, str], str] = {}
 # Reviewed for spec 380: consult_attempts and consult_answers are new CREATE IF NOT EXISTS tables.
 # Reviewed for spec 382: zone_c_query_history is a new CREATE IF NOT EXISTS table.
 # Reviewed for spec 383: consult_feedback is a new CREATE IF NOT EXISTS table.
-BASE_CREATE_ONLY_SHA256 = "e0a0728d61ab5dd2d73b88f71794fff847d027908713ac94ec6e1c275be56b5b"
+# Reviewed for spec 410: design_kpi_preferences is a new CREATE IF NOT EXISTS table (migration 0041).
+BASE_CREATE_ONLY_SHA256 = "e038122850026128d77ec4bde97d7d1f4f235a5ac708444ccb55f7e6df7e402b"
 
 # KNOWN DRIFT (spec 028, recorded not fixed): columns added by a migration
 # statement but absent from their owner's CREATE TABLE. A fresh database only has

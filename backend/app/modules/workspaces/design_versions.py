@@ -14,6 +14,28 @@ from app.modules.events.service import log_event, utc_now
 from app.modules.process_stack import draft
 from app.modules.process_stack.draft import DraftError
 from app.modules.workspaces.evidence_distance import evidence_distance_for_version
+from app.modules.workspaces.kpi_preferences import (
+    DesignProjectNotFoundError,
+    InvalidKpiPreferencesError,
+    KpiPreferencesPutRequest,
+    KpiPreferencesRestoreRequest,
+    KpiPreferencesState,
+)
+from app.modules.workspaces.kpi_preferences import (
+    current as current_kpi_preferences,
+)
+from app.modules.workspaces.kpi_preferences import (
+    history as kpi_preferences_history,
+)
+from app.modules.workspaces.kpi_preferences import (
+    resolve_design_project_id as resolve_kpi_project_id,
+)
+from app.modules.workspaces.kpi_preferences import (
+    restore as restore_kpi_preferences,
+)
+from app.modules.workspaces.kpi_preferences import (
+    save as save_kpi_preferences,
+)
 from app.modules.workspaces.version_diff import DesignVersionDiff, diff_design_versions
 from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
 from app.modules.workspaces.version_similarity import SimilarityRequest, compare_versions
@@ -249,12 +271,68 @@ def get_design_version_pareto_kpis(project_id: str) -> dict[str, Any]:
 @router.post("/pareto")
 def post_design_version_pareto(project_id: str, payload: ParetoRequest) -> dict[str, Any]:
     """Return the deterministic Pareto front and weighted ranking of Design versions; writes nothing."""
+    objectives = [objective.model_dump() for objective in payload.objectives] if payload.objectives is not None else None
     with open_sqlite_connection(read_only=True) as connection:
-        result = pareto_for_project(connection, project_id, payload.version_ids,
-                                    [objective.model_dump() for objective in payload.objectives])
+        result = pareto_for_project(connection, project_id, payload.version_ids, objectives)
     if result["status"] == "refused":
         raise HTTPException(422, detail=result)
     return result
+
+
+@router.get("/kpi-preferences", response_model=KpiPreferencesState)
+def get_design_kpi_preferences(project_id: str) -> KpiPreferencesState:
+    """Return the Design project's current KPI preferences and revision history; writes nothing."""
+    with open_sqlite_connection(read_only=True) as connection:
+        try:
+            resolved = resolve_kpi_project_id(connection, project_id)
+            return KpiPreferencesState(
+                project_id=resolved,
+                current=current_kpi_preferences(resolved, connection=connection),
+                history=kpi_preferences_history(resolved, connection=connection),
+            )
+        except DesignProjectNotFoundError as error:
+            raise HTTPException(404, detail=str(error)) from error
+
+
+@router.put("/kpi-preferences", response_model=KpiPreferencesState)
+def put_design_kpi_preferences(project_id: str, payload: KpiPreferencesPutRequest) -> KpiPreferencesState:
+    """Validate and append a new KPI preferences revision (no-op if identical to current)."""
+    try:
+        saved = save_kpi_preferences(project_id, payload.objectives, origin="user", note=payload.note)
+    except DesignProjectNotFoundError as error:
+        raise HTTPException(404, detail=str(error)) from error
+    except InvalidKpiPreferencesError as error:
+        raise HTTPException(
+            422,
+            detail={"status": "refused", "code": error.code, "reason": error.reason, "message": error.reason},
+        ) from error
+    return KpiPreferencesState(
+        project_id=saved.project_id,
+        current=saved,
+        history=kpi_preferences_history(saved.project_id),
+    )
+
+
+@router.post("/kpi-preferences/restore", response_model=KpiPreferencesState)
+def post_restore_design_kpi_preferences(
+    project_id: str,
+    payload: KpiPreferencesRestoreRequest,
+) -> KpiPreferencesState:
+    """Append a new revision equal to an earlier KPI preferences revision."""
+    try:
+        restored = restore_kpi_preferences(project_id, payload.revision, origin="user")
+    except DesignProjectNotFoundError as error:
+        raise HTTPException(404, detail=str(error)) from error
+    except InvalidKpiPreferencesError as error:
+        raise HTTPException(
+            422,
+            detail={"status": "refused", "code": error.code, "reason": error.reason, "message": error.reason},
+        ) from error
+    return KpiPreferencesState(
+        project_id=restored.project_id,
+        current=restored,
+        history=kpi_preferences_history(restored.project_id),
+    )
 @router.post("/similarity")
 def post_design_version_similarity(project_id: str, payload: SimilarityRequest) -> dict:
     """Read-only dimensionless-group comparison of the tubular units of two Design versions."""

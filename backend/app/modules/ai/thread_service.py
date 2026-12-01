@@ -352,7 +352,7 @@ def submit_interaction(
     direct_workspace_turn = (
         isinstance(payload.route_class, str)
         and payload.route_class.startswith("local:")
-        and surface_brief.surface in {"process", "bluecad", "studio"}
+        and surface_brief.surface in {"process", "bluecad", "studio", "versions"}
     )
     if direct_workspace_turn:
         context_blocks.append({
@@ -971,7 +971,7 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         issued_at=now, expires_at=now + lifetime,
     )
     calc_line = f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}."
-    if brief.surface not in {"process", "bluecad", "studio"}:
+    if brief.surface not in {"process", "bluecad", "studio", "versions"}:
         return calc_line
     prefix = brief.surface
     capability_ids = [f"jarvis.{prefix}_read", f"jarvis.{prefix}_act"]
@@ -997,6 +997,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
                        "substitute an unsupported rate law. ")
     elif brief.surface == "bluecad":
         unsupported = "State unsupported geometry requests plainly. "
+    elif brief.surface == "versions":
+        unsupported = "Only KPI preference changes (set_kpi_preferences) are supported on this surface. "
     else:
         unsupported = "Studio proposals are inert drafts. Never claim Test or Publish happened. "
     lines = [f"Current surface: {brief.summary}",
@@ -1062,6 +1064,12 @@ def _surface_action_example(surface: str, tool_name: str, grant_id: str, base_re
         target = selected.get("part_id") if selected else _first_brief_bluecad_part(brief.text)
         target = target or "<part id from read>"
         action = {"op": "duplicate_part", "part": target, "placement": "beside"}
+    elif surface == "versions":
+        action = {
+            "op": "set_kpi_preferences",
+            "objectives": [{"kpi": "annualized_cost", "sense": "minimize", "weight": 2}],
+            "note": "Prioritise cost",
+        }
     else:
         action = {"op": "studio_draft", "mode": "update" if brief.draft_id else "create",
                   "category": "calculation", "name": "Example model",
@@ -1113,7 +1121,7 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
     prefix = "mcp__jarvis__jarvis_"
     names = ["python", "turn_plan", "retrieval_query"]
     words = set(re.findall(r"[a-z]+", question.lower()))
-    if surface in {"process", "bluecad", "studio"}:
+    if surface in {"process", "bluecad", "studio", "versions"}:
         names.extend([f"{surface}_read", f"{surface}_act"])
     if surface == "bluecad":
         names.extend(["bench_read", "bench_run"])
@@ -1175,6 +1183,7 @@ def _guard_tool_shaped_output(text: str) -> tuple[str, str | None]:
     action_ops = {
         "set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move",
         "rename", "delete", "duplicate_part", "set_part_param", "move_part", "delete_part", "studio_draft",
+        "set_kpi_preferences",
     }
 
     def is_workspace_action(value: object) -> bool:
@@ -1216,7 +1225,7 @@ def _guard_tool_shaped_output(text: str) -> tuple[str, str | None]:
             break
         if ("<|tool_call>call:" in candidate and "<tool_call|>" in candidate) or re.search(
             r"<\s*function(?:=|\s)|<\|im_start\|>\s*(?:tool_call|function_call)\b|"
-            r"<start_function_call>|assistant\s+to=|(?:mcp__jarvis__)?jarvis_(?:process|bluecad|studio|bench)_(?:act|read|run)\s*[({]",
+            r"<start_function_call>|assistant\s+to=|(?:mcp__jarvis__)?jarvis_(?:process|bluecad|studio|versions|bench)_(?:act|read|run)\s*[({]",
             candidate,
             re.IGNORECASE,
         ):
@@ -1250,7 +1259,7 @@ def _finalize_direct_workspace_answer(
 ) -> tuple[str, str | None]:
     visible, details = _guard_tool_shaped_output(answer)
     if (isinstance(route_class, str) and route_class.startswith("local:")
-            and surface in {"process", "bluecad", "studio"} and _workspace_change_requested(prompt)):
+            and surface in {"process", "bluecad", "studio", "versions"} and _workspace_change_requested(prompt)):
         visible = "This responder can't change the workspace. Switch to Jarvis agent, or use Escalate."
     return visible, details
 
@@ -1645,6 +1654,8 @@ _TOOL_ACTIVITY = {
     "jarvis_bluecad_act": "Preparing proposal…",
     "jarvis_studio_read": "Reading Studio draft…",
     "jarvis_studio_act": "Preparing Studio proposal…",
+    "jarvis_versions_read": "Reading KPI preferences…",
+    "jarvis_versions_act": "Updating KPI preferences…",
     "jarvis_retrieval_query": "Searching knowledge…",
     "jarvis_context_preview": "Searching knowledge…",
     "jarvis_decide": "Deciding route…",

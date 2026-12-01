@@ -37,6 +37,7 @@ from app.modules.flowsheet.freshness import (
 )
 from app.modules.flowsheet.service import FlowsheetError
 from app.modules.process_stack import balance_closure, draft, dynamic_jobs, limiting_factors, segment_profiles
+from app.modules.workspaces import kpi_preferences
 from app.modules.workspaces.evidence_distance import evidence_distance_for_version
 from app.modules.workspaces.version_diff import diff_design_versions
 from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
@@ -55,6 +56,7 @@ _ALLOWED_VIEWS = frozenset({
     "upstream_levers",
     "economics_summary",
     "design_versions",
+    "kpi_preferences",
     "version_diff",
     "version_pareto",
     "version_similarity",
@@ -81,6 +83,7 @@ _VIEW_ALLOWED_KEYS = {
     "upstream_levers": {"view", "workspace_id", "node_ref"},
     "economics_summary": {"view", "workspace_id"},
     "design_versions": {"view", "workspace_id", "limit"},
+    "kpi_preferences": {"view", "workspace_id", "limit"},
     "version_diff": {"view", "workspace_id", "base_version_id", "target_version_id"},
     "version_pareto": {"view", "workspace_id", "version_ids", "objectives"},
     "version_similarity": {"view", "workspace_id", "reference_version_id", "candidate_version_id", "tolerance"},
@@ -107,6 +110,7 @@ _VIEW_LIMIT_BOUNDS = {
     "calc_runs": (1, 50, 20),
     "ai_jobs_recent": (1, 50, 20),
     "design_versions": (1, 100, 50),
+    "kpi_preferences": (1, 50, 10),
     "parameter_elasticity": (3, 15, 5),
 }
 
@@ -1218,7 +1222,7 @@ def dispatch_knowledge_read_tool(
     if view == "version_pareto":
         try:
             pareto_request = ParetoRequest.model_validate(
-                {"version_ids": raw_args.get("version_ids"), "objectives": raw_args.get("objectives", [])})
+                {"version_ids": raw_args.get("version_ids"), "objectives": raw_args.get("objectives")})
         except ValidationError:
             return None, "invalid_arguments"
 
@@ -1378,6 +1382,23 @@ def dispatch_knowledge_read_tool(
             if resolved_proj is None:
                 return None, "not_found"
             result = _handle_design_versions(connection, resolved_proj, raw_args)
+        elif view == "kpi_preferences":
+            try:
+                resolved_proj = kpi_preferences.resolve_design_project_id(connection, target_workspace)
+            except kpi_preferences.DesignProjectNotFoundError:
+                return None, "not_found"
+            limit = raw_args.get("limit", _VIEW_LIMIT_BOUNDS["kpi_preferences"][2])
+            curr = kpi_preferences.current(resolved_proj, connection=connection)
+            hist = kpi_preferences.history(resolved_proj, limit=limit, connection=connection)
+            result = {
+                "view": "kpi_preferences",
+                "workspace_id": target_workspace,
+                "project_id": resolved_proj,
+                "current": curr.model_dump(mode="json") if curr is not None else None,
+                "history": [item.model_dump(mode="json") for item in hist],
+                "count": len(hist),
+                "truncated": False,
+            }
         elif view == "version_diff":
             resolved_proj = _resolve_project_id(connection, target_workspace)
             if resolved_proj is None:
@@ -1411,8 +1432,12 @@ def dispatch_knowledge_read_tool(
                 return None, "not_found"
             assert pareto_request is not None
             try:
-                result = pareto_for_project(connection, resolved_proj, pareto_request.version_ids,
-                                            [o.model_dump() for o in pareto_request.objectives])
+                objectives_payload = (
+                    [o.model_dump() for o in pareto_request.objectives]
+                    if pareto_request.objectives is not None
+                    else None
+                )
+                result = pareto_for_project(connection, resolved_proj, pareto_request.version_ids, objectives_payload)
             except HTTPException as exc:
                 if exc.status_code == 404:
                     return None, "not_found"
@@ -1615,9 +1640,10 @@ def dispatch_knowledge_read_tool(
         else:
             return None, "unknown_view"
 
-    if view in {"table_counts", "economics_summary", "version_diff", "version_pareto", "version_similarity",
-                "evidence_distance", "fmea_checklist", "regulation_impact", "limiting_factors", "runtime_estimate",
-                "parameter_elasticity", "flowsheet_profiles", "balance_closure"}:
+    if view in {"table_counts", "economics_summary", "kpi_preferences", "version_diff", "version_pareto",
+                "version_similarity", "evidence_distance", "fmea_checklist", "regulation_impact",
+                "limiting_factors", "runtime_estimate", "parameter_elasticity", "flowsheet_profiles",
+                "balance_closure"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -1807,8 +1833,8 @@ def dispatch_knowledge_read_tool(
                     reason_code=reason_code,
                     workspace_id=target_workspace,
                 )
-        elif view in {"fmea_checklist", "regulation_impact", "parameter_elasticity", "flowsheet_profiles",
-                      "balance_closure"}:
+        elif view in {"kpi_preferences", "fmea_checklist", "regulation_impact", "parameter_elasticity",
+                      "flowsheet_profiles", "balance_closure"}:
             allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
             if not allowed:
                 log_cloud_boundary_event(

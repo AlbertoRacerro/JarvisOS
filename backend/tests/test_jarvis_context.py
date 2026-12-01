@@ -97,7 +97,7 @@ def _registry(adapter: StaticAdapter) -> JarvisContextAdapterRegistry:
 
 
 def test_frozen_route_pairs_are_exact_and_legacy_aliases_are_rejected() -> None:
-    assert len(CANONICAL_ROUTE_PAIRS) == 16
+    assert len(CANONICAL_ROUTE_PAIRS) == 17
     for route_id, path in CANONICAL_ROUTE_PAIRS.items():
         descriptor = JarvisRouteDescriptor(route_id=route_id, canonical_path=path)
         assert descriptor.route_id == route_id

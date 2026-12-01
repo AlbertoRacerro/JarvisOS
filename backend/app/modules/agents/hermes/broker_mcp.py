@@ -113,6 +113,7 @@ _KNOWLEDGE_READ_TOOL = {
                     "upstream_levers",
                     "economics_summary",
                     "design_versions",
+                    "kpi_preferences",
                     "version_diff",
                     "version_pareto",
                     "version_similarity",
@@ -338,6 +339,59 @@ _STUDIO_ACT_TOOL = {
         "rationale": {"type": "string", "maxLength": 600}},
         "required": ["grant_id", "base_revision", "actions"], "additionalProperties": False},
 }
+_VERSIONS_READ_TOOL = {
+    "name": "jarvis_versions_read",
+    "description": "Read the current saved KPI preferences and available KPIs for this Design project.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"grant_id": {"type": "string", "maxLength": 128}},
+        "required": ["grant_id"],
+        "additionalProperties": False,
+    },
+}
+_VERSIONS_ACT_TOOL = {
+    "name": "jarvis_versions_act",
+    "description": "Save the Design project's KPI preferences. Copy base_revision from jarvis_versions_read.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "base_revision": {"type": "string", "maxLength": 64},
+            "actions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "op": {"const": "set_kpi_preferences"},
+                        "objectives": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 8,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "kpi": {"type": "string", "minLength": 1, "maxLength": 200},
+                                    "sense": {"type": "string", "enum": ["minimize", "maximize"]},
+                                    "weight": {"type": "number", "minimum": 0},
+                                },
+                                "required": ["kpi", "sense"],
+                                "additionalProperties": False,
+                            },
+                        },
+                        "note": {"type": "string", "maxLength": 200},
+                    },
+                    "required": ["op", "objectives"],
+                    "additionalProperties": False,
+                },
+            },
+            "rationale": {"type": "string", "maxLength": 600},
+        },
+        "required": ["grant_id", "base_revision", "actions"],
+        "additionalProperties": False,
+    },
+}
 _BENCH_READ_TOOL = {
     "name": "jarvis_bench_read",
     "description": "Use to list evaluators or inspect and compare stored bench runs. Prefer bench_run to compute a new result.",
@@ -527,6 +581,7 @@ _CONSULT_READ_TOOL = {
 _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOOL, _KNOWLEDGE_READ_TOOL,
           _PROCESS_READ_TOOL, _PROCESS_ACT_TOOL,
           _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
+          _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
           _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL]

@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.economics.service import get_workspace_economics_response
 from app.modules.engineering.studies import non_dominated
+from app.modules.workspaces import kpi_preferences
 from app.modules.workspaces.version_diff import _collect_simulation_results, _parse_float
 
 MAX_OBJECTIVES = 8
@@ -35,7 +36,7 @@ class ParetoRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     version_ids: list[str] | None = Field(default=None, max_length=200)
-    objectives: list[ParetoObjective] = Field(max_length=200)
+    objectives: list[ParetoObjective] | None = Field(default=None, max_length=200)
 
 
 def _refuse(code: str, reason: str) -> dict[str, Any]:
@@ -71,11 +72,17 @@ def _validate_objectives(objectives: list[dict]) -> dict[str, Any] | None:
     return None
 
 
-def rank_versions(versions: list[dict], objectives: list[dict]) -> dict[str, Any]:
+def rank_versions(
+    versions: list[dict],
+    objectives: list[dict],
+    *,
+    weights_source: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Non-dominated set, per-version dominance evidence and weighted ranking over comparable versions."""
     refusal = _validate_objectives(objectives)
     if refusal is not None:
         return refusal
+    source = weights_source if weights_source is not None else {"kind": "request"}
     objs = [{"kpi": o["kpi"], "sense": o["sense"], "weight": float(o.get("weight", 1.0))} for o in objectives]
 
     # Reference unit per KPI: the most common unit among versions holding a finite value (ties: sorted order).
@@ -165,15 +172,18 @@ def rank_versions(versions: list[dict], objectives: list[dict]) -> dict[str, Any
     rows.sort(key=lambda r: (not r["on_front"], -r["score"], r["label"], r["id"]))
 
     front_labels = [r["label"] for r in rows if r["on_front"]]
-    message = (f"{len(front_labels)} of {len(rows)} versions are on the front: {', '.join(front_labels)}. "
-               f"Best by your weights: {rows[0]['label']}.")
+    if source.get("kind") == "stored":
+        best_phrase = f"Best by your saved weights (rev {source['revision']}): {rows[0]['label']}."
+    else:
+        best_phrase = f"Best by the weights in this request: {rows[0]['label']}."
+    message = f"{len(front_labels)} of {len(rows)} versions are on the front: {', '.join(front_labels)}. {best_phrase}"
     if incomplete:
         message += f" {len(incomplete)} version{'s' if len(incomplete) != 1 else ''} lack a KPI."
     return {
         "status": "ok",
         "message": message,
         "objectives": objs,
-        "weights_source": "request",
+        "weights_source": source,
         "units": {kpi: _unit_label(unit) for kpi, unit in units.items()},
         "front": [r["id"] for r in rows if r["on_front"]],
         "ranking": rows,
@@ -208,7 +218,7 @@ def pareto_for_project(
     connection: sqlite3.Connection,
     project_id: str,
     version_ids: list[str] | None,
-    objectives: list[dict],
+    objectives: list[dict] | None,
 ) -> dict[str, Any]:
     """Collect each version's KPIs and rank them; raises 404 for an unknown project or foreign version."""
     project = connection.execute(
@@ -252,8 +262,25 @@ def pareto_for_project(
 
     if len(rows) > MAX_VERSIONS:
         result = _refuse("too_many_versions", f"At most {MAX_VERSIONS} versions can be compared at once.")
+    elif not objectives:
+        try:
+            saved = kpi_preferences.current(project_id, connection=connection)
+        except kpi_preferences.DesignProjectNotFoundError:
+            saved = None
+        if saved is not None:
+            result = rank_versions(
+                versions,
+                [objective.model_dump() for objective in saved.objectives],
+                weights_source={"kind": "stored", "revision": saved.revision},
+            )
+        else:
+            result = _refuse(
+                "no_objectives",
+                "No KPI preferences are saved for this project and no objectives were given; "
+                "choose KPIs or save preferences first.",
+            )
     else:
-        result = rank_versions(versions, objectives)
+        result = rank_versions(versions, objectives, weights_source={"kind": "request"})
     result["available_kpis"] = available
     result["cost_complete"] = cost_complete
     result["version_count"] = len(rows)

@@ -164,10 +164,11 @@ def test_mcp_protocol_discloses_only_broker_tool() -> None:
         "jarvis_context_preview", "jarvis_retrieval_query", "jarvis_decide", "jarvis_dev_read",
         "jarvis_repo_read", "jarvis_knowledge_read",
         "jarvis_process_read", "jarvis_process_act", "jarvis_bluecad_read", "jarvis_bluecad_act",
-        "jarvis_studio_read", "jarvis_studio_act", "jarvis_bench_read", "jarvis_bench_run",
+        "jarvis_studio_read", "jarvis_studio_act", "jarvis_versions_read", "jarvis_versions_act",
+        "jarvis_bench_read", "jarvis_bench_run",
         "jarvis_python", "jarvis_paper_search", "jarvis_patent_read", "jarvis_browser_page_read", "jarvis_paper_pdf_read",
         "jarvis_turn_plan", "jarvis_consult", "jarvis_consult_read"]
-    for name in ("jarvis_process_read", "jarvis_bluecad_read", "jarvis_studio_read"):
+    for name in ("jarvis_process_read", "jarvis_bluecad_read", "jarvis_studio_read", "jarvis_versions_read"):
         schema = next(tool["inputSchema"] for tool in _TOOLS if tool["name"] == name)
         assert schema["required"] == ["grant_id"]
         assert set(schema["properties"]) == {"grant_id"}
@@ -915,7 +916,8 @@ def test_real_worker_turn_interrupt_relay(tmp_path: Path) -> None:
             "mcp__jarvis__jarvis_decide", "mcp__jarvis__jarvis_dev_read", "mcp__jarvis__jarvis_process_read",
             "mcp__jarvis__jarvis_process_act", "mcp__jarvis__jarvis_bluecad_read",
             "mcp__jarvis__jarvis_bluecad_act", "mcp__jarvis__jarvis_studio_read",
-            "mcp__jarvis__jarvis_studio_act", "memory", "session_search",
+            "mcp__jarvis__jarvis_studio_act", "mcp__jarvis__jarvis_versions_read",
+            "mcp__jarvis__jarvis_versions_act", "memory", "session_search",
         }
         process.stdin.write(json.dumps({"type": "turn", "id": "turn-1", "prompt": "Say hello"}) + "\n")
         process.stdin.flush()

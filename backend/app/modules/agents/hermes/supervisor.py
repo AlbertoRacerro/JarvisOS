@@ -74,6 +74,7 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_process_read", "mcp__jarvis__jarvis_process_act",
                                   "mcp__jarvis__jarvis_bluecad_read", "mcp__jarvis__jarvis_bluecad_act",
                                   "mcp__jarvis__jarvis_studio_read", "mcp__jarvis__jarvis_studio_act",
+                                  "mcp__jarvis__jarvis_versions_read", "mcp__jarvis__jarvis_versions_act",
                                   "mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run",
                                   "mcp__jarvis__jarvis_python",
                                   "mcp__jarvis__paper_search", "mcp__jarvis__jarvis_paper_search",
@@ -126,6 +127,14 @@ _HERMES_STUDIO_READ_CAPABILITY = JarvisCapabilityDescriptor(
 _HERMES_STUDIO_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.studio_act", route_id="ai-threads", action_class="PROPOSE",
     label="Propose a Studio draft",
+)
+_HERMES_VERSIONS_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.versions_read", route_id="ai-threads", action_class="READ",
+    label="Read the Design project's saved KPI preferences and available KPIs",
+)
+_HERMES_VERSIONS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.versions_act", route_id="ai-threads", action_class="PROPOSE",
+    label="Save or update the Design project's KPI preferences",
 )
 _HERMES_BENCH_READ_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.bench_read", route_id="ai-threads", action_class="READ",
@@ -202,6 +211,8 @@ _TOOL_CAPABILITIES = {
     "jarvis_bluecad_act": "jarvis.bluecad_act",
     "jarvis_studio_read": "jarvis.studio_read",
     "jarvis_studio_act": "jarvis.studio_act",
+    "jarvis_versions_read": "jarvis.versions_read",
+    "jarvis_versions_act": "jarvis.versions_act",
     "jarvis_bench_read": "jarvis.bench_read",
     "jarvis_bench_run": "jarvis.bench_run",
     "jarvis_python": "jarvis.calc_run",
@@ -209,7 +220,8 @@ _TOOL_CAPABILITIES = {
 for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABILITY,
                     _HERMES_BLUECAD_READ_CAPABILITY,
                     _HERMES_BLUECAD_ACT_CAPABILITY, _HERMES_STUDIO_READ_CAPABILITY,
-                    _HERMES_STUDIO_ACT_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
+                    _HERMES_STUDIO_ACT_CAPABILITY, _HERMES_VERSIONS_READ_CAPABILITY,
+                    _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
                     _HERMES_DEV_READ_CAPABILITY, _HERMES_REPO_READ_CAPABILITY,
                     _HERMES_KNOWLEDGE_READ_CAPABILITY,
                     _HERMES_PAPER_SEARCH_CAPABILITY,
@@ -852,7 +864,8 @@ def dispatch_tool(
                         error = "invalid_arguments"
                 elif call.capability_id in {"jarvis.process_read", "jarvis.process_act",
                                             "jarvis.bluecad_read", "jarvis.bluecad_act",
-                                            "jarvis.studio_read", "jarvis.studio_act"}:
+                                            "jarvis.studio_read", "jarvis.studio_act",
+                                            "jarvis.versions_read", "jarvis.versions_act"}:
                     result, error = _workspace_action_tool(call, scope.workspace_id, error, interaction_id,
                                                            grant.constraints)
                 elif call.capability_id in {"jarvis.bench_read", "jarvis.bench_run"}:
@@ -950,7 +963,7 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
         if ((constraints or {}).get("surface") != expected_surface
                 or (constraints or {}).get("route_id") != f"design-{expected_surface}"):
             return None, "surface_scope_denied"
-        if call.capability_id in {"jarvis.process_read", "jarvis.bluecad_read", "jarvis.studio_read"}:
+        if call.capability_id in {"jarvis.process_read", "jarvis.bluecad_read", "jarvis.studio_read", "jarvis.versions_read"}:
             brief = service.surface_brief(workspace_id, _surface_ref_from_constraints(constraints or {}))
             if brief.surface != expected_surface or any(
                 brief.model_dump(mode="json").get(key) != expected

@@ -10,7 +10,7 @@ export type SurfaceRef = {
 };
 
 export type SurfaceBrief = {
-  surface: "process" | "bluecad" | "studio" | "none";
+  surface: "process" | "bluecad" | "studio" | "versions" | "none";
   route_id: string;
   workspace_id: string;
   base_revision: string | null;
@@ -29,7 +29,7 @@ export type ChangeLine = { label: string; before: string | null; after: string |
 export type ActionOutcome = {
   action_id: string;
   workspace_id: string;
-  surface: "process" | "bluecad" | "studio";
+  surface: "process" | "bluecad" | "studio" | "versions";
   state: "applied" | "proposed" | "refused" | "stale" | "dismissed" | "undone";
   tier: "immediate" | "confirm" | "none";
   summary: string;

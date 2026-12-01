@@ -40,8 +40,10 @@ SCHEMA_ZONE_C_QUERY_HISTORY_MIGRATION_ID = "0039_zone_c_query_history"
 SCHEMA_ZONE_C_QUERY_HISTORY_MIGRATION_NAME = "Zone-C query history for mosaic and leak prevention"
 SCHEMA_CONSULT_FEEDBACK_MIGRATION_ID = "0040_consult_feedback"
 SCHEMA_CONSULT_FEEDBACK_MIGRATION_NAME = "Consult maintainer accept and reject feedback ledger"
-CURRENT_SCHEMA_MIGRATION_ID = "0040_consult_feedback"
-CURRENT_SCHEMA_MIGRATION_NAME = "Consult maintainer accept and reject feedback ledger"
+SCHEMA_DESIGN_KPI_PREFERENCES_MIGRATION_ID = "0041_design_kpi_preferences"
+SCHEMA_DESIGN_KPI_PREFERENCES_MIGRATION_NAME = "Design project KPI preferences and revision history"
+CURRENT_SCHEMA_MIGRATION_ID = SCHEMA_DESIGN_KPI_PREFERENCES_MIGRATION_ID
+CURRENT_SCHEMA_MIGRATION_NAME = SCHEMA_DESIGN_KPI_PREFERENCES_MIGRATION_NAME
 
 SCHEMA_MIGRATION_RECORDS = [
     {
@@ -127,6 +129,11 @@ SCHEMA_MIGRATION_RECORDS = [
     {
         "migration_id": SCHEMA_DECISION_CASE_VERDICT_MIGRATION_ID,
         "name": SCHEMA_DECISION_CASE_VERDICT_MIGRATION_NAME,
+        "checksum": None,
+    },
+    {
+        "migration_id": SCHEMA_DESIGN_KPI_PREFERENCES_MIGRATION_ID,
+        "name": SCHEMA_DESIGN_KPI_PREFERENCES_MIGRATION_NAME,
         "checksum": None,
     },
 ]
@@ -690,6 +697,22 @@ SCHEMA_STATEMENTS = [
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS design_kpi_preferences (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK (revision >= 1),
+        objectives_json TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        origin TEXT NOT NULL CHECK (origin IN ('user', 'chat')),
+        note TEXT,
+        restored_from_revision INTEGER,
+        action_id TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (project_id) REFERENCES workspaces(id),
+        UNIQUE (project_id, revision)
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS case_verdicts (
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL,
@@ -828,5 +851,6 @@ SCHEMA_INDEX_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_freshness_marks_invalidation_ref ON freshness_marks(invalidation_id, record_ref)",
     "CREATE INDEX IF NOT EXISTS idx_freshness_invalidations_workspace_created ON freshness_invalidations(workspace_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_design_questions_workspace ON design_questions(workspace_id)",
+    "CREATE INDEX IF NOT EXISTS idx_design_kpi_preferences_project_revision ON design_kpi_preferences(project_id, revision DESC)",
     "CREATE INDEX IF NOT EXISTS idx_case_verdicts_workspace ON case_verdicts(workspace_id)",
 ]
