@@ -27,6 +27,7 @@ from app.modules.flowsheet.freshness import (
     preview_change_impact_from_connection,
 )
 from app.modules.flowsheet.service import FlowsheetError
+from app.modules.workspaces.evidence_distance import evidence_distance_for_version
 from app.modules.workspaces.version_diff import diff_design_versions
 from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
 from app.modules.workspaces.version_similarity import SimilarityRequest, compare_versions
@@ -47,6 +48,7 @@ _ALLOWED_VIEWS = frozenset({
     "version_diff",
     "version_pareto",
     "version_similarity",
+    "evidence_distance",
 })
 
 _VIEW_ALLOWED_KEYS = {
@@ -65,6 +67,7 @@ _VIEW_ALLOWED_KEYS = {
     "version_diff": {"view", "workspace_id", "base_version_id", "target_version_id"},
     "version_pareto": {"view", "workspace_id", "version_ids", "objectives"},
     "version_similarity": {"view", "workspace_id", "reference_version_id", "candidate_version_id", "tolerance"},
+    "evidence_distance": {"view", "workspace_id", "version_id"},
 }
 
 _VIEW_LIMIT_BOUNDS = {
@@ -1178,6 +1181,14 @@ def dispatch_knowledge_read_tool(
         except ValidationError:
             return None, "invalid_arguments"
 
+    evidence_version_id: str | None = None
+    if view == "evidence_distance" and "version_id" in raw_args:
+        v_arg = raw_args["version_id"]
+        if v_arg is not None:
+            if not isinstance(v_arg, str) or not v_arg.strip():
+                return None, "invalid_arguments"
+            evidence_version_id = v_arg.strip()
+
     home_str = str(Path.home())
 
     with open_sqlite_connection(read_only=True) as connection:
@@ -1260,6 +1271,19 @@ def dispatch_knowledge_read_tool(
             result["view"] = "version_similarity"
             result["workspace_id"] = target_workspace
             result["truncated"] = False
+        elif view == "evidence_distance":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            try:
+                result = evidence_distance_for_version(connection, resolved_proj, evidence_version_id)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return None, "not_found"
+                return None, default_error
+            result["view"] = "evidence_distance"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
         elif view == "change_impact":
             assert node_ref is not None
             try:
@@ -1304,7 +1328,8 @@ def dispatch_knowledge_read_tool(
         else:
             return None, "unknown_view"
 
-    if view in {"table_counts", "economics_summary", "version_diff", "version_pareto", "version_similarity"}:
+    if view in {"table_counts", "economics_summary", "version_diff", "version_pareto", "version_similarity",
+                "evidence_distance"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -1355,18 +1380,23 @@ def dispatch_knowledge_read_tool(
                     reason_code=reason_code,
                     workspace_id=target_workspace,
                 )
-        elif view == "economics_summary":
-            econ_list_keys = (
-                "capex_breakdown",
-                "opex_breakdown",
-                "capex_hotspots",
-                "opex_hotspots",
-                "opex_subcategory_hotspots",
-                "annualized_hotspots",
-                "missing_items",
+        elif view in {"economics_summary", "evidence_distance"}:
+            list_keys: tuple[str, ...] = (
+                ("units", "invalid_parameters")
+                if view == "evidence_distance"
+                else (
+                    "capex_breakdown",
+                    "opex_breakdown",
+                    "capex_hotspots",
+                    "opex_hotspots",
+                    "opex_subcategory_hotspots",
+                    "annualized_hotspots",
+                    "missing_items",
+                )
             )
+            text_keys = ("message", "version_label") if view == "evidence_distance" else ("headline", "hotspot_summary")
             withheld_count = 0
-            for list_key in econ_list_keys:
+            for list_key in list_keys:
                 if not isinstance(scrubbed.get(list_key), list):
                     continue
                 raw_list = result.get(list_key, []) if isinstance(result, dict) else []
@@ -1386,7 +1416,7 @@ def dispatch_knowledge_read_tool(
                     else:
                         withheld_count += 1
                 scrubbed[list_key] = kept_list
-            for text_key in ("headline", "hotspot_summary"):
+            for text_key in text_keys:
                 raw_text = result.get(text_key) if isinstance(result, dict) else None
                 cur_text = scrubbed.get(text_key)
                 if isinstance(cur_text, str):

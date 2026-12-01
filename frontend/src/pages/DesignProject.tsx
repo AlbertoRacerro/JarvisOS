@@ -29,6 +29,7 @@ import NumericInput from "../components/ui/NumericInput";
 import DesignComponentTree, { componentNodeStatus, type DesignNode } from "../components/design/DesignComponentTree";
 import { cfdNodeStatus, type CfdOwnerRead, type NodeBadge } from "../components/design/designNodeStatus";
 import { DesignStatus, Empty } from "../components/design/DesignStatus";
+import EvidenceDistance from "../components/design/EvidenceDistance";
 import VersionSimilarity from "../components/design/VersionSimilarity";
 import { readableKey, readableProse } from "../components/design/designText";
 import { libraryLabel } from "../components/design/libraryLabel";
@@ -417,6 +418,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
       </form>
       <VersionPareto projectId={projectId} />
       {versions && versions.versions.length > 1 ? <VersionSimilarity projectId={projectId} versions={versions.versions} activeVersionId={versions.active_version_id} /> : null}
+      {versions && versions.versions.length > 0 ? <EvidenceDistance projectId={projectId} versions={versions.versions} activeVersionId={versions.active_version_id} /> : null}
     </details>
   </aside>;
 

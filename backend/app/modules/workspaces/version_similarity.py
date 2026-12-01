@@ -32,11 +32,10 @@ def _label(unit: dict[str, Any]) -> str:
     return f"{unit['draft_name']}:{unit['unit_tag']}" if unit["draft_name"] else str(unit["unit_tag"])
 
 
-def _groups(workspace_id: str) -> tuple[dict[tuple[str, str], dict[str, Any]], list[dict[str, Any]]]:
-    """Groups per T1 unit key, and the units that could not be evaluated with their reason."""
+def _groups_from_units(units: dict[tuple[str, str], dict[str, Any]]) -> tuple[dict[tuple[str, str], dict[str, Any]], list[dict[str, Any]]]:
+    """Evaluate dimensionless groups per T1 unit dict, separating invalid units."""
     groups: dict[tuple[str, str], dict[str, Any]] = {}
     invalid: list[dict[str, Any]] = []
-    units = _collect_draft_units(workspace_id)
     for key in sorted(units):
         unit = units[key]
         if unit["unit_type"] != UNIT_TYPE:
@@ -48,6 +47,11 @@ def _groups(workspace_id: str) -> tuple[dict[tuple[str, str], dict[str, Any]], l
         except PbrFailure as failure:
             invalid.append({"unit": _label(unit), "reason": str(failure), "fields": failure.detail.get("fields", [])})
     return groups, invalid
+
+
+def _groups(workspace_id: str) -> tuple[dict[tuple[str, str], dict[str, Any]], list[dict[str, Any]]]:
+    """Groups per T1 unit key, and the units that could not be evaluated with their reason."""
+    return _groups_from_units(_collect_draft_units(workspace_id))
 
 
 def compare_versions(connection: sqlite3.Connection, project_id: str, request: SimilarityRequest) -> dict[str, Any]:

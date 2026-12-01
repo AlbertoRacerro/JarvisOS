@@ -1,4 +1,4 @@
-purpose = "Workspaces (create, archive, restore, rename), design versions (diff, Pareto ranking, scale similarity) and design components; seeds the default workspace."
+purpose = "Workspaces (create, archive, restore, rename), design versions (diff, Pareto ranking, scale similarity, evidence distance) and design components; seeds the default workspace."
 status = "live"
-entrypoints = ["/workspaces", "/workspaces/{id}/design-versions", "service.py", "version_diff.py", "version_pareto.py", "version_similarity.py"]
+entrypoints = ["/workspaces", "/workspaces/{id}/design-versions", "service.py", "version_diff.py", "version_pareto.py", "version_similarity.py", "evidence_distance.py"]
 owner = "maintainer"
