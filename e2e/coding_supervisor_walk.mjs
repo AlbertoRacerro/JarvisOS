@@ -214,11 +214,15 @@ try {
   // 6. Spec 403: open Capability Provenance tracer, submit a query, and verify verdict + summary render
   const provenanceDetails = page.locator("[data-capability-provenance]");
   await provenanceDetails.getByText("Traccia origine funzionalità").click();
-  await provenanceDetails.getByLabel("Cerca funzionalità o spec").fill("runtime-estimate");
+  const provenanceInput = provenanceDetails.getByLabel("Cerca funzionalità o spec");
+  await provenanceInput.fill("runtime-estimate");
+  assert(await provenanceDetails.getByRole("button", { name: "Traccia", exact: true }).isEnabled(), "Traccia button is not enabled");
   const provenanceResponsePromise = page.waitForResponse(
     (resp) => resp.url().includes("/api/coding/capability-provenance") && resp.request().method() === "GET",
   );
-  await provenanceDetails.getByRole("button", { name: "Traccia", exact: true }).click();
+  // The floating Bubu launcher sits over the bottom-right corner where this last panel's button lands, so the
+  // walk submits the form from the visible search field with Enter, as a keyboard user would.
+  await provenanceInput.press("Enter");
   const provenanceResponse = await provenanceResponsePromise;
   assert(provenanceResponse.status() === 200, `expected 200 from capability-provenance, got ${provenanceResponse.status()}`);
   await provenanceDetails.locator("[data-provenance-verdict]").waitFor();
