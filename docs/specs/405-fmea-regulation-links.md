@@ -22,15 +22,21 @@ Directive L20261127191802-5834, item 31 (failure-mode and regulation links per c
   - No module owns per-component FMEA failure-mode checklists or regulation-to-component/decision impact lookup.
 - External: standard FMEA failure-mode checklists for generic chemical/mechanical component types (pipe, pump, vessel, heat exchanger, valve, joint/fitting, sensor, structure) are small, static, textbook tables (~40 rows). Adding a third-party reliability/FMEA package would add a dependency without providing Jarvis workspace/flowsheet/regulation linking. No dependency is added.
 
-## Code facts checked at `f3be7fa5`
+## Code facts checked at `1c55f7ed`
 
-- `backend/app/modules/modeling/models.py` line 12: `RequirementBasisKind` includes `"standard_regulation"`.
-- `backend/app/core/schema.py` lines 171–203 and 312–323: `design_components`, `design_component_units`, `design_component_geometry`, and `requirements` tables exist with `workspace_id`, `basis_kind`, `status`, `statement`, `rationale`, `notes`.
-- `backend/app/modules/workspaces/design_components.py` lines 53–56, 370: `router` has prefix `/workspaces/{project_id}/design-versions/{version_id}/components`.
-- `backend/app/modules/workspaces/design_versions.py` lines 142–239: version-level routes live under `/workspaces/{project_id}/design-versions`.
-- `backend/app/modules/flowsheet/freshness.py` line 541: `preview_change_impact_from_connection` collects `affected_decisions` from `flowsheet_edges`.
-- `backend/app/modules/agents/hermes/knowledge_read_tool.py` lines 33–65: `_ALLOWED_VIEWS` and `_VIEW_ALLOWED_KEYS` register read-only views.
-- `frontend/src/pages/DesignProject.tsx` lines 515–627: `#design-pane-inspector` renders component details and folds for the selected `ComponentRead`.
+- `backend/app/modules/modeling/models.py::RequirementBasisKind` includes `"standard_regulation"`;
+  `backend/app/modules/modeling/models.py::DecisionRead` carries `status` and `basis_lifecycle_state`.
+- `backend/app/core/schema.py` defines the `design_components`, `design_component_units`, `design_component_geometry`
+  and `requirements` tables (`workspace_id`, `basis_kind`, `status`, `statement`, `rationale`, `notes`).
+- `backend/app/modules/workspaces/design_components.py::router` has prefix
+  `/workspaces/{project_id}/design-versions/{version_id}/components`.
+- `backend/app/modules/workspaces/design_versions.py::router` has prefix `/workspaces/{project_id}/design-versions`.
+- `backend/app/modules/flowsheet/freshness.py::preview_change_impact_from_connection` collects `affected_decisions` from
+  `flowsheet_edges`; `backend/app/modules/flowsheet/service.py::build_flowsheet_graph_from_connection` builds the graph.
+- `backend/app/modules/agents/hermes/knowledge_read_tool.py::_ALLOWED_VIEWS` and
+  `backend/app/modules/agents/hermes/knowledge_read_tool.py::_VIEW_ALLOWED_KEYS` register read-only views.
+- `frontend/src/pages/DesignProject.tsx` renders `#design-pane-inspector` with component details and folds for the
+  selected `ComponentRead`.
 
 ## Scope
 
