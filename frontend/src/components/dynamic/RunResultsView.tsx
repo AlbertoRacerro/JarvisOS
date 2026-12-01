@@ -285,6 +285,14 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
   const chipRows = chips(manifest, run);
   const cards = kpis(manifest, overview);
   const actionEvents = (manifest?.event_log ?? []).filter((entry) => entry.type === "actions");
+  const aggregateBalances = manifest?.balances?.aggregate ?? {};
+  const failedAggregateKeys = Object.entries(aggregateBalances)
+    .filter(([, row]) => row.residual_rel > 1e-3 && row.residual_abs_kg > 1e-9)
+    .map(([key]) => key);
+  const hasOpenActionEvent = actionEvents.some(
+    (entry) => (entry.balance as { closed?: boolean } | undefined)?.closed === false,
+  );
+  const dynamicBalanceFlagged = failedAggregateKeys.length > 0 || hasOpenActionEvent;
   const partial = run.status !== "succeeded" && terminal;
   const groups = groupChannelsByUnit(units);
   const campaign = manifest?.campaign?.loops ?? {};
@@ -302,6 +310,13 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
     {!terminal ? <p role="status">The run is {run.status}{typeof run.progress === "number" ? ` (${Math.round(run.progress * 100)} %)` : ""}. Results appear when it settles.</p> : null}
 
     <ul className="dyn-chips" aria-label="Run checks">{chipRows.map((chip) => <li key={chip.id} className={`dyn-chip dyn-chip--${chip.tone}`} data-chip={chip.id}><strong>{chip.label}:</strong> {chip.text}</li>)}</ul>
+    {dynamicBalanceFlagged ? (
+      <div role="alert" className="dyn-warning" data-testid="dynamic-balance-closure-banner">
+        <strong>Bilancio non chiuso — verificare prima di usare i risultati.</strong>{" "}
+        {failedAggregateKeys.length ? `Residui oltre tolleranza su: ${failedAggregateKeys.join(", ")}.` : ""}
+        {hasOpenActionEvent ? " Almeno un evento di azione presenta bilancio aperto." : ""}
+      </div>
+    ) : null}
     <h5>Key figures</h5>
     <ul className="dyn-kpis" aria-label="Key figures">{cards.map((card) => <li key={card.id} data-kpi={card.id} className={card.value === null ? "is-missing" : ""}><span>{card.label}</span><strong>{fmtKpi(card)}</strong></li>)}</ul>
     {overview && overview.stride > 1 ? <p className="dyn-hint">Mean biomass is computed from the {overview.returned_points} sampled points of {overview.total_points}.</p> : null}

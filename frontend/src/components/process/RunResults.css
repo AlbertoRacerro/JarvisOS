@@ -77,3 +77,13 @@
 .draft-setup-drawer:focus-visible { outline: 2px solid var(--color-status-info-text); outline-offset: 1px; }
 .draft-setup-drawer header { display: flex; justify-content: space-between; align-items: center; }
 .draft-setup-drawer header h3 { margin: 0; font-size: 13px; }
+
+.balance-closure-alert {
+  padding: 8px 10px;
+  border: 1px solid var(--color-status-danger-border, #c94a4a);
+  border-radius: 6px;
+  background: var(--color-status-danger-bg, #fff0f0);
+  color: var(--color-status-danger-text, #8a1f1f);
+  font-size: 12px;
+}
+.balance-closure-alert p { margin: 4px 0 0; }

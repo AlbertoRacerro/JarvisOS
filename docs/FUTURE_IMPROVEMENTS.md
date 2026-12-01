@@ -288,3 +288,11 @@ Each entry must contain:
 - **Disposition:** PARK / non-blocking. Per-surface layout memory and dock/splitter persistence extensions are outside spec 408 and need their own bounded UI specification if desired.
 - **Expected benefit:** remember operator-preferred split proportions per workspace surface (including analysis dock sizing) without disturbing the shared shell defaults.
 - **Likely surface:** `frontend/src/components/shell/panelWidths.ts`, `frontend/src/components/shell/AnalysisDock.tsx`, and `frontend/src/components/Layout.tsx`.
+
+### F40 — Automatic data reconciliation and custom molecular formula registries — PARK
+
+- **Origin:** spec 409 (BALANCE-CLOSURE-1) binding non-goals, 2026-12-01.
+- **Observation:** `balance_closure.py` performs deterministic read-only mass, species, elemental (using standard IUPAC molar masses for recognized process compounds), and energy closure checks, flagging unclosed results before anyone reads them. Automatic least-squares data reconciliation/adjustment of unclosed streams and user-defined molecular formula registries for arbitrary proprietary compounds are out of scope.
+- **Disposition:** PARK / non-blocking until dedicated reconciliation and compound-formula registry contracts are accepted.
+- **Expected benefit:** support plant data reconciliation workflows and elemental closure checks on custom proprietary compounds.
+- **Likely surface:** `backend/app/modules/process_stack/balance_closure.py` and workspace compound/pack metadata.
