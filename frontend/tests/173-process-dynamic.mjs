@@ -427,4 +427,19 @@ assert.match(read(dir + "dynamicApi.ts"), /cause instanceof StudioApiError \|\| 
   assert.doesNotMatch(results, /<details className="dyn-residuals"[^>]*\bopen\b/);
   assert.match(read(dir + "dynamicApi.ts"), /residual-analysis`, "POST"/);
 }
+// Spec 397: channel-specific noise lines and the collapsed discriminating-experiment section.
+{
+  assert.deepEqual(L.parseNoiseRows("PBR_X,0.02,0.05\nPBR_N,0").noise, { PBR_X: { abs: 0.02, rel: 0.05 }, PBR_N: { abs: 0 } });
+  assert.equal(L.parseNoiseRows("").error, null);
+  for (const bad of ["PBR_X", ",1", "PBR_X,-1", "PBR_X,1,", "PBR_X,1,1.1", "PBR_X,1\nPBR_X,2"]) {
+    assert.match(L.parseNoiseRows(bad).error ?? "", /^Line \d+/, bad);
+  }
+  const results = read(dir + "RunResultsView.tsx");
+  assert.ok(results.includes("Esperimento discriminante"));
+  assert.ok(results.includes("Trova la misura"));
+  assert.ok(results.includes("data-discriminating-message") && results.includes('aria-label="Measurement candidates"'));
+  assert.match(results, /<details className="dyn-discriminating"/);
+  assert.doesNotMatch(results, /<details className="dyn-discriminating"[^>]*\bopen\b/);
+  assert.match(read(dir + "dynamicApi.ts"), /hypotheses\/discriminate`, "POST"/);
+}
 console.log("173 Process dynamic studio frontend ok");

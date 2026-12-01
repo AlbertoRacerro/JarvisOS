@@ -84,6 +84,8 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 def _record(workspace_id: str, job_id: str) -> tuple[Path, dict[str, Any]]:
     directory = _job_dir(workspace_id, job_id)
+    if not (directory / "job.json").is_file():
+        raise DynamicJobError("job_not_found", "Dynamic run was not found")
     record = _read_json(directory / "job.json")
     if record.get("workspace_id") != workspace_id:
         raise DynamicJobError("job_not_found", "Dynamic run was not found")

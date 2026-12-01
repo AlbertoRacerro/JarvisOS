@@ -615,6 +615,44 @@ export type ResidualDriver = { driver: string; spearman_rho: number | null; bins
 export type ResidualSummary = { n_used: number; n_dropped_outside: number; n_dropped_nonfinite: number; bias: number; rmse: number; mae: number; relative_bias: number | null; lag1_autocorrelation: number | null };
 export type ResidualResult = { job_id: string; channel: string; unit: string | null; status: "ok"; summary: ResidualSummary; drivers: ResidualDriver[]; flagged: string[]; message: string };
 
+// ------------------------------------------------------------------ discriminating experiment (spec 397)
+
+export type ChannelNoise = { abs?: number; rel?: number };
+export type HypothesisRun = { job_id: string; label?: string };
+export type DiscriminatingPair = { run_a: string; run_b: string; channel: string | null; t_s: number | null; separation: number; separable: boolean };
+export type DiscriminatingValue = { label: string; job_id?: string; value: number };
+export type DiscriminatingCandidate = {
+  channel: string; t_s: number; elapsed_h: number; clock_h: number; values: DiscriminatingValue[];
+  sigma: number; noise_assumed: boolean; score: number;
+  pairs: { run_a: string; run_b: string; separation: number }[];
+};
+export type DiscriminatingRanking = {
+  status: "ok"; candidates: DiscriminatingCandidate[]; pairs: DiscriminatingPair[];
+  verdict: string; repeats_needed: number | null; message: string;
+};
+export type DiscriminateResult = {
+  status: "ok";
+  runs: { job_id: string; label: string; scenario_id: string; draft_revision: string | null; differing_units: string[] }[];
+  units: Record<string, string | null>;
+  ranking: DiscriminatingRanking;
+};
+export function parseNoiseRows(text: string): { noise: Record<string, ChannelNoise>; error: string | null } {
+  const noise: Record<string, ChannelNoise> = {};
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
+  for (let index = 0; index < lines.length; index += 1) {
+    const fields = lines[index]!.split(",").map((field) => field.trim());
+    const abs = fields.length >= 2 && fields[1] !== "" ? Number(fields[1]) : NaN;
+    const rel = fields.length === 3 && fields[2] !== "" ? Number(fields[2]) : undefined;
+    if (!fields[0] || (fields.length !== 2 && fields.length !== 3) || !Number.isFinite(abs) || abs < 0
+      || (fields.length === 3 && (fields[2] === "" || rel === undefined || !Number.isFinite(rel) || rel < 0 || rel > 1))) {
+      return { noise: {}, error: `Line ${index + 1} must be "channel,abs[,rel]" with non-negative numbers.` };
+    }
+    if (Object.prototype.hasOwnProperty.call(noise, fields[0])) return { noise: {}, error: `Line ${index + 1} repeats channel "${fields[0]}".` };
+    noise[fields[0]] = rel === undefined ? { abs } : { abs, rel };
+  }
+  return { noise, error: null };
+}
+
 // ------------------------------------------------------------------ series paging and CSV (decision 13)
 
 export type SeriesFetch = (query: { channels: string[]; start_s?: number; end_s?: number; max_points: number }) => Promise<SeriesData>;

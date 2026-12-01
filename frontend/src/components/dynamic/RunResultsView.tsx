@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import NumericInput from "../ui/NumericInput";
 import { KPI_COLUMNS } from "../studio/procedureLogic";
-import { analyseResiduals, exportRunRows, failureText, getDynamicManifest, getDynamicSeries } from "./dynamicApi";
+import { analyseResiduals, discriminateHypotheses, exportRunRows, failureText, getDynamicManifest, getDynamicSeries, listDynamicRuns } from "./dynamicApi";
 import {
-  buildCsv, channelLabel, chips, defaultChannels, ExportRefused, fmtKpi, fmtNum, groupChannelsByUnit, isTerminal, kpis, parseMeasuredRows, provenanceRows, SNAPSHOT_CAVEAT, staleness,
-  type DynRun, type LinkInfo, type Manifest, type ResidualResult, type SeriesData,
+  buildCsv, channelLabel, chips, defaultChannels, ExportRefused, fmtKpi, fmtNum, groupChannelsByUnit, isTerminal, kpis, parseMeasuredRows, parseNoiseRows, provenanceRows, SNAPSHOT_CAVEAT, staleness,
+  type DiscriminateResult, type DynRun, type LinkInfo, type Manifest, type ResidualResult, type SeriesData,
 } from "./dynamicLogic";
 import { Refusal, SimulationNotice } from "./SimulationNotice";
 import { SyncCharts } from "./SyncCharts";
@@ -12,6 +12,10 @@ import { SyncCharts } from "./SyncCharts";
 // Spec 173 decisions 9-13 and 15: the single results view. The Dynamic panel and the 191 test bench both render a run through it.
 type Problem = { code: string | null; message: string } | null;
 type Range = [number, number];
+const clockLabel = (hours: number) => {
+  const minutes = Math.round(hours * 60) % 1440;
+  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+};
 
 export type RunResultsViewProps = {
   workspaceId: string; draftId: string; run: DynRun; headSeq: number; link?: LinkInfo | null; onRerun?: () => void;
@@ -54,6 +58,72 @@ function ResidualSection({ workspaceId, draftId, jobId, units }: { workspaceId: 
           <td>{row.bins.map((bin) => `${bin.label}: ${bin.mean_residual === null ? "n/a" : fmtNum(bin.mean_residual)}${bin.driver_min === null ? "" : ` (${fmtNum(bin.driver_min)} to ${fmtNum(bin.driver_max)})`}`).join(" · ")}</td>
           <td>{row.flagged ? `yes · ${row.hint ?? ""}` : "no"}</td></tr>)}</tbody></table></div>
       <p className="dyn-hint">A screening aid on the sampled rows: it says where to check, not that the model is wrong.</p></div> : null}
+  </details>;
+}
+
+function DiscriminatingSection({ workspaceId, draftId, run, units }: { workspaceId: string; draftId: string; run: DynRun; units: Record<string, string> }) {
+  const [available, setAvailable] = useState<DynRun[] | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [labels, setLabels] = useState<Record<string, string>>({});
+  const [defaultPercent, setDefaultPercent] = useState("5");
+  const [noiseText, setNoiseText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<DiscriminateResult | null>(null);
+  const [problem, setProblem] = useState<Problem>(null);
+  const others = (available ?? []).filter((item) => item.status === "succeeded" && item.job_id !== run.job_id);
+  useEffect(() => {
+    let alive = true;
+    void listDynamicRuns(workspaceId, draftId, 100).then((rows) => { if (alive) setAvailable(rows); })
+      .catch((cause) => { if (alive) setProblem(failureText(cause)); });
+    return () => { alive = false; };
+  }, [workspaceId, draftId]);
+  const compare = async () => {
+    const percent = Number(defaultPercent);
+    const parsedNoise = parseNoiseRows(noiseText);
+    setResult(null);
+    if (!defaultPercent.trim() || !Number.isFinite(percent) || percent < 0 || percent > 100) {
+      setProblem({ code: "invalid_default_noise", message: "Default relative noise must be a percentage between 0 and 100." }); return;
+    }
+    if (parsedNoise.error) { setProblem({ code: "invalid_noise_rows", message: parsedNoise.error }); return; }
+    setBusy(true); setProblem(null);
+    try {
+      const hypotheses = [run, ...others.filter((item) => selected.includes(item.job_id))];
+      setResult(await discriminateHypotheses(workspaceId, draftId, {
+        runs: hypotheses.map((item) => ({ job_id: item.job_id, label: labels[item.job_id]?.trim() || undefined })),
+        noise: parsedNoise.noise, default_rel: percent / 100, utc_offset_hours: 0,
+      }));
+    } catch (cause) { setProblem(failureText(cause)); }
+    finally { setBusy(false); }
+  };
+  return <details className="dyn-discriminating" data-discriminating><summary>Esperimento discriminante</summary>
+    <p className="dyn-hint">Choose succeeded runs of this draft. The default relative noise is a percentage; channel noise uses absolute values in the channel unit and relative fractions from 0 to 1.</p>
+    <label>Label for this run (optional) <input value={labels[run.job_id] ?? ""} onChange={(event) => setLabels({ ...labels, [run.job_id]: event.target.value })} /></label>
+    {available === null ? <p role="status">Loading succeeded runs…</p> : others.length ? <fieldset>
+      <legend>Other succeeded runs</legend>
+      {others.map((item) => <div key={item.job_id}>
+        <label><input type="checkbox" checked={selected.includes(item.job_id)} aria-label={`Compare run ${item.job_id.slice(0, 8)}`}
+          onChange={(event) => setSelected(event.target.checked ? [...selected, item.job_id] : selected.filter((id) => id !== item.job_id))} />
+          {item.scenario_id} · {item.job_id.slice(0, 8)}</label>
+        <label>Label (optional) <input value={labels[item.job_id] ?? ""} onChange={(event) => setLabels({ ...labels, [item.job_id]: event.target.value })} /></label>
+      </div>)}
+    </fieldset> : <p className="dyn-hint">No other succeeded runs are available in this draft.</p>}
+    <label>Default relative noise [%] <NumericInput min={0} max={100} value={defaultPercent} onValueChange={setDefaultPercent} aria-label="Default relative noise percent" /></label>
+    <label>Channel noise (channel,abs[,rel]) <textarea value={noiseText} rows={4} onChange={(event) => setNoiseText(event.target.value)} aria-label="Channel noise" placeholder={"PBR_X,0.02,0.05"} /></label>
+    <button type="button" onClick={() => void compare()} disabled={busy || selected.length === 0 || available === null}>Trova la misura</button>
+    {problem ? <Refusal code={problem.code} message={problem.message} /> : null}
+    {result ? <div data-discriminating-result>
+      <p role="status" data-discriminating-message><strong>{result.ranking.message}</strong></p>
+      <p data-discriminating-verdict>Verdict: {result.ranking.verdict} · repeats needed: {result.ranking.repeats_needed ?? "not required"}.</p>
+      <div className="dyn-table-scroll"><table aria-label="Measurement candidates"><thead><tr><th scope="col">Channel</th><th scope="col">Time [elapsed / clock UTC]</th>
+        {result.runs.map((item) => <th scope="col" key={item.job_id}>{item.label}</th>)}<th scope="col">σ</th><th scope="col">Score</th></tr></thead>
+        <tbody>{result.ranking.candidates.map((candidate) => <tr key={candidate.channel} data-candidate={candidate.channel}>
+          <td>{channelLabel(candidate.channel, result.units[candidate.channel] ?? units[candidate.channel])}</td><td>{fmtNum(candidate.elapsed_h)} h · {clockLabel(candidate.clock_h)}</td>
+          {result.runs.map((item) => <td key={item.job_id}>{fmtNum(candidate.values.find((value) => value.job_id === item.job_id)?.value ?? null)}</td>)}
+          <td>{fmtNum(candidate.sigma)}</td><td>{fmtNum(candidate.score)}</td></tr>)}</tbody></table></div>
+      <div className="dyn-table-scroll"><table aria-label="Pair separation"><thead><tr><th scope="col">Hypotheses</th><th scope="col">Best channel</th><th scope="col">Time [s]</th><th scope="col">Separation [σ]</th><th scope="col">Separable</th></tr></thead>
+        <tbody>{result.ranking.pairs.map((pair) => <tr key={`${pair.run_a}:${pair.run_b}`}><td>{pair.run_a} · {pair.run_b}</td><td>{pair.channel ?? "n/a"}</td>
+          <td>{pair.t_s === null ? "n/a" : fmtNum(pair.t_s)}</td><td>{fmtNum(pair.separation)}</td><td>{pair.separable ? "yes" : "no"}</td></tr>)}</tbody></table></div>
+    </div> : null}
   </details>;
 }
 
@@ -165,7 +235,10 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
       <div className="dyn-actions"><button type="button" onClick={() => void exportCsv()} disabled={exporting !== null && exporting.startsWith("Reading")}>Export CSV</button>
         {exporting ? <span role="status" data-export-status>{exporting}</span> : null}</div>
       <p className="dyn-hint">The export reads every row in windows of at most 5000 points and carries job id, snapshot digest, fidelity and the Unqualified notice. A strided or truncated export is refused.</p>
-      {run.status === "succeeded" ? <ResidualSection key={run.job_id} workspaceId={workspaceId} draftId={draftId} jobId={run.job_id} units={units} /> : null}
+      {run.status === "succeeded" ? <>
+        <ResidualSection key={run.job_id} workspaceId={workspaceId} draftId={draftId} jobId={run.job_id} units={units} />
+        <DiscriminatingSection key={`discriminate-${run.job_id}`} workspaceId={workspaceId} draftId={draftId} run={run} units={units} />
+      </> : null}
     </> : null}
 
     {manifest ? <>

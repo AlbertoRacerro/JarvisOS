@@ -185,3 +185,19 @@ Each entry must contain:
 - **Origin:** spec 394 (CFD-RUN-QUALITY-LABEL-1), out of scope there.
 - **Idea:** a Hermes view of a component's CFD runs that carries each run's reliability label, checks and reasons.
 - **Disposition:** PARK until the per-run `quality` label has shipped, so the view can carry it; needs its own spec.
+
+### F27 — Hypothesis runs from parameter overrides and condition optimisation — PARK
+
+- **Origin:** spec 397 (DISCRIMINATING-EXPERIMENT-1), 2026-12-01.
+- **Observation:** the discriminating experiment ranks already-computed, succeeded runs. It cannot create a competing run from a parameter override or search for experimental conditions that maximise separation.
+- **Disposition:** PARK until a measured-data store and a sweep/condition-optimisation owner exist; both capabilities are binding non-goals of spec 397 and need their own accepted contract.
+- **Expected benefit:** compare explicit parameter hypotheses and propose optimized future conditions without confusing predictions from existing runs with a new simulation.
+- **Likely surface:** dynamic run creation and sweep ownership, with the pure ranking in `backend/app/modules/process_stack/discriminating_experiment.py`.
+
+### F28 — Hermes view of discriminating-experiment rankings — PARK
+
+- **Origin:** spec 397 (DISCRIMINATING-EXPERIMENT-1), 2026-12-01.
+- **Observation:** the read-only ranking is computed from selected completed runs and is not stored, so Hermes has no durable result to reference or display.
+- **Disposition:** PARK until a stable analysis/result store exists; this view is outside spec 397 and needs its own accepted contract.
+- **Expected benefit:** make the recommended measurement and pair separations available in the discussion of the relevant runs.
+- **Likely surface:** a Hermes view over the dynamic run result/analysis owner and `backend/app/modules/process_stack/discriminating_experiment.py`.
