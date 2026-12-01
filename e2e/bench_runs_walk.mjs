@@ -85,6 +85,23 @@ sc = bench / "run_solid_code"
 (sc / "result.json").write_text(json.dumps({"evaluator_id": "bluecad.solid_code", "status": "succeeded", "verdict": "usable",
     "completed_at": "2026-11-17T14:00:00Z", "failure": None, "checks": [check("topology_valid", "pass")], "outputs": [out("volume", 20.0, "mm3")]}))
 (sc / "artifacts" / "manifest.json").write_text(json.dumps({"resolved_ports": {"body": {"inlet": {"interface": "tube", "origin": [0, 0, 0], "direction": [-1, 0, 0], "outer_d": 12.0, "wall_t": 1.5}}}}))
+
+# Seed finished CFD runs for spec 402 runtime estimator walk
+from datetime import UTC, datetime, timedelta
+from app.core.paths import build_paths
+cfd_root = build_paths().workspaces_dir / ws.id / "design_cfd_runs" / "comp-pipe"
+t0 = datetime(2026, 11, 17, 9, 0, 0, tzinfo=UTC)
+for idx, (cells, dur_s) in enumerate(((1000, 31.62), (4000, 252.98), (16000, 2023.86), (64000, 16190.86)), start=1):
+    rdir = cfd_root / f"cfd_{idx:02d}"
+    rdir.mkdir(parents=True)
+    (rdir / "run.json").write_text(json.dumps({
+        "run_id": f"cfd_{idx:02d}",
+        "state": "finished",
+        "regime": "laminar",
+        "started_at": t0.isoformat().replace("+00:00", "Z"),
+        "finished_at": (t0 + timedelta(seconds=dur_s)).isoformat().replace("+00:00", "Z"),
+        "measurement": {"status": "measured", "cells": cells},
+    }))
 `;
 const init = spawnSync(python, ["-c", seed], { cwd: backend, env, encoding: "utf8" });
 assert(init.status === 0, `isolated database initialization failed: ${init.stderr}`);
@@ -93,7 +110,7 @@ const server = spawn(python, ["-m", "uvicorn", "app.main:app", "--host", "127.0.
   { cwd: backend, env, stdio: ["ignore", log, log] });
 
 const summary = { spec: "299", head, browser: null, started_at: new Date().toISOString(),
-  console_errors: [], page_errors: [], screenshots: [], steps: [] };
+  console_errors: [], page_errors: [], http_errors: [], screenshots: [], steps: [] };
 let browser;
 try {
   for (let i = 0; ; i++) {
@@ -109,6 +126,7 @@ try {
   page.setDefaultTimeout(30_000);
   page.on("console", (m) => { if (m.type() === "error") summary.console_errors.push(m.text()); });
   page.on("pageerror", (e) => summary.page_errors.push(String(e)));
+  page.on("response", (r) => { if (r.status() >= 400) summary.http_errors.push(`${r.status()} ${r.url()}`); });
   const shot = async (name) => {
     const file = join(evidence, `${String(summary.screenshots.length + 1).padStart(2, "0")}-${name}.png`);
     await page.screenshot({ path: file, fullPage: true });
@@ -168,9 +186,26 @@ try {
   await shot("compare");
   summary.steps.push({ step: "compare_two_runs", status: "pass" });
 
+  // Spec 402: open "Stima tempi di calcolo", run an estimate, verify message and scheduling badge render without path leaks.
+  const estimator = page.locator("details[data-runtime-estimator]");
+  await estimator.waitFor();
+  assert(!await estimator.evaluate((el) => el.hasAttribute("open")), "runtime estimator starts collapsed");
+  await estimator.locator("summary").getByText("Stima tempi di calcolo").click();
+  await estimator.getByLabel("Regime / fisica").fill("laminar");
+  await estimator.getByLabel("Dimensione (celle / ore×unità)").fill("25000");
+  await estimator.getByRole("button", { name: "Stima tempo" }).click();
+  const estMessage = estimator.locator("[data-runtime-estimate-message]");
+  await estMessage.waitFor();
+  const estText = await estimator.innerText();
+  assert(estText.includes("Estimated"), `estimate message rendered, got ${estText}`);
+  assert(!estText.includes("/tmp") && !estText.includes(dataRoot), "no filesystem path in runtime estimator");
+  await shot("runtime-estimator");
+  summary.steps.push({ step: "runtime_estimator", status: "pass" });
+
   assert(summary.console_errors.length === 0, `console errors: ${JSON.stringify(summary.console_errors)}`);
   assert(summary.page_errors.length === 0, `page errors: ${JSON.stringify(summary.page_errors)}`);
-  summary.passed = summary.steps.length === 5 && summary.steps.every((s) => s.status === "pass");
+  assert(summary.http_errors.length === 0, `http errors: ${JSON.stringify(summary.http_errors)}`);
+  summary.passed = summary.steps.length === 6 && summary.steps.every((s) => s.status === "pass");
   await context.close();
 } finally {
   await browser?.close();
@@ -179,7 +214,7 @@ try {
   if (server.exitCode === null) server.kill("SIGKILL");
   await rm(dataRoot, { recursive: true, force: true }).catch(() => {});
   summary.finished_at = new Date().toISOString();
-  summary.passed = Boolean(summary.passed) && summary.console_errors.length === 0 && summary.page_errors.length === 0;
+  summary.passed = Boolean(summary.passed) && summary.console_errors.length === 0 && summary.page_errors.length === 0 && summary.http_errors.length === 0;
   await writeFile(join(evidence, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
   process.exitCode = summary.passed ? 0 : 1;
 }

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+import math
+from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.core.database import open_sqlite_connection
 from app.modules.ai.context_builder import canonical_digest
@@ -26,6 +27,7 @@ from app.modules.engineering.operator_service import (
     write_once,
 )
 from app.modules.engineering.process_cad_handoff import ProcessDesignEnvelope, process_design_envelope
+from app.modules.engineering.runtime_estimator import estimate_runtime
 from app.modules.engineering.studies import StudyDefinition, StudyRun, run_study
 from app.modules.workspaces.service import get_workspace
 
@@ -332,5 +334,26 @@ def update_case_verdict(
     workspace_id: str, verdict_id: str, payload: case_verdicts.UpdateCaseVerdictRequest
 ) -> case_verdicts.CaseVerdictRead:
     return case_verdicts.update_verdict(workspace_id, verdict_id, payload)
+
+
+@router.get("/runtime-estimate")
+def get_runtime_estimate(
+    workspace_id: str,
+    solver_kind: Literal["cfd", "dynamic", "fem", "runner"],
+    physics_key: str | None = None,
+    target_size: float | None = Query(default=None, gt=0),
+) -> dict[str, Any]:
+    _check_workspace(workspace_id)
+    if target_size is not None and not math.isfinite(target_size):
+        raise HTTPException(422, detail={"code": "target_size_invalid", "message": "target_size must be finite."})
+    with open_sqlite_connection(read_only=True) as connection:
+        connection.execute("PRAGMA query_only = ON")
+        return estimate_runtime(
+            connection,
+            workspace_id,
+            solver_kind,
+            physics_key=physics_key,
+            target_size=target_size,
+        )
 
 
