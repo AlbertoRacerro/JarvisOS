@@ -18,7 +18,7 @@ from app.modules.ai.agent_contracts import AgentSessionRef, StructuredToolCall
 from app.modules.process_stack import draft
 from app.modules.process_stack.draft_models import AddUnit, DraftQuantity, SetUnitParams
 from app.modules.process_stack.pbr_unit import _parameters, hydraulics, water_properties
-from app.modules.process_stack.similarity import compare_groups, unit_groups
+from app.modules.process_stack.similarity import compare_groups, reynolds_regime, unit_groups
 
 BASE = {"tube_inner_diameter": 0.05, "tube_length": 100.0, "tube_count": 4.0, "liquid_velocity": 0.03,
         "pump_efficiency": 60.0, "baffle_friction_multiplier": 1.0, "oxygen_kla": 0.002,
@@ -100,13 +100,37 @@ def test_tolerance_is_honoured() -> None:
 
 
 def test_reynolds_and_regime_equal_hydraulics() -> None:
-    for diameter, velocity in ((0.05, 0.03), (0.2, 0.5)):
+    for diameter, velocity in ((0.05, 0.03), (0.05, 0.06), (0.2, 0.5)):
         params = _parameters({"params": {key: {"si": value} for key, value in
                                          {**BASE, "tube_inner_diameter": diameter, "liquid_velocity": velocity}.items()}})
         groups = unit_groups(params, water_properties(params))
         hydro = hydraulics(params)
         assert groups["reynolds"]["value"] == pytest.approx(hydro["reynolds_number"], rel=1e-12)
         assert groups["reynolds"]["regime"] == hydro["regime"]
+
+
+def test_transitional_regime_and_thresholds_equal_hydraulics() -> None:
+    assert reynolds_regime(2039.999) == "laminar"
+    assert reynolds_regime(2040.0) == "transitional_regime"
+    assert reynolds_regime(3999.999) == "transitional_regime"
+    assert reynolds_regime(4000.0) == "turbulent"
+
+    props = water_properties(BASE)
+    diameter = BASE["tube_inner_diameter"]
+    for target_re, expected_regime in (
+        (2039.999, "laminar"),
+        (2040.0 * (1.0 + 1e-12), "transitional_regime"),
+        (3000.0, "transitional_regime"),
+        (3999.999, "transitional_regime"),
+        (4000.0 * (1.0 + 1e-12), "turbulent"),
+    ):
+        velocity = target_re * props["dynamic_viscosity"] / (props["density"] * diameter)
+        params = _parameters({"params": {key: {"si": value} for key, value in
+                                         {**BASE, "liquid_velocity": velocity}.items()}})
+        groups = unit_groups(params, props)
+        hydro = hydraulics(params)
+        assert groups["reynolds"]["value"] == pytest.approx(hydro["reynolds_number"], rel=1e-12)
+        assert groups["reynolds"]["regime"] == hydro["regime"] == expected_regime
 
 
 def test_route_pairs_units_lists_unpaired_and_invalid(env: dict[str, str]) -> None:

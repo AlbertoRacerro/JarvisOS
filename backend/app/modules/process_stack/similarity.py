@@ -19,7 +19,7 @@ GROUP_ORDER: Final = ("reynolds", "froude", "aspect_ratio", "oxygen_removal_numb
 def reynolds_regime(reynolds: float) -> str:
     if reynolds < LAMINAR_TRANSITION_PIPE:
         return "laminar"
-    return "transitional" if reynolds < TURBULENT_RE_MIN else "turbulent"
+    return "transitional_regime" if reynolds < TURBULENT_RE_MIN else "turbulent"
 
 
 def unit_groups(params: dict[str, float], props: dict[str, float]) -> dict[str, dict[str, Any]]:
