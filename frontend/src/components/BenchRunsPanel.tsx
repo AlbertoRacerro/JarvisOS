@@ -23,6 +23,8 @@ const EVALUATOR_NAMES: Record<string, string> = {
   "bluecad.mesh": "Mesh BlueCAD",
   "bluecad.fem": "Struttura statica (FEM)",
   "fluids.pipe_pressure_drop": "Perdita di carico in tubo",
+  "fluids.standard_pipe_size": "Diametro commerciale più vicino",
+  "pumps.operating_point": "Punto di lavoro della pompa",
   "ht.internal_convection": "Convezione interna",
   "coolprop.pure_fluid_properties": "Proprietà di fluido puro",
   "bioprocess.tube_oxygen_buildup": "Accumulo di ossigeno in tubo",

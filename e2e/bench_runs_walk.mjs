@@ -202,10 +202,19 @@ try {
   await shot("runtime-estimator");
   summary.steps.push({ step: "runtime_estimator", status: "pass" });
 
+  // Spec 404: select "Punto di lavoro della pompa", run with defaults, check operating flow is shown.
+  const cardForm = section.getByRole("region", { name: "Nuova esecuzione" });
+  await cardForm.getByLabel("Correlazione").selectOption({ label: "Punto di lavoro della pompa" });
+  await cardForm.getByRole("button", { name: "Esegui" }).click();
+  await detail.getByRole("heading", { name: "Punto di lavoro della pompa", level: 3 }).waitFor();
+  await detail.getByText(/operating_flow_rate:/).waitFor();
+  await shot("pump-operating-point");
+  summary.steps.push({ step: "pump_operating_point_card", status: "pass" });
+
   assert(summary.console_errors.length === 0, `console errors: ${JSON.stringify(summary.console_errors)}`);
   assert(summary.page_errors.length === 0, `page errors: ${JSON.stringify(summary.page_errors)}`);
   assert(summary.http_errors.length === 0, `http errors: ${JSON.stringify(summary.http_errors)}`);
-  summary.passed = summary.steps.length === 6 && summary.steps.every((s) => s.status === "pass");
+  summary.passed = summary.steps.length === 7 && summary.steps.every((s) => s.status === "pass");
   await context.close();
 } finally {
   await browser?.close();

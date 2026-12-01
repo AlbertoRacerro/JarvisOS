@@ -171,12 +171,14 @@ def test_criterion_2_bench_read_list_grants_and_refusals(
     res = dispatch_tool(call, live_grants={read_grant.grant_id: read_grant})
     assert res.status == "succeeded"
     assert res.result is not None
-    assert len(res.result["rows"]) == 13
+    assert len(res.result["rows"]) == 15
     evaluator_ids = {r["evaluator_id"] for r in res.result["rows"]}
     assert "bluecad.solid" in evaluator_ids
     assert "bluecad.mesh" in evaluator_ids
     assert "bluecad.fem" in evaluator_ids
     assert "fluids.pipe_pressure_drop" in evaluator_ids
+    assert "fluids.standard_pipe_size" in evaluator_ids
+    assert "pumps.operating_point" in evaluator_ids
     assert "retrieval.eval" in evaluator_ids
 
     # 2. Without grant: refused
