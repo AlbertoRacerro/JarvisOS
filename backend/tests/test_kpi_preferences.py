@@ -206,7 +206,7 @@ def test_criterion_1_and_2_save_noop_history_and_restore(env) -> None:
             ]
         },
         {"objectives": OBJ_1, "note": "x" * 201},
-        {"objectives": OBJ_1, "note": "api_key=sk-12345678901234567890"},
+        {"objectives": OBJ_1, "note": "api_key=sk-test-secret-1234abcd5678efgh"},
         {"objectives": OBJ_1, "note": "from /home/alice/secret.txt"},
     ],
 )
@@ -392,7 +392,7 @@ def test_criterion_5_versions_workspace_action_and_hermes_tools(env) -> None:
             "surface": "versions",
             "base_revision": "6",
             "actions": [
-                {"op": "set_kpi_preferences", "objectives": OBJ_2, "note": "token=sk-12345678901234567890"}
+                {"op": "set_kpi_preferences", "objectives": OBJ_2, "note": "token=sk-test-secret-1234abcd5678efgh"}
             ],
         }
     )

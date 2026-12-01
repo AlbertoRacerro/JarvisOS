@@ -1387,7 +1387,8 @@ def dispatch_knowledge_read_tool(
                 resolved_proj = kpi_preferences.resolve_design_project_id(connection, target_workspace)
             except kpi_preferences.DesignProjectNotFoundError:
                 return None, "not_found"
-            limit = raw_args.get("limit", _VIEW_LIMIT_BOUNDS["kpi_preferences"][2])
+            raw_limit = raw_args.get("limit")
+            limit = raw_limit if isinstance(raw_limit, int) else _VIEW_LIMIT_BOUNDS["kpi_preferences"][2]
             curr = kpi_preferences.current(resolved_proj, connection=connection)
             hist = kpi_preferences.history(resolved_proj, limit=limit, connection=connection)
             result = {
