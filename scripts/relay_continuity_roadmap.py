@@ -39,6 +39,7 @@ from relay_continuity_common import (  # noqa: E402
 
 load_sibling("relay_continuity_turns", "relay_continuity_turns.py")
 from relay_continuity_turns import (  # noqa: E402
+    TurnReport,
     classify_turn,
     last_turn_dir,
 )
@@ -83,12 +84,14 @@ from relay_continuity_supervisor import (  # noqa: E402
     fast_forward_main_checkout,
     make_host,
     release_sha,
+    renewal_check,
     repo_root,
 )
 
 load_sibling("relay_continuity_missions", "relay_continuity_missions.py")
 from relay_continuity_missions import (  # noqa: E402
     in_sandbox,
+    load_missions,
     mission_status,
     mission_store,
     missions_dir,
@@ -449,10 +452,16 @@ def sandbox_provider_env(home: Path) -> dict[str, str]:
 def link_relay_claude_credentials(config_dir: Path, home: Path) -> None:
     """Relay 0.7.7 reads Claude's usage token only from `~/.claude/.credentials.json`, which the sandbox's
     private tmpfs home lacks. Without a Claude reading, a return to Claude after a Codex takeover is never
-    confirmed. Point that one path at the sandbox's own login; an existing file or link is left alone."""
+    confirmed. Point that one path at the sandbox's own login; never replace an existing file or link."""
     link, target = home / ".claude" / ".credentials.json", config_dir / ".credentials.json"
-    if link.exists() or link.is_symlink() or not target.exists():
+    if link.exists() or link.is_symlink():
+        if not target.is_file() or not link.is_file() or not link.samefile(target):
+            raise ValueError("Relay and Claude CLI credential paths differ")
         return
+    if not target.exists():
+        return
+    if not target.is_file():
+        raise ValueError("Relay and Claude CLI credential paths differ")
     link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to(target)
 
@@ -478,10 +487,15 @@ def command_serve(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
     if args.clear_stop:
         (root / "STOP").unlink(missing_ok=True)
-    sender = None if args.no_notify else webhook_sender()
     provider_env = sandbox_provider_env(Path.home())
+    try:
+        link_relay_claude_credentials(Path(provider_env["CLAUDE_CONFIG_DIR"]), Path.home())
+    except ValueError as exc:
+        print(f"mission owner cannot start: {exc}", file=sys.stderr)
+        owner.release()
+        return 2
     os.environ.update(provider_env)  # the read-only probes inherit it too
-    link_relay_claude_credentials(Path(provider_env["CLAUDE_CONFIG_DIR"]), Path.home())
+    sender = None if args.no_notify else webhook_sender()
     # Relay's headless runner pins Claude to `default` and ignores the REPL permission-mode variable.
     # Its mission-only entrypoint removes that flag and adds bypassPermissions inside the OS boundary.
     claude = shutil.which("claude")
@@ -545,10 +559,31 @@ def command_serve(args: argparse.Namespace) -> int:
             auth_probe=default_auth_probe,
             auth_cred_fingerprint=default_auth_cred_fingerprint,
         )
-        supervisor = Supervisor(store, host, turns=args.turns, sender=sender)
+        supervisor = Supervisor(store, host, turns=args.turns, sender=sender, control_dir=root)
         signal.signal(signal.SIGTERM, lambda *_: (stop.update(flag=True), setattr(supervisor, "signalled", True)))
         signal.signal(signal.SIGINT, lambda *_: (stop.update(flag=True), setattr(supervisor, "signalled", True)))
         return supervisor
+
+    def check_claude_renewal() -> None:
+        active_store = Store(root)
+        for _, mission_id, _ in load_missions(root):
+            candidate = mission_store(root, mission_id)
+            status, _ = mission_status(candidate)
+            if status not in ("complete", "cancelled"):
+                active_store = candidate
+                break
+        host = make_host(repo, relay_env, auth_probe=default_auth_probe,
+                         auth_cred_fingerprint=default_auth_cred_fingerprint)
+        supervisor = Supervisor(active_store, host, sender=sender, control_dir=root)
+        supervisor.state = active_store.load()
+        supervisor.notifier = Notifier(supervisor.state, sender=sender, log=host.log)
+
+        def auth_failed(expiry: int) -> None:
+            supervisor.set_cooldown("claude", TurnReport(outcome="auth", agent="claude",
+                                                          detail="Claude renewal authentication failed",
+                                                          turn_id=f"renewal:{expiry}"))
+
+        renewal_check(root, host, safe=True, on_auth_failed=auth_failed)
 
     log(f"mission owner serving {missions_dir(root)} (pid {os.getpid()})")
     previous = None
@@ -577,7 +612,8 @@ def command_serve(args: argparse.Namespace) -> int:
                 serve_store.save(state, now_utc())
                 last_ff_saved = last_ff_logged.get("sha")
             maybe_report_release()
-            outcome = serve_step(root, factory, conflicts=lambda: live_conflicts(repo, {os.getpid()}), log=log)
+            outcome = serve_step(root, factory, conflicts=lambda: live_conflicts(repo, {os.getpid()}), log=log,
+                                 renewal=check_claude_renewal, repo=repo)
             if outcome == "empty":
                 outcome = roadmap_step(root, repo, fingerprint=lambda: remote_fingerprint(repo),
                                        submit=lambda authority, tasks, mid: submit_mission(root, repo, authority, tasks,

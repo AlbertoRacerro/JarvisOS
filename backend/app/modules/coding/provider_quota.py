@@ -138,18 +138,25 @@ def _fetch_claude_usage(token: str, *, timeout: float = CLAUDE_READ_TIMEOUT_S, o
 
 
 def _resolve_claude_credentials_path() -> tuple[Path | None, bool]:
-    """Returns (target_credentials_file, is_configured_or_sandbox)."""
-    env_dir = os.environ.get("JARVISOS_CLAUDE_CONFIG_DIR") or os.environ.get("CLAUDE_CONFIG_DIR")
-    if env_dir:
-        p = Path(env_dir)
-        target = p if p.is_file() else p / ".credentials.json"
-        return target, True
+    """Returns the single CLI login path and whether it is configured or present."""
     canonical_cred = Path.home() / ".claude" / ".credentials.json"
+    cli_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    target = Path(cli_dir).expanduser() / ".credentials.json" if cli_dir else canonical_cred
+    quota_dir = os.environ.get("JARVISOS_CLAUDE_CONFIG_DIR")
+    if quota_dir:
+        configured = Path(quota_dir).expanduser()
+        quota_target = configured if configured.is_file() else configured / ".credentials.json"
+        try:
+            if cli_dir and target.resolve() != quota_target.resolve():
+                return None, True
+        except (OSError, RuntimeError):
+            return None, True
+        if not cli_dir:
+            target = quota_target
+    if cli_dir or quota_dir:
+        return target, True
     if canonical_cred.is_file():
         return canonical_cred, True
-    sandbox_cred = Path.home() / ".local" / "share" / "jarvisos-sandbox" / "state" / "claude" / ".credentials.json"
-    if sandbox_cred.is_file():
-        return sandbox_cred, True
     return None, False
 
 
@@ -183,83 +190,21 @@ def _parse_claude_usage_windows(data: dict[str, Any]) -> list[dict[str, Any]]:
     return windows
 
 
-def _attempt_claude_refresh(target: Path, *, opener: Any = None, now: datetime | None = None) -> tuple[dict[str, Any] | None, str | None]:
-    """Attempt a bounded refresh through `agent-relay --json limits --refresh` with CLAUDE_CONFIG_DIR set to target's parent."""
-    config_dir = str(target.parent)
-    sub_env = os.environ.copy()
-    sub_env["CLAUDE_CONFIG_DIR"] = config_dir
-    sub_env["JARVISOS_CLAUDE_CONFIG_DIR"] = config_dir
-    binary = os.environ.get("JARVISOS_AGENT_RELAY_BIN") or host_which("agent-relay") or "agent-relay"
+def _claude_renewal_failed(expiry: int) -> bool:
+    root = _resolve_control_root()
+    if root is None:
+        return False
     try:
-        proc = subprocess.run(
-            [binary, "--json", "limits", "--refresh"],
-            capture_output=True,
-            text=True,
-            timeout=READ_TIMEOUT_S,
-            check=False,
-            cwd=tempfile.gettempdir(),
-            stdin=subprocess.DEVNULL,
-            env=sub_env,
-        )
-        stdout = proc.stdout
-    except (subprocess.TimeoutExpired, OSError):
-        stdout = None
+        state = json.loads((root / "claude-renewal.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return isinstance(state, dict) and state.get("expires_at") == expiry and state.get("outcome") == "auth_failed"
 
-    now_dt = now or datetime.now(UTC)
-    if stdout:
-        doc = _json_document(stdout)
-        if isinstance(doc, dict):
-            agents = doc.get("agents")
-            if isinstance(agents, list):
-                claude_entry = next((a for a in agents if isinstance(a, dict) and a.get("agent_key") == "claude"), None)
-                if claude_entry is not None and claude_entry.get("status") == "ok":
-                    raw_windows = claude_entry.get("windows")
-                    if isinstance(raw_windows, list) and len(raw_windows) > 0:
-                        as_of_raw = claude_entry.get("as_of") or claude_entry.get("timestamp")
-                        as_of_dt = _ts(as_of_raw)
-                        # Enforce freshness: reject stale relay snapshots (older than 1h / 3600s, or missing as_of)
-                        if as_of_dt is not None:
-                            age_s = (now_dt - as_of_dt).total_seconds()
-                            if -86400 <= age_s <= 3600:
-                                sanitized = {
-                                    "status": "ok",
-                                    "as_of": _iso(as_of_dt),
-                                    "windows": [
-                                        {
-                                            k: w[k] for k in ("id", "label", "used_percent", "resets_at", "status", "stale")
-                                            if k in w
-                                        } for w in raw_windows if isinstance(w, dict)
-                                    ],
-                                }
-                                for optional_field in ("source", "reason", "agent_key", "label"):
-                                    if optional_field in claude_entry:
-                                        sanitized[optional_field] = claude_entry[optional_field]
-                                return sanitized, None
 
-    # Re-read target and retry _fetch_claude_usage once if token was refreshed on disk
-    try:
-        raw_text = target.read_text(encoding="utf-8")
-        cred_data = json.loads(raw_text)
-        if isinstance(cred_data, dict):
-            oauth = cred_data.get("claudeAiOauth")
-            if isinstance(oauth, dict):
-                new_token = oauth.get("accessToken")
-                if isinstance(new_token, str) and new_token.strip():
-                    new_token = new_token.strip()
-                    expires_at = oauth.get("expiresAt")
-                    exp_s = None
-                    if isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool):
-                        exp_s = expires_at / 1000.0 if expires_at > 1e11 else float(expires_at)
-                    if exp_s is None or exp_s > time.time():
-                        data, error = _fetch_claude_usage(new_token, opener=opener)
-                        if error is None and isinstance(data, dict):
-                            windows = _parse_claude_usage_windows(data)
-                            if windows:
-                                return {"status": "ok", "as_of": _iso(now_dt), "windows": windows}, None
-    except Exception:
-        pass
-
-    return {"status": "unavailable", "reason": "session_expired", "windows": []}, "session_expired"
+def _claude_waiting(expiry: int) -> tuple[dict[str, Any], str]:
+    if _claude_renewal_failed(expiry):
+        return {"status": "unauthenticated", "reason": "not_authenticated", "windows": []}, "not_authenticated"
+    return {"status": "waiting_renewal", "reason": "waiting_next_claude_use", "windows": []}, "waiting_next_claude_use"
 
 
 def read_claude_limits(*, refresh: bool = False, opener: Any = None, now: datetime | None = None) -> tuple[dict[str, Any] | None, str | None]:
@@ -298,20 +243,22 @@ def read_claude_limits(*, refresh: bool = False, opener: Any = None, now: dateti
     is_expired = not bool(token_str)
 
     expires_at = oauth.get("expiresAt")
-    if isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool):
+    expiry_key = None
+    if isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool) and math.isfinite(expires_at):
+        expiry_key = int(expires_at)
         exp_s = expires_at / 1000.0 if expires_at > 1e11 else float(expires_at)
-        if exp_s <= time.time():
+        if exp_s <= (now or datetime.now(UTC)).timestamp():
             is_expired = True
 
     if is_expired:
-        if has_refresh:
-            return _attempt_claude_refresh(target, opener=opener, now=now)
+        if has_refresh and expiry_key is not None:
+            return _claude_waiting(expiry_key)
         return {"status": "unavailable", "reason": "session_expired", "windows": []}, "session_expired"
 
     data, error = _fetch_claude_usage(token_str, opener=opener)
     if error == "session_expired":
-        if has_refresh:
-            return _attempt_claude_refresh(target, opener=opener, now=now)
+        if has_refresh and expiry_key is not None:
+            return _claude_waiting(expiry_key)
         return {"status": "unavailable", "reason": "session_expired", "windows": []}, "session_expired"
 
     if error is not None or data is None:
@@ -1241,8 +1188,10 @@ def normalize_window(window: Any, now: datetime, as_of: datetime | None) -> dict
         "id": _short(window.get("id")) or "window",
         "label": _short(window.get("label")),
         "kind": window_kind(window),
-        "used_percent": round(float(used), 1),
-        "remaining_percent": round(100.0 - float(used), 1),
+        "used_percent": None if reset_passed else round(float(used), 1),
+        "remaining_percent": None if reset_passed else round(100.0 - float(used), 1),
+        "last_used_percent": round(float(used), 1) if reset_passed else None,
+        "last_as_of": _iso(as_of) if reset_passed else None,
         "resets_at": _iso(resets_at),
         "exhausted": used >= EXHAUSTED_PERCENT and not reset_passed,
         # A reset in the past means the provider has refilled since this reading: the number is out of date.
@@ -1256,6 +1205,8 @@ def normalize_agent(entry: Any, now: datetime) -> dict[str, Any]:
     status = str(entry.get("status") or "ok").lower()
     if status in AUTH_STATUSES:
         return {"status": "unauthenticated", "reason": "not_authenticated", "windows": []}
+    if status == "waiting_renewal":
+        return {"status": "waiting_renewal", "reason": "waiting_next_claude_use", "windows": []}
     if status != "ok":
         return {"status": "unavailable", "reason": _short(entry.get("reason")) or _short(status) or "provider_error", "windows": []}
     as_of = _ts(entry.get("as_of"))
@@ -1400,15 +1351,40 @@ class QuotaCache:
                 self._reading = (read_all(refresh=refresh) if self.reader is read_all else self.reader()) or {}
                 self._read_at = self.clock()
                 self._generation += 1
+            elif self.reader is read_all and isinstance(self._reading.get("claude"), dict) and self._reading["claude"].get("status") == "waiting_renewal":
+                claude, error = read_claude_limits()
+                self._reading["claude"] = claude
+                self._reading.setdefault("errors", {})["claude"] = error
             payload = normalize(self._reading, self.clock(), read_at=self._read_at)
+
+            def restored_windows(previous: dict[str, Any]) -> list[dict[str, Any]]:
+                source = [{**window, "used_percent": (window.get("last_used_percent") if window.get("used_percent") is None
+                                                       else window.get("used_percent"))}
+                          for window in previous["windows"]]
+                return normalize_agent({**previous, "status": "ok", "windows": source}, self.clock())["windows"]
+
             for index, body in enumerate(payload["providers"]):
                 key = body["provider"]
                 if body["status"] == "ok":
                     self._last_good[key] = body
+                elif body["status"] == "waiting_renewal" and key == "claude" and key in self._last_good:
+                    previous = self._last_good[key]
+                    payload["providers"][index] = {**previous, "status": "waiting_renewal",
+                                                    "reason": "waiting_next_claude_use", "windows": restored_windows(previous)}
+                elif body["status"] == "waiting_renewal" and key == "claude" and self.reader is read_all:
+                    stdout, _ = _run("JARVISOS_AGENT_RELAY_BIN", "agent-relay", ["--json", "limits"])
+                    doc = _json_document(stdout) if stdout else None
+                    agents = doc.get("agents") if isinstance(doc, dict) else None
+                    entry = next((a for a in agents if isinstance(a, dict) and a.get("agent_key") == "claude"), None) if isinstance(agents, list) else None
+                    old = normalize_agent(entry, self.clock())
+                    if old["status"] == "ok":
+                        self._last_good[key] = {"provider": key, "label": body["label"], "source": "agent-relay limits", **old}
+                        payload["providers"][index] = {**self._last_good[key], "status": "waiting_renewal",
+                                                        "reason": "waiting_next_claude_use"}
                 elif body["status"] == "unavailable" and key in self._last_good:
                     previous = self._last_good[key]
-                    restored = normalize_agent(previous, self.clock())
-                    payload["providers"][index] = {**previous, **restored, "last_error": body["reason"]}
+                    payload["providers"][index] = {**previous, "windows": restored_windows(previous),
+                                                    "last_error": body["reason"]}
             payload["read_at"] = _iso(self._read_at)
             payload["next_read_at"] = _iso(self._read_at + ttl)
             return payload

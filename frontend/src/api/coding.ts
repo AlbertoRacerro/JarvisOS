@@ -262,8 +262,10 @@ export type ProviderQuotaWindow = Readonly<{
   id: string;
   label: string | null;
   kind: "five_hour" | "weekly" | "frontier" | "pool";
-  used_percent: number;
-  remaining_percent: number;
+  used_percent: number | null;
+  remaining_percent: number | null;
+  last_used_percent?: number | null;
+  last_as_of?: string | null;
   resets_at: string | null;
   exhausted: boolean;
   stale: boolean;
@@ -273,7 +275,7 @@ export type ProviderQuota = Readonly<{
   provider: "claude" | "codex" | "antigravity" | "copilot";
   label: string;
   source: string | null;
-  status: "ok" | "unavailable" | "unauthenticated";
+  status: "ok" | "unavailable" | "unauthenticated" | "waiting_renewal";
   reason?: string;
   last_error?: string;
   as_of?: string | null;

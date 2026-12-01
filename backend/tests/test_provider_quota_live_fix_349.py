@@ -45,179 +45,46 @@ def isolate_sandbox(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 # ============================================================================
 
 
-def test_claude_refresh_when_token_expired_and_refresh_token_present(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    config_dir = tmp_path / "claude_state"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    cred_file = config_dir / ".credentials.json"
-    expired_epoch = int((NOW - timedelta(days=5)).timestamp())
-    cred_file.write_text(
-        json.dumps({
-            "claudeAiOauth": {
-                "accessToken": "expired-access-token-1234567890",
-                "refreshToken": "valid-refresh-token-0987654321",
-                "expiresAt": expired_epoch,
-            }
-        }),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(config_dir))
-
-    relay_calls: list[list[str]] = []
-    relay_envs: list[dict[str, str]] = []
-
-    def fake_subprocess_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        relay_calls.append(cmd)
-        env = kwargs.get("env") or {}
-        relay_envs.append(env)
-        # Verify CLAUDE_CONFIG_DIR is set to credentials parent directory
-        assert env.get("CLAUDE_CONFIG_DIR") == str(config_dir)
-        payload = {
-            "agents": [
-                {
-                    "agent_key": "claude",
-                    "status": "ok",
-                    "as_of": _iso_offset(),
-                    "windows": [
-                        {"id": "5h", "label": "5-hour limit", "used_percent": 15.0, "resets_at": _iso_offset(hours=5)},
-                        {"id": "weekly", "label": "Weekly limit", "used_percent": 30.0, "resets_at": _iso_offset(days=6)},
-                    ],
-                }
-            ]
-        }
-        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_subprocess_run)
-
-    res, err = pq.read_claude_limits(refresh=True)
-    assert err is None
-    assert isinstance(res, dict)
-    assert res["status"] == "ok"
-    assert len(res["windows"]) == 2
-    assert res["windows"][0]["used_percent"] == 15.0
-
-    # Ensure agent-relay was invoked with refresh flag and config dir
-    assert len(relay_calls) == 1
-    assert "--refresh" in relay_calls[0]
-    assert relay_envs[0]["CLAUDE_CONFIG_DIR"] == str(config_dir)
-
-    # Check zero secret leakage in returned data
-    serialized = json.dumps(res)
-    assert "access-token" not in serialized
-    assert "refresh-token" not in serialized
+def test_claude_expired_with_refresh_waits_without_running_relay(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = tmp_path / "claude_state"
+    config.mkdir()
+    (config / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+        "accessToken": "fake-access", "refreshToken": "fake-refresh", "expiresAt": int((NOW - timedelta(days=5)).timestamp())}}))
+    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("panel must not launch renewal"))
+    result, error = pq.read_claude_limits(refresh=True, now=NOW)
+    assert error == "waiting_next_claude_use"
+    assert result == {"status": "waiting_renewal", "reason": error, "windows": []}
 
 
-def test_claude_refresh_updates_disk_and_retries_fetch(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    config_dir = tmp_path / "claude_state"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    cred_file = config_dir / ".credentials.json"
-    expired_epoch = int((NOW - timedelta(days=2)).timestamp())
-    cred_file.write_text(
-        json.dumps({
-            "claudeAiOauth": {
-                "accessToken": "old-expired-token",
-                "refreshToken": "my-valid-refresh-token",
-                "expiresAt": expired_epoch,
-            }
-        }),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(config_dir))
-
-    # agent-relay updates disk but prints no json
-    def fake_subprocess_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        # Simulate agent-relay writing updated credentials to disk
-        future_epoch = int(time.time() + 36000)
-        cred_file.write_text(
-            json.dumps({
-                "claudeAiOauth": {
-                    "accessToken": "freshly-refreshed-access-token",
-                    "refreshToken": "my-valid-refresh-token",
-                    "expiresAt": future_epoch,
-                }
-            }),
-            encoding="utf-8",
-        )
-        return subprocess.CompletedProcess(cmd, 0, stdout="Refreshed credentials on disk", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_subprocess_run)
-
-    fetch_tokens: list[str] = []
-
-    def fake_fetch_claude_usage(token: str, **kwargs: Any) -> tuple[dict[str, Any] | None, str | None]:
-        fetch_tokens.append(token)
-        return {
-            "five_hour": {"utilization": 22.0, "resets_at": _iso_offset(hours=5)},
-            "seven_day": {"utilization": 45.0, "resets_at": _iso_offset(days=6)},
-        }, None
-
-    monkeypatch.setattr(pq, "_fetch_claude_usage", fake_fetch_claude_usage)
-
-    res, err = pq.read_claude_limits(refresh=True)
-    assert err is None
-    assert isinstance(res, dict)
-    assert res["status"] == "ok"
-    assert len(res["windows"]) == 2
-    assert fetch_tokens == ["freshly-refreshed-access-token"]
-
-    serialized = json.dumps(res)
-    assert "access-token" not in serialized
-    assert "refresh-token" not in serialized
+def test_claude_reads_fresh_usage_after_cli_renews_login(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = tmp_path / "claude_state"
+    config.mkdir()
+    cred = config / ".credentials.json"
+    cred.write_text(json.dumps({"claudeAiOauth": {"accessToken": "fake-access", "refreshToken": "fake-refresh",
+                                                 "expiresAt": int((NOW - timedelta(days=1)).timestamp())}}))
+    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(config))
+    assert pq.read_claude_limits(now=NOW)[0]["status"] == "waiting_renewal"
+    cred.write_text(json.dumps({"claudeAiOauth": {"accessToken": "fake-new-access", "refreshToken": "fake-refresh",
+                                                 "expiresAt": int((NOW + timedelta(hours=1)).timestamp())}}))
+    monkeypatch.setattr(pq, "_fetch_claude_usage", lambda token, **kw: (
+        {"five_hour": {"utilization": 22.0, "resets_at": _iso_offset(hours=5)}}, None))
+    result, error = pq.read_claude_limits(now=NOW)
+    assert error is None and result["status"] == "ok"
+    assert result["windows"][0]["used_percent"] == 22.0
+    assert "fake-" not in json.dumps(result)
 
 
-def test_claude_refresh_triggered_on_401_403(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    config_dir = tmp_path / "claude_state"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    cred_file = config_dir / ".credentials.json"
-    future_epoch = int(time.time() + 3600)
-    cred_file.write_text(
-        json.dumps({
-            "claudeAiOauth": {
-                "accessToken": "unexpired-but-revoked-token",
-                "refreshToken": "refresh-token-valid",
-                "expiresAt": future_epoch,
-            }
-        }),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(config_dir))
-
-    call_count = [0]
-
-    def fake_fetch(token: str, **kwargs: Any) -> tuple[dict[str, Any] | None, str | None]:
-        call_count[0] += 1
-        return None, "session_expired"
-
-    monkeypatch.setattr(pq, "_fetch_claude_usage", fake_fetch)
-
-    refreshed_called = [False]
-
-    def fake_subprocess_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        refreshed_called[0] = True
-        payload = {
-            "agents": [
-                {
-                    "agent_key": "claude",
-                    "status": "ok",
-                    "as_of": _iso_offset(),
-                    "windows": [{"id": "5h", "used_percent": 5.0, "resets_at": _iso_offset(hours=5)}],
-                }
-            ]
-        }
-        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_subprocess_run)
-
-    res, err = pq.read_claude_limits()
-    assert err is None
-    assert isinstance(res, dict)
-    assert res["status"] == "ok"
-    assert refreshed_called[0] is True
+def test_claude_401_with_refresh_waits_for_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = tmp_path / "claude_state"
+    config.mkdir()
+    (config / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+        "accessToken": "fake-access", "refreshToken": "fake-refresh", "expiresAt": int(time.time() + 3600)}}))
+    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.setattr(pq, "_fetch_claude_usage", lambda token, **kw: (None, "session_expired"))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("panel must not launch renewal"))
+    result, error = pq.read_claude_limits()
+    assert error == "waiting_next_claude_use" and result["status"] == "waiting_renewal"
 
 
 def test_claude_expired_without_refresh_token_fails_immediately(
@@ -251,38 +118,18 @@ def test_claude_expired_without_refresh_token_fails_immediately(
     assert subprocess_called[0] is False
 
 
-def test_claude_refresh_failure_returns_session_expired(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    config_dir = tmp_path / "claude_state"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    cred_file = config_dir / ".credentials.json"
-    expired_epoch = int((NOW - timedelta(days=1)).timestamp())
-    cred_file.write_text(
-        json.dumps({
-            "claudeAiOauth": {
-                "accessToken": "expired-token",
-                "refreshToken": "invalid-refresh-token",
-                "expiresAt": expired_epoch,
-            }
-        }),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(config_dir))
-
-    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Token refresh failed: invalid grant")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-
-    res, err = pq.read_claude_limits(refresh=True)
-    assert err == "session_expired"
-    assert res == {"status": "unavailable", "reason": "session_expired", "windows": []}
-
-
-# ============================================================================
-# Criteria 2: Codex Reader Resilience
-# ============================================================================
+def test_claude_auth_failure_state_is_required_for_login_notice(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = tmp_path / "claude_state"
+    config.mkdir()
+    expired = int((NOW - timedelta(days=1)).timestamp())
+    (config / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+        "accessToken": "fake-access", "refreshToken": "fake-refresh", "expiresAt": expired}}))
+    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.setattr(pq, "_resolve_control_root", lambda: tmp_path)
+    assert pq.read_claude_limits(now=NOW)[0]["status"] == "waiting_renewal"
+    (tmp_path / "claude-renewal.json").write_text(json.dumps({"expires_at": expired, "outcome": "auth_failed"}))
+    result, error = pq.read_claude_limits(now=NOW)
+    assert error == "not_authenticated" and result["status"] == "unauthenticated"
 
 
 def test_codex_recovers_via_fallback_user_home_when_primary_fails(
@@ -964,107 +811,27 @@ def test_free_model_proof_precedence_and_temp_prefix(
     assert p_rec.free == 1.0 and p_rec.reason is None
 
 
-def test_claude_refresh_rejects_stale_relay_entry_and_fails_session_expired(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    config_dir = tmp_path / "claude_state"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    cred_file = config_dir / ".credentials.json"
-    expired_epoch = int((NOW - timedelta(days=5)).timestamp())
-    cred_file.write_text(
-        json.dumps({
-            "claudeAiOauth": {
-                "accessToken": "expired-access-token-12345",
-                "refreshToken": "valid-refresh-token-67890",
-                "expiresAt": expired_epoch,
-            }
-        }),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(config_dir))
-
-    # agent-relay returns a stale 2020 snapshot
-    def fake_subprocess_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        payload = {
-            "agents": [
-                {
-                    "agent_key": "claude",
-                    "status": "ok",
-                    "as_of": "2020-01-01T00:00:00Z",
-                    "windows": [
-                        {"id": "5h", "label": "5-hour limit", "used_percent": 10.0, "resets_at": "2020-01-01T05:00:00Z"}
-                    ],
-                }
-            ]
-        }
-        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_subprocess_run)
-
-    res, err = pq.read_claude_limits(refresh=True, now=NOW)
-    assert err == "session_expired"
-    assert isinstance(res, dict)
-    assert res["status"] == "unavailable"
-    assert res["reason"] == "session_expired"
+def test_expired_claude_never_uses_stale_relay_entry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = tmp_path / "claude_state"
+    config.mkdir()
+    (config / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+        "accessToken": "fake-access", "refreshToken": "fake-refresh", "expiresAt": int((NOW - timedelta(days=5)).timestamp())}}))
+    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("panel must not run relay"))
+    result, error = pq.read_claude_limits(refresh=True, now=NOW)
+    assert error == "waiting_next_claude_use" and result["windows"] == []
 
 
-def test_claude_refresh_sanitizes_relay_output_stripping_tokens_and_secrets(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    config_dir = tmp_path / "claude_state"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    cred_file = config_dir / ".credentials.json"
-    expired_epoch = int((NOW - timedelta(days=5)).timestamp())
-    cred_file.write_text(
-        json.dumps({
-            "claudeAiOauth": {
-                "accessToken": "expired-access-token-12345",
-                "refreshToken": "valid-refresh-token-67890",
-                "expiresAt": expired_epoch,
-            }
-        }),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(config_dir))
-
-    now_str = NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    def fake_subprocess_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        payload = {
-            "agents": [
-                {
-                    "agent_key": "claude",
-                    "status": "ok",
-                    "as_of": now_str,
-                    "token": "leak-token-12345",
-                    "access_token": "leak-access-token-67890",
-                    "refreshToken": "leak-refresh-token",
-                    "api_key": "leak-key",
-                    "headers": {"Authorization": "Bearer leak-secret"},
-                    "windows": [
-                        {"id": "5h", "label": "5-hour limit", "used_percent": 25.0, "resets_at": now_str, "secret_field": "leak-window"}
-                    ],
-                }
-            ]
-        }
-        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_subprocess_run)
-
-    res, err = pq.read_claude_limits(refresh=True, now=NOW)
-    assert err is None
-    assert isinstance(res, dict)
-    assert res["status"] == "ok"
-    assert res["as_of"] == now_str
-    # Whitelist verification: only explicit schema fields allowed
-    assert "token" not in res
-    assert "access_token" not in res
-    assert "refreshToken" not in res
-    assert "api_key" not in res
-    assert "headers" not in res
-    assert "secret_field" not in res["windows"][0]
-    serialized = json.dumps(res)
-    assert "leak-" not in serialized
+def test_claude_waiting_response_contains_no_credentials(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = tmp_path / "claude_state"
+    config.mkdir()
+    (config / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+        "accessToken": "fake-access-secret", "refreshToken": "fake-refresh-secret",
+        "expiresAt": int((NOW - timedelta(days=5)).timestamp())}}))
+    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(config))
+    result, _ = pq.read_claude_limits(refresh=True, now=NOW)
+    assert "fake-access-secret" not in json.dumps(result)
+    assert "fake-refresh-secret" not in json.dumps(result)
 
 
 def test_free_model_disqualified_when_source_publishes_nonzero_price_even_if_pool_claims_zero(

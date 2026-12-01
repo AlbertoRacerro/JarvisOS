@@ -88,7 +88,18 @@ export function QuotaRing({
   now,
   model,
 }: Readonly<{ window: ProviderQuotaWindow; now: Date; model?: string | null }>) {
-  const left = Math.max(0, Math.min(100, window.remaining_percent));
+  if (window.used_percent === null) {
+    return <div className="coding-quota-cell" data-state="stale">
+      <span className="coding-quota-na">—</span>
+      <span className="coding-quota-caption">
+        {model ? <span className="coding-quota-model">{model}</span> : null}
+        <em>Ultima lettura {window.last_as_of ? new Date(window.last_as_of).toLocaleString("it-IT") : "non disponibile"}</em>
+        {window.last_used_percent !== null && window.last_used_percent !== undefined
+          ? <span>{window.last_used_percent}% usato</span> : null}
+      </span>
+    </div>;
+  }
+  const left = Math.max(0, Math.min(100, window.remaining_percent ?? 0));
   const state = window.exhausted ? "exhausted" : window.stale ? "stale" : left <= 15 ? "low" : "ok";
   const reset = until(window.resets_at, now);
   return (
@@ -158,7 +169,7 @@ function cell(
   model?: string,
   emptyText: string = "Non riportato"
 ) {
-  if (provider.status !== "ok") {
+  if (provider.status !== "ok" && provider.status !== "waiting_renewal") {
     return <Missing text={REASONS[provider.reason ?? ""] ?? "Non disponibile"} model={model} />;
   }
   return window ? (
@@ -215,7 +226,7 @@ export function ProviderQuotaView({
       if (rowId === "5 ore") {
         const cw = p?.windows.find((w) => w.kind === "five_hour");
         const agy5h = agyRing("3p-5h");
-        if (p && p.status !== "ok") {
+        if (p && p.status !== "ok" && p.status !== "waiting_renewal") {
           return (
             <>
               <Missing text={REASONS[p.reason ?? ""] ?? "Non disponibile"} model={agyClaude ? "Claude Code" : undefined} />
@@ -242,7 +253,7 @@ export function ProviderQuotaView({
       if (rowId === "Modello di frontiera") {
         const fw = p?.windows.find((w) => w.kind === "frontier");
         const agyWeekly = agyRing("3p-weekly");
-        if (p && p.status !== "ok") {
+        if (p && p.status !== "ok" && p.status !== "waiting_renewal") {
           return (
             <>
               <Missing text={REASONS[p.reason ?? ""] ?? "Non disponibile"} />
@@ -356,7 +367,9 @@ export function ProviderQuotaView({
                 return (
                   <strong key={col.key} className="coding-quota-provider">
                     {col.label}
-                    {p?.last_error ? (
+                    {p?.status === "waiting_renewal" ? (
+                      <small>Ultima lettura {p.as_of ? new Date(p.as_of).toLocaleString("it-IT") : "non disponibile"} · in attesa del prossimo uso di Claude</small>
+                    ) : p?.last_error ? (
                       <small>
                         Ultima lettura {age(p.as_of, now)?.replace(/^(?:letto )/, "") ?? "tempo fa"} — aggiornamento fallito
                       </small>

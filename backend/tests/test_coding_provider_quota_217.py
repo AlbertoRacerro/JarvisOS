@@ -266,8 +266,14 @@ def test_real_host_readings_map_to_the_expected_rings() -> None:
     payload = pq.normalize({"relay": REAL_RELAY, "codex": REAL_RELAY["agents"][1], "agy": pq._json_document(REAL_AGY)}, now)
     rows = {p["provider"]: [(w["kind"], w["remaining_percent"], w["stale"]) for w in p["windows"]] for p in payload["providers"]}
     assert rows["claude"] == [("five_hour", 94.0, False), ("weekly", 20.0, False)]
-    # Relay's Codex reading was two days old on the host: shown, but flagged out of date.
-    assert rows["codex"] == [("five_hour", 96.0, True), ("weekly", 12.0, True)]
+    # The five-hour reset passed; the weekly reset is still in the future at this fixture's clock.
+    codex = next(p for p in payload["providers"] if p["provider"] == "codex")
+    assert rows["codex"] == [("five_hour", None, True), ("weekly", 12.0, True)]
+    assert [(w["last_used_percent"], w["last_as_of"], w["resets_at"], w["exhausted"])
+            for w in codex["windows"]] == [
+        (4.0, "2026-10-22T14:16:38.267000Z", "2026-10-22T17:37:26Z", False),
+        (None, None, "2026-10-27T07:45:12Z", False),
+    ]
     assert rows["antigravity"] == [("weekly", 100.0, False), ("five_hour", 100.0, False),
                                     ("pool", 100.0, False), ("pool", 100.0, False), ("frontier", 49.1, False)]
 
@@ -727,7 +733,7 @@ def test_claude_credentials_resolution_paths(monkeypatch: pytest.MonkeyPatch, tm
     result, error = pq.read_claude_limits(opener=OkOpener())
     assert error is None and result["status"] == "ok"
 
-    # 3. Default sandbox path when env vars unset
+    # 3. An unlinked sandbox-state copy is not the CLI login.
     monkeypatch.delenv("CLAUDE_CONFIG_DIR")
     sandbox_claude = tmp_path / "sandbox_home" / ".local" / "share" / "jarvisos-sandbox" / "state" / "claude"
     sandbox_claude.mkdir(parents=True)
@@ -735,8 +741,10 @@ def test_claude_credentials_resolution_paths(monkeypatch: pytest.MonkeyPatch, tm
         "claudeAiOauth": {"accessToken": "sandbox-token", "expiresAt": 4000000000 * 1000}
     }))
     monkeypatch.setenv("HOME", str(tmp_path / "sandbox_home"))
+    assert pq._resolve_claude_credentials_path() == (None, False)
+    monkeypatch.setattr(pq, "read_relay_limits", lambda *, refresh=False: ({"agents": []}, None))
     result, error = pq.read_claude_limits(opener=OkOpener())
-    assert error is None and result["status"] == "ok"
+    assert result is None and error == "credentials_missing"
 
     # 4. Fallback cleanly to read_relay_limits when unset and sandbox absent
     clean_home = tmp_path / "clean_empty_home"

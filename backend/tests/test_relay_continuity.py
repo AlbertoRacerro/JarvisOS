@@ -209,7 +209,8 @@ class Env:
             log=self.logs.append,
             job_status=lambda jid: self.jobs.get(jid),
             pr_ci_status=lambda pr, sha: self.ci.get((pr, sha)),
-            reachable=lambda: True)
+            reachable=lambda: True,
+            renewal_credentials=lambda: None)
         self.limits = limits or rc.Limits()
         self.sender = sender if sender is not None else self._send
 
@@ -3224,8 +3225,43 @@ def test_relay_claude_credentials_link_never_replaces_an_existing_file(tmp_path:
     (login / ".credentials.json").write_text("sandbox")
     (home / ".claude").mkdir(parents=True)
     (home / ".claude/.credentials.json").write_text("own")
-    rc.link_relay_claude_credentials(login, home)
+    with pytest.raises(ValueError, match="credential paths differ"):
+        rc.link_relay_claude_credentials(login, home)
     assert (home / ".claude/.credentials.json").read_text() == "own"
+    assert (login / ".credentials.json").read_text() == "sandbox"
+
+
+def test_relay_claude_credentials_link_accepts_same_file(tmp_path: Path) -> None:
+    login, home = tmp_path / "login", tmp_path / "home"
+    login.mkdir()
+    (login / ".credentials.json").write_text("sandbox")
+    rc.link_relay_claude_credentials(login, home)
+    rc.link_relay_claude_credentials(login, home)
+    assert (home / ".claude/.credentials.json").is_symlink()
+    assert (home / ".claude/.credentials.json").samefile(login / ".credentials.json")
+
+
+def test_cli_serve_refuses_divergent_relay_claude_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    login = home / ".local/share/jarvisos-sandbox/state/claude/.credentials.json"
+    canonical = home / ".claude/.credentials.json"
+    login.parent.mkdir(parents=True)
+    canonical.parent.mkdir(parents=True)
+    login.write_text("sandbox")
+    canonical.write_text("own")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("RELAY_CONTINUITY_DIR", str(tmp_path / "control"))
+    monkeypatch.setattr(rc_roadmap, "in_sandbox", lambda: True)
+    monkeypatch.setattr(rc.shutil, "which", lambda _name: pytest.fail("owner reached CLI startup"))
+
+    assert rc.main(["serve", "--once", "--no-notify"]) == 2
+    next_owner = rc.Lock(tmp_path / "control/serve.lock")
+    assert next_owner.acquire()  # refusal released the owner lock
+    next_owner.release()
+    assert login.read_text() == "sandbox" and canonical.read_text() == "own"
+    assert "sandbox" not in capsys.readouterr().err
 
 
 def test_relay_start_opens_a_new_session_with_closed_stdin_and_profile_env(tmp_path: Path,
