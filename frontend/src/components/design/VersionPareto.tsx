@@ -66,7 +66,7 @@ export function VersionPareto({ projectId }: { projectId: string }) {
           <td>{row.label}</td>
           <td>{row.on_front ? "On front" : `Dominated by ${row.dominated_by.map((d) => d.label).join(", ")}`}</td>
           <td>{row.score.toFixed(2)}</td>
-          {shown.objectives.map((o) => <td key={o.kpi}>{row.values[o.kpi]}</td>)}
+          {shown.objectives.map((o) => <td key={o.kpi}>{Number(row.values[o.kpi].toPrecision(6))}</td>)}
         </tr>)}</tbody>
       </table>
       {shown.incomplete.length ? <ul className="design-project__pareto-incomplete" aria-label="Versions without a comparable KPI">
