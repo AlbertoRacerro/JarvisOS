@@ -134,6 +134,13 @@ try {
     const inspector = page.getByLabel("Inspector", { exact: true });
     const runsPanel = page.getByRole("region", { name: "CFD runs", exact: true });
     const gotoNode = (name) => tree.getByRole("treeitem", { name: new RegExp(`^${name}\\b`) }).click();
+    // CFD study templates, runs and publication live in the Results node's "Study templates" fold.
+    const openStudies = async () => {
+      await gotoNode("Results");
+      const fold = inspector.locator("details.design-project__fold", { has: page.locator("summary", { hasText: /^Study templates$/ }) });
+      if (!await fold.evaluate((element) => element.open)) await fold.locator("summary").click();
+      await page.getByRole("heading", { name: "CFD study templates" }).waitFor();
+    };
     const recordTemplate = async (re, level) => {
       const form = page.getByRole("form", { name: "Record a study template" });
       await form.getByLabel("Regime").selectOption("laminar");
@@ -163,7 +170,7 @@ try {
       await page.reload({ waitUntil: "networkidle" });
       await stages.getByRole("button", { name: "CFD" }).click();
       await tree.getByRole("treeitem", { name: /^PBR1\b/ }).first().click();
-      await page.getByRole("heading", { name: "CFD study templates" }).waitFor();
+      await openStudies();
       await page.getByRole("button", { name: "Edit template" }).waitFor();
     };
     const setRanks = async () => { const input = runsPanel.getByLabel("MPI ranks"); await input.fill(ranks); await input.blur(); };
@@ -182,7 +189,8 @@ try {
     const phases = [{ name: "first", wall: WALL_FIRST }, { name: "after_geometry_change", wall: WALL_CHANGED }];
     let publishedIds = null;
     await step("plant_flowsheet_visible", async () => {
-      await page.goto(`${base}/design/project`, { waitUntil: "networkidle" });
+      await page.goto(`${base}/`, { waitUntil: "networkidle" });
+      await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Design", exact: true }).click();
       assert(await page.evaluate(() => document.documentElement.dataset.theme) === appearance, `Lumen ${appearance} not applied`);
       await page.getByRole("heading", { name: `216 CFD proof ${appearance}` }).waitFor();
       await page.getByTestId("node-PBR1").waitFor();
@@ -191,8 +199,9 @@ try {
       await shot("plant-flowsheet");
     });
     await step("tube_unit_opened_as_component", async () => {
-      const unit = page.getByTestId("node-PBR1");
-      await unit.click(); await page.waitForTimeout(300); await unit.dblclick();
+      await page.getByTestId("node-PBR1").click();
+      await stages.getByRole("button", { name: "CAD", exact: true }).click();
+      await gotoNode("Parameters");
       await page.getByRole("heading", { level: 2, name: "PBR1 · Parameters" }).waitFor();
       await shot("component-opened");
     });
@@ -200,30 +209,32 @@ try {
       const input = page.locator("#design-geometry-wall");
       await input.fill(wall); await input.blur();
       await page.getByRole("button", { name: "Generate and attach geometry" }).click();
-      await page.getByText("A validated BlueCad candidate is attached to this component").waitFor({ timeout: 90_000 });
+      await page.getByRole("region", { name: "Geometry details" }).getByText(new RegExp(`Template tube: .*wall ${wall} mm`)).waitFor({ timeout: 90_000 });
       await page.getByRole("region", { name: "Component viewport" }).locator("canvas").waitFor({ timeout: 30_000 });
     };
     await step("geometry_deepened_from_process_tube", async () => {
       await gotoNode("Geometry");
-      await page.getByText(/Deepen from Process: PhotobioreactorT1 → BlueCad tube/).waitFor();
+      await page.getByRole("form", { name: "Geometry from Process" }).waitFor();
       await deepen(WALL_FIRST);
       await shot("tube-geometry-attached");
     });
     await step("cfd_stage_and_mesh_node", async () => {
       await stages.getByRole("button", { name: "CFD" }).click();
       assert(await stages.getByRole("button", { name: "CFD" }).getAttribute("aria-current") === "step", "CFD stage not current");
-      await page.getByRole("heading", { name: "CFD study templates" }).waitFor();
-      await page.getByText(/CFD tools: pinned binaries verified/).waitFor({ timeout: 30_000 });
-      await page.getByText(/Tube fluid domain: diameter 10 mm/).waitFor();
-      const toolchain = await page.getByText(/CFD tools:/).first().textContent();
+      await openStudies();
+      const studies = page.getByRole("region", { name: "CFD study templates" });
+      const tools = studies.locator("span.status-word[title='Pinned binaries verified; only a run proves the case']");
+      await tools.waitFor({ timeout: 30_000 });
+      await studies.getByText("10 mm", { exact: true }).waitFor();
+      const toolchain = `${(await tools.innerText()).trim()} · ${await tools.getAttribute("title")}`;
       await shot("cfd-stage-studies");
       await gotoNode("Mesh");
-      await inspector.getByText(/No mesh has been built/).waitFor();
+      await inspector.getByRole("table", { name: "Mesh per CFD run" }).waitFor();
       const meshText = await inspector.locator("section[aria-label='Mesh details']").innerText();
-      assert(/No mesh has been built/.test(meshText), `unexpected initial mesh status: ${meshText}`);
+      assert(await inspector.getByRole("table", { name: "Mesh per CFD run" }).locator("tbody tr").count() === 1 && /empty/.test(meshText),
+        `unexpected initial mesh status: ${meshText}`);
       await shot("mesh-node");
-      await gotoNode("Studies");
-      await page.getByRole("heading", { name: "CFD study templates" }).waitFor();
+      await openStudies();
       return { toolchain, mesh_node_text: meshText.slice(0, 200) };
     });
 
@@ -281,25 +292,37 @@ try {
       record.runs[tag] = ids;
       await step(`${tag}_fields_in_viewport`, async () => {
         await gotoNode("Results");
-        const slice = page.getByRole("region", { name: "CFD field slice" });
+        const slice = page.getByRole("region", { name: "CFD field slice" }).first();
         await slice.getByRole("img", { name: /Pressure on the axial section/ }).waitFor({ timeout: 60_000 });
-        await slice.getByText(/Time .* cells/).waitFor();
+        await slice.getByText(/2D axial · t = .* cells/).waitFor();
         const pText = await slice.innerText();
-        assert(/Measured ΔP\/L:/.test(pText) && /Wall shear from developed pipe force balance:/.test(pText),
+        assert(/Measured ΔP\/L\s+\S+ Pa\/m/.test(pText) && /Wall shear τ\s*w\s+\S+ Pa/.test(pText),
           `viewport lacks run measurements: ${pText.slice(0, 300)}`);
         await shot("fields-pressure"); await shot("fields-pressure-viewport", page.getByRole("region", { name: "Component viewport" }));
         await slice.getByRole("button", { name: "|U|" }).click();
         await slice.getByRole("img", { name: /Velocity magnitude on the axial section/ }).waitFor();
         await shot("fields-velocity"); await shot("fields-velocity-viewport", page.getByRole("region", { name: "Component viewport" }));
         const run = (await apiRuns()).find((r) => r.run_id === ids["100/1"]);
+        assert(run?.state === "finished" && run.quality, "finished run quality not found through API");
+        const converged = run.residual_converged === true;
+        assert(converged || run.residual_converged === false, "finished run has no residual convergence result");
+        assert(run.quality.label === (converged ? "usable_with_warnings" : "not_usable"),
+          `unexpected finished run quality: ${JSON.stringify(run.quality)}`);
+        const picker = inspector.getByRole("group", { name: "Compare runs" });
+        const row = picker.locator(`li:has(label[title='${run.run_id}'])`);
+        const badge = row.locator(".status-word");
+        await badge.waitFor({ state: "visible" });
+        assert((await badge.innerText()).trim().endsWith(converged ? "Ready" : "Failed"), "unexpected visible run quality badge");
+        assert(await badge.getAttribute("title") === (converged ? "Finished · converged · mesh independence not studied" : `Finished · ${run.quality.reasons[0] ?? "not reliable"}`),
+          "run quality badge detail does not match API quality");
         return { run_id: ids["100/1"], slice_text: pText.slice(-260), dp_per_l_pa_m_from_api: run.measurement.pressure_gradient_pa_m };
       });
       await step(`${tag}_publish_reduced_model`, async () => {
-        await gotoNode("Studies");
+        await openStudies();
         const panel = page.getByRole("region", { name: "Publish reduced model" });
         await panel.getByRole("button", { name: "Refresh runs" }).click();
         const fieldset = panel.getByRole("group", { name: "laminar runs" });
-        const row = (id) => fieldset.locator("li", { has: page.locator("code", { hasText: id.slice(0, 8) }) });
+        const row = (id) => fieldset.locator(`li[title='${id}']`);
         for (const item of PLAN) {
           const id = ids[`${item.re}/${item.level}`];
           if (item.point) await row(id).getByLabel("Study run", { exact: true }).check();
@@ -341,8 +364,8 @@ try {
           return { reasons };
         });
         await stages.getByRole("button", { name: "CFD" }).click();
-        await gotoNode("Studies");
-        await page.getByText(/Tube fluid domain: diameter 10 mm/).waitFor();
+        await openStudies();
+        await page.getByRole("region", { name: "CFD study templates" }).getByText("10 mm", { exact: true }).waitFor();
       } else {
         publishedIds = ids;
       }

@@ -179,3 +179,9 @@ Each entry must contain:
 - **Disposition:** PARK until a measured-data store exists; a Hermes view then reads the stored dataset and the same pure `residual_analysis.analyse`.
 - **Expected benefit:** the diagnosis ("the model misses when light is high") appears where the run is discussed, without re-pasting rows.
 - **Likely surface:** a Hermes view over `backend/app/modules/process_stack/residual_analysis.py` plus the future measured-data store.
+
+### F26 — Hermes knowledge view for CFD runs — PARK
+
+- **Origin:** spec 394 (CFD-RUN-QUALITY-LABEL-1), out of scope there.
+- **Idea:** a Hermes view of a component's CFD runs that carries each run's reliability label, checks and reasons.
+- **Disposition:** PARK until the per-run `quality` label has shipped, so the view can carry it; needs its own spec.

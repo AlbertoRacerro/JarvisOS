@@ -33,6 +33,7 @@ from app.modules.bluecad.cfd_pipe.contract import PipeStudyContract, contract_di
 from app.modules.bluecad.cfd_pipe.field_export import read_field_slice, read_field_surfaces_3d
 from app.modules.bluecad.cfd_pipe.probe_results import ProbeResultError, laminar_comparison, turbulent_comparison
 from app.modules.bluecad.cfd_pipe.residuals import IterationResiduals
+from app.modules.bluecad.cfd_pipe.run_quality import run_quality
 
 MAX_ACTIVE_GLOBAL = 1
 MAX_EVENTS = 20000
@@ -301,10 +302,18 @@ def read_events(workspace_id: str, component_id: str, run_id: str, cursor: int =
             "events": rows, "cursor": rows[-1]["seq"] if rows else after}
 
 
+def _quality(workspace_id: str, component_id: str, record: dict[str, Any]) -> dict[str, Any]:
+    try:
+        contract: PipeStudyContract | None = read_run_contract(workspace_id, component_id, str(record.get("run_id")))
+    except CaseRunError:
+        contract = None
+    return run_quality(record, contract)
+
+
 def read_run(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
     path = _run_dir(workspace_id, component_id, run_id)
     record = _settled(path, _read(path))
-    return {**record, "live": record["state"] in ACTIVE_STATES}
+    return {**record, "live": record["state"] in ACTIVE_STATES, "quality": _quality(workspace_id, component_id, record)}
 
 
 def read_run_fields(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
@@ -367,4 +376,5 @@ def list_runs(workspace_id: str, component_id: str, limit: int = 20) -> list[dic
         except CaseRunError:
             continue
     rows = sorted(rows, key=lambda row: row.get("queued_at") or "", reverse=True)[:limit]
-    return [{**row, "live": row["state"] in ACTIVE_STATES} for row in rows]
+    return [{**row, "live": row["state"] in ACTIVE_STATES, "quality": _quality(workspace_id, component_id, row)}
+            for row in rows]

@@ -154,6 +154,12 @@ export type CfdRun = {
   solver_reason?: string | null; residual_converged?: boolean; iterations?: number; events_truncated?: boolean;
   /** Server-measured result of a finished run; absent on runs that predate measurement. */
   measurement?: CfdRunMeasurement;
+  /** Server-derived reliability label of the run; absent on responses that predate it. */
+  quality?: CfdRunQuality;
+};
+export type CfdRunQuality = {
+  label: "usable" | "usable_with_warnings" | "unchecked" | "not_usable"; reasons: string[];
+  checks: { id: string; status: "pass" | "fail" | "not_evaluated"; detail: string }[];
 };
 export type CfdRunMeasurement =
   | { status: "measured"; reason?: null; regime?: string; pressure_gradient_pa_m: number | null; wall_shear_pa?: number | null;
