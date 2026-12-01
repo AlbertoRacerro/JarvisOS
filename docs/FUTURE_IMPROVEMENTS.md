@@ -201,3 +201,11 @@ Each entry must contain:
 - **Disposition:** PARK until a stable analysis/result store exists; this view is outside spec 397 and needs its own accepted contract.
 - **Expected benefit:** make the recommended measurement and pair separations available in the discussion of the relevant runs.
 - **Likely surface:** a Hermes view over the dynamic run result/analysis owner and `backend/app/modules/process_stack/discriminating_experiment.py`.
+
+### F29 — Scenario-envelope robustness for the version Pareto — PARK
+
+- **Origin:** spec 398 (VERSION-PARETO-1) non-goal, 2026-12-01.
+- **Observation:** the version comparison ranks each version on its latest stored KPI values only; how a variant behaves across seasons and site profiles (worst case, percentiles) is not measured.
+- **Disposition:** PARK until each version can be run dynamically on several environment profiles and those runs store per-profile KPIs; needs its own spec.
+- **Expected benefit:** "which variant is best" also answers "which variant stays acceptable in the worst season".
+- **Likely surface:** `backend/app/modules/workspaces/version_pareto.py` (add a robust aggregate per KPI before ranking) over the environment profiles module.

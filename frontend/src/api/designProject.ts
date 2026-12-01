@@ -1,4 +1,5 @@
 import { request, StudioApiError } from "./studio";
+import { API_BASE_URL } from "./client";
 
 export type DesignVersion = {
   id: string; project_id: string; data_workspace_id: string;
@@ -220,3 +221,30 @@ export const publishComponentReducedModel = async (projectId: string, versionId:
     throw cause;
   }
 };
+
+export type ParetoObjective = { kpi: string; sense: "minimize" | "maximize"; weight: number };
+export type ParetoKpi = { name: string; unit: string; units: string[]; versions: number };
+export type ParetoRow = {
+  id: string; label: string; on_front: boolean; score: number; values: Record<string, number>;
+  dominated_by: { id: string; label: string }[];
+  beaten_by: { id: string; label: string; differences: { kpi: string; unit: string; value: number; better_value: number; difference: number }[] } | null;
+};
+export type ParetoIncomplete = { id: string; label: string; missing: { kpi: string; reason: "missing" | "unit_mismatch"; unit?: string; expected_unit?: string }[] };
+type ParetoCommon = { available_kpis: ParetoKpi[]; cost_complete: Record<string, boolean>; version_count: number };
+export type ParetoResult = ParetoCommon & {
+  status: "ok"; message: string; objectives: ParetoObjective[]; weights_source: "request"; units: Record<string, string>;
+  front: string[]; ranking: ParetoRow[]; incomplete: ParetoIncomplete[];
+};
+export type ParetoRefusal = ParetoCommon & { status: "refused"; code: string; reason: string };
+
+/** Rank the project's versions on the chosen KPIs; a plain refusal (HTTP 422) comes back as data, with the KPIs on offer. */
+export async function rankDesignVersions(projectId: string, objectives: ParetoObjective[]): Promise<ParetoResult | ParetoRefusal> {
+  const response = await fetch(`${API_BASE_URL}${base(projectId)}/pareto`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version_ids: null, objectives }),
+  });
+  const data = await response.json().catch(() => null) as ({ detail?: unknown } & Partial<ParetoResult>) | null;
+  if (response.ok && data?.status === "ok") return data as ParetoResult;
+  const detail = data?.detail as Partial<ParetoRefusal> | undefined;
+  if (response.status === 422 && detail && detail.status === "refused") return detail as ParetoRefusal;
+  throw new StudioApiError(typeof data?.detail === "string" ? data.detail : `Request failed with ${response.status}`, null, []);
+}
