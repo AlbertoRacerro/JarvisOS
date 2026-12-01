@@ -333,6 +333,8 @@ def post_restore_design_kpi_preferences(
         current=restored,
         history=kpi_preferences_history(restored.project_id),
     )
+
+
 @router.post("/similarity")
 def post_design_version_similarity(project_id: str, payload: SimilarityRequest) -> dict:
     """Read-only dimensionless-group comparison of the tubular units of two Design versions."""
