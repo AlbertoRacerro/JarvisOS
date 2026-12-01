@@ -1,6 +1,6 @@
 # 401 — LIMITING-FACTOR-MAP-1
 
-Status: in_review
+Status: merged
 Depends on: none
 
 ## Goal
