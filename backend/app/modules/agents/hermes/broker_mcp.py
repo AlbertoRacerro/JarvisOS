@@ -117,6 +117,8 @@ _KNOWLEDGE_READ_TOOL = {
                     "version_pareto",
                     "version_similarity",
                     "evidence_distance",
+                    "fmea_checklist",
+                    "regulation_impact",
                     "limiting_factors",
                     "runtime_estimate",
                 ],

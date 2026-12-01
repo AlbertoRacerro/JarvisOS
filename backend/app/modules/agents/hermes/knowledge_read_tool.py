@@ -22,6 +22,7 @@ from app.modules.agents.hermes.ip_boundary import (
 )
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 from app.modules.economics.service import get_workspace_economics_response
+from app.modules.engineering.fmea_regulations import component_fmea_and_regulations, regulation_impact
 from app.modules.engineering.runtime_estimator import SUPPORTED_SOLVER_KINDS, estimate_runtime
 from app.modules.flowsheet.freshness import (
     FreshnessError,
@@ -52,6 +53,8 @@ _ALLOWED_VIEWS = frozenset({
     "version_pareto",
     "version_similarity",
     "evidence_distance",
+    "fmea_checklist",
+    "regulation_impact",
     "limiting_factors",
     "runtime_estimate",
 })
@@ -73,6 +76,10 @@ _VIEW_ALLOWED_KEYS = {
     "version_pareto": {"view", "workspace_id", "version_ids", "objectives"},
     "version_similarity": {"view", "workspace_id", "reference_version_id", "candidate_version_id", "tolerance"},
     "evidence_distance": {"view", "workspace_id", "version_id"},
+    # Spec 405 reuses node_ref ("component:<id>" / "requirement:<id>") and query (rule text) to keep the
+    # local first-step schema within the spec 368 size guard.
+    "fmea_checklist": {"view", "workspace_id", "version_id", "node_ref"},
+    "regulation_impact": {"view", "workspace_id", "version_id", "node_ref", "query"},
     "limiting_factors": {"view", "workspace_id", "draft_id", "job_id", "max_points"},
     "runtime_estimate": {"view", "workspace_id", "solver_kind", "physics_key", "target_size"},
 }
@@ -1032,6 +1039,10 @@ def _handle_table_counts(connection: Any, workspace_id: str) -> dict[str, Any]:
     return _enforce_payload_bounds(payload)
 
 
+def _optional_str(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
 def _resolve_project_id(connection: Any, workspace_id: str) -> str | None:
     row = connection.execute(
         "SELECT id FROM workspaces WHERE id = ? AND status != 'design_version'",
@@ -1143,7 +1154,9 @@ def dispatch_knowledge_read_tool(
             return None, "invalid_arguments"
 
     # Type validation for optional string filters
-    for str_key in ("status", "record_type", "query", "source_id", "calculator_id", "state"):
+    for str_key in (
+        "status", "record_type", "query", "source_id", "calculator_id", "state", "version_id",
+    ):
         if str_key in raw_args:
             val = raw_args[str_key]
             if val is not None and not isinstance(val, str):
@@ -1154,6 +1167,22 @@ def dispatch_knowledge_read_tool(
         if state_val is not None:
             if not isinstance(state_val, str) or state_val.lower() not in {"raw", "review", "accepted"}:
                 return None, "invalid_arguments"
+
+    fmea_ref: str | None = None
+    if view in {"fmea_checklist", "regulation_impact"}:
+        value = raw_args.get("version_id")
+        if not isinstance(value, str) or not value.strip():
+            return None, "invalid_arguments"
+        prefix = "component:" if view == "fmea_checklist" else "requirement:"
+        ref_arg = raw_args.get("node_ref")
+        if ref_arg is not None:
+            if not isinstance(ref_arg, str) or not ref_arg.startswith(prefix) or not ref_arg[len(prefix):].strip():
+                return None, "invalid_arguments"
+            fmea_ref = ref_arg[len(prefix):].strip()
+        if view == "fmea_checklist" and fmea_ref is None:
+            return None, "invalid_arguments"
+        if view == "regulation_impact" and fmea_ref is None and not _optional_str(raw_args.get("query")):
+            return None, "invalid_arguments"
 
     node_ref: str | None = None
     if view in {"change_impact", "upstream_levers"}:
@@ -1333,6 +1362,43 @@ def dispatch_knowledge_read_tool(
             result["view"] = "evidence_distance"
             result["workspace_id"] = target_workspace
             result["truncated"] = False
+        elif view == "fmea_checklist":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            try:
+                result = component_fmea_and_regulations(
+                    connection,
+                    resolved_proj,
+                    str(raw_args["version_id"]),
+                    str(fmea_ref),
+                )
+            except LookupError:
+                return None, "not_found"
+            except ValueError:
+                return None, "invalid_arguments"
+            result["view"] = "fmea_checklist"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
+        elif view == "regulation_impact":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            try:
+                result = regulation_impact(
+                    connection,
+                    resolved_proj,
+                    str(raw_args["version_id"]),
+                    requirement_id=fmea_ref,
+                    rule_text=_optional_str(raw_args.get("query")),
+                )
+            except LookupError:
+                return None, "not_found"
+            except ValueError:
+                return None, "invalid_arguments"
+            result["view"] = "regulation_impact"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
         elif view == "limiting_factors":
             assert lf_draft_id is not None and lf_job_id is not None
             try:
@@ -1409,7 +1475,7 @@ def dispatch_knowledge_read_tool(
             return None, "unknown_view"
 
     if view in {"table_counts", "economics_summary", "version_diff", "version_pareto", "version_similarity",
-                "evidence_distance", "limiting_factors", "runtime_estimate"}:
+                "evidence_distance", "fmea_checklist", "regulation_impact", "limiting_factors", "runtime_estimate"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -1599,6 +1665,23 @@ def dispatch_knowledge_read_tool(
                     reason_code=reason_code,
                     workspace_id=target_workspace,
                 )
+        elif view in {"fmea_checklist", "regulation_impact"}:
+            allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
+            if not allowed:
+                log_cloud_boundary_event(
+                    tool_name="jarvis_knowledge_read",
+                    op=view,
+                    egress_mode=mode,
+                    withheld_count=1,
+                    reason_code=record_reason or "egress_pack_blocked",
+                    workspace_id=target_workspace,
+                )
+                return None, record_reason or default_error
+            scrubbed = safe_result
+            scrubbed["withheld_count"] = 0
+            scrubbed["egress_mode"] = mode
+            if mode == CLOUD_IP_MODE_SANITIZED:
+                scrubbed["sanitized"] = True
         else:
             scrubbed["withheld_count"] = 0
             scrubbed["egress_mode"] = mode

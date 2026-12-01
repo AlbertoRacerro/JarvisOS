@@ -1,6 +1,6 @@
 # 405 — FMEA-REGULATION-LINKS-1
 
-Status: ready
+Status: in_review
 Depends on: none
 
 ## Goal
@@ -64,7 +64,7 @@ In scope:
   - `GET /workspaces/{project_id}/design-versions/{version_id}/components/{component_id}/fmea` (optional query params `component_type`, `material`) on `design_components.py`.
   - `POST /workspaces/{project_id}/design-versions/{version_id}/regulation-impact` on `design_versions.py`.
 - Hermes read tool (`backend/app/modules/agents/hermes/knowledge_read_tool.py` + `broker_mcp.py`):
-  - Add views `fmea_checklist` (params `workspace_id`, `version_id`, `component_id`, optional `component_type`, `material`) and `regulation_impact` (params `workspace_id`, `version_id`, optional `requirement_id`, `rule_text`, `component_types`, `materials`).
+  - Add views `fmea_checklist` (params `workspace_id`, `version_id`, `node_ref="component:<id>"`) and `regulation_impact` (params `workspace_id`, `version_id`, optional `node_ref="requirement:<id>"`, optional `query` as rule text). The views reuse the existing `node_ref` and `query` parameters instead of adding new ones, because the spec 368 local first-step size guard leaves no room for more properties; explicit type and material filters stay on the HTTP routes.
 - Frontend:
   - API helpers in `frontend/src/api/designProject.ts`.
   - Collapsed `<details className="design-project__fold">` titled `"FMEA e normative"` in `frontend/src/pages/DesignProject.tsx` inside `#design-pane-inspector` when a component is selected:

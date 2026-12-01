@@ -256,3 +256,11 @@ Each entry must contain:
 - **Disposition:** PARK until pack catalogue/size-table contracts and flowsheet-level pump/pipe sizing contracts are accepted; each is a binding non-goal of spec 404.
 - **Expected benefit:** connect bench sizing directly to purchasable pack catalogues, cavitation margins, and automated flowsheet pipe selection.
 - **Likely surface:** `backend/app/modules/process_stack/standard_sizes.py`, `backend/app/core/packs.py`, and flowsheet unit models.
+
+### F36 — Persistent FMEA sign-off and domain-supplied catalogs — PARK
+
+- **Origin:** spec 405 (FMEA-REGULATION-LINKS-1) binding non-goals, 2026-12-01.
+- **Observation:** the first slice exposes a deterministic generic engineering checklist and read-only regulation matching; it does not persist review sign-offs or risk-priority-number tables and does not load domain-specific FMEA or regulatory catalogs from packs.
+- **Disposition:** PARK / non-blocking. Persistent FMEA records and pack-supplied domain catalogs are explicitly outside spec 405 and require their own accepted contracts.
+- **Expected benefit:** retain component-level review evidence and extend generic matching with approved domain-specific failure modes and regulatory libraries.
+- **Likely surface:** future engineering FMEA persistence and pack/catalog owners.

@@ -19,6 +19,24 @@ export type DesignComponent = {
 export type DesignComponentModel = {
   model_version_id: string; node: string; category: string; source_sha256: string; contract_sha256: string; attached_at: string;
 };
+export type ComponentFmeaMode = {
+  failure_mode_id: string; component_type: string; mode: string; mechanism: string; effect: string;
+  detection: string; mitigation_check: string; severity: "high" | "medium" | "low";
+};
+export type ComponentFmeaRead = {
+  component_id: string; component_name: string; detected_types: string[]; fmea_checklist: ComponentFmeaMode[];
+  governing_regulations: {
+    requirement_id: string; statement: string; rationale: string | null; notes: string | null;
+    status: string; match_reasons: string[];
+  }[];
+};
+export type RegulationImpactRead = {
+  rule_summary: string; requirement_id: string | null; matched_component_types: string[]; matched_materials: string[];
+  affected_components: {
+    component_id: string; component_name: string; detected_types: string[]; match_reasons: string[];
+  }[];
+  affected_decisions: { decision_id: string; title: string; status: string; match_reasons: string[] }[];
+};
 /** Studio categories that attach to a component node; process units and procedures attach to Plant. */
 export const COMPONENT_NODE_OF_CATEGORY: Record<string, string> = { calculation: "Physics", geometry: "Geometry" };
 
@@ -32,6 +50,22 @@ export const activateDesignVersion = (projectId: string, versionId: string, expe
   request<DesignVersionSet>(`${base(projectId)}/activate`, "POST", { version_id: versionId, expected_active_version_id: expected });
 export const listDesignComponents = (projectId: string, versionId: string) =>
   request<DesignComponent[]>(components(projectId, versionId));
+export const readComponentFmea = (projectId: string, versionId: string, componentId: string,
+  params: { component_type?: string; material?: string } = {}) => {
+  const query = new URLSearchParams();
+  if (params.component_type) query.set("component_type", params.component_type);
+  if (params.material) query.set("material", params.material);
+  const encoded = query.toString();
+  const suffix = encoded ? `?${encoded}` : "";
+  return request<ComponentFmeaRead>(
+    `${components(projectId, versionId)}/${encodeURIComponent(componentId)}/fmea${suffix}`
+  );
+};
+export const runRegulationImpact = (
+  projectId: string,
+  versionId: string,
+  payload: { requirement_id?: string; rule_text?: string; component_types?: string[]; materials?: string[] },
+) => request<RegulationImpactRead>(`${base(projectId)}/${encodeURIComponent(versionId)}/regulation-impact`, "POST", payload);
 export const createDesignComponent = (projectId: string, versionId: string, name: string, parentId: string | null) =>
   request<DesignComponent>(components(projectId, versionId), "POST", {
     name, parent_id: parentId, expected_active_version_id: versionId

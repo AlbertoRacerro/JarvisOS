@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Spec 398: Real-Chromium browser walk of "Confronta versioni" in the Versions fold.
+// Specs 398 and 405: Real-Chromium walks of the version comparison and component FMEA inspector.
 // Two versions hold stored KPI results (seeded: there is no visible control that fabricates results). From a clean
 // profile at "/", visible controls only: Design, Versions fold, "Confronta versioni", choose two KPIs, "Calcola fronte",
-// then the message and the table are shown. Zero console errors and zero page errors throughout.
+// then the message and the table are shown. Zero console, page, or HTTP errors throughout.
 
 import { createHash } from "node:crypto";
 import { existsSync, openSync } from "node:fs";
@@ -109,12 +109,13 @@ const server = spawn(python, ["-m", "uvicorn", "app.main:app", "--host", "127.0.
 });
 
 const summary = {
-  spec: "398",
+  spec: "398+405",
   head,
   browser: null,
   started_at: new Date().toISOString(),
   console_errors: [],
   page_errors: [],
+  http_errors: [],
   screenshots: [],
   steps: [],
 };
@@ -153,6 +154,11 @@ try {
     if (m.type() === "error") summary.console_errors.push(m.text());
   });
   page.on("pageerror", (e) => summary.page_errors.push(String(e)));
+  page.on("response", (response) => {
+    if (response.status() >= 400) {
+      summary.http_errors.push(`${response.status()} ${response.request().method()} ${response.url().replace(base, "")}`);
+    }
+  });
 
   const shot = async (name) => {
     const file = join(evidence, `${String(summary.screenshots.length + 1).padStart(2, "0")}-${name}.png`);
@@ -172,6 +178,23 @@ try {
 
   // The model tree with the Versions fold is shown on the component stages, not on Plant.
   await page.getByRole("navigation", { name: "Design stages" }).getByRole("button", { name: "CAD", exact: true }).click();
+  await page.getByLabel("Add a component", { exact: true }).fill("Pump");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  const pump = page.getByRole("treeitem", { name: "Pump", exact: true });
+  await pump.waitFor();
+  await pump.click();
+  const fmeaFold = page.locator("#design-pane-inspector details.design-project__fold")
+    .filter({ has: page.locator(":scope > summary", { hasText: "FMEA e normative" }) });
+  await fmeaFold.waitFor();
+  assert((await fmeaFold.getAttribute("open")) === null, "FMEA e normative starts collapsed");
+  await fmeaFold.locator(":scope > summary").click();
+  await fmeaFold.getByText("Cavitation", { exact: false }).waitFor();
+  step("open_fmea_checklist");
+  await fmeaFold.getByLabel("Regola proposta").fill("Pump pressure standard");
+  await fmeaFold.getByRole("button", { name: "Verifica impatto", exact: true }).click();
+  await fmeaFold.getByRole("heading", { name: "Componenti interessati" }).waitFor();
+  await fmeaFold.locator("li").filter({ hasText: /^Pump ·/ }).waitFor();
+  step("run_regulation_impact");
   const versionsFold = page.locator("details.design-project__fold").filter({ has: page.locator(":scope > summary", { hasText: "Versions" }) });
   await versionsFold.waitFor();
   if ((await versionsFold.getAttribute("open")) === null) await versionsFold.locator(":scope > summary").click();
@@ -208,6 +231,9 @@ try {
   }
   if (summary.page_errors.length) {
     throw new Error(`Page errors during walk: ${JSON.stringify(summary.page_errors)}`);
+  }
+  if (summary.http_errors.length) {
+    throw new Error(`HTTP errors during walk: ${JSON.stringify(summary.http_errors)}`);
   }
 
   summary.completed_at = new Date().toISOString();

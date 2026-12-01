@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import AppLink, { type Navigate } from "../app/AppLink";
 import ExampleBadge from "../app/ExampleBadge";
 import { designTarget, type DesignTargetId } from "../app/designTargets";
@@ -11,8 +11,9 @@ import { bluecadArtifactContentUrl, getBluecadCandidateAggregate, listBluecadCan
 import {
   activateDesignVersion, attachDesignGeometry, attachDesignModel, COMPONENT_NODE_OF_CATEGORY, createDesignComponent, createDesignVersion, deepenDesignGeometry,
   editDesignComponent, getComponentReducedModels, getProcessGeometryMapping, listComponentCfdRuns, listComponentStudyTemplates,
-  listDesignComponents, listDesignVersions, openDesignUnit,
-  type CfdRun, type DesignComponent, type DesignVersion, type DesignVersionSet, type ProcessGeometryMapping
+  listDesignComponents, listDesignVersions, openDesignUnit, readComponentFmea, runRegulationImpact,
+  type CfdRun, type DesignComponent, type DesignVersion, type DesignVersionSet, type ProcessGeometryMapping,
+  type ComponentFmeaRead, type RegulationImpactRead
 } from "../api/designProject";
 import { listStudioLibrary, type StudioLibraryEntry } from "../api/studio";
 import ProcessDraftEditor from "../stages/ProcessDraftEditor";
@@ -61,6 +62,85 @@ const ATTACH_MODEL: DesignTargetId = "design.node.attach-model";
 const EnvironmentPanel = lazy(() => import("../stages/EnvironmentPanel"));
 const cfdPanelState = (read: CfdOwnerRead, count: (ready: Extract<CfdOwnerRead, { state: "ready" }>) => number): DesignPanelState =>
   read.state === "ready" ? (count(read) ? "available" : "empty") : read.state === "loading" ? "loading" : "unavailable";
+
+function FmeaRegulationsFold({ projectId, versionId, component }: {
+  projectId: string; versionId: string; component: DesignComponent;
+}) {
+  const [open, setOpen] = useState(false);
+  const [read, setRead] = useState<ComponentFmeaRead | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [ruleText, setRuleText] = useState("");
+  const [impact, setImpact] = useState<RegulationImpactRead | null>(null);
+  const [impactBusy, setImpactBusy] = useState(false);
+  const [impactError, setImpactError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    setRead(null);
+    setLoading(true);
+    setError(null);
+    setImpact(null);
+    setImpactError(null);
+    void readComponentFmea(projectId, versionId, component.id)
+      .then((result) => { if (live) setRead(result); })
+      .catch((cause: Error) => { if (live) setError(cause.message); })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [open, projectId, versionId, component.id]);
+
+  const checkImpact = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!ruleText.trim()) return;
+    setImpactBusy(true);
+    setImpactError(null);
+    setImpact(null);
+    try {
+      setImpact(await runRegulationImpact(projectId, versionId, { rule_text: ruleText.trim() }));
+    } catch (cause) {
+      setImpactError(cause instanceof Error ? cause.message : "Impossibile verificare l'impatto.");
+    } finally {
+      setImpactBusy(false);
+    }
+  };
+
+  return <details className="design-project__fold" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>FMEA e normative</summary>
+    {open ? <>
+      {loading ? <p role="status">Caricamento checklist FMEA…</p> : null}
+      {error ? <p role="status" className="design-project__error">{error}</p> : null}
+      {read ? <>
+        <p>Tipi rilevati: {read.detected_types.join(", ")}</p>
+        <h4>Checklist FMEA</h4>
+        {read.fmea_checklist.length ? <ul>{read.fmea_checklist.map((item) =>
+          <li key={item.failure_mode_id}>
+            <strong>{item.mode}</strong> · {item.effect} · Verifica: {item.mitigation_check} · Severità: {item.severity}
+          </li>)}</ul> : <p>Nessuna modalità FMEA disponibile.</p>}
+        <h4>Normative applicabili</h4>
+        {read.governing_regulations.length ? <ul>{read.governing_regulations.map((item) =>
+          <li key={item.requirement_id}>{item.statement} <small>({item.match_reasons.join(", ")})</small></li>)}</ul>
+          : <p>Nessuna normativa collegata</p>}
+      </> : null}
+      <form onSubmit={(event) => void checkImpact(event)}>
+        <h4>Impatto nuova norma</h4>
+        <label htmlFor={`design-regulation-rule-${component.id}`}>Regola proposta</label>
+        <input id={`design-regulation-rule-${component.id}`} value={ruleText} maxLength={4000}
+          onChange={(event) => setRuleText(event.target.value)} />
+        <button type="submit" disabled={impactBusy || !ruleText.trim()}>Verifica impatto</button>
+      </form>
+      {impactError ? <p role="status" className="design-project__error">{impactError}</p> : null}
+      {impact ? <>
+        <h4>Componenti interessati</h4>
+        {impact.affected_components.length ? <ul>{impact.affected_components.map((item) =>
+          <li key={item.component_id}>{item.component_name} · {item.match_reasons.join(", ")}</li>)}</ul> : <p>Nessun componente interessato.</p>}
+        <h4>Decisioni interessate</h4>
+        {impact.affected_decisions.length ? <ul>{impact.affected_decisions.map((item) =>
+          <li key={item.decision_id}>{item.title} · {item.match_reasons.join(", ")}</li>)}</ul> : <p>Nessuna decisione interessata.</p>}
+      </> : null}
+    </> : null}
+  </details>;
+}
 
 export default function DesignProject({ projectId, onProjectChange, search, navigate, engineeringProperties }: {
   projectId: string | null; onProjectChange(id: string): void; search: string; navigate: Navigate; engineeringProperties: EngineeringPropertiesController;
@@ -518,6 +598,8 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
         onReset={() => commitWidths({ ...widths, right: RIGHT_BOUNDS.fallback })} />
       <aside id="design-pane-inspector" className="design-project__panel design-project__inspector" aria-label="Inspector" {...designTarget("design.panel.inspector")}>
         <h2>{selected ? `${selected.name} · ${selectedNode}` : stage}</h2>
+        {selected && active && projectId ? <FmeaRegulationsFold projectId={projectId}
+          versionId={active.id} component={selected} /> : null}
         {selected?.source_unit_id ? <details className="design-project__about"><summary>Process unit</summary><p>Calculated by the plant flowsheet (0D/1D). Geometry, CFD and reduced models are separate.</p></details> : null}
         {selected ? <>
           <section aria-label={`${selectedNode} details`}>
