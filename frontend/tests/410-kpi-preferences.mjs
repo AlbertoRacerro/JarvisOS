@@ -18,6 +18,9 @@ assert.match(section, /<details className="design-project__pareto-history">[\s\S
 assert.match(section, />Ripristina<\/button>/, "restore revision button");
 assert.match(section, /rowsFromPreferences/, "rows start from stored preferences");
 assert.match(section, /jarvis:workspace-action/, "refreshes when chat updates KPI preferences");
+assert.match(section, /saveKpiPreferences[\s\S]*?setResult\(null\)/, "clears stale Pareto result after saving preferences");
+assert.match(section, /restoreKpiPreferences[\s\S]*?setResult\(null\)/, "clears stale Pareto result after restoring revision");
+assert.match(section, /jarvis:workspace-action[\s\S]*?setResult\(null\)/, "clears stale Pareto result on chat versions action");
 
 assert.match(api, /\/kpi-preferences`/, "GET and PUT kpi-preferences routes");
 assert.match(api, /\/kpi-preferences\/restore`/, "POST kpi-preferences/restore route");

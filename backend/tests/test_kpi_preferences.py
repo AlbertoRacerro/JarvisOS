@@ -1,6 +1,7 @@
 """Spec 410 — KPI-PREFERENCES-MEMORY-1: saved KPI preferences, revision history, Pareto integration, chat path."""
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -25,6 +26,7 @@ from app.modules.ai.thread_service import (
     create_thread,
     submit_interaction,
 )
+from app.modules.workspace_actions import service as workspace_actions_service
 from app.modules.workspace_actions.models import ActionOrigin, ActionRequest, SurfaceRef
 from app.modules.workspace_actions.service import (
     ActionError,
@@ -504,3 +506,243 @@ def test_criterion_6_and_7_hermes_knowledge_read_and_migration(env) -> None:
     assert pareto_view["view"] == "version_pareto"
     for key in ("front", "ranking", "weights_source", "message", "incomplete", "available_kpis"):
         assert pareto_view[key] == route_pareto[key]
+
+
+# ---- review findings: ordering canonicalization, path filter, chat redaction, atomicity ----
+
+
+def test_reordered_identical_objectives_is_noop(env) -> None:
+    client = env["client"]
+    project = env["project"]
+
+    r1 = client.put(
+        env["prefs_url"],
+        json={
+            "objectives": [
+                {"kpi": "cost index", "sense": "minimize", "weight": 2},
+                {"kpi": "yield", "sense": "maximize", "weight": 1},
+            ]
+        },
+    )
+    assert r1.status_code == 200, r1.text
+    assert r1.json()["current"]["revision"] == 1
+
+    r2 = client.put(
+        env["prefs_url"],
+        json={
+            "objectives": [
+                {"kpi": "yield", "sense": "maximize", "weight": 1},
+                {"kpi": "cost index", "sense": "minimize", "weight": 2},
+            ]
+        },
+    )
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["current"]["revision"] == 1
+    assert len(r2.json()["history"]) == 1
+    with open_sqlite_connection() as conn:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM design_kpi_preferences WHERE project_id = ?", (project,)
+        ).fetchone()[0]
+    assert count == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "g/L/d",
+        "cost/yield",
+        "m3/h",
+        "2x cost vs 1x yield",
+        "annualized_cost",
+    ],
+)
+def test_path_filter_allows_engineering_strings_in_kpi_and_note(env, text: str) -> None:
+    resp = env["client"].put(
+        env["prefs_url"],
+        json={"objectives": [{"kpi": text, "sense": "minimize", "weight": 1}], "note": text},
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize(
+    "path_text",
+    [
+        "C:/Users/alice/secret.txt",
+        r"C:\Users\alice\secret.txt",
+        r"\\fileserver\share\secret.txt",
+        "/srv/private/key",
+        "../secret.txt",
+        r"..\secret.txt",
+        "./secret.txt",
+        "~/notes.txt",
+        "file:///etc/passwd",
+        "from /home/alice/secret.txt",
+    ],
+)
+def test_path_filter_refuses_paths_in_note_and_kpi(env, path_text: str) -> None:
+    client = env["client"]
+    bad_note = client.put(env["prefs_url"], json={"objectives": OBJ_1, "note": path_text})
+    assert bad_note.status_code == 422, f"Expected 422 for note {path_text!r}"
+
+    bad_kpi = client.put(
+        env["prefs_url"],
+        json={"objectives": [{"kpi": path_text, "sense": "minimize", "weight": 1}]},
+    )
+    assert bad_kpi.status_code == 422, f"Expected 422 for kpi {path_text!r}"
+
+
+@pytest.mark.parametrize(
+    ("field", "path_text"),
+    [
+        ("note", "/home/alice/secret.txt"),
+        ("note", "C:/Users/alice/secret.txt"),
+        ("note", "../secret.txt"),
+        ("kpi", "/home/alice/secret.txt"),
+        ("kpi", "C:/Users/alice/secret.txt"),
+        ("kpi", "../secret.txt"),
+        ("rationale", "/srv/private/key"),
+    ],
+)
+def test_rejected_path_bearing_chat_input_is_not_persisted_or_returned(
+    env, field: str, path_text: str
+) -> None:
+    project = env["project"]
+    thread = create_thread(AIThreadCreate(workspace_id=project, title="Path filter chat"))
+    turn = submit_interaction(
+        workspace_id=project,
+        thread_id=thread.id,
+        payload=AIThreadSubmit(request_id=f"req-path-{uuid4()}", prompt="Update KPIs"),
+    ).interaction
+
+    objectives = (
+        [{"kpi": path_text, "sense": "minimize", "weight": 1}]
+        if field == "kpi"
+        else OBJ_1
+    )
+    note = f"see {path_text}" if field == "note" else "clean note"
+    rationale = f"from {path_text}" if field == "rationale" else None
+    req = ActionRequest.model_validate(
+        {
+            "surface": "versions",
+            "base_revision": "none",
+            "rationale": rationale,
+            "actions": [{"op": "set_kpi_preferences", "objectives": objectives, "note": note}],
+        }
+    )
+    outcome = submit(project, req, ActionOrigin(kind="local", thread_id=thread.id, interaction_id=turn.id))
+    assert outcome.state == "refused"
+    assert path_text not in outcome.model_dump_json()
+
+    with open_sqlite_connection() as conn:
+        row = conn.execute(
+            "SELECT request_json, outcome_json FROM workspace_actions WHERE id = ?",
+            (outcome.action_id,),
+        ).fetchone()
+    assert row is not None
+    assert path_text not in row["request_json"]
+    assert path_text not in row["outcome_json"]
+    assert kpi_preferences.current(project) is None
+
+
+def test_versions_actions_roll_back_atomically_on_action_store_failure(env, monkeypatch) -> None:
+    project = env["project"]
+    thread = create_thread(AIThreadCreate(workspace_id=project, title="Atomicity"))
+    turn1 = submit_interaction(
+        workspace_id=project,
+        thread_id=thread.id,
+        payload=AIThreadSubmit(request_id="req-atom-1", prompt="Save"),
+    ).interaction
+    turn2 = submit_interaction(
+        workspace_id=project,
+        thread_id=thread.id,
+        payload=AIThreadSubmit(request_id="req-atom-2", prompt="Save 2"),
+    ).interaction
+
+    # Seed rev 1 so local submit / undo have a base revision.
+    rev1 = kpi_preferences.save(project, OBJ_1, origin="user")
+    assert rev1.revision == 1
+
+    # 1. Local immediate submit fails inside _store -> preference write rolls back
+    def failing_store(*args, **kwargs):
+        raise sqlite3.OperationalError("simulated store failure")
+
+    monkeypatch.setattr(workspace_actions_service, "_store", failing_store)
+    local_req = ActionRequest.model_validate(
+        {
+            "surface": "versions",
+            "base_revision": "1",
+            "actions": [{"op": "set_kpi_preferences", "objectives": OBJ_2}],
+        }
+    )
+    with pytest.raises(sqlite3.OperationalError, match="simulated store failure"):
+        submit(project, local_req, ActionOrigin(kind="local", thread_id=thread.id, interaction_id=turn1.id))
+    monkeypatch.undo()
+
+    assert kpi_preferences.current(project).revision == 1
+    with open_sqlite_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM design_kpi_preferences WHERE project_id = ?", (project,)).fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM workspace_actions WHERE workspace_id = ?", (project,)).fetchone()[0] == 0
+
+    # 2. Relay apply fails inside _save_outcome -> preference write rolls back and action stays 'proposed'
+    relay_req = ActionRequest.model_validate(
+        {
+            "surface": "versions",
+            "base_revision": "1",
+            "actions": [{"op": "set_kpi_preferences", "objectives": OBJ_2, "note": "Relay atomic"}],
+        }
+    )
+    proposal = submit(
+        project,
+        relay_req,
+        ActionOrigin(kind="relay", thread_id=thread.id, relay_run_id="relay-atomic-1", model="claude"),
+    )
+    assert proposal.state == "proposed"
+
+    def failing_save_outcome(*args, **kwargs):
+        raise sqlite3.OperationalError("simulated save outcome failure")
+
+    monkeypatch.setattr(workspace_actions_service, "_save_outcome", failing_save_outcome)
+    with pytest.raises(sqlite3.OperationalError, match="simulated save outcome failure"):
+        apply(project, proposal.action_id)
+    monkeypatch.undo()
+
+    assert kpi_preferences.current(project).revision == 1
+    with open_sqlite_connection() as conn:
+        row = conn.execute("SELECT state FROM workspace_actions WHERE id = ?", (proposal.action_id,)).fetchone()
+    assert row["state"] == "proposed"
+
+    # Now apply cleanly (rev 2), then fail inside undo's _save_outcome -> restore rolls back and action stays 'applied'
+    applied = apply(project, proposal.action_id)
+    assert applied.state == "applied" and applied.result_revision == "2" and applied.undo_available is True
+    assert kpi_preferences.current(project).revision == 2
+
+    monkeypatch.setattr(workspace_actions_service, "_save_outcome", failing_save_outcome)
+    with pytest.raises(sqlite3.OperationalError, match="simulated save outcome failure"):
+        undo(project, applied.action_id)
+    monkeypatch.undo()
+
+    assert kpi_preferences.current(project).revision == 2
+    with open_sqlite_connection() as conn:
+        row = conn.execute("SELECT state FROM workspace_actions WHERE id = ?", (applied.action_id,)).fetchone()
+        pref_count = conn.execute("SELECT COUNT(*) FROM design_kpi_preferences WHERE project_id = ?", (project,)).fetchone()[0]
+    assert row["state"] == "applied"
+    assert pref_count == 2
+
+    # Clean undo succeeds afterwards (rev 3)
+    undone = undo(project, applied.action_id)
+    assert undone.state == "undone" and undone.result_revision == "3"
+    assert kpi_preferences.current(project).revision == 3
+
+    # Avoid unused warning for turn2 while exercising second local turn
+    out2 = submit(
+        project,
+        ActionRequest.model_validate(
+            {
+                "surface": "versions",
+                "base_revision": "3",
+                "actions": [{"op": "set_kpi_preferences", "objectives": OBJ_2}],
+            }
+        ),
+        ActionOrigin(kind="local", thread_id=thread.id, interaction_id=turn2.id),
+    )
+    assert out2.state == "applied" and out2.result_revision == "4"

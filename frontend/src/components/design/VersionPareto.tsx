@@ -53,6 +53,7 @@ export function VersionPareto({ projectId }: { projectId: string }) {
     const onWorkspaceAction = (event: Event) => {
       const detail = (event as CustomEvent<{ workspaceId?: string; surface?: string }>).detail;
       if (detail?.workspaceId === projectId && detail?.surface === "versions") {
+        setResult(null);
         void load(true);
       }
     };
@@ -100,6 +101,7 @@ export function VersionPareto({ projectId }: { projectId: string }) {
       const next = await saveKpiPreferences(projectId, objectives);
       setPrefs(next);
       setRows(rowsFromPreferences(next.current));
+      setResult(null);
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusy(false); }
   };
@@ -110,6 +112,7 @@ export function VersionPareto({ projectId }: { projectId: string }) {
       const next = await restoreKpiPreferences(projectId, revision);
       setPrefs(next);
       setRows(rowsFromPreferences(next.current));
+      setResult(null);
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusy(false); }
   };

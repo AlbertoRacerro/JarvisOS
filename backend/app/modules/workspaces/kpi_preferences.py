@@ -21,7 +21,16 @@ MAX_OBJECTIVES = 8
 MAX_HISTORY_LIMIT = 50
 MAX_NOTE_LENGTH = 200
 _SENSES = ("minimize", "maximize")
-_PATH_RE = re.compile(r"(?i)file://|(?:^|[\s(])(?:[A-Za-z]:\\|/(?:home|Users|var|etc|tmp|opt|usr|mnt|root)/)")
+_PATH_RE = re.compile(
+    r"(?i:file://)"
+    r"|(?<![\w.])\.\.?[\\/]"
+    r"|(?:^|[\s(\[{\"'=,:;<])(?:"
+    r"[A-Za-z]:[\\/]"
+    r"|\\\\[^\s\\]+\\"
+    r"|~[\\/]"
+    r"|/(?:home|Users|var|etc|tmp|opt|usr|mnt|root|srv|proc|sys|dev|run|bin|sbin|lib|boot|media|private|Volumes|Library)(?:/|$)"
+    r")"
+)
 
 
 class DesignProjectNotFoundError(LookupError):
@@ -111,7 +120,8 @@ def _fmt_weight(weight: float) -> str:
 
 
 def canonical_json(objectives: Sequence[dict[str, Any]]) -> str:
-    return json.dumps(list(objectives), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    ordered = sorted(objectives, key=lambda item: str(item.get("kpi", "")))
+    return json.dumps(ordered, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
 def objectives_digest(objectives: Sequence[dict[str, Any]]) -> str:
@@ -149,6 +159,7 @@ def validate_objectives(objectives: Sequence[dict[str, Any] | BaseModel]) -> lis
 
     if not any(item["weight"] > 0 for item in normalized):
         raise InvalidKpiPreferencesError("zero_weights", "At least one weight must be greater than zero.")
+    normalized.sort(key=lambda item: item["kpi"])
     return normalized
 
 
