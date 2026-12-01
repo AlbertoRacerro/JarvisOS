@@ -248,3 +248,11 @@ Each entry must contain:
 - **Disposition:** PARK / non-blocking. Live GitHub API PR-diff crawling and cross-repository private pack provenance are binding non-goals of spec 403 and require their own accepted contract and egress/IP-boundary design.
 - **Expected benefit:** trace capabilities across remote PR diffs and separate private pack repositories without weakening the public-only offline guarantees of `trace_capability`.
 - **Likely surface:** `backend/app/modules/coding/capability_provenance.py` and `backend/app/modules/agents/hermes/repo_read_tool.py`.
+
+### F35 — Commercial catalogues, pack pipe tables, pump efficiency curves, NPSH, and automatic flowsheet snapping — PARK
+
+- **Origin:** spec 404 (STANDARD-SIZE-OPERATING-POINT-1) non-goal, 2026-12-01.
+- **Observation:** `standard_sizes.py` provides deterministic bench cards for snapping a diameter to `fluids.piping.nearest_pipe` schedules and intersecting a 3-point quadratic pump curve with a Darcy-Weisbach system curve. Commercial catalogue items with price and availability, pack-supplied size tables (such as clear plastic tubes not in `fluids` schedules), variable pump efficiency curves, NPSH cavitation checks, and automatic pipe snapping inside flowsheet runs are not included.
+- **Disposition:** PARK until pack catalogue/size-table contracts and flowsheet-level pump/pipe sizing contracts are accepted; each is a binding non-goal of spec 404.
+- **Expected benefit:** connect bench sizing directly to purchasable pack catalogues, cavitation margins, and automated flowsheet pipe selection.
+- **Likely surface:** `backend/app/modules/process_stack/standard_sizes.py`, `backend/app/core/packs.py`, and flowsheet unit models.
