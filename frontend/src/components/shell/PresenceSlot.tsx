@@ -21,15 +21,20 @@ export type PresenceModule = {
   mountPresence?: (container: HTMLElement, context: PresenceMountContext) => PresenceController | Promise<PresenceController>;
 };
 
+export const PRESENCE_ANSWERING_SETTLE_MS = 6000;
+
 export function derivePresenceState(input: {
-  error?: string | null;
   pending?: boolean;
-  bubbleOpen?: boolean;
+  error?: string | null;
+  failed?: boolean;
+  answering?: boolean;
   speaking?: boolean;
+  asleep?: boolean;
 }): PresenceState {
-  if (input.error) return "error";
   if (input.pending) return "thinking";
-  if (input.bubbleOpen || input.speaking) return "answering";
+  if (input.error || input.failed) return "error";
+  if (input.asleep) return "idle";
+  if (input.answering || input.speaking) return "answering";
   return "idle";
 }
 

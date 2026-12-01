@@ -196,9 +196,12 @@ const PresenceSlotMod = load("src/components/shell/PresenceSlot.tsx", {
 });
 assert.equal(PresenceSlotMod.derivePresenceState({}), "idle");
 assert.equal(PresenceSlotMod.derivePresenceState({ pending: true }), "thinking");
-assert.equal(PresenceSlotMod.derivePresenceState({ bubbleOpen: true }), "answering");
+assert.equal(PresenceSlotMod.derivePresenceState({ answering: true }), "answering");
 assert.equal(PresenceSlotMod.derivePresenceState({ speaking: true }), "answering");
-assert.equal(PresenceSlotMod.derivePresenceState({ error: "boom", pending: true, bubbleOpen: true }), "error");
+assert.equal(PresenceSlotMod.derivePresenceState({ error: "boom" }), "error");
+assert.equal(PresenceSlotMod.derivePresenceState({ failed: true }), "error");
+assert.equal(PresenceSlotMod.derivePresenceState({ pending: true, error: "old" }), "thinking");
+assert.equal(PresenceSlotMod.derivePresenceState({ answering: true, asleep: true }), "idle");
 
 const fallbackMarkup = renderToStaticMarkup(
   React.createElement(PresenceSlotMod.default, {
@@ -223,6 +226,10 @@ assert.match(mainSource, /syncExternalTheme\(\)/);
 
 const launcherSource = read("src/components/shell/BubuLauncher.tsx");
 assert.match(launcherSource, /<PresenceSlot fallbackSrc=\{fallbackSrc\} state=\{presenceState\} \/>/);
+const deriveCallMatch = launcherSource.match(/derivePresenceState\(\{[\s\S]*?\}\)/);
+assert.ok(deriveCallMatch, "BubuLauncher.tsx must call derivePresenceState({...})");
+assert.doesNotMatch(deriveCallMatch[0], /\bbubbleOpen\b/, "BubuLauncher.tsx must not pass bubbleOpen to derivePresenceState");
+assert.doesNotMatch(deriveCallMatch[0], /\bspeaking:\s*listening\b/, "BubuLauncher.tsx must not pass speaking: listening to derivePresenceState");
 
 // Malformed descriptor responses (null, array, missing fields) must fall back safely without throwing.
 theme.writeThemeModePreference("custom");

@@ -37,6 +37,8 @@ ALLOWED_ASSET_MEDIA_TYPES: dict[str, str] = {
     ".woff2": "font/woff2",
     ".svg": "image/svg+xml",
     ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
     ".webp": "image/webp",
     ".json": "application/json",
 }
