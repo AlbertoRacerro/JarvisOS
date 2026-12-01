@@ -48,7 +48,7 @@ export function VersionPareto({ projectId }: { projectId: string }) {
 
   useEffect(() => {
     computeSeqRef.current += 1;
-    setKpis(null); setRows({}); setPrefs(null); setResult(null); setError(null);
+    setBusy(false); setKpis(null); setRows({}); setPrefs(null); setResult(null); setError(null);
     void load(true);
   }, [load]);
 
@@ -57,6 +57,7 @@ export function VersionPareto({ projectId }: { projectId: string }) {
       const detail = (event as CustomEvent<{ workspaceId?: string; surface?: string }>).detail;
       if (detail?.workspaceId === projectId && detail?.surface === "versions") {
         computeSeqRef.current += 1;
+        setBusy(false);
         setResult(null);
         void load(true);
       }

@@ -944,6 +944,8 @@ def _versions_changes(
 def _redact_versions_request(request: ActionRequest, action: SetKpiPreferences) -> ActionRequest:
     return request.model_copy(
         update={
+            "base_revision": "[redacted]",
+            "draft_id": None,
             "rationale": None,
             "actions": [
                 action.model_copy(
@@ -961,8 +963,15 @@ def _versions_has_sensitive_content(request: ActionRequest, action: SetKpiPrefer
     from app.modules.workspaces import kpi_preferences
 
     return bool(
-        _secret_like(_canonical(action.model_dump(mode="json")), request.rationale)
+        _secret_like(
+            _canonical(action.model_dump(mode="json")),
+            request.rationale,
+            request.base_revision,
+            request.draft_id,
+        )
         or kpi_preferences._contains_path(request.rationale)
+        or kpi_preferences._contains_path(request.base_revision)
+        or kpi_preferences._contains_path(request.draft_id)
         or kpi_preferences._contains_path(action.note)
         or any(kpi_preferences._contains_path(obj.kpi) for obj in action.objectives)
     )
@@ -973,7 +982,12 @@ def _submit_versions(workspace_id: str, request: ActionRequest, origin: ActionOr
 
     action = request.actions[0]
     assert isinstance(action, SetKpiPreferences)
-    if _secret_like(_canonical(action.model_dump(mode="json")), request.rationale):
+    if _secret_like(
+        _canonical(action.model_dump(mode="json")),
+        request.rationale,
+        request.base_revision,
+        request.draft_id,
+    ):
         redacted = _redact_versions_request(request, action)
         return _store(
             _outcome(
@@ -989,7 +1003,11 @@ def _submit_versions(workspace_id: str, request: ActionRequest, origin: ActionOr
             redacted,
             origin,
         )
-    if kpi_preferences._contains_path(request.rationale):
+    if (
+        kpi_preferences._contains_path(request.rationale)
+        or kpi_preferences._contains_path(request.base_revision)
+        or kpi_preferences._contains_path(request.draft_id)
+    ):
         redacted = _redact_versions_request(request, action)
         return _store(
             _outcome(

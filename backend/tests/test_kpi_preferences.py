@@ -754,7 +754,8 @@ def test_provenance_refusal_redacts_paths_in_versions_request(env) -> None:
     req = ActionRequest.model_validate(
         {
             "surface": "versions",
-            "base_revision": "none",
+            "base_revision": bad_path,
+            "draft_id": bad_path,
             "rationale": f"See {bad_path}",
             "actions": [
                 {
