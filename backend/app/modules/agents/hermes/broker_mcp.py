@@ -93,7 +93,7 @@ _REPO_READ_TOOL = {
 }
 _KNOWLEDGE_READ_TOOL = {
     "name": "jarvis_knowledge_read",
-    "description": "Facts. Prefer bench_run/paper_search; dated_research_summary for literature reuse.",
+    "description": "Facts. Prefer bench_run/paper_search or dated_research_summary.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -122,6 +122,7 @@ _KNOWLEDGE_READ_TOOL = {
                     "limiting_factors",
                     "runtime_estimate",
                     "parameter_elasticity",
+                    "flowsheet_profiles",
                 ],
             },
             "workspace_id": {"type": "string"},
@@ -198,8 +199,7 @@ _REACTION = {"type": "object", "properties": {
     "additionalProperties": False}
 _PROCESS_READ_TOOL = {
     "name": "jarvis_process_read",
-    "description": "Read the current Jarvis process flowsheet draft: tags, typed parameters with units, "
-                   "findings and whether DWSIM results are current or stale.",
+    "description": "Read the current process flowsheet draft: tags, parameters, findings, and result status.",
     "inputSchema": {
         "type": "object", "properties": {
             "grant_id": {"type": "string", "minLength": 1, "maxLength": 128},

@@ -36,7 +36,7 @@ from app.modules.flowsheet.freshness import (
     preview_change_impact_from_connection,
 )
 from app.modules.flowsheet.service import FlowsheetError
-from app.modules.process_stack import dynamic_jobs, limiting_factors
+from app.modules.process_stack import draft, dynamic_jobs, limiting_factors, segment_profiles
 from app.modules.workspaces.evidence_distance import evidence_distance_for_version
 from app.modules.workspaces.version_diff import diff_design_versions
 from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
@@ -64,6 +64,7 @@ _ALLOWED_VIEWS = frozenset({
     "limiting_factors",
     "runtime_estimate",
     "parameter_elasticity",
+    "flowsheet_profiles",
 })
 
 _VIEW_ALLOWED_KEYS = {
@@ -92,6 +93,7 @@ _VIEW_ALLOWED_KEYS = {
     # Spec 406 reuses node_ref (card_id) and query ("<param>[;key=val...]") to keep the
     # local first-step schema within the spec 368 size guard.
     "parameter_elasticity": {"view", "workspace_id", "node_ref", "query", "limit"},
+    "flowsheet_profiles": {"view", "workspace_id", "draft_id", "job_id"},
 }
 
 _VIEW_LIMIT_BOUNDS = {
@@ -1254,6 +1256,18 @@ def dispatch_knowledge_read_tool(
                 return None, "invalid_arguments"
             lf_max_points = max(2, min(100, mp_arg))
 
+    fp_draft_id: str | None = None
+    fp_run_id: str | None = None
+    if view == "flowsheet_profiles":
+        d_arg = raw_args.get("draft_id")
+        j_arg = raw_args.get("job_id")
+        if not isinstance(d_arg, str) or not d_arg.strip():
+            return None, "invalid_arguments"
+        if not isinstance(j_arg, str) or not j_arg.strip():
+            return None, "invalid_arguments"
+        fp_draft_id = d_arg.strip()
+        fp_run_id = j_arg.strip()
+
     runtime_solver_kind: str | None = None
     runtime_physics_key: str | None = None
     runtime_target_size: float | None = None
@@ -1488,6 +1502,19 @@ def dispatch_knowledge_read_tool(
             result["job_id"] = lf_job_id
             result["scenario_id"] = str(input_payload.get("scenario_id", ""))
             result["truncated"] = False
+        elif view == "flowsheet_profiles":
+            assert fp_draft_id is not None and fp_run_id is not None
+            try:
+                result = segment_profiles.run_profiles(target_workspace, fp_draft_id, fp_run_id)
+            except draft.DraftError as exc:
+                if exc.status == 404:
+                    return None, "not_found"
+                return None, default_error
+            result["view"] = "flowsheet_profiles"
+            result["workspace_id"] = target_workspace
+            result["draft_id"] = fp_draft_id
+            result["job_id"] = fp_run_id
+            result["truncated"] = False
         elif view == "change_impact":
             assert node_ref is not None
             try:
@@ -1568,7 +1595,7 @@ def dispatch_knowledge_read_tool(
 
     if view in {"table_counts", "economics_summary", "version_diff", "version_pareto", "version_similarity",
                 "evidence_distance", "fmea_checklist", "regulation_impact", "limiting_factors", "runtime_estimate",
-                "parameter_elasticity"}:
+                "parameter_elasticity", "flowsheet_profiles"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -1758,7 +1785,7 @@ def dispatch_knowledge_read_tool(
                     reason_code=reason_code,
                     workspace_id=target_workspace,
                 )
-        elif view in {"fmea_checklist", "regulation_impact", "parameter_elasticity"}:
+        elif view in {"fmea_checklist", "regulation_impact", "parameter_elasticity", "flowsheet_profiles"}:
             allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
             if not allowed:
                 log_cloud_boundary_event(
