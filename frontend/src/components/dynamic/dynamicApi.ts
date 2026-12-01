@@ -1,7 +1,7 @@
 import { StudioApiError, request } from "../../api/studio";
 import { DraftApiError } from "../../api/processDraft";
 import { listProcedureLinks, listProcedureRuns, type ProcedureLink } from "../../api/studioProcedure";
-import { collectSeries, type DynRun, type LinkInfo, type Manifest, type MeasuredRow, type ResidualResult, type SeriesData, type SeriesFetch } from "./dynamicLogic";
+import { collectSeries, type ChannelNoise, type DiscriminateResult, type DynRun, type HypothesisRun, type LinkInfo, type Manifest, type MeasuredRow, type ResidualResult, type SeriesData, type SeriesFetch } from "./dynamicLogic";
 
 // Spec 173: the 172 dynamic run routes, read-only apart from start and cancel; spec 396 adds the read-only residual analysis POST.
 export type EnvProfile = { profile_id: string; digest: string; name: string; start: string; end: string; channels: Record<string, string>; integrity_error?: string };
@@ -22,6 +22,9 @@ export const getDynamicSeries = (ws: string, draftId: string, jobId: string, que
 };
 export const analyseResiduals = (ws: string, draftId: string, jobId: string, body: { channel: string; measured: MeasuredRow[]; utc_offset_hours: number }) =>
   request<ResidualResult>(`${base(ws, draftId)}/runs/${encodeURIComponent(jobId)}/residual-analysis`, "POST", body);
+export const discriminateHypotheses = (ws: string, draftId: string, body: {
+  runs: HypothesisRun[]; noise: Record<string, ChannelNoise>; default_rel: number; utc_offset_hours: number;
+}) => request<DiscriminateResult>(`${base(ws, draftId)}/hypotheses/discriminate`, "POST", body);
 export const seriesFetcher = (ws: string, draftId: string, jobId: string): SeriesFetch => (query) => getDynamicSeries(ws, draftId, jobId, query);
 export const exportRunRows = (ws: string, draftId: string, jobId: string, channels: string[]) => collectSeries(seriesFetcher(ws, draftId, jobId), channels);
 export const listEnvProfiles = (ws: string) => request<EnvProfile[]>(`/workspaces/${encodeURIComponent(ws)}/environment/profiles`);

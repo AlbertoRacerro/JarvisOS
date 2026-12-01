@@ -232,6 +232,48 @@ try {
   await shot("residual-analysis");
   summary.steps.push({ step: "residual_analysis_names_light_response", status: "pass", message });
 
+  // Spec 397: make a second saved scenario that differs in PAR scaling, then compare its finished run with the first.
+  await page.getByRole("navigation", { name: "Dynamic simulation steps" }).getByRole("button", { name: /Scenario/ }).click();
+  await page.locator('[aria-label="Scenario editor"]').waitFor();
+  await page.getByRole("button", { name: "New scenario" }).click();
+  await page.getByLabel("Scenario id").fill("scenario-2");
+  const secondProfile = page.getByLabel("Environment profile");
+  await secondProfile.selectOption(await secondProfile.locator("option", { hasText: "Walk profile" }).getAttribute("value"));
+  const secondUnit = page.getByLabel("Unit PBR");
+  if (!(await secondUnit.isChecked())) await secondUnit.check();
+  await page.getByLabel("End (UTC)").fill("2026-01-03T00:00:00Z");
+  await page.getByLabel("PAR scale").fill("0.8");
+  await page.getByRole("button", { name: "Save scenario" }).click();
+  await page.getByRole("status").filter({ hasText: "Saved scenario" }).waitFor();
+  await page.getByRole("navigation", { name: "Dynamic simulation steps" }).getByRole("button", { name: /Run/ }).first().click();
+  await page.getByLabel("Scenario to run").selectOption("scenario-2");
+  await page.getByRole("button", { name: "Start run" }).click();
+  const secondRunRow = page.locator(`ul[aria-label="Dynamic runs"] li:not([data-job="${jobId}"])`).first();
+  try { await secondRunRow.locator('[data-run-status]', { hasText: /succeeded|failed|cancelled/ }).waitFor({ timeout: 240_000 }); }
+  catch (error) { await shot("second-run-did-not-settle"); throw new Error(`second run did not settle: ${await page.locator('[aria-label="Runs and results"]').innerText().catch(() => "no runs panel")}; ${error.message}`); }
+  const secondStatus = (await secondRunRow.locator("[data-run-status]").innerText()).trim();
+  if (secondStatus !== "succeeded") throw new Error(`second scenario ended ${secondStatus}`);
+  const secondJobId = await secondRunRow.getAttribute("data-job");
+  if (!secondJobId) throw new Error("second run has no job id");
+  await secondRunRow.getByRole("button", { name: /View results of run/ }).click();
+  const secondResults = page.locator(`section.dyn-results[data-job="${secondJobId}"]`);
+  await secondResults.waitFor();
+  await secondResults.locator("details.dyn-discriminating summary").click();
+  try { await secondResults.getByLabel(`Compare run ${jobId.slice(0, 8)}`).check({ timeout: 30_000 }); }
+  catch (error) { await shot("compare-run-missing"); throw new Error(`compare checkbox missing: views=${JSON.stringify(await page.locator("section.dyn-results").evaluateAll((els) => els.map((el) => el.getAttribute("data-job"))))} first=${jobId} second=${secondJobId} runs=${JSON.stringify((await (await fetch(`${base}/workspaces/${workspaceId}/process/drafts/${draftId}/dynamic/runs`)).json()).map((r) => [r.job_id, r.status]))} ${await secondResults.locator("details.dyn-discriminating").innerText().catch(() => "no section")}; ${error.message}`); }
+  await secondResults.getByRole("button", { name: "Trova la misura" }).click();
+  await secondResults.locator("[data-discriminating-message]").waitFor();
+  const discriminationMessage = (await secondResults.locator("[data-discriminating-message]").innerText()).trim();
+  if (!discriminationMessage) throw new Error("discriminating experiment returned no message");
+  await secondResults.locator("tr[data-candidate]").first().waitFor();
+  await shot("discriminating-experiment");
+  summary.steps.push({
+    step: "compare_two_succeeded_scenarios_from_results",
+    status: "pass",
+    jobs: [jobId, secondJobId],
+    message: discriminationMessage,
+  });
+
   if (summary.console_errors.length) throw new Error(`Console errors during walk: ${JSON.stringify(summary.console_errors)}`);
   if (summary.page_errors.length) throw new Error(`Page errors during walk: ${JSON.stringify(summary.page_errors)}`);
   summary.completed_at = new Date().toISOString();
