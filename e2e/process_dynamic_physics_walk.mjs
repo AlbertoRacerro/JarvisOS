@@ -274,6 +274,18 @@ try {
     message: discriminationMessage,
   });
 
+  await secondResults.locator("details.dyn-limiting summary").click();
+  await secondResults.getByRole("button", { name: "Calcola mappa" }).click();
+  await secondResults.locator("[data-limiting-headline]").waitFor();
+  const limitingHeadline = (await secondResults.locator("[data-limiting-headline]").innerText()).trim();
+  if (!limitingHeadline) throw new Error("limiting-factor map returned no headline");
+  await shot("limiting-factors");
+  summary.steps.push({
+    step: "limiting_factor_map_from_results",
+    status: "pass",
+    headline: limitingHeadline,
+  });
+
   if (summary.console_errors.length) throw new Error(`Console errors during walk: ${JSON.stringify(summary.console_errors)}`);
   if (summary.page_errors.length) throw new Error(`Page errors during walk: ${JSON.stringify(summary.page_errors)}`);
   summary.completed_at = new Date().toISOString();

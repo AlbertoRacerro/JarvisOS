@@ -25,6 +25,59 @@ export const analyseResiduals = (ws: string, draftId: string, jobId: string, bod
 export const discriminateHypotheses = (ws: string, draftId: string, body: {
   runs: HypothesisRun[]; noise: Record<string, ChannelNoise>; default_rel: number; utc_offset_hours: number;
 }) => request<DiscriminateResult>(`${base(ws, draftId)}/hypotheses/discriminate`, "POST", body);
+export type LimitingFactorStats = {
+  status: "active" | "not_modeled";
+  daytime_mean: number | null;
+  daytime_min: number | null;
+  daytime_max: number | null;
+  min_at_h: number | null;
+};
+export type LimitingFactorO2Diagnostic = {
+  max_o2: number | null;
+  oxygen_saturation: number;
+  max_saturation_ratio: number | null;
+  supersaturated: boolean;
+};
+export type LimitingFactorUnit = {
+  tag: string;
+  unit_type: string;
+  mu_max_h: number;
+  daytime_hours: number;
+  dark_hours: number;
+  total_hours: number;
+  dominant_daytime_factor: string;
+  daytime_shares: Record<"light" | "temperature" | "nitrogen" | "co2" | "none", number>;
+  mean_daytime_mu_fraction: number;
+  factors: Record<"light" | "temperature" | "nitrogen" | "co2" | "o2_inhibition", LimitingFactorStats>;
+  o2_diagnostic: LimitingFactorO2Diagnostic;
+  headline: string;
+  series: {
+    t_s: number[];
+    dominant: string[];
+    f_light: number[];
+    f_temperature: number[];
+    f_nitrogen: number[];
+    f_co2: (number | null)[];
+    mu_eff: number[];
+    mu_fraction: number[];
+  };
+};
+export type LimitingFactorSkippedUnit = { tag: string; unit_type: string; reason: string };
+export type LimitingFactorResult = {
+  job_id: string;
+  draft_id: string;
+  scenario_id: string;
+  status: string;
+  unit_count: number;
+  dominant_factor: string;
+  headline: string;
+  units: LimitingFactorUnit[];
+  skipped_units: LimitingFactorSkippedUnit[];
+};
+export const getLimitingFactors = (ws: string, draftId: string, jobId: string, maxPoints = 240) => {
+  const params = new URLSearchParams({ max_points: String(maxPoints) });
+  return request<LimitingFactorResult>(`${base(ws, draftId)}/runs/${encodeURIComponent(jobId)}/limiting-factors?${params}`);
+};
 export const seriesFetcher = (ws: string, draftId: string, jobId: string): SeriesFetch => (query) => getDynamicSeries(ws, draftId, jobId, query);
 export const exportRunRows = (ws: string, draftId: string, jobId: string, channels: string[]) => collectSeries(seriesFetcher(ws, draftId, jobId), channels);
 export const listEnvProfiles = (ws: string) => request<EnvProfile[]>(`/workspaces/${encodeURIComponent(ws)}/environment/profiles`);

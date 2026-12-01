@@ -93,7 +93,7 @@ _REPO_READ_TOOL = {
 }
 _KNOWLEDGE_READ_TOOL = {
     "name": "jarvis_knowledge_read",
-    "description": "Use for stored facts, literature (with dated_research_summary for reuse), and calculations. Prefer bench_run for new physics and paper_search for public literature discovery.",
+    "description": "Use for stored facts, literature (with dated_research_summary for reuse), calculations, and dynamic run limiting-factor maps (limiting_factors). Prefer bench_run for new physics and paper_search for public literature discovery.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -117,10 +117,14 @@ _KNOWLEDGE_READ_TOOL = {
                     "version_pareto",
                     "version_similarity",
                     "evidence_distance",
+                    "limiting_factors",
                 ],
             },
             "workspace_id": {"type": "string", "maxLength": 128},
             "version_id": {"type": "string", "maxLength": 128},
+            "draft_id": {"type": "string", "maxLength": 128},
+            "job_id": {"type": "string", "maxLength": 128},
+            "max_points": {"type": "integer", "minimum": 2, "maximum": 100},
             "node_ref": {"type": "string", "maxLength": 160},
             "base_version_id": {"type": "string", "maxLength": 128},
             "target_version_id": {"type": "string", "maxLength": 128},

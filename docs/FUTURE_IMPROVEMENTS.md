@@ -224,3 +224,11 @@ Each entry must contain:
 - **Disposition:** PARK until a measured-data CSV store exists, additional unit types expose dimensionless group evaluators, or CFD runs persist dimensionless operating-point metadata; each is a binding non-goal of spec 400 and needs its own accepted contract.
 - **Expected benefit:** extend reliability scoring beyond tubular `PhotobioreactorT1` units to experimental bench datasets, CFD-only studies, and other unit models.
 - **Likely surface:** `backend/app/modules/process_stack/similarity.py`, `backend/app/modules/workspaces/evidence_distance.py`, and `frontend/src/components/design/EvidenceDistance.tsx`.
+
+### F32 — Axial spatial limiting-factor profiles within a single unit — PARK
+
+- **Origin:** spec 401 (LIMITING-FACTOR-MAP-1) non-goal, 2026-12-01.
+- **Observation:** `PhotobioreactorT1` integrates lumped 0-D unit states (`X`, `N`, `O2`, `T`, `DIC`, `Alk`), so `limiting_factors.analyse_run` diagnoses limiting factors over time per unit rather than along axial tube coordinates.
+- **Disposition:** PARK until spatial/axial dynamic PBR models exist; adding spatial discretization or axial O2/light profiles is a binding non-goal of spec 401 and requires its own accepted contract.
+- **Expected benefit:** locate axial O2 buildup, CO2 depletion, or shading bottlenecks along long serpentine or tubular loops.
+- **Likely surface:** future spatial dynamic PBR engine, `backend/app/modules/process_stack/limiting_factors.py`, and `frontend/src/components/dynamic/RunResultsView.tsx`.
