@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState, type CSSPrope
 import AppLink, { type Navigate } from "../app/AppLink";
 import ExampleBadge from "../app/ExampleBadge";
 import { designTarget, type DesignTargetId } from "../app/designTargets";
+import { VersionPareto } from "../components/design/VersionPareto";
 import { resolveRoute } from "../app/routes";
 import { C1_EXAMPLE_SLUG, caseStudyLabel, caseStudyName, homeProject, isExampleWorkspace } from "../app/exampleWorkspace";
 import { publishDesignSurface, type DesignPanelState } from "../app/workspaceActionSurface";
@@ -413,6 +414,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
         <label><input type="checkbox" checked={emptyVersion} onChange={(event) => setEmptyVersion(event.target.checked)} />Start empty instead of forking</label>
         <button type="submit" disabled={!versions || busy || !newVersion.trim()}>{emptyVersion ? "Create empty version" : "Fork version"}</button>
       </form>
+      <VersionPareto projectId={projectId} />
     </details>
   </aside>;
 

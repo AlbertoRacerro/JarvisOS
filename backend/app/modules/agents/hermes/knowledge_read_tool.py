@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.core.database import open_sqlite_connection
 from app.modules.agents.hermes.ip_boundary import (
@@ -27,6 +28,7 @@ from app.modules.flowsheet.freshness import (
 )
 from app.modules.flowsheet.service import FlowsheetError
 from app.modules.workspaces.version_diff import diff_design_versions
+from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
 
 _ALLOWED_VIEWS = frozenset({
     "workspaces",
@@ -42,6 +44,7 @@ _ALLOWED_VIEWS = frozenset({
     "economics_summary",
     "design_versions",
     "version_diff",
+    "version_pareto",
 })
 
 _VIEW_ALLOWED_KEYS = {
@@ -58,6 +61,7 @@ _VIEW_ALLOWED_KEYS = {
     "economics_summary": {"view", "workspace_id"},
     "design_versions": {"view", "workspace_id", "limit"},
     "version_diff": {"view", "workspace_id", "base_version_id", "target_version_id"},
+    "version_pareto": {"view", "workspace_id", "version_ids", "objectives"},
 }
 
 _VIEW_LIMIT_BOUNDS = {
@@ -1153,6 +1157,14 @@ def dispatch_knowledge_read_tool(
         if not isinstance(target_v_arg, str) or not target_v_arg.strip():
             return None, "invalid_arguments"
 
+    pareto_request: ParetoRequest | None = None
+    if view == "version_pareto":
+        try:
+            pareto_request = ParetoRequest.model_validate(
+                {"version_ids": raw_args.get("version_ids"), "objectives": raw_args.get("objectives", [])})
+        except ValidationError:
+            return None, "invalid_arguments"
+
     home_str = str(Path.home())
 
     with open_sqlite_connection(read_only=True) as connection:
@@ -1206,6 +1218,21 @@ def dispatch_knowledge_read_tool(
             result["view"] = "version_diff"
             result["workspace_id"] = target_workspace
             result["truncated"] = False
+        elif view == "version_pareto":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            assert pareto_request is not None
+            try:
+                result = pareto_for_project(connection, resolved_proj, pareto_request.version_ids,
+                                            [o.model_dump() for o in pareto_request.objectives])
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return None, "not_found"
+                return None, default_error
+            result["view"] = "version_pareto"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
         elif view == "change_impact":
             assert node_ref is not None
             try:
@@ -1250,7 +1277,7 @@ def dispatch_knowledge_read_tool(
         else:
             return None, "unknown_view"
 
-    if view in {"table_counts", "economics_summary", "version_diff"}:
+    if view in {"table_counts", "economics_summary", "version_diff", "version_pareto"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"

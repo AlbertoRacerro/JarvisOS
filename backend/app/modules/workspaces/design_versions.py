@@ -1,7 +1,7 @@
 """One backend-owned Design version context over existing workspace-scoped engines."""
 
 import shutil
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
@@ -13,6 +13,7 @@ from app.modules.events.service import log_event, utc_now
 from app.modules.process_stack import draft
 from app.modules.process_stack.draft import DraftError
 from app.modules.workspaces.version_diff import DesignVersionDiff, diff_design_versions
+from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
 
 router = APIRouter(prefix="/workspaces/{project_id}/design-versions", tags=["design"])
 
@@ -225,3 +226,22 @@ def get_design_version_diff(
     """Return a strictly read-only, deterministic semantic diff between two Design versions."""
     with open_sqlite_connection(read_only=True) as connection:
         return diff_design_versions(connection, project_id, base_version_id, target_version_id)
+
+
+@router.get("/pareto")
+def get_design_version_pareto_kpis(project_id: str) -> dict[str, Any]:
+    """Return the KPIs the project's versions hold, for choosing Pareto objectives; writes nothing."""
+    with open_sqlite_connection(read_only=True) as connection:
+        result = pareto_for_project(connection, project_id, None, [])
+    return {key: result[key] for key in ("available_kpis", "cost_complete", "version_count")}
+
+
+@router.post("/pareto")
+def post_design_version_pareto(project_id: str, payload: ParetoRequest) -> dict[str, Any]:
+    """Return the deterministic Pareto front and weighted ranking of Design versions; writes nothing."""
+    with open_sqlite_connection(read_only=True) as connection:
+        result = pareto_for_project(connection, project_id, payload.version_ids,
+                                    [objective.model_dump() for objective in payload.objectives])
+    if result["status"] == "refused":
+        raise HTTPException(422, detail=result)
+    return result
