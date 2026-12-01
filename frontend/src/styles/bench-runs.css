@@ -13,3 +13,13 @@
 .bench-checks { border-collapse: collapse; width: 100%; font-size: 13px; }
 .bench-checks th, .bench-checks td, .bench-compare td, .bench-compare th { padding: 4px 8px; border-bottom: 1px solid var(--color-border-default); text-align: start; }
 .bench-failure { color: #c33; }
+.runtime-estimator { margin-top: 16px; padding: 12px; border: 1px solid var(--color-border-default); border-radius: 8px; }
+.runtime-estimator > summary { cursor: pointer; font-weight: 600; }
+.runtime-estimator__body { display: grid; gap: 12px; margin-top: 12px; }
+.runtime-estimator__controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.runtime-estimator__controls label { display: grid; gap: 4px; font-size: 13px; }
+.runtime-estimator__result { display: grid; gap: 8px; }
+.runtime-estimator__badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; border: 1px solid var(--color-border-default); }
+.runtime-estimator__badge--interactive { background: #e8f6ef; color: #166534; }
+.runtime-estimator__badge--short_background { background: #fff7e0; color: #92400e; }
+.runtime-estimator__badge--overnight { background: #fdecec; color: #991b1b; }

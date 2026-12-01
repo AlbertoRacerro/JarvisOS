@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -21,6 +22,7 @@ from app.modules.agents.hermes.ip_boundary import (
 )
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 from app.modules.economics.service import get_workspace_economics_response
+from app.modules.engineering.runtime_estimator import SUPPORTED_SOLVER_KINDS, estimate_runtime
 from app.modules.flowsheet.freshness import (
     FreshnessError,
     find_upstream_levers_from_connection,
@@ -51,6 +53,7 @@ _ALLOWED_VIEWS = frozenset({
     "version_similarity",
     "evidence_distance",
     "limiting_factors",
+    "runtime_estimate",
 })
 
 _VIEW_ALLOWED_KEYS = {
@@ -71,6 +74,7 @@ _VIEW_ALLOWED_KEYS = {
     "version_similarity": {"view", "workspace_id", "reference_version_id", "candidate_version_id", "tolerance"},
     "evidence_distance": {"view", "workspace_id", "version_id"},
     "limiting_factors": {"view", "workspace_id", "draft_id", "job_id", "max_points"},
+    "runtime_estimate": {"view", "workspace_id", "solver_kind", "physics_key", "target_size"},
 }
 
 _VIEW_LIMIT_BOUNDS = {
@@ -1210,6 +1214,30 @@ def dispatch_knowledge_read_tool(
                 return None, "invalid_arguments"
             lf_max_points = max(2, min(100, mp_arg))
 
+    runtime_solver_kind: str | None = None
+    runtime_physics_key: str | None = None
+    runtime_target_size: float | None = None
+    if view == "runtime_estimate":
+        solver_arg = raw_args.get("solver_kind")
+        if not isinstance(solver_arg, str) or solver_arg not in SUPPORTED_SOLVER_KINDS:
+            return None, "invalid_arguments"
+        runtime_solver_kind = solver_arg
+        if "physics_key" in raw_args and raw_args["physics_key"] is not None:
+            pk_arg = raw_args["physics_key"]
+            if not isinstance(pk_arg, str):
+                return None, "invalid_arguments"
+            runtime_physics_key = pk_arg.strip() or None
+        if "target_size" in raw_args and raw_args["target_size"] is not None:
+            ts_arg = raw_args["target_size"]
+            if (
+                isinstance(ts_arg, bool)
+                or not isinstance(ts_arg, (int, float))
+                or not math.isfinite(float(ts_arg))
+                or float(ts_arg) <= 0.0
+            ):
+                return None, "invalid_arguments"
+            runtime_target_size = float(ts_arg)
+
     home_str = str(Path.home())
 
     with open_sqlite_connection(read_only=True) as connection:
@@ -1366,11 +1394,22 @@ def dispatch_knowledge_read_tool(
             result["workspace_id"] = target_workspace
             result["updated_at"] = econ_resp.updated_at
             result["truncated"] = False
+        elif view == "runtime_estimate":
+            assert runtime_solver_kind is not None
+            result = estimate_runtime(
+                connection,
+                target_workspace,
+                runtime_solver_kind,
+                physics_key=runtime_physics_key,
+                target_size=runtime_target_size,
+            )
+            result["view"] = "runtime_estimate"
+            result["truncated"] = False
         else:
             return None, "unknown_view"
 
     if view in {"table_counts", "economics_summary", "version_diff", "version_pareto", "version_similarity",
-                "evidence_distance", "limiting_factors"}:
+                "evidence_distance", "limiting_factors", "runtime_estimate"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -1421,13 +1460,16 @@ def dispatch_knowledge_read_tool(
                     reason_code=reason_code,
                     workspace_id=target_workspace,
                 )
-        elif view in {"economics_summary", "evidence_distance", "limiting_factors"}:
+        elif view in {"economics_summary", "evidence_distance", "limiting_factors", "runtime_estimate"}:
             if view == "evidence_distance":
                 list_keys: tuple[str, ...] = ("units", "invalid_parameters")
                 text_keys: tuple[str, ...] = ("message", "version_label")
             elif view == "limiting_factors":
                 list_keys = ("units", "skipped_units")
                 text_keys = ("headline", "scenario_id")
+            elif view == "runtime_estimate":
+                list_keys = ()
+                text_keys = ("message", "physics_key")
             else:
                 list_keys = (
                     "capex_breakdown",

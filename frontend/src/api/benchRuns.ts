@@ -34,6 +34,25 @@ export type BenchCard = {
 };
 export type BenchCardCatalog = { cards: BenchCard[] };
 export type CreateBenchRunPayload = { card_id: string; inputs: Record<string, number>; options: Record<string, string> };
+export type RuntimeSolverKind = "cfd" | "dynamic" | "fem" | "runner";
+export type RuntimeSchedulingHint = "interactive" | "short_background" | "overnight";
+export type RuntimeEstimateResult = {
+  workspace_id: string;
+  solver_kind: RuntimeSolverKind;
+  physics_key: string | null;
+  target_size: number | null;
+  status: "ok" | "insufficient_data";
+  sample_count: number;
+  method: "power_law_scaling" | "linear_scaling" | "median" | "none";
+  estimated_seconds: number | null;
+  low_seconds: number | null;
+  high_seconds: number | null;
+  formatted: string | null;
+  scheduling_hint: RuntimeSchedulingHint | null;
+  extrapolated: boolean;
+  exponent: number | null;
+  message: string;
+};
 
 async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`);
@@ -71,4 +90,18 @@ export function createBenchRun(workspaceId: string, payload: CreateBenchRunPaylo
     }
     return response.json() as Promise<BenchRunDetail>;
   });
+}
+
+export function getRuntimeEstimate(
+  workspaceId: string,
+  params: { solver_kind: RuntimeSolverKind; physics_key?: string; target_size?: number },
+): Promise<RuntimeEstimateResult> {
+  const query = new URLSearchParams({ solver_kind: params.solver_kind });
+  if (params.physics_key && params.physics_key.trim()) {
+    query.set("physics_key", params.physics_key.trim());
+  }
+  if (params.target_size !== undefined && Number.isFinite(params.target_size) && params.target_size > 0) {
+    query.set("target_size", String(params.target_size));
+  }
+  return getJson(`/workspaces/${encodeURIComponent(workspaceId)}/engineering/runtime-estimate?${query.toString()}`);
 }

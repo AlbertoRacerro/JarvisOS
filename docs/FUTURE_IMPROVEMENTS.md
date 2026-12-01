@@ -232,3 +232,11 @@ Each entry must contain:
 - **Disposition:** PARK until spatial/axial dynamic PBR models exist; adding spatial discretization or axial O2/light profiles is a binding non-goal of spec 401 and requires its own accepted contract.
 - **Expected benefit:** locate axial O2 buildup, CO2 depletion, or shading bottlenecks along long serpentine or tubular loops.
 - **Likely surface:** future spatial dynamic PBR engine, `backend/app/modules/process_stack/limiting_factors.py`, and `frontend/src/components/dynamic/RunResultsView.tsx`.
+
+### F33 — Automatic job scheduling, overnight queue execution, and cross-machine hardware calibration — PARK
+
+- **Origin:** spec 402 (RUNTIME-ESTIMATOR-1) non-goal, 2026-12-01.
+- **Observation:** `runtime_estimator.py` predicts solver wall-clock runtime and emits a read-only `scheduling_hint` (`interactive`, `short_background`, `overnight`) from completed workspace runs on the local machine. It does not automatically enqueue or defer jobs into an overnight execution queue, nor does it calibrate predictions across differing host hardware profiles.
+- **Disposition:** PARK until an overnight batch queue / job-scheduler owner and hardware-profile normalization model are accepted; both capabilities are binding non-goals of spec 402 and need their own accepted contracts.
+- **Expected benefit:** defer heavy solver runs automatically to off-peak windows and normalize duration histories when projects move between workstations.
+- **Likely surface:** `backend/app/modules/engineering/runtime_estimator.py`, `backend/app/modules/runner/`, and future background queue / hardware-profile owners.

@@ -251,6 +251,7 @@ def test_knowledge_read_tool_registered_in_allowlists_and_broker() -> None:
         "version_similarity",
         "evidence_distance",
         "limiting_factors",
+        "runtime_estimate",
     }
     assert schema["properties"]["draft_id"]["type"] == "string"
     assert schema["properties"]["job_id"]["type"] == "string"
@@ -1431,6 +1432,80 @@ def test_view_limiting_factors_and_cloud_boundary(monkeypatch: pytest.MonkeyPatc
     assert dispatch_knowledge_read_tool(_make_call({"grant_id": "g-1", "view": "limiting_factors", "draft_id": draft_id, "job_id": job_id, "max_points": True}), "workspace-a", "err") == (None, "invalid_arguments")
     assert dispatch_knowledge_read_tool(_make_call({"grant_id": "g-1", "view": "limiting_factors", "draft_id": draft_id, "job_id": "missing-job"}), "workspace-a", "err") == (None, "not_found")
 
+
+def test_view_runtime_estimate_and_cloud_boundary(isolated_db, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Spec 402: runtime_estimate view returns deterministic estimate, rejects bad args, and obeys cloud IP boundary."""
+    from app.core.paths import build_paths
+    from app.modules.agents.hermes import knowledge_read_tool
+
+    # Seed CFD runs under data root
+    cfd_root = build_paths().workspaces_dir / "workspace-a" / "design_cfd_runs" / "comp-1"
+    for idx, (cells, dur_s) in enumerate(((1000, 31.6228), (4000, 252.9822), (16000, 2023.8577), (64000, 16190.8616)), start=1):
+        run_dir = cfd_root / f"run-{idx}"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        started = datetime(2026, 11, 22, 10, 0, 0, tzinfo=UTC)
+        finished = started + timedelta(seconds=dur_s)
+        (run_dir / "run.json").write_text(
+            json.dumps({
+                "run_id": f"run-{idx}",
+                "state": "finished",
+                "regime": "laminar",
+                "started_at": started.isoformat().replace("+00:00", "Z"),
+                "finished_at": finished.isoformat().replace("+00:00", "Z"),
+                "measurement": {"status": "measured", "cells": cells},
+            }),
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr(knowledge_read_tool, "is_local_route", lambda grant=None: True)
+    call_ok = _make_call({
+        "grant_id": "g-1",
+        "view": "runtime_estimate",
+        "workspace_id": "workspace-a",
+        "solver_kind": "cfd",
+        "physics_key": "laminar",
+        "target_size": 25000,
+    })
+    res_ok, err_ok = dispatch_knowledge_read_tool(call_ok, "workspace-a", "default_error")
+    assert err_ok == "default_error"
+    assert res_ok is not None
+    assert res_ok["view"] == "runtime_estimate"
+    assert res_ok["status"] == "ok"
+    assert res_ok["method"] == "power_law_scaling"
+    assert res_ok["sample_count"] == 4
+    assert res_ok["extrapolated"] is False
+    assert str(build_paths().data_root) not in json.dumps(res_ok)
+
+    # Invalid arguments & cross-workspace
+    bad_solver = _make_call({"grant_id": "g-1", "view": "runtime_estimate", "solver_kind": "bogus"})
+    assert dispatch_knowledge_read_tool(bad_solver, "workspace-a", "default_error") == (None, "invalid_arguments")
+
+    bad_size = _make_call({"grant_id": "g-1", "view": "runtime_estimate", "solver_kind": "cfd", "target_size": 0})
+    assert dispatch_knowledge_read_tool(bad_size, "workspace-a", "default_error") == (None, "invalid_arguments")
+
+    cross_ws = _make_call({"grant_id": "g-1", "view": "runtime_estimate", "workspace_id": "workspace-b", "solver_kind": "cfd"})
+    assert dispatch_knowledge_read_tool(cross_ws, "workspace-a", "default_error") == (None, "cross_workspace_denied")
+
+    # Cloud boundary check with secret in physics_key
+    pack_dir = Path(__file__).resolve().parent / "fixtures" / "packs" / "zephyr"
+    monkeypatch.setenv("JARVISOS_PACK_PATH", str(pack_dir))
+    monkeypatch.setattr(knowledge_read_tool, "is_local_route", lambda grant=None: False)
+    monkeypatch.setenv("JARVIS_CLOUD_IP_MODE", "no_cloud")
+    cloud_grant = _make_grant()
+    secret_physics = f"laminar sk-{'x' * 24}"
+    cloud_call = _make_call({
+        "grant_id": "g-1",
+        "view": "runtime_estimate",
+        "workspace_id": "workspace-a",
+        "solver_kind": "cfd",
+        "physics_key": secret_physics,
+    })
+    cloud_res, _ = dispatch_knowledge_read_tool(cloud_call, "workspace-a", "default_error", grant=cloud_grant)
+    assert cloud_res is not None
+    assert cloud_res["egress_mode"] == "no_cloud"
+    assert cloud_res["withheld_count"] >= 1
+    assert cloud_res["physics_key"] == "[REDACTED]"
+    assert "sk-xxxx" not in json.dumps(cloud_res)
 
 
 
