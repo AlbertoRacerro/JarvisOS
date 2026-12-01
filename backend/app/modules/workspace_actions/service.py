@@ -1234,14 +1234,22 @@ def _apply_versions(workspace_id: str, outcome: ActionOutcome, request: ActionRe
     return outcome
 
 
+def _safe_refusal_request(request: ActionRequest) -> ActionRequest:
+    if request.surface == "versions" and request.actions and isinstance(request.actions[0], SetKpiPreferences):
+        if _versions_has_sensitive_content(request, request.actions[0]):
+            return _redact_versions_request(request, request.actions[0])
+    return request
+
+
 def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
     request = request.model_copy(update={"actions": _unique_actions(request)})
     digest = _digest(request.model_dump(mode="json"))
     if origin.kind == "relay" and not origin.relay_run_id:
+        stored = _safe_refusal_request(request)
         return _store(
             _outcome(
                 workspace_id,
-                request,
+                stored,
                 origin,
                 "refused",
                 "none",
@@ -1249,14 +1257,15 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
                 reason="A relay_run_id is required for Relay-origin actions.",
                 reason_code="origin_invalid",
             ),
-            request,
+            stored,
             origin,
         )
     if origin.kind == "local" and not origin.interaction_id:
+        stored = _safe_refusal_request(request)
         return _store(
             _outcome(
                 workspace_id,
-                request,
+                stored,
                 origin,
                 "refused",
                 "none",
@@ -1264,7 +1273,7 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
                 reason="An interaction_id is required for local actions.",
                 reason_code="origin_invalid",
             ),
-            request,
+            stored,
             origin,
         )
     if origin.kind == "local":

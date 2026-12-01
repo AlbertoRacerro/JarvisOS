@@ -746,3 +746,38 @@ def test_versions_actions_roll_back_atomically_on_action_store_failure(env, monk
         ActionOrigin(kind="local", thread_id=thread.id, interaction_id=turn2.id),
     )
     assert out2.state == "applied" and out2.result_revision == "4"
+
+
+def test_provenance_refusal_redacts_paths_in_versions_request(env) -> None:
+    project_id = env["project"]
+    bad_path = "/home/user/private_notes.txt"
+    req = ActionRequest.model_validate(
+        {
+            "surface": "versions",
+            "base_revision": "none",
+            "rationale": f"See {bad_path}",
+            "actions": [
+                {
+                    "op": "set_kpi_preferences",
+                    "objectives": [{"kpi": "cost_usd", "sense": "minimize", "weight": 1.0}],
+                    "note": f"from {bad_path}",
+                }
+            ],
+        }
+    )
+    for origin in (
+        ActionOrigin(kind="relay", thread_id="t-1", relay_run_id=None),
+        ActionOrigin(kind="local", thread_id="t-1", interaction_id=None),
+    ):
+        outcome = submit(project_id, req, origin)
+        assert outcome.state == "refused"
+        assert outcome.reason_code == "origin_invalid"
+        with open_sqlite_connection(read_only=True) as conn:
+            row = conn.execute(
+                "SELECT request_json, outcome_json FROM workspace_actions WHERE id = ?",
+                (outcome.action_id,),
+            ).fetchone()
+        assert row is not None
+        assert bad_path not in row["request_json"]
+        assert bad_path not in row["outcome_json"]
+

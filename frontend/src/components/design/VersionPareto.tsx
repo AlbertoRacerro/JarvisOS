@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import NumericInput from "../ui/NumericInput";
 import {
   getKpiPreferences,
@@ -44,7 +44,10 @@ export function VersionPareto({ projectId }: { projectId: string }) {
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
   }, [projectId]);
 
+  const computeSeqRef = useRef(0);
+
   useEffect(() => {
+    computeSeqRef.current += 1;
     setKpis(null); setRows({}); setPrefs(null); setResult(null); setError(null);
     void load(true);
   }, [load]);
@@ -53,6 +56,7 @@ export function VersionPareto({ projectId }: { projectId: string }) {
     const onWorkspaceAction = (event: Event) => {
       const detail = (event as CustomEvent<{ workspaceId?: string; surface?: string }>).detail;
       if (detail?.workspaceId === projectId && detail?.surface === "versions") {
+        computeSeqRef.current += 1;
         setResult(null);
         void load(true);
       }
@@ -85,17 +89,24 @@ export function VersionPareto({ projectId }: { projectId: string }) {
   const compute = async () => {
     const objectives = chosen.length > 0 ? selectedObjectives() : null;
     if (chosen.length > 0 && !objectives) return;
+    const seq = ++computeSeqRef.current;
     setBusy(true); setError(null);
     try {
       const answer = await rankDesignVersions(projectId, objectives && sameAsSaved(objectives) ? null : objectives);
+      if (seq !== computeSeqRef.current) return;
       setKpis(answer.available_kpis); setResult(answer);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
-    finally { setBusy(false); }
+    } catch (reason) {
+      if (seq === computeSeqRef.current) setError(reason instanceof Error ? reason.message : String(reason));
+    }
+    finally {
+      if (seq === computeSeqRef.current) setBusy(false);
+    }
   };
 
   const savePreferences = async () => {
     const objectives = selectedObjectives();
     if (!objectives || objectives.length === 0) return;
+    computeSeqRef.current += 1;
     setBusy(true); setError(null);
     try {
       const next = await saveKpiPreferences(projectId, objectives);
@@ -107,6 +118,7 @@ export function VersionPareto({ projectId }: { projectId: string }) {
   };
 
   const restoreRevision = async (revision: number) => {
+    computeSeqRef.current += 1;
     setBusy(true); setError(null);
     try {
       const next = await restoreKpiPreferences(projectId, revision);
