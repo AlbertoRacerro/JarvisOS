@@ -123,6 +123,7 @@ _KNOWLEDGE_READ_TOOL = {
                     "runtime_estimate",
                     "parameter_elasticity",
                     "flowsheet_profiles",
+                    "balance_closure",
                 ],
             },
             "workspace_id": {"type": "string"},

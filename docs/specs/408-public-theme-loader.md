@@ -1,6 +1,6 @@
 # 408 — PUBLIC-THEME-LOADER-1
 
-Status: in_review
+Status: merged
 Depends on: none
 
 ## Goal

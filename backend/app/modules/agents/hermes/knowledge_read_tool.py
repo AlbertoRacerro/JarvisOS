@@ -36,7 +36,7 @@ from app.modules.flowsheet.freshness import (
     preview_change_impact_from_connection,
 )
 from app.modules.flowsheet.service import FlowsheetError
-from app.modules.process_stack import draft, dynamic_jobs, limiting_factors, segment_profiles
+from app.modules.process_stack import balance_closure, draft, dynamic_jobs, limiting_factors, segment_profiles
 from app.modules.workspaces.evidence_distance import evidence_distance_for_version
 from app.modules.workspaces.version_diff import diff_design_versions
 from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
@@ -65,6 +65,7 @@ _ALLOWED_VIEWS = frozenset({
     "runtime_estimate",
     "parameter_elasticity",
     "flowsheet_profiles",
+    "balance_closure",
 })
 
 _VIEW_ALLOWED_KEYS = {
@@ -94,6 +95,7 @@ _VIEW_ALLOWED_KEYS = {
     # local first-step schema within the spec 368 size guard.
     "parameter_elasticity": {"view", "workspace_id", "node_ref", "query", "limit"},
     "flowsheet_profiles": {"view", "workspace_id", "draft_id", "job_id"},
+    "balance_closure": {"view", "workspace_id", "draft_id", "job_id"},
 }
 
 _VIEW_LIMIT_BOUNDS = {
@@ -1258,7 +1260,7 @@ def dispatch_knowledge_read_tool(
 
     fp_draft_id: str | None = None
     fp_run_id: str | None = None
-    if view == "flowsheet_profiles":
+    if view in {"flowsheet_profiles", "balance_closure"}:
         d_arg = raw_args.get("draft_id")
         j_arg = raw_args.get("job_id")
         if not isinstance(d_arg, str) or not d_arg.strip():
@@ -1515,6 +1517,26 @@ def dispatch_knowledge_read_tool(
             result["draft_id"] = fp_draft_id
             result["job_id"] = fp_run_id
             result["truncated"] = False
+        elif view == "balance_closure":
+            assert fp_draft_id is not None and fp_run_id is not None
+            try:
+                result = balance_closure.draft_run_balance_closure(target_workspace, fp_draft_id, fp_run_id)
+            except draft.DraftError as exc:
+                if exc.status != 404:
+                    return None, default_error
+                try:
+                    result = balance_closure.dynamic_run_balance_closure(target_workspace, fp_draft_id, fp_run_id)
+                except dynamic_jobs.DynamicJobError as dyn_exc:
+                    if dyn_exc.status == 404:
+                        return None, "not_found"
+                    if dyn_exc.status == 409 and dyn_exc.code == "RUN_NOT_SUCCEEDED":
+                        return None, "run_not_succeeded"
+                    return None, default_error
+            result["view"] = "balance_closure"
+            result["workspace_id"] = target_workspace
+            result["draft_id"] = fp_draft_id
+            result["job_id"] = fp_run_id
+            result["truncated"] = False
         elif view == "change_impact":
             assert node_ref is not None
             try:
@@ -1595,7 +1617,7 @@ def dispatch_knowledge_read_tool(
 
     if view in {"table_counts", "economics_summary", "version_diff", "version_pareto", "version_similarity",
                 "evidence_distance", "fmea_checklist", "regulation_impact", "limiting_factors", "runtime_estimate",
-                "parameter_elasticity", "flowsheet_profiles"}:
+                "parameter_elasticity", "flowsheet_profiles", "balance_closure"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -1785,7 +1807,8 @@ def dispatch_knowledge_read_tool(
                     reason_code=reason_code,
                     workspace_id=target_workspace,
                 )
-        elif view in {"fmea_checklist", "regulation_impact", "parameter_elasticity", "flowsheet_profiles"}:
+        elif view in {"fmea_checklist", "regulation_impact", "parameter_elasticity", "flowsheet_profiles",
+                      "balance_closure"}:
             allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
             if not allowed:
                 log_cloud_boundary_event(

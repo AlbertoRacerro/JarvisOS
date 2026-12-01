@@ -8,7 +8,13 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from app.modules.process_stack import discriminating_experiment, dynamic_jobs, limiting_factors, residual_analysis
+from app.modules.process_stack import (
+    balance_closure,
+    discriminating_experiment,
+    dynamic_jobs,
+    limiting_factors,
+    residual_analysis,
+)
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/process/drafts/{draft_id}/dynamic",
                     tags=["process-dynamic"])
@@ -99,6 +105,14 @@ def cancel(workspace_id: str, draft_id: str, job_id: str) -> dict[str, Any]:
 def manifest(workspace_id: str, draft_id: str, job_id: str) -> dict[str, Any]:
     try:
         return dynamic_jobs.read_manifest(workspace_id, draft_id, job_id)
+    except dynamic_jobs.DynamicJobError as exc:
+        raise _error(exc) from exc
+
+
+@router.get("/runs/{job_id}/balance-closure")
+def run_balance_closure(workspace_id: str, draft_id: str, job_id: str) -> dict[str, Any]:
+    try:
+        return balance_closure.dynamic_run_balance_closure(workspace_id, draft_id, job_id)
     except dynamic_jobs.DynamicJobError as exc:
         raise _error(exc) from exc
 

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 
-import { unitLabel, type BalanceRow, type Kpi, type ResultsView, type RunOutcome, type ViewQuantity, type ViewStream, type ViewUnit } from "../../api/processDraft";
+import { unitLabel, type BalanceClosureCheck, type BalanceRow, type Kpi, type ResultsView, type RunOutcome, type ViewQuantity, type ViewStream, type ViewUnit } from "../../api/processDraft";
 import { outcomeHeadline, type ResultsLayout } from "./resultsLayout";
 import { stopReasonText } from "./solverSettings";
 import "./RunResults.css";
@@ -224,6 +224,34 @@ function BalanceTable({ rows }: Readonly<{ rows: Record<string, BalanceRow> }>) 
             <td>{row.passed == null ? <Empty reason={why} /> : row.passed ? "yes" : "no"}</td></tr>
         );
       })}</tbody>
+    </table>
+  );
+}
+
+function closureStatusLabel(check: BalanceClosureCheck): string {
+  if (check.status === "evaluated") return check.passed === false ? "Non chiuso" : "Chiuso";
+  if (check.status === "not_modeled") return "Non modellato";
+  return "Non disponibile";
+}
+
+function BalanceClosureTable({ checks }: Readonly<{ checks: BalanceClosureCheck[] }>) {
+  return (
+    <table className="results-table" data-testid="balance-closure-table">
+      <thead>
+        <tr><th>Bilancio</th><th>Categoria</th><th>Stato</th><th>Residuo</th><th>Errore relativo</th><th>Note</th></tr>
+      </thead>
+      <tbody>
+        {checks.map((check) => (
+          <tr key={check.key} data-closure-key={check.key} data-closure-status={check.status}>
+            <td>{check.label}</td>
+            <td>{check.category}</td>
+            <td>{closureStatusLabel(check)}</td>
+            <td>{check.residual !== null ? `${number(check.residual)}${check.unit ? ` ${check.unit}` : ""}` : "—"}</td>
+            <td>{check.relative_error !== null ? `${number(check.relative_error * 100)} %` : "—"}</td>
+            <td>{check.reason ?? "—"}</td>
+          </tr>
+        ))}
+      </tbody>
     </table>
   );
 }
@@ -471,6 +499,12 @@ export function ResultsWorkspace({ view, layout, stale, staleNote, compounds, on
   return (
     <section className={`results-workspace results-workspace--${view?.label ?? "none"}`} aria-label="Run results" data-testid="results-workspace">
       <ViewStatus view={view} stale={stale} staleNote={staleNote} />
+      {view?.balance_closure?.flagged && (
+        <div role="alert" className="balance-closure-alert" data-testid="balance-closure-banner">
+          <strong>Bilancio non chiuso — verificare prima di usare i risultati</strong>
+          {view.balance_closure.banner_message && <p>{view.balance_closure.banner_message}</p>}
+        </div>
+      )}
       <div className="results-tabs" role="tablist" aria-label="Results sections">
         {TABS.map((name) => (
           <button key={name} type="button" role="tab" aria-selected={tab === name} className={tab === name ? "is-active" : ""} onClick={() => setTab(name)}>{name}</button>
@@ -499,6 +533,12 @@ export function ResultsWorkspace({ view, layout, stale, staleNote, compounds, on
       )}
       {tab === "Balances & findings" && (
         <div className="results-balances">
+          {view?.balance_closure && (
+            <>
+              <h4>Verifica chiusura bilanci</h4>
+              <BalanceClosureTable checks={view.balance_closure.checks} />
+            </>
+          )}
           <h4>Mass balance</h4>
           {!mass || (mass.status && mass.status !== "calculated" && mass.in === undefined)
             ? <BalanceTable rows={{ carrier_mass: { reason: mass?.reason, error: mass?.error } }} />

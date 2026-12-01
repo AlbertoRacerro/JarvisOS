@@ -182,6 +182,36 @@ export type Kpi = {
 };
 export type BalanceRow = { in?: number; out?: number; residual?: number; residual_kg_s?: number; tolerance?: number; unit?: string;
   passed?: boolean; status?: string; reason?: string; error?: string; boundary_kg_s?: Record<string, number> };
+export type BalanceClosureCheck = {
+  key: string;
+  label: string;
+  category: "mass" | "species" | "element" | "energy" | string;
+  status: "evaluated" | "not_modeled" | "unavailable" | string;
+  passed: boolean | null;
+  in_value: number | null;
+  out_value: number | null;
+  generated_value: number | null;
+  residual: number | null;
+  relative_error: number | null;
+  tolerance: number | null;
+  unit: string;
+  reason: string | null;
+};
+export type BalanceClosureReport = {
+  run_id: string | null;
+  draft_revision: string | null;
+  run_kind: "process_draft" | "process_dynamic" | string;
+  verdict: "closed" | "not_closed" | "incomplete" | string;
+  flagged: boolean;
+  failed_keys: string[];
+  banner_message: string | null;
+  evaluated_count: number;
+  failed_count: number;
+  not_modeled_count: number;
+  max_relative_error: number | null;
+  checks: BalanceClosureCheck[];
+  summary_lines: string[];
+};
 export type ResultsView = {
   run_id: string;
   draft_revision: string;
@@ -196,6 +226,7 @@ export type ResultsView = {
   findings: Finding[];
   kpis: Kpi[];
   studio_units?: Record<string, StudioRunProvenance>;
+  balance_closure?: BalanceClosureReport;
 };
 export type DraftProjection = {
   workspace_id: string;

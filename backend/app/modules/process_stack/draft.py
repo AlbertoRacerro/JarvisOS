@@ -1730,6 +1730,13 @@ def agent_view(workspace_id: str, draft_id: str | None) -> dict[str, Any]:
     if no_text_failures:
         tags = ", ".join(dict.fromkeys(item["object"] for item in no_text_failures if item["object"]))
         warnings.append(f"DWSIM did not calculate: {tags or 'one or more objects'}")
+    solved_run = _solved_run(workspace_id, view)
+    solved_doc: dict[str, Any] | None = None
+    if solved_run is not None and solved_run.get("draft_revision"):
+        try:
+            solved_doc = load_revision(draft_dir(workspace_id, view["draft_id"]), solved_run["draft_revision"])["document"]
+        except DraftError:
+            solved_doc = None
     return {"draft_id": view["draft_id"], "revision": view["revision"], "compounds": view["compounds"],
             "property_package": view["property_package"], "objects": objects,
             "guidance": ("blockers stop Run; warnings mean DWSIM can run but the result may lack physical "
@@ -1739,7 +1746,7 @@ def agent_view(workspace_id: str, draft_id: str | None) -> dict[str, Any]:
             "findings": [f"{item['object']}: {item['message']}" for item in deduped_findings][:20],
             "dwsim": view["dwsim"],
             "results": view["results"],
-            "current_results": _key_results(_solved_run(workspace_id, view), view["results"]),
+            "current_results": _key_results(solved_run, view["results"], solved_doc),
             "to_change_values": (f"call jarvis_process_propose with base_revision '{view['revision']}' and changes "
                                  "[{target: <tag>, property: <name from proposable>, proposed: {value, unit}}]; "
                                  "the operator approves before anything changes"),
@@ -1754,7 +1761,8 @@ def _solved_run(workspace_id: str, view: dict[str, Any]) -> dict[str, Any] | Non
     return get_run(workspace_id, view["draft_id"], run_id) if run_id else None
 
 
-def _key_results(run: dict[str, Any] | None, results: dict[str, Any]) -> dict[str, Any] | None:
+def _key_results(run: dict[str, Any] | None, results: dict[str, Any],
+                 document: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Bounded DWSIM result summary for Hermes, labelled with its revision and current/stale state."""
     if run is None:
         return None
@@ -1766,9 +1774,22 @@ def _key_results(run: dict[str, Any] | None, results: dict[str, Any]) -> dict[st
                    **({"error": plain_text(result["error"], 160)} if result.get("error") else {})}
              for tag, result in sorted((run.get("units") or {}).items())[:24]}
     balance = run.get("mass_balance") or {}
-    return {"state": results["state"], "run_id": run["run_id"], "draft_revision": run["draft_revision"],
-            "streams": streams, "units": units,
-            "mass_balance_residual_kg_s": balance.get("residual_kg_s") if balance.get("status") == "calculated" else None}
+    payload: dict[str, Any] = {
+        "state": results["state"], "run_id": run["run_id"], "draft_revision": run["draft_revision"],
+        "streams": streams, "units": units,
+        "mass_balance_residual_kg_s": balance.get("residual_kg_s") if balance.get("status") == "calculated" else None,
+    }
+    if document is not None:
+        from app.modules.process_stack import balance_closure
+
+        closure = balance_closure.evaluate_draft_run_closure(run, document)
+        payload["balance_closure"] = {
+            "verdict": closure["verdict"],
+            "flagged": closure["flagged"],
+            "failed_keys": closure["failed_keys"],
+            "banner_message": closure["banner_message"],
+        }
+    return payload
 
 
 def _endpoint_tag(view: dict[str, Any], endpoint: dict[str, Any] | None) -> str | None:
