@@ -106,7 +106,16 @@ def test_allowed_asset_extensions_and_mime_types(tmp_path: Path, monkeypatch: py
             "name": "Asset Types Test",
             "version": "0.2.0",
             "stylesheets": ["styles/base.css"],
-            "assets": ["fonts/a.woff2", "img/icon.svg", "img/p.png", "img/w.webp", "meta.json", "helper.js"],
+            "assets": [
+                "fonts/a.woff2",
+                "img/icon.svg",
+                "img/p.png",
+                "img/j.jpg",
+                "img/j2.jpeg",
+                "img/w.webp",
+                "meta.json",
+                "helper.js",
+            ],
             "presence_module": "slot.mjs",
         },
         {
@@ -114,6 +123,8 @@ def test_allowed_asset_extensions_and_mime_types(tmp_path: Path, monkeypatch: py
             "fonts/a.woff2": b"wOF2",
             "img/icon.svg": "<svg xmlns='http://www.w3.org/2000/svg'/>",
             "img/p.png": b"\x89PNG\r\n\x1a\n",
+            "img/j.jpg": b"\xff\xd8\xff\xe0\x00\x10JFIF",
+            "img/j2.jpeg": b"\xff\xd8\xff\xe0\x00\x10JFIF",
             "img/w.webp": b"RIFF\x00\x00\x00\x00WEBP",
             "meta.json": '{"ok":true}',
             "helper.js": "export const x = 1;",
@@ -129,6 +140,8 @@ def test_allowed_asset_extensions_and_mime_types(tmp_path: Path, monkeypatch: py
         "fonts/a.woff2": "font/woff2",
         "img/icon.svg": "image/svg+xml",
         "img/p.png": "image/png",
+        "img/j.jpg": "image/jpeg",
+        "img/j2.jpeg": "image/jpeg",
         "img/w.webp": "image/webp",
         "meta.json": "application/json",
         "helper.js": "text/javascript",
@@ -405,3 +418,65 @@ def test_pinned_fd_rejects_toctou_root_symlink_swap(tmp_path: Path, monkeypatch:
     resp = client.get("/system/theme/assets/style.css")
     assert resp.status_code == 403
     assert str(tmp_path) not in resp.text
+
+
+def test_jpeg_unlisted_traversal_and_escaping_symlink_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside_jpg = tmp_path / "outside.jpg"
+    outside_jpg.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF")
+    outside_jpeg = tmp_path / "outside.jpeg"
+    outside_jpeg.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF")
+
+    theme_dir = _write_theme(
+        tmp_path / "theme",
+        {
+            "id": "jpeg-security-test",
+            "name": "JPEG Security Test",
+            "version": "1.0.0",
+            "stylesheets": ["ok.css"],
+            "assets": ["img/ok.jpg"],
+        },
+        {
+            "ok.css": "body {}",
+            "img/ok.jpg": b"\xff\xd8\xff\xe0\x00\x10JFIF",
+            "img/unlisted.jpg": b"\xff\xd8\xff\xe0\x00\x10JFIF",
+            "img/unlisted.jpeg": b"\xff\xd8\xff\xe0\x00\x10JFIF",
+        },
+    )
+
+    monkeypatch.setenv("JARVISOS_THEME_DIR", str(theme_dir))
+    get_settings.cache_clear()
+    client = TestClient(create_app())
+
+    for rel in ("img/unlisted.jpg", "img/unlisted.jpeg"):
+        resp = client.get(f"/system/theme/assets/{rel}")
+        assert resp.status_code == 404
+        assert str(tmp_path) not in resp.text
+
+    for bad_rel in ("../outside.jpg", "img/../../outside.jpeg", "%2e%2e/outside.jpg"):
+        resp = client.get(f"/system/theme/assets/{bad_rel}")
+        assert resp.status_code in {403, 404}
+        assert str(tmp_path) not in resp.text
+
+    escape_theme_dir = _write_theme(
+        tmp_path / "escape-theme",
+        {
+            "id": "jpeg-symlink-test",
+            "name": "JPEG Symlink Test",
+            "version": "1.0.0",
+            "stylesheets": ["ok.css"],
+            "assets": ["img/escape.jpeg"],
+        },
+        {"ok.css": "body {}"},
+    )
+    (escape_theme_dir / "img").mkdir(parents=True, exist_ok=True)
+    (escape_theme_dir / "img" / "escape.jpeg").symlink_to(outside_jpeg)
+
+    monkeypatch.setenv("JARVISOS_THEME_DIR", str(escape_theme_dir))
+    get_settings.cache_clear()
+    with pytest.raises(PermissionError):
+        resolve_theme_asset("img/escape.jpeg")
+    escape_resp = client.get("/system/theme/assets/img/escape.jpeg")
+    assert escape_resp.status_code == 403
+    assert str(tmp_path) not in escape_resp.text

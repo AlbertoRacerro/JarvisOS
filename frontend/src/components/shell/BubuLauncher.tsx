@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { publishBubuRect } from "../bubu/bubuAnchor";
 import { BUBU_POSES, bubuPose, bubuPoseSrc } from "../bubu/bubuPose";
 import { useBubuConversation } from "../bubu/conversationStore";
-import PresenceSlot, { derivePresenceState } from "./PresenceSlot";
+import PresenceSlot, { PRESENCE_ANSWERING_SETTLE_MS, derivePresenceState } from "./PresenceSlot";
 import "./BubuLauncher.css";
 
 type Point = Readonly<{ x: number; y: number }>;
@@ -50,15 +50,59 @@ type Props = Readonly<{
 export default function BubuLauncher({ buttonRef, expanded, bubbleOpen = false, asleep = false, listening = false, onActivate }: Props) {
   const conversation = useBubuConversation();
   const lastTurn = conversation.turns[conversation.turns.length - 1];
+  const isPending = conversation.pending || Boolean(lastTurn?.pending);
+  const latestReplyId =
+    lastTurn && lastTurn.role === "jarvis" && !lastTurn.pending && !lastTurn.failed && lastTurn.text.trim().length > 0
+      ? lastTurn.id
+      : null;
+  const sawPendingRef = useRef(false);
+  const lastSeenReplyIdRef = useRef<string | null>(latestReplyId);
+  const [answeringTurnId, setAnsweringTurnId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isPending) {
+      sawPendingRef.current = true;
+      setAnsweringTurnId(null);
+      return;
+    }
+    if (conversation.error || lastTurn?.failed || asleep) {
+      sawPendingRef.current = false;
+      setAnsweringTurnId(null);
+      return;
+    }
+    if (sawPendingRef.current) {
+      if (latestReplyId && latestReplyId !== lastSeenReplyIdRef.current) {
+        sawPendingRef.current = false;
+        lastSeenReplyIdRef.current = latestReplyId;
+        setAnsweringTurnId(latestReplyId);
+      }
+      return;
+    }
+    lastSeenReplyIdRef.current = latestReplyId;
+  }, [isPending, conversation.error, lastTurn?.failed, asleep, latestReplyId]);
+
+  useEffect(() => {
+    if (asleep || (!bubbleOpen && !expanded) || !latestReplyId) {
+      setAnsweringTurnId(null);
+    }
+  }, [asleep, bubbleOpen, expanded, latestReplyId]);
+
+  useEffect(() => {
+    if (!answeringTurnId) return;
+    const timer = window.setTimeout(() => setAnsweringTurnId(null), PRESENCE_ANSWERING_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [answeringTurnId]);
+
   const pose = bubuPose({
     asleep, dictating: listening, pending: conversation.pending, error: conversation.error,
     latestReply: lastTurn && lastTurn.role === "jarvis" && !lastTurn.pending && !lastTurn.failed ? lastTurn.text : null,
   });
   const presenceState = derivePresenceState({
+    pending: isPending,
     error: conversation.error,
-    pending: conversation.pending,
-    bubbleOpen: bubbleOpen || expanded,
-    speaking: listening,
+    failed: Boolean(lastTurn?.failed),
+    answering: Boolean(answeringTurnId && answeringTurnId === latestReplyId),
+    asleep,
   });
   const fallbackSrc = bubuPoseSrc(pose);
   useEffect(() => { for (const name of BUBU_POSES) { const image = new Image(); image.src = bubuPoseSrc(name); } }, []);
