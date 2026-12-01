@@ -22,6 +22,12 @@ from app.modules.agents.hermes.ip_boundary import (
 )
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 from app.modules.economics.service import get_workspace_economics_response
+from app.modules.engineering import bench_cards
+from app.modules.engineering.elasticity_sweep import (
+    ElasticitySweepRequest,
+    list_sweepable_cards,
+    run_elasticity_sweep,
+)
 from app.modules.engineering.fmea_regulations import component_fmea_and_regulations, regulation_impact
 from app.modules.engineering.runtime_estimator import SUPPORTED_SOLVER_KINDS, estimate_runtime
 from app.modules.flowsheet.freshness import (
@@ -57,6 +63,7 @@ _ALLOWED_VIEWS = frozenset({
     "regulation_impact",
     "limiting_factors",
     "runtime_estimate",
+    "parameter_elasticity",
 })
 
 _VIEW_ALLOWED_KEYS = {
@@ -82,6 +89,9 @@ _VIEW_ALLOWED_KEYS = {
     "regulation_impact": {"view", "workspace_id", "version_id", "node_ref", "query"},
     "limiting_factors": {"view", "workspace_id", "draft_id", "job_id", "max_points"},
     "runtime_estimate": {"view", "workspace_id", "solver_kind", "physics_key", "target_size"},
+    # Spec 406 reuses node_ref (card_id) and query ("<param>[;key=val...]") to keep the
+    # local first-step schema within the spec 368 size guard.
+    "parameter_elasticity": {"view", "workspace_id", "node_ref", "query", "limit"},
 }
 
 _VIEW_LIMIT_BOUNDS = {
@@ -93,6 +103,7 @@ _VIEW_LIMIT_BOUNDS = {
     "calc_runs": (1, 50, 20),
     "ai_jobs_recent": (1, 50, 20),
     "design_versions": (1, 100, 50),
+    "parameter_elasticity": (3, 15, 5),
 }
 
 
@@ -1267,6 +1278,64 @@ def dispatch_knowledge_read_tool(
                 return None, "invalid_arguments"
             runtime_target_size = float(ts_arg)
 
+    elasticity_mode: str | None = None
+    elasticity_req: ElasticitySweepRequest | None = None
+    if view == "parameter_elasticity":
+        ref_arg = raw_args.get("node_ref")
+        if ref_arg is None or (isinstance(ref_arg, str) and not ref_arg.strip()):
+            elasticity_mode = "catalog"
+        else:
+            if not isinstance(ref_arg, str):
+                return None, "invalid_arguments"
+            card_id = ref_arg.strip()
+            query_arg = raw_args.get("query")
+            if not isinstance(query_arg, str) or not query_arg.strip():
+                return None, "invalid_arguments"
+            tokens = [part.strip() for part in query_arg.split(";") if part.strip()]
+            if not tokens:
+                return None, "invalid_arguments"
+            sweep_param = tokens[0]
+            limit_arg = raw_args.get("limit")
+            num_points = 5
+            if limit_arg is not None:
+                if isinstance(limit_arg, bool) or not isinstance(limit_arg, int):
+                    return None, "invalid_arguments"
+                num_points = max(3, min(15, limit_arg))
+            resolved_id = bench_cards.CARD_ALIASES.get(card_id, card_id)
+            card_obj = bench_cards.CARD_BY_ID.get(resolved_id)
+            option_names = {o.name for o in card_obj.options} if card_obj is not None else set()
+            min_factor = 0.5
+            max_factor = 2.0
+            base_inputs: dict[str, float] = {}
+            options: dict[str, str] = {}
+            try:
+                for token in tokens[1:]:
+                    if "=" not in token:
+                        return None, "invalid_arguments"
+                    key, val = (p.strip() for p in token.split("=", 1))
+                    if not key or not val:
+                        return None, "invalid_arguments"
+                    if key == "min_factor":
+                        min_factor = float(val)
+                    elif key == "max_factor":
+                        max_factor = float(val)
+                    elif key in option_names:
+                        options[key] = val
+                    else:
+                        base_inputs[key] = float(val)
+                elasticity_req = ElasticitySweepRequest(
+                    card_id=card_id,
+                    sweep_parameter=sweep_param,
+                    base_inputs=base_inputs,
+                    options=options,
+                    min_factor=min_factor,
+                    max_factor=max_factor,
+                    num_points=num_points,
+                )
+            except (ValueError, ValidationError):
+                return None, "invalid_arguments"
+            elasticity_mode = "sweep"
+
     home_str = str(Path.home())
 
     with open_sqlite_connection(read_only=True) as connection:
@@ -1471,11 +1540,35 @@ def dispatch_knowledge_read_tool(
             )
             result["view"] = "runtime_estimate"
             result["truncated"] = False
+        elif view == "parameter_elasticity":
+            if elasticity_mode == "catalog":
+                result = {
+                    "view": "parameter_elasticity",
+                    "mode": "catalog",
+                    "workspace_id": target_workspace,
+                    "cards": list_sweepable_cards(),
+                    "truncated": False,
+                }
+            else:
+                assert elasticity_req is not None
+                try:
+                    sweep_resp = run_elasticity_sweep(target_workspace, elasticity_req)
+                except ValueError:
+                    return None, "invalid_arguments"
+                result = sweep_resp.model_dump(
+                    mode="json",
+                    exclude={"points": {"__all__": {"outputs", "output_units"}}},
+                )
+                result["view"] = "parameter_elasticity"
+                result["mode"] = "sweep"
+                result["workspace_id"] = target_workspace
+                result["truncated"] = False
         else:
             return None, "unknown_view"
 
     if view in {"table_counts", "economics_summary", "version_diff", "version_pareto", "version_similarity",
-                "evidence_distance", "fmea_checklist", "regulation_impact", "limiting_factors", "runtime_estimate"}:
+                "evidence_distance", "fmea_checklist", "regulation_impact", "limiting_factors", "runtime_estimate",
+                "parameter_elasticity"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -1665,7 +1758,7 @@ def dispatch_knowledge_read_tool(
                     reason_code=reason_code,
                     workspace_id=target_workspace,
                 )
-        elif view in {"fmea_checklist", "regulation_impact"}:
+        elif view in {"fmea_checklist", "regulation_impact", "parameter_elasticity"}:
             allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
             if not allowed:
                 log_cloud_boundary_event(

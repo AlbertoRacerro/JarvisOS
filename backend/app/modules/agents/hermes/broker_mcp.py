@@ -93,7 +93,7 @@ _REPO_READ_TOOL = {
 }
 _KNOWLEDGE_READ_TOOL = {
     "name": "jarvis_knowledge_read",
-    "description": "Read stored facts & calcs. Prefer bench_run/paper_search; dated_research_summary for literature reuse.",
+    "description": "Facts. Prefer bench_run/paper_search; dated_research_summary for literature reuse.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -121,6 +121,7 @@ _KNOWLEDGE_READ_TOOL = {
                     "regulation_impact",
                     "limiting_factors",
                     "runtime_estimate",
+                    "parameter_elasticity",
                 ],
             },
             "workspace_id": {"type": "string"},
