@@ -240,7 +240,21 @@ try {
   );
   summary.checks.push('fake theme stylesheet and PresenceSlot mounted, transitioned idle -> answering -> thinking -> error -> idle, and persisted across reload');
 
-  // Verify broken presence module falls back cleanly to BOTH default look and Bubu without crashing
+  // Toggle back to default and verify Bubu returns cleanly
+  await page.locator('label.settings-choice', { hasText: 'Predefinito' }).click();
+  await page.waitForFunction(() => {
+    const links = document.querySelectorAll('link[data-jarvis-external-theme="1"]').length;
+    const bubuImg = document.querySelector('#bubu-launcher img[src*="/mascots/bubu/"]');
+    const fakePresence = document.querySelector('#bubu-launcher [data-fake-presence="1"]');
+    return links === 0 && Boolean(bubuImg) && !fakePresence;
+  });
+  await shot('05-restored-default-1700.png');
+  summary.checks.push('toggling back to Predefinito removed external stylesheet and restored default Bubu');
+
+  // Re-enable custom theme, then simulate a broken presence module on reload and verify
+  // BOTH default look (stylesheet removed, mode reset to default) AND Bubu fallback
+  await page.locator('label.settings-choice', { hasText: 'Synthetic Test Theme' }).click();
+  await page.waitForFunction(() => Boolean(document.querySelector('link[data-jarvis-external-theme="1"]')));
   const brokenPresenceHandler = async (route) => {
     await route.fulfill({
       status: 200,
@@ -260,19 +274,6 @@ try {
   });
   await page.unroute('**/system/theme/assets/presence.mjs', brokenPresenceHandler);
   summary.checks.push('broken presence module removed custom stylesheet, reset mode to default, and restored Bubu with zero uncaught page errors');
-
-  // Re-enable custom theme and toggle back to Predefinito to verify manual round-trip
-  await page.locator('label.settings-choice', { hasText: 'Synthetic Test Theme' }).click();
-  await page.waitForFunction(() => Boolean(document.querySelector('link[data-jarvis-external-theme="1"]')));
-  await page.locator('label.settings-choice', { hasText: 'Predefinito' }).click();
-  await page.waitForFunction(() => {
-    const links = document.querySelectorAll('link[data-jarvis-external-theme="1"]').length;
-    const bubuImg = document.querySelector('#bubu-launcher img[src*="/mascots/bubu/"]');
-    const fakePresence = document.querySelector('#bubu-launcher [data-fake-presence="1"]');
-    return links === 0 && Boolean(bubuImg) && !fakePresence;
-  });
-  await shot('05-restored-default-1700.png');
-  summary.checks.push('toggling back to Predefinito removed external stylesheet and restored default Bubu');
 
   assert(summary.page_errors.length === 0, `page errors: ${summary.page_errors.join('; ')}`);
   assert(summary.console_errors.length === 0, `console errors: ${summary.console_errors.join('; ')}`);
