@@ -27,6 +27,7 @@ from app.modules.flowsheet.freshness import (
     preview_change_impact_from_connection,
 )
 from app.modules.flowsheet.service import FlowsheetError
+from app.modules.process_stack import dynamic_jobs, limiting_factors
 from app.modules.workspaces.evidence_distance import evidence_distance_for_version
 from app.modules.workspaces.version_diff import diff_design_versions
 from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
@@ -49,6 +50,7 @@ _ALLOWED_VIEWS = frozenset({
     "version_pareto",
     "version_similarity",
     "evidence_distance",
+    "limiting_factors",
 })
 
 _VIEW_ALLOWED_KEYS = {
@@ -68,6 +70,7 @@ _VIEW_ALLOWED_KEYS = {
     "version_pareto": {"view", "workspace_id", "version_ids", "objectives"},
     "version_similarity": {"view", "workspace_id", "reference_version_id", "candidate_version_id", "tolerance"},
     "evidence_distance": {"view", "workspace_id", "version_id"},
+    "limiting_factors": {"view", "workspace_id", "draft_id", "job_id", "max_points"},
 }
 
 _VIEW_LIMIT_BOUNDS = {
@@ -1189,6 +1192,24 @@ def dispatch_knowledge_read_tool(
                 return None, "invalid_arguments"
             evidence_version_id = v_arg.strip()
 
+    lf_draft_id: str | None = None
+    lf_job_id: str | None = None
+    lf_max_points: int = 24
+    if view == "limiting_factors":
+        d_arg = raw_args.get("draft_id")
+        j_arg = raw_args.get("job_id")
+        if not isinstance(d_arg, str) or not d_arg.strip():
+            return None, "invalid_arguments"
+        if not isinstance(j_arg, str) or not j_arg.strip():
+            return None, "invalid_arguments"
+        lf_draft_id = d_arg.strip()
+        lf_job_id = j_arg.strip()
+        if "max_points" in raw_args and raw_args["max_points"] is not None:
+            mp_arg = raw_args["max_points"]
+            if isinstance(mp_arg, bool) or not isinstance(mp_arg, int):
+                return None, "invalid_arguments"
+            lf_max_points = max(2, min(100, mp_arg))
+
     home_str = str(Path.home())
 
     with open_sqlite_connection(read_only=True) as connection:
@@ -1284,6 +1305,26 @@ def dispatch_knowledge_read_tool(
             result["view"] = "evidence_distance"
             result["workspace_id"] = target_workspace
             result["truncated"] = False
+        elif view == "limiting_factors":
+            assert lf_draft_id is not None and lf_job_id is not None
+            try:
+                input_payload = dynamic_jobs.read_input(target_workspace, lf_draft_id, lf_job_id)
+                manifest = dynamic_jobs.read_manifest(target_workspace, lf_draft_id, lf_job_id)
+                channels = [name for name in manifest.get("channels", {}) if name != "t_s"]
+                arrays = dynamic_jobs.read_full_channels(target_workspace, lf_draft_id, lf_job_id, channels)
+            except dynamic_jobs.DynamicJobError as exc:
+                if exc.status == 404:
+                    return None, "not_found"
+                if exc.status == 409 and exc.code == "RUN_NOT_SUCCEEDED":
+                    return None, "run_not_succeeded"
+                return None, default_error
+            result = limiting_factors.analyse_run(input_payload, arrays, max_points=lf_max_points)
+            result["view"] = "limiting_factors"
+            result["workspace_id"] = target_workspace
+            result["draft_id"] = lf_draft_id
+            result["job_id"] = lf_job_id
+            result["scenario_id"] = str(input_payload.get("scenario_id", ""))
+            result["truncated"] = False
         elif view == "change_impact":
             assert node_ref is not None
             try:
@@ -1329,7 +1370,7 @@ def dispatch_knowledge_read_tool(
             return None, "unknown_view"
 
     if view in {"table_counts", "economics_summary", "version_diff", "version_pareto", "version_similarity",
-                "evidence_distance"}:
+                "evidence_distance", "limiting_factors"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -1380,11 +1421,15 @@ def dispatch_knowledge_read_tool(
                     reason_code=reason_code,
                     workspace_id=target_workspace,
                 )
-        elif view in {"economics_summary", "evidence_distance"}:
-            list_keys: tuple[str, ...] = (
-                ("units", "invalid_parameters")
-                if view == "evidence_distance"
-                else (
+        elif view in {"economics_summary", "evidence_distance", "limiting_factors"}:
+            if view == "evidence_distance":
+                list_keys: tuple[str, ...] = ("units", "invalid_parameters")
+                text_keys: tuple[str, ...] = ("message", "version_label")
+            elif view == "limiting_factors":
+                list_keys = ("units", "skipped_units")
+                text_keys = ("headline", "scenario_id")
+            else:
+                list_keys = (
                     "capex_breakdown",
                     "opex_breakdown",
                     "capex_hotspots",
@@ -1393,8 +1438,7 @@ def dispatch_knowledge_read_tool(
                     "annualized_hotspots",
                     "missing_items",
                 )
-            )
-            text_keys = ("message", "version_label") if view == "evidence_distance" else ("headline", "hotspot_summary")
+                text_keys = ("headline", "hotspot_summary")
             withheld_count = 0
             for list_key in list_keys:
                 if not isinstance(scrubbed.get(list_key), list):

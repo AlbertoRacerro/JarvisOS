@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from app.modules.process_stack import discriminating_experiment, dynamic_jobs, residual_analysis
+from app.modules.process_stack import discriminating_experiment, dynamic_jobs, limiting_factors, residual_analysis
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/process/drafts/{draft_id}/dynamic",
                     tags=["process-dynamic"])
@@ -113,6 +113,29 @@ def series(workspace_id: str, draft_id: str, job_id: str,
                                         start_s=start_s, end_s=end_s, max_points=max_points)
     except dynamic_jobs.DynamicJobError as exc:
         raise _error(exc) from exc
+
+
+@router.get("/runs/{job_id}/limiting-factors")
+def limiting_factors_route(
+    workspace_id: str,
+    draft_id: str,
+    job_id: str,
+    max_points: int = Query(default=240, ge=2, le=1000),
+) -> dict[str, Any]:
+    try:
+        input_payload = dynamic_jobs.read_input(workspace_id, draft_id, job_id)
+        manifest = dynamic_jobs.read_manifest(workspace_id, draft_id, job_id)
+        channels = [name for name in manifest.get("channels", {}) if name != "t_s"]
+        arrays = dynamic_jobs.read_full_channels(workspace_id, draft_id, job_id, channels)
+    except dynamic_jobs.DynamicJobError as exc:
+        raise _error(exc) from exc
+    result = limiting_factors.analyse_run(input_payload, arrays, max_points=max_points)
+    return {
+        "job_id": job_id,
+        "draft_id": draft_id,
+        "scenario_id": str(input_payload.get("scenario_id", "")),
+        **result,
+    }
 
 
 @router.post("/runs/{job_id}/residual-analysis")

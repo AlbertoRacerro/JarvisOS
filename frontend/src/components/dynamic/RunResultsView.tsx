@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import NumericInput from "../ui/NumericInput";
 import { KPI_COLUMNS } from "../studio/procedureLogic";
-import { analyseResiduals, discriminateHypotheses, exportRunRows, failureText, getDynamicManifest, getDynamicSeries, listDynamicRuns } from "./dynamicApi";
+import {
+  analyseResiduals, discriminateHypotheses, exportRunRows, failureText, getDynamicManifest, getDynamicSeries, getLimitingFactors, listDynamicRuns,
+  type LimitingFactorResult,
+} from "./dynamicApi";
 import {
   buildCsv, channelLabel, chips, defaultChannels, ExportRefused, fmtKpi, fmtNum, groupChannelsByUnit, isTerminal, kpis, parseMeasuredRows, parseNoiseRows, provenanceRows, SNAPSHOT_CAVEAT, staleness,
   type DiscriminateResult, type DynRun, type LinkInfo, type Manifest, type ResidualResult, type SeriesData,
@@ -127,6 +130,92 @@ function DiscriminatingSection({ workspaceId, draftId, run, units }: { workspace
   </details>;
 }
 
+const FACTOR_LABEL_IT: Record<string, string> = {
+  light: "Luce",
+  temperature: "Temperatura",
+  nitrogen: "Azoto",
+  co2: "CO2",
+  none: "Nessuno",
+  dark: "Buio",
+  o2_inhibition: "Inibizione O2",
+};
+
+const SHARE_ROWS: readonly { key: "light" | "temperature" | "nitrogen" | "co2" | "none"; label: string }[] = [
+  { key: "light", label: "Luce" },
+  { key: "temperature", label: "Temperatura" },
+  { key: "nitrogen", label: "Azoto" },
+  { key: "co2", label: "CO2" },
+  { key: "none", label: "Nessuno" },
+];
+
+const FACTOR_ROWS: readonly { key: "light" | "temperature" | "nitrogen" | "co2" | "o2_inhibition"; label: string }[] = [
+  { key: "light", label: "Luce" },
+  { key: "temperature", label: "Temperatura" },
+  { key: "nitrogen", label: "Azoto" },
+  { key: "co2", label: "CO2" },
+  { key: "o2_inhibition", label: "Inibizione O2" },
+];
+
+// Spec 401: deterministic read-only limiting-factor map over the dynamic solver's exact growth terms; fetched only on click.
+function LimitingFactorsSection({ workspaceId, draftId, jobId }: { workspaceId: string; draftId: string; jobId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<LimitingFactorResult | null>(null);
+  const [problem, setProblem] = useState<Problem>(null);
+
+  const compute = async () => {
+    setBusy(true); setProblem(null);
+    try {
+      setResult(await getLimitingFactors(workspaceId, draftId, jobId));
+    } catch (cause) {
+      setProblem(failureText(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <details className="dyn-limiting" data-limiting-factors><summary>Fattori limitanti della crescita</summary>
+    <p className="dyn-hint">Analisi deterministica in sola lettura sui termini di crescita del solver dinamico. Nessun dato viene salvato.</p>
+    <button type="button" onClick={() => void compute()} disabled={busy}>{busy ? "Calcolo…" : "Calcola mappa"}</button>
+    {problem ? <Refusal code={problem.code} message={problem.message} /> : null}
+    {result ? <div data-limiting-result>
+      <p role="status" data-limiting-headline><strong>{result.headline}</strong></p>
+      {result.units.map((unit) => <div key={unit.tag} data-limiting-unit={unit.tag}>
+        <p>
+          <strong>{unit.tag}</strong> · fattore dominante diurno:{" "}
+          <span className="dyn-chip" data-dominant-factor={unit.dominant_daytime_factor}>
+            {FACTOR_LABEL_IT[unit.dominant_daytime_factor] ?? unit.dominant_daytime_factor}
+          </span>{" "}
+          · luce {fmtNum(unit.daytime_hours)} h · buio {fmtNum(unit.dark_hours)} h · μ/μ_max medio {fmtNum(unit.mean_daytime_mu_fraction)}
+        </p>
+        <p data-limiting-shares>
+          Quote diurne: {SHARE_ROWS.map((item) => `${item.label} ${fmtNum((unit.daytime_shares[item.key] ?? 0) * 100)} %`).join(" · ")}
+        </p>
+        {unit.o2_diagnostic.supersaturated ? <p className="dyn-warning" role="status" data-o2-supersaturated>
+          Attenzione sovrasaturazione O2: picco {fmtNum(unit.o2_diagnostic.max_o2)} kg/m³ ({fmtNum(unit.o2_diagnostic.max_saturation_ratio)}× saturazione); inibizione da O2 non modellata nella cinetica T1.
+        </p> : null}
+        <div className="dyn-table-scroll"><table aria-label={`Fattori limitanti ${unit.tag}`}>
+          <thead><tr><th scope="col">Fattore</th><th scope="col">Stato</th><th scope="col">Media diurna</th><th scope="col">Min diurno</th><th scope="col">Max diurno</th><th scope="col">Min a [h]</th></tr></thead>
+          <tbody>{FACTOR_ROWS.map((row) => {
+            const stat = unit.factors[row.key];
+            const modeled = stat && stat.status === "active";
+            return <tr key={row.key} data-factor={row.key} data-factor-status={stat?.status ?? "not_modeled"}>
+              <td>{row.label}</td>
+              <td>{modeled ? "attivo" : "non modellato"}</td>
+              <td>{modeled ? fmtNum(stat.daytime_mean) : "non modellato"}</td>
+              <td>{modeled ? fmtNum(stat.daytime_min) : "non modellato"}</td>
+              <td>{modeled ? fmtNum(stat.daytime_max) : "non modellato"}</td>
+              <td>{modeled ? fmtNum(stat.min_at_h) : "non modellato"}</td>
+            </tr>;
+          })}</tbody>
+        </table></div>
+      </div>)}
+      {result.skipped_units.length ? <p className="dyn-hint" data-limiting-skipped>
+        Unità escluse (buie): {result.skipped_units.map((u) => `${u.tag} (${u.unit_type})`).join(", ")}.
+      </p> : null}
+    </div> : null}
+  </details>;
+}
+
 export default function RunResultsView({ workspaceId, draftId, run, headSeq, link, onRerun, onLoaded }: RunResultsViewProps) {
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [picked, setPicked] = useState<string[] | null>(null);
@@ -238,6 +327,7 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
       {run.status === "succeeded" ? <>
         <ResidualSection key={run.job_id} workspaceId={workspaceId} draftId={draftId} jobId={run.job_id} units={units} />
         <DiscriminatingSection key={`discriminate-${run.job_id}`} workspaceId={workspaceId} draftId={draftId} run={run} units={units} />
+        <LimitingFactorsSection key={`limiting-${run.job_id}`} workspaceId={workspaceId} draftId={draftId} jobId={run.job_id} />
       </> : null}
     </> : null}
 

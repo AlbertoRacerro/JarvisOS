@@ -405,6 +405,14 @@ def read_start_epoch(workspace_id: str, draft_id: str, job_id: str) -> float:
     return float(value)
 
 
+def read_input(workspace_id: str, draft_id: str, job_id: str) -> dict[str, Any]:
+    """Read-only access to the pinned input snapshot of a verified succeeded dynamic run."""
+    directory, record = _owned(workspace_id, draft_id, job_id)
+    if record.get("status") != "succeeded":
+        raise DynamicJobError("RUN_NOT_SUCCEEDED", "Only a succeeded dynamic run can be analysed", 409)
+    return _read_json(directory / "input.json")
+
+
 def recover_interrupted() -> int:
     """Mark persisted nonterminal records interrupted after process restart."""
     root = build_paths().data_root / "process_dynamic"
