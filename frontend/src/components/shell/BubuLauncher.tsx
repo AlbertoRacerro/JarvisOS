@@ -55,22 +55,31 @@ export default function BubuLauncher({ buttonRef, expanded, bubbleOpen = false, 
     lastTurn && lastTurn.role === "jarvis" && !lastTurn.pending && !lastTurn.failed && lastTurn.text.trim().length > 0
       ? lastTurn.id
       : null;
-  const wasPendingRef = useRef(false);
+  const sawPendingRef = useRef(false);
+  const lastSeenReplyIdRef = useRef<string | null>(latestReplyId);
   const [answeringTurnId, setAnsweringTurnId] = useState<string | null>(null);
 
   useEffect(() => {
     if (isPending) {
-      wasPendingRef.current = true;
+      sawPendingRef.current = true;
       setAnsweringTurnId(null);
       return;
     }
-    if (wasPendingRef.current) {
-      wasPendingRef.current = false;
-      if (!conversation.error && !lastTurn?.failed && latestReplyId) {
+    if (conversation.error || lastTurn?.failed || asleep) {
+      sawPendingRef.current = false;
+      setAnsweringTurnId(null);
+      return;
+    }
+    if (sawPendingRef.current) {
+      if (latestReplyId && latestReplyId !== lastSeenReplyIdRef.current) {
+        sawPendingRef.current = false;
+        lastSeenReplyIdRef.current = latestReplyId;
         setAnsweringTurnId(latestReplyId);
       }
+      return;
     }
-  }, [isPending, conversation.error, lastTurn?.failed, latestReplyId]);
+    lastSeenReplyIdRef.current = latestReplyId;
+  }, [isPending, conversation.error, lastTurn?.failed, asleep, latestReplyId]);
 
   useEffect(() => {
     if (asleep || (!bubbleOpen && !expanded) || !latestReplyId) {

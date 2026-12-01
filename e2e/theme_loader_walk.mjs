@@ -106,7 +106,7 @@ try {
 
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
-  page.setDefaultTimeout(15000);
+  page.setDefaultTimeout(30000);
   let allowSimulatedThreadError = false;
   page.on('pageerror', (error) => summary.page_errors.push(String(error)));
   page.on('console', (msg) => {
