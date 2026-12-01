@@ -1,6 +1,6 @@
 # 407 — FLOWSHEET-SEGMENT-PROFILES-1
 
-Status: in_review
+Status: merged
 Depends on: none
 
 ## Goal
