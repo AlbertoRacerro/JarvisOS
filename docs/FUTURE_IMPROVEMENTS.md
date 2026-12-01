@@ -264,3 +264,11 @@ Each entry must contain:
 - **Disposition:** PARK / non-blocking. Persistent FMEA records and pack-supplied domain catalogs are explicitly outside spec 405 and require their own accepted contracts.
 - **Expected benefit:** retain component-level review evidence and extend generic matching with approved domain-specific failure modes and regulatory libraries.
 - **Likely surface:** future engineering FMEA persistence and pack/catalog owners.
+
+### F37 — Multi-parameter global sensitivity (Sobol/Morris/FAST) and flowsheet/dynamic elasticity sweeps — PARK
+
+- **Origin:** spec 406 (PARAMETER-ELASTICITY-SWEEP-1) binding non-goals, 2026-12-01.
+- **Observation:** `elasticity_sweep.py` provides deterministic one-at-a-time log-log elasticities and explicit `×k`/`÷k` scaling summaries over the fast in-memory bench correlation cards. Multi-parameter global sensitivity methods (Sobol, Morris, FAST) and full process-flowsheet or dynamic-simulation parameter sweeps are not included.
+- **Disposition:** PARK / non-blocking. Global sensitivity and flowsheet/dynamic sweeps are explicitly outside spec 406 and require their own accepted contracts, compute budgets, and artifact/study models.
+- **Expected benefit:** quantify interaction effects across coupled design variables and automate sensitivity sweeps over DWSIM flowsheets and dynamic plant runs.
+- **Likely surface:** `backend/app/modules/engineering/elasticity_sweep.py`, `backend/app/modules/engineering/studies.py`, and flowsheet/dynamic runner owners.

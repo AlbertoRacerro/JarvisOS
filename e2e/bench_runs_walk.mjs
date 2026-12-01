@@ -211,10 +211,24 @@ try {
   await shot("pump-operating-point");
   summary.steps.push({ step: "pump_operating_point_card", status: "pass" });
 
+  // Spec 406: open "Analisi di elasticità" on "Perdita di carico in tubo", sweep diameter, verify table & pressure_drop row.
+  await cardForm.getByLabel("Correlazione").selectOption({ label: "Perdita di carico in tubo" });
+  const elasticity = cardForm.locator("details.bench-elasticity");
+  await elasticity.waitFor();
+  assert(!await elasticity.evaluate((el) => el.hasAttribute("open")), "elasticity section starts collapsed");
+  await elasticity.locator("summary").getByText("Analisi di elasticità").click();
+  await elasticity.getByLabel("Parametro da variare").selectOption("diameter");
+  await elasticity.getByRole("button", { name: "Calcola elasticità" }).click();
+  const elasticityTable = elasticity.locator("table.bench-elasticity-table");
+  await elasticityTable.waitFor();
+  await elasticityTable.getByRole("cell", { name: "pressure_drop", exact: true }).waitFor();
+  await shot("elasticity-sweep");
+  summary.steps.push({ step: "elasticity_sweep", status: "pass" });
+
   assert(summary.console_errors.length === 0, `console errors: ${JSON.stringify(summary.console_errors)}`);
   assert(summary.page_errors.length === 0, `page errors: ${JSON.stringify(summary.page_errors)}`);
   assert(summary.http_errors.length === 0, `http errors: ${JSON.stringify(summary.http_errors)}`);
-  summary.passed = summary.steps.length === 7 && summary.steps.every((s) => s.status === "pass");
+  summary.passed = summary.steps.length === 8 && summary.steps.every((s) => s.status === "pass");
   await context.close();
 } finally {
   await browser?.close();
