@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import type { AISettings, AIStatus, SystemInfoResponse } from "../api/client";
 import {
@@ -25,16 +25,27 @@ import {
   ACCENT_OPTIONS,
   ACCENT_PRESETS,
   APPEARANCE_OPTIONS,
+  TEXT_SCALE_OPTIONS,
   applyAccentPreference,
   applyAppearancePreference,
+  applyTextScalePreference,
+  getExternalThemeState,
   readAccentPreference,
   readAppearancePreference,
+  readTextScalePreference,
+  readThemeModePreference,
+  subscribeExternalTheme,
   subscribeToVisualPreferenceUpdates,
+  syncExternalTheme,
   writeAccentPreference,
   writeAppearancePreference,
+  writeTextScalePreference,
+  writeThemeModePreference,
   type AccentPreference,
   type AccentPreset,
-  type AppearancePreference
+  type AppearancePreference,
+  type TextScaleOption,
+  type ThemeModePreference
 } from "../theme";
 
 type NumericKey =
@@ -161,6 +172,9 @@ function Settings() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [appearance, setAppearance] = useState<AppearancePreference>(() => readAppearancePreference());
   const [accent, setAccent] = useState<AccentPreference>(() => readAccentPreference());
+  const [textScale, setTextScale] = useState<TextScaleOption>(() => readTextScalePreference());
+  const [themeMode, setThemeMode] = useState<ThemeModePreference>(() => readThemeModePreference());
+  const externalTheme = useSyncExternalStore(subscribeExternalTheme, getExternalThemeState, getExternalThemeState);
 
   const invalidateCanonicalSnapshot = useCallback(() => {
     setSettings(null);
@@ -240,6 +254,7 @@ function Settings() {
   useEffect(() => {
     mounted.current = true;
     void loadCanonical();
+    void syncExternalTheme();
     return () => {
       mounted.current = false;
       generation.current += 1;
@@ -253,8 +268,12 @@ function Settings() {
   useEffect(() => subscribeToVisualPreferenceUpdates(() => {
     const nextAppearance = readAppearancePreference();
     const nextAccent = readAccentPreference();
+    const nextTextScale = readTextScalePreference();
+    const nextThemeMode = readThemeModePreference();
     setAppearance(nextAppearance);
     setAccent(nextAccent);
+    setTextScale(nextTextScale);
+    setThemeMode(nextThemeMode);
   }), []);
 
   const refreshAfterMutation = async (savedKey?: EditableKey, savedRoleId?: string): Promise<boolean> => {
@@ -392,6 +411,18 @@ function Settings() {
     setAccent(stored);
   };
 
+  const setVisualTextScale = (scale: TextScaleOption) => {
+    const stored = writeTextScalePreference(scale);
+    applyTextScalePreference(stored);
+    setTextScale(stored);
+  };
+
+  const setLocalThemeMode = (mode: ThemeModePreference) => {
+    const stored = writeThemeModePreference(mode);
+    setThemeMode(stored);
+    void syncExternalTheme();
+  };
+
   const allMutationsBusy = settingsBusy || credentialBusy || uncertain;
   const scaleway = providers?.providers.find((provider) => provider.provider_id === "scaleway") ?? null;
 
@@ -442,6 +473,58 @@ function Settings() {
             </div>
           </fieldset>
           <p className="settings-muted">Each accent is tuned separately for Light and Dark. Accent affects navigation, focus, selection and primary actions only. Engineering status and scientific colors remain independent.</p>
+          <fieldset className="settings-visual__group">
+            <legend>Dimensione testo</legend>
+            <div className="settings-choice-row">
+              {TEXT_SCALE_OPTIONS.map((option) => (
+                <label key={option} className="settings-choice">
+                  <input
+                    type="radio"
+                    name="text-scale"
+                    value={option}
+                    checked={textScale === option}
+                    onChange={() => setVisualTextScale(option)}
+                  />
+                  <span>{option}%</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset className="settings-visual__group" data-local-theme-control>
+            <legend>Tema locale</legend>
+            <div className="settings-choice-row">
+              <label className="settings-choice">
+                <input
+                  type="radio"
+                  name="local-theme"
+                  value="default"
+                  checked={themeMode === "default" || !externalTheme.descriptor?.available}
+                  onChange={() => setLocalThemeMode("default")}
+                />
+                <span>Predefinito</span>
+              </label>
+              <label className="settings-choice">
+                <input
+                  type="radio"
+                  name="local-theme"
+                  value="custom"
+                  disabled={!externalTheme.descriptor?.available}
+                  checked={themeMode === "custom" && Boolean(externalTheme.descriptor?.available)}
+                  onChange={() => setLocalThemeMode("custom")}
+                />
+                <span>{externalTheme.descriptor?.available && externalTheme.descriptor.name ? externalTheme.descriptor.name : "Tema locale personalizzato"}</span>
+              </label>
+            </div>
+            <p className="settings-muted">
+              {!externalTheme.descriptor
+                ? "Verifica del tema locale in corso o non disponibile."
+                : !externalTheme.descriptor.configured
+                  ? "Nessun tema locale configurato lato operatore (JARVISOS_THEME_DIR non impostata)."
+                  : !externalTheme.descriptor.available
+                    ? "Tema locale configurato ma non valido o non disponibile; attivo il tema predefinito."
+                    : `Tema locale pronto: ${externalTheme.descriptor.name} (${externalTheme.descriptor.version}).`}
+            </p>
+          </fieldset>
         </Surface>
 
         <Surface className="settings-card">

@@ -280,3 +280,11 @@ Each entry must contain:
 - **Disposition:** PARK / non-blocking until an intra-unit axial discretization contract and 2D profile visualization spec are accepted.
 - **Expected benefit:** expose axial gradients inside continuous PBR/tubular units and plot multi-segment profiles directly on the flowsheet canvas.
 - **Likely surface:** `backend/app/modules/process_stack/segment_profiles.py`, `backend/app/modules/process_stack/dynamic_engine.py`, and `frontend/src/components/process/RunResults.tsx`.
+
+### F39 — Resizable panel layout memory across non-Design workspace surfaces — PARK
+
+- **Origin:** spec 408 (`PUBLIC-THEME-LOADER-1`), 2026-12-01.
+- **Observation:** `frontend/src/components/shell/panelWidths.ts` and `Layout.tsx` already persist desktop navigator and sidecar pixel widths per browser in `localStorage`, while dock height, per-route layout memory, and reset-all layout controls remain outside spec 408's theme-loader, text-scaling, semantic-token, and presence-slot scope.
+- **Disposition:** PARK / non-blocking. Per-surface layout memory and dock/splitter persistence extensions are outside spec 408 and need their own bounded UI specification if desired.
+- **Expected benefit:** remember operator-preferred split proportions per workspace surface (including analysis dock sizing) without disturbing the shared shell defaults.
+- **Likely surface:** `frontend/src/components/shell/panelWidths.ts`, `frontend/src/components/shell/AnalysisDock.tsx`, and `frontend/src/components/Layout.tsx`.

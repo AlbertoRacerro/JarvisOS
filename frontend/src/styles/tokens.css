@@ -124,6 +124,19 @@
   --color-accent-on: #ffffff;
   --color-focus-ring: var(--color-accent-foreground);
   --lumen-accent-fill: var(--accent-seed);
+
+  --jarvis-text-scale: 1;
+  --jarvis-surface-base: var(--color-bg-canvas);
+  --jarvis-surface-raised: var(--color-bg-surface-raised);
+  --jarvis-surface-inset: var(--color-bg-subtle);
+  --jarvis-text-primary: var(--color-text-primary);
+  --jarvis-text-secondary: var(--color-text-secondary);
+  --jarvis-border-subtle: var(--color-border-default);
+  --jarvis-accent-primary: var(--color-accent-primary);
+}
+
+html[data-text-scale] {
+  font-size: calc(100% * var(--jarvis-text-scale, 1));
 }
 
 /* Spec 198 Lumen Light: Lumen geometry and depth with Herbarium-inspired botanical daylight colours. */

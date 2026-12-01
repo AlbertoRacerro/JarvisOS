@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { publishBubuRect } from "../bubu/bubuAnchor";
 import { BUBU_POSES, bubuPose, bubuPoseSrc } from "../bubu/bubuPose";
 import { useBubuConversation } from "../bubu/conversationStore";
+import PresenceSlot, { derivePresenceState } from "./PresenceSlot";
 import "./BubuLauncher.css";
 
 type Point = Readonly<{ x: number; y: number }>;
@@ -53,6 +54,13 @@ export default function BubuLauncher({ buttonRef, expanded, bubbleOpen = false, 
     asleep, dictating: listening, pending: conversation.pending, error: conversation.error,
     latestReply: lastTurn && lastTurn.role === "jarvis" && !lastTurn.pending && !lastTurn.failed ? lastTurn.text : null,
   });
+  const presenceState = derivePresenceState({
+    error: conversation.error,
+    pending: conversation.pending,
+    bubbleOpen: bubbleOpen || expanded,
+    speaking: listening,
+  });
+  const fallbackSrc = bubuPoseSrc(pose);
   useEffect(() => { for (const name of BUBU_POSES) { const image = new Image(); image.src = bubuPoseSrc(name); } }, []);
   const [position, setPosition] = useState(readPosition);
   const [bounds, setBounds] = useState(viewport);
@@ -190,6 +198,6 @@ export default function BubuLauncher({ buttonRef, expanded, bubbleOpen = false, 
       onActivate();
     }}
   >
-    <img src={bubuPoseSrc(pose)} alt="" width={512} height={512} draggable={false} />
+    <PresenceSlot fallbackSrc={fallbackSrc} state={presenceState} />
   </button>, document.body);
 }
