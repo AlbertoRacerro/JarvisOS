@@ -103,7 +103,7 @@ function DiscriminatingSection({ workspaceId, draftId, run, units }: { workspace
       {others.map((item) => <div key={item.job_id}>
         <label><input type="checkbox" checked={selected.includes(item.job_id)} aria-label={`Compare run ${item.job_id.slice(0, 8)}`}
           onChange={(event) => setSelected(event.target.checked ? [...selected, item.job_id] : selected.filter((id) => id !== item.job_id))} />
-          {item.scenario_id} · {item.job_id.slice(0, 8)}</label>
+          {item.scenario_id} · {item.job_id.slice(0, 8)}</label>{" "}
         <label>Label (optional) <input value={labels[item.job_id] ?? ""} onChange={(event) => setLabels({ ...labels, [item.job_id]: event.target.value })} /></label>
       </div>)}
     </fieldset> : <p className="dyn-hint">No other succeeded runs are available in this draft.</p>}
