@@ -93,7 +93,7 @@ _REPO_READ_TOOL = {
 }
 _KNOWLEDGE_READ_TOOL = {
     "name": "jarvis_knowledge_read",
-    "description": "Use for stored facts, literature (with dated_research_summary for reuse), calculations, and dynamic run limiting-factor maps (limiting_factors). Prefer bench_run for new physics and paper_search for public literature discovery.",
+    "description": "Facts, literature (dated_research_summary), calcs, limiting_factors. Prefer bench_run or paper_search.",
     "inputSchema": {
         "type": "object",
         "properties": {
