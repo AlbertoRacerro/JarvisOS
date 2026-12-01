@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
+from app.modules.engineering.fmea_regulations import regulation_impact
 from app.modules.events.service import log_event, utc_now
 from app.modules.process_stack import draft
 from app.modules.process_stack.draft import DraftError
@@ -30,6 +31,13 @@ class VersionCreate(BaseModel):
 class VersionActivate(BaseModel):
     version_id: str
     expected_active_version_id: str
+
+
+class RegulationImpactRequest(BaseModel):
+    requirement_id: str | None = None
+    rule_text: str | None = Field(default=None, max_length=4000)
+    component_types: list[str] | None = Field(default=None, max_length=9)
+    materials: list[str] | None = Field(default=None, max_length=20)
 
 
 class DesignVersion(BaseModel):
@@ -259,3 +267,32 @@ def get_design_version_evidence_distance(project_id: str, version_id: str | None
     """Read-only dimensionless-group distance from each tubular unit to the nearest validated case."""
     with open_sqlite_connection(read_only=True) as connection:
         return evidence_distance_for_version(connection, project_id, version_id)
+
+
+@router.post("/{version_id}/regulation-impact")
+def post_design_version_regulation_impact(
+    project_id: str,
+    version_id: str,
+    payload: RegulationImpactRequest,
+) -> dict[str, Any]:
+    with open_sqlite_connection(read_only=True) as connection:
+        exists = connection.execute(
+            "SELECT id FROM design_project_versions WHERE id = ? AND project_id = ?",
+            (version_id, project_id),
+        ).fetchone()
+        if exists is None:
+            raise HTTPException(404, detail="Design version not found in this project.")
+        try:
+            return regulation_impact(
+                connection,
+                project_id,
+                version_id,
+                requirement_id=payload.requirement_id,
+                rule_text=payload.rule_text,
+                component_types=payload.component_types,
+                materials=payload.materials,
+            )
+        except LookupError as error:
+            raise HTTPException(404, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, detail=str(error)) from error

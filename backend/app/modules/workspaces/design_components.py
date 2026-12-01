@@ -44,6 +44,7 @@ from app.modules.bluecad.template import (
     TubeTemplateParams,
     create_template_candidate,
 )
+from app.modules.engineering.fmea_regulations import component_fmea_and_regulations
 from app.modules.events.service import log_event, utc_now
 from app.modules.process_stack import draft
 from app.modules.process_stack.draft import DraftError
@@ -381,6 +382,30 @@ def list_design_components(project_id: str, version_id: str) -> list[ComponentRe
             (project_id, version_id),
         ).fetchall()
         return [_read_component(connection, row) for row in rows]
+
+
+@router.get("/{component_id}/fmea")
+def read_component_fmea(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+    component_type: str | None = None,
+    material: str | None = None,
+) -> dict:
+    with open_sqlite_connection(read_only=True) as connection:
+        try:
+            return component_fmea_and_regulations(
+                connection,
+                project_id,
+                version_id,
+                component_id,
+                component_type=component_type,
+                material=material,
+            )
+        except LookupError as error:
+            raise HTTPException(404, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, detail=str(error)) from error
 
 
 @router.post("/from-unit", response_model=ComponentRead)

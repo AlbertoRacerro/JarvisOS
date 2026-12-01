@@ -250,6 +250,8 @@ def test_knowledge_read_tool_registered_in_allowlists_and_broker() -> None:
         "version_pareto",
         "version_similarity",
         "evidence_distance",
+        "fmea_checklist",
+        "regulation_impact",
         "limiting_factors",
         "runtime_estimate",
     }
