@@ -101,7 +101,7 @@ def test_repo_read_tool_registered_in_allowlists_and_broker() -> None:
     assert schema["type"] == "object"
     assert schema["additionalProperties"] is False
     assert schema["required"] == ["grant_id", "op"]
-    assert set(schema["properties"]["op"]["enum"]) == {"list", "search", "read"}
+    assert set(schema["properties"]["op"]["enum"]) == {"list", "search", "read", "provenance"}
     assert set(schema["properties"]["scope"]["enum"]) == {"public", "pack"}
     assert schema["properties"]["limit"]["minimum"] == 1
     assert schema["properties"]["limit"]["maximum"] == 200
@@ -751,3 +751,77 @@ def test_install_hermes_retrieval_grant_resolves_role_route_for_hermes_agent(
     )
     assert res_blocked is None
     assert err_blocked == "egress_pack_blocked"
+
+
+def test_hermes_repo_read_provenance_local_and_cloud_boundary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = tmp_path / "public-repo"
+    (repo / "docs" / "specs").mkdir(parents=True)
+    (repo / "docs" / "specs" / "STATUS.md").write_text(
+        "# Spec status\n\n## Registry\n"
+        "| Spec | Status | Implementation PR | Name | Depends on | Description |\n"
+        "| --- | --- | --- | --- | --- | --- |\n"
+        "| 403 | ready | — | CAPABILITY-PROVENANCE-1 | — | Provenance tracer. |\n",
+        encoding="utf-8",
+    )
+    (repo / "backend" / "app" / "modules" / "coding").mkdir(parents=True)
+    (repo / "backend" / "app" / "modules" / "coding" / "capability_provenance.py").write_text(
+        "def trace_capability(): pass\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(relay_monitor, "relay_repo", lambda: repo)
+
+    local_grant = _make_grant(route_class="local:llamacpp")
+    res_local, err_local = dispatch_repo_read_tool(
+        _make_call({"op": "provenance", "query": "capability_provenance", "limit": 5}),
+        "workspace-test",
+        "err",
+        grant=local_grant,
+        route_class="local:llamacpp",
+    )
+    assert err_local == "err"
+    assert res_local is not None
+    assert res_local["op"] == "provenance"
+    assert res_local["scope"] == "public"
+    assert res_local["verdict"] == "present_in_code_not_ui_registered"
+    assert str(repo) not in repr(res_local)
+
+    # Refuses scope="pack" and invalid arguments
+    for bad_args in (
+        {"op": "provenance", "scope": "pack", "query": "403"},
+        {"op": "provenance", "scope": "public", "query": "403"},
+        {"op": "provenance", "query": ""},
+        {"op": "provenance", "query": "   "},
+        {"op": "provenance", "query": "403", "limit": 31},
+        {"op": "provenance", "query": "403", "limit": True},
+        {"op": "provenance"},
+    ):
+        bad_res, bad_err = dispatch_repo_read_tool(
+            _make_call(bad_args),
+            "workspace-test",
+            "err",
+            grant=local_grant,
+            route_class="local:llamacpp",
+        )
+        assert bad_res is None
+        assert bad_err == "invalid_arguments"
+
+    # Cloud route scrubs via ip_boundary
+    monkeypatch.setattr(
+        "app.modules.agents.hermes.repo_read_tool.resolve_cloud_ip_mode",
+        lambda: "sanitized",
+    )
+    cloud_grant = _make_grant(route_class="external:cheap")
+    res_cloud, err_cloud = dispatch_repo_read_tool(
+        _make_call({"op": "provenance", "query": "403"}),
+        "workspace-test",
+        "err",
+        grant=cloud_grant,
+        route_class="external:cheap",
+    )
+    assert err_cloud == "err"
+    assert res_cloud is not None
+    assert res_cloud["sanitized"] is True
+    assert res_cloud["egress_mode"] == "sanitized"

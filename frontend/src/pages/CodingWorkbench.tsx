@@ -4,6 +4,8 @@ import { FileText, Folder } from "@phosphor-icons/react";
 
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 
+import CapabilityProvenancePanel from "../components/CapabilityProvenancePanel";
+
 import { pushHistoryEntry } from "../app/navHistory";
 import {
   CODING_REPOSITORY,
@@ -785,6 +787,7 @@ function RuntimeSurface({ jarvis }: Readonly<{ jarvis?: ReactNode }>) {
       {pipelineError ? <div className="final-fusion__source-empty" role="status"><strong>Pipeline projection refused / unavailable</strong><span>{readableReason(pipelineError)}</span></div> : null}
       {pipeline ? <PipelineSummary value={pipeline} /> : <div className="final-fusion__source-empty"><strong>No pipeline selection</strong><span>No synthetic stages are shown.</span></div>}
       </details>
+      <CapabilityProvenancePanel />
     </Panel>
   </div>;
 }
