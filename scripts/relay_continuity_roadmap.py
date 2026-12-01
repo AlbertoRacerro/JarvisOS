@@ -559,7 +559,7 @@ def command_serve(args: argparse.Namespace) -> int:
             auth_probe=default_auth_probe,
             auth_cred_fingerprint=default_auth_cred_fingerprint,
         )
-        supervisor = Supervisor(store, host, turns=args.turns, sender=sender)
+        supervisor = Supervisor(store, host, turns=args.turns, sender=sender, control_dir=root)
         signal.signal(signal.SIGTERM, lambda *_: (stop.update(flag=True), setattr(supervisor, "signalled", True)))
         signal.signal(signal.SIGINT, lambda *_: (stop.update(flag=True), setattr(supervisor, "signalled", True)))
         return supervisor
@@ -574,7 +574,7 @@ def command_serve(args: argparse.Namespace) -> int:
                 break
         host = make_host(repo, relay_env, auth_probe=default_auth_probe,
                          auth_cred_fingerprint=default_auth_cred_fingerprint)
-        supervisor = Supervisor(active_store, host, sender=sender)
+        supervisor = Supervisor(active_store, host, sender=sender, control_dir=root)
         supervisor.state = active_store.load()
         supervisor.notifier = Notifier(supervisor.state, sender=sender, log=host.log)
 

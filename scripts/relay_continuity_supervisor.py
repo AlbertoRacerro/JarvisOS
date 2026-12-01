@@ -93,6 +93,7 @@ load_sibling("relay_continuity_adapters", "relay_continuity_adapters.py")
 from relay_continuity_adapters import (  # noqa: E402
     CatalogRefused,
     RelayAdapter,
+    acquire_coordinator_lease_exclusive,
     fingerprint,
     live_conflicts,
     reap_descendants,
@@ -597,76 +598,85 @@ def default_renewal_probe() -> str:
                              "--no-session-persistence", "--tools", ""])
 
 
+_RENEWAL_LOCK = threading.Lock()
+RENEWAL_WAIT_POLL_INTERVAL_SECONDS = 60.0
+
+
 def renewal_check(root: Path, host: Host, *, safe: bool, on_auth_failed: Callable[[int], None] | None = None) -> str | None:
     """Called only while supervisor.lock is held and no turn may start."""
     if not safe:
         return None
-    credentials = host.renewal_credentials or default_renewal_credentials
-    current = credentials()
-    if current is None:
+    if not _RENEWAL_LOCK.acquire(blocking=False):
         return None
-    expiry, has_refresh = current
-    now = host.now()
-    expiry_s = expiry / 1000 if expiry > 1e11 else expiry
-    if not has_refresh or expiry_s > now.timestamp():
-        return None
-    path = root / "claude-renewal.json"
     try:
-        previous = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(previous, dict):
+        credentials = host.renewal_credentials or default_renewal_credentials
+        current = credentials()
+        if current is None:
             return None
-    except FileNotFoundError:
-        previous = {}
-    except (OSError, ValueError):
-        return None
-    if previous.get("expires_at") == expiry:
-        if previous.get("outcome") != "transient":
+        expiry, has_refresh = current
+        now = host.now()
+        expiry_s = expiry / 1000 if expiry > 1e11 else expiry
+        if not has_refresh or expiry_s > now.timestamp():
             return None
-        allowed = parse_ts(previous.get("next_allowed_at"))
-        if allowed is None or allowed > now:
-            return None
-    prior_attempts = previous.get("attempts", 0)
-    if isinstance(prior_attempts, bool) or not isinstance(prior_attempts, int) or prior_attempts < 0:
-        return None
-    attempts = prior_attempts + 1 if previous.get("expires_at") == expiry else 1
-
-    def write(outcome: str, via: str | None = None, next_allowed: datetime | None = None) -> None:
-        record = {"expires_at": expiry, "attempted_at": iso(now), "outcome": outcome, "via": via,
-                  "next_allowed_at": iso(next_allowed), "attempts": attempts, "renewal_in_progress": outcome == "in_progress"}
-        root.mkdir(parents=True, exist_ok=True)
-        temp = path.with_name(f".claude-renewal.{os.getpid()}.tmp")
-        with open(temp, "w", encoding="utf-8") as handle:
-            json.dump(record, handle, sort_keys=True)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, path)
-        directory = os.open(root, os.O_RDONLY)
+        path = root / "claude-renewal.json"
         try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+            previous = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(previous, dict):
+                return None
+        except FileNotFoundError:
+            previous = {}
+        except (OSError, ValueError):
+            return None
+        if previous.get("expires_at") == expiry:
+            if previous.get("outcome") != "transient":
+                return None
+            allowed = parse_ts(previous.get("next_allowed_at"))
+            if allowed is None or allowed > now:
+                return None
+        prior_attempts = previous.get("attempts", 0)
+        if isinstance(prior_attempts, bool) or not isinstance(prior_attempts, int) or prior_attempts < 0:
+            return None
+        attempts = prior_attempts + 1 if previous.get("expires_at") == expiry else 1
 
-    write("in_progress")
-    failed_auth = False
-    for via, operation in (("auth_status", host.renewal_status or default_renewal_status),
-                           ("minimal_turn", host.renewal_probe or default_renewal_probe)):
-        try:
-            result = operation()
-        except Exception:  # noqa: BLE001 - CLI failure must not stop the owner
-            result = "transient"
-        later = credentials()
-        if later is not None and later[0] > expiry:
-            write("renewed", via)
-            return "renewed"
-        failed_auth = failed_auth or result == "auth_failed"
-    if failed_auth:
-        if on_auth_failed is not None:
-            on_auth_failed(expiry)
-        write("auth_failed")
-        return "auth_failed"
-    delay = min(600 * 2 ** min(attempts - 1, 6), 21600)
-    write("transient", next_allowed=now + timedelta(seconds=delay))
-    return "transient"
+        def write(outcome: str, via: str | None = None, next_allowed: datetime | None = None) -> None:
+            record = {"expires_at": expiry, "attempted_at": iso(now), "outcome": outcome, "via": via,
+                      "next_allowed_at": iso(next_allowed), "attempts": attempts, "renewal_in_progress": outcome == "in_progress"}
+            root.mkdir(parents=True, exist_ok=True)
+            temp = path.with_name(f".claude-renewal.{os.getpid()}.tmp")
+            with open(temp, "w", encoding="utf-8") as handle:
+                json.dump(record, handle, sort_keys=True)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp, path)
+            directory = os.open(root, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+
+        write("in_progress")
+        failed_auth = False
+        for via, operation in (("auth_status", host.renewal_status or default_renewal_status),
+                               ("minimal_turn", host.renewal_probe or default_renewal_probe)):
+            try:
+                result = operation()
+            except Exception:  # noqa: BLE001 - CLI failure must not stop the owner
+                result = "transient"
+            later = credentials()
+            if later is not None and later[0] > expiry:
+                write("renewed", via)
+                return "renewed"
+            failed_auth = failed_auth or result == "auth_failed"
+        if failed_auth:
+            if on_auth_failed is not None:
+                on_auth_failed(expiry)
+            write("auth_failed")
+            return "auth_failed"
+        delay = min(600 * 2 ** min(attempts - 1, 6), 21600)
+        write("transient", next_allowed=now + timedelta(seconds=delay))
+        return "transient"
+    finally:
+        _RENEWAL_LOCK.release()
 
 
 def _parse_iso_timestamp(value: str | None) -> datetime | None:
@@ -720,7 +730,8 @@ class _DecisionSnapshot:
 
 class Supervisor:
     def __init__(self, store: Store, host: Host, limits: Limits | None = None, *, turns: int = 1,
-                 sender: Callable[[str], str | None] | None = None):
+                 sender: Callable[[str], str | None] | None = None,
+                 control_dir: Path | None = None):
         self.store = store
         self.resume_turn: str | None = None
         self.resumed_hold: dict[str, Any] | None = None
@@ -728,6 +739,7 @@ class Supervisor:
         self.limits = limits or Limits()
         self.turns = turns
         self.sender = sender
+        self.control_dir = control_dir
         self.state: dict[str, Any] = default_state()
         self.notifier = Notifier(self.state, sender=sender, log=host.log)
         self.signalled = False
@@ -737,6 +749,57 @@ class Supervisor:
         self._reading_at: datetime | None = None
         self._snapshot: _DecisionSnapshot | None = None
         self.mission: dict[str, Any] | None = None  # spec 201: the validated mission this store executes
+
+    def _renewal_root(self) -> Path:
+        if self.control_dir is not None:
+            return self.control_dir
+        if self.store.root.parent.name == "missions":
+            return self.store.root.parent.parent
+        return self.store.root
+
+    def _maybe_renewal_check(self, *, at_turn_boundary: bool = False) -> str | None:
+        """Run a bounded Claude renewal check only at safe idle/waiting/turn boundaries."""
+        if self.stop_requested():
+            return None
+        if self.state.get("pending") is not None:
+            return None
+        phase = self.state.get("phase")
+        if phase in ("launching", "starting"):
+            return None
+        if phase == "running" and not at_turn_boundary:
+            return None
+        if self.host.conflicts({os.getpid()}):
+            return None
+        repo = getattr(self.host.relay, "repo", None)
+        lease = None
+        if repo is not None:
+            lease = acquire_coordinator_lease_exclusive(Path(repo))
+            if lease is None:
+                self.host.log("Claude renewal check skipped (coordinator lease unavailable)")
+                return None
+        try:
+            def on_auth_failed(expiry: int) -> None:
+                self.set_cooldown(
+                    "claude",
+                    TurnReport(
+                        outcome="auth",
+                        agent="claude",
+                        detail="Claude renewal authentication failed",
+                        turn_id=f"renewal:{expiry}",
+                    ),
+                )
+
+            outcome = renewal_check(self._renewal_root(), self.host, safe=True, on_auth_failed=on_auth_failed)
+            if outcome == "renewed":
+                self._reading = None
+                self._reading_at = None
+            return outcome
+        except Exception as exc:  # noqa: BLE001 - renewal failure cannot interrupt supervision
+            self.host.log(f"Claude renewal check failed ({type(exc).__name__})")
+            return None
+        finally:
+            if lease is not None:
+                lease.close()
 
     # -- persistence helpers
     def save(self) -> None:
@@ -1152,6 +1215,7 @@ class Supervisor:
         if report is None and self.mission is not None and self._mission_task() is None:
             # Every task is recorded (`release --advance` on the last one): no settled attempt is left to decide,
             # so the mission completes instead of relaunching a task that does not exist.
+            self._maybe_renewal_check(at_turn_boundary=True)
             return self._mission_complete()
         if report is None and self.mission is not None and not self.state.get("head_session"):
             # A new mission has no turn yet: its first task opens a new Relay session.
@@ -1181,6 +1245,7 @@ class Supervisor:
             report = classify_turn(turn) if turn else TurnReport(outcome="success", agent=self.state.get("agent"), detail="restored wait")
             report.agent = report.agent or self.state.get("agent")
             if wait.get("woken"):
+                self._maybe_renewal_check()
                 agent = wait.get("wake_agent") or self.state.get("agent") or PREFERRED
                 prompt = wait.get("wake_prompt", "")
                 if not self.available(agent):
@@ -1210,6 +1275,7 @@ class Supervisor:
                     return new_report
                 report = new_report
         while True:
+            self._maybe_renewal_check(at_turn_boundary=True)
             self.state["last_outcome"] = report.outcome
             self.state["agent"] = report.agent or self.state.get("agent") or PREFERRED
             self.deciding = report.turn_id
@@ -1556,6 +1622,7 @@ class Supervisor:
                             reason="no_provider_available", next_check_at=iso(wake))
             if self._sleep((wake - now).total_seconds()):
                 return "signal" if self.signalled else "stopped"
+            self._maybe_renewal_check()
             self.state["phase"] = "running"
             self._reading = None
             if (agent := self._choose(current)) is not None:
@@ -1655,6 +1722,7 @@ class Supervisor:
     def _wake_wait(self, reason: str, wait: dict[str, Any], report: TurnReport,
                    job_statuses: dict[str, str], ci_statuses: dict[str, str],
                    failed_job: str | None = None, failed_pr: str | None = None) -> tuple[str, str] | str:
+        self._maybe_renewal_check()
         self.state["phase"] = "running"
         rec = self.state.get("mission")
         if rec and self.mission:
@@ -1727,6 +1795,7 @@ class Supervisor:
         ci_statuses = dict(wait.get("ci_statuses", {}))
         last_job_poll = parse_ts(wait.get("last_job_poll"))
         last_ci_poll = parse_ts(wait.get("last_ci_poll"))
+        last_renewal_poll: datetime | None = None
 
         while True:
             if self.stop_requested():
@@ -1812,6 +1881,11 @@ class Supervisor:
                 self.state["phase"] = "stopped"
                 self.save()
                 return "signal" if self.signalled else "stopped"
+            now_after = self.host.now()
+            if (last_renewal_poll is None
+                    or (now_after - last_renewal_poll).total_seconds() >= RENEWAL_WAIT_POLL_INTERVAL_SECONDS):
+                last_renewal_poll = now_after
+                self._maybe_renewal_check()
 
     def _sleep(self, seconds: float) -> bool:
         """Interruptible sleep in short chunks against the host clock; True when a stop was requested."""

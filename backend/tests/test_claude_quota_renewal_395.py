@@ -1,6 +1,8 @@
 """Offline acceptance tests for the single-login Claude renewal check."""
 from __future__ import annotations
 
+import argparse
+import fcntl
 import json
 import os
 import subprocess
@@ -9,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from test_relay_continuity import rc
+from test_relay_continuity import HEAD, QUOTA, SUCCESS, Clock, Env, rc, reading, write_turn
 
 from app.modules.coding import provider_quota as pq
 
@@ -348,3 +350,291 @@ def test_panel_recovers_last_relay_reading_after_backend_restart(monkeypatch: py
     assert claude["status"] == "waiting_renewal"
     assert claude["windows"][0]["last_used_percent"] == 100
     assert claude["windows"][0]["exhausted"] is False
+
+
+def _setup_supervisor_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    mode: str,
+    expiry: int = EXPIRED,
+    script: list | None = None,
+    head_events: list | None = None,
+) -> tuple[Env, Path]:
+    home = tmp_path / "home"
+    cred = home / ".claude" / ".credentials.json"
+    credentials(cred, expiry)
+    monkeypatch.setenv("HOME", str(home))
+    fake_cli(tmp_path, monkeypatch, cred, mode)
+    env = Env(tmp_path, script or [])
+    env.clock = Clock(NOW)
+    env.relay.clock = env.clock
+    env.host.now = env.clock.now
+    env.host.sleep = env.clock.sleep
+    env.host.renewal_credentials = None
+    env.host.auth_cred_fingerprint = supervisor.default_auth_cred_fingerprint
+    env.head(head_events or SUCCESS, agent="claude")
+    return env, cred
+
+
+def test_supervisor_run_renews_expired_token_at_turn_boundary_and_releases_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, cred = _setup_supervisor_env(
+        tmp_path, monkeypatch, mode="status", script=[("claude", SUCCESS)],
+    )
+    env.relay.readings = lambda: {
+        "claude": reading("claude", 10.0, env.clock.now() + timedelta(hours=3), env.clock.now()),
+    }
+
+    result, sup = env.run(HEAD, task="finish the task")
+    assert result == "idle"
+    assert len(env.relay.launches) == 1
+    assert env.relay.launches[0]["agent"] == "claude"
+    assert json.loads(cred.read_text())["claudeAiOauth"]["expiresAt"] == LATER
+
+    renewal_state = json.loads((env.store.root / "claude-renewal.json").read_text())
+    assert renewal_state["outcome"] == "renewed"
+    assert renewal_state["via"] == "auth_status"
+    assert renewal_state["expires_at"] == EXPIRED
+
+    # Lease was released after renewal so a new exclusive lock succeeds.
+    lease_path = env.repo / ".agent-relay" / "locks" / "coordinator.lease"
+    with lease_path.open("a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    all_text = json.dumps([sup.state, env.sent, env.ledger, env.logs, renewal_state])
+    assert FAKE_ACCESS not in all_text and FAKE_REFRESH not in all_text
+
+
+def test_supervisor_run_auth_failed_sets_cooldown_notifies_once_and_fails_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    neon_ok = [
+        {"event": "init", "conversation_id": "c1", "init": {"model": rc.relay_argon.model_for("neon", {})}},
+        {"event": "step_update", "step_update": {"step_index": 2, "state": "ACTIVE", "conversation_id": "c1",
+         "step_type": "tool", "tool_name": "read_file", "tool_info": {"parameters": {"Path": "/tmp/test"}}}},
+        {"event": "step_update", "step_update": {"step_index": 2, "state": "DONE", "conversation_id": "c1",
+         "step_type": "tool", "tool_name": "read_file", "tool_info": {"parameters": {"Path": "/tmp/test"}}}},
+        {"event": "result", "result": {"conversation_id": "c1", "status": "SUCCESS", "response": "ok"}},
+    ]
+    env, _cred = _setup_supervisor_env(
+        tmp_path, monkeypatch, mode="auth", script=[("neon", neon_ok)],
+    )
+    env.relay.argon_limits = lambda a: (
+        {"as_of": rc.iso(env.clock.now()), "windows": [{"used_percent": 10.0, "disabled": False}]}
+        if a == "neon" else None
+    )
+
+    result, sup = env.run(HEAD, task="do work")
+    assert result == "idle"
+    # Renewal failed with auth_failed BEFORE _choose(), so Claude was never launched.
+    assert [launch["agent"] for launch in env.relay.launches] == ["neon"]
+    assert sup.state["cooldowns"]["claude"]["source"] == "auth"
+    assert len([k for k, _ in env.ledger if k == "question"]) == 1
+    assert len([m for m in env.sent if "Autenticazione scaduta per claude" in m]) == 1
+
+    renewal_state = json.loads((env.store.root / "claude-renewal.json").read_text())
+    assert renewal_state["outcome"] == "auth_failed"
+
+    # A second supervisor run on the same expiry does not re-notify or re-probe.
+    result2, _ = env.run(HEAD)
+    assert result2 == "idle"
+    assert len([k for k, _ in env.ledger if k == "question"]) == 1
+    assert len([m for m in env.sent if "Autenticazione scaduta per claude" in m]) == 1
+
+    all_text = json.dumps([sup.state, env.sent, env.ledger, env.logs, renewal_state])
+    assert FAKE_ACCESS not in all_text and FAKE_REFRESH not in all_text
+
+
+def test_supervisor_wait_or_hold_renews_token_during_periodic_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expires_in_15m = int((NOW + timedelta(minutes=15)).timestamp() * 1000)
+    env, cred = _setup_supervisor_env(
+        tmp_path, monkeypatch, mode="status", expiry=expires_in_15m,
+        script=[("claude", SUCCESS)], head_events=QUOTA,
+    )
+    claude_reset = NOW + timedelta(minutes=45)
+    codex_reset = NOW + timedelta(hours=2)
+    env.relay.readings = lambda: {
+        "claude": reading(
+            "claude",
+            100.0 if env.clock.now() < claude_reset else 5.0,
+            claude_reset if env.clock.now() < claude_reset else env.clock.now() + timedelta(hours=3),
+            env.clock.now(),
+        ),
+        "codex": reading("codex", 100.0, codex_reset, env.clock.now()),
+    }
+
+    result, _sup = env.run(HEAD, task="wait and resume")
+    assert result == "idle"
+    assert [launch["agent"] for launch in env.relay.launches] == ["claude"]
+    # Launch happened after reset (NOW + 45m) using the token renewed at the NOW + 30m wait tick.
+    assert env.relay.launches[0]["at"] >= claude_reset
+    assert json.loads(cred.read_text())["claudeAiOauth"]["expiresAt"] == LATER
+    renewal_state = json.loads((env.store.root / "claude-renewal.json").read_text())
+    assert renewal_state["outcome"] == "renewed"
+    assert renewal_state["attempted_at"] == "2026-11-30T12:30:00Z"
+
+
+def test_supervisor_external_wait_renews_token_during_periodic_poll(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expires_in_30s = int((NOW + timedelta(seconds=30)).timestamp() * 1000)
+    wait_msg = "RELAY_STATUS continue\nJOB-WAIT: j-20261130T120000Z-abcdef"
+    wait_events = [
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": wait_msg}]}},
+        {"type": "result", "subtype": "success", "is_error": False, "result": "ok", "terminal_reason": "completed"},
+    ]
+    env, cred = _setup_supervisor_env(
+        tmp_path, monkeypatch, mode="status", expiry=expires_in_30s,
+        script=[("claude", SUCCESS)], head_events=wait_events,
+    )
+    write_turn(
+        env.relay.sessions_dir() / HEAD,
+        wait_events,
+        agent="claude",
+        status="continue",
+        last_message=wait_msg,
+    )
+    env.relay.readings = lambda: {
+        "claude": reading("claude", 10.0, env.clock.now() + timedelta(hours=3), env.clock.now()),
+    }
+    job_done_at = NOW + timedelta(seconds=90)
+    env.host.job_status = lambda jid: {
+        "id": jid,
+        "status": "succeeded" if env.clock.now() >= job_done_at else "running",
+    }
+
+    result, _sup = env.run(HEAD, task="wait for job")
+    assert result == "idle"
+    assert [launch["agent"] for launch in env.relay.launches] == ["claude"]
+    assert json.loads(cred.read_text())["claudeAiOauth"]["expiresAt"] == LATER
+    renewal_state = json.loads((env.store.root / "claude-renewal.json").read_text())
+    assert renewal_state["outcome"] == "renewed"
+    assert supervisor.parse_ts(renewal_state["attempted_at"]) < env.relay.launches[0]["at"]
+
+
+def test_supervisor_skips_renewal_when_turn_active_or_conflict_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, cred = _setup_supervisor_env(tmp_path, monkeypatch, mode="status")
+    sup = env.supervisor()
+
+    # 1. Conflict active -> skipped
+    env.conflicts.append("repl_active")
+    assert sup._maybe_renewal_check(at_turn_boundary=True) is None
+    assert not (env.store.root / "claude-renewal.json").exists()
+    env.conflicts.clear()
+
+    # 2. Coordinator lease held by an external session -> skipped
+    lease_path = env.repo / ".agent-relay" / "locks" / "coordinator.lease"
+    lease_path.parent.mkdir(parents=True, exist_ok=True)
+    with lease_path.open("a+") as external:
+        fcntl.flock(external, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        assert sup._maybe_renewal_check(at_turn_boundary=True) is None
+    assert not (env.store.root / "claude-renewal.json").exists()
+
+    # 3. Pending active turn or launching phase -> skipped
+    sup.state["pending"] = {"nonce": "n1", "agent": "claude", "parent": None,
+                            "started_at": NOW.isoformat(), "pid": 123, "pid_start": 1,
+                            "fingerprint": "", "attempt": 1}
+    assert sup._maybe_renewal_check(at_turn_boundary=True) is None
+    sup.state["pending"] = None
+    sup.state["phase"] = "launching"
+    assert sup._maybe_renewal_check(at_turn_boundary=True) is None
+    assert not (env.store.root / "claude-renewal.json").exists()
+    assert json.loads(cred.read_text())["claudeAiOauth"]["expiresAt"] == EXPIRED
+
+
+def test_command_serve_production_renewal_hook_renews_on_empty_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rc_roadmap = sys.modules["relay_continuity_roadmap"]
+    root = tmp_path / "continuity"
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    claude_dir = tmp_path / "claude_login"
+    cred = claude_dir / ".credentials.json"
+    credentials(cred, EXPIRED)
+    fake_cli(tmp_path, monkeypatch, cred, "status")
+
+    monkeypatch.setenv("RELAY_CONTINUITY_DIR", str(root))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setattr(rc_roadmap, "in_sandbox", lambda: True)
+    monkeypatch.setattr(rc_roadmap, "become_subreaper", lambda: True)
+    monkeypatch.setattr(rc_roadmap, "repo_root", lambda: repo)
+    monkeypatch.setattr(rc_roadmap, "link_relay_claude_credentials", lambda *a: None)
+    monkeypatch.setattr(rc_roadmap, "sandbox_provider_env", lambda *a: {"CLAUDE_CONFIG_DIR": str(claude_dir)})
+    monkeypatch.setattr(rc_roadmap, "check_and_request_release_update", lambda *a, **kw: False)
+    monkeypatch.setattr(rc_roadmap, "fast_forward_main_checkout", lambda *a, **kw: True)
+    monkeypatch.setattr(rc_roadmap, "roadmap_step", lambda *a, **kw: None)
+    monkeypatch.setattr(rc_roadmap, "now_utc", lambda: NOW)
+    monkeypatch.setattr(supervisor, "now_utc", lambda: NOW)
+
+    args = argparse.Namespace(clear_stop=True, no_notify=True, turns=1, interval=1, once=True)
+    assert rc.command_serve(args) == 0
+    assert json.loads(cred.read_text())["claudeAiOauth"]["expiresAt"] == LATER
+    renewal_state = json.loads((root / "claude-renewal.json").read_text())
+    assert renewal_state["outcome"] == "renewed"
+    assert renewal_state["via"] == "auth_status"
+    assert FAKE_ACCESS not in json.dumps(renewal_state) and FAKE_REFRESH not in json.dumps(renewal_state)
+
+
+def test_supervisor_never_runs_renewal_during_active_turn_or_concurrently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, cred = _setup_supervisor_env(
+        tmp_path, monkeypatch, mode="status", expiry=int((NOW + timedelta(minutes=10)).timestamp() * 1000),
+        script=[("claude", SUCCESS), ("claude", SUCCESS)],
+    )
+    env.relay.readings = lambda: {
+        "claude": reading("claude", 10.0, env.clock.now() + timedelta(hours=3), env.clock.now()),
+    }
+    in_turn_checks: list[str | None] = []
+    reentrant_checks: list[str | None] = []
+    orig_finish = env.relay.finish
+    orig_status = supervisor.default_renewal_status
+
+    def finish_during_active_turn(proc, timeout=None):
+        sup_ref = active_sup[0]
+        # During an active turn, pending is set and _maybe_renewal_check must refuse.
+        in_turn_checks.append(sup_ref._maybe_renewal_check(at_turn_boundary=True))
+        # Advance clock past expiry while the turn is active: still must not renew inside the turn.
+        env.clock.sleep(900)
+        in_turn_checks.append(sup_ref._maybe_renewal_check(at_turn_boundary=True))
+        return orig_finish(proc, timeout=timeout)
+
+    def status_checking_reentrancy() -> str:
+        # While one check is in flight, a second call must return None (never two checks at once).
+        reentrant_checks.append(active_sup[0]._maybe_renewal_check(at_turn_boundary=True))
+        return orig_status()
+
+    env.relay.finish = finish_during_active_turn  # type: ignore[method-assign]
+    monkeypatch.setattr(supervisor, "default_renewal_status", status_checking_reentrancy)
+
+    sup = env.supervisor()
+    active_sup = [sup]
+    # Run two tasks sequentially in one Supervisor.run() loop via a 2-task mission.
+    sup.mission = {
+        "schema": rc.MISSION_SCHEMA, "id": "m-20261130T120000Z-abc123",
+        "authority": "L20261130120000-abcd", "submitted_at": NOW.isoformat(),
+        "tasks": [
+            {"text": "task 1", "check": {"kind": "path_exists", "path": "a"}},
+            {"text": "task 2", "check": {"kind": "path_exists", "path": "b"}},
+        ],
+    }
+    state = rc.default_state()
+    state["mission"] = {"id": sup.mission["id"], "next": 0, "total": 2, "done": []}
+    state["head_session"] = HEAD
+    env.store.save(state, NOW)
+    env.host.task_check = lambda _check: None
+
+    assert sup.run(HEAD) == "idle"
+    assert in_turn_checks == [None, None, None, None]
+    assert reentrant_checks == [None]
+    assert json.loads(cred.read_text())["claudeAiOauth"]["expiresAt"] == LATER
+    renewal_state = json.loads((env.store.root / "claude-renewal.json").read_text())
+    assert renewal_state["outcome"] == "renewed"
+    assert renewal_state["attempts"] == 1

@@ -209,7 +209,8 @@ class Env:
             log=self.logs.append,
             job_status=lambda jid: self.jobs.get(jid),
             pr_ci_status=lambda pr, sha: self.ci.get((pr, sha)),
-            reachable=lambda: True)
+            reachable=lambda: True,
+            renewal_credentials=lambda: None)
         self.limits = limits or rc.Limits()
         self.sender = sender if sender is not None else self._send
 
