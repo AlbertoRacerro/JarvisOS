@@ -18,13 +18,15 @@ from app.modules.agents.hermes.ip_boundary import (
 )
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 from app.modules.coding import relay_monitor
+from app.modules.coding.capability_provenance import trace_capability
 
-_ALLOWED_OPS = frozenset({"list", "search", "read"})
+_ALLOWED_OPS = frozenset({"list", "search", "read", "provenance"})
 
 _OP_ALLOWED_KEYS = {
     "list": {"op", "scope", "pack_id", "path", "limit"},
     "search": {"op", "scope", "pack_id", "path", "query", "limit"},
     "read": {"op", "scope", "pack_id", "path", "start_line", "max_lines"},
+    "provenance": {"op", "query", "limit"},
 }
 
 _SKIP_DIR_NAMES = frozenset({
@@ -611,5 +613,40 @@ def dispatch_repo_read_tool(
 
         res, err = _handle_read(scope_root, target_path, clean_rel, start_line, max_lines, scope, pack_id, confidentiality)
         return (res, default_error) if res is not None else (None, err)
+
+    if op == "provenance":
+        raw_query = raw_args.get("query")
+        if not isinstance(raw_query, str):
+            return None, "invalid_arguments"
+        limit = raw_args.get("limit", 10)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 30):
+            return None, "invalid_arguments"
+        try:
+            trace = trace_capability(scope_root, raw_query, limit=limit)
+        except ValueError:
+            return None, "invalid_arguments"
+        res_prov: dict[str, Any] = {
+            "op": "provenance",
+            "scope": "public",
+            "confidentiality": confidentiality,
+            **trace,
+        }
+        if not is_local and egress_mode is not None:
+            allowed, safe_res, reason_code = sanitize_record(res_prov, egress_mode)
+            if not allowed:
+                log_cloud_boundary_event(
+                    tool_name="jarvis_repo_read",
+                    op="provenance",
+                    egress_mode=egress_mode,
+                    withheld_count=1,
+                    reason_code=reason_code or "egress_sanitization_required",
+                    workspace_id=workspace_id,
+                )
+                return None, reason_code or "egress_sanitization_required"
+            res_prov = safe_res
+            if egress_mode == CLOUD_IP_MODE_SANITIZED:
+                res_prov["egress_mode"] = "sanitized"
+                res_prov["sanitized"] = True
+        return res_prov, default_error
 
     return None, "invalid_arguments"

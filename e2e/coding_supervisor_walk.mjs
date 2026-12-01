@@ -211,9 +211,24 @@ try {
   await shot("question-answered-and-cleared");
   summary.steps.push({ step: "answer_open_question_via_option_button", status: "pass", decision_id: decision.id });
 
+  // 6. Spec 403: open Capability Provenance tracer, submit a query, and verify verdict + summary render
+  const provenanceDetails = page.locator("[data-capability-provenance]");
+  await provenanceDetails.getByText("Traccia origine funzionalità").click();
+  await provenanceDetails.getByLabel("Cerca funzionalità o spec").fill("runtime-estimate");
+  const provenanceResponsePromise = page.waitForResponse(
+    (resp) => resp.url().includes("/api/coding/capability-provenance") && resp.request().method() === "GET",
+  );
+  await provenanceDetails.getByRole("button", { name: "Traccia", exact: true }).click();
+  const provenanceResponse = await provenanceResponsePromise;
+  assert(provenanceResponse.status() === 200, `expected 200 from capability-provenance, got ${provenanceResponse.status()}`);
+  await provenanceDetails.locator("[data-provenance-verdict]").waitFor();
+  await provenanceDetails.locator("[data-provenance-summary]").waitFor();
+  await shot("capability-provenance-traced");
+  summary.steps.push({ step: "trace_capability_provenance", status: "pass" });
+
   assert(summary.console_errors.length === 0, `console errors: ${JSON.stringify(summary.console_errors)}`);
   assert(summary.page_errors.length === 0, `page errors: ${JSON.stringify(summary.page_errors)}`);
-  summary.passed = summary.steps.length === 5 && summary.steps.every((s) => s.status === "pass");
+  summary.passed = summary.steps.length === 6 && summary.steps.every((s) => s.status === "pass");
   await context.close();
 } finally {
   await browser?.close();

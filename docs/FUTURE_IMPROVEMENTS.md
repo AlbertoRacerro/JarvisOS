@@ -240,3 +240,11 @@ Each entry must contain:
 - **Disposition:** PARK until an overnight batch queue / job-scheduler owner and hardware-profile normalization model are accepted; both capabilities are binding non-goals of spec 402 and need their own accepted contracts.
 - **Expected benefit:** defer heavy solver runs automatically to off-peak windows and normalize duration histories when projects move between workstations.
 - **Likely surface:** `backend/app/modules/engineering/runtime_estimator.py`, `backend/app/modules/runner/`, and future background queue / hardware-profile owners.
+
+### F34 — Live GitHub API PR-diff crawling and cross-repository private pack provenance — PARK
+
+- **Origin:** spec 403 (CAPABILITY-PROVENANCE-1) non-goal, 2026-12-01.
+- **Observation:** `trace_capability` inspects only the local public repository (`docs/specs/STATUS.md`, `docs/specs/*.md`, `frontend/src/`, `backend/app/modules/`, and local `git log`) deterministically offline; it does not crawl live GitHub PR diffs or trace capabilities across private pack repositories.
+- **Disposition:** PARK / non-blocking. Live GitHub API PR-diff crawling and cross-repository private pack provenance are binding non-goals of spec 403 and require their own accepted contract and egress/IP-boundary design.
+- **Expected benefit:** trace capabilities across remote PR diffs and separate private pack repositories without weakening the public-only offline guarantees of `trace_capability`.
+- **Likely surface:** `backend/app/modules/coding/capability_provenance.py` and `backend/app/modules/agents/hermes/repo_read_tool.py`.
