@@ -244,7 +244,7 @@ def test_hermes_fmea_and_regulation_impact_views(fmea_env: dict[str, Any]) -> No
     call = _hermes_call({
         "view": "fmea_checklist",
         "version_id": env["version_id"],
-        "component_id": env["pump_id"],
+        "node_ref": f"component:{env['pump_id']}",
     }, env["project_id"])
     result, error = dispatch_knowledge_read_tool(call, env["project_id"], "default_error")
     assert error == "default_error"
@@ -255,10 +255,23 @@ def test_hermes_fmea_and_regulation_impact_views(fmea_env: dict[str, Any]) -> No
     impact_call = _hermes_call({
         "view": "regulation_impact",
         "version_id": env["version_id"],
-        "rule_text": "Pump pressure limit",
+        "query": "Pump pressure limit",
     }, env["project_id"])
     impact, impact_error = dispatch_knowledge_read_tool(impact_call, env["project_id"], "default_error")
     assert impact_error == "default_error"
     assert impact is not None
     assert impact["view"] == "regulation_impact"
     assert {row["component_id"] for row in impact["affected_components"]} == {env["pump_id"]}
+
+
+def test_hermes_fmea_views_require_typed_node_refs(fmea_env: dict[str, Any]) -> None:
+    env = fmea_env
+    for args in (
+        {"view": "fmea_checklist", "version_id": env["version_id"]},
+        {"view": "fmea_checklist", "version_id": env["version_id"], "node_ref": f"requirement:{env['pump_id']}"},
+        {"view": "regulation_impact", "version_id": env["version_id"]},
+        {"view": "regulation_impact", "version_id": env["version_id"], "node_ref": "component:x"},
+    ):
+        result, error = dispatch_knowledge_read_tool(_hermes_call(args, env["project_id"]), env["project_id"], "default_error")
+        assert result is None
+        assert error == "invalid_arguments"

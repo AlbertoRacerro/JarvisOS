@@ -76,10 +76,10 @@ _VIEW_ALLOWED_KEYS = {
     "version_pareto": {"view", "workspace_id", "version_ids", "objectives"},
     "version_similarity": {"view", "workspace_id", "reference_version_id", "candidate_version_id", "tolerance"},
     "evidence_distance": {"view", "workspace_id", "version_id"},
-    "fmea_checklist": {"view", "workspace_id", "version_id", "component_id", "component_type", "material"},
-    "regulation_impact": {
-        "view", "workspace_id", "version_id", "requirement_id", "rule_text", "component_types", "materials",
-    },
+    # Spec 405 reuses node_ref ("component:<id>" / "requirement:<id>") and query (rule text) to keep the
+    # local first-step schema within the spec 368 size guard.
+    "fmea_checklist": {"view", "workspace_id", "version_id", "node_ref"},
+    "regulation_impact": {"view", "workspace_id", "version_id", "node_ref", "query"},
     "limiting_factors": {"view", "workspace_id", "draft_id", "job_id", "max_points"},
     "runtime_estimate": {"view", "workspace_id", "solver_kind", "physics_key", "target_size"},
 }
@@ -1039,6 +1039,10 @@ def _handle_table_counts(connection: Any, workspace_id: str) -> dict[str, Any]:
     return _enforce_payload_bounds(payload)
 
 
+def _optional_str(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
 def _resolve_project_id(connection: Any, workspace_id: str) -> str | None:
     row = connection.execute(
         "SELECT id FROM workspaces WHERE id = ? AND status != 'design_version'",
@@ -1151,8 +1155,7 @@ def dispatch_knowledge_read_tool(
 
     # Type validation for optional string filters
     for str_key in (
-        "status", "record_type", "query", "source_id", "calculator_id", "state", "version_id", "component_id",
-        "component_type", "material", "requirement_id", "rule_text",
+        "status", "record_type", "query", "source_id", "calculator_id", "state", "version_id",
     ):
         if str_key in raw_args:
             val = raw_args[str_key]
@@ -1165,22 +1168,21 @@ def dispatch_knowledge_read_tool(
             if not isinstance(state_val, str) or state_val.lower() not in {"raw", "review", "accepted"}:
                 return None, "invalid_arguments"
 
-    if view == "fmea_checklist":
-        for key in ("version_id", "component_id"):
-            value = raw_args.get(key)
-            if not isinstance(value, str) or not value.strip():
-                return None, "invalid_arguments"
-
-    if view == "regulation_impact":
+    fmea_ref: str | None = None
+    if view in {"fmea_checklist", "regulation_impact"}:
         value = raw_args.get("version_id")
         if not isinstance(value, str) or not value.strip():
             return None, "invalid_arguments"
-        for key, limit in (("component_types", 9), ("materials", 20)):
-            if key in raw_args and raw_args[key] is not None:
-                values = raw_args[key]
-                if (not isinstance(values, list) or len(values) > limit
-                        or any(not isinstance(item, str) for item in values)):
-                    return None, "invalid_arguments"
+        prefix = "component:" if view == "fmea_checklist" else "requirement:"
+        ref_arg = raw_args.get("node_ref")
+        if ref_arg is not None:
+            if not isinstance(ref_arg, str) or not ref_arg.startswith(prefix) or not ref_arg[len(prefix):].strip():
+                return None, "invalid_arguments"
+            fmea_ref = ref_arg[len(prefix):].strip()
+        if view == "fmea_checklist" and fmea_ref is None:
+            return None, "invalid_arguments"
+        if view == "regulation_impact" and fmea_ref is None and not _optional_str(raw_args.get("query")):
+            return None, "invalid_arguments"
 
     node_ref: str | None = None
     if view in {"change_impact", "upstream_levers"}:
@@ -1368,10 +1370,8 @@ def dispatch_knowledge_read_tool(
                 result = component_fmea_and_regulations(
                     connection,
                     resolved_proj,
-                    raw_args["version_id"],
-                    raw_args["component_id"],
-                    component_type=raw_args.get("component_type"),
-                    material=raw_args.get("material"),
+                    str(raw_args["version_id"]),
+                    str(fmea_ref),
                 )
             except LookupError:
                 return None, "not_found"
@@ -1388,11 +1388,9 @@ def dispatch_knowledge_read_tool(
                 result = regulation_impact(
                     connection,
                     resolved_proj,
-                    raw_args["version_id"],
-                    requirement_id=raw_args.get("requirement_id"),
-                    rule_text=raw_args.get("rule_text"),
-                    component_types=raw_args.get("component_types"),
-                    materials=raw_args.get("materials"),
+                    str(raw_args["version_id"]),
+                    requirement_id=fmea_ref,
+                    rule_text=_optional_str(raw_args.get("query")),
                 )
             except LookupError:
                 return None, "not_found"
@@ -1668,17 +1666,17 @@ def dispatch_knowledge_read_tool(
                     workspace_id=target_workspace,
                 )
         elif view in {"fmea_checklist", "regulation_impact"}:
-            allowed, safe_result, reason_code = sanitize_record(scrubbed, mode)
+            allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
             if not allowed:
                 log_cloud_boundary_event(
                     tool_name="jarvis_knowledge_read",
                     op=view,
                     egress_mode=mode,
                     withheld_count=1,
-                    reason_code=reason_code or "egress_pack_blocked",
+                    reason_code=record_reason or "egress_pack_blocked",
                     workspace_id=target_workspace,
                 )
-                return None, reason_code or default_error
+                return None, record_reason or default_error
             scrubbed = safe_result
             scrubbed["withheld_count"] = 0
             scrubbed["egress_mode"] = mode
