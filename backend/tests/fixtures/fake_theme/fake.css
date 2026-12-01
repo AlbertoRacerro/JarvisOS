@@ -1,0 +1,17 @@
+/* Synthetic test theme fixture for spec 408: bright cyan and magenta test tokens only. */
+:root,
+[data-theme="light"],
+[data-theme="dark"] {
+  --jarvis-fake-theme-active: 1;
+  --jarvis-surface-base: #e6fbff;
+  --jarvis-surface-raised: #ffffff;
+  --jarvis-surface-inset: #ccf6ff;
+  --jarvis-text-primary: #102028;
+  --jarvis-text-secondary: #2c4a57;
+  --jarvis-border-subtle: #00b8d4;
+  --jarvis-accent-primary: #d4007a;
+  --color-bg-canvas: #e6fbff;
+  --color-accent-primary: #d4007a;
+  --color-accent-border-strong: #a80060;
+  --lumen-canvas-base: linear-gradient(160deg, #cff5ff 0%, #ffe0f5 100%);
+}

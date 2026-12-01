@@ -31,7 +31,8 @@ button#bubu-launcher:focus-visible {
   outline-offset: 2px;
 }
 
-.bubu-launcher img {
+.bubu-launcher img,
+.bubu-presence-slot {
   display: block;
   width: 100%;
   height: 100%;
@@ -40,12 +41,20 @@ button#bubu-launcher:focus-visible {
   filter: drop-shadow(0 3px 5px rgb(0 0 0 / 18%));
 }
 
+.bubu-presence-slot[hidden] {
+  display: none;
+}
+
 /* Dictation active: a slow, subtle breathing pulse. */
-button#bubu-launcher[data-listening="true"] img { animation: bubu-listening-pulse 1.6s ease-in-out infinite; }
+button#bubu-launcher[data-listening="true"] img,
+button#bubu-launcher[data-listening="true"] .bubu-presence-slot { animation: bubu-listening-pulse 1.6s ease-in-out infinite; }
 @keyframes bubu-listening-pulse {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.045); }
 }
-@media (prefers-reduced-motion: reduce) { button#bubu-launcher[data-listening="true"] img { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  button#bubu-launcher[data-listening="true"] img,
+  button#bubu-launcher[data-listening="true"] .bubu-presence-slot { animation: none; }
+}
 
 @media print { button#bubu-launcher { display: none; } }

@@ -2,14 +2,17 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 
 from app.core.bootstrap import initialize_storage
 from app.core.config import get_settings
 from app.core.database import get_database_info
 from app.core.packs import default_workspace_slug, load_packs
 from app.core.paths import build_paths
+from app.core.theme_loader import get_theme_descriptor, resolve_theme_asset
 from app.core.vault import vault_status
 from app.modules.ai.gateway import AIGateway
 from app.modules.ai.settings import ensure_ai_settings
@@ -154,3 +157,23 @@ def initialize_system() -> dict[str, object]:
             "provider_mode": ai_settings.provider_mode,
         },
     }
+
+
+@router.get("/theme")
+def system_theme() -> dict[str, Any]:
+    return get_theme_descriptor()
+
+
+@router.get("/theme/assets/{asset_path:path}")
+def system_theme_asset(asset_path: str) -> FileResponse:
+    try:
+        resolved, media_type = resolve_theme_asset(asset_path)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Theme asset forbidden") from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Theme asset not found") from exc
+    return FileResponse(
+        path=resolved,
+        media_type=media_type,
+        headers={"X-Content-Type-Options": "nosniff"},
+    )

@@ -111,6 +111,34 @@ export function getSystemInfo(): Promise<SystemInfoResponse> {
   return getJson<SystemInfoResponse>("/system/info");
 }
 
+export type ExternalThemeDescriptor = {
+  configured: boolean;
+  available: boolean;
+  id: string | null;
+  name: string | null;
+  version: string | null;
+  stylesheets: string[];
+  presence_module: string | null;
+  fallback_reason: string | null;
+};
+
+export function getExternalTheme(): Promise<ExternalThemeDescriptor> {
+  return getJson<ExternalThemeDescriptor>("/system/theme");
+}
+
+export function resolveThemeAssetUrl(assetPath: string): string {
+  if (
+    !assetPath.startsWith("/system/theme/assets/") ||
+    assetPath.includes("..") ||
+    assetPath.includes("\\") ||
+    assetPath.includes("?") ||
+    assetPath.includes("#")
+  ) {
+    throw new Error("Invalid theme asset URL");
+  }
+  return `${API_BASE_URL}${assetPath}`;
+}
+
 export type Workspace = {
   id: string;
   name: string;
