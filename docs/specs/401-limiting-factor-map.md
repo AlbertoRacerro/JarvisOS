@@ -18,7 +18,8 @@ guess). Directly supports comparing prototype variants in the design loop withou
 
 ### Reuse check (invariants 1 and 3)
 
-- `backend/app/modules/process_stack/pbr_unit.py::Growth` (`light`, `thermal`, `rates_at`), `pbr_unit.py::nitrogen_factor`,
+- `backend/app/modules/process_stack/pbr_unit.py::Growth` (`light`, `thermal`, `rates_at`),
+  `backend/app/modules/photobioreactor/pbr_core.py::nitrogen_factor`,
   and `backend/app/modules/bio_models/slab.py::wall_transmission_factor` already implement the exact biological growth
   factors used during integration. The limiting-factor map calls these directly; no duplicated rate formulas.
 - `backend/app/modules/process_stack/dynamic_engine.py::_growth_for_unit`, `_optics_index`, and `_unit_type` already
@@ -37,7 +38,7 @@ guess). Directly supports comparing prototype variants in the design loop withou
 
 - `backend/app/modules/process_stack/pbr_unit.py::Growth` defines `light(self, par, biomass, diffuse_fraction=None)`,
   `thermal(self, temperature)`, and `rates_at(self, par, temperature, biomass, nitrogen, diffuse_fraction=None)`;
-  `backend/app/modules/process_stack/pbr_unit.py::nitrogen_factor` computes `N / (K_N + N)`.
+  `backend/app/modules/photobioreactor/pbr_core.py::nitrogen_factor` computes `N / (K_N + N)`.
 - `backend/app/modules/bio_models/slab.py::wall_transmission_factor` computes time-dependent wall/fouling transmittance.
 - `backend/app/modules/process_stack/dynamic_engine.py::_growth_for_unit` reconstructs `Growth` from an `input.json` unit
   dict; `backend/app/modules/process_stack/dynamic_engine.py::_unit_type` distinguishes `"PhotobioreactorT1"` from dark
