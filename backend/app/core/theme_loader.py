@@ -243,7 +243,7 @@ def _open_pinned_regular_file(root_resolved: Path, target_resolved: Path) -> byt
     cur_fd: int | None = None
     try:
         try:
-            cur_fd = os.open(os.fspath(root_resolved), dir_flags)
+            cur_fd = os.open(os.fspath(root_resolved), dir_flags | nofollow)
         except FileNotFoundError as exc:
             raise LookupError("theme directory unavailable") from exc
         except OSError as exc:

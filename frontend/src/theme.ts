@@ -443,6 +443,11 @@ function fallbackToDefaultTheme(
   });
 }
 
+export function failExternalThemeToDefault(reason: string): ExternalThemeState {
+  externalThemeGeneration += 1;
+  return fallbackToDefaultTheme(externalThemeState.descriptor, reason);
+}
+
 function applyExternalStylesheets(
   hrefs: string[],
   generation: number,

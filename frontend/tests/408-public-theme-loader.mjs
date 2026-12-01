@@ -214,6 +214,7 @@ assert.equal(
 const slotSource = read("src/components/shell/PresenceSlot.tsx");
 assert.match(slotSource, /class PresenceErrorBoundary extends Component/);
 assert.match(slotSource, /mod\.mountPresence\(/);
+assert.match(slotSource, /failExternalThemeToDefault\("presence_module_failed"\)/);
 
 // 4. Wiring checks in main.tsx, BubuLauncher.tsx, Settings.tsx, and api/client.ts
 const mainSource = read("src/main.tsx");

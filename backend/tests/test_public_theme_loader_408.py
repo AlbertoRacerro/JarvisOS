@@ -369,3 +369,39 @@ def test_pinned_fd_rejects_toctou_symlink_swap(tmp_path: Path, monkeypatch: pyte
     resp = client.get("/system/theme/assets/style.css")
     assert resp.status_code == 403
     assert str(tmp_path) not in resp.text
+
+
+def test_pinned_fd_rejects_toctou_root_symlink_swap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+
+    from app.core import theme_loader
+
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    (outside_dir / "style.css").write_text("body { color: red; }\n", encoding="utf-8")
+
+    theme_dir = tmp_path / "theme"
+    theme_dir.mkdir()
+    (theme_dir / "style.css").write_text("body { color: blue; }\n", encoding="utf-8")
+    (theme_dir / "theme.json").write_text(
+        json.dumps({"id": "root-swap", "name": "Root Swap", "version": "1.0", "stylesheets": ["style.css"]}),
+        encoding="utf-8",
+    )
+
+    orig_resolve = theme_loader.resolve_theme_asset
+
+    def _racy_root_resolve(asset_path: str, theme_dir: str | None = None) -> tuple[Path, str]:
+        resolved, media_type = orig_resolve(asset_path, theme_dir=theme_dir)
+        shutil.rmtree(Path(theme_dir_path))
+        Path(theme_dir_path).symlink_to(outside_dir)
+        return resolved, media_type
+
+    theme_dir_path = str(theme_dir)
+    monkeypatch.setenv("JARVISOS_THEME_DIR", theme_dir_path)
+    get_settings.cache_clear()
+    monkeypatch.setattr(theme_loader, "resolve_theme_asset", _racy_root_resolve)
+
+    client = TestClient(create_app())
+    resp = client.get("/system/theme/assets/style.css")
+    assert resp.status_code == 403
+    assert str(tmp_path) not in resp.text

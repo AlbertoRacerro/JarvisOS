@@ -1,5 +1,5 @@
 import { Component, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { getExternalThemeState, subscribeExternalTheme } from "../../theme";
+import { failExternalThemeToDefault, getExternalThemeState, subscribeExternalTheme } from "../../theme";
 
 export type PresenceState = "idle" | "thinking" | "answering" | "error";
 
@@ -59,6 +59,7 @@ function readReducedMotion(): boolean {
 type ErrorBoundaryProps = Readonly<{
   resetKey: string;
   fallback: ReactNode;
+  onError?: () => void;
   children: ReactNode;
 }>;
 
@@ -71,6 +72,10 @@ class PresenceErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryS
 
   static getDerivedStateFromError(): ErrorBoundaryState {
     return { hasError: true };
+  }
+
+  componentDidCatch(): void {
+    this.props.onError?.();
   }
 
   componentDidUpdate(prevProps: ErrorBoundaryProps): void {
@@ -273,13 +278,18 @@ export default function PresenceSlot({ fallbackSrc, state }: PresenceSlotProps) 
     return fallbackImg;
   }
 
+  const handlePresenceFailure = () => {
+    setFailedModuleUrl(activeModuleUrl);
+    failExternalThemeToDefault("presence_module_failed");
+  };
+
   return (
-    <PresenceErrorBoundary resetKey={activeModuleUrl} fallback={fallbackImg}>
+    <PresenceErrorBoundary resetKey={activeModuleUrl} fallback={fallbackImg} onError={handlePresenceFailure}>
       <CustomPresenceHost
         moduleUrl={activeModuleUrl}
         state={state}
         fallback={fallbackImg}
-        onFailure={() => setFailedModuleUrl(activeModuleUrl)}
+        onFailure={handlePresenceFailure}
       />
     </PresenceErrorBoundary>
   );

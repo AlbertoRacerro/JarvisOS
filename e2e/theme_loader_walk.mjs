@@ -240,7 +240,7 @@ try {
   );
   summary.checks.push('fake theme stylesheet and PresenceSlot mounted, transitioned idle -> answering -> thinking -> error -> idle, and persisted across reload');
 
-  // Verify broken presence module falls back cleanly to default Bubu without crashing
+  // Verify broken presence module falls back cleanly to BOTH default look and Bubu without crashing
   const brokenPresenceHandler = async (route) => {
     await route.fulfill({
       status: 200,
@@ -252,14 +252,18 @@ try {
   await page.route('**/system/theme/assets/presence.mjs', brokenPresenceHandler);
   await page.reload({ waitUntil: 'networkidle' });
   await page.waitForFunction(() => {
+    const links = document.querySelectorAll('link[data-jarvis-external-theme="1"]').length;
     const bubuImg = document.querySelector('#bubu-launcher img[src*="/mascots/bubu/"]');
     const fakePresence = document.querySelector('#bubu-launcher [data-fake-presence="1"]');
-    return Boolean(bubuImg) && !fakePresence;
+    const storedMode = window.localStorage.getItem('jarvisos:theme-mode:v1');
+    return links === 0 && Boolean(bubuImg) && !fakePresence && storedMode === 'default';
   });
   await page.unroute('**/system/theme/assets/presence.mjs', brokenPresenceHandler);
-  summary.checks.push('broken presence module fell back cleanly to default Bubu with zero uncaught page errors');
+  summary.checks.push('broken presence module removed custom stylesheet, reset mode to default, and restored Bubu with zero uncaught page errors');
 
-  // Toggle back to default and verify Bubu returns cleanly
+  // Re-enable custom theme and toggle back to Predefinito to verify manual round-trip
+  await page.locator('label.settings-choice', { hasText: 'Synthetic Test Theme' }).click();
+  await page.waitForFunction(() => Boolean(document.querySelector('link[data-jarvis-external-theme="1"]')));
   await page.locator('label.settings-choice', { hasText: 'Predefinito' }).click();
   await page.waitForFunction(() => {
     const links = document.querySelectorAll('link[data-jarvis-external-theme="1"]').length;
