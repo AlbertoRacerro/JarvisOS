@@ -170,9 +170,11 @@ try {
   await page.locator(".design-project").waitFor();
   step("reach_design_from_root");
 
-  const versionsFold = page.locator("details.design-project__fold", { hasText: "Versions" });
+  // The model tree with the Versions fold is shown on the component stages, not on Plant.
+  await page.getByRole("navigation", { name: "Design stages" }).getByRole("button", { name: "CAD", exact: true }).click();
+  const versionsFold = page.locator("details.design-project__fold").filter({ has: page.locator(":scope > summary", { hasText: "Versions" }) });
   await versionsFold.waitFor();
-  if ((await versionsFold.getAttribute("open")) === null) await versionsFold.locator("summary").click();
+  if ((await versionsFold.getAttribute("open")) === null) await versionsFold.locator(":scope > summary").click();
   const section = versionsFold.locator("details.design-project__pareto");
   await section.waitFor();
   assert((await section.getAttribute("open")) === null, "Confronta versioni starts collapsed");

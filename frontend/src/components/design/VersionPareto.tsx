@@ -1,6 +1,6 @@
 import { useState } from "react";
 import NumericInput from "../ui/NumericInput";
-import { rankDesignVersions, type ParetoKpi, type ParetoRefusal, type ParetoResult } from "../../api/designProject";
+import { listParetoKpis, rankDesignVersions, type ParetoKpi, type ParetoRefusal, type ParetoResult } from "../../api/designProject";
 
 type Row = { include: boolean; sense: "minimize" | "maximize"; weight: string };
 
@@ -14,7 +14,7 @@ export function VersionPareto({ projectId }: { projectId: string }) {
 
   const load = async () => {
     try {
-      const answer = await rankDesignVersions(projectId, []);
+      const answer = await listParetoKpis(projectId);
       setKpis(answer.available_kpis); setError(null);
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
   };

@@ -228,6 +228,14 @@ def get_design_version_diff(
         return diff_design_versions(connection, project_id, base_version_id, target_version_id)
 
 
+@router.get("/pareto")
+def get_design_version_pareto_kpis(project_id: str) -> dict[str, Any]:
+    """Return the KPIs the project's versions hold, for choosing Pareto objectives; writes nothing."""
+    with open_sqlite_connection(read_only=True) as connection:
+        result = pareto_for_project(connection, project_id, None, [])
+    return {key: result[key] for key in ("available_kpis", "cost_complete", "version_count")}
+
+
 @router.post("/pareto")
 def post_design_version_pareto(project_id: str, payload: ParetoRequest) -> dict[str, Any]:
     """Return the deterministic Pareto front and weighted ranking of Design versions; writes nothing."""

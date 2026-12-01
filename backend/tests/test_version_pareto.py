@@ -192,6 +192,18 @@ def test_empty_objectives_refuse_with_available_kpis(env) -> None:
     assert one.status_code == 422 and one.json()["detail"]["code"] == "too_few_comparable_versions"
 
 
+def test_get_lists_available_kpis_without_refusal(env) -> None:
+    before = _snapshot()
+    resp = env["client"].get(env["url"])
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert set(body) == {"available_kpis", "cost_complete", "version_count"}
+    assert [k["name"] for k in body["available_kpis"]] == ["cost index", "yield"]
+    assert body["version_count"] == 3
+    assert _snapshot() == before
+    assert env["client"].get("/workspaces/nope/design-versions/pareto").status_code == 404
+
+
 def test_strict_body_rejects_extra_fields(env) -> None:
     resp = env["client"].post(env["url"], json={"objectives": OBJECTIVES, "write": True})
     assert resp.status_code == 422

@@ -237,6 +237,9 @@ export type ParetoResult = ParetoCommon & {
 };
 export type ParetoRefusal = ParetoCommon & { status: "refused"; code: string; reason: string };
 
+/** The KPIs the project's versions hold, to choose objectives from. */
+export const listParetoKpis = (projectId: string) => request<ParetoCommon>(`${base(projectId)}/pareto`);
+
 /** Rank the project's versions on the chosen KPIs; a plain refusal (HTTP 422) comes back as data, with the KPIs on offer. */
 export async function rankDesignVersions(projectId: string, objectives: ParetoObjective[]): Promise<ParetoResult | ParetoRefusal> {
   const response = await fetch(`${API_BASE_URL}${base(projectId)}/pareto`, {
