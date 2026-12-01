@@ -14,6 +14,7 @@ from app.modules.process_stack import draft
 from app.modules.process_stack.draft import DraftError
 from app.modules.workspaces.version_diff import DesignVersionDiff, diff_design_versions
 from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
+from app.modules.workspaces.version_similarity import SimilarityRequest, compare_versions
 
 router = APIRouter(prefix="/workspaces/{project_id}/design-versions", tags=["design"])
 
@@ -245,3 +246,8 @@ def post_design_version_pareto(project_id: str, payload: ParetoRequest) -> dict[
     if result["status"] == "refused":
         raise HTTPException(422, detail=result)
     return result
+@router.post("/similarity")
+def post_design_version_similarity(project_id: str, payload: SimilarityRequest) -> dict:
+    """Read-only dimensionless-group comparison of the tubular units of two Design versions."""
+    with open_sqlite_connection(read_only=True) as connection:
+        return compare_versions(connection, project_id, payload)

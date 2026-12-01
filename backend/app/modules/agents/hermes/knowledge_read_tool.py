@@ -29,6 +29,7 @@ from app.modules.flowsheet.freshness import (
 from app.modules.flowsheet.service import FlowsheetError
 from app.modules.workspaces.version_diff import diff_design_versions
 from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
+from app.modules.workspaces.version_similarity import SimilarityRequest, compare_versions
 
 _ALLOWED_VIEWS = frozenset({
     "workspaces",
@@ -45,6 +46,7 @@ _ALLOWED_VIEWS = frozenset({
     "design_versions",
     "version_diff",
     "version_pareto",
+    "version_similarity",
 })
 
 _VIEW_ALLOWED_KEYS = {
@@ -62,6 +64,7 @@ _VIEW_ALLOWED_KEYS = {
     "design_versions": {"view", "workspace_id", "limit"},
     "version_diff": {"view", "workspace_id", "base_version_id", "target_version_id"},
     "version_pareto": {"view", "workspace_id", "version_ids", "objectives"},
+    "version_similarity": {"view", "workspace_id", "reference_version_id", "candidate_version_id", "tolerance"},
 }
 
 _VIEW_LIMIT_BOUNDS = {
@@ -1163,6 +1166,14 @@ def dispatch_knowledge_read_tool(
             pareto_request = ParetoRequest.model_validate(
                 {"version_ids": raw_args.get("version_ids"), "objectives": raw_args.get("objectives", [])})
         except ValidationError:
+    similarity_request: SimilarityRequest | None = None
+    if view == "version_similarity":
+        try:
+            similarity_request = SimilarityRequest.model_validate({
+                "reference_version_id": raw_args.get("reference_version_id"),
+                "candidate_version_id": raw_args.get("candidate_version_id"),
+                "tolerance": raw_args.get("tolerance", 0.1)})
+        except ValueError:
             return None, "invalid_arguments"
 
     home_str = str(Path.home())
@@ -1231,6 +1242,18 @@ def dispatch_knowledge_read_tool(
                     return None, "not_found"
                 return None, default_error
             result["view"] = "version_pareto"
+        elif view == "version_similarity":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            assert similarity_request is not None
+            try:
+                result = compare_versions(connection, resolved_proj, similarity_request)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return None, "not_found"
+                return None, "invalid_arguments" if exc.status_code == 422 else default_error
+            result["view"] = "version_similarity"
             result["workspace_id"] = target_workspace
             result["truncated"] = False
         elif view == "change_impact":
@@ -1277,7 +1300,7 @@ def dispatch_knowledge_read_tool(
         else:
             return None, "unknown_view"
 
-    if view in {"table_counts", "economics_summary", "version_diff", "version_pareto"}:
+    if view in {"table_counts", "economics_summary", "version_diff", "version_pareto", "version_similarity"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
