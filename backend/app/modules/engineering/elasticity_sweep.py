@@ -321,7 +321,7 @@ def _evaluate_point(
 
     err_msg: str | None = None
     if result.failure is not None:
-        err_msg = result.failure.message or result.failure.code
+        err_msg = result.failure.message or result.failure.backend_code
     elif not usable:
         err_msg = f"verdict={verdict}"
 
