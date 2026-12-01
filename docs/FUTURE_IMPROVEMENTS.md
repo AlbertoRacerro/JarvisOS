@@ -272,3 +272,11 @@ Each entry must contain:
 - **Disposition:** PARK / non-blocking. Global sensitivity and flowsheet/dynamic sweeps are explicitly outside spec 406 and require their own accepted contracts, compute budgets, and artifact/study models.
 - **Expected benefit:** quantify interaction effects across coupled design variables and automate sensitivity sweeps over DWSIM flowsheets and dynamic plant runs.
 - **Likely surface:** `backend/app/modules/engineering/elasticity_sweep.py`, `backend/app/modules/engineering/studies.py`, and flowsheet/dynamic runner owners.
+
+### F38 — Intra-unit axial discretization and 2D flowsheet profile charts — PARK
+
+- **Origin:** spec 407 (FLOWSHEET-SEGMENT-PROFILES-1) binding non-goals, 2026-12-01.
+- **Observation:** `segment_profiles.py` profiles quantities at flowsheet stream boundaries (ordered flow-path segments from feed to product). Sub-discretizing inside a single continuous reactor/pipe unit along its axial coordinate and rendering interactive 2D profile charts or canvas overlays on the flowsheet diagram are out of scope.
+- **Disposition:** PARK / non-blocking until an intra-unit axial discretization contract and 2D profile visualization spec are accepted.
+- **Expected benefit:** expose axial gradients inside continuous PBR/tubular units and plot multi-segment profiles directly on the flowsheet canvas.
+- **Likely surface:** `backend/app/modules/process_stack/segment_profiles.py`, `backend/app/modules/process_stack/dynamic_engine.py`, and `frontend/src/components/process/RunResults.tsx`.

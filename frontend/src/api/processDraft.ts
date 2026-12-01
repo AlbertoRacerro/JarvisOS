@@ -564,6 +564,65 @@ export const getDraftRun = (workspaceId: string, draftId: string, runId: string)
   request<DraftRun>(`${draftPath(workspaceId, draftId)}/runs/${encodeURIComponent(runId)}`);
 export const getRunResults = (workspaceId: string, draftId: string, runId: string) =>
   request<ResultsView>(`${draftPath(workspaceId, draftId)}/runs/${encodeURIComponent(runId)}/results`);
+// Spec 407: deterministic flow-path segment profiles.
+export type SegmentProfileQuantity = {
+  value: number | null;
+  unit: string | null;
+  status: "available" | "unavailable";
+  reason: string | null;
+};
+export type SegmentProfileGasBuildup = SegmentProfileQuantity & {
+  basis: "dissolved_o2" | "vapor_fraction" | "unavailable";
+};
+export type FlowsheetProfileSegment = {
+  segment_index: number;
+  segment_label: string;
+  stream_tag: string;
+  role: string;
+  from_unit: string | null;
+  to_unit: string | null;
+  gas_buildup: SegmentProfileGasBuildup;
+  ph: SegmentProfileQuantity;
+  temperature: SegmentProfileQuantity;
+  pressure: SegmentProfileQuantity;
+};
+export type WorstPointSummary = {
+  status: "available" | "unavailable";
+  criterion: string;
+  reason?: string;
+  basis?: string;
+  segment_index?: number;
+  segment_label?: string;
+  stream_tag?: string;
+  from_unit?: string | null;
+  to_unit?: string | null;
+  value?: number;
+  unit?: string;
+  deviation_from_neutral?: number;
+  min_ph?: number;
+  max_ph?: number;
+  min_value?: number;
+  max_value?: number;
+  delta_from_inlet?: number | null;
+  summary?: string;
+};
+export type FlowsheetSegmentProfiles = {
+  run_id: string | null;
+  draft_revision: string | null;
+  results_label: "current" | "last_iterate" | "not_solved";
+  segment_count: number;
+  has_recycle: boolean;
+  segments: FlowsheetProfileSegment[];
+  worst_points: {
+    gas_buildup: WorstPointSummary;
+    ph: WorstPointSummary;
+    temperature: WorstPointSummary;
+    pressure: WorstPointSummary;
+  };
+  summary_lines: string[];
+};
+export const getRunProfiles = (workspaceId: string, draftId: string, runId: string) =>
+  request<FlowsheetSegmentProfiles>(`${draftPath(workspaceId, draftId)}/runs/${encodeURIComponent(runId)}/profiles`);
 export const listProposals = (workspaceId: string, draftId: string) =>
   request<Proposal[]>(`${draftPath(workspaceId, draftId)}/proposals`);
 export const approveProposal = (workspaceId: string, draftId: string, proposalId: string, acceptedChanges?: number[]) =>

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 
-import { unitLabel, type BalanceRow, type Kpi, type ResultsView, type RunOutcome, type ViewQuantity } from "../../api/processDraft";
+import { unitLabel, type BalanceRow, type Kpi, type ResultsView, type RunOutcome, type ViewQuantity, type ViewStream, type ViewUnit } from "../../api/processDraft";
 import { outcomeHeadline, type ResultsLayout } from "./resultsLayout";
 import { stopReasonText } from "./solverSettings";
 import "./RunResults.css";
@@ -231,6 +231,214 @@ function BalanceTable({ rows }: Readonly<{ rows: Record<string, BalanceRow> }>) 
 const TABS = ["Summary", "Boundary", "Streams", "Balances & findings"] as const;
 const BOUNDARY_EMPTY: ViewQuantity = { value: null, status: "unavailable", reason: "no run yet" };
 
+type ClientSegment = {
+  segmentIndex: number;
+  streamTag: string;
+  fromUnit: string | null;
+  toUnit: string | null;
+  gasBuildup: { value: number | null; unit: string; basis: "dissolved_o2" | "vapor_fraction" | "unavailable" };
+  ph: { value: number | null; unit: string };
+  temperature: { value: number | null; unit: string };
+  pressure: { value: number | null; unit: string };
+};
+
+function finiteNum(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function buildClientSegmentProfiles(streams: Record<string, ViewStream>, units: Record<string, ViewUnit>) {
+  const tags = Object.keys(streams).sort();
+  if (!tags.length) return { segments: [] as ClientSegment[], hasRecycle: false };
+
+  const recycleUnits = new Set(
+    Object.entries(units)
+      .filter(([, u]) => u?.type === "Recycle")
+      .map(([tag]) => tag),
+  );
+  let hasRecycle = recycleUnits.size > 0;
+  const unitInlets = new Map<string, string[]>();
+  const unitOutlets = new Map<string, string[]>();
+
+  for (const tag of tags) {
+    const s = streams[tag];
+    if (s.from) {
+      const list = unitOutlets.get(s.from) ?? [];
+      list.push(tag);
+      unitOutlets.set(s.from, list);
+    }
+    if (s.to) {
+      const list = unitInlets.get(s.to) ?? [];
+      list.push(tag);
+      unitInlets.set(s.to, list);
+    }
+  }
+
+  const remainingInlets = new Map<string, number>();
+  for (const [unitTag, inletTags] of unitInlets.entries()) {
+    remainingInlets.set(
+      unitTag,
+      inletTags.filter((t) => !streams[t]?.from || !recycleUnits.has(streams[t].from as string)).length,
+    );
+  }
+
+  const ready: string[] = [];
+  const queued = new Set<string>();
+  const visited = new Set<string>();
+  const enqueue = (tag: string) => {
+    if (!visited.has(tag) && !queued.has(tag)) {
+      ready.push(tag);
+      queued.add(tag);
+    }
+  };
+
+  for (const tag of tags) {
+    if (streams[tag].from == null) enqueue(tag);
+  }
+  for (const [unitTag, count] of [...remainingInlets.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (count === 0) {
+      for (const outTag of unitOutlets.get(unitTag) ?? []) enqueue(outTag);
+    }
+  }
+
+  const orderedTags: string[] = [];
+  while (orderedTags.length < tags.length) {
+    if (!ready.length) {
+      hasRecycle = true;
+      const remaining = tags.filter((t) => !visited.has(t));
+      if (!remaining.length) break;
+      remaining.sort((a, b) => {
+        const fa = streams[a].from ? (remainingInlets.get(streams[a].from as string) ?? 0) : 0;
+        const fb = streams[b].from ? (remainingInlets.get(streams[b].from as string) ?? 0) : 0;
+        return fa !== fb ? fa - fb : a.localeCompare(b);
+      });
+      enqueue(remaining[0]);
+    }
+    ready.sort();
+    const current = ready.shift() as string;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    orderedTags.push(current);
+
+    const toUnit = streams[current].to;
+    if (toUnit) {
+      const fromUnit = streams[current].from;
+      const curCount = remainingInlets.get(toUnit) ?? 0;
+      if ((!fromUnit || !recycleUnits.has(fromUnit)) && curCount > 0) {
+        remainingInlets.set(toUnit, curCount - 1);
+      }
+      if ((remainingInlets.get(toUnit) ?? 0) <= 0) {
+        for (const outTag of unitOutlets.get(toUnit) ?? []) enqueue(outTag);
+      }
+    }
+  }
+
+  const segments: ClientSegment[] = orderedTags.map((tag, idx) => {
+    const s = streams[tag];
+    const culture = s.culture ?? {};
+    const o2 = culture.dissolved_o2 ?? culture.o2 ?? culture.oxygen;
+    const o2Val = finiteNum(o2?.value);
+    const vfVal = finiteNum(s.vapor_fraction?.value);
+    const gasBuildup = o2Val !== null
+      ? { value: o2Val, unit: o2?.unit ?? "", basis: "dissolved_o2" as const }
+      : vfVal !== null
+        ? { value: vfVal, unit: s.vapor_fraction?.unit ?? "1", basis: "vapor_fraction" as const }
+        : { value: null, unit: "", basis: "unavailable" as const };
+    const phVal = finiteNum(culture.ph?.value);
+    const tVal = finiteNum(s.temperature?.value);
+    const pVal = finiteNum(s.pressure?.value);
+    return {
+      segmentIndex: idx + 1,
+      streamTag: tag,
+      fromUnit: s.from,
+      toUnit: s.to,
+      gasBuildup,
+      ph: { value: phVal, unit: culture.ph?.unit ?? "" },
+      temperature: { value: tVal, unit: s.temperature?.unit ?? "" },
+      pressure: { value: pVal, unit: s.pressure?.unit ?? "" },
+    };
+  });
+
+  return { segments, hasRecycle };
+}
+
+function FlowsheetProfilesSection({ view, onSelectTag }: Readonly<{ view: ResultsView; onSelectTag: (tag: string) => void }>) {
+  const { segments, hasRecycle } = buildClientSegmentProfiles(view.streams, view.units);
+  if (!segments.length) return null;
+
+  const pickWorst = (
+    extract: (seg: ClientSegment) => { value: number | null; unit: string },
+    score: (val: number) => number,
+    preferHigher: boolean,
+  ) => {
+    let best: { seg: ClientSegment; value: number; unit: string; s: number } | null = null;
+    for (const seg of segments) {
+      const q = extract(seg);
+      if (q.value === null) continue;
+      const s = score(q.value);
+      if (!best || (preferHigher ? s > best.s : s < best.s)) {
+        best = { seg, value: q.value, unit: q.unit, s };
+      }
+    }
+    return best;
+  };
+
+  const worstGas = pickWorst((s) => s.gasBuildup, (v) => v, true);
+  const worstPh = pickWorst((s) => s.ph, (v) => Math.abs(v - 7.0), true);
+  const worstTemp = pickWorst((s) => s.temperature, (v) => v, true);
+  const worstPres = pickWorst((s) => s.pressure, (v) => v, false);
+
+  const fmtVal = (val: number | null, unit: string) =>
+    val === null ? "non calcolato" : `${number(val)}${unit && unit !== "1" ? ` ${unitLabel(unit)}` : ""}`;
+
+  const badges = [
+    { key: "gas", label: "Gas / O2", worst: worstGas },
+    { key: "ph", label: "pH", worst: worstPh },
+    { key: "temp", label: "Temperatura", worst: worstTemp },
+    { key: "pres", label: "Pressione", worst: worstPres },
+  ];
+
+  return (
+    <details className="results-profiles" data-testid="results-profiles">
+      <summary>Profili lungo il flowsheet</summary>
+      <div className="results-profiles__worst" data-testid="results-profiles-worst">
+        {badges.map(({ key, label, worst }) => (
+          <p key={key} className="results-profiles__badge" data-profile-prop={key}>
+            <strong>{label}:</strong>{" "}
+            {worst
+              ? <>Segmento {worst.seg.segmentIndex} del flowsheet (<button type="button" className="results-link" onClick={() => onSelectTag(worst.seg.streamTag)}>{worst.seg.streamTag}</button>) · {fmtVal(worst.value, worst.unit)}</>
+              : "non calcolato"}
+          </p>
+        ))}
+        {hasRecycle && <p className="results-footnote">Ciclo di ricircolo interrotto in modo deterministico per l&apos;ordinamento.</p>}
+      </div>
+      <div className="results-scroll">
+        <table className="results-table" data-testid="results-profiles-table">
+          <thead>
+            <tr><th>Segmento</th><th>Corrente</th><th>Da → A</th><th>Gas / O2</th><th>pH</th><th>T</th><th>P</th></tr>
+          </thead>
+          <tbody>
+            {segments.map((seg) => (
+              <tr key={seg.streamTag}>
+                <td>Segmento {seg.segmentIndex} del flowsheet</td>
+                <td><button type="button" className="results-link" onClick={() => onSelectTag(seg.streamTag)}>{seg.streamTag}</button></td>
+                <td>
+                  {seg.fromUnit ? <button type="button" className="results-link" onClick={() => onSelectTag(seg.fromUnit as string)}>{seg.fromUnit}</button> : "feed"}
+                  {" → "}
+                  {seg.toUnit ? <button type="button" className="results-link" onClick={() => onSelectTag(seg.toUnit as string)}>{seg.toUnit}</button> : "product"}
+                </td>
+                <td>{fmtVal(seg.gasBuildup.value, seg.gasBuildup.unit)}</td>
+                <td>{fmtVal(seg.ph.value, seg.ph.unit)}</td>
+                <td>{fmtVal(seg.temperature.value, seg.temperature.unit)}</td>
+                <td>{fmtVal(seg.pressure.value, seg.pressure.unit)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+
 /**
  * The Results tab: KPIs, boundary in/out, full stream table with composition, balances and findings. The tables
  * keep their rows without a solved run (`view` null before the first run); one status line says why cells are empty.
@@ -306,6 +514,9 @@ export function ResultsWorkspace({ view, layout, stale, staleNote, compounds, on
             ))}</ul>
           ) : <p className="draft-hint">{view ? "none" : <Empty />}</p>}
         </div>
+      )}
+      {view && Object.keys(view.streams).length > 0 && (
+        <FlowsheetProfilesSection view={view} onSelectTag={onSelectTag} />
       )}
     </section>
   );

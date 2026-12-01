@@ -255,6 +255,7 @@ def test_knowledge_read_tool_registered_in_allowlists_and_broker() -> None:
         "limiting_factors",
         "runtime_estimate",
         "parameter_elasticity",
+        "flowsheet_profiles",
     }
     assert schema["properties"]["draft_id"]["type"] == "string"
     assert schema["properties"]["job_id"]["type"] == "string"
