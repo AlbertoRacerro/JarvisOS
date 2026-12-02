@@ -57,6 +57,9 @@ def test_first_step_uses_real_broker_schemas_size_guard(surface: str) -> None:
                          "tools": compact}, separators=(",", ":")) + RELAY_TOOL_PROTOCOL
     # Size regression guard for spec 368's ceil(chars/3.5) <= 4,000 estimate, not a model token count.
     assert len(prompt) < 14000
+    if surface == "process":
+        # Spec 416: views of other surfaces no longer count against the busiest surface (13,985 unscoped at 10448b04).
+        assert len(prompt) <= 13818
     session = {"jarvis_thread_id": "thread-1", "hermes_session_id": "session-1", "profile_id": "isaac",
                "workspace_id": "default", "generation": 1, "upstream_revision": "test"}
     frame = {"id": "relay-1", "session_ref": session, "messages": [{"role": "user", "content": "Hi"}],

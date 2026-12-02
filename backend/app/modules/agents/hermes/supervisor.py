@@ -19,7 +19,6 @@ from uuid import uuid4
 
 from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
-from app.modules.agents.hermes.knowledge_read_tool import scope_knowledge_views
 from app.modules.agents.hermes.message_budget import (
     DEFAULT_STEP_OVERHEAD,
     compact_local_messages,
@@ -613,6 +612,8 @@ def scope_frame_knowledge_views(frame: dict[str, Any], *, question: str = "") ->
     tools = frame.get("tools")
     if allowed_tools == [] or not isinstance(tools, list) or not tools:
         return frame
+    from app.modules.agents.hermes.knowledge_read_tool import scope_knowledge_views
+
     scoped_views = scope_knowledge_views(_surface_from_allowed_tools(allowed_tools), question)
     narrowed_tools: list[dict[str, Any]] = []
     changed = False
