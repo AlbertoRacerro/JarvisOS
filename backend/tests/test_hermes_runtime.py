@@ -207,7 +207,7 @@ def test_compact_relay_proposal_executes_turn_plan(monkeypatch: pytest.MonkeyPat
         compact = hermes_supervisor_module.compact_tool_schemas([tool])[0]["function"]
         assert payload["tools"] == [{
             "name": compact["name"], "description": compact["description"],
-            "parameters": {name: prop.get("type", "object")
+            "parameters": {name: "|".join(str(v) for v in prop["enum"]) if "enum" in prop else prop.get("type", "object")
                            for name, prop in compact["parameters"]["properties"].items()},
             "required": compact["parameters"].get("required", []),
         }]
