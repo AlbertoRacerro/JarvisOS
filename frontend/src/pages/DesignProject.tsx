@@ -3,6 +3,7 @@ import AppLink, { type Navigate } from "../app/AppLink";
 import ExampleBadge from "../app/ExampleBadge";
 import { designTarget, type DesignTargetId } from "../app/designTargets";
 import { VersionPareto } from "../components/design/VersionPareto";
+import { VersionRobustness } from "../components/design/VersionRobustness";
 import { resolveRoute } from "../app/routes";
 import { C1_EXAMPLE_SLUG, caseStudyLabel, caseStudyName, homeProject, isExampleWorkspace } from "../app/exampleWorkspace";
 import { publishDesignSurface, type DesignPanelState } from "../app/workspaceActionSurface";
@@ -497,6 +498,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
         <button type="submit" disabled={!versions || busy || !newVersion.trim()}>{emptyVersion ? "Create empty version" : "Fork version"}</button>
       </form>
       <VersionPareto projectId={projectId} />
+      {versions && versions.versions.length > 1 ? <VersionRobustness projectId={projectId} /> : null}
       {versions && versions.versions.length > 1 ? <VersionSimilarity projectId={projectId} versions={versions.versions} activeVersionId={versions.active_version_id} /> : null}
       {versions && versions.versions.length > 0 ? <EvidenceDistance projectId={projectId} versions={versions.versions} activeVersionId={versions.active_version_id} /> : null}
     </details>

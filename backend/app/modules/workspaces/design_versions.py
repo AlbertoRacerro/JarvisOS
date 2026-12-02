@@ -38,6 +38,7 @@ from app.modules.workspaces.kpi_preferences import (
 )
 from app.modules.workspaces.version_diff import DesignVersionDiff, diff_design_versions
 from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
+from app.modules.workspaces.version_robustness import RobustnessRequest, robustness_for_project
 from app.modules.workspaces.version_similarity import SimilarityRequest, compare_versions
 
 router = APIRouter(prefix="/workspaces/{project_id}/design-versions", tags=["design"])
@@ -333,6 +334,17 @@ def post_restore_design_kpi_preferences(
         current=restored,
         history=kpi_preferences_history(restored.project_id),
     )
+
+
+@router.post("/robustness")
+def post_design_version_robustness(project_id: str, payload: RobustnessRequest) -> dict[str, Any]:
+    """Return deterministic scenario-envelope robustness across Design versions; writes nothing."""
+    with open_sqlite_connection(read_only=True) as connection:
+        result = robustness_for_project(connection, project_id, payload)
+    if result["status"] == "refused":
+        raise HTTPException(422, detail=result)
+    return result
+
 
 
 @router.post("/similarity")
