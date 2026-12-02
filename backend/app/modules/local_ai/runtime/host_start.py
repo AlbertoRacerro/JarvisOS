@@ -205,7 +205,7 @@ class StrataRuntimeController:
                         st.last_action = None
                         st.last_request_time = None
                         return st
-                    if outcome != "ok":
+                    if outcome not in ("ok", "timeout"):
                         st.state = "failed"
                         st.last_error = err or f"Host operation failed ({outcome})"
                         st.reason = err or f"Host operation failed ({outcome})"
@@ -260,7 +260,7 @@ class StrataRuntimeController:
                 st.last_action = None
                 st.last_request_time = None
                 return st
-            if outcome != "ok":
+            if outcome not in ("ok", "timeout"):
                 st.state = "failed"
                 st.last_error = err or f"Host operation failed ({outcome})"
                 st.reason = err or f"Host operation failed ({outcome})"

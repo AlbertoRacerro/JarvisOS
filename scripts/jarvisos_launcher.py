@@ -633,14 +633,15 @@ def readiness(port: int) -> tuple[str, str]:
     if llama is None:
         return "degraded", "No local llama.cpp model is configured; Jarvis can only use other configured routes."
     availability = llama.get("availability", {})
+    active_model_id = availability.get("active_model_id") or llama.get("model_id")
     if not availability.get("runtime_reachable") or not availability.get("model_loaded"):
         if availability.get("reason_code") in {"LLAMACPP_LOADING", "LLAMACPP_RUNTIME_UNREACHABLE", None}:
-            return "starting", f"Loading local model {llama.get('model_id')}… ({availability.get('message')})"
+            return "starting", f"Loading local model {active_model_id}… ({availability.get('message')})"
         return "degraded", f"Local model unavailable: {availability.get('message')}"
     if hermes is None or not hermes.get("availability", {}).get("runtime_reachable"):
         message = (hermes or {}).get("availability", {}).get("message", "Hermes is not configured.")
         return "degraded", f"Local model ready, but the Jarvis agent (Hermes) is unavailable: {message}"
-    return "ready", f"Local model {llama.get('model_id')} loaded; Jarvis agent (Hermes) ready (starts on the first message)."
+    return "ready", f"Local model {active_model_id} loaded; Jarvis agent (Hermes) ready (starts on the first message)."
 
 
 def wait_ready(port: int, timeout: float) -> tuple[str, str]:

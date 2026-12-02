@@ -141,6 +141,8 @@ def _ensure_fallback_started(owner: Any, fallback: ModelEntry, entries: list[Mod
 
         strata_ctrl = get_strata_controller()
         port = target.port or 8080
+        if strata_ctrl.get_state(target.id, target.host, port, target.served_model or "").state != "failed":
+            return
         port_silent = (
             strata_ctrl.is_port_silent(target.host, port)
             if hasattr(strata_ctrl, "is_port_silent")
@@ -373,6 +375,25 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
         raise HTTPException(status_code=503, detail="Local model registry is invalid.") from exc
 
 
+def _recover_configured_strata(owner: Any, entries: list[ModelEntry]) -> None:
+    from contextlib import nullcontext
+
+    from app.modules.local_ai.runtime.host_start import get_strata_controller
+
+    lock = getattr(owner, "_lock", None) or nullcontext()
+    with lock:
+        target = _configured_model_entry(entries)
+        fallback = find_fallback_llama_entry(entries)
+        if not target or target.runtime != "strata" or not fallback or owner.active_model_id != fallback.id:
+            return
+        if not get_strata_controller().probe(target.host, target.port or 8080, target.served_model or ""):
+            return
+        # Set the identity before stop(), whose status snapshot re-enters this read path.
+        owner.active_model_id = target.id
+        if llama_cpp_runtime_config().manage:
+            owner.stop()
+
+
 def get_active_model_entry() -> ModelEntry | None:
     try:
         entries, present = read_registry()
@@ -381,6 +402,7 @@ def get_active_model_entry() -> ModelEntry | None:
     if not present or not entries:
         return None
     owner = get_llama_cpp_runtime_owner()
+    _recover_configured_strata(owner, entries)
     active_id = owner.active_model_id
     if active_id:
         entry = next((e for e in entries if e.id == active_id), None)
@@ -389,12 +411,14 @@ def get_active_model_entry() -> ModelEntry | None:
                 fallback_active, fallback, _ = determine_fallback(entries)
                 if fallback_active and fallback:
                     _ensure_fallback_started(owner, fallback, entries)
-                    return fallback
+                    if owner.active_model_id == fallback.id:
+                        return fallback
             return entry
     fallback_active, fallback, _ = determine_fallback(entries)
     if fallback_active and fallback:
         _ensure_fallback_started(owner, fallback, entries)
-        return fallback
+        if owner.active_model_id == fallback.id:
+            return fallback
     return determine_initial_model(entries)
 
 
@@ -405,6 +429,7 @@ def list_models() -> dict[str, Any]:
     owner = get_llama_cpp_runtime_owner()
     if not present:
         return {"registry_present": False, "models": [], "active_id": None}
+    _recover_configured_strata(owner, entries)
     target = _configured_model_entry(entries)
     fallback_active, fallback, fallback_reason = determine_fallback(entries)
     fallback_from_id = target.id if (fallback_active and target) else None
@@ -412,7 +437,9 @@ def list_models() -> dict[str, Any]:
     active_id: str | None
     if fallback_active and fallback:
         _ensure_fallback_started(owner, fallback, entries)
-        active_id = fallback.id
+        active_id = owner.active_model_id or (target.id if target else None)
+        if active_id != fallback.id:
+            fallback_active, fallback_from_id, fallback_reason = False, None, None
     else:
         initial = determine_initial_model(entries)
         active_id = owner.active_model_id or (initial.id if initial else None)

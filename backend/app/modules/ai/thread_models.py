@@ -23,6 +23,7 @@ class AIConversationRouteAvailability(BaseModel):
     model_loaded: bool | None
     qualified: Literal[True, False, "unknown"]
     reason_code: str | None = None
+    active_model_id: str | None = None
     message: str
 
 
