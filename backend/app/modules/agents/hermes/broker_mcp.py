@@ -127,6 +127,7 @@ _KNOWLEDGE_READ_TOOL = {
                     "flowsheet_profiles",
                     "balance_closure",
                     "engineering_heuristics",
+                    "site_profile_compare",
                 ],
             },
             "workspace_id": {"type": "string"},
