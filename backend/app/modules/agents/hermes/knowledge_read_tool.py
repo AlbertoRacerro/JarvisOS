@@ -47,7 +47,7 @@ from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_proj
 from app.modules.workspaces.version_robustness import RobustnessRequest, robustness_for_project
 from app.modules.workspaces.version_similarity import SimilarityRequest, compare_versions
 
-_ALLOWED_VIEWS = frozenset({
+_ALLOWED_VIEWS_ORDER: tuple[str, ...] = (
     "workspaces",
     "memory_records",
     "literature_sources",
@@ -75,8 +75,83 @@ _ALLOWED_VIEWS = frozenset({
     "balance_closure",
     "engineering_heuristics",
     "site_delta",
-})
+)
+_ALLOWED_VIEWS = frozenset(_ALLOWED_VIEWS_ORDER)
 
+# Spec 416: prompt/grammar scoping groups; dispatch_knowledge_read_tool still accepts all _ALLOWED_VIEWS.
+_VIEW_GROUPS: dict[str, tuple[str, ...]] = {
+    "general": (
+        "workspaces",
+        "memory_records",
+        "literature_sources",
+        "literature_entries",
+        "project_revisions",
+        "ai_jobs_recent",
+        "table_counts",
+        "engineering_heuristics",
+        "change_impact",
+        "upstream_levers",
+    ),
+    "process": (
+        "calc_runs",
+        "flowsheet_profiles",
+        "balance_closure",
+        "site_delta",
+        "limiting_factors",
+        "economics_summary",
+        "parameter_elasticity",
+        "runtime_estimate",
+    ),
+    "versions": (
+        "design_versions",
+        "kpi_preferences",
+        "version_diff",
+        "version_pareto",
+        "version_robustness",
+        "version_similarity",
+        "evidence_distance",
+        "economics_summary",
+    ),
+    "design": (
+        "fmea_checklist",
+        "regulation_impact",
+        "parameter_elasticity",
+        "runtime_estimate",
+        "evidence_distance",
+        "calc_runs",
+    ),
+}
+
+_SURFACE_VIEW_GROUPS: dict[str, str] = {
+    "process": "process",
+    "studio": "process",
+    "versions": "versions",
+    "bluecad": "design",
+}
+
+_QUESTION_VIEW_GROUPS: tuple[tuple[frozenset[str], str], ...] = (
+    (frozenset({"version", "versions", "pareto", "variant", "variants", "diff", "robustness", "similarity", "kpi"}),
+     "versions"),
+    (frozenset({"balance", "flowsheet", "profile", "profiles", "limiting", "economics", "elasticity", "runtime", "calc"}),
+     "process"),
+    (frozenset({"fmea", "regulation", "regulations", "failure", "failures", "checklist", "compliance"}),
+     "design"),
+)
+
+
+def scope_knowledge_views(surface: str | None, question: str = "") -> list[str]:
+    """Return a deterministic per-turn view list in _ALLOWED_VIEWS_ORDER."""
+    surface_group = _SURFACE_VIEW_GROUPS.get((surface or "").strip().lower())
+    words = set(re.findall(r"[a-z]+", question.lower()))
+    matched_groups = [group for keywords, group in _QUESTION_VIEW_GROUPS if words & keywords]
+    if surface_group is None and not matched_groups:
+        return list(_ALLOWED_VIEWS_ORDER)
+    selected: set[str] = set(_VIEW_GROUPS["general"])
+    if surface_group is not None:
+        selected.update(_VIEW_GROUPS[surface_group])
+    for group in matched_groups:
+        selected.update(_VIEW_GROUPS[group])
+    return [view for view in _ALLOWED_VIEWS_ORDER if view in selected]
 _VIEW_ALLOWED_KEYS = {
     "workspaces": {"view", "workspace_id", "limit"},
     "memory_records": {"view", "workspace_id", "limit", "status", "record_type", "query"},

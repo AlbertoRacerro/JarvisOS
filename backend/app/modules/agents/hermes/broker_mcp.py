@@ -21,7 +21,7 @@ _TOOL = {
 }
 _RETRIEVAL_TOOL = {
     "name": "jarvis_retrieval_query",
-    "description": "Find bounded, current Second Brain evidence within the live grant scope.",
+    "description": "Search Second Brain evidence within the live grant scope.",
     "inputSchema": {
         "type": "object", "properties": {
             "grant_id": {"type": "string"},
