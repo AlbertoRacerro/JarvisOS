@@ -66,10 +66,18 @@ def _compare_forcing(
     baseline: dict[str, Any],
     candidate: dict[str, Any],
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    base_ch = baseline.get("channels") if isinstance(baseline.get("channels"), dict) else {}
-    cand_ch = candidate.get("channels") if isinstance(candidate.get("channels"), dict) else {}
-    base_units = baseline.get("units") if isinstance(baseline.get("units"), dict) else {}
-    cand_units = candidate.get("units") if isinstance(candidate.get("units"), dict) else {}
+    base_ch = baseline.get("channels")
+    cand_ch = candidate.get("channels")
+    base_units = baseline.get("units")
+    cand_units = candidate.get("units")
+    if not isinstance(base_ch, dict):
+        base_ch = {}
+    if not isinstance(cand_ch, dict):
+        cand_ch = {}
+    if not isinstance(base_units, dict):
+        base_units = {}
+    if not isinstance(cand_units, dict):
+        cand_units = {}
 
     ordered_keys = [k for k in profiles.CHANNELS if k in base_ch or k in cand_ch]
     extra_keys = sorted((set(base_ch) | set(cand_ch)) - set(ordered_keys))

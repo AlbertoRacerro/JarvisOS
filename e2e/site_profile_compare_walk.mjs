@@ -79,7 +79,7 @@ ws = create_workspace(default_workspace_payload())
 state = list_design_versions(ws.id)
 active_ws = state.versions[0].data_workspace_id
 
-profiles.put_site(active_ws, {"name": "Site North", "latitude": 44.5, "longitude": 12.2, "elevation_m": 2.0, "timezone": "Europe/Rome", "water_body": "Adriatic"}, expected_revision=0)
+profiles.put_site(active_ws, {"name": "Site North", "latitude": 44.5, "longitude": 12.2, "elevation_m": 2.0, "timezone": "Europe/Rome", "water_body": "Synthetic Basin B"}, expected_revision=0)
 p1 = profiles.create_profile(
     active_ws,
     name="Site North Baseline",
@@ -89,7 +89,7 @@ p1 = profiles.create_profile(
     provenance={"kind": "manual", "site_snapshot": profiles.get_site(active_ws)},
 )
 
-profiles.put_site(active_ws, {"name": "Site South", "latitude": 37.5, "longitude": 15.1, "elevation_m": 5.0, "timezone": "Europe/Rome", "water_body": "Ionian"}, expected_revision=1)
+profiles.put_site(active_ws, {"name": "Site South", "latitude": 37.5, "longitude": 15.1, "elevation_m": 5.0, "timezone": "Europe/Rome", "water_body": "Synthetic Basin C"}, expected_revision=1)
 p2 = profiles.create_profile(
     active_ws,
     name="Site South Candidate",
