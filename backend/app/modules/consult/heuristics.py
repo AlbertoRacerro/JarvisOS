@@ -378,12 +378,16 @@ def _load_consult_items(
         return []
 
     results: list[tuple[float, int, str, dict[str, Any]]] = []
+    seen_attempts: set[str] = set()
     for row in rows:
         verdict = row["latest_verdict"] if isinstance(row, sqlite3.Row) else row[7]
         if verdict == "rejected":
             continue
 
-        attempt_id = row["attempt_id"] if isinstance(row, sqlite3.Row) else row[0]
+        attempt_id = str(row["attempt_id"] if isinstance(row, sqlite3.Row) else row[0])
+        if attempt_id in seen_attempts:
+            continue
+        seen_attempts.add(attempt_id)
         kind = row["kind"] if isinstance(row, sqlite3.Row) else row[2]
         packet_text = row["packet_text"] if isinstance(row, sqlite3.Row) else row[3]
         modules_json = row["modules_json"] if isinstance(row, sqlite3.Row) else row[4]
