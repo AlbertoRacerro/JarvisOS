@@ -84,3 +84,37 @@ export function storageValue(channel: string, value: number | null): number | nu
     ? value + 273.15
     : value;
 }
+
+export type SiteChange = {
+  field: string;
+  baseline: unknown;
+  candidate: unknown;
+};
+
+export type RankedDelta = {
+  domain: string;
+  metric: string;
+  unit: string;
+  baseline: number;
+  candidate: number;
+  delta: number;
+  relative_delta_pct: number | null;
+};
+
+export type ChainStageStatus = {
+  status: string;
+  detail: string;
+};
+
+export type SiteProfileCompareResponse = {
+  status: string;
+  workspace_id: string;
+  baseline_profile_id: string;
+  candidate_profile_id: string;
+  baseline_name: string | null;
+  candidate_name: string | null;
+  site_changes: SiteChange[];
+  chain_status: Record<string, ChainStageStatus>;
+  ranked_deltas: RankedDelta[];
+  summary: string;
+};
