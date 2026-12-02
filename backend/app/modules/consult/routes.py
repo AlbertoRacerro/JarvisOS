@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from app.core.database import open_sqlite_connection
 from app.modules.consult.brief import BriefUnavailable, approved_brief, current_brief_digest
 from app.modules.consult.config import load_consult_config
+from app.modules.consult.heuristics import search_heuristics
 from app.modules.consult.service import (
     MAX_CONTEXT,
     MAX_QUESTION,
@@ -86,6 +87,23 @@ def read_consult_status() -> dict[str, Any]:
         "sage_model_id": config.sage_model_id,
         "audit_items": audit_items,
     }
+
+
+@router.get("/heuristics")
+def read_consult_heuristics(
+    query: str = "",
+    domain: str | None = None,
+    workspace_id: str | None = None,
+    limit: int = Query(default=5, ge=1, le=20),
+) -> dict[str, Any]:
+    with open_sqlite_connection(read_only=True) as connection:
+        return search_heuristics(
+            connection,
+            query=query,
+            domain=domain,
+            workspace_id=workspace_id,
+            limit=limit,
+        )
 
 
 @router.get("/{consult_id}")

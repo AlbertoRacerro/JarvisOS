@@ -20,6 +20,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.core.paths import build_paths
 from app.modules.environment import profiles as svc
+from app.modules.environment.site_compare import SiteProfileCompareRequest, compare_site_profiles
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/environment", tags=["environment"])
 STAGING_TTL_SECONDS = 24 * 60 * 60
@@ -442,3 +443,16 @@ def confirm(workspace_id: str, upload_id: str, filename: str, payload: dict):
             prefix = "CSV" if safe.lower().endswith(".csv") else "EPW"
             message = f"{prefix} line 1, column 1: {message}"
         raise _error(svc.EnvironmentProfileError(message)) from error
+
+
+@router.post("/compare-profiles")
+def compare_profiles(workspace_id: str, payload: SiteProfileCompareRequest):
+    try:
+        return compare_site_profiles(
+            workspace_id,
+            payload.baseline_profile_id,
+            payload.candidate_profile_id,
+            draft_id=payload.draft_id,
+        )
+    except ValueError as e:
+        raise _error(e) from e

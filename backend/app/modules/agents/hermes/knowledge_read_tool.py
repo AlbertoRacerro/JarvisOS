@@ -2,9 +2,14 @@
 from __future__ import annotations
 
 import json
+import math
 import re
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
+
+from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.core.database import open_sqlite_connection
 from app.modules.agents.hermes.ip_boundary import (
@@ -16,8 +21,33 @@ from app.modules.agents.hermes.ip_boundary import (
     sanitize_record,
 )
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
+from app.modules.consult.heuristics import search_heuristics
+from app.modules.economics.service import get_workspace_economics_response
+from app.modules.engineering import bench_cards
+from app.modules.engineering.elasticity_sweep import (
+    ElasticitySweepRequest,
+    list_sweepable_cards,
+    run_elasticity_sweep,
+)
+from app.modules.engineering.fmea_regulations import component_fmea_and_regulations, regulation_impact
+from app.modules.engineering.runtime_estimator import SUPPORTED_SOLVER_KINDS, estimate_runtime
+from app.modules.environment import profiles as env_profiles
+from app.modules.environment import site_compare as env_site_compare
+from app.modules.flowsheet.freshness import (
+    FreshnessError,
+    find_upstream_levers_from_connection,
+    preview_change_impact_from_connection,
+)
+from app.modules.flowsheet.service import FlowsheetError
+from app.modules.process_stack import balance_closure, draft, dynamic_jobs, limiting_factors, segment_profiles
+from app.modules.workspaces import kpi_preferences
+from app.modules.workspaces.evidence_distance import evidence_distance_for_version
+from app.modules.workspaces.version_diff import diff_design_versions
+from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
+from app.modules.workspaces.version_robustness import RobustnessRequest, robustness_for_project
+from app.modules.workspaces.version_similarity import SimilarityRequest, compare_versions
 
-_ALLOWED_VIEWS = frozenset({
+_ALLOWED_VIEWS_ORDER: tuple[str, ...] = (
     "workspaces",
     "memory_records",
     "literature_sources",
@@ -26,17 +56,134 @@ _ALLOWED_VIEWS = frozenset({
     "calc_runs",
     "ai_jobs_recent",
     "table_counts",
-})
+    "change_impact",
+    "upstream_levers",
+    "economics_summary",
+    "design_versions",
+    "kpi_preferences",
+    "version_diff",
+    "version_pareto",
+    "version_robustness",
+    "version_similarity",
+    "evidence_distance",
+    "fmea_checklist",
+    "regulation_impact",
+    "limiting_factors",
+    "runtime_estimate",
+    "parameter_elasticity",
+    "flowsheet_profiles",
+    "balance_closure",
+    "engineering_heuristics",
+    "site_delta",
+)
+_ALLOWED_VIEWS = frozenset(_ALLOWED_VIEWS_ORDER)
 
+# Spec 416: prompt/grammar scoping groups; dispatch_knowledge_read_tool still accepts all _ALLOWED_VIEWS.
+_VIEW_GROUPS: dict[str, tuple[str, ...]] = {
+    "general": (
+        "workspaces",
+        "memory_records",
+        "literature_sources",
+        "literature_entries",
+        "project_revisions",
+        "ai_jobs_recent",
+        "table_counts",
+        "engineering_heuristics",
+        "change_impact",
+        "upstream_levers",
+    ),
+    "process": (
+        "calc_runs",
+        "flowsheet_profiles",
+        "balance_closure",
+        "site_delta",
+        "limiting_factors",
+        "economics_summary",
+        "parameter_elasticity",
+        "runtime_estimate",
+    ),
+    "versions": (
+        "design_versions",
+        "kpi_preferences",
+        "version_diff",
+        "version_pareto",
+        "version_robustness",
+        "version_similarity",
+        "evidence_distance",
+        "economics_summary",
+    ),
+    "design": (
+        "fmea_checklist",
+        "regulation_impact",
+        "parameter_elasticity",
+        "runtime_estimate",
+        "evidence_distance",
+        "calc_runs",
+    ),
+}
+
+_SURFACE_VIEW_GROUPS: dict[str, str] = {
+    "process": "process",
+    "studio": "process",
+    "versions": "versions",
+    "bluecad": "design",
+}
+
+_QUESTION_VIEW_GROUPS: tuple[tuple[frozenset[str], str], ...] = (
+    (frozenset({"version", "versions", "pareto", "variant", "variants", "diff", "robustness", "similarity", "kpi"}),
+     "versions"),
+    (frozenset({"balance", "flowsheet", "profile", "profiles", "limiting", "economics", "elasticity", "runtime", "calc"}),
+     "process"),
+    (frozenset({"fmea", "regulation", "regulations", "failure", "failures", "checklist", "compliance"}),
+     "design"),
+)
+
+
+def scope_knowledge_views(surface: str | None, question: str = "") -> list[str]:
+    """Return a deterministic per-turn view list in _ALLOWED_VIEWS_ORDER."""
+    surface_group = _SURFACE_VIEW_GROUPS.get((surface or "").strip().lower())
+    words = set(re.findall(r"[a-z]+", question.lower()))
+    matched_groups = [group for keywords, group in _QUESTION_VIEW_GROUPS if words & keywords]
+    if surface_group is None and not matched_groups:
+        return list(_ALLOWED_VIEWS_ORDER)
+    selected: set[str] = set(_VIEW_GROUPS["general"])
+    if surface_group is not None:
+        selected.update(_VIEW_GROUPS[surface_group])
+    for group in matched_groups:
+        selected.update(_VIEW_GROUPS[group])
+    return [view for view in _ALLOWED_VIEWS_ORDER if view in selected]
 _VIEW_ALLOWED_KEYS = {
     "workspaces": {"view", "workspace_id", "limit"},
     "memory_records": {"view", "workspace_id", "limit", "status", "record_type", "query"},
-    "literature_sources": {"view", "workspace_id", "limit", "query"},
+    "literature_sources": {"view", "workspace_id", "limit", "query", "state"},
     "literature_entries": {"view", "workspace_id", "limit", "source_id", "status", "query"},
     "project_revisions": {"view", "workspace_id", "limit"},
     "calc_runs": {"view", "workspace_id", "limit", "calculator_id"},
     "ai_jobs_recent": {"view", "workspace_id", "limit"},
     "table_counts": {"view", "workspace_id"},
+    "change_impact": {"view", "workspace_id", "node_ref"},
+    "upstream_levers": {"view", "workspace_id", "node_ref"},
+    "economics_summary": {"view", "workspace_id"},
+    "design_versions": {"view", "workspace_id", "limit"},
+    "kpi_preferences": {"view", "workspace_id", "limit"},
+    "version_diff": {"view", "workspace_id", "base_version_id", "target_version_id"},
+    "version_pareto": {"view", "workspace_id", "version_ids", "objectives"},
+    "version_robustness": {"view", "workspace_id", "version_ids", "query"},
+    "version_similarity": {"view", "workspace_id", "reference_version_id", "candidate_version_id", "tolerance"},
+    "evidence_distance": {"view", "workspace_id", "version_id"},
+    # Spec 405 reuses node_ref ("component:<id>" / "requirement:<id>") and query (rule text) to keep the
+    # local first-step schema within the spec 368 size guard.
+    "fmea_checklist": {"view", "workspace_id", "version_id", "node_ref"},
+    "regulation_impact": {"view", "workspace_id", "version_id", "node_ref", "query"},
+    "limiting_factors": {"view", "workspace_id", "draft_id", "job_id", "max_points"},
+    "runtime_estimate": {"view", "workspace_id", "solver_kind", "physics_key", "target_size"},
+    # Spec 406 reuses node_ref (card_id) and query ("<param>[;key=val...]") to keep the
+    # local first-step schema within the spec 368 size guard.
+    "parameter_elasticity": {"view", "workspace_id", "node_ref", "query", "limit"},
+    "flowsheet_profiles": {"view", "workspace_id", "draft_id", "job_id"},
+    "balance_closure": {"view", "workspace_id", "draft_id", "job_id"},
+    "engineering_heuristics": {"view", "workspace_id", "query", "limit"},
+    "site_delta": {"view", "workspace_id", "draft_id", "query"},
 }
 
 _VIEW_LIMIT_BOUNDS = {
@@ -47,6 +194,10 @@ _VIEW_LIMIT_BOUNDS = {
     "project_revisions": (1, 50, 20),
     "calc_runs": (1, 50, 20),
     "ai_jobs_recent": (1, 50, 20),
+    "design_versions": (1, 100, 50),
+    "kpi_preferences": (1, 50, 10),
+    "parameter_elasticity": (3, 15, 5),
+    "engineering_heuristics": (1, 20, 5),
 }
 
 
@@ -138,6 +289,10 @@ def _enforce_payload_bounds(payload: dict[str, Any], items_key: str | None = Non
             items.pop()
             payload[items_key] = items
             payload["count"] = len(items)
+            if items_key == "affected_nodes":
+                payload["affected_count"] = len(items)
+            elif items_key == "levers":
+                payload["lever_count"] = len(items)
 
     if _is_bounded(payload):
         return payload
@@ -146,6 +301,10 @@ def _enforce_payload_bounds(payload: dict[str, Any], items_key: str | None = Non
     payload["truncated"] = True
     if items_key and isinstance(payload.get(items_key), list):
         payload["count"] = len(payload[items_key])
+        if items_key == "affected_nodes":
+            payload["affected_count"] = len(payload[items_key])
+        elif items_key == "levers":
+            payload["lever_count"] = len(payload[items_key])
 
     if _is_bounded(payload):
         return payload
@@ -330,15 +489,90 @@ def _handle_memory_records(
     return _enforce_payload_bounds(payload, "memory_records")
 
 
+def _parse_dated_timestamp(val: Any) -> datetime | None:
+    if not isinstance(val, str) or not val.strip():
+        return None
+    val_clean = val.strip()
+    try:
+        dt = datetime.fromisoformat(val_clean.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt
+    except Exception:
+        pass
+    if len(val_clean) >= 10:
+        try:
+            d = date.fromisoformat(val_clean[:10])
+            return datetime(d.year, d.month, d.day, tzinfo=UTC)
+        except Exception:
+            pass
+    return None
+
+
+def _build_dated_research_summary(
+    dates: list[str | None],
+    years: list[int | None],
+    validated_count: int,
+) -> dict[str, Any]:
+    count = max(0, int(validated_count))
+    valid_dts = [dt for d in dates if (dt := _parse_dated_timestamp(d)) is not None]
+    latest_validated_date: str | None = None
+    if valid_dts:
+        latest_validated_date = max(valid_dts).date().isoformat()
+
+    valid_years = [
+        y for y in years
+        if isinstance(y, int) and not isinstance(y, bool)
+    ]
+    latest_published_year: int | None = max(valid_years) if valid_years else None
+
+    if count > 0:
+        if latest_validated_date is not None:
+            date_ref = latest_validated_date
+        elif latest_published_year is not None:
+            date_ref = str(latest_published_year)
+        else:
+            date_ref = None
+
+        if date_ref is not None:
+            guidance = (
+                f"Reuse validated stored literature/documents first (latest validated: {date_ref}), "
+                f"cite this date, offer at the end to search for anything newer than {date_ref}, "
+                "and search afresh only when stored coverage is incomplete or the user asks."
+            )
+        else:
+            guidance = (
+                "Reuse validated stored literature/documents first, cite their date, "
+                "offer at the end to search for anything newer than that date, "
+                "and search afresh only when stored coverage is incomplete or the user asks."
+            )
+    else:
+        guidance = (
+            "No validated stored literature sources matched; "
+            "fresh search or a labelled engineering estimate is permitted."
+        )
+
+    return {
+        "validated_count": count,
+        "latest_validated_date": latest_validated_date,
+        "latest_published_year": latest_published_year,
+        "reuse_guidance": guidance,
+    }
+
+
 def _handle_literature_sources(
     connection: Any, workspace_id: str, raw_args: dict[str, Any]
 ) -> dict[str, Any]:
     min_limit, max_limit, default_limit = _VIEW_LIMIT_BOUNDS["literature_sources"]
     limit = raw_args.get("limit", default_limit)
     query_filter = raw_args.get("query")
+    state_filter = raw_args.get("state")
 
     params: list[Any] = [workspace_id]
     where_clauses = ["s.workspace_id = ?"]
+    if state_filter is not None:
+        where_clauses.append("LOWER(s.state) = ?")
+        params.append(state_filter.lower())
     if query_filter is not None:
         where_clauses.append(
             "(LOWER(s.title) LIKE ? OR LOWER(COALESCE(s.citation, '')) LIKE ? OR LOWER(COALESCE(s.publisher, '')) LIKE ?)"
@@ -359,7 +593,7 @@ def _handle_literature_sources(
     query_params.append(limit)
     sql = f"""
         SELECT s.id, s.title, s.citation, s.publisher, s.published_year, s.source_kind,
-               s.artifact_id, s.state,
+               s.artifact_id, s.state, s.created_at, s.updated_at,
                (SELECT COUNT(*) FROM literature_entries e WHERE e.source_id = s.id AND e.workspace_id = s.workspace_id) AS entry_count
         FROM literature_sources s
         {where_sql}
@@ -383,7 +617,15 @@ def _handle_literature_sources(
             "locator": _cap_str(r["artifact_id"]) if r["artifact_id"] else None,
             "backing_state": _cap_str(r["state"]),
             "entry_count": int(r["entry_count"]) if r["entry_count"] is not None else 0,
+            "created_at": _cap_str(r["created_at"]) if r["created_at"] is not None else None,
+            "updated_at": _cap_str(r["updated_at"]) if r["updated_at"] is not None else None,
+            "validated": bool(r["state"] == "accepted"),
         })
+
+    validated_sources = [s for s in items if s.get("validated")]
+    dates: list[str | None] = [s.get("updated_at") or s.get("created_at") for s in validated_sources]
+    years: list[int | None] = [s.get("year") for s in validated_sources]
+    dated_summary = _build_dated_research_summary(dates, years, len(validated_sources))
 
     payload = {
         "view": "literature_sources",
@@ -391,6 +633,7 @@ def _handle_literature_sources(
         "count": len(items),
         "total": total,
         "truncated": False,
+        "dated_research_summary": dated_summary,
         "literature_sources": items,
     }
     return _enforce_payload_bounds(payload, "literature_sources")
@@ -406,16 +649,16 @@ def _handle_literature_entries(
     query_filter = raw_args.get("query")
 
     params: list[Any] = [workspace_id]
-    where_clauses = ["workspace_id = ?"]
+    where_clauses = ["e.workspace_id = ?"]
     if source_id_filter is not None:
-        where_clauses.append("source_id = ?")
+        where_clauses.append("e.source_id = ?")
         params.append(source_id_filter)
     if status_filter is not None:
-        where_clauses.append("LOWER(status) = LOWER(?)")
+        where_clauses.append("LOWER(e.status) = LOWER(?)")
         params.append(status_filter)
     if query_filter is not None:
         where_clauses.append(
-            "(LOWER(COALESCE(statement, '')) LIKE ? OR LOWER(COALESCE(value_text, '')) LIKE ? OR LOWER(COALESCE(context_text, '')) LIKE ?)"
+            "(LOWER(COALESCE(e.statement, '')) LIKE ? OR LOWER(COALESCE(e.value_text, '')) LIKE ? OR LOWER(COALESCE(e.context_text, '')) LIKE ?)"
         )
         like_p = f"%{query_filter.lower()}%"
         params.extend([like_p, like_p, like_p])
@@ -423,7 +666,7 @@ def _handle_literature_entries(
     where_sql = f"WHERE {' AND '.join(where_clauses)}"
     try:
         count_row = connection.execute(
-            f"SELECT COUNT(*) FROM literature_entries {where_sql}", params
+            f"SELECT COUNT(*) FROM literature_entries e {where_sql}", params
         ).fetchone()
         total = int(count_row[0]) if count_row else 0
     except Exception:
@@ -432,11 +675,14 @@ def _handle_literature_entries(
     query_params = list(params)
     query_params.append(limit)
     sql = f"""
-        SELECT id, source_id, entry_kind, statement, value_text, value_number, unit,
-               status, locator_kind, locator_start, locator_end, context_text, updated_at
-        FROM literature_entries
+        SELECT e.id, e.source_id, e.entry_kind, e.statement, e.value_text, e.value_number, e.unit,
+               e.status, e.locator_kind, e.locator_start, e.locator_end, e.context_text, e.updated_at,
+               s.title AS source_title, s.state AS source_state, s.updated_at AS source_updated_at,
+               s.published_year AS source_published_year
+        FROM literature_entries e
+        LEFT JOIN literature_sources s ON s.id = e.source_id AND s.workspace_id = e.workspace_id
         {where_sql}
-        ORDER BY updated_at DESC, id ASC
+        ORDER BY e.updated_at DESC, e.id ASC
         LIMIT ?
     """
     try:
@@ -472,7 +718,30 @@ def _handle_literature_entries(
             "status": _cap_str(r["status"]),
             "locator": _cap_str(locator_str) if locator_str else None,
             "updated_at": _cap_str(r["updated_at"]),
+            "source_title": _cap_str(r["source_title"]) if r["source_title"] else None,
+            "source_state": _cap_str(r["source_state"]) if r["source_state"] else None,
+            "source_updated_at": _cap_str(r["source_updated_at"]) if r["source_updated_at"] else None,
+            "source_published_year": r["source_published_year"],
         })
+
+    validated_entries = [
+        e for e in items
+        if e.get("status") == "accepted" or e.get("source_state") == "accepted"
+    ]
+    dates = []
+    years = []
+    for e in validated_entries:
+        years.append(e.get("source_published_year"))
+        entry_dates: list[str | None] = []
+        if e.get("status") == "accepted" and e.get("updated_at"):
+            entry_dates.append(e.get("updated_at"))
+        if e.get("source_state") == "accepted" and e.get("source_updated_at"):
+            entry_dates.append(e.get("source_updated_at"))
+        if not entry_dates:
+            entry_dates.append(e.get("source_updated_at") or e.get("updated_at"))
+        dates.extend(entry_dates)
+
+    dated_summary = _build_dated_research_summary(dates, years, len(validated_entries))
 
     payload = {
         "view": "literature_entries",
@@ -480,6 +749,7 @@ def _handle_literature_entries(
         "count": len(items),
         "total": total,
         "truncated": False,
+        "dated_research_summary": dated_summary,
         "literature_entries": items,
     }
     return _enforce_payload_bounds(payload, "literature_entries")
@@ -874,6 +1144,78 @@ def _handle_table_counts(connection: Any, workspace_id: str) -> dict[str, Any]:
     return _enforce_payload_bounds(payload)
 
 
+def _optional_str(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _resolve_project_id(connection: Any, workspace_id: str) -> str | None:
+    row = connection.execute(
+        "SELECT id FROM workspaces WHERE id = ? AND status != 'design_version'",
+        (workspace_id,),
+    ).fetchone()
+    if row is not None:
+        return str(row["id"])
+    row = connection.execute(
+        "SELECT project_id FROM design_project_versions WHERE data_workspace_id = ?",
+        (workspace_id,),
+    ).fetchone()
+    if row is not None:
+        return str(row["project_id"])
+    row = connection.execute(
+        "SELECT project_id FROM design_project_versions WHERE project_id = ?",
+        (workspace_id,),
+    ).fetchone()
+    if row is not None:
+        return str(row["project_id"])
+    return None
+
+
+def _handle_design_versions(
+    connection: Any, project_id: str, raw_args: dict[str, Any]
+) -> dict[str, Any]:
+    min_limit, max_limit, default_limit = _VIEW_LIMIT_BOUNDS["design_versions"]
+    limit = raw_args.get("limit", default_limit)
+
+    count_row = connection.execute(
+        "SELECT COUNT(*) FROM design_project_versions WHERE project_id = ?",
+        (project_id,),
+    ).fetchone()
+    total = int(count_row[0]) if count_row else 0
+
+    rows = connection.execute(
+        """
+        SELECT id, label, active, parent_version_id, source_mode, data_workspace_id, created_at
+        FROM design_project_versions
+        WHERE project_id = ?
+        ORDER BY created_at ASC, id ASC
+        LIMIT ?
+        """,
+        (project_id, limit),
+    ).fetchall()
+
+    items = []
+    for r in rows:
+        items.append({
+            "id": _cap_str(r["id"]),
+            "label": _cap_str(r["label"]),
+            "active": bool(r["active"]),
+            "parent_version_id": _cap_str(r["parent_version_id"]) if r["parent_version_id"] else None,
+            "source_mode": _cap_str(r["source_mode"]) if r["source_mode"] else None,
+            "data_workspace_id": _cap_str(r["data_workspace_id"]),
+            "created_at": _cap_str(r["created_at"]),
+        })
+
+    payload = {
+        "view": "design_versions",
+        "workspace_id": project_id,
+        "count": len(items),
+        "total": total,
+        "truncated": False,
+        "design_versions": items,
+    }
+    return _enforce_payload_bounds(payload, "design_versions")
+
+
 def dispatch_knowledge_read_tool(
     call: StructuredToolCall,
     workspace_id: str,
@@ -917,11 +1259,210 @@ def dispatch_knowledge_read_tool(
             return None, "invalid_arguments"
 
     # Type validation for optional string filters
-    for str_key in ("status", "record_type", "query", "source_id", "calculator_id"):
+    for str_key in (
+        "status", "record_type", "query", "source_id", "calculator_id", "state", "version_id", "draft_id",
+    ):
         if str_key in raw_args:
             val = raw_args[str_key]
             if val is not None and not isinstance(val, str):
                 return None, "invalid_arguments"
+
+    if "state" in raw_args:
+        state_val = raw_args["state"]
+        if state_val is not None:
+            if not isinstance(state_val, str) or state_val.lower() not in {"raw", "review", "accepted"}:
+                return None, "invalid_arguments"
+
+    fmea_ref: str | None = None
+    if view in {"fmea_checklist", "regulation_impact"}:
+        value = raw_args.get("version_id")
+        if not isinstance(value, str) or not value.strip():
+            return None, "invalid_arguments"
+        prefix = "component:" if view == "fmea_checklist" else "requirement:"
+        ref_arg = raw_args.get("node_ref")
+        if ref_arg is not None:
+            if not isinstance(ref_arg, str) or not ref_arg.startswith(prefix) or not ref_arg[len(prefix):].strip():
+                return None, "invalid_arguments"
+            fmea_ref = ref_arg[len(prefix):].strip()
+        if view == "fmea_checklist" and fmea_ref is None:
+            return None, "invalid_arguments"
+        if view == "regulation_impact" and fmea_ref is None and not _optional_str(raw_args.get("query")):
+            return None, "invalid_arguments"
+
+    node_ref: str | None = None
+    if view in {"change_impact", "upstream_levers"}:
+        node_ref_arg = raw_args.get("node_ref")
+        if not isinstance(node_ref_arg, str) or not node_ref_arg.strip():
+            return None, "invalid_arguments"
+        node_ref = node_ref_arg.strip()
+
+    if view == "version_diff":
+        base_v_arg = raw_args.get("base_version_id")
+        target_v_arg = raw_args.get("target_version_id")
+        if not isinstance(base_v_arg, str) or not base_v_arg.strip():
+            return None, "invalid_arguments"
+        if not isinstance(target_v_arg, str) or not target_v_arg.strip():
+            return None, "invalid_arguments"
+
+    pareto_request: ParetoRequest | None = None
+    if view == "version_pareto":
+        try:
+            pareto_request = ParetoRequest.model_validate(
+                {"version_ids": raw_args.get("version_ids"), "objectives": raw_args.get("objectives")})
+        except ValidationError:
+            return None, "invalid_arguments"
+
+    robustness_request: RobustnessRequest | None = None
+    if view == "version_robustness":
+        robustness_payload: dict[str, Any] = {}
+        query_raw = raw_args.get("query")
+        if query_raw is not None:
+            if not isinstance(query_raw, str):
+                return None, "invalid_arguments"
+            if query_raw.strip():
+                try:
+                    parsed_query = json.loads(query_raw)
+                except json.JSONDecodeError:
+                    return None, "invalid_arguments"
+                if not isinstance(parsed_query, dict):
+                    return None, "invalid_arguments"
+                robustness_payload.update(parsed_query)
+        if "version_ids" in raw_args and "version_ids" not in robustness_payload:
+            robustness_payload["version_ids"] = raw_args.get("version_ids")
+        try:
+            robustness_request = RobustnessRequest.model_validate(robustness_payload)
+        except ValidationError:
+            return None, "invalid_arguments"
+
+    similarity_request: SimilarityRequest | None = None
+    if view == "version_similarity":
+        try:
+            similarity_request = SimilarityRequest.model_validate({
+                "reference_version_id": raw_args.get("reference_version_id"),
+                "candidate_version_id": raw_args.get("candidate_version_id"),
+                "tolerance": raw_args.get("tolerance", 0.1)})
+        except ValidationError:
+            return None, "invalid_arguments"
+
+    evidence_version_id: str | None = None
+    if view == "evidence_distance" and "version_id" in raw_args:
+        v_arg = raw_args["version_id"]
+        if v_arg is not None:
+            if not isinstance(v_arg, str) or not v_arg.strip():
+                return None, "invalid_arguments"
+            evidence_version_id = v_arg.strip()
+
+    lf_draft_id: str | None = None
+    lf_job_id: str | None = None
+    lf_max_points: int = 24
+    if view == "limiting_factors":
+        d_arg = raw_args.get("draft_id")
+        j_arg = raw_args.get("job_id")
+        if not isinstance(d_arg, str) or not d_arg.strip():
+            return None, "invalid_arguments"
+        if not isinstance(j_arg, str) or not j_arg.strip():
+            return None, "invalid_arguments"
+        lf_draft_id = d_arg.strip()
+        lf_job_id = j_arg.strip()
+        if "max_points" in raw_args and raw_args["max_points"] is not None:
+            mp_arg = raw_args["max_points"]
+            if isinstance(mp_arg, bool) or not isinstance(mp_arg, int):
+                return None, "invalid_arguments"
+            lf_max_points = max(2, min(100, mp_arg))
+
+    fp_draft_id: str | None = None
+    fp_run_id: str | None = None
+    if view in {"flowsheet_profiles", "balance_closure"}:
+        d_arg = raw_args.get("draft_id")
+        j_arg = raw_args.get("job_id")
+        if not isinstance(d_arg, str) or not d_arg.strip():
+            return None, "invalid_arguments"
+        if not isinstance(j_arg, str) or not j_arg.strip():
+            return None, "invalid_arguments"
+        fp_draft_id = d_arg.strip()
+        fp_run_id = j_arg.strip()
+
+    runtime_solver_kind: str | None = None
+    runtime_physics_key: str | None = None
+    runtime_target_size: float | None = None
+    if view == "runtime_estimate":
+        solver_arg = raw_args.get("solver_kind")
+        if not isinstance(solver_arg, str) or solver_arg not in SUPPORTED_SOLVER_KINDS:
+            return None, "invalid_arguments"
+        runtime_solver_kind = solver_arg
+        if "physics_key" in raw_args and raw_args["physics_key"] is not None:
+            pk_arg = raw_args["physics_key"]
+            if not isinstance(pk_arg, str):
+                return None, "invalid_arguments"
+            runtime_physics_key = pk_arg.strip() or None
+        if "target_size" in raw_args and raw_args["target_size"] is not None:
+            ts_arg = raw_args["target_size"]
+            if (
+                isinstance(ts_arg, bool)
+                or not isinstance(ts_arg, (int, float))
+                or not math.isfinite(float(ts_arg))
+                or float(ts_arg) <= 0.0
+            ):
+                return None, "invalid_arguments"
+            runtime_target_size = float(ts_arg)
+
+    elasticity_mode: str | None = None
+    elasticity_req: ElasticitySweepRequest | None = None
+    if view == "parameter_elasticity":
+        ref_arg = raw_args.get("node_ref")
+        if ref_arg is None or (isinstance(ref_arg, str) and not ref_arg.strip()):
+            elasticity_mode = "catalog"
+        else:
+            if not isinstance(ref_arg, str):
+                return None, "invalid_arguments"
+            card_id = ref_arg.strip()
+            query_arg = raw_args.get("query")
+            if not isinstance(query_arg, str) or not query_arg.strip():
+                return None, "invalid_arguments"
+            tokens = [part.strip() for part in query_arg.split(";") if part.strip()]
+            if not tokens:
+                return None, "invalid_arguments"
+            sweep_param = tokens[0]
+            limit_arg = raw_args.get("limit")
+            num_points = 5
+            if limit_arg is not None:
+                if isinstance(limit_arg, bool) or not isinstance(limit_arg, int):
+                    return None, "invalid_arguments"
+                num_points = max(3, min(15, limit_arg))
+            resolved_id = bench_cards.CARD_ALIASES.get(card_id, card_id)
+            card_obj = bench_cards.CARD_BY_ID.get(resolved_id)
+            option_names = {o.name for o in card_obj.options} if card_obj is not None else set()
+            min_factor = 0.5
+            max_factor = 2.0
+            base_inputs: dict[str, float] = {}
+            options: dict[str, str] = {}
+            try:
+                for token in tokens[1:]:
+                    if "=" not in token:
+                        return None, "invalid_arguments"
+                    key, val = (p.strip() for p in token.split("=", 1))
+                    if not key or not val:
+                        return None, "invalid_arguments"
+                    if key == "min_factor":
+                        min_factor = float(val)
+                    elif key == "max_factor":
+                        max_factor = float(val)
+                    elif key in option_names:
+                        options[key] = val
+                    else:
+                        base_inputs[key] = float(val)
+                elasticity_req = ElasticitySweepRequest(
+                    card_id=card_id,
+                    sweep_parameter=sweep_param,
+                    base_inputs=base_inputs,
+                    options=options,
+                    min_factor=min_factor,
+                    max_factor=max_factor,
+                    num_points=num_points,
+                )
+            except (ValueError, ValidationError):
+                return None, "invalid_arguments"
+            elasticity_mode = "sweep"
 
     home_str = str(Path.home())
 
@@ -944,10 +1485,375 @@ def dispatch_knowledge_read_tool(
             result = _handle_ai_jobs_recent(connection, target_workspace, raw_args)
         elif view == "table_counts":
             result = _handle_table_counts(connection, target_workspace)
+        elif view == "design_versions":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            result = _handle_design_versions(connection, resolved_proj, raw_args)
+        elif view == "kpi_preferences":
+            try:
+                resolved_proj = kpi_preferences.resolve_design_project_id(connection, target_workspace)
+            except kpi_preferences.DesignProjectNotFoundError:
+                return None, "not_found"
+            raw_limit = raw_args.get("limit")
+            limit = raw_limit if isinstance(raw_limit, int) else _VIEW_LIMIT_BOUNDS["kpi_preferences"][2]
+            curr = kpi_preferences.current(resolved_proj, connection=connection)
+            hist = kpi_preferences.history(resolved_proj, limit=limit, connection=connection)
+            result = {
+                "view": "kpi_preferences",
+                "workspace_id": target_workspace,
+                "project_id": resolved_proj,
+                "current": curr.model_dump(mode="json") if curr is not None else None,
+                "history": [item.model_dump(mode="json") for item in hist],
+                "count": len(hist),
+                "truncated": False,
+            }
+        elif view == "version_diff":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            assert isinstance(base_v_arg, str) and isinstance(target_v_arg, str)
+            base_v = base_v_arg.strip()
+            target_v = target_v_arg.strip()
+            b_check = connection.execute(
+                "SELECT id FROM design_project_versions WHERE id = ? AND project_id = ?",
+                (base_v, resolved_proj),
+            ).fetchone()
+            t_check = connection.execute(
+                "SELECT id FROM design_project_versions WHERE id = ? AND project_id = ?",
+                (target_v, resolved_proj),
+            ).fetchone()
+            if b_check is None or t_check is None:
+                return None, "not_found"
+            try:
+                diff_obj = diff_design_versions(connection, resolved_proj, base_v, target_v)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return None, "not_found"
+                return None, default_error
+            result = diff_obj.model_dump(mode="json")
+            result["view"] = "version_diff"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
+        elif view == "version_pareto":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            assert pareto_request is not None
+            try:
+                objectives_payload = (
+                    [o.model_dump() for o in pareto_request.objectives]
+                    if pareto_request.objectives is not None
+                    else None
+                )
+                result = pareto_for_project(connection, resolved_proj, pareto_request.version_ids, objectives_payload)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return None, "not_found"
+                return None, default_error
+            result["view"] = "version_pareto"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
+        elif view == "version_robustness":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            assert robustness_request is not None
+            try:
+                result = robustness_for_project(connection, resolved_proj, robustness_request)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return None, "not_found"
+                return None, "invalid_arguments" if exc.status_code == 422 else default_error
+            result["view"] = "version_robustness"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
+        elif view == "version_similarity":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            assert similarity_request is not None
+            try:
+                result = compare_versions(connection, resolved_proj, similarity_request)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return None, "not_found"
+                return None, "invalid_arguments" if exc.status_code == 422 else default_error
+            result["view"] = "version_similarity"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
+        elif view == "evidence_distance":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            try:
+                result = evidence_distance_for_version(connection, resolved_proj, evidence_version_id)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return None, "not_found"
+                return None, default_error
+            result["view"] = "evidence_distance"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
+        elif view == "fmea_checklist":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            try:
+                result = component_fmea_and_regulations(
+                    connection,
+                    resolved_proj,
+                    str(raw_args["version_id"]),
+                    str(fmea_ref),
+                )
+            except LookupError:
+                return None, "not_found"
+            except ValueError:
+                return None, "invalid_arguments"
+            result["view"] = "fmea_checklist"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
+        elif view == "regulation_impact":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            try:
+                result = regulation_impact(
+                    connection,
+                    resolved_proj,
+                    str(raw_args["version_id"]),
+                    requirement_id=fmea_ref,
+                    rule_text=_optional_str(raw_args.get("query")),
+                )
+            except LookupError:
+                return None, "not_found"
+            except ValueError:
+                return None, "invalid_arguments"
+            result["view"] = "regulation_impact"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
+        elif view == "limiting_factors":
+            assert lf_draft_id is not None and lf_job_id is not None
+            try:
+                input_payload = dynamic_jobs.read_input(target_workspace, lf_draft_id, lf_job_id)
+                manifest = dynamic_jobs.read_manifest(target_workspace, lf_draft_id, lf_job_id)
+                channels = [name for name in manifest.get("channels", {}) if name != "t_s"]
+                arrays = dynamic_jobs.read_full_channels(target_workspace, lf_draft_id, lf_job_id, channels)
+            except dynamic_jobs.DynamicJobError as exc:
+                if exc.status == 404:
+                    return None, "not_found"
+                if exc.status == 409 and exc.code == "RUN_NOT_SUCCEEDED":
+                    return None, "run_not_succeeded"
+                return None, default_error
+            result = limiting_factors.analyse_run(input_payload, arrays, max_points=lf_max_points)
+            result["view"] = "limiting_factors"
+            result["workspace_id"] = target_workspace
+            result["draft_id"] = lf_draft_id
+            result["job_id"] = lf_job_id
+            result["scenario_id"] = str(input_payload.get("scenario_id", ""))
+            result["truncated"] = False
+        elif view == "flowsheet_profiles":
+            assert fp_draft_id is not None and fp_run_id is not None
+            try:
+                result = segment_profiles.run_profiles(target_workspace, fp_draft_id, fp_run_id)
+            except draft.DraftError as exc:
+                if exc.status == 404:
+                    return None, "not_found"
+                return None, default_error
+            result["view"] = "flowsheet_profiles"
+            result["workspace_id"] = target_workspace
+            result["draft_id"] = fp_draft_id
+            result["job_id"] = fp_run_id
+            result["truncated"] = False
+        elif view == "balance_closure":
+            assert fp_draft_id is not None and fp_run_id is not None
+            try:
+                result = balance_closure.draft_run_balance_closure(target_workspace, fp_draft_id, fp_run_id)
+            except draft.DraftError as exc:
+                if exc.status != 404:
+                    return None, default_error
+                try:
+                    result = balance_closure.dynamic_run_balance_closure(target_workspace, fp_draft_id, fp_run_id)
+                except dynamic_jobs.DynamicJobError as dyn_exc:
+                    if dyn_exc.status == 404:
+                        return None, "not_found"
+                    if dyn_exc.status == 409 and dyn_exc.code == "RUN_NOT_SUCCEEDED":
+                        return None, "run_not_succeeded"
+                    return None, default_error
+            result["view"] = "balance_closure"
+            result["workspace_id"] = target_workspace
+            result["draft_id"] = fp_draft_id
+            result["job_id"] = fp_run_id
+            result["truncated"] = False
+        elif view == "site_delta":
+            site_draft_id = _optional_str(raw_args.get("draft_id"))
+            raw_query = _optional_str(raw_args.get("query"))
+            baseline_id: str | None = None
+            candidate_id: str | None = None
+            if raw_query is not None:
+                parsed: dict[str, str] = {}
+                for part in raw_query.split(";"):
+                    chunk = part.strip()
+                    if not chunk or "=" not in chunk:
+                        return None, "invalid_arguments"
+                    k, v = chunk.split("=", 1)
+                    parsed[k.strip()] = v.strip()
+                baseline_id = parsed.get("baseline") or None
+                candidate_id = parsed.get("candidate") or None
+                if not baseline_id or not candidate_id:
+                    return None, "invalid_arguments"
+            else:
+                try:
+                    listed = env_profiles.list_profiles(target_workspace)
+                except env_profiles.EnvironmentNotFound:
+                    return None, "not_found"
+                if len(listed) < 2:
+                    result = {
+                        "view": "site_delta",
+                        "workspace_id": target_workspace,
+                        "status": "refused",
+                        "code": "too_few_profiles",
+                        "reason": "At least two environment profiles are required to compare.",
+                        "truncated": False,
+                    }
+                else:
+                    candidate_id = str(listed[0]["profile_id"])
+                    baseline_id = str(listed[1]["profile_id"])
+            if baseline_id is not None and candidate_id is not None:
+                try:
+                    result = env_site_compare.compare_site_profiles(
+                        target_workspace,
+                        baseline_id,
+                        candidate_id,
+                        draft_id=site_draft_id,
+                    )
+                except HTTPException as exc:
+                    if exc.status_code == 422:
+                        detail = exc.detail.get("error") if isinstance(exc.detail, dict) else str(exc.detail)
+                        result = {
+                            "view": "site_delta",
+                            "workspace_id": target_workspace,
+                            "status": "refused",
+                            "code": "invalid_comparison",
+                            "reason": str(detail),
+                            "truncated": False,
+                        }
+                    elif exc.status_code == 404:
+                        return None, "not_found"
+                    else:
+                        return None, default_error
+                except env_profiles.EnvironmentNotFound:
+                    return None, "not_found"
+                except env_profiles.EnvironmentProfileError:
+                    return None, "invalid_arguments"
+                else:
+                    result["view"] = "site_delta"
+                    result["truncated"] = False
+        elif view == "change_impact":
+            assert node_ref is not None
+            try:
+                impact = preview_change_impact_from_connection(connection, target_workspace, node_ref)
+                result = impact.model_dump(mode="json")
+            except FlowsheetError as exc:
+                if exc.code in {"flowsheet_node_not_found", "flowsheet_workspace_not_found"}:
+                    return None, "node_not_found"
+                if exc.code == "flowsheet_ref_invalid":
+                    return None, "invalid_arguments"
+                return None, default_error
+            except FreshnessError:
+                return None, default_error
+        elif view == "upstream_levers":
+            assert node_ref is not None
+            try:
+                levers = find_upstream_levers_from_connection(connection, target_workspace, node_ref)
+                result = levers.model_dump(mode="json")
+            except FlowsheetError as exc:
+                if exc.code in {"flowsheet_node_not_found", "flowsheet_workspace_not_found"}:
+                    return None, "node_not_found"
+                if exc.code == "flowsheet_ref_invalid":
+                    return None, "invalid_arguments"
+                return None, default_error
+            except FreshnessError:
+                return None, default_error
+        elif view == "economics_summary":
+            try:
+                econ_resp = get_workspace_economics_response(connection, target_workspace)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return None, "not_found"
+                return None, default_error
+            except (OSError, ValueError):
+                # An unreadable or invalid model.json is a tool error, not a crash.
+                return None, default_error
+            result = econ_resp.evaluation.model_dump(mode="json")
+            result["view"] = "economics_summary"
+            result["workspace_id"] = target_workspace
+            result["updated_at"] = econ_resp.updated_at
+            result["truncated"] = False
+        elif view == "runtime_estimate":
+            assert runtime_solver_kind is not None
+            result = estimate_runtime(
+                connection,
+                target_workspace,
+                runtime_solver_kind,
+                physics_key=runtime_physics_key,
+                target_size=runtime_target_size,
+            )
+            result["view"] = "runtime_estimate"
+            result["truncated"] = False
+        elif view == "parameter_elasticity":
+            if elasticity_mode == "catalog":
+                result = {
+                    "view": "parameter_elasticity",
+                    "mode": "catalog",
+                    "workspace_id": target_workspace,
+                    "cards": list_sweepable_cards(),
+                    "truncated": False,
+                }
+            else:
+                assert elasticity_req is not None
+                try:
+                    sweep_resp = run_elasticity_sweep(target_workspace, elasticity_req)
+                except ValueError:
+                    return None, "invalid_arguments"
+                result = sweep_resp.model_dump(
+                    mode="json",
+                    exclude={"points": {"__all__": {"outputs", "output_units"}}},
+                )
+                result["view"] = "parameter_elasticity"
+                result["mode"] = "sweep"
+                result["workspace_id"] = target_workspace
+                result["truncated"] = False
+        elif view == "engineering_heuristics":
+            raw_limit = raw_args.get("limit", 5)
+            heuristics_limit = raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) else 5
+            heuristics_query = _optional_str(raw_args.get("query")) or ""
+            result = search_heuristics(
+                connection,
+                query=heuristics_query,
+                workspace_id=target_workspace,
+                limit=heuristics_limit,
+            )
+            result["view"] = "engineering_heuristics"
+            result["truncated"] = False
         else:
             return None, "unknown_view"
 
-    items_key = None if view == "table_counts" else ("ai_jobs" if view == "ai_jobs_recent" else view)
+    if view in {"table_counts", "economics_summary", "kpi_preferences", "version_diff", "version_pareto", "version_robustness",
+                "version_similarity", "evidence_distance", "fmea_checklist", "regulation_impact",
+                "limiting_factors", "runtime_estimate", "parameter_elasticity", "flowsheet_profiles",
+                "balance_closure", "site_delta"}:
+        items_key = None
+    elif view == "ai_jobs_recent":
+        items_key = "ai_jobs"
+    elif view == "change_impact":
+        items_key = "affected_nodes"
+    elif view == "upstream_levers":
+        items_key = "levers"
+    elif view == "engineering_heuristics":
+        items_key = "items"
+    else:
+        items_key = view
     raw_items = result.get(items_key, []) if items_key and isinstance(result, dict) else []
     scrubbed = _scrub_value(result, home_str)
 
@@ -970,6 +1876,10 @@ def dispatch_knowledge_read_tool(
                     withheld_count += 1
             scrubbed[items_key] = kept_items
             scrubbed["count"] = len(kept_items)
+            if items_key == "affected_nodes":
+                scrubbed["affected_count"] = len(kept_items)
+            elif items_key == "levers":
+                scrubbed["lever_count"] = len(kept_items)
             scrubbed["withheld_count"] = withheld_count
             scrubbed["egress_mode"] = mode
             if mode == CLOUD_IP_MODE_SANITIZED:
@@ -985,6 +1895,163 @@ def dispatch_knowledge_read_tool(
                     reason_code=reason_code,
                     workspace_id=target_workspace,
                 )
+        elif view in {"economics_summary", "evidence_distance", "limiting_factors", "runtime_estimate"}:
+            if view == "evidence_distance":
+                list_keys: tuple[str, ...] = ("units", "invalid_parameters")
+                text_keys: tuple[str, ...] = ("message", "version_label")
+            elif view == "limiting_factors":
+                list_keys = ("units", "skipped_units")
+                text_keys = ("headline", "scenario_id")
+            elif view == "runtime_estimate":
+                list_keys = ()
+                text_keys = ("message", "physics_key")
+            else:
+                list_keys = (
+                    "capex_breakdown",
+                    "opex_breakdown",
+                    "capex_hotspots",
+                    "opex_hotspots",
+                    "opex_subcategory_hotspots",
+                    "annualized_hotspots",
+                    "missing_items",
+                )
+                text_keys = ("headline", "hotspot_summary")
+            withheld_count = 0
+            for list_key in list_keys:
+                if not isinstance(scrubbed.get(list_key), list):
+                    continue
+                raw_list = result.get(list_key, []) if isinstance(result, dict) else []
+                kept_list = []
+                for raw_item, item in zip(raw_list, scrubbed[list_key], strict=True):
+                    if not isinstance(item, dict):
+                        kept_list.append(item)
+                        continue
+                    if mode == CLOUD_IP_MODE_NO_CLOUD and isinstance(raw_item, dict):
+                        raw_allowed, _, _ = sanitize_record(raw_item, mode)
+                        if not raw_allowed:
+                            withheld_count += 1
+                            continue
+                    allowed, out_item, _ = sanitize_record(item, mode)
+                    if allowed:
+                        kept_list.append(out_item)
+                    else:
+                        withheld_count += 1
+                scrubbed[list_key] = kept_list
+            for text_key in text_keys:
+                raw_text = result.get(text_key) if isinstance(result, dict) else None
+                cur_text = scrubbed.get(text_key)
+                if isinstance(cur_text, str):
+                    if mode == CLOUD_IP_MODE_NO_CLOUD and isinstance(raw_text, str):
+                        raw_ok, _, _ = sanitize_record({"text": raw_text}, mode)
+                        if not raw_ok:
+                            scrubbed[text_key] = "[REDACTED]"
+                            withheld_count += 1
+                            continue
+                    ok, out_rec, _ = sanitize_record({"text": cur_text}, mode)
+                    if ok:
+                        scrubbed[text_key] = out_rec.get("text", cur_text)
+                    else:
+                        scrubbed[text_key] = "[REDACTED]"
+                        withheld_count += 1
+            scrubbed["withheld_count"] = withheld_count
+            scrubbed["egress_mode"] = mode
+            if mode == CLOUD_IP_MODE_SANITIZED:
+                scrubbed["sanitized"] = True
+            if withheld_count > 0:
+                reason_code = (
+                    "egress_pack_blocked"
+                    if mode == CLOUD_IP_MODE_NO_CLOUD
+                    else "egress_sanitization_required"
+                )
+                log_cloud_boundary_event(
+                    tool_name="jarvis_knowledge_read",
+                    op=view,
+                    egress_mode=mode,
+                    withheld_count=withheld_count,
+                    reason_code=reason_code,
+                    workspace_id=target_workspace,
+                )
+        elif view == "version_diff":
+            diff_list_keys = (
+                "parameters_added",
+                "parameters_removed",
+                "parameters_changed",
+                "components_added",
+                "components_removed",
+                "components_changed",
+                "units_added",
+                "units_removed",
+                "unit_params_changed",
+                "results_added",
+                "results_removed",
+                "results_changed",
+                "validations_added",
+                "validations_removed",
+                "validations_changed",
+            )
+            withheld_count = 0
+            counts_obj = scrubbed.get("counts")
+            for list_key in diff_list_keys:
+                if not isinstance(scrubbed.get(list_key), list):
+                    continue
+                raw_list = result.get(list_key, []) if isinstance(result, dict) else []
+                kept_list = []
+                for raw_item, item in zip(raw_list, scrubbed[list_key], strict=True):
+                    is_str_item = isinstance(item, str)
+                    raw_rec = {"text": raw_item} if isinstance(raw_item, str) else raw_item
+                    rec = {"text": item} if is_str_item else item
+                    if not isinstance(rec, dict):
+                        kept_list.append(item)
+                        continue
+                    if mode == CLOUD_IP_MODE_NO_CLOUD and isinstance(raw_rec, dict):
+                        raw_allowed, _, _ = sanitize_record(raw_rec, mode)
+                        if not raw_allowed:
+                            withheld_count += 1
+                            continue
+                    allowed, out_item, _ = sanitize_record(rec, mode)
+                    if allowed:
+                        kept_list.append(out_item.get("text", item) if is_str_item else out_item)
+                    else:
+                        withheld_count += 1
+                scrubbed[list_key] = kept_list
+                if isinstance(counts_obj, dict) and list_key in counts_obj:
+                    counts_obj[list_key] = len(kept_list)
+            scrubbed["withheld_count"] = withheld_count
+            scrubbed["egress_mode"] = mode
+            if mode == CLOUD_IP_MODE_SANITIZED:
+                scrubbed["sanitized"] = True
+            if withheld_count > 0:
+                reason_code = (
+                    "egress_pack_blocked"
+                    if mode == CLOUD_IP_MODE_NO_CLOUD
+                    else "egress_sanitization_required"
+                )
+                log_cloud_boundary_event(
+                    tool_name="jarvis_knowledge_read",
+                    op=view,
+                    egress_mode=mode,
+                    withheld_count=withheld_count,
+                    reason_code=reason_code,
+                    workspace_id=target_workspace,
+                )
+        elif view in {"kpi_preferences", "fmea_checklist", "regulation_impact", "parameter_elasticity",
+                      "flowsheet_profiles", "balance_closure", "site_delta"}:
+            allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
+            if not allowed:
+                log_cloud_boundary_event(
+                    tool_name="jarvis_knowledge_read",
+                    op=view,
+                    egress_mode=mode,
+                    withheld_count=1,
+                    reason_code=record_reason or "egress_pack_blocked",
+                    workspace_id=target_workspace,
+                )
+                return None, record_reason or default_error
+            scrubbed = safe_result
+            scrubbed["withheld_count"] = 0
+            scrubbed["egress_mode"] = mode
+            if mode == CLOUD_IP_MODE_SANITIZED:
+                scrubbed["sanitized"] = True
         else:
             scrubbed["withheld_count"] = 0
             scrubbed["egress_mode"] = mode

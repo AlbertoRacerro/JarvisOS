@@ -410,4 +410,36 @@ assert.match(read("package.json"), /npm run test:173/);
 assert.match(charts, /import "uplot\/dist\/uPlot.min.css";/);
 // Draft patch refusals keep their backend code (decision 3): failureText reads DraftApiError as well as StudioApiError.
 assert.match(read(dir + "dynamicApi.ts"), /cause instanceof StudioApiError \|\| cause instanceof DraftApiError/);
+
+// Spec 396: residual analysis section and the paste parser.
+{
+  const ok = (text) => { const parsed = L.parseMeasuredRows(text); assert.equal(parsed.error, null, text); return parsed.rows; };
+  assert.deepEqual(ok("3600,0.5\n7200,0.6"), [{ t_s: 3600, value: 0.5 }, { t_s: 7200, value: 0.6 }]);
+  assert.deepEqual(ok("t_s;value\r\n3600;0.5\r\n\r\n7200;0,6\r\n"), [{ t_s: 3600, value: 0.5 }, { t_s: 7200, value: 0.6 }]);
+  assert.deepEqual(ok("time\tvalue\n1\t2\n3\t4"), [{ t_s: 1, value: 2 }, { t_s: 3, value: 4 }]);
+  assert.deepEqual(ok("1, 2\n 3 ,4e-1"), [{ t_s: 1, value: 2 }, { t_s: 3, value: 0.4 }]);
+  assert.deepEqual(ok(""), []);
+  for (const bad of ["1,2\nx,3", "1,2,3", "1;", "a,b\nc,d", "1,2\nt_s,value"]) assert.match(L.parseMeasuredRows(bad).error ?? "", /^Line \d+ is not/, bad);
+  assert.match(L.parseMeasuredRows(Array.from({ length: L.MAX_MEASURED_ROWS + 1 }, (_, i) => `${i},1`).join("\n")).error ?? "", /At most 20000 rows/);
+  const results = read(dir + "RunResultsView.tsx");
+  for (const text of ["Residui rispetto alle misure", ">Analizza<", "analyseResiduals", "parseMeasuredRows", "aria-label=\"Residual channel\"", "aria-label=\"Measured rows\"", "aria-label=\"UTC offset hours\"", "data-residual-message", "Residuals by driver"]) assert.ok(results.includes(text), text);
+  assert.match(results, /<details className="dyn-residuals"/);
+  assert.doesNotMatch(results, /<details className="dyn-residuals"[^>]*\bopen\b/);
+  assert.match(read(dir + "dynamicApi.ts"), /residual-analysis`, "POST"/);
+}
+// Spec 397: channel-specific noise lines and the collapsed discriminating-experiment section.
+{
+  assert.deepEqual(L.parseNoiseRows("PBR_X,0.02,0.05\nPBR_N,0").noise, { PBR_X: { abs: 0.02, rel: 0.05 }, PBR_N: { abs: 0 } });
+  assert.equal(L.parseNoiseRows("").error, null);
+  for (const bad of ["PBR_X", ",1", "PBR_X,-1", "PBR_X,1,", "PBR_X,1,1.1", "PBR_X,1\nPBR_X,2"]) {
+    assert.match(L.parseNoiseRows(bad).error ?? "", /^Line \d+/, bad);
+  }
+  const results = read(dir + "RunResultsView.tsx");
+  assert.ok(results.includes("Esperimento discriminante"));
+  assert.ok(results.includes("Trova la misura"));
+  assert.ok(results.includes("data-discriminating-message") && results.includes('aria-label="Measurement candidates"'));
+  assert.match(results, /<details className="dyn-discriminating"/);
+  assert.doesNotMatch(results, /<details className="dyn-discriminating"[^>]*\bopen\b/);
+  assert.match(read(dir + "dynamicApi.ts"), /hypotheses\/discriminate`, "POST"/);
+}
 console.log("173 Process dynamic studio frontend ok");

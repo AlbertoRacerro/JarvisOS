@@ -414,6 +414,26 @@ def test_host_start_fast_unload_and_fallback(tmp_path: Path, monkeypatch: pytest
     assert ctrl_fallback.last_switch_mode == "hostops"
 
 
+def test_host_start_fast_load_stays_loading_until_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loopback load still in progress reads as loading, not stopped, so no fallback starts (spec 415)."""
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    monkeypatch.setenv("JARVISOS_HOSTOPS_SPOOL", str(spool))
+    now = [1000.0]
+    ctrl = host_start.StrataRuntimeController(
+        probe_fn=lambda h, p, m: False,
+        load_fn=lambda h, p, m: True,
+        clock_fn=lambda: now[0],
+        timeout_s=600,
+    )
+    st = ctrl.start("test-model", "test.service", "127.0.0.1", 8080, "test-model", try_fast_load=True)
+    assert st.state == "loading"
+    now[0] += 120
+    assert ctrl.get_state("test-model", "127.0.0.1", 8080, "test-model").state == "loading"
+    now[0] += 600
+    assert ctrl.get_state("test-model", "127.0.0.1", 8080, "test-model").state == "failed"
+
+
 # ==============================================================================
 # 4. Sage & Supervisor: sage.py & supervisor.py tests
 # ==============================================================================

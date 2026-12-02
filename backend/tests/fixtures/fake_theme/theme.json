@@ -1,0 +1,8 @@
+{
+  "id": "synthetic-test-theme",
+  "name": "Synthetic Test Theme",
+  "version": "1.0.0",
+  "stylesheets": ["fake.css"],
+  "assets": [],
+  "presence_module": "presence.mjs"
+}

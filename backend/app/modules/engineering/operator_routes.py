@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Any
+import math
+from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.core.database import open_sqlite_connection
 from app.modules.ai.context_builder import canonical_digest
 from app.modules.engineering import bench_cards, bench_runs_view, case_verdicts, guided_flow
+from app.modules.engineering.elasticity_sweep import (
+    ElasticitySweepRequest,
+    ElasticitySweepResponse,
+    run_elasticity_sweep,
+)
 from app.modules.engineering.multifidelity import MultifidelityStudyRun, escalate_study
 from app.modules.engineering.operator_models import CapabilityRead, EscalationRequest, EvaluatorRead
 from app.modules.engineering.operator_service import (
@@ -26,6 +32,7 @@ from app.modules.engineering.operator_service import (
     write_once,
 )
 from app.modules.engineering.process_cad_handoff import ProcessDesignEnvelope, process_design_envelope
+from app.modules.engineering.runtime_estimator import estimate_runtime
 from app.modules.engineering.studies import StudyDefinition, StudyRun, run_study
 from app.modules.workspaces.service import get_workspace
 
@@ -209,6 +216,21 @@ def show_bench_run(workspace_id: str, run_id: str) -> dict[str, Any]:
     return _bench(bench_runs_view.show, workspace_id, run_id)
 
 
+@router.post("/bench/elasticity-sweep", response_model=ElasticitySweepResponse)
+def post_bench_elasticity_sweep(
+    workspace_id: str,
+    payload: ElasticitySweepRequest,
+    request: Request,
+) -> ElasticitySweepResponse:
+    _check_workspace(workspace_id)
+    try:
+        return run_elasticity_sweep(workspace_id, payload, registry=_registry(request))
+    except ValueError as exc:
+        message = str(exc)
+        code = message.split(":", 1)[0].strip() if ":" in message else "invalid_sweep_request"
+        raise HTTPException(422, detail={"code": code, "message": message}) from exc
+
+
 def _check_workspace(workspace_id: str) -> None:
     if not SAFE_ID.fullmatch(workspace_id) or get_workspace(workspace_id) is None:
         raise HTTPException(404, detail={"code": "workspace_not_found"})
@@ -332,5 +354,26 @@ def update_case_verdict(
     workspace_id: str, verdict_id: str, payload: case_verdicts.UpdateCaseVerdictRequest
 ) -> case_verdicts.CaseVerdictRead:
     return case_verdicts.update_verdict(workspace_id, verdict_id, payload)
+
+
+@router.get("/runtime-estimate")
+def get_runtime_estimate(
+    workspace_id: str,
+    solver_kind: Literal["cfd", "dynamic", "fem", "runner"],
+    physics_key: str | None = None,
+    target_size: float | None = Query(default=None, gt=0),
+) -> dict[str, Any]:
+    _check_workspace(workspace_id)
+    if target_size is not None and not math.isfinite(target_size):
+        raise HTTPException(422, detail={"code": "target_size_invalid", "message": "target_size must be finite."})
+    with open_sqlite_connection(read_only=True) as connection:
+        connection.execute("PRAGMA query_only = ON")
+        return estimate_runtime(
+            connection,
+            workspace_id,
+            solver_kind,
+            physics_key=physics_key,
+            target_size=target_size,
+        )
 
 

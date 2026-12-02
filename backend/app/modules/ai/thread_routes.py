@@ -389,6 +389,7 @@ def _llamacpp_route_availability(route: str, model_id: str) -> AIConversationRou
         model_loaded=bool(status.get("model_loaded")),
         qualified="unknown",
         reason_code=status.get("reason_code"),
+        active_model_id=status.get("model_id"),
         message=str(status.get("message", "llama.cpp availability is unknown.")),
     )
 

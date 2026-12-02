@@ -23,7 +23,7 @@ from app.modules.bluecad.cfd_pipe.contract import (
 
 _STRICT = ConfigDict(extra="forbid", allow_inf_nan=False)
 Tag = Annotated[str, Field(min_length=1, max_length=64)]
-Surface = Literal["process", "bluecad", "studio"]
+Surface = Literal["process", "bluecad", "studio", "versions"]
 
 
 # ---------------------------------------------------------------- surface context
@@ -50,7 +50,7 @@ class SurfaceBrief(BaseModel):
     """Bounded, owner-derived context for one turn. ``text`` is what a model sees."""
 
     model_config = _STRICT
-    surface: Literal["process", "bluecad", "studio", "none"]
+    surface: Literal["process", "bluecad", "studio", "versions", "none"]
     route_id: str
     workspace_id: str
     base_revision: str | None = None  # draft revision, or candidate id for BLUECAD
@@ -234,6 +234,22 @@ class StudioDraftAction(BaseModel):
     assumptions: str = Field(default="", max_length=20000)
 
 
+class KpiObjectiveInput(BaseModel):
+    model_config = _STRICT
+    kpi: str = Field(min_length=1, max_length=200)
+    sense: str = Field(max_length=32)
+    weight: float = Field(default=1.0)
+
+
+class SetKpiPreferences(BaseModel):
+    """Validated KPI preferences update for a Design project's versions surface."""
+
+    model_config = _STRICT
+    op: Literal["set_kpi_preferences"]
+    objectives: list[KpiObjectiveInput] = Field(max_length=200)
+    note: str | None = Field(default=None, max_length=200)
+
+
 # ---------------------------------------------------------------- requests and outcomes
 class ActionRequest(BaseModel):
     """One atomic request: all actions apply together at ``base_revision`` or none do."""
@@ -242,7 +258,7 @@ class ActionRequest(BaseModel):
     surface: Surface
     base_revision: str = Field(min_length=1, max_length=128)  # draft revision or candidate id
     draft_id: str | None = Field(default=None, max_length=64)  # disambiguates identical revision hashes
-    actions: list[ProcessAction | BluecadAction | StudioDraftAction] = Field(min_length=1, max_length=8)
+    actions: list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences] = Field(min_length=1, max_length=8)
     rationale: str | None = Field(default=None, max_length=600)
 
     @model_validator(mode="after")
@@ -257,11 +273,16 @@ class ActionRequest(BaseModel):
             if action.mode == "update" and not self.draft_id:
                 raise ValueError("Studio update needs draft_id.")
             return self
+        if self.surface == "versions":
+            if len(self.actions) != 1 or not isinstance(self.actions[0], SetKpiPreferences):
+                raise ValueError("A Versions request contains exactly one set_kpi_preferences action.")
+            return self
         if any(action.op == "set_cfd_study_template" for action in self.actions) and (
                 self.surface != "process" or len(self.actions) != 1):
             raise ValueError("set_cfd_study_template must be the only action in a Process request.")
         expected_bluecad = self.surface == "bluecad"
-        if any((action.op in bluecad_ops) != expected_bluecad or action.op == "studio_draft" for action in self.actions):
+        if any((action.op in bluecad_ops) != expected_bluecad or action.op in {"studio_draft", "set_kpi_preferences"}
+               for action in self.actions):
             raise ValueError(f"All actions must match the {self.surface} surface.")
         return self
 

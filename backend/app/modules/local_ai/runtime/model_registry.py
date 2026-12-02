@@ -135,12 +135,16 @@ def determine_fallback(entries: list[ModelEntry]) -> tuple[bool, ModelEntry | No
 
 
 def _ensure_fallback_started(owner: Any, fallback: ModelEntry, entries: list[ModelEntry]) -> None:
+    seen = owner.active_model_id
+    strata_ctrl: Any = None
     target = _configured_model_entry(entries)
     if target and target.runtime == "strata":
         from app.modules.local_ai.runtime.host_start import get_strata_controller, is_loopback_port_silent
 
         strata_ctrl = get_strata_controller()
         port = target.port or 8080
+        if strata_ctrl.get_state(target.id, target.host, port, target.served_model or "").state != "failed":
+            return
         port_silent = (
             strata_ctrl.is_port_silent(target.host, port)
             if hasattr(strata_ctrl, "is_port_silent")
@@ -150,23 +154,42 @@ def _ensure_fallback_started(owner: Any, fallback: ModelEntry, entries: list[Mod
             return
     default_entry = next((e for e in entries if e.qualification == "default"), fallback)
     cfg = config_for_entry(fallback)
-    if owner.active_model_id != fallback.id:
-        owner.active_model_id = fallback.id
-        owner.default_model_id = default_entry.id
-        owner.config = cfg
-        if llama_cpp_runtime_config().manage:
-            owner.start()
-    elif llama_cpp_runtime_config().manage:
-        status = owner.status() if hasattr(owner, "status") else {}
-        if not status.get("runtime_reachable") and not status.get("model_loaded"):
+    lock = getattr(owner, "_lock", None)
+    if lock is not None and not lock.acquire(blocking=False):
+        return
+    try:
+        if owner.active_model_id != seen:
+            return
+        # An activation may have restarted the same Strata model since the unlocked checks above.
+        cached_state = getattr(strata_ctrl, "cached_state", None)
+        if target and cached_state is not None and cached_state(target.id) not in (None, "failed"):
+            return
+        if owner.active_model_id != fallback.id:
+            owner.active_model_id = fallback.id
+            owner.default_model_id = default_entry.id
             owner.config = cfg
-            owner.start()
+            owner._automatic_fallback_id = fallback.id
+            if llama_cpp_runtime_config().manage:
+                owner.start()
+        elif llama_cpp_runtime_config().manage:
+            status = owner.status() if hasattr(owner, "status") else {}
+            if not status.get("runtime_reachable") and not status.get("model_loaded"):
+                owner.config = cfg
+                owner.start()
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 def determine_initial_model(entries: list[ModelEntry]) -> ModelEntry | None:
+    return initial_model_selection(entries)[0]
+
+
+def initial_model_selection(entries: list[ModelEntry]) -> tuple[ModelEntry | None, bool]:
+    """Return the initial model and whether it is an automatic fallback for a failed Strata start."""
     target = _configured_model_entry(entries)
     if target is None:
-        return None
+        return None, False
 
     # Without JARVISOS_HOSTOPS_SPOOL behaviour is exactly as today for llama_cpp-only registries;
     # with a strata default and no spool, start the llama_cpp entry.
@@ -178,14 +201,14 @@ def determine_initial_model(entries: list[ModelEntry]) -> ModelEntry | None:
             None,
         )
         if llama_entry is not None:
-            return llama_entry
+            return llama_entry, False
 
     if target.runtime == "strata":
         fallback_active, fallback, _ = determine_fallback(entries)
         if fallback_active and fallback:
-            return fallback
+            return fallback, True
 
-    return target
+    return target, False
 
 
 def _host_startable(entry: ModelEntry) -> bool:
@@ -373,6 +396,35 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
         raise HTTPException(status_code=503, detail="Local model registry is invalid.") from exc
 
 
+def _recover_configured_strata(owner: Any, entries: list[ModelEntry]) -> None:
+    from app.modules.local_ai.runtime.host_start import get_strata_controller
+
+    fallback_id = getattr(owner, "_automatic_fallback_id", None)
+    if not fallback_id or owner.active_model_id != fallback_id:
+        return
+    target = _configured_model_entry(entries)
+    fallback = find_fallback_llama_entry(entries)
+    if not target or target.runtime != "strata" or not fallback or fallback_id != fallback.id:
+        return
+    # Probe outside the owner lock so status reads never queue behind it.
+    if not get_strata_controller().probe(target.host, target.port or 8080, target.served_model or ""):
+        return
+    lock = getattr(owner, "_lock", None)
+    if lock is not None and not lock.acquire(blocking=False):
+        return
+    try:
+        if getattr(owner, "_automatic_fallback_id", None) != fallback_id or owner.active_model_id != fallback_id:
+            return
+        # Set the identity before stop(), whose status snapshot re-enters this read path.
+        owner.active_model_id = target.id
+        owner._automatic_fallback_id = None
+        if llama_cpp_runtime_config().manage:
+            owner.stop()
+    finally:
+        if lock is not None:
+            lock.release()
+
+
 def get_active_model_entry() -> ModelEntry | None:
     try:
         entries, present = read_registry()
@@ -381,6 +433,7 @@ def get_active_model_entry() -> ModelEntry | None:
     if not present or not entries:
         return None
     owner = get_llama_cpp_runtime_owner()
+    _recover_configured_strata(owner, entries)
     active_id = owner.active_model_id
     if active_id:
         entry = next((e for e in entries if e.id == active_id), None)
@@ -389,12 +442,14 @@ def get_active_model_entry() -> ModelEntry | None:
                 fallback_active, fallback, _ = determine_fallback(entries)
                 if fallback_active and fallback:
                     _ensure_fallback_started(owner, fallback, entries)
-                    return fallback
+                    if owner.active_model_id == fallback.id:
+                        return fallback
             return entry
     fallback_active, fallback, _ = determine_fallback(entries)
     if fallback_active and fallback:
         _ensure_fallback_started(owner, fallback, entries)
-        return fallback
+        if owner.active_model_id == fallback.id:
+            return fallback
     return determine_initial_model(entries)
 
 
@@ -405,6 +460,7 @@ def list_models() -> dict[str, Any]:
     owner = get_llama_cpp_runtime_owner()
     if not present:
         return {"registry_present": False, "models": [], "active_id": None}
+    _recover_configured_strata(owner, entries)
     target = _configured_model_entry(entries)
     fallback_active, fallback, fallback_reason = determine_fallback(entries)
     fallback_from_id = target.id if (fallback_active and target) else None
@@ -412,7 +468,9 @@ def list_models() -> dict[str, Any]:
     active_id: str | None
     if fallback_active and fallback:
         _ensure_fallback_started(owner, fallback, entries)
-        active_id = fallback.id
+        active_id = owner.active_model_id or (target.id if target else None)
+        if active_id != fallback.id:
+            fallback_active, fallback_from_id, fallback_reason = False, None, None
     else:
         initial = determine_initial_model(entries)
         active_id = owner.active_model_id or (initial.id if initial else None)
@@ -556,6 +614,7 @@ def activate_model(
                 try_fast_load=try_fast_switch,
             )
             owner.active_model_id = entry.id
+            owner._automatic_fallback_id = None
             if persist_choice:
                 save_model_choice(entry.id)
             return owner.status()
@@ -596,6 +655,7 @@ def activate_model(
         if current_entry and current_entry.runtime == "strata":
             # Strata is stopped; the owner refuses to spawn llama-server while a Strata entry is active.
             owner.active_model_id = entry.id
+        owner._automatic_fallback_id = None
         result = owner.switch_model(config_for_entry(entry), entry.id, default.id)
         if persist_choice:
             save_model_choice(entry.id)

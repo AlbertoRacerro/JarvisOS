@@ -262,8 +262,10 @@ export type ProviderQuotaWindow = Readonly<{
   id: string;
   label: string | null;
   kind: "five_hour" | "weekly" | "frontier" | "pool";
-  used_percent: number;
-  remaining_percent: number;
+  used_percent: number | null;
+  remaining_percent: number | null;
+  last_used_percent?: number | null;
+  last_as_of?: string | null;
   resets_at: string | null;
   exhausted: boolean;
   stale: boolean;
@@ -273,7 +275,7 @@ export type ProviderQuota = Readonly<{
   provider: "claude" | "codex" | "antigravity" | "copilot";
   label: string;
   source: string | null;
-  status: "ok" | "unavailable" | "unauthenticated";
+  status: "ok" | "unavailable" | "unauthenticated" | "waiting_renewal";
   reason?: string;
   last_error?: string;
   as_of?: string | null;
@@ -335,4 +337,51 @@ export function readActivity(): Promise<import("./generated/activity").ActivityR
 
 export function readActivityDetail(key: string): Promise<import("./generated/activity").ActivityDetailRead> {
   return requestJson(`/api/coding/activity/detail?${query({ key })}`);
+}
+
+export type CapabilityProvenanceSpec = Readonly<{
+  spec_id: string;
+  status: string;
+  prs: readonly number[];
+  title: string;
+  dependencies: readonly string[];
+  description: string;
+  spec_path: string | null;
+}>;
+
+export type CapabilityProvenanceMatch = Readonly<{
+  path: string;
+  line: number;
+  excerpt: string;
+  kind: string;
+}>;
+
+export type CapabilityProvenanceCommit = Readonly<{
+  sha: string;
+  short_sha: string;
+  date: string;
+  subject: string;
+  pr_numbers: readonly number[];
+}>;
+
+export type CapabilityProvenanceResult = Readonly<{
+  query: string;
+  limit: number;
+  verdict:
+    | "present_and_registered"
+    | "present_in_code_not_ui_registered"
+    | "ui_only"
+    | "spec_only_not_implemented"
+    | "not_found";
+  summary: string;
+  specs: readonly CapabilityProvenanceSpec[];
+  ui_matches: readonly CapabilityProvenanceMatch[];
+  backend_matches: readonly CapabilityProvenanceMatch[];
+  git_status: "available" | "unavailable";
+  commits: readonly CapabilityProvenanceCommit[];
+  last_change: CapabilityProvenanceCommit | null;
+}>;
+
+export function readCapabilityProvenance(q: string, limit = 10): Promise<CapabilityProvenanceResult> {
+  return requestJson(`/api/coding/capability-provenance?${query({ query: q, limit })}`);
 }

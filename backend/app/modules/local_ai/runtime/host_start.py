@@ -211,6 +211,7 @@ class StrataModelState:
     last_request_id: str | None = None
     last_action: str | None = None
     last_request_time: float | None = None
+    last_error: str | None = None
 
 
 class StrataRuntimeController:
@@ -243,6 +244,11 @@ class StrataRuntimeController:
         self.last_start_dispatch_s: float = 0.0
         self.last_switch_mode: str = "hostops"
 
+    def cached_state(self, model_id: str) -> str | None:
+        """Last known state without probing; cheap enough to read under the runtime owner lock."""
+        st = self._states.get(model_id)
+        return st.state if st is not None else None
+
     def probe(self, host: str, port: int, served_model: str) -> bool:
         return self._probe_fn(host, port, served_model)
 
@@ -261,6 +267,7 @@ class StrataRuntimeController:
         if ready:
             st.state = "ready"
             st.reason = None
+            st.last_error = None
             st.last_action = None
             st.last_request_time = None
             st.last_request_id = None
@@ -271,21 +278,32 @@ class StrataRuntimeController:
         if spool is None:
             return StrataModelState(state="requires host start", reason="This model requires host start.")
 
-        if st.last_action == "start" and st.last_request_time is not None:
+        if st.last_action in ("start", "load") and st.last_request_time is not None:
             elapsed = int(self._clock_fn() - st.last_request_time)
             st.elapsed_seconds = max(0, elapsed)
             if st.last_request_id:
                 receipt = check_receipt(spool, st.last_request_id)
                 if receipt is not None:
                     outcome, err = receipt
-                    if outcome != "ok":
+                    if outcome == "refused":
+                        st.state = "stopped"
+                        st.last_error = err or "Host operation refused"
+                        st.reason = err or "Host operation refused"
+                        st.last_action = None
+                        st.last_request_time = None
+                        return st
+                    if outcome not in ("ok", "timeout"):
                         st.state = "failed"
+                        st.last_error = err or f"Host operation failed ({outcome})"
                         st.reason = err or f"Host operation failed ({outcome})"
+                        st.last_action = None
+                        st.last_request_time = None
                         return st
 
             if elapsed > self._timeout_s:
                 st.state = "failed"
                 st.reason = "Model startup timed out."
+                st.last_error = "Model startup timed out."
                 return st
 
             st.state = "loading"
@@ -312,6 +330,7 @@ class StrataRuntimeController:
         if self._probe_fn(host, port, served_model):
             st.state = "ready"
             st.reason = None
+            st.last_error = None
             self.last_start_dispatch_s = 0.0
             return st
 
@@ -320,6 +339,7 @@ class StrataRuntimeController:
             st.last_action = "load"
             st.last_request_time = self._clock_fn()
             st.last_request_id = None
+            st.last_error = None
             if self._probe_fn(host, port, served_model):
                 st.state = "ready"
                 st.reason = None
@@ -346,6 +366,26 @@ class StrataRuntimeController:
         st.reason = "Strata is loading the model (0s elapsed)."
         self.last_start_dispatch_s = round(self._clock_fn() - t_start, 3)
         self.last_switch_mode = "hostops"
+        st.last_error = None
+
+        receipt = check_receipt(spool, req_id)
+        if receipt is not None:
+            outcome, err = receipt
+            if outcome == "refused":
+                st.state = "stopped"
+                st.last_error = err or "Host operation refused"
+                st.reason = err or "Host operation refused"
+                st.last_action = None
+                st.last_request_time = None
+                return st
+            if outcome not in ("ok", "timeout"):
+                st.state = "failed"
+                st.last_error = err or f"Host operation failed ({outcome})"
+                st.reason = err or f"Host operation failed ({outcome})"
+                st.last_action = None
+                st.last_request_time = None
+                return st
+
         return st
 
     def stop(
@@ -395,6 +435,7 @@ class StrataRuntimeController:
             receipt = check_receipt(spool, req_id)
             if receipt is not None and receipt[0] != "ok":
                 st.state = "failed"
+                st.last_error = receipt[1] or f"Host operation failed ({receipt[0]})"
                 st.reason = receipt[1] or f"Host operation failed ({receipt[0]})"
                 return st
             if receipt is not None and not self._probe_fn(host, port, served_model):

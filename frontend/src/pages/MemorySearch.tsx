@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listWorkspaces, type Workspace } from "../api/client";
+import HeuristicsLibrary from "../components/memory/HeuristicsLibrary";
 import {
   getRegisteredFolder,
   refreshFolder,
@@ -409,6 +410,8 @@ export default function MemorySearch({ workspaceId, onWorkspaceChange }: Props) 
           </div>
         )}
       </section>
+
+      <HeuristicsLibrary workspaceId={activeWorkspaceId} />
 
       {/* Results or Empty State */}
       <div className="memory-search__results">

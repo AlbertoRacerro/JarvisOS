@@ -1,4 +1,4 @@
-purpose = "Process engineering on selected upstream owners (CoolProp, fluids/ht, SUNDIALS, DWSIM): process drafts and editor, steady-state and dynamic engines, culture and PBR units, results views."
+purpose = "Process engineering on selected upstream owners (CoolProp, fluids/ht, SUNDIALS, DWSIM): process drafts and editor, steady-state and dynamic engines, deterministic mass/species/elemental/energy balance closure checks, residual analysis of run channels against measured values, ranking of the measurement that best separates competing runs, limiting-factor map over dynamic PBR runs, dimensionless groups and scale similarity of tubular units, culture and PBR units, results views."
 status = "live"
-entrypoints = ["/workspaces/{id}/process", "draft.py", "dynamic_engine.py"]
+entrypoints = ["/workspaces/{id}/process", "balance_closure.py", "draft.py", "dynamic_engine.py", "limiting_factors.py", "segment_profiles.py", "similarity.py", "standard_sizes.py"]
 owner = "maintainer"

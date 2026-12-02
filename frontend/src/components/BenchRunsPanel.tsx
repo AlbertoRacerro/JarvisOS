@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import NumericInput from "./ui/NumericInput";
 import {
-  compareBenchRuns, createBenchRun, getBenchRun, listBenchCards, listBenchRuns,
-  type BenchCard, type BenchCompare, type BenchRunDetail, type BenchRunList, type BenchRunRow, type BenchVerdict
+  compareBenchRuns, createBenchRun, getBenchRun, listBenchCards, listBenchRuns, runElasticitySweep,
+  type BenchCard, type BenchCompare, type BenchRunDetail, type BenchRunList, type BenchRunRow, type BenchVerdict,
+  type ElasticitySweepResponse,
 } from "../api/benchRuns";
 
 // Spec 299: bench results. Spec 315: the form starts a correlation-card run; nothing here edits or deletes a run.
@@ -23,12 +24,21 @@ const EVALUATOR_NAMES: Record<string, string> = {
   "bluecad.mesh": "Mesh BlueCAD",
   "bluecad.fem": "Struttura statica (FEM)",
   "fluids.pipe_pressure_drop": "Perdita di carico in tubo",
+  "fluids.standard_pipe_size": "Diametro commerciale più vicino",
+  "pumps.operating_point": "Punto di lavoro della pompa",
   "ht.internal_convection": "Convezione interna",
   "coolprop.pure_fluid_properties": "Proprietà di fluido puro",
   "bioprocess.tube_oxygen_buildup": "Accumulo di ossigeno in tubo",
   "retrieval.eval": "Qualità del recupero documentale"
 };
 const RUN_STATUS_LABELS: Record<string, string> = { succeeded: "riuscita", failed: "fallita" };
+const MONOTONIC_LABELS: Record<string, string> = {
+  increasing: "crescente",
+  decreasing: "decrescente",
+  constant: "costante",
+  non_monotonic: "non monotono",
+  insufficient: "insufficiente",
+};
 const KNOWN_VERDICTS = new Set(Object.keys(VERDICT_LABELS));
 
 export const evaluatorName = (id: string): string => EVALUATOR_NAMES[id] ?? id;
@@ -130,6 +140,13 @@ export default function BenchRunsPanel({ workspaceId }: Readonly<{ workspaceId: 
   const [inputs, setInputs] = useState<Record<string, number>>({});
   const [options, setOptions] = useState<Record<string, string>>({});
   const [running, setRunning] = useState(false);
+  const [sweepParam, setSweepParam] = useState("");
+  const [minFactor, setMinFactor] = useState(0.5);
+  const [maxFactor, setMaxFactor] = useState(2.0);
+  const [numPoints, setNumPoints] = useState(5);
+  const [sweeping, setSweeping] = useState(false);
+  const [sweepError, setSweepError] = useState<string | null>(null);
+  const [sweepResult, setSweepResult] = useState<ElasticitySweepResponse | null>(null);
 
   const selectedCard = cards.find((card) => card.card_id === cardId) ?? null;
 
@@ -138,6 +155,9 @@ export default function BenchRunsPanel({ workspaceId }: Readonly<{ workspaceId: 
     setCardId(nextId);
     setInputs(Object.fromEntries((card?.fields ?? []).map((field) => [field.name, field.default])));
     setOptions(Object.fromEntries((card?.options ?? []).map((option) => [option.name, option.default])));
+    setSweepParam(card?.fields[0]?.name ?? "");
+    setSweepResult(null);
+    setSweepError(null);
   };
 
   const load = useCallback(() => {
@@ -148,6 +168,7 @@ export default function BenchRunsPanel({ workspaceId }: Readonly<{ workspaceId: 
   useEffect(() => {
     setList(null); setSelected(null); setDetail(null); setMarked([]); setCompare(null); setError(null);
     setCards([]); setCardId(""); setInputs({}); setOptions({});
+    setSweepParam(""); setSweepResult(null); setSweepError(null);
     load();
     if (workspaceId) {
       listBenchCards(workspaceId).then((catalog) => {
@@ -157,6 +178,7 @@ export default function BenchRunsPanel({ workspaceId }: Readonly<{ workspaceId: 
           setCardId(first.card_id);
           setInputs(Object.fromEntries(first.fields.map((field) => [field.name, field.default])));
           setOptions(Object.fromEntries(first.options.map((option) => [option.name, option.default])));
+          setSweepParam(first.fields[0]?.name ?? "");
         }
       }).catch(() => setError("Catalogo delle schede non disponibile."));
     }
@@ -187,6 +209,25 @@ export default function BenchRunsPanel({ workspaceId }: Readonly<{ workspaceId: 
       .catch((err: unknown) => setError(err instanceof Error ? err.message : "Esecuzione non riuscita."))
       .finally(() => setRunning(false));
   };
+  const executeSweep = () => {
+    if (!workspaceId || !selectedCard || !sweepParam) return;
+    setSweeping(true); setSweepError(null);
+    runElasticitySweep(workspaceId, {
+      card_id: selectedCard.card_id,
+      sweep_parameter: sweepParam,
+      base_inputs: inputs,
+      options,
+      min_factor: minFactor,
+      max_factor: maxFactor,
+      num_points: Math.round(numPoints),
+    })
+      .then(setSweepResult)
+      .catch((err: unknown) => {
+        setSweepResult(null);
+        setSweepError(err instanceof Error ? err.message : "Analisi di elasticità non riuscita.");
+      })
+      .finally(() => setSweeping(false));
+  };
 
   return <section className="bench-panel" aria-label={BENCH_TITLE}>
     <header><h2>{BENCH_TITLE}</h2><button type="button" onClick={load}>Aggiorna</button></header>
@@ -215,6 +256,55 @@ export default function BenchRunsPanel({ workspaceId }: Readonly<{ workspaceId: 
               </select>
             </label>)}
           <button type="submit" disabled={running}>{running ? "Esecuzione…" : "Esegui"}</button>
+          <details className="bench-elasticity">
+            <summary>Analisi di elasticità</summary>
+            <div className="bench-elasticity__controls">
+              <label>Parametro da variare
+                <select value={sweepParam} onChange={(event) => setSweepParam(event.target.value)}>
+                  {selectedCard.fields.map((field) =>
+                    <option key={field.name} value={field.name}>{field.label} ({field.name})</option>)}
+                </select>
+              </label>
+              <label>Fattore min
+                <NumericInput value={minFactor} onValueChange={(value) => setMinFactor(Number(value))} />
+              </label>
+              <label>Fattore max
+                <NumericInput value={maxFactor} onValueChange={(value) => setMaxFactor(Number(value))} />
+              </label>
+              <label>Punti
+                <NumericInput value={numPoints} onValueChange={(value) => setNumPoints(Number(value))} />
+              </label>
+              <button type="button" disabled={sweeping || !sweepParam} onClick={executeSweep}>
+                {sweeping ? "Calcolo…" : "Calcola elasticità"}
+              </button>
+            </div>
+            {sweepError ? <p role="alert">{sweepError}</p> : null}
+            {sweepResult ? <div className="bench-elasticity__results">
+              <p>{sweepResult.min_factor_headline}</p>
+              <p>{sweepResult.max_factor_headline}</p>
+              {sweepResult.failed_point_count > 0
+                ? <p className="bench-note" role="status">Attenzione: {sweepResult.failed_point_count} punti su {sweepResult.point_count} non utilizzabili o falliti, esclusi dal calcolo dell'elasticità.</p>
+                : null}
+              <table className="bench-elasticity-table">
+                <thead><tr>
+                  <th scope="col">Output</th>
+                  <th scope="col">Base</th>
+                  <th scope="col">Elasticità</th>
+                  <th scope="col">A ×min</th>
+                  <th scope="col">A ×max</th>
+                  <th scope="col">Andamento</th>
+                </tr></thead>
+                <tbody>{sweepResult.elasticities.map((row) => <tr key={row.output_name}>
+                  <td>{row.output_name}</td>
+                  <td>{row.baseline_value.toPrecision(4)} {row.unit}</td>
+                  <td>{row.local_elasticity !== null ? row.local_elasticity.toFixed(2) : "n/d"}</td>
+                  <td>{row.at_min_factor.scaling_label}</td>
+                  <td>{row.at_max_factor.scaling_label}</td>
+                  <td>{MONOTONIC_LABELS[row.monotonic] ?? row.monotonic}</td>
+                </tr>)}</tbody>
+              </table>
+            </div> : null}
+          </details>
         </> : null}
       </form> : <p>Caricamento delle schede…</p>}
     </section>

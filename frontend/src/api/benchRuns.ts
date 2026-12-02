@@ -34,6 +34,78 @@ export type BenchCard = {
 };
 export type BenchCardCatalog = { cards: BenchCard[] };
 export type CreateBenchRunPayload = { card_id: string; inputs: Record<string, number>; options: Record<string, string> };
+export type ElasticitySweepPayload = {
+  card_id: string;
+  sweep_parameter: string;
+  base_inputs: Record<string, number>;
+  options: Record<string, string>;
+  min_factor: number;
+  max_factor: number;
+  num_points: number;
+};
+export type ElasticityScalingSummary = {
+  value: number | null;
+  ratio: number | null;
+  scaling_label: string;
+};
+export type OutputElasticity = {
+  output_name: string;
+  unit: string;
+  baseline_value: number;
+  local_elasticity: number | null;
+  method: "log_log" | "normalized_slope" | "unavailable";
+  at_min_factor: ElasticityScalingSummary;
+  at_max_factor: ElasticityScalingSummary;
+  monotonic: "increasing" | "decreasing" | "constant" | "non_monotonic" | "insufficient";
+};
+export type SweepPointResult = {
+  factor: number;
+  parameter_value: number;
+  is_baseline: boolean;
+  status: string;
+  verdict: BenchVerdict;
+  usable: boolean;
+  outputs: Record<string, number>;
+  output_units: Record<string, string>;
+  error: string | null;
+};
+export type ElasticitySweepResponse = {
+  card_id: string;
+  card_title: string;
+  evaluator_id: string;
+  sweep_parameter: string;
+  sweep_parameter_label: string;
+  sweep_parameter_unit: string;
+  baseline_value: number;
+  min_factor: number;
+  max_factor: number;
+  point_count: number;
+  usable_point_count: number;
+  failed_point_count: number;
+  min_factor_headline: string;
+  max_factor_headline: string;
+  elasticities: OutputElasticity[];
+  points: SweepPointResult[];
+};
+export type RuntimeSolverKind = "cfd" | "dynamic" | "fem" | "runner";
+export type RuntimeSchedulingHint = "interactive" | "short_background" | "overnight";
+export type RuntimeEstimateResult = {
+  workspace_id: string;
+  solver_kind: RuntimeSolverKind;
+  physics_key: string | null;
+  target_size: number | null;
+  status: "ok" | "insufficient_data";
+  sample_count: number;
+  method: "power_law_scaling" | "linear_scaling" | "median" | "none";
+  estimated_seconds: number | null;
+  low_seconds: number | null;
+  high_seconds: number | null;
+  formatted: string | null;
+  scheduling_hint: RuntimeSchedulingHint | null;
+  extrapolated: boolean;
+  exponent: number | null;
+  message: string;
+};
 
 async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`);
@@ -70,5 +142,36 @@ export function createBenchRun(workspaceId: string, payload: CreateBenchRunPaylo
       throw new Error(body?.detail?.message ?? body?.detail?.code ?? `Richiesta non riuscita (${response.status})`);
     }
     return response.json() as Promise<BenchRunDetail>;
+  });
+}
+
+export function getRuntimeEstimate(
+  workspaceId: string,
+  params: { solver_kind: RuntimeSolverKind; physics_key?: string; target_size?: number },
+): Promise<RuntimeEstimateResult> {
+  const query = new URLSearchParams({ solver_kind: params.solver_kind });
+  if (params.physics_key && params.physics_key.trim()) {
+    query.set("physics_key", params.physics_key.trim());
+  }
+  if (params.target_size !== undefined && Number.isFinite(params.target_size) && params.target_size > 0) {
+    query.set("target_size", String(params.target_size));
+  }
+  return getJson(`/workspaces/${encodeURIComponent(workspaceId)}/engineering/runtime-estimate?${query.toString()}`);
+}
+
+export function runElasticitySweep(
+  workspaceId: string,
+  payload: ElasticitySweepPayload,
+): Promise<ElasticitySweepResponse> {
+  return fetch(`${API_BASE_URL}${base(workspaceId)}/elasticity-sweep`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  }).then(async (response) => {
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(body?.detail?.message ?? body?.detail?.code ?? `Richiesta non riuscita (${response.status})`);
+    }
+    return response.json() as Promise<ElasticitySweepResponse>;
   });
 }

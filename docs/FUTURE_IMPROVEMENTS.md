@@ -171,3 +171,136 @@ Each entry must contain:
   `freecad_relay.py` pattern) that restores and positions FreeCAD's main window through `user32`; one route in
   `backend/app/modules/bluecad/routes.py`; one button in `frontend/src/components/bluecad/FreecadPanel.tsx`. Needs a
   Windows execution proof and its own spec.
+
+### F25 — Hermes view of the residual analysis — PARK
+
+- **Origin:** spec 396 non-goal, 2026-11-30.
+- **Observation:** the residual analysis (`POST .../runs/{job_id}/residual-analysis`) takes measured rows in the request and stores nothing, so Hermes has no measured dataset to point at and no stable analysis to show.
+- **Disposition:** PARK until a measured-data store exists; a Hermes view then reads the stored dataset and the same pure `residual_analysis.analyse`.
+- **Expected benefit:** the diagnosis ("the model misses when light is high") appears where the run is discussed, without re-pasting rows.
+- **Likely surface:** a Hermes view over `backend/app/modules/process_stack/residual_analysis.py` plus the future measured-data store.
+
+### F26 — Hermes knowledge view for CFD runs — PARK
+
+- **Origin:** spec 394 (CFD-RUN-QUALITY-LABEL-1), out of scope there.
+- **Idea:** a Hermes view of a component's CFD runs that carries each run's reliability label, checks and reasons.
+- **Disposition:** PARK until the per-run `quality` label has shipped, so the view can carry it; needs its own spec.
+
+### F27 — Hypothesis runs from parameter overrides and condition optimisation — PARK
+
+- **Origin:** spec 397 (DISCRIMINATING-EXPERIMENT-1), 2026-12-01.
+- **Observation:** the discriminating experiment ranks already-computed, succeeded runs. It cannot create a competing run from a parameter override or search for experimental conditions that maximise separation.
+- **Disposition:** PARK until a measured-data store and a sweep/condition-optimisation owner exist; both capabilities are binding non-goals of spec 397 and need their own accepted contract.
+- **Expected benefit:** compare explicit parameter hypotheses and propose optimized future conditions without confusing predictions from existing runs with a new simulation.
+- **Likely surface:** dynamic run creation and sweep ownership, with the pure ranking in `backend/app/modules/process_stack/discriminating_experiment.py`.
+
+### F28 — Hermes view of discriminating-experiment rankings — PARK
+
+- **Origin:** spec 397 (DISCRIMINATING-EXPERIMENT-1), 2026-12-01.
+- **Observation:** the read-only ranking is computed from selected completed runs and is not stored, so Hermes has no durable result to reference or display.
+- **Disposition:** PARK until a stable analysis/result store exists; this view is outside spec 397 and needs its own accepted contract.
+- **Expected benefit:** make the recommended measurement and pair separations available in the discussion of the relevant runs.
+- **Likely surface:** a Hermes view over the dynamic run result/analysis owner and `backend/app/modules/process_stack/discriminating_experiment.py`.
+
+### F29 — Scenario-envelope robustness for the version Pareto — PARK
+
+- **Origin:** spec 398 (VERSION-PARETO-1) non-goal, 2026-12-01.
+- **Observation:** the version comparison ranks each version on its latest stored KPI values only; how a variant behaves across seasons and site profiles (worst case, percentiles) is not measured.
+- **Disposition:** PARK until each version can be run dynamically on several environment profiles and those runs store per-profile KPIs; needs its own spec.
+- **Expected benefit:** "which variant is best" also answers "which variant stays acceptable in the worst season".
+- **Likely surface:** `backend/app/modules/workspaces/version_pareto.py` (add a robust aggregate per KPI before ranking) over the environment profiles module.
+### F30 — Further dimensionless groups for scale similarity — PARK
+
+- **Origin:** spec 399 (SIMILARITY-REGIME-1), 2026-12-01.
+- **Observation:** the similarity check covers only the four groups the tubular `PhotobioreactorT1` unit already defines (Reynolds, Froude, aspect ratio, oxygen removal number). Bond, Weber, Eötvös and flow-pattern maps need a gas phase or free surface; Dean needs a bend radius; Péclet needs a dispersion coefficient; optical depth needs a stored biomass result; light-dark cycling needs a mixing model. No unit declares these inputs, and other unit types are not compared.
+- **Disposition:** PARK until a unit declares the needed inputs (gas phase, bend radius, dispersion coefficient, stored biomass result) or a mixing model exists; each is a binding non-goal of spec 399. Distance from validated evidence (directive item 20) needs its own contract.
+- **Expected benefit:** say whether a prototype reproduces gas exchange, free-surface and mixing behaviour at full scale, not only the hydraulic regime.
+- **Likely surface:** `backend/app/modules/process_stack/similarity.py` (new groups) and the "Similitudine di scala" section in the Versions fold.
+
+### F31 — Experimental CSV datasets, non-T1 units, and metadata-less CFD runs in evidence distance — PARK
+
+- **Origin:** spec 400 (EVIDENCE-DISTANCE-1) non-goal, 2026-12-01.
+- **Observation:** `evidence_distance_for_version` only measures dimensionless-group distance between candidate `PhotobioreactorT1` units and accepted passing `case_verdicts` backed by `PhotobioreactorT1` process drafts/runs. Experimental CSV datasets, non-T1 unit types, and converged CFD runs lacking dimensionless operating-point metadata cannot be positioned in dimensionless-group space.
+- **Disposition:** PARK until a measured-data CSV store exists, additional unit types expose dimensionless group evaluators, or CFD runs persist dimensionless operating-point metadata; each is a binding non-goal of spec 400 and needs its own accepted contract.
+- **Expected benefit:** extend reliability scoring beyond tubular `PhotobioreactorT1` units to experimental bench datasets, CFD-only studies, and other unit models.
+- **Likely surface:** `backend/app/modules/process_stack/similarity.py`, `backend/app/modules/workspaces/evidence_distance.py`, and `frontend/src/components/design/EvidenceDistance.tsx`.
+
+### F32 — Axial spatial limiting-factor profiles within a single unit — PARK
+
+- **Origin:** spec 401 (LIMITING-FACTOR-MAP-1) non-goal, 2026-12-01.
+- **Observation:** `PhotobioreactorT1` integrates lumped 0-D unit states (`X`, `N`, `O2`, `T`, `DIC`, `Alk`), so `limiting_factors.analyse_run` diagnoses limiting factors over time per unit rather than along axial tube coordinates.
+- **Disposition:** PARK until spatial/axial dynamic PBR models exist; adding spatial discretization or axial O2/light profiles is a binding non-goal of spec 401 and requires its own accepted contract.
+- **Expected benefit:** locate axial O2 buildup, CO2 depletion, or shading bottlenecks along long serpentine or tubular loops.
+- **Likely surface:** future spatial dynamic PBR engine, `backend/app/modules/process_stack/limiting_factors.py`, and `frontend/src/components/dynamic/RunResultsView.tsx`.
+
+### F33 — Automatic job scheduling, overnight queue execution, and cross-machine hardware calibration — PARK
+
+- **Origin:** spec 402 (RUNTIME-ESTIMATOR-1) non-goal, 2026-12-01.
+- **Observation:** `runtime_estimator.py` predicts solver wall-clock runtime and emits a read-only `scheduling_hint` (`interactive`, `short_background`, `overnight`) from completed workspace runs on the local machine. It does not automatically enqueue or defer jobs into an overnight execution queue, nor does it calibrate predictions across differing host hardware profiles.
+- **Disposition:** PARK until an overnight batch queue / job-scheduler owner and hardware-profile normalization model are accepted; both capabilities are binding non-goals of spec 402 and need their own accepted contracts.
+- **Expected benefit:** defer heavy solver runs automatically to off-peak windows and normalize duration histories when projects move between workstations.
+- **Likely surface:** `backend/app/modules/engineering/runtime_estimator.py`, `backend/app/modules/runner/`, and future background queue / hardware-profile owners.
+
+### F34 — Live GitHub API PR-diff crawling and cross-repository private pack provenance — PARK
+
+- **Origin:** spec 403 (CAPABILITY-PROVENANCE-1) non-goal, 2026-12-01.
+- **Observation:** `trace_capability` inspects only the local public repository (`docs/specs/STATUS.md`, `docs/specs/*.md`, `frontend/src/`, `backend/app/modules/`, and local `git log`) deterministically offline; it does not crawl live GitHub PR diffs or trace capabilities across private pack repositories.
+- **Disposition:** PARK / non-blocking. Live GitHub API PR-diff crawling and cross-repository private pack provenance are binding non-goals of spec 403 and require their own accepted contract and egress/IP-boundary design.
+- **Expected benefit:** trace capabilities across remote PR diffs and separate private pack repositories without weakening the public-only offline guarantees of `trace_capability`.
+- **Likely surface:** `backend/app/modules/coding/capability_provenance.py` and `backend/app/modules/agents/hermes/repo_read_tool.py`.
+
+### F35 — Commercial catalogues, pack pipe tables, pump efficiency curves, NPSH, and automatic flowsheet snapping — PARK
+
+- **Origin:** spec 404 (STANDARD-SIZE-OPERATING-POINT-1) non-goal, 2026-12-01.
+- **Observation:** `standard_sizes.py` provides deterministic bench cards for snapping a diameter to `fluids.piping.nearest_pipe` schedules and intersecting a 3-point quadratic pump curve with a Darcy-Weisbach system curve. Commercial catalogue items with price and availability, pack-supplied size tables (such as clear plastic tubes not in `fluids` schedules), variable pump efficiency curves, NPSH cavitation checks, and automatic pipe snapping inside flowsheet runs are not included.
+- **Disposition:** PARK until pack catalogue/size-table contracts and flowsheet-level pump/pipe sizing contracts are accepted; each is a binding non-goal of spec 404.
+- **Expected benefit:** connect bench sizing directly to purchasable pack catalogues, cavitation margins, and automated flowsheet pipe selection.
+- **Likely surface:** `backend/app/modules/process_stack/standard_sizes.py`, `backend/app/core/packs.py`, and flowsheet unit models.
+
+### F36 — Persistent FMEA sign-off and domain-supplied catalogs — PARK
+
+- **Origin:** spec 405 (FMEA-REGULATION-LINKS-1) binding non-goals, 2026-12-01.
+- **Observation:** the first slice exposes a deterministic generic engineering checklist and read-only regulation matching; it does not persist review sign-offs or risk-priority-number tables and does not load domain-specific FMEA or regulatory catalogs from packs.
+- **Disposition:** PARK / non-blocking. Persistent FMEA records and pack-supplied domain catalogs are explicitly outside spec 405 and require their own accepted contracts.
+- **Expected benefit:** retain component-level review evidence and extend generic matching with approved domain-specific failure modes and regulatory libraries.
+- **Likely surface:** future engineering FMEA persistence and pack/catalog owners.
+
+### F37 — Multi-parameter global sensitivity (Sobol/Morris/FAST) and flowsheet/dynamic elasticity sweeps — PARK
+
+- **Origin:** spec 406 (PARAMETER-ELASTICITY-SWEEP-1) binding non-goals, 2026-12-01.
+- **Observation:** `elasticity_sweep.py` provides deterministic one-at-a-time log-log elasticities and explicit `×k`/`÷k` scaling summaries over the fast in-memory bench correlation cards. Multi-parameter global sensitivity methods (Sobol, Morris, FAST) and full process-flowsheet or dynamic-simulation parameter sweeps are not included.
+- **Disposition:** PARK / non-blocking. Global sensitivity and flowsheet/dynamic sweeps are explicitly outside spec 406 and require their own accepted contracts, compute budgets, and artifact/study models.
+- **Expected benefit:** quantify interaction effects across coupled design variables and automate sensitivity sweeps over DWSIM flowsheets and dynamic plant runs.
+- **Likely surface:** `backend/app/modules/engineering/elasticity_sweep.py`, `backend/app/modules/engineering/studies.py`, and flowsheet/dynamic runner owners.
+
+### F38 — Intra-unit axial discretization and 2D flowsheet profile charts — PARK
+
+- **Origin:** spec 407 (FLOWSHEET-SEGMENT-PROFILES-1) binding non-goals, 2026-12-01.
+- **Observation:** `segment_profiles.py` profiles quantities at flowsheet stream boundaries (ordered flow-path segments from feed to product). Sub-discretizing inside a single continuous reactor/pipe unit along its axial coordinate and rendering interactive 2D profile charts or canvas overlays on the flowsheet diagram are out of scope.
+- **Disposition:** PARK / non-blocking until an intra-unit axial discretization contract and 2D profile visualization spec are accepted.
+- **Expected benefit:** expose axial gradients inside continuous PBR/tubular units and plot multi-segment profiles directly on the flowsheet canvas.
+- **Likely surface:** `backend/app/modules/process_stack/segment_profiles.py`, `backend/app/modules/process_stack/dynamic_engine.py`, and `frontend/src/components/process/RunResults.tsx`.
+
+### F39 — Resizable panel layout memory across non-Design workspace surfaces — PARK
+
+- **Origin:** spec 408 (`PUBLIC-THEME-LOADER-1`), 2026-12-01.
+- **Observation:** `frontend/src/components/shell/panelWidths.ts` and `Layout.tsx` already persist desktop navigator and sidecar pixel widths per browser in `localStorage`, while dock height, per-route layout memory, and reset-all layout controls remain outside spec 408's theme-loader, text-scaling, semantic-token, and presence-slot scope.
+- **Disposition:** PARK / non-blocking. Per-surface layout memory and dock/splitter persistence extensions are outside spec 408 and need their own bounded UI specification if desired.
+- **Expected benefit:** remember operator-preferred split proportions per workspace surface (including analysis dock sizing) without disturbing the shared shell defaults.
+- **Likely surface:** `frontend/src/components/shell/panelWidths.ts`, `frontend/src/components/shell/AnalysisDock.tsx`, and `frontend/src/components/Layout.tsx`.
+
+### F40 — Automatic data reconciliation and custom molecular formula registries — PARK
+
+- **Origin:** spec 409 (BALANCE-CLOSURE-1) binding non-goals, 2026-12-01.
+- **Observation:** `balance_closure.py` performs deterministic read-only mass, species, elemental (using standard IUPAC molar masses for recognized process compounds), and energy closure checks, flagging unclosed results before anyone reads them. Automatic least-squares data reconciliation/adjustment of unclosed streams and user-defined molecular formula registries for arbitrary proprietary compounds are out of scope.
+- **Disposition:** PARK / non-blocking until dedicated reconciliation and compound-formula registry contracts are accepted.
+- **Expected benefit:** support plant data reconciliation workflows and elemental closure checks on custom proprietary compounds.
+- **Likely surface:** `backend/app/modules/process_stack/balance_closure.py` and workspace compound/pack metadata.
+
+### F41 — Global default KPI weights and first-save undo — PARK
+
+- **Origin:** spec 410 (KPI-PREFERENCES-MEMORY-1) binding non-goals and review, 2026-12-01.
+- **Observation:** KPI objectives are stored per Design project in the append-only `design_kpi_preferences` history. A new project starts with no saved set, and the very first chat save has no undo because the append-only history has no earlier revision to restore (an explicit "cleared" revision would be needed).
+- **Disposition:** PARK / non-blocking until the maintainer uses per-project weights enough to show which defaults repeat across projects.
+- **Expected benefit:** a new project starts ranked by the user's usual weights, and every chat change, including the first, can be undone.
+- **Likely surface:** `backend/app/modules/workspaces/kpi_preferences.py`, `backend/app/modules/workspace_actions/service.py`, `frontend/src/components/design/VersionPareto.tsx`.

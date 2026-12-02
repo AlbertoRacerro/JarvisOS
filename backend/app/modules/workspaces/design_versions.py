@@ -1,7 +1,7 @@
 """One backend-owned Design version context over existing workspace-scoped engines."""
 
 import shutil
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
@@ -9,9 +9,37 @@ from pydantic import BaseModel, Field
 
 from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
+from app.modules.engineering.fmea_regulations import regulation_impact
 from app.modules.events.service import log_event, utc_now
 from app.modules.process_stack import draft
 from app.modules.process_stack.draft import DraftError
+from app.modules.workspaces.evidence_distance import evidence_distance_for_version
+from app.modules.workspaces.kpi_preferences import (
+    DesignProjectNotFoundError,
+    InvalidKpiPreferencesError,
+    KpiPreferencesPutRequest,
+    KpiPreferencesRestoreRequest,
+    KpiPreferencesState,
+)
+from app.modules.workspaces.kpi_preferences import (
+    current as current_kpi_preferences,
+)
+from app.modules.workspaces.kpi_preferences import (
+    history as kpi_preferences_history,
+)
+from app.modules.workspaces.kpi_preferences import (
+    resolve_design_project_id as resolve_kpi_project_id,
+)
+from app.modules.workspaces.kpi_preferences import (
+    restore as restore_kpi_preferences,
+)
+from app.modules.workspaces.kpi_preferences import (
+    save as save_kpi_preferences,
+)
+from app.modules.workspaces.version_diff import DesignVersionDiff, diff_design_versions
+from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
+from app.modules.workspaces.version_robustness import RobustnessRequest, robustness_for_project
+from app.modules.workspaces.version_similarity import SimilarityRequest, compare_versions
 
 router = APIRouter(prefix="/workspaces/{project_id}/design-versions", tags=["design"])
 
@@ -26,6 +54,13 @@ class VersionCreate(BaseModel):
 class VersionActivate(BaseModel):
     version_id: str
     expected_active_version_id: str
+
+
+class RegulationImpactRequest(BaseModel):
+    requirement_id: str | None = None
+    rule_text: str | None = Field(default=None, max_length=4000)
+    component_types: list[str] | None = Field(default=None, max_length=9)
+    materials: list[str] | None = Field(default=None, max_length=20)
 
 
 class DesignVersion(BaseModel):
@@ -213,3 +248,143 @@ def activate_design_version(project_id: str, payload: VersionActivate) -> Design
         result = _read(connection, project_id)
         connection.commit()
         return result
+
+
+@router.get("/diff", response_model=DesignVersionDiff)
+def get_design_version_diff(
+    project_id: str,
+    base_version_id: str,
+    target_version_id: str,
+) -> DesignVersionDiff:
+    """Return a strictly read-only, deterministic semantic diff between two Design versions."""
+    with open_sqlite_connection(read_only=True) as connection:
+        return diff_design_versions(connection, project_id, base_version_id, target_version_id)
+
+
+@router.get("/pareto")
+def get_design_version_pareto_kpis(project_id: str) -> dict[str, Any]:
+    """Return the KPIs the project's versions hold, for choosing Pareto objectives; writes nothing."""
+    with open_sqlite_connection(read_only=True) as connection:
+        result = pareto_for_project(connection, project_id, None, [])
+    return {key: result[key] for key in ("available_kpis", "cost_complete", "version_count")}
+
+
+@router.post("/pareto")
+def post_design_version_pareto(project_id: str, payload: ParetoRequest) -> dict[str, Any]:
+    """Return the deterministic Pareto front and weighted ranking of Design versions; writes nothing."""
+    objectives = [objective.model_dump() for objective in payload.objectives] if payload.objectives is not None else None
+    with open_sqlite_connection(read_only=True) as connection:
+        result = pareto_for_project(connection, project_id, payload.version_ids, objectives)
+    if result["status"] == "refused":
+        raise HTTPException(422, detail=result)
+    return result
+
+
+@router.get("/kpi-preferences", response_model=KpiPreferencesState)
+def get_design_kpi_preferences(project_id: str) -> KpiPreferencesState:
+    """Return the Design project's current KPI preferences and revision history; writes nothing."""
+    with open_sqlite_connection(read_only=True) as connection:
+        try:
+            resolved = resolve_kpi_project_id(connection, project_id)
+            return KpiPreferencesState(
+                project_id=resolved,
+                current=current_kpi_preferences(resolved, connection=connection),
+                history=kpi_preferences_history(resolved, connection=connection),
+            )
+        except DesignProjectNotFoundError as error:
+            raise HTTPException(404, detail=str(error)) from error
+
+
+@router.put("/kpi-preferences", response_model=KpiPreferencesState)
+def put_design_kpi_preferences(project_id: str, payload: KpiPreferencesPutRequest) -> KpiPreferencesState:
+    """Validate and append a new KPI preferences revision (no-op if identical to current)."""
+    try:
+        saved = save_kpi_preferences(project_id, payload.objectives, origin="user", note=payload.note)
+    except DesignProjectNotFoundError as error:
+        raise HTTPException(404, detail=str(error)) from error
+    except InvalidKpiPreferencesError as error:
+        raise HTTPException(
+            422,
+            detail={"status": "refused", "code": error.code, "reason": error.reason, "message": error.reason},
+        ) from error
+    return KpiPreferencesState(
+        project_id=saved.project_id,
+        current=saved,
+        history=kpi_preferences_history(saved.project_id),
+    )
+
+
+@router.post("/kpi-preferences/restore", response_model=KpiPreferencesState)
+def post_restore_design_kpi_preferences(
+    project_id: str,
+    payload: KpiPreferencesRestoreRequest,
+) -> KpiPreferencesState:
+    """Append a new revision equal to an earlier KPI preferences revision."""
+    try:
+        restored = restore_kpi_preferences(project_id, payload.revision, origin="user")
+    except DesignProjectNotFoundError as error:
+        raise HTTPException(404, detail=str(error)) from error
+    except InvalidKpiPreferencesError as error:
+        raise HTTPException(
+            422,
+            detail={"status": "refused", "code": error.code, "reason": error.reason, "message": error.reason},
+        ) from error
+    return KpiPreferencesState(
+        project_id=restored.project_id,
+        current=restored,
+        history=kpi_preferences_history(restored.project_id),
+    )
+
+
+@router.post("/robustness")
+def post_design_version_robustness(project_id: str, payload: RobustnessRequest) -> dict[str, Any]:
+    """Return deterministic scenario-envelope robustness across Design versions; writes nothing."""
+    with open_sqlite_connection(read_only=True) as connection:
+        result = robustness_for_project(connection, project_id, payload)
+    if result["status"] == "refused":
+        raise HTTPException(422, detail=result)
+    return result
+
+
+
+@router.post("/similarity")
+def post_design_version_similarity(project_id: str, payload: SimilarityRequest) -> dict:
+    """Read-only dimensionless-group comparison of the tubular units of two Design versions."""
+    with open_sqlite_connection(read_only=True) as connection:
+        return compare_versions(connection, project_id, payload)
+
+
+@router.get("/evidence-distance")
+def get_design_version_evidence_distance(project_id: str, version_id: str | None = None) -> dict[str, Any]:
+    """Read-only dimensionless-group distance from each tubular unit to the nearest validated case."""
+    with open_sqlite_connection(read_only=True) as connection:
+        return evidence_distance_for_version(connection, project_id, version_id)
+
+
+@router.post("/{version_id}/regulation-impact")
+def post_design_version_regulation_impact(
+    project_id: str,
+    version_id: str,
+    payload: RegulationImpactRequest,
+) -> dict[str, Any]:
+    with open_sqlite_connection(read_only=True) as connection:
+        exists = connection.execute(
+            "SELECT id FROM design_project_versions WHERE id = ? AND project_id = ?",
+            (version_id, project_id),
+        ).fetchone()
+        if exists is None:
+            raise HTTPException(404, detail="Design version not found in this project.")
+        try:
+            return regulation_impact(
+                connection,
+                project_id,
+                version_id,
+                requirement_id=payload.requirement_id,
+                rule_text=payload.rule_text,
+                component_types=payload.component_types,
+                materials=payload.materials,
+            )
+        except LookupError as error:
+            raise HTTPException(404, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, detail=str(error)) from error

@@ -212,3 +212,8 @@
 .design-project__stage-verdicts { list-style: none; padding: 0; margin: 0; display: grid; gap: .25rem; font-size: var(--font-size-caption); }
 .design-project__stage-verdicts li { display: flex; justify-content: space-between; align-items: center; }
 .stage-verdict { padding: .05rem .35rem; border-radius: .25rem; font-size: var(--font-size-caption); font-weight: 600; }
+.stage-verdict--near_validated { background: var(--color-status-success-bg); color: var(--color-status-success-text); }
+.stage-verdict--moderate_extrapolation { background: var(--color-status-warning-bg); color: var(--color-status-warning-text); }
+.stage-verdict--extrapolated { background: var(--color-status-danger-bg); color: var(--color-status-danger-text); }
+.stage-verdict--unvalidated { background: var(--color-status-neutral-bg); color: var(--color-status-neutral-text); }
+.design-project__evidence-card { margin-top: .75rem; padding: .6rem .75rem; border: 1px solid var(--color-border-default); border-radius: .5rem; background: var(--color-bg-surface-raised); }

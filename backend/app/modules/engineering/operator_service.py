@@ -26,6 +26,7 @@ from app.modules.process_stack.correlations import InternalConvectionEvaluator, 
 from app.modules.process_stack.dwsim import DwsimEvaluator
 from app.modules.process_stack.oxygen_tube import TubeOxygenBuildupEvaluator
 from app.modules.process_stack.properties import CoolPropPropertyEvaluator
+from app.modules.process_stack.standard_sizes import PumpOperatingPointEvaluator, StandardPipeSizeEvaluator
 from app.modules.workspaces.service import get_workspace
 
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
@@ -36,6 +37,8 @@ MAX_STUDY_BUDGET = 16
 def evaluator_registry() -> dict[str, EngineeringEvaluator]:
     factories: tuple[tuple[str, Callable[[], EngineeringEvaluator], BackendKind, str, FidelityTier], ...] = (
         ("fluids.pipe_pressure_drop", PipePressureDropEvaluator, "specialist", "fluids", "screening"),
+        ("fluids.standard_pipe_size", StandardPipeSizeEvaluator, "specialist", "fluids", "screening"),
+        ("pumps.operating_point", PumpOperatingPointEvaluator, "specialist", "fluids", "screening"),
         ("ht.internal_convection", InternalConvectionEvaluator, "specialist", "ht", "screening"),
         ("coolprop.pure_fluid_properties", CoolPropPropertyEvaluator, "property_package", "CoolProp", "screening"),
         ("dwsim.flowsheet", DwsimEvaluator, "dynamic_simulator", "DWSIM", "dynamic_detailed"),

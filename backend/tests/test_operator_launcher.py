@@ -201,3 +201,18 @@ def test_degraded_local_ai_does_not_block_healthy_frontend(monkeypatch, tmp_path
         with pytest.raises(launcher.LaunchError, match="interface is unavailable"):
             launcher.start(args)
         assert not opened
+
+
+def test_readiness_names_active_model(monkeypatch):
+    monkeypatch.setattr(launcher, "http_text", lambda *a, **k: (200, '<div id="root"></div>'))
+    def response(url, **kwargs):
+        if url.endswith("/health"):
+            return 200, {}
+        return 200, {"routes": [
+            {"route_class": "local:llamacpp", "model_id": "fallback", "availability": {
+                "runtime_reachable": True, "model_loaded": True, "active_model_id": "strata"}},
+            {"route_class": "hermes:agent", "availability": {"runtime_reachable": True}},
+        ]}
+    monkeypatch.setattr(launcher, "http_json", response)
+    result, message = launcher.readiness(9876)
+    assert result == "ready" and "strata" in message and "fallback" not in message

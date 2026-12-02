@@ -242,7 +242,32 @@ def test_knowledge_read_tool_registered_in_allowlists_and_broker() -> None:
         "calc_runs",
         "ai_jobs_recent",
         "table_counts",
+        "change_impact",
+        "upstream_levers",
+        "economics_summary",
+        "design_versions",
+        "kpi_preferences",
+        "version_diff",
+        "version_pareto",
+        "version_robustness",
+        "version_similarity",
+        "evidence_distance",
+        "fmea_checklist",
+        "regulation_impact",
+        "limiting_factors",
+        "runtime_estimate",
+        "parameter_elasticity",
+        "flowsheet_profiles",
+        "balance_closure",
+        "engineering_heuristics",
+        "site_delta",
     }
+    assert schema["properties"]["draft_id"]["type"] == "string"
+    assert schema["properties"]["job_id"]["type"] == "string"
+    assert schema["properties"]["max_points"]["minimum"] == 2
+    assert schema["properties"]["max_points"]["maximum"] == 100
+    assert schema["properties"]["node_ref"]["type"] == "string"
+    assert schema["properties"]["node_ref"]["maxLength"] == 160
     assert schema["properties"]["limit"]["minimum"] == 1
     assert schema["properties"]["limit"]["maximum"] == 100
 
@@ -1239,6 +1264,257 @@ def test_view_memory_records_redacts_secret_fragment_at_field_cap(isolated_db) -
     assert res_normal is not None and res_normal["count"] == 1
     rec_normal = res_normal["memory_records"][0]
     assert rec_normal["summary"] == normal_long_notes[:300]
+
+
+def test_view_limiting_factors_and_cloud_boundary(monkeypatch: pytest.MonkeyPatch, isolated_db, tmp_path: Path) -> None:
+    """Spec 401 AC6: limiting_factors view validates args, clamps max_points, scrubs secrets/paths, and enforces cloud IP boundary."""
+    import hashlib
+
+    import numpy as np
+
+    from app.core.paths import build_paths
+    from app.modules.agents.hermes import knowledge_read_tool
+    from app.modules.process_stack import dynamic_jobs
+
+    secret_tok = "sk-" + "12345678901234567890"
+    job_id = "job-lf-1"
+    draft_id = "draft-lf-1"
+    job_dir = build_paths().data_root / "process_dynamic" / "workspace-a" / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    # Create a valid draft directory so _workspace_root passes
+    draft_dir = build_paths().data_root / "process_drafts" / "workspace-a" / draft_id
+    draft_dir.mkdir(parents=True, exist_ok=True)
+
+    t_s = np.linspace(0.0, 36000.0, 50, dtype=np.float64)
+    series = {
+        "t_s": t_s,
+        "par": np.full_like(t_s, 100.0),
+        "PBR_temperature": np.full_like(t_s, 298.15),
+        "PBR_X": np.full_like(t_s, 2.0),
+        "PBR_N": np.full_like(t_s, 0.5),
+        "PBR_O2": np.full_like(t_s, 0.008),
+    }
+    npz_path = job_dir / "series.npz"
+    np.savez_compressed(npz_path, **series)
+
+    manifest = {
+        "fidelity": "T1",
+        "channels": {
+            "t_s": "s",
+            "par": "umol/(m2.s)",
+            "PBR_temperature": "K",
+            "PBR_X": "kg/m3",
+            "PBR_N": "kg/m3",
+            "PBR_O2": "kg/m3",
+        },
+    }
+    manifest_path = job_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    input_payload = {
+        "scenario_id": f"scen-{secret_tok}-/srv/secret/path.txt",
+        "start_epoch": 1_700_000_000.0,
+        "end_epoch": 1_700_036_000.0,
+        "scenario": {"thermal_mode": "prescribed", "carbon_mode": "off"},
+        "units": [
+            {
+                "tag": "PBR",
+                "unit": {"id": "pbr", "type": "PhotobioreactorT1", "tag": "PBR"},
+                "params": {
+                    "tube_inner_diameter": 0.05,
+                    "tube_length": 100.0,
+                    "tube_count": 10.0,
+                    "liquid_velocity": 0.5,
+                    "pump_efficiency": 0.6,
+                    "baffle_friction_multiplier": 1.5,
+                    "oxygen_kla": 20.0 / 3600.0,
+                    "oxygen_saturation": 0.008,
+                    "peak_par": 1500.0,
+                    "photoperiod": 12.0 * 3600.0,
+                    "diffuse_fraction": 0.2,
+                    "temperature_mean": 298.15,
+                    "temperature_amplitude": 0.0,
+                },
+                "model": {
+                    "mu_max_h": 0.1,
+                    "nitrogen_quota": 0.08,
+                    "oxygen_yield": 1.2,
+                    "card": {
+                        "factors": {
+                            "light": "light.monod",
+                            "optics": "optics.slab_response_average",
+                            "temperature": "temperature.ctmi",
+                            "nutrients": ["nutrient.monod"],
+                            "combination": "combine.liebig",
+                            "loss": "loss.first_order",
+                            "stoichiometry": "stoich.photoautotrophic",
+                        }
+                    },
+                    "parameters": {
+                        "K_I": 200.0,
+                        "K_j_0": 0.001,
+                        "k_d": 0.003,
+                        "k_X": 150.0,
+                        "T_min": 278.15,
+                        "T_opt": 298.15,
+                        "T_max": 318.15,
+                    },
+                },
+                "volume_m3": 1.0,
+                "state": [2.0, 0.5, 0.008],
+            }
+        ],
+        "profiles": [{"times": [1_700_000_000.0, 1_700_036_000.0]}],
+    }
+    (job_dir / "input.json").write_text(json.dumps(input_payload), encoding="utf-8")
+
+    job_record = {
+        "job_id": job_id,
+        "workspace_id": "workspace-a",
+        "draft_id": draft_id,
+        "scenario_id": input_payload["scenario_id"],
+        "status": "succeeded",
+        "artifacts": {
+            "series_sha256": hashlib.sha256(npz_path.read_bytes()).hexdigest(),
+            "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+            "rows": len(t_s),
+        },
+    }
+    dynamic_jobs._atomic_json(job_dir / "job.json", job_record)
+
+    # 1. Local route: succeeds, defaults max_points=24, scrubs secret & path
+    monkeypatch.setattr(knowledge_read_tool, "is_local_route", lambda grant=None: True)
+    call = _make_call({"grant_id": "g-1", "view": "limiting_factors", "draft_id": draft_id, "job_id": job_id})
+    res, err = dispatch_knowledge_read_tool(call, "workspace-a", "default_error")
+    assert err == "default_error"
+    assert res is not None
+    assert res["view"] == "limiting_factors"
+    assert res["status"] == "ok"
+    assert res["unit_count"] == 1
+    assert len(res["units"][0]["series"]["t_s"]) <= 24
+    dumped = json.dumps(res)
+    assert secret_tok not in dumped
+    assert "/srv/secret/path.txt" not in dumped
+    assert str(tmp_path) not in dumped
+    assert "[REDACTED_SECRET]" in res["scenario_id"]
+    assert "[REDACTED_PATH]" in res["scenario_id"]
+
+    # 2. max_points clamped to [2, 100]
+    call_high = _make_call({"grant_id": "g-1", "view": "limiting_factors", "draft_id": draft_id, "job_id": job_id, "max_points": 500})
+    res_high, _ = dispatch_knowledge_read_tool(call_high, "workspace-a", "default_error")
+    assert res_high is not None
+    assert len(res_high["units"][0]["series"]["t_s"]) == 50  # 50 < 100
+
+    call_low = _make_call({"grant_id": "g-1", "view": "limiting_factors", "draft_id": draft_id, "job_id": job_id, "max_points": 1})
+    res_low, _ = dispatch_knowledge_read_tool(call_low, "workspace-a", "default_error")
+    assert res_low is not None
+    assert len(res_low["units"][0]["series"]["t_s"]) == 2
+
+    # 3. Cloud route: no_cloud redacts/withholds sensitive text and logs cloud boundary
+    monkeypatch.setattr(knowledge_read_tool, "is_local_route", lambda grant=None: False)
+    monkeypatch.setenv("JARVIS_CLOUD_IP_MODE", "no_cloud")
+    # Inject a secret into the unit tag/headline via pack term or sk- token in unit headline
+    monkeypatch.setattr(
+        knowledge_read_tool.limiting_factors,
+        "analyse_run",
+        lambda payload, ser, max_points=24: {
+            "status": "ok",
+            "unit_count": 1,
+            "dominant_factor": "light",
+            "headline": f"PBR secret {secret_tok}",
+            "units": [{"tag": f"PBR-{secret_tok}", "dominant_daytime_factor": "light"}],
+            "skipped_units": [],
+        },
+    )
+    cloud_grant = _make_grant(workspace_id="workspace-a")
+    cloud_grant.constraints.update({"route_class": "cloud:anthropic", "is_local": False})
+    cloud_res, _ = dispatch_knowledge_read_tool(call, "workspace-a", "default_error", grant=cloud_grant)
+    assert cloud_res is not None
+    assert cloud_res["egress_mode"] == "no_cloud"
+    assert cloud_res["withheld_count"] >= 1
+    assert cloud_res["units"] == []
+    assert cloud_res["headline"] == "[REDACTED]"
+
+    # 4. Invalid arguments & missing job
+    assert dispatch_knowledge_read_tool(_make_call({"grant_id": "g-1", "view": "limiting_factors"}), "workspace-a", "err") == (None, "invalid_arguments")
+    assert dispatch_knowledge_read_tool(_make_call({"grant_id": "g-1", "view": "limiting_factors", "draft_id": draft_id, "job_id": job_id, "max_points": True}), "workspace-a", "err") == (None, "invalid_arguments")
+    assert dispatch_knowledge_read_tool(_make_call({"grant_id": "g-1", "view": "limiting_factors", "draft_id": draft_id, "job_id": "missing-job"}), "workspace-a", "err") == (None, "not_found")
+
+
+def test_view_runtime_estimate_and_cloud_boundary(isolated_db, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Spec 402: runtime_estimate view returns deterministic estimate, rejects bad args, and obeys cloud IP boundary."""
+    from app.core.paths import build_paths
+    from app.modules.agents.hermes import knowledge_read_tool
+
+    # Seed CFD runs under data root
+    cfd_root = build_paths().workspaces_dir / "workspace-a" / "design_cfd_runs" / "comp-1"
+    for idx, (cells, dur_s) in enumerate(((1000, 31.6228), (4000, 252.9822), (16000, 2023.8577), (64000, 16190.8616)), start=1):
+        run_dir = cfd_root / f"run-{idx}"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        started = datetime(2026, 11, 22, 10, 0, 0, tzinfo=UTC)
+        finished = started + timedelta(seconds=dur_s)
+        (run_dir / "run.json").write_text(
+            json.dumps({
+                "run_id": f"run-{idx}",
+                "state": "finished",
+                "regime": "laminar",
+                "started_at": started.isoformat().replace("+00:00", "Z"),
+                "finished_at": finished.isoformat().replace("+00:00", "Z"),
+                "measurement": {"status": "measured", "cells": cells},
+            }),
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr(knowledge_read_tool, "is_local_route", lambda grant=None: True)
+    call_ok = _make_call({
+        "grant_id": "g-1",
+        "view": "runtime_estimate",
+        "workspace_id": "workspace-a",
+        "solver_kind": "cfd",
+        "physics_key": "laminar",
+        "target_size": 25000,
+    })
+    res_ok, err_ok = dispatch_knowledge_read_tool(call_ok, "workspace-a", "default_error")
+    assert err_ok == "default_error"
+    assert res_ok is not None
+    assert res_ok["view"] == "runtime_estimate"
+    assert res_ok["status"] == "ok"
+    assert res_ok["method"] == "power_law_scaling"
+    assert res_ok["sample_count"] == 4
+    assert res_ok["extrapolated"] is False
+    assert str(build_paths().data_root) not in json.dumps(res_ok)
+
+    # Invalid arguments & cross-workspace
+    bad_solver = _make_call({"grant_id": "g-1", "view": "runtime_estimate", "solver_kind": "bogus"})
+    assert dispatch_knowledge_read_tool(bad_solver, "workspace-a", "default_error") == (None, "invalid_arguments")
+
+    bad_size = _make_call({"grant_id": "g-1", "view": "runtime_estimate", "solver_kind": "cfd", "target_size": 0})
+    assert dispatch_knowledge_read_tool(bad_size, "workspace-a", "default_error") == (None, "invalid_arguments")
+
+    cross_ws = _make_call({"grant_id": "g-1", "view": "runtime_estimate", "workspace_id": "workspace-b", "solver_kind": "cfd"})
+    assert dispatch_knowledge_read_tool(cross_ws, "workspace-a", "default_error") == (None, "cross_workspace_denied")
+
+    # Cloud boundary check with secret in physics_key
+    pack_dir = Path(__file__).resolve().parent / "fixtures" / "packs" / "zephyr"
+    monkeypatch.setenv("JARVISOS_PACK_PATH", str(pack_dir))
+    monkeypatch.setattr(knowledge_read_tool, "is_local_route", lambda grant=None: False)
+    monkeypatch.setenv("JARVIS_CLOUD_IP_MODE", "no_cloud")
+    cloud_grant = _make_grant()
+    secret_physics = f"laminar sk-{'x' * 24}"
+    cloud_call = _make_call({
+        "grant_id": "g-1",
+        "view": "runtime_estimate",
+        "workspace_id": "workspace-a",
+        "solver_kind": "cfd",
+        "physics_key": secret_physics,
+    })
+    cloud_res, _ = dispatch_knowledge_read_tool(cloud_call, "workspace-a", "default_error", grant=cloud_grant)
+    assert cloud_res is not None
+    assert cloud_res["egress_mode"] == "no_cloud"
+    assert cloud_res["withheld_count"] >= 1
+    assert cloud_res["physics_key"] == "[REDACTED]"
+    assert "sk-xxxx" not in json.dumps(cloud_res)
 
 
 

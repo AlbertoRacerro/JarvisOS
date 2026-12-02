@@ -21,6 +21,8 @@ def test_card_catalog_and_workspace_validation() -> None:
     ids = {card["card_id"] for card in catalog["cards"]}
     assert ids == {
         "fluids.pipe_pressure_drop",
+        "fluids.standard_pipe_size",
+        "pumps.operating_point",
         "ht.internal_convection",
         "coolprop.pure_fluid_properties",
         "marine.rigid_body_waves",

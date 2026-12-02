@@ -21,7 +21,7 @@ _TOOL = {
 }
 _RETRIEVAL_TOOL = {
     "name": "jarvis_retrieval_query",
-    "description": "Find bounded, current Second Brain evidence within the live grant scope.",
+    "description": "Search Second Brain evidence within the live grant scope.",
     "inputSchema": {
         "type": "object", "properties": {
             "grant_id": {"type": "string"},
@@ -78,7 +78,7 @@ _REPO_READ_TOOL = {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
-            "op": {"type": "string", "enum": ["list", "search", "read"]},
+            "op": {"type": "string", "enum": ["list", "search", "read", "provenance"]},
             "scope": {"type": "string", "enum": ["public", "pack"]},
             "pack_id": {"type": "string", "maxLength": 64},
             "path": {"type": "string", "maxLength": 1024},
@@ -93,7 +93,7 @@ _REPO_READ_TOOL = {
 }
 _KNOWLEDGE_READ_TOOL = {
     "name": "jarvis_knowledge_read",
-    "description": "Use for stored workspace facts, literature, and prior calculations. Prefer bench_run for new physics calculations and paper_search for public literature discovery.",
+    "description": "Facts. Prefer bench_run/paper_search or dated_research_summary.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -109,14 +109,62 @@ _KNOWLEDGE_READ_TOOL = {
                     "calc_runs",
                     "ai_jobs_recent",
                     "table_counts",
+                    "change_impact",
+                    "upstream_levers",
+                    "economics_summary",
+                    "design_versions",
+                    "kpi_preferences",
+                    "version_diff",
+                    "version_pareto",
+                    "version_robustness",
+                    "version_similarity",
+                    "evidence_distance",
+                    "fmea_checklist",
+                    "regulation_impact",
+                    "limiting_factors",
+                    "runtime_estimate",
+                    "parameter_elasticity",
+                    "flowsheet_profiles",
+                    "balance_closure",
+                    "engineering_heuristics",
+                    "site_delta",
                 ],
             },
-            "workspace_id": {"type": "string", "maxLength": 128},
+            "workspace_id": {"type": "string"},
+            "solver_kind": {"type": "string", "enum": ["cfd", "dynamic", "fem", "runner"]},
+            "physics_key": {"type": "string"},
+            "target_size": {"type": "number", "exclusiveMinimum": 0},
+            "version_id": {"type": "string"},
+            "draft_id": {"type": "string"},
+            "job_id": {"type": "string"},
+            "max_points": {"type": "integer", "minimum": 2, "maximum": 100},
+            "node_ref": {"type": "string", "maxLength": 160},
+            "base_version_id": {"type": "string"},
+            "target_version_id": {"type": "string"},
+            "version_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+            "objectives": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "kpi": {"type": "string", "maxLength": 200},
+                        "sense": {"type": "string", "enum": ["minimize", "maximize"]},
+                        "weight": {"type": "number", "minimum": 0},
+                    },
+                    "required": ["kpi", "sense"],
+                    "additionalProperties": False,
+                },
+            },
+            "reference_version_id": {"type": "string"},
+            "candidate_version_id": {"type": "string"},
+            "tolerance": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
             "limit": {"type": "integer", "minimum": 1, "maximum": 100},
             "status": {"type": "string", "maxLength": 64},
+            "state": {"type": "string", "enum": ["raw", "review", "accepted"]},
             "record_type": {"type": "string", "maxLength": 64},
-            "source_id": {"type": "string", "maxLength": 128},
-            "calculator_id": {"type": "string", "maxLength": 128},
+            "source_id": {"type": "string"},
+            "calculator_id": {"type": "string"},
             "query": {"type": "string", "minLength": 1, "maxLength": 200},
         },
         "required": ["grant_id", "view"],
@@ -128,17 +176,18 @@ _KNOWLEDGE_READ_TOOL = {
 _QUANTITY = {"type": "object", "properties": {"value": {"type": "number"}, "unit": {"type": "string"}},
              "required": ["value", "unit"], "additionalProperties": False}
 # Spec 180: the agent proposes only typed Monod/Haldane reactions; KineticReaction stays the apply-time authority.
-def _rate_law(form: str, **extra: dict[str, Any]) -> dict[str, Any]:
-    # Only Haldane carries the substrate-inhibition constant k_i; Monod refuses it at apply time.
-    return {"type": "object", "properties": {
-        "form": {"const": form}, "substrate": {"type": "string"}, "v_max": _QUANTITY, "k_s": _QUANTITY, **extra,
-        "inhibitions": {"type": "array", "maxItems": 3, "items": {"type": "object", "properties": {
-            "kind": {"enum": ["noncompetitive", "competitive"]}, "inhibitor": {"type": "string"}, "k_i": _QUANTITY},
-            "required": ["kind", "inhibitor", "k_i"], "additionalProperties": False}},
-        "temperature": {"type": "object", "properties": {"activation_energy": _QUANTITY,
-                        "reference_temperature": _QUANTITY},
-                        "required": ["activation_energy", "reference_temperature"], "additionalProperties": False}},
-        "required": ["form", "substrate", "v_max", "k_s"], "additionalProperties": False}
+# One schema for both forms keeps the local prompt budget (spec 368): only Haldane carries the
+# substrate-inhibition constant k_i, and MonodRateLaw refuses it at apply time.
+_RATE_LAW = {"type": "object", "properties": {
+    "form": {"enum": ["monod", "haldane"]}, "substrate": {"type": "string"}, "v_max": _QUANTITY,
+    "k_s": _QUANTITY, "k_i": _QUANTITY,
+    "inhibitions": {"type": "array", "maxItems": 3, "items": {"type": "object", "properties": {
+        "kind": {"enum": ["noncompetitive", "competitive"]}, "inhibitor": {"type": "string"}, "k_i": _QUANTITY},
+        "required": ["kind", "inhibitor", "k_i"], "additionalProperties": False}},
+    "temperature": {"type": "object", "properties": {"activation_energy": _QUANTITY,
+                    "reference_temperature": _QUANTITY},
+                    "required": ["activation_energy", "reference_temperature"], "additionalProperties": False}},
+    "required": ["form", "substrate", "v_max", "k_s"], "additionalProperties": False}
 
 
 _REACTION = {"type": "object", "properties": {
@@ -146,7 +195,7 @@ _REACTION = {"type": "object", "properties": {
     "stoichiometry": {"type": "object", "additionalProperties": {"type": "number"}, "minProperties": 2},
     "base_reactant": {"type": "string"},
     "phase": {"const": "Liquid"}, "basis": {"const": "MolarConc"},
-    "rate_law": {"oneOf": [_rate_law("monod"), _rate_law("haldane", k_i=_QUANTITY)]},
+    "rate_law": _RATE_LAW,
     "provenance": {"type": "object", "properties": {
         "kind": {"enum": ["literature", "measurement", "operator_estimate", "synthetic"]},
         "citation": {"type": "string", "maxLength": 300}, "note": {"type": "string", "maxLength": 500}},
@@ -155,8 +204,7 @@ _REACTION = {"type": "object", "properties": {
     "additionalProperties": False}
 _PROCESS_READ_TOOL = {
     "name": "jarvis_process_read",
-    "description": "Read the current Jarvis process flowsheet draft: tags, typed parameters with units, "
-                   "findings and whether DWSIM results are current or stale.",
+    "description": "Read the current process flowsheet draft and results.",
     "inputSchema": {
         "type": "object", "properties": {
             "grant_id": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -294,6 +342,59 @@ _STUDIO_ACT_TOOL = {
         "rationale": {"type": "string", "maxLength": 600}},
         "required": ["grant_id", "base_revision", "actions"], "additionalProperties": False},
 }
+_VERSIONS_READ_TOOL = {
+    "name": "jarvis_versions_read",
+    "description": "Read the current saved KPI preferences and available KPIs for this Design project.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"grant_id": {"type": "string", "maxLength": 128}},
+        "required": ["grant_id"],
+        "additionalProperties": False,
+    },
+}
+_VERSIONS_ACT_TOOL = {
+    "name": "jarvis_versions_act",
+    "description": "Save the Design project's KPI preferences. Copy base_revision from jarvis_versions_read.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "base_revision": {"type": "string", "maxLength": 64},
+            "actions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "op": {"const": "set_kpi_preferences"},
+                        "objectives": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 8,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "kpi": {"type": "string", "minLength": 1, "maxLength": 200},
+                                    "sense": {"type": "string", "enum": ["minimize", "maximize"]},
+                                    "weight": {"type": "number", "minimum": 0},
+                                },
+                                "required": ["kpi", "sense"],
+                                "additionalProperties": False,
+                            },
+                        },
+                        "note": {"type": "string", "maxLength": 200},
+                    },
+                    "required": ["op", "objectives"],
+                    "additionalProperties": False,
+                },
+            },
+            "rationale": {"type": "string", "maxLength": 600},
+        },
+        "required": ["grant_id", "base_revision", "actions"],
+        "additionalProperties": False,
+    },
+}
 _BENCH_READ_TOOL = {
     "name": "jarvis_bench_read",
     "description": "Use to list evaluators or inspect and compare stored bench runs. Prefer bench_run to compute a new result.",
@@ -421,7 +522,7 @@ _TURN_PLAN_FINDING = {
 }
 _TURN_PLAN_TOOL = {
     "name": "jarvis_turn_plan",
-    "description": "Use to save multi-step plans and sourced findings across tool calls. Prefer bench_run for computation and knowledge_read for stored facts.",
+    "description": "Save multi-step plans and sourced findings. Prefer bench_run for computation and knowledge_read for stored facts.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -483,6 +584,7 @@ _CONSULT_READ_TOOL = {
 _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOOL, _KNOWLEDGE_READ_TOOL,
           _PROCESS_READ_TOOL, _PROCESS_ACT_TOOL,
           _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
+          _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
           _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL]

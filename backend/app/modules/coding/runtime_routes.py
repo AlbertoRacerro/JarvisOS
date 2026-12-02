@@ -27,6 +27,7 @@ from app.modules.coding.actions import (
     CodingInspectRequest,
     CodingSuggestModificationRequest,
 )
+from app.modules.coding.capability_provenance import trace_capability
 from app.modules.coding.control_room import (
     PLAN_MAX_BYTES,
     ControlRoomProjection,
@@ -541,3 +542,14 @@ def relay_control(payload: RelayControlRequest):
 def relay_answer(payload: RelayQuestionAnswerRequest):
     _require_runtime_repository(payload.repository)
     return relay_monitor.answer_question(payload.question_id, option_index=payload.option_index, custom_text=payload.custom_text)
+
+
+@router.get("/capability-provenance")
+def coding_capability_provenance(
+    query: str = Query(..., min_length=1, max_length=200),
+    limit: int = Query(default=10, ge=1, le=30),
+) -> dict[str, object]:
+    try:
+        return trace_capability(relay_monitor.relay_repo().resolve(), query, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

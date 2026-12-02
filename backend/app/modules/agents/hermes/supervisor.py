@@ -1,6 +1,7 @@
 """Jarvis-owned Hermes process, session projection and governed relay."""
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
@@ -74,6 +75,7 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_process_read", "mcp__jarvis__jarvis_process_act",
                                   "mcp__jarvis__jarvis_bluecad_read", "mcp__jarvis__jarvis_bluecad_act",
                                   "mcp__jarvis__jarvis_studio_read", "mcp__jarvis__jarvis_studio_act",
+                                  "mcp__jarvis__jarvis_versions_read", "mcp__jarvis__jarvis_versions_act",
                                   "mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run",
                                   "mcp__jarvis__jarvis_python",
                                   "mcp__jarvis__paper_search", "mcp__jarvis__jarvis_paper_search",
@@ -126,6 +128,14 @@ _HERMES_STUDIO_READ_CAPABILITY = JarvisCapabilityDescriptor(
 _HERMES_STUDIO_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.studio_act", route_id="ai-threads", action_class="PROPOSE",
     label="Propose a Studio draft",
+)
+_HERMES_VERSIONS_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.versions_read", route_id="ai-threads", action_class="READ",
+    label="Read the Design project's saved KPI preferences and available KPIs",
+)
+_HERMES_VERSIONS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.versions_act", route_id="ai-threads", action_class="PROPOSE",
+    label="Save or update the Design project's KPI preferences",
 )
 _HERMES_BENCH_READ_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.bench_read", route_id="ai-threads", action_class="READ",
@@ -202,6 +212,8 @@ _TOOL_CAPABILITIES = {
     "jarvis_bluecad_act": "jarvis.bluecad_act",
     "jarvis_studio_read": "jarvis.studio_read",
     "jarvis_studio_act": "jarvis.studio_act",
+    "jarvis_versions_read": "jarvis.versions_read",
+    "jarvis_versions_act": "jarvis.versions_act",
     "jarvis_bench_read": "jarvis.bench_read",
     "jarvis_bench_run": "jarvis.bench_run",
     "jarvis_python": "jarvis.calc_run",
@@ -209,7 +221,8 @@ _TOOL_CAPABILITIES = {
 for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABILITY,
                     _HERMES_BLUECAD_READ_CAPABILITY,
                     _HERMES_BLUECAD_ACT_CAPABILITY, _HERMES_STUDIO_READ_CAPABILITY,
-                    _HERMES_STUDIO_ACT_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
+                    _HERMES_STUDIO_ACT_CAPABILITY, _HERMES_VERSIONS_READ_CAPABILITY,
+                    _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
                     _HERMES_DEV_READ_CAPABILITY, _HERMES_REPO_READ_CAPABILITY,
                     _HERMES_KNOWLEDGE_READ_CAPABILITY,
                     _HERMES_PAPER_SEARCH_CAPABILITY,
@@ -487,6 +500,15 @@ def compact_tool_schemas(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [compact(tool) for tool in tools]
 
 
+def _local_tool_prompt_param(schema: Any) -> str:
+    if isinstance(schema, dict):
+        enum_values = schema.get("enum")
+        if isinstance(enum_values, list) and enum_values:
+            return "|".join(str(value) for value in enum_values)
+        return str(schema.get("type", "object"))
+    return "object"
+
+
 def _local_tool_prompt(tool: dict[str, Any]) -> dict[str, Any]:
     """Give the local model argument shape without duplicating validation constraints."""
     function = tool["function"]
@@ -496,7 +518,7 @@ def _local_tool_prompt(tool: dict[str, Any]) -> dict[str, Any]:
         properties = parameters.get("properties")
         if isinstance(properties, dict):
             summary["parameters"] = {
-                name: schema.get("type", "object") if isinstance(schema, dict) else "object"
+                name: _local_tool_prompt_param(schema)
                 for name, schema in properties.items()
             }
             summary["required"] = parameters.get("required", [])
@@ -582,6 +604,54 @@ def infer_envelope(frame: dict[str, Any], *, deadline_seconds: int = 120,
         cancellation_id=ref.hermes_session_id, requested_at=now,
         deadline_at=now + timedelta(seconds=deadline_seconds),
     )
+
+
+_SURFACE_READ_TOOLS = {
+    f"mcp__jarvis__jarvis_{surface}_read": surface
+    for surface in ("process", "bluecad", "studio", "versions")
+}
+
+
+def _surface_from_allowed_tools(allowed_tools: Any) -> str | None:
+    if not isinstance(allowed_tools, list):
+        return None
+    for name in allowed_tools:
+        if isinstance(name, str) and name in _SURFACE_READ_TOOLS:
+            return _SURFACE_READ_TOOLS[name]
+    return None
+
+
+def scope_frame_knowledge_views(frame: dict[str, Any], *, question: str = "") -> dict[str, Any]:
+    """Narrow jarvis_knowledge_read's view enum on a frame copy without mutating shared schemas."""
+    allowed_tools = frame.get("allowed_tools")
+    tools = frame.get("tools")
+    if allowed_tools == [] or not isinstance(tools, list) or not tools:
+        return frame
+    from app.modules.agents.hermes.knowledge_read_tool import scope_knowledge_views
+
+    scoped_views = scope_knowledge_views(_surface_from_allowed_tools(allowed_tools), question)
+    narrowed_tools: list[dict[str, Any]] = []
+    changed = False
+    for tool in tools:
+        function = tool.get("function") if isinstance(tool, dict) else None
+        if (
+            isinstance(function, dict)
+            and function.get("name") in {"mcp__jarvis__jarvis_knowledge_read", "jarvis_knowledge_read"}
+        ):
+            copied = copy.deepcopy(tool)
+            copied_fn = copied["function"]
+            params = copied_fn.get("parameters") or copied_fn.get("inputSchema")
+            if isinstance(params, dict) and isinstance(params.get("properties"), dict):
+                view_prop = params["properties"].get("view")
+                if isinstance(view_prop, dict) and "enum" in view_prop:
+                    view_prop["enum"] = list(scoped_views)
+                    changed = True
+            narrowed_tools.append(copied)
+        else:
+            narrowed_tools.append(tool)
+    if changed:
+        frame["tools"] = narrowed_tools
+    return frame
 
 
 def _admitted_tools(frame: dict[str, Any]) -> list[dict[str, Any]]:
@@ -867,7 +937,8 @@ def dispatch_tool(
                         error = "invalid_arguments"
                 elif call.capability_id in {"jarvis.process_read", "jarvis.process_act",
                                             "jarvis.bluecad_read", "jarvis.bluecad_act",
-                                            "jarvis.studio_read", "jarvis.studio_act"}:
+                                            "jarvis.studio_read", "jarvis.studio_act",
+                                            "jarvis.versions_read", "jarvis.versions_act"}:
                     result, error = _workspace_action_tool(call, scope.workspace_id, error, interaction_id,
                                                            grant.constraints)
                 elif call.capability_id in {"jarvis.bench_read", "jarvis.bench_run"}:
@@ -965,7 +1036,7 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
         if ((constraints or {}).get("surface") != expected_surface
                 or (constraints or {}).get("route_id") != f"design-{expected_surface}"):
             return None, "surface_scope_denied"
-        if call.capability_id in {"jarvis.process_read", "jarvis.bluecad_read", "jarvis.studio_read"}:
+        if call.capability_id in {"jarvis.process_read", "jarvis.bluecad_read", "jarvis.studio_read", "jarvis.versions_read"}:
             brief = service.surface_brief(workspace_id, _surface_ref_from_constraints(constraints or {}))
             if brief.surface != expected_surface or any(
                 brief.model_dump(mode="json").get(key) != expected
@@ -1320,6 +1391,7 @@ class HermesSupervisor:
             if self.active_turn_plan and (self.active_turn_plan.get("steps") or self.active_turn_plan.get("findings")):
                 frame["messages"] = inject_saved_plan(frame.get("messages", []), self.active_turn_plan)
 
+            scope_frame_knowledge_views(frame, question=self.active_turn_prompt)
             tools = _admitted_tools(frame)
             step_size: dict[str, Any] | None = None
             if selected_route.startswith("local:"):
@@ -1764,6 +1836,8 @@ ENGINEERING_METHODOLOGY_RULES = (
     "- If an exact literature value or source cannot be confirmed, give your best engineering estimate, "
     "label confidence high, medium, or low, and state what remains unconfirmed. Do not refuse solely for missing confirmation.\n"
     "- Read a source before citing it.\n"
+    "- Reuse dated research: check validated stored literature/documents first, cite their date, "
+    "offer at the end to search for anything newer than that date, and search afresh only when stored coverage is incomplete or the user asks.\n"
     "- Never invent a DOI.\n"
     "- For multi-step questions, create a plan with jarvis_turn_plan and record intermediate findings with source refs.\n"
     "- Consult the expert for ideas, mechanisms, physical explanations, literature and critique. "

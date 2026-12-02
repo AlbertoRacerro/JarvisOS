@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 
-from app.modules.process_stack import dof_report, draft, solve_jobs
+from app.modules.process_stack import balance_closure, dof_report, draft, segment_profiles, solve_jobs
 from app.modules.process_stack.draft_models import (
     CreateDraft,
     PatchRequest,
@@ -117,6 +117,22 @@ def run(workspace_id: str, draft_id: str, run_id: str) -> dict[str, Any]:
 def run_results(workspace_id: str, draft_id: str, run_id: str) -> dict[str, Any]:
     try:
         return draft.run_results(workspace_id, draft_id, run_id)
+    except draft.DraftError as exc:
+        raise _error(exc) from exc
+
+
+@router.get("/{draft_id}/runs/{run_id}/profiles")
+def run_profiles(workspace_id: str, draft_id: str, run_id: str) -> dict[str, Any]:
+    try:
+        return segment_profiles.run_profiles(workspace_id, draft_id, run_id)
+    except draft.DraftError as exc:
+        raise _error(exc) from exc
+
+
+@router.get("/{draft_id}/runs/{run_id}/balance-closure")
+def run_balance_closure(workspace_id: str, draft_id: str, run_id: str) -> dict[str, Any]:
+    try:
+        return balance_closure.draft_run_balance_closure(workspace_id, draft_id, run_id)
     except draft.DraftError as exc:
         raise _error(exc) from exc
 

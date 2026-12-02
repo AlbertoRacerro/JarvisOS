@@ -244,6 +244,14 @@ def _feasible(definition: StudyDefinition, result: EvaluationResult) -> bool:
     return True
 
 
+def non_dominated(vectors: dict[int, tuple[float, ...]]) -> set[int]:
+    """Keys whose vector no other vector dominates; every component is minimised."""
+    return {key for key, candidate in vectors.items()
+            if not any(other != key and all(a <= b for a, b in zip(vector, candidate, strict=True))
+                       and any(a < b for a, b in zip(vector, candidate, strict=True))
+                       for other, vector in vectors.items())}
+
+
 def _pareto(points: list[StudyPoint], objectives: tuple[StudyObjective, ...]) -> set[int]:
     usable = [point for point in points if point.feasible and point.evaluation is not None]
     vectors: dict[int, tuple[float, ...]] = {}
@@ -262,10 +270,7 @@ def _pareto(points: list[StudyPoint], objectives: tuple[StudyObjective, ...]) ->
                 magnitude(outputs[obj.output], units[obj.output]) * (1 if obj.sense == "minimize" else -1)
                 for obj in objectives
             )
-    return {index for index, candidate in vectors.items()
-            if not any(other != index and all(a <= b for a, b in zip(vector, candidate, strict=True))
-                       and any(a < b for a, b in zip(vector, candidate, strict=True))
-                       for other, vector in vectors.items())}
+    return non_dominated(vectors)
 
 
 def _summary(points: list[StudyPoint]) -> tuple[OutputSummary, ...]:

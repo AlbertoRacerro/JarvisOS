@@ -435,7 +435,11 @@ export function useJarvisSidecar(
   useEffect(() => {
     const refreshBrief = (event: Event) => {
       const detail = (event as CustomEvent<{ workspaceId?: string; surface?: string; draftId?: string | null }>).detail;
-      const surface = routeId === "design-process" ? "process" : routeId === "design-bluecad" ? "bluecad" : routeId === "design-studio" ? "studio" : null;
+      const surface = routeId === "design-process" ? "process"
+        : routeId === "design-bluecad" ? "bluecad"
+        : routeId === "design-studio" ? "studio"
+        : (routeId === "design-project" || routeId === "design-versions") ? "versions"
+        : null;
       if (detail?.workspaceId !== workspaceId || detail.surface !== surface) return;
       if (detail.draftId && surfaceContext.draft_id && detail.draftId !== surfaceContext.draft_id) return;
       setSurfaceBriefRefresh(current => current + 1);
@@ -1327,7 +1331,7 @@ export function useJarvisSidecar(
 
     <form onSubmit={(event) => void submit(event)} className="jarvis-sidecar__composer">
       <div className="jarvis-surface-chip" aria-live="polite">
-        <span>{surfaceBrief?.summary ? productDisplayText(surfaceBrief.summary) : (routeId === "design-process" || routeId === "design-bluecad" || routeId === "design-studio" ? "Reading workspace context…" : "No workspace context on this page")}</span>
+        <span>{surfaceBrief?.summary ? productDisplayText(surfaceBrief.summary) : (routeId === "design-process" || routeId === "design-bluecad" || routeId === "design-studio" || routeId === "design-project" || routeId === "design-versions" ? "Reading workspace context…" : "No workspace context on this page")}</span>
         {surfaceBrief?.text ? <details><summary>Workspace context</summary><p>{productDisplayText(surfaceBrief.text)}</p></details> : null}
       </div>
       {composerTarget === "relay" && relayStatus?.enabled ? <div className="jarvis-sidecar__relay-target">

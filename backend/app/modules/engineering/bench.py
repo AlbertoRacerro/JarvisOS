@@ -998,6 +998,8 @@ AGENT_RUNNABLE_EVALUATORS = frozenset({
     "bluecad.mesh",
     "bluecad.fem",
     "fluids.pipe_pressure_drop",
+    "fluids.standard_pipe_size",
+    "pumps.operating_point",
     "ht.internal_convection",
     "coolprop.pure_fluid_properties",
 })

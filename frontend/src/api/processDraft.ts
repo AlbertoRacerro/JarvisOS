@@ -182,6 +182,36 @@ export type Kpi = {
 };
 export type BalanceRow = { in?: number; out?: number; residual?: number; residual_kg_s?: number; tolerance?: number; unit?: string;
   passed?: boolean; status?: string; reason?: string; error?: string; boundary_kg_s?: Record<string, number> };
+export type BalanceClosureCheck = {
+  key: string;
+  label: string;
+  category: "mass" | "species" | "element" | "energy" | string;
+  status: "evaluated" | "not_modeled" | "unavailable" | string;
+  passed: boolean | null;
+  in_value: number | null;
+  out_value: number | null;
+  generated_value: number | null;
+  residual: number | null;
+  relative_error: number | null;
+  tolerance: number | null;
+  unit: string;
+  reason: string | null;
+};
+export type BalanceClosureReport = {
+  run_id: string | null;
+  draft_revision: string | null;
+  run_kind: "process_draft" | "process_dynamic" | string;
+  verdict: "closed" | "not_closed" | "incomplete" | string;
+  flagged: boolean;
+  failed_keys: string[];
+  banner_message: string | null;
+  evaluated_count: number;
+  failed_count: number;
+  not_modeled_count: number;
+  max_relative_error: number | null;
+  checks: BalanceClosureCheck[];
+  summary_lines: string[];
+};
 export type ResultsView = {
   run_id: string;
   draft_revision: string;
@@ -196,6 +226,7 @@ export type ResultsView = {
   findings: Finding[];
   kpis: Kpi[];
   studio_units?: Record<string, StudioRunProvenance>;
+  balance_closure?: BalanceClosureReport;
 };
 export type DraftProjection = {
   workspace_id: string;
@@ -564,6 +595,65 @@ export const getDraftRun = (workspaceId: string, draftId: string, runId: string)
   request<DraftRun>(`${draftPath(workspaceId, draftId)}/runs/${encodeURIComponent(runId)}`);
 export const getRunResults = (workspaceId: string, draftId: string, runId: string) =>
   request<ResultsView>(`${draftPath(workspaceId, draftId)}/runs/${encodeURIComponent(runId)}/results`);
+// Spec 407: deterministic flow-path segment profiles.
+export type SegmentProfileQuantity = {
+  value: number | null;
+  unit: string | null;
+  status: "available" | "unavailable";
+  reason: string | null;
+};
+export type SegmentProfileGasBuildup = SegmentProfileQuantity & {
+  basis: "dissolved_o2" | "vapor_fraction" | "unavailable";
+};
+export type FlowsheetProfileSegment = {
+  segment_index: number;
+  segment_label: string;
+  stream_tag: string;
+  role: string;
+  from_unit: string | null;
+  to_unit: string | null;
+  gas_buildup: SegmentProfileGasBuildup;
+  ph: SegmentProfileQuantity;
+  temperature: SegmentProfileQuantity;
+  pressure: SegmentProfileQuantity;
+};
+export type WorstPointSummary = {
+  status: "available" | "unavailable";
+  criterion: string;
+  reason?: string;
+  basis?: string;
+  segment_index?: number;
+  segment_label?: string;
+  stream_tag?: string;
+  from_unit?: string | null;
+  to_unit?: string | null;
+  value?: number;
+  unit?: string;
+  deviation_from_neutral?: number;
+  min_ph?: number;
+  max_ph?: number;
+  min_value?: number;
+  max_value?: number;
+  delta_from_inlet?: number | null;
+  summary?: string;
+};
+export type FlowsheetSegmentProfiles = {
+  run_id: string | null;
+  draft_revision: string | null;
+  results_label: "current" | "last_iterate" | "not_solved";
+  segment_count: number;
+  has_recycle: boolean;
+  segments: FlowsheetProfileSegment[];
+  worst_points: {
+    gas_buildup: WorstPointSummary;
+    ph: WorstPointSummary;
+    temperature: WorstPointSummary;
+    pressure: WorstPointSummary;
+  };
+  summary_lines: string[];
+};
+export const getRunProfiles = (workspaceId: string, draftId: string, runId: string) =>
+  request<FlowsheetSegmentProfiles>(`${draftPath(workspaceId, draftId)}/runs/${encodeURIComponent(runId)}/profiles`);
 export const listProposals = (workspaceId: string, draftId: string) =>
   request<Proposal[]>(`${draftPath(workspaceId, draftId)}/proposals`);
 export const approveProposal = (workspaceId: string, draftId: string, proposalId: string, acceptedChanges?: number[]) =>

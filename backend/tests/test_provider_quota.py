@@ -297,3 +297,77 @@ def test_normalize_payload_includes_free_models_and_prepaid_balances() -> None:
     assert payload["free_models"] == mock_free
     assert payload["prepaid_balances"] == mock_prepaid
     assert len(payload["providers"]) == 4
+
+
+def test_resolve_claude_credentials_path_uses_cli_config_and_rejects_divergence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.delenv("JARVISOS_CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+
+    canonical_dir = fake_home / ".claude"
+    canonical_dir.mkdir(parents=True)
+    canonical_file = canonical_dir / ".credentials.json"
+    canonical_file.write_text('{"canonical": true}', encoding="utf-8")
+
+    sandbox_dir = fake_home / ".local" / "share" / "jarvisos-sandbox" / "state" / "claude"
+    sandbox_dir.mkdir(parents=True)
+    sandbox_file = sandbox_dir / ".credentials.json"
+    sandbox_file.write_text('{"sandbox": true}', encoding="utf-8")
+
+    # With no override, the canonical CLI login is preferred over sandbox state.
+    target, configured = pq._resolve_claude_credentials_path()
+    assert configured is True
+    assert target == canonical_file
+
+    # The supported quota-only override selects its own credentials file.
+    quota_dir = tmp_path / "quota_claude"
+    quota_dir.mkdir()
+    quota_file = quota_dir / ".credentials.json"
+    quota_file.write_text('{"quota": true}', encoding="utf-8")
+    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(quota_dir))
+    assert pq._resolve_claude_credentials_path() == (quota_file, True)
+    monkeypatch.delenv("JARVISOS_CLAUDE_CONFIG_DIR")
+
+    # The CLI's pinned config wins even when the canonical host login also exists.
+    cli_dir = tmp_path / "pinned_claude"
+    cli_dir.mkdir()
+    cli_file = cli_dir / ".credentials.json"
+    cli_file.write_text('{"pinned": true}', encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cli_dir))
+    target, configured = pq._resolve_claude_credentials_path()
+    assert configured is True
+    assert target == cli_file
+
+    # A quota override through a symlink to the pinned directory is the same login.
+    linked_dir = tmp_path / "linked_claude"
+    linked_dir.symlink_to(cli_dir, target_is_directory=True)
+    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(linked_dir))
+    target, configured = pq._resolve_claude_credentials_path()
+    assert configured is True
+    assert target == cli_file
+
+    # A distinct quota override cannot silently select another login.
+    divergent_dir = tmp_path / "other_claude"
+    divergent_dir.mkdir()
+    (divergent_dir / ".credentials.json").write_text('{"other": true}', encoding="utf-8")
+    monkeypatch.setenv("JARVISOS_CLAUDE_CONFIG_DIR", str(divergent_dir))
+    target, configured = pq._resolve_claude_credentials_path()
+    assert configured is True
+    assert target is None
+
+    monkeypatch.delenv("JARVISOS_CLAUDE_CONFIG_DIR")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    # An unlinked sandbox login cannot be used by the CLI or the panel.
+    canonical_file.unlink()
+    target, configured = pq._resolve_claude_credentials_path()
+    assert configured is False
+    assert target is None
+
+    sandbox_file.unlink()
+    target, configured = pq._resolve_claude_credentials_path()
+    assert configured is False
+    assert target is None

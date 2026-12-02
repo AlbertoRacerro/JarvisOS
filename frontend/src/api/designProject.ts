@@ -1,4 +1,5 @@
 import { request, StudioApiError } from "./studio";
+import { API_BASE_URL } from "./client";
 
 export type DesignVersion = {
   id: string; project_id: string; data_workspace_id: string;
@@ -18,6 +19,24 @@ export type DesignComponent = {
 export type DesignComponentModel = {
   model_version_id: string; node: string; category: string; source_sha256: string; contract_sha256: string; attached_at: string;
 };
+export type ComponentFmeaMode = {
+  failure_mode_id: string; component_type: string; mode: string; mechanism: string; effect: string;
+  detection: string; mitigation_check: string; severity: "high" | "medium" | "low";
+};
+export type ComponentFmeaRead = {
+  component_id: string; component_name: string; detected_types: string[]; fmea_checklist: ComponentFmeaMode[];
+  governing_regulations: {
+    requirement_id: string; statement: string; rationale: string | null; notes: string | null;
+    status: string; match_reasons: string[];
+  }[];
+};
+export type RegulationImpactRead = {
+  rule_summary: string; requirement_id: string | null; matched_component_types: string[]; matched_materials: string[];
+  affected_components: {
+    component_id: string; component_name: string; detected_types: string[]; match_reasons: string[];
+  }[];
+  affected_decisions: { decision_id: string; title: string; status: string; match_reasons: string[] }[];
+};
 /** Studio categories that attach to a component node; process units and procedures attach to Plant. */
 export const COMPONENT_NODE_OF_CATEGORY: Record<string, string> = { calculation: "Physics", geometry: "Geometry" };
 
@@ -31,6 +50,22 @@ export const activateDesignVersion = (projectId: string, versionId: string, expe
   request<DesignVersionSet>(`${base(projectId)}/activate`, "POST", { version_id: versionId, expected_active_version_id: expected });
 export const listDesignComponents = (projectId: string, versionId: string) =>
   request<DesignComponent[]>(components(projectId, versionId));
+export const readComponentFmea = (projectId: string, versionId: string, componentId: string,
+  params: { component_type?: string; material?: string } = {}) => {
+  const query = new URLSearchParams();
+  if (params.component_type) query.set("component_type", params.component_type);
+  if (params.material) query.set("material", params.material);
+  const encoded = query.toString();
+  const suffix = encoded ? `?${encoded}` : "";
+  return request<ComponentFmeaRead>(
+    `${components(projectId, versionId)}/${encodeURIComponent(componentId)}/fmea${suffix}`
+  );
+};
+export const runRegulationImpact = (
+  projectId: string,
+  versionId: string,
+  payload: { requirement_id?: string; rule_text?: string; component_types?: string[]; materials?: string[] },
+) => request<RegulationImpactRead>(`${base(projectId)}/${encodeURIComponent(versionId)}/regulation-impact`, "POST", payload);
 export const createDesignComponent = (projectId: string, versionId: string, name: string, parentId: string | null) =>
   request<DesignComponent>(components(projectId, versionId), "POST", {
     name, parent_id: parentId, expected_active_version_id: versionId
@@ -154,6 +189,12 @@ export type CfdRun = {
   solver_reason?: string | null; residual_converged?: boolean; iterations?: number; events_truncated?: boolean;
   /** Server-measured result of a finished run; absent on runs that predate measurement. */
   measurement?: CfdRunMeasurement;
+  /** Server-derived reliability label of the run; absent on responses that predate it. */
+  quality?: CfdRunQuality;
+};
+export type CfdRunQuality = {
+  label: "usable" | "usable_with_warnings" | "unchecked" | "not_usable"; reasons: string[];
+  checks: { id: string; status: "pass" | "fail" | "not_evaluated"; detail: string }[];
 };
 export type CfdRunMeasurement =
   | { status: "measured"; reason?: null; regime?: string; pressure_gradient_pa_m: number | null; wall_shear_pa?: number | null;
@@ -213,4 +254,168 @@ export const publishComponentReducedModel = async (projectId: string, versionId:
     if (cause instanceof StudioApiError && cause.reasons.length) throw new StudioApiError(`${cause.message} ${cause.reasons.join("; ")}`, cause.code, cause.reasons);
     throw cause;
   }
+};
+
+export type ParetoObjective = { kpi: string; sense: "minimize" | "maximize"; weight: number };
+export type ParetoKpi = { name: string; unit: string; units: string[]; versions: number };
+export type ParetoRow = {
+  id: string; label: string; on_front: boolean; score: number; values: Record<string, number>;
+  dominated_by: { id: string; label: string }[];
+  beaten_by: { id: string; label: string; differences: { kpi: string; unit: string; value: number; better_value: number; difference: number }[] } | null;
+};
+export type ParetoIncomplete = { id: string; label: string; missing: { kpi: string; reason: "missing" | "unit_mismatch"; unit?: string; expected_unit?: string }[] };
+type ParetoCommon = { available_kpis: ParetoKpi[]; cost_complete: Record<string, boolean>; version_count: number };
+export type ParetoWeightsSource = { kind: "request" } | { kind: "stored"; revision: number };
+export type ParetoResult = ParetoCommon & {
+  status: "ok"; message: string; objectives: ParetoObjective[]; weights_source: ParetoWeightsSource; units: Record<string, string>;
+  front: string[]; ranking: ParetoRow[]; incomplete: ParetoIncomplete[];
+};
+export type ParetoRefusal = ParetoCommon & { status: "refused"; code: string; reason: string };
+
+export type KpiPreferenceRevision = {
+  project_id: string;
+  revision: number;
+  objectives: ParetoObjective[];
+  digest: string;
+  origin: "user" | "chat";
+  note: string | null;
+  restored_from_revision: number | null;
+  action_id: string | null;
+  created_at: string;
+  change_summary: string;
+};
+export type KpiPreferencesState = {
+  project_id: string;
+  current: KpiPreferenceRevision | null;
+  history: KpiPreferenceRevision[];
+};
+
+/** The KPIs the project's versions hold, to choose objectives from. */
+export const listParetoKpis = (projectId: string) => request<ParetoCommon>(`${base(projectId)}/pareto`);
+
+export const getKpiPreferences = (projectId: string) =>
+  request<KpiPreferencesState>(`${base(projectId)}/kpi-preferences`);
+
+export const saveKpiPreferences = (projectId: string, objectives: ParetoObjective[], note?: string | null) =>
+  request<KpiPreferencesState>(`${base(projectId)}/kpi-preferences`, "PUT", {
+    objectives,
+    ...(note !== undefined ? { note } : {}),
+  });
+
+export const restoreKpiPreferences = (projectId: string, revision: number) =>
+  request<KpiPreferencesState>(`${base(projectId)}/kpi-preferences/restore`, "POST", { revision });
+
+/** Rank the project's versions on the chosen KPIs; a plain refusal (HTTP 422) comes back as data, with the KPIs on offer. */
+export async function rankDesignVersions(projectId: string, objectives: ParetoObjective[] | null): Promise<ParetoResult | ParetoRefusal> {
+  const response = await fetch(`${API_BASE_URL}${base(projectId)}/pareto`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version_ids: null, objectives }),
+  });
+  const data = await response.json().catch(() => null) as ({ detail?: unknown } & Partial<ParetoResult>) | null;
+  if (response.ok && data?.status === "ok") return data as ParetoResult;
+  const detail = data?.detail as Partial<ParetoRefusal> | undefined;
+  if (response.status === 422 && detail && detail.status === "refused") return detail as ParetoRefusal;
+  throw new StudioApiError(typeof data?.detail === "string" ? data.detail : `Request failed with ${response.status}`, null, []);
+}
+
+export type RobustnessMetricInfo = { name: string; unit: string; default_sense: "minimize" | "maximize" };
+export type RobustnessRow = {
+  id: string; label: string; rank: number;
+  worst_case: number; worst_scenario_id: string;
+  best_case: number; best_scenario_id: string;
+  mean: number; p10: number; p50: number; p90: number;
+  spread: number; fragility_ratio: number | null;
+  covered_scenarios: string[]; missing_scenarios: string[];
+  scenario_values: Record<string, number>;
+};
+export type RobustnessIncomplete = { id: string; label: string; covered_scenarios: string[]; missing_scenarios: string[] };
+export type FragileBest =
+  | {
+    detected: true;
+    best_day_version_id: string; best_day_label: string; best_day_value: number; best_day_scenario_id: string;
+    best_day_worst_value: number; best_day_worst_scenario_id: string;
+    robust_version_id: string; robust_label: string; robust_worst_value: number; robust_worst_scenario_id: string;
+    summary: string;
+  }
+  | { detected: false; robust_version_id: string; robust_label: string; summary: string };
+type RobustnessCommon = {
+  available_scenarios: string[]; available_metrics: RobustnessMetricInfo[];
+  version_count: number; unit: string | null; skipped_corrupt_runs: number;
+};
+export type RobustnessResult = RobustnessCommon & {
+  status: "ok"; message: string; metric: string; sense: "minimize" | "maximize";
+  require_common_scenarios: boolean; envelope_scenarios: string[];
+  ranking: RobustnessRow[]; incomplete: RobustnessIncomplete[]; fragile_best: FragileBest;
+};
+export type RobustnessRefusal = RobustnessCommon & { status: "refused"; code: string; reason: string };
+export type RobustnessRequestPayload = {
+  version_ids?: string[] | null;
+  scenario_ids?: string[] | null;
+  metric?: string;
+  sense?: "minimize" | "maximize";
+  require_common_scenarios?: boolean;
+};
+
+/** Evaluate scenario-envelope robustness across the project's versions; a plain refusal (HTTP 422) comes back as data. */
+export async function evaluateVersionRobustness(
+  projectId: string,
+  payload: RobustnessRequestPayload = {},
+): Promise<RobustnessResult | RobustnessRefusal> {
+  const response = await fetch(`${API_BASE_URL}${base(projectId)}/robustness`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json().catch(() => null) as ({ detail?: unknown } & Partial<RobustnessResult>) | null;
+  if (response.ok && data?.status === "ok") return data as RobustnessResult;
+  const detail = data?.detail as Partial<RobustnessRefusal> | undefined;
+  if (response.status === 422 && detail && detail.status === "refused") return detail as RobustnessRefusal;
+  throw new StudioApiError(typeof data?.detail === "string" ? data.detail : `Request failed with ${response.status}`, null, []);
+}
+
+export type SimilarityGroup = { value: number; formula: string; regime: string | null };
+export type SimilarityRow = {
+  group: string; formula: string; reference: number; candidate: number; ratio: number | null;
+  reference_regime: string | null; candidate_regime: string | null; regime_changed: boolean;
+  preserved: boolean; reason: string | null;
+};
+export type SimilarityPair = {
+  reference_unit: string; candidate_unit: string; comparison: SimilarityRow[]; message: string;
+  reference_groups: Record<string, SimilarityGroup>; candidate_groups: Record<string, SimilarityGroup>;
+};
+export type SimilarityResult = {
+  project_id: string; reference_version_id: string; candidate_version_id: string; tolerance: number;
+  paired_by: "name" | "single_unit"; message: string; pairs: SimilarityPair[];
+  only_in_reference: string[]; only_in_candidate: string[];
+  invalid_parameters: { version: "reference" | "candidate"; unit: string; reason: string; fields: string[] }[];
+};
+export const compareDesignVersionSimilarity = (projectId: string, referenceVersionId: string, candidateVersionId: string, tolerance: number) =>
+  request<SimilarityResult>(`${base(projectId)}/similarity`, "POST", {
+    reference_version_id: referenceVersionId, candidate_version_id: candidateVersionId, tolerance
+  });
+
+export type EvidenceReliability = "near_validated" | "moderate_extrapolation" | "extrapolated" | "unvalidated";
+export type EvidenceDistanceGroupRow = {
+  group: string; formula: string; reference: number; candidate: number; ratio: number | null;
+  log_distance: number | null; comparable: boolean;
+  reference_regime: string | null; candidate_regime: string | null; regime_changed: boolean;
+};
+export type EvidenceNearestCase = {
+  case_id: string; verdict_id: string; workspace_name: string; unit: string; run_id: string; deviation: number;
+};
+export type EvidenceDistanceUnit = {
+  unit: string; draft_name: string; unit_tag: string;
+  groups: Record<string, SimilarityGroup>;
+  reliability: EvidenceReliability; score: number | null; rms_log_distance: number | null;
+  effective_factor: number | null; regime_changed: boolean; largest_gap_group: string | null;
+  nearest_case: EvidenceNearestCase | null; group_distances: EvidenceDistanceGroupRow[]; message: string;
+};
+export type EvidenceDistanceResult = {
+  project_id: string; version_id: string; version_label: string; validated_case_count: number;
+  overall_reliability: EvidenceReliability; message: string;
+  units: EvidenceDistanceUnit[];
+  invalid_parameters: { unit: string; reason: string; fields: string[] }[];
+};
+export const getDesignVersionEvidenceDistance = (projectId: string, versionId?: string) => {
+  const query = versionId ? `?version_id=${encodeURIComponent(versionId)}` : "";
+  return request<EvidenceDistanceResult>(`${base(projectId)}/evidence-distance${query}`);
 };

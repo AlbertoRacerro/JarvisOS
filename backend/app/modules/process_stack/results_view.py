@@ -342,6 +342,7 @@ def _balances(run: dict[str, Any]) -> dict[str, Any]:
 
 def build(run: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
     """Results view of one persisted run (spec 181 decision 3)."""
+    from app.modules.process_stack import balance_closure as bc_mod
     from app.modules.process_stack.draft import result_findings
 
     outcome = outcome_of(run, document)
@@ -359,13 +360,26 @@ def build(run: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
     units = ({item["tag"]: _unit_view(item, run_units.get(item["tag"]), document, value_label)
               for item in sorted((item for item in document["objects"].values() if item["kind"] == "unit"),
                                  key=lambda item: item["tag"])} if show else {})
+    closure = bc_mod.evaluate_draft_run_closure(run, document)
+    findings = result_findings(document, run if solved else None, run)
+    if closure["flagged"]:
+        findings = [
+            {
+                "severity": "error",
+                "code": "BALANCE_NOT_CLOSED",
+                "object": "Flowsheet",
+                "message": closure["banner_message"] or "Balance closure check failed.",
+            },
+            *findings,
+        ]
     return {"run_id": run.get("run_id"), "draft_revision": run.get("draft_revision"), "outcome": outcome,
             "label": view_label, "value_label": value_label, "streams": streams, "units": units,
             "boundary": _boundary(document, run, solved), "balances": _balances(run) if show else
             {"mass": {"status": "unavailable", "reason": "the run produced no results"}, "culture": None,
              "unit_balances": None},
-            "findings": result_findings(document, run if solved else None, run),
-            "kpis": kpis(run, document, solved)}
+            "findings": findings,
+            "kpis": kpis(run, document, solved),
+            "balance_closure": closure}
 
 
 # ---------------------------------------------------------------- KPIs

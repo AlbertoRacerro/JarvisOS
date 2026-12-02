@@ -339,3 +339,32 @@ html { background: var(--color-bg-canvas); }
 .status-word--caution, .status-word--stale { background: var(--color-status-warning-bg); color: var(--color-status-warning-text); }
 .status-word--missing { background: var(--color-status-unavailable-bg); color: var(--color-status-unavailable-text); }
 .status-word--error { background: var(--color-status-danger-bg); color: var(--color-status-danger-text); }
+
+/* ---------- Spec 414: User appearance profile textures & density (when active) ---------- */
+html[data-appearance-profile] .application-shell {
+  background:
+    var(--jarvis-texture-shell-background, var(--lumen-texture)),
+    var(--lumen-field-light),
+    var(--lumen-canvas-base);
+  background-attachment: fixed;
+  background-size: cover, auto, auto;
+  background-position: center, center, center;
+}
+html[data-appearance-profile] .application-shell :is(.settings-card, .shell-navigator, .shell-sidecar, .studio-workspace) {
+  background-image: var(--jarvis-texture-panel-surface, none);
+  background-size: cover;
+  background-position: center;
+}
+html[data-appearance-profile] .application-shell :is(.final-settings__header, .shell-topbar, .page-header) {
+  background-image: var(--jarvis-texture-header-banner, none);
+  background-size: cover;
+  background-position: center;
+}
+html[data-panel-density="compact"] {
+  --space-4: 0.75rem;
+  --space-5: 0.9rem;
+}
+html[data-panel-density="spacious"] {
+  --space-4: 1.25rem;
+  --space-5: 1.5rem;
+}

@@ -434,6 +434,21 @@ def coordinator_lease_held(repo: Path) -> bool:
     return False
 
 
+def acquire_coordinator_lease_exclusive(repo: Path) -> Any | None:
+    """Acquire the coordinator lease without waiting; callers hold it only across bounded work."""
+    handle = None
+    try:
+        path = repo / COORDINATOR_LEASE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a+")
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        if handle is not None:
+            handle.close()
+        return None
+    return handle
+
+
 def live_conflicts(repo: Path, own_pids: set[int]) -> list[str]:
     """Reasons another coordinator/supervisor may be acting: legacy autopilot or a live Relay REPL/run, seen in
     this process table or through the coordinator lease."""

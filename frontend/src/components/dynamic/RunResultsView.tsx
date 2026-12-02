@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import NumericInput from "../ui/NumericInput";
 import { KPI_COLUMNS } from "../studio/procedureLogic";
-import { exportRunRows, failureText, getDynamicManifest, getDynamicSeries } from "./dynamicApi";
 import {
-  buildCsv, channelLabel, chips, defaultChannels, ExportRefused, fmtKpi, fmtNum, groupChannelsByUnit, isTerminal, kpis, provenanceRows, SNAPSHOT_CAVEAT, staleness,
-  type DynRun, type LinkInfo, type Manifest, type SeriesData,
+  analyseResiduals, discriminateHypotheses, exportRunRows, failureText, getDynamicManifest, getDynamicSeries, getLimitingFactors, listDynamicRuns,
+  type LimitingFactorResult,
+} from "./dynamicApi";
+import {
+  buildCsv, channelLabel, chips, defaultChannels, ExportRefused, fmtKpi, fmtNum, groupChannelsByUnit, isTerminal, kpis, parseMeasuredRows, parseNoiseRows, provenanceRows, SNAPSHOT_CAVEAT, staleness,
+  type DiscriminateResult, type DynRun, type LinkInfo, type Manifest, type ResidualResult, type SeriesData,
 } from "./dynamicLogic";
 import { Refusal, SimulationNotice } from "./SimulationNotice";
 import { SyncCharts } from "./SyncCharts";
@@ -11,11 +15,206 @@ import { SyncCharts } from "./SyncCharts";
 // Spec 173 decisions 9-13 and 15: the single results view. The Dynamic panel and the 191 test bench both render a run through it.
 type Problem = { code: string | null; message: string } | null;
 type Range = [number, number];
+const clockLabel = (hours: number) => {
+  const minutes = Math.round(hours * 60) % 1440;
+  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+};
 
 export type RunResultsViewProps = {
   workspaceId: string; draftId: string; run: DynRun; headSeq: number; link?: LinkInfo | null; onRerun?: () => void;
   onLoaded?: (jobId: string, manifest: Manifest | null, overview: SeriesData | null) => void;
 };
+
+// Spec 396: measured values pasted for one channel; the backend computes residuals against the run and names the input they follow.
+function ResidualSection({ workspaceId, draftId, jobId, units }: { workspaceId: string; draftId: string; jobId: string; units: Record<string, string> }) {
+  const channels = Object.keys(units).filter((name) => name !== "t_s").sort();
+  const [channel, setChannel] = useState("");
+  const [text, setText] = useState("");
+  const [offset, setOffset] = useState("0");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ResidualResult | null>(null);
+  const [problem, setProblem] = useState<Problem>(null);
+  const chosen = channel || defaultChannels(units)[0] || channels[0] || "";
+  const analyse = async () => {
+    const parsed = parseMeasuredRows(text);
+    const hours = Number(offset);
+    setResult(null);
+    if (parsed.error) { setProblem({ code: "invalid_rows", message: parsed.error }); return; }
+    if (!Number.isFinite(hours) || hours < -14 || hours > 14) { setProblem({ code: "invalid_offset", message: "The UTC offset must be a number of hours between -14 and 14." }); return; }
+    setBusy(true); setProblem(null);
+    try { setResult(await analyseResiduals(workspaceId, draftId, jobId, { channel: chosen, measured: parsed.rows, utc_offset_hours: hours })); }
+    catch (cause) { setProblem(failureText(cause)); }
+    finally { setBusy(false); }
+  };
+  return <details className="dyn-residuals" data-residuals><summary>Residui rispetto alle misure</summary>
+    <p className="dyn-hint">Paste measured rows as t_s, value (comma, semicolon or tab; a header line is optional). Values must be in the channel's unit{units[chosen] ? ` (${units[chosen]})` : ""}. Nothing is stored.</p>
+    <label>Channel <select value={chosen} onChange={(event) => setChannel(event.target.value)} aria-label="Residual channel">{channels.map((name) => <option key={name} value={name}>{channelLabel(name, units[name])}</option>)}</select></label>
+    <label>Measured rows <textarea value={text} rows={6} onChange={(event) => setText(event.target.value)} aria-label="Measured rows" placeholder={"t_s,value\n3600,0.52"} /></label>
+    <label>UTC offset [h] <NumericInput min={-14} max={14} value={offset} onValueChange={setOffset} aria-label="UTC offset hours" /></label>
+    <button type="button" onClick={() => void analyse()} disabled={busy || !chosen || !text.trim()}>Analizza</button>
+    {problem ? <Refusal code={problem.code} message={problem.message} /> : null}
+    {result ? <div data-residual-result>
+      <p role="status" data-residual-message><strong>{result.message}</strong></p>
+      <p data-residual-summary>{result.summary.n_used} points used ({result.summary.n_dropped_outside} outside the run, {result.summary.n_dropped_nonfinite} not finite) · bias {fmtNum(result.summary.bias)} · RMSE {fmtNum(result.summary.rmse)} · MAE {fmtNum(result.summary.mae)} · relative bias {result.summary.relative_bias === null ? "n/a" : fmtNum(result.summary.relative_bias)} · lag-1 autocorrelation {result.summary.lag1_autocorrelation === null ? "n/a" : fmtNum(result.summary.lag1_autocorrelation)}{result.unit ? ` · unit ${result.unit}` : ""}</p>
+      <div className="dyn-table-scroll"><table aria-label="Residuals by driver"><thead><tr><th scope="col">Driver</th><th scope="col">Spearman ρ</th><th scope="col">Mean residual by bin (driver range)</th><th scope="col">Flagged</th></tr></thead>
+        <tbody>{result.drivers.map((row) => <tr key={row.driver} data-driver={row.driver} data-flagged={row.flagged}><td>{row.driver}</td><td>{row.spearman_rho === null ? "n/a" : fmtNum(row.spearman_rho)}</td>
+          <td>{row.bins.map((bin) => `${bin.label}: ${bin.mean_residual === null ? "n/a" : fmtNum(bin.mean_residual)}${bin.driver_min === null ? "" : ` (${fmtNum(bin.driver_min)} to ${fmtNum(bin.driver_max)})`}`).join(" · ")}</td>
+          <td>{row.flagged ? `yes · ${row.hint ?? ""}` : "no"}</td></tr>)}</tbody></table></div>
+      <p className="dyn-hint">A screening aid on the sampled rows: it says where to check, not that the model is wrong.</p></div> : null}
+  </details>;
+}
+
+function DiscriminatingSection({ workspaceId, draftId, run, units }: { workspaceId: string; draftId: string; run: DynRun; units: Record<string, string> }) {
+  const [available, setAvailable] = useState<DynRun[] | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [labels, setLabels] = useState<Record<string, string>>({});
+  const [defaultPercent, setDefaultPercent] = useState("5");
+  const [noiseText, setNoiseText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<DiscriminateResult | null>(null);
+  const [problem, setProblem] = useState<Problem>(null);
+  const others = (available ?? []).filter((item) => item.status === "succeeded" && item.job_id !== run.job_id);
+  useEffect(() => {
+    let alive = true;
+    void listDynamicRuns(workspaceId, draftId, 100).then((rows) => { if (alive) setAvailable(rows); })
+      .catch((cause) => { if (alive) setProblem(failureText(cause)); });
+    return () => { alive = false; };
+  }, [workspaceId, draftId]);
+  const compare = async () => {
+    const percent = Number(defaultPercent);
+    const parsedNoise = parseNoiseRows(noiseText);
+    setResult(null);
+    if (!defaultPercent.trim() || !Number.isFinite(percent) || percent < 0 || percent > 100) {
+      setProblem({ code: "invalid_default_noise", message: "Default relative noise must be a percentage between 0 and 100." }); return;
+    }
+    if (parsedNoise.error) { setProblem({ code: "invalid_noise_rows", message: parsedNoise.error }); return; }
+    setBusy(true); setProblem(null);
+    try {
+      const hypotheses = [run, ...others.filter((item) => selected.includes(item.job_id))];
+      setResult(await discriminateHypotheses(workspaceId, draftId, {
+        runs: hypotheses.map((item) => ({ job_id: item.job_id, label: labels[item.job_id]?.trim() || undefined })),
+        noise: parsedNoise.noise, default_rel: percent / 100, utc_offset_hours: 0,
+      }));
+    } catch (cause) { setProblem(failureText(cause)); }
+    finally { setBusy(false); }
+  };
+  return <details className="dyn-discriminating" data-discriminating><summary>Esperimento discriminante</summary>
+    <p className="dyn-hint">Choose succeeded runs of this draft. The default relative noise is a percentage; channel noise uses absolute values in the channel unit and relative fractions from 0 to 1.</p>
+    <label>Label for this run (optional) <input value={labels[run.job_id] ?? ""} onChange={(event) => setLabels({ ...labels, [run.job_id]: event.target.value })} /></label>
+    {available === null ? <p role="status">Loading succeeded runs…</p> : others.length ? <fieldset>
+      <legend>Other succeeded runs</legend>
+      {others.map((item) => <div key={item.job_id}>
+        <label><input type="checkbox" checked={selected.includes(item.job_id)} aria-label={`Compare run ${item.job_id.slice(0, 8)}`}
+          onChange={(event) => setSelected(event.target.checked ? [...selected, item.job_id] : selected.filter((id) => id !== item.job_id))} />
+          {item.scenario_id} · {item.job_id.slice(0, 8)}</label>{" "}
+        <label>Label (optional) <input value={labels[item.job_id] ?? ""} onChange={(event) => setLabels({ ...labels, [item.job_id]: event.target.value })} /></label>
+      </div>)}
+    </fieldset> : <p className="dyn-hint">No other succeeded runs are available in this draft.</p>}
+    <label>Default relative noise [%] <NumericInput min={0} max={100} value={defaultPercent} onValueChange={setDefaultPercent} aria-label="Default relative noise percent" /></label>
+    <label>Channel noise (channel,abs[,rel]) <textarea value={noiseText} rows={4} onChange={(event) => setNoiseText(event.target.value)} aria-label="Channel noise" placeholder={"PBR_X,0.02,0.05"} /></label>
+    <button type="button" onClick={() => void compare()} disabled={busy || selected.length === 0 || available === null}>Trova la misura</button>
+    {problem ? <Refusal code={problem.code} message={problem.message} /> : null}
+    {result ? <div data-discriminating-result>
+      <p role="status" data-discriminating-message><strong>{result.ranking.message}</strong></p>
+      <p data-discriminating-verdict>Verdict: {result.ranking.verdict} · repeats needed: {result.ranking.repeats_needed ?? "not required"}.</p>
+      <div className="dyn-table-scroll"><table aria-label="Measurement candidates"><thead><tr><th scope="col">Channel</th><th scope="col">Time [elapsed / clock UTC]</th>
+        {result.runs.map((item) => <th scope="col" key={item.job_id}>{item.label}</th>)}<th scope="col">σ</th><th scope="col">Score</th></tr></thead>
+        <tbody>{result.ranking.candidates.map((candidate) => <tr key={candidate.channel} data-candidate={candidate.channel}>
+          <td>{channelLabel(candidate.channel, result.units[candidate.channel] ?? units[candidate.channel])}</td><td>{fmtNum(candidate.elapsed_h)} h · {clockLabel(candidate.clock_h)}</td>
+          {result.runs.map((item) => <td key={item.job_id}>{fmtNum(candidate.values.find((value) => value.job_id === item.job_id)?.value ?? null)}</td>)}
+          <td>{fmtNum(candidate.sigma)}</td><td>{fmtNum(candidate.score)}</td></tr>)}</tbody></table></div>
+      <div className="dyn-table-scroll"><table aria-label="Pair separation"><thead><tr><th scope="col">Hypotheses</th><th scope="col">Best channel</th><th scope="col">Time [s]</th><th scope="col">Separation [σ]</th><th scope="col">Separable</th></tr></thead>
+        <tbody>{result.ranking.pairs.map((pair) => <tr key={`${pair.run_a}:${pair.run_b}`}><td>{pair.run_a} · {pair.run_b}</td><td>{pair.channel ?? "n/a"}</td>
+          <td>{pair.t_s === null ? "n/a" : fmtNum(pair.t_s)}</td><td>{fmtNum(pair.separation)}</td><td>{pair.separable ? "yes" : "no"}</td></tr>)}</tbody></table></div>
+    </div> : null}
+  </details>;
+}
+
+const FACTOR_LABEL_IT: Record<string, string> = {
+  light: "Luce",
+  temperature: "Temperatura",
+  nitrogen: "Azoto",
+  co2: "CO2",
+  none: "Nessuno",
+  dark: "Buio",
+  o2_inhibition: "Inibizione O2",
+};
+
+const SHARE_ROWS: readonly { key: "light" | "temperature" | "nitrogen" | "co2" | "none"; label: string }[] = [
+  { key: "light", label: "Luce" },
+  { key: "temperature", label: "Temperatura" },
+  { key: "nitrogen", label: "Azoto" },
+  { key: "co2", label: "CO2" },
+  { key: "none", label: "Nessuno" },
+];
+
+const FACTOR_ROWS: readonly { key: "light" | "temperature" | "nitrogen" | "co2" | "o2_inhibition"; label: string }[] = [
+  { key: "light", label: "Luce" },
+  { key: "temperature", label: "Temperatura" },
+  { key: "nitrogen", label: "Azoto" },
+  { key: "co2", label: "CO2" },
+  { key: "o2_inhibition", label: "Inibizione O2" },
+];
+
+// Spec 401: deterministic read-only limiting-factor map over the dynamic solver's exact growth terms; fetched only on click.
+function LimitingFactorsSection({ workspaceId, draftId, jobId }: { workspaceId: string; draftId: string; jobId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<LimitingFactorResult | null>(null);
+  const [problem, setProblem] = useState<Problem>(null);
+
+  const compute = async () => {
+    setBusy(true); setProblem(null);
+    try {
+      setResult(await getLimitingFactors(workspaceId, draftId, jobId));
+    } catch (cause) {
+      setProblem(failureText(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <details className="dyn-limiting" data-limiting-factors><summary>Fattori limitanti della crescita</summary>
+    <p className="dyn-hint">Analisi deterministica in sola lettura sui termini di crescita del solver dinamico. Nessun dato viene salvato.</p>
+    <button type="button" onClick={() => void compute()} disabled={busy}>{busy ? "Calcolo…" : "Calcola mappa"}</button>
+    {problem ? <Refusal code={problem.code} message={problem.message} /> : null}
+    {result ? <div data-limiting-result>
+      <p role="status" data-limiting-headline><strong>{result.headline}</strong></p>
+      {result.units.map((unit) => <div key={unit.tag} data-limiting-unit={unit.tag}>
+        <p>
+          <strong>{unit.tag}</strong> · fattore dominante diurno:{" "}
+          <span className="dyn-chip" data-dominant-factor={unit.dominant_daytime_factor}>
+            {FACTOR_LABEL_IT[unit.dominant_daytime_factor] ?? unit.dominant_daytime_factor}
+          </span>{" "}
+          · luce {fmtNum(unit.daytime_hours)} h · buio {fmtNum(unit.dark_hours)} h · μ/μ_max medio {fmtNum(unit.mean_daytime_mu_fraction)}
+        </p>
+        <p data-limiting-shares>
+          Quote diurne: {SHARE_ROWS.map((item) => `${item.label} ${fmtNum((unit.daytime_shares[item.key] ?? 0) * 100)} %`).join(" · ")}
+        </p>
+        {unit.o2_diagnostic.supersaturated ? <p className="dyn-warning" role="status" data-o2-supersaturated>
+          Attenzione sovrasaturazione O2: picco {fmtNum(unit.o2_diagnostic.max_o2)} kg/m³ ({fmtNum(unit.o2_diagnostic.max_saturation_ratio)}× saturazione); inibizione da O2 non modellata nella cinetica T1.
+        </p> : null}
+        <div className="dyn-table-scroll"><table aria-label={`Fattori limitanti ${unit.tag}`}>
+          <thead><tr><th scope="col">Fattore</th><th scope="col">Stato</th><th scope="col">Media diurna</th><th scope="col">Min diurno</th><th scope="col">Max diurno</th><th scope="col">Min a [h]</th></tr></thead>
+          <tbody>{FACTOR_ROWS.map((row) => {
+            const stat = unit.factors[row.key];
+            const modeled = stat && stat.status === "active";
+            return <tr key={row.key} data-factor={row.key} data-factor-status={stat?.status ?? "not_modeled"}>
+              <td>{row.label}</td>
+              <td>{modeled ? "attivo" : "non modellato"}</td>
+              <td>{modeled ? fmtNum(stat.daytime_mean) : "non modellato"}</td>
+              <td>{modeled ? fmtNum(stat.daytime_min) : "non modellato"}</td>
+              <td>{modeled ? fmtNum(stat.daytime_max) : "non modellato"}</td>
+              <td>{modeled ? fmtNum(stat.min_at_h) : "non modellato"}</td>
+            </tr>;
+          })}</tbody>
+        </table></div>
+      </div>)}
+      {result.skipped_units.length ? <p className="dyn-hint" data-limiting-skipped>
+        Unità escluse (buie): {result.skipped_units.map((u) => `${u.tag} (${u.unit_type})`).join(", ")}.
+      </p> : null}
+    </div> : null}
+  </details>;
+}
 
 export default function RunResultsView({ workspaceId, draftId, run, headSeq, link, onRerun, onLoaded }: RunResultsViewProps) {
   const [manifest, setManifest] = useState<Manifest | null>(null);
@@ -86,6 +285,14 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
   const chipRows = chips(manifest, run);
   const cards = kpis(manifest, overview);
   const actionEvents = (manifest?.event_log ?? []).filter((entry) => entry.type === "actions");
+  const aggregateBalances = manifest?.balances?.aggregate ?? {};
+  const failedAggregateKeys = Object.entries(aggregateBalances)
+    .filter(([, row]) => row.residual_rel > 1e-3 && row.residual_abs_kg > 1e-9)
+    .map(([key]) => key);
+  const hasOpenActionEvent = actionEvents.some(
+    (entry) => (entry.balance as { closed?: boolean } | undefined)?.closed === false,
+  );
+  const dynamicBalanceFlagged = failedAggregateKeys.length > 0 || hasOpenActionEvent;
   const partial = run.status !== "succeeded" && terminal;
   const groups = groupChannelsByUnit(units);
   const campaign = manifest?.campaign?.loops ?? {};
@@ -103,6 +310,13 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
     {!terminal ? <p role="status">The run is {run.status}{typeof run.progress === "number" ? ` (${Math.round(run.progress * 100)} %)` : ""}. Results appear when it settles.</p> : null}
 
     <ul className="dyn-chips" aria-label="Run checks">{chipRows.map((chip) => <li key={chip.id} className={`dyn-chip dyn-chip--${chip.tone}`} data-chip={chip.id}><strong>{chip.label}:</strong> {chip.text}</li>)}</ul>
+    {dynamicBalanceFlagged ? (
+      <div role="alert" className="dyn-warning" data-testid="dynamic-balance-closure-banner">
+        <strong>Bilancio non chiuso — verificare prima di usare i risultati.</strong>{" "}
+        {failedAggregateKeys.length ? `Residui oltre tolleranza su: ${failedAggregateKeys.join(", ")}.` : ""}
+        {hasOpenActionEvent ? " Almeno un evento di azione presenta bilancio aperto." : ""}
+      </div>
+    ) : null}
     <h5>Key figures</h5>
     <ul className="dyn-kpis" aria-label="Key figures">{cards.map((card) => <li key={card.id} data-kpi={card.id} className={card.value === null ? "is-missing" : ""}><span>{card.label}</span><strong>{fmtKpi(card)}</strong></li>)}</ul>
     {overview && overview.stride > 1 ? <p className="dyn-hint">Mean biomass is computed from the {overview.returned_points} sampled points of {overview.total_points}.</p> : null}
@@ -125,6 +339,11 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
       <div className="dyn-actions"><button type="button" onClick={() => void exportCsv()} disabled={exporting !== null && exporting.startsWith("Reading")}>Export CSV</button>
         {exporting ? <span role="status" data-export-status>{exporting}</span> : null}</div>
       <p className="dyn-hint">The export reads every row in windows of at most 5000 points and carries job id, snapshot digest, fidelity and the Unqualified notice. A strided or truncated export is refused.</p>
+      {run.status === "succeeded" ? <>
+        <ResidualSection key={run.job_id} workspaceId={workspaceId} draftId={draftId} jobId={run.job_id} units={units} />
+        <DiscriminatingSection key={`discriminate-${run.job_id}`} workspaceId={workspaceId} draftId={draftId} run={run} units={units} />
+        <LimitingFactorsSection key={`limiting-${run.job_id}`} workspaceId={workspaceId} draftId={draftId} jobId={run.job_id} />
+      </> : null}
     </> : null}
 
     {manifest ? <>

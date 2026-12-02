@@ -15,7 +15,11 @@ const code = ts.transpileModule(read("src/pages/MemorySearch.tsx"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX }
 }).outputText;
 new Function("require", "module", "exports", code)(
-  (name) => (name === "../api/memorySearch" || name === "../api/client" ? {} : require(name)),
+  (name) => {
+    if (name === "../api/memorySearch" || name === "../api/client") return {};
+    if (name === "../components/memory/HeuristicsLibrary") return { default: () => null };
+    return require(name);
+  },
   module,
   module.exports
 );
