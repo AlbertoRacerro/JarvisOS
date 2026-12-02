@@ -1214,3 +1214,26 @@ def test_check_host_idle_fails_closed_on_timeout() -> None:
     )
 
 
+def test_bench_normal_switch_refuses_start_when_port_not_silent(tmp_path: Path) -> None:
+    """Stop-first invariant: normal hostops switch aborts if port stays open after ok stop receipt."""
+    hostops_calls: list[tuple[str, str]] = []
+
+    def mock_hostops(spool: Path, unit: str, action: str, timeout: float) -> tuple[bool, float]:
+        hostops_calls.append((unit, action))
+        return True, 0.05
+
+    with pytest.raises(RuntimeError, match="hostops stop not confirmed"):
+        bench.run_benchmark(
+            base_url="http://127.0.0.1:8080",
+            mode="hostops",
+            runs=1,
+            cleanup_restore_timeout_s=0.1,
+            slots_checker=lambda: True,
+            hostops_control_fn=mock_hostops,
+            port_silent_fn=lambda h, p: False,
+            models_probe_fn=lambda u, m: False,
+        )
+
+    assert ("jarvisos-strata-inkling.service", "stop") in hostops_calls
+    assert ("jarvisos-strata-sage.service", "start") not in hostops_calls
+

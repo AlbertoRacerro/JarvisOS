@@ -860,10 +860,8 @@ def run_benchmark(
                     unload_released_ram = False
 
             if not unloaded_fast:
-                ok_stop, _ = _do_hostops_control(src_unit, "stop", timeout=120.0)
-                if not ok_stop:
-                    raise RuntimeError(f"hostops stop failed for {src_unit}")
-                _do_wait_silent(src_parsed.hostname or "127.0.0.1", src_parsed.port or 8080, timeout=60.0)
+                if not _stop_confirmed(src_unit, src_parsed.hostname or "127.0.0.1", src_parsed.port or 8080):
+                    raise RuntimeError(f"hostops stop not confirmed for {src_unit}")
                 used_mode = "hostops"
             stop_old_s = round(time.monotonic() - t_stop, 3)
 
