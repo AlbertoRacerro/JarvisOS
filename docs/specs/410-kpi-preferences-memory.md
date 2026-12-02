@@ -1,6 +1,6 @@
 # 410 — KPI-PREFERENCES-MEMORY-1
 
-Status: ready
+Status: merged
 Depends on: 398
 
 ## Goal
