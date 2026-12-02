@@ -273,6 +273,7 @@ def evaluate_robustness(
     )
 
     if is_fragile:
+        verb = "drops to" if sense == "maximize" else "worsens to"
         fragile_best: dict[str, Any] = {
             "detected": True,
             "best_day_version_id": best_day["id"],
@@ -287,7 +288,7 @@ def evaluate_robustness(
             "robust_worst_scenario_id": robust["worst_scenario_id"],
             "summary": (
                 f"{best_day['label']} wins on {best_day['best_scenario_id']} "
-                f"({best_day['best_case']:.4g}) but drops to {best_day['worst_case']:.4g} "
+                f"({best_day['best_case']:.4g}) but {verb} {best_day['worst_case']:.4g} "
                 f"on {best_day['worst_scenario_id']}, behind {robust['label']} "
                 f"({robust['worst_case']:.4g} on {robust['worst_scenario_id']})."
             ),
@@ -330,6 +331,8 @@ def _collect_workspace_scenarios(
     extractor: Callable[[dict[str, Any]], float | None],
 ) -> tuple[dict[str, float], int]:
     """Scan process_dynamic/<workspace_id>/*/job.json (read-only), verify manifests, and extract metric."""
+    if not dynamic_jobs._ID_RE.fullmatch(workspace_id) or workspace_id in {".", ".."}:
+        return {}, 0
     root = build_paths().data_root / "process_dynamic" / workspace_id
     if not root.is_dir():
         return {}, 0

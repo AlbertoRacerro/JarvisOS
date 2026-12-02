@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   evaluateVersionRobustness,
   type RobustnessRefusal,
@@ -21,8 +21,17 @@ export function VersionRobustness({ projectId }: { projectId: string }) {
   const [result, setResult] = useState<RobustnessResult | RobustnessRefusal | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
+
+  useEffect(() => {
+    seqRef.current += 1;
+    setBusy(false);
+    setResult(null);
+    setError(null);
+  }, [projectId]);
 
   const evaluate = async () => {
+    const seq = ++seqRef.current;
     setBusy(true);
     setError(null);
     try {
@@ -31,11 +40,11 @@ export function VersionRobustness({ projectId }: { projectId: string }) {
         sense: "maximize",
         require_common_scenarios: requireCommon,
       });
-      setResult(answer);
+      if (seq === seqRef.current) setResult(answer);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      if (seq === seqRef.current) setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      setBusy(false);
+      if (seq === seqRef.current) setBusy(false);
     }
   };
 
