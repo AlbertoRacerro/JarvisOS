@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -47,6 +48,33 @@ class ModelEntry:
     min_p: float | None = None
     reasoning_effort_analysis: str | None = None
     reasoning_effort_final: str | None = None
+    binary_path: str | None = None
+    library_dirs: tuple[str, ...] | None = None
+    pinned_build_id: str | None = None
+
+
+def _has_control_char(value: str) -> bool:
+    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+
+
+def _validate_abs_path(value: Any, field: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or _has_control_char(value)
+        or not Path(value).is_absolute()
+    ):
+        raise ValueError(f"invalid {field}")
+    return value
+
+
+def _validate_short_token(value: Any, field: str) -> str:
+    if not isinstance(value, str) or _has_control_char(value) or any(char in value for char in "/\\"):
+        raise ValueError(f"invalid {field}")
+    stripped = value.strip()
+    if not stripped or len(stripped) > 128:
+        raise ValueError(f"invalid {field}")
+    return stripped
 
 
 def _get_choice_file() -> Path:
@@ -307,10 +335,46 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
             ):
                 raise ValueError("invalid ctx_size")
 
+            runtime = row["runtime"]
+            binary_path_raw = row.get("binary_path")
+            library_dirs_raw = row.get("library_dirs")
+            pinned_build_id_raw = row.get("pinned_build_id")
+            served_model_raw = row.get("served_model")
+
+            binary_path: str | None = None
+            library_dirs: tuple[str, ...] | None = None
+            pinned_build_id: str | None = None
+            served_model: str | None = served_model_raw
+
+            if runtime == "llama_cpp":
+                if binary_path_raw is not None:
+                    binary_path = _validate_abs_path(binary_path_raw, "binary_path")
+                if library_dirs_raw is not None:
+                    if not isinstance(library_dirs_raw, list):
+                        raise ValueError("invalid library_dirs")
+                    validated_dirs: list[str] = []
+                    for item in library_dirs_raw:
+                        path_str = _validate_abs_path(item, "library_dirs")
+                        if os.pathsep in path_str:
+                            raise ValueError("invalid library_dirs")
+                        validated_dirs.append(path_str)
+                    library_dirs = tuple(validated_dirs)
+                if pinned_build_id_raw is not None:
+                    pinned_build_id = _validate_short_token(pinned_build_id_raw, "pinned_build_id")
+                if served_model_raw is not None:
+                    served_model = _validate_short_token(served_model_raw, "served_model")
+            elif runtime == "strata":
+                if (
+                    binary_path_raw is not None
+                    or library_dirs_raw is not None
+                    or pinned_build_id_raw is not None
+                ):
+                    raise ValueError("invalid strata entry fields")
+
             entry = ModelEntry(
                 id=row["id"],
                 label=row["label"],
-                runtime=row["runtime"],
+                runtime=runtime,
                 qualification=row["qualification"],
                 model_path=row.get("model_path", ""),
                 model_sha256=row.get("model_sha256", ""),
@@ -320,7 +384,7 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
                 thinking=row.get("thinking"),
                 unit=row.get("unit"),
                 port=row.get("port"),
-                served_model=row.get("served_model"),
+                served_model=served_model,
                 host=row.get("host", "127.0.0.1"),
                 temperature=temperature,
                 top_p=top_p,
@@ -328,6 +392,9 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
                 min_p=min_p,
                 reasoning_effort_analysis=reasoning_effort_analysis,
                 reasoning_effort_final=reasoning_effort_final,
+                binary_path=binary_path,
+                library_dirs=library_dirs,
+                pinned_build_id=pinned_build_id,
             )
             if (
                 not isinstance(entry.id, str)
@@ -656,9 +723,19 @@ def config_for_entry(entry: ModelEntry) -> LlamaCppRuntimeConfig:
         overrides["model_path"] = entry.model_path
     if entry.model_sha256:
         overrides["model_sha256"] = entry.model_sha256
-    if entry.qualification != "default":
+    if entry.runtime == "llama_cpp" and entry.served_model:
+        overrides["model_id"] = entry.served_model
+    elif entry.qualification != "default":
         overrides["model_id"] = entry.id
-    for field in ("ctx_size", "n_gpu_layers", "extra_args", "thinking"):
+    for field in (
+        "ctx_size",
+        "n_gpu_layers",
+        "extra_args",
+        "thinking",
+        "binary_path",
+        "library_dirs",
+        "pinned_build_id",
+    ):
         value = getattr(entry, field, None)
         if value is not None:
             overrides[field] = value
