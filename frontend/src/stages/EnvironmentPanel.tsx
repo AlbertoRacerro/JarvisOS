@@ -7,6 +7,7 @@ import { ProfileList } from "../components/environment/ProfileList";
 import { ProfileTable, type CellChange } from "../components/environment/ProfileTable";
 import { Provenance } from "../components/environment/Provenance";
 import { SiteForm, sitePayload, toSiteDraft, type SiteDraft } from "../components/environment/SiteForm";
+import { SiteProfileCompare } from "../components/environment/SiteProfileCompare";
 import type { Profile, ProfileValues, Site } from "../components/environment/types";
 import "uplot/dist/uPlot.min.css";
 import "./EnvironmentPanel.css";
@@ -257,6 +258,7 @@ export default function EnvironmentPanel({ workspaceId, onClose }: Props) {
             onCreated={(profile) => void chooseCreated(profile)} onError={setError} />
           <ProfileList profiles={profiles} selectedDigest={selected?.digest ?? null} onChoose={choose} />
         </div>
+        <SiteProfileCompare workspaceId={workspaceId} profiles={profiles} />
         {selected && <section className="environment-card environment-editor">
           <header className="environment-editor-header">
             <div>
