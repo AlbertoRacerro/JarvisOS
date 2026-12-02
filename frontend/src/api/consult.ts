@@ -80,3 +80,51 @@ export async function fetchConsultFeedback(consultId: string): Promise<ConsultFe
   const response = await fetch(`${API_BASE_URL}/ai/consult/${consultId}/feedback`);
   return response.json() as Promise<ConsultFeedbackOutcome>;
 }
+
+export type EngineeringHeuristicItem = {
+  id: string;
+  source: "builtin" | "consult";
+  title: string;
+  domain: string;
+  situation_tags: string[];
+  summary: string;
+  checklist: string[];
+  verdict?: string;
+};
+
+export type EngineeringHeuristicsResponse = {
+  query: string;
+  domain: string | null;
+  workspace_id: string | null;
+  count: number;
+  builtin_count: number;
+  consult_count: number;
+  items: EngineeringHeuristicItem[];
+};
+
+export async function fetchEngineeringHeuristics(params: {
+  query?: string;
+  domain?: string;
+  workspaceId?: string | null;
+  limit?: number;
+}): Promise<EngineeringHeuristicsResponse> {
+  const search = new URLSearchParams();
+  if (params.query?.trim()) {
+    search.set("query", params.query.trim());
+  }
+  if (params.domain && params.domain !== "all") {
+    search.set("domain", params.domain);
+  }
+  if (params.workspaceId) {
+    search.set("workspace_id", params.workspaceId);
+  }
+  if (params.limit !== undefined) {
+    search.set("limit", String(params.limit));
+  }
+  const qs = search.toString();
+  const response = await fetch(`${API_BASE_URL}/ai/consult/heuristics${qs ? `?${qs}` : ""}`);
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  return response.json() as Promise<EngineeringHeuristicsResponse>;
+}

@@ -126,6 +126,7 @@ _KNOWLEDGE_READ_TOOL = {
                     "parameter_elasticity",
                     "flowsheet_profiles",
                     "balance_closure",
+                    "engineering_heuristics",
                 ],
             },
             "workspace_id": {"type": "string"},

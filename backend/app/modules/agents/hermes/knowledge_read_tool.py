@@ -21,6 +21,7 @@ from app.modules.agents.hermes.ip_boundary import (
     sanitize_record,
 )
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
+from app.modules.consult.heuristics import search_heuristics
 from app.modules.economics.service import get_workspace_economics_response
 from app.modules.engineering import bench_cards
 from app.modules.engineering.elasticity_sweep import (
@@ -70,6 +71,7 @@ _ALLOWED_VIEWS = frozenset({
     "parameter_elasticity",
     "flowsheet_profiles",
     "balance_closure",
+    "engineering_heuristics",
 })
 
 _VIEW_ALLOWED_KEYS = {
@@ -102,6 +104,7 @@ _VIEW_ALLOWED_KEYS = {
     "parameter_elasticity": {"view", "workspace_id", "node_ref", "query", "limit"},
     "flowsheet_profiles": {"view", "workspace_id", "draft_id", "job_id"},
     "balance_closure": {"view", "workspace_id", "draft_id", "job_id"},
+    "engineering_heuristics": {"view", "workspace_id", "query", "limit"},
 }
 
 _VIEW_LIMIT_BOUNDS = {
@@ -115,6 +118,7 @@ _VIEW_LIMIT_BOUNDS = {
     "design_versions": (1, 100, 50),
     "kpi_preferences": (1, 50, 10),
     "parameter_elasticity": (3, 15, 5),
+    "engineering_heuristics": (1, 20, 5),
 }
 
 
@@ -1677,6 +1681,17 @@ def dispatch_knowledge_read_tool(
                 result["mode"] = "sweep"
                 result["workspace_id"] = target_workspace
                 result["truncated"] = False
+        elif view == "engineering_heuristics":
+            heuristics_limit = raw_args.get("limit", 5)
+            heuristics_query = _optional_str(raw_args.get("query")) or ""
+            result = search_heuristics(
+                connection,
+                query=heuristics_query,
+                workspace_id=target_workspace,
+                limit=heuristics_limit,
+            )
+            result["view"] = "engineering_heuristics"
+            result["truncated"] = False
         else:
             return None, "unknown_view"
 
@@ -1691,6 +1706,8 @@ def dispatch_knowledge_read_tool(
         items_key = "affected_nodes"
     elif view == "upstream_levers":
         items_key = "levers"
+    elif view == "engineering_heuristics":
+        items_key = "items"
     else:
         items_key = view
     raw_items = result.get(items_key, []) if items_key and isinstance(result, dict) else []
