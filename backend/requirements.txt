@@ -14,3 +14,4 @@ pvlib==0.16.1
 pandas==3.0.6
 
 pypdfium2==5.14.0
+Pillow==13.0.0
