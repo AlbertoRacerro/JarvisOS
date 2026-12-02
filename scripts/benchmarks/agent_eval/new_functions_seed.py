@@ -97,18 +97,37 @@ _T1_UNITS: dict[str, str] = {
 }
 
 
+def _resolve_path(path: str | os.PathLike[str]) -> Path:
+    return Path(os.path.realpath(os.path.abspath(os.path.expanduser(os.fspath(path)))))
+
+
+def _paths_overlap(a: Path, b: Path) -> bool:
+    return a == b or b in a.parents or a in b.parents
+
+
 def _assert_safe_target(target_root: Path) -> Path:
-    """Refuse vault paths and the default live JarvisOS data root."""
-    resolved = Path(os.path.realpath(os.path.abspath(os.path.expanduser(os.fspath(target_root)))))
+    """Refuse vault paths, live/default JarvisOS data roots, and existing non-empty targets."""
+    resolved = _resolve_path(target_root)
     vault = vault_guard.vault_root()
     if vault_guard.touches_vault(resolved, vault):
         raise PermissionError(vault_guard.REFUSED_MESSAGE)
 
     from app.core.config import DEFAULT_DATA_ROOT
 
-    live_default = Path(os.path.realpath(os.path.abspath(os.path.expanduser(os.fspath(DEFAULT_DATA_ROOT)))))
-    if resolved == live_default or live_default in resolved.parents or resolved in live_default.parents:
-        raise PermissionError(f"Refused to seed live/default data root: {resolved}")
+    live_roots = [_resolve_path(DEFAULT_DATA_ROOT)]
+    env_data_root = os.environ.get("JARVISOS_DATA_ROOT", "").strip()
+    if env_data_root:
+        live_roots.append(_resolve_path(env_data_root))
+
+    for live_root in live_roots:
+        if _paths_overlap(resolved, live_root):
+            raise PermissionError(f"Refused to seed live/default data root: {resolved}")
+
+    if resolved.exists():
+        if not resolved.is_dir():
+            raise FileExistsError(f"Refused to seed existing non-directory target: {resolved}")
+        if any(resolved.iterdir()):
+            raise FileExistsError(f"Refused to seed non-empty target directory: {resolved}")
     return resolved
 
 

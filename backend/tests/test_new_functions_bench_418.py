@@ -58,6 +58,62 @@ def test_seeder_refuses_vault_path(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         seed_new_functions_workspace(vault_dir / "nested")
 
 
+def test_seeder_refuses_custom_live_data_root_and_relatives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live_root = tmp_path / "live_data" / "active"
+    live_root.mkdir(parents=True)
+    sentinel = live_root / "user_data.txt"
+    sentinel.write_text("do not overwrite", encoding="utf-8")
+
+    live_link = tmp_path / "live_link"
+    live_link.symlink_to(live_root, target_is_directory=True)
+
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", str(live_root))
+    for candidate in (
+        live_root,
+        live_root / "nested",
+        live_root.parent,
+        live_link,
+        live_link / "nested",
+    ):
+        with pytest.raises(PermissionError, match="live/default data root"):
+            seed_new_functions_workspace(candidate)
+
+    # Also guard when JARVISOS_DATA_ROOT itself is a symlink
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", str(live_link))
+    with pytest.raises(PermissionError, match="live/default data root"):
+        seed_new_functions_workspace(live_root)
+
+    assert sentinel.read_text(encoding="utf-8") == "do not overwrite"
+
+
+def test_seeder_refuses_nonempty_target_but_allows_empty_dir(tmp_path: Path) -> None:
+    nonempty = tmp_path / "existing_user_data"
+    nonempty.mkdir()
+    sentinel = nonempty / "notes.txt"
+    sentinel.write_text("keep me", encoding="utf-8")
+
+    with pytest.raises(FileExistsError, match="non-empty target"):
+        seed_new_functions_workspace(nonempty)
+    assert sentinel.read_text(encoding="utf-8") == "keep me"
+
+    file_target = tmp_path / "some_file"
+    file_target.write_text("x", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="non-directory target"):
+        seed_new_functions_workspace(file_target)
+
+    # Existing empty temp directory (e.g. mktemp -d) works, and re-seeding it is refused
+    empty_dir = tmp_path / "empty_proof"
+    empty_dir.mkdir()
+    manifest = seed_new_functions_workspace(empty_dir)
+    assert (empty_dir / "seed_manifest.json").is_file()
+    assert manifest["data_root"] == str(empty_dir.resolve())
+
+    with pytest.raises(FileExistsError, match="non-empty target"):
+        seed_new_functions_workspace(empty_dir)
+
+
 def test_seeder_all_19_views_and_missing_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     data_root = tmp_path / "proof_data"
     manifest = seed_new_functions_workspace(data_root)
