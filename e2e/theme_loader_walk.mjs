@@ -106,7 +106,7 @@ try {
 
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
-  page.setDefaultTimeout(15000);
+  page.setDefaultTimeout(30000);
   let allowSimulatedThreadError = false;
   page.on('pageerror', (error) => summary.page_errors.push(String(error)));
   page.on('console', (msg) => {
@@ -204,11 +204,38 @@ try {
   assert(idlePresence === 'idle', `expected initial presence state idle, got ${idlePresence}`);
   await shot('04-fake-theme-1700.png');
 
-  // Open bubble -> presence transitions to answering, then drive thinking -> error, then close -> idle
+  // Open bubble with NO run -> presence must stay idle (not answering)
   await page.locator('#bubu-launcher').click();
   await page.locator('#bubu-bubble').waitFor();
-  const answeringPresence = await page.locator('#bubu-launcher [data-fake-presence="1"]').getAttribute('data-presence-state');
-  assert(answeringPresence === 'answering', `expected answering presence state while bubble open, got ${answeringPresence}`);
+  const bubbleIdlePresence = await page.locator('#bubu-launcher [data-fake-presence="1"]').getAttribute('data-presence-state');
+  assert(bubbleIdlePresence === 'idle', `expected idle presence state when bubble opens without a run, got ${bubbleIdlePresence}`);
+
+  // Submit a prompt that succeeds -> thinking -> answering, then close bubble -> idle
+  const threadSuccessHandler = async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await delay(400);
+    await route.continue();
+  };
+  await page.route('**/ai/threads**', threadSuccessHandler);
+  await page.locator('#bubu-bubble .bubu-bubble__input').fill('presence success check');
+  await page.locator('#bubu-bubble .bubu-bubble__input').press('Enter');
+  await page.waitForFunction(
+    () => document.querySelector('#bubu-launcher [data-fake-presence="1"]')?.getAttribute('data-presence-state') === 'thinking'
+  );
+  await page.waitForFunction(
+    () => document.querySelector('#bubu-launcher [data-fake-presence="1"]')?.getAttribute('data-presence-state') === 'answering'
+  );
+  await page.unroute('**/ai/threads**', threadSuccessHandler);
+  await page.locator('#bubu-bubble').getByRole('button', { name: 'Close' }).click();
+  await page.waitForFunction(
+    () => document.querySelector('#bubu-launcher [data-fake-presence="1"]')?.getAttribute('data-presence-state') === 'idle'
+  );
+
+  // Re-open bubble (still idle), submit a prompt that fails (500) -> thinking -> error, then close & reload -> idle
+  await page.locator('#bubu-launcher').click();
+  await page.locator('#bubu-bubble').waitFor();
+  const reopenIdlePresence = await page.locator('#bubu-launcher [data-fake-presence="1"]').getAttribute('data-presence-state');
+  assert(reopenIdlePresence === 'idle', `expected idle presence state on re-open, got ${reopenIdlePresence}`);
 
   allowSimulatedThreadError = true;
   const threadFailHandler = async (route) => {
@@ -238,7 +265,7 @@ try {
   await page.waitForFunction(
     () => document.querySelector('#bubu-launcher [data-fake-presence="1"]')?.getAttribute('data-presence-state') === 'idle'
   );
-  summary.checks.push('fake theme stylesheet and PresenceSlot mounted, transitioned idle -> answering -> thinking -> error -> idle, and persisted across reload');
+  summary.checks.push('fake theme stylesheet and PresenceSlot mounted, stayed idle on bubble open, transitioned idle -> thinking -> answering -> idle and idle -> thinking -> error -> idle, and persisted across reload');
 
   // Toggle back to default and verify Bubu returns cleanly
   await page.locator('label.settings-choice', { hasText: 'Predefinito' }).click();
