@@ -18,6 +18,7 @@ import {
   type SearchGuardBlockedSummary,
   type SettingsSecretStatus
 } from "../api/settings";
+import AppearanceEditor from "../components/settings/AppearanceEditor";
 import InlineNotice from "../components/ui/InlineNotice";
 import Surface from "../components/ui/Surface";
 import { credentialMeaning, providerLocation, savedPaidAiSummary } from "../operatorSemantics";
@@ -693,6 +694,10 @@ function Settings() {
             <p>Provider mode: {status?.provider_mode ?? "checking"}</p>
             <p>Credential reason: {scaleway?.credential.reason_code ?? secret?.reason_code ?? "none"}</p>
           </details>
+        </Surface>
+
+        <Surface className="settings-card settings-card--visual" data-appearance-editor>
+          <AppearanceEditor />
         </Surface>
       </div>
 

@@ -2,7 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 
 import App from "./App";
-import { applyStoredVisualPreferences, syncExternalTheme } from "./theme";
+import { applyStoredVisualPreferences, syncActiveAppearanceProfile, syncExternalTheme } from "./theme";
 import "./styles/tokens.css";
 import "./styles/global.css";
 import "./styles/foundation.css";
@@ -30,6 +30,7 @@ import "./styles/lumen.css";
 
 applyStoredVisualPreferences();
 void syncExternalTheme();
+void syncActiveAppearanceProfile();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

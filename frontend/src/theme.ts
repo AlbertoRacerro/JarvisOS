@@ -97,12 +97,61 @@ function relativeLuminance(hex: string): number {
   return (0.2126 * red) + (0.7152 * green) + (0.0722 * blue);
 }
 
-function contrastRatio(firstHex: string, secondHex: string): number {
+export function contrastRatio(firstHex: string, secondHex: string): number {
   const first = relativeLuminance(firstHex);
   const second = relativeLuminance(secondHex);
   const lighter = Math.max(first, second);
   const darker = Math.min(first, second);
   return (lighter + 0.05) / (darker + 0.05);
+}
+
+const DEFAULT_LIGHT_BG_HEX = "#E8F1E9";
+const DEFAULT_LIGHT_SURFACE_HEX = "#F7FCF8";
+const DEFAULT_LIGHT_TEXT_HEX = "#132318";
+
+export type UserAppearanceContrastSummary = Readonly<{
+  threshold: number;
+  textOnBackgroundRatio: number | null;
+  textOnSurfaceRatio: number | null;
+  belowWcagAa: boolean;
+  warnings: string[];
+}>;
+
+export function evaluateAppearanceContrast(settings: {
+  background_hex?: string | null;
+  surface_hex?: string | null;
+  text_hex?: string | null;
+}): UserAppearanceContrastSummary {
+  const textHex = settings.text_hex ? normalizeAccentHex(settings.text_hex) : null;
+  const bgHex = settings.background_hex ? normalizeAccentHex(settings.background_hex) : null;
+  const surfaceHex = settings.surface_hex ? normalizeAccentHex(settings.surface_hex) : null;
+  const warnings: string[] = [];
+
+  let textOnBackgroundRatio: number | null = null;
+  if (textHex || bgHex) {
+    const ratio = contrastRatio(textHex ?? DEFAULT_LIGHT_TEXT_HEX, bgHex ?? DEFAULT_LIGHT_BG_HEX);
+    textOnBackgroundRatio = Math.round(ratio * 100) / 100;
+    if (ratio < MIN_TEXT_CONTRAST) {
+      warnings.push(`Contrasto testo/sfondo ${textOnBackgroundRatio.toFixed(2)}:1 inferiore al minimo WCAG AA (4.5:1).`);
+    }
+  }
+
+  let textOnSurfaceRatio: number | null = null;
+  if (textHex || surfaceHex) {
+    const ratio = contrastRatio(textHex ?? DEFAULT_LIGHT_TEXT_HEX, surfaceHex ?? DEFAULT_LIGHT_SURFACE_HEX);
+    textOnSurfaceRatio = Math.round(ratio * 100) / 100;
+    if (ratio < MIN_TEXT_CONTRAST) {
+      warnings.push(`Contrasto testo/superficie ${textOnSurfaceRatio.toFixed(2)}:1 inferiore al minimo WCAG AA (4.5:1).`);
+    }
+  }
+
+  return {
+    threshold: MIN_TEXT_CONTRAST,
+    textOnBackgroundRatio,
+    textOnSurfaceRatio,
+    belowWcagAa: warnings.length > 0,
+    warnings
+  };
 }
 
 function mixHex(fromHex: string, toHex: string, amount: number): string {
@@ -609,4 +658,192 @@ export function subscribeToSystemAppearance(
 
   query.addListener(listener);
   return () => query.removeListener(listener);
+}
+
+export type UserAppearanceProfileVisual = Readonly<{
+  id?: string;
+  settings: Readonly<{
+    background_hex: string | null;
+    surface_hex: string | null;
+    text_hex: string | null;
+    accent_hex: string | null;
+    text_scale: TextScaleOption;
+    sidebar_width_px: number | null;
+    sidecar_width_px: number | null;
+    panel_density: "compact" | "comfortable" | "spacious";
+  }>;
+  textures: Readonly<{
+    shell_background: string | null;
+    panel_surface: string | null;
+    header_banner: string | null;
+  }>;
+}>;
+
+const SAFE_USER_ASSET_ID_RE = /^[0-9a-f]{32}\.(png|jpg|webp)$/;
+
+const USER_PROFILE_CSS_VARS = [
+  "--bg",
+  "--surface",
+  "--text",
+  "--accent",
+  "--sidebar-width",
+  "--sidecar-width",
+  "--color-bg-canvas",
+  "--lumen-canvas-base",
+  "--color-bg-surface",
+  "--color-bg-surface-raised",
+  "--lumen-panel-fill",
+  "--color-text-primary",
+  "--accent-seed",
+  "--color-accent-primary",
+  "--color-accent-on",
+  "--color-accent-foreground",
+  "--lumen-rail-width",
+  "--shell-navigator-width",
+  "--shell-sidecar-width",
+  "--jarvis-texture-shell-background",
+  "--jarvis-texture-panel-surface",
+  "--jarvis-texture-header-banner"
+] as const;
+
+function removeRootProperties(root: HTMLElement, props: readonly string[]): void {
+  const remove = (root.style as { removeProperty?: (name: string) => string }).removeProperty;
+  for (const prop of props) {
+    if (typeof remove === "function") {
+      remove.call(root.style, prop);
+    } else {
+      root.style.setProperty(prop, "");
+    }
+  }
+}
+
+function clampInt(value: number | null, min: number, max: number): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function safeTextureCssValue(assetId: string | null, resolveAssetUrl: (id: string) => string): string | null {
+  if (!assetId || !SAFE_USER_ASSET_ID_RE.test(assetId)) return null;
+  const resolved = resolveAssetUrl(assetId);
+  if (!resolved || /["'()\s<>]/.test(resolved)) return null;
+  return `url("${resolved}")`;
+}
+
+export function clearUserAppearanceProfile(): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  delete root.dataset.appearanceProfile;
+  delete root.dataset.panelDensity;
+  removeRootProperties(root, USER_PROFILE_CSS_VARS);
+  applyStoredVisualPreferences();
+}
+
+export function applyUserAppearanceProfile(
+  profile: UserAppearanceProfileVisual | null,
+  options?: { resolveAssetUrl?: (assetId: string) => string }
+): void {
+  if (typeof document === "undefined") return;
+  if (!profile) {
+    clearUserAppearanceProfile();
+    return;
+  }
+
+  const root = document.documentElement;
+  removeRootProperties(root, USER_PROFILE_CSS_VARS);
+
+  root.dataset.appearanceProfile = profile.id ?? "custom";
+  root.dataset.panelDensity = profile.settings.panel_density;
+
+  const bgHex = profile.settings.background_hex ? normalizeAccentHex(profile.settings.background_hex) : null;
+  if (bgHex) {
+    root.style.setProperty("--bg", bgHex);
+    root.style.setProperty("--color-bg-canvas", bgHex);
+    root.style.setProperty("--lumen-canvas-base", bgHex);
+  }
+
+  const surfaceHex = profile.settings.surface_hex ? normalizeAccentHex(profile.settings.surface_hex) : null;
+  if (surfaceHex) {
+    root.style.setProperty("--surface", surfaceHex);
+    root.style.setProperty("--color-bg-surface", surfaceHex);
+    root.style.setProperty("--color-bg-surface-raised", surfaceHex);
+    root.style.setProperty("--lumen-panel-fill", surfaceHex);
+  }
+
+  const textHex = profile.settings.text_hex ? normalizeAccentHex(profile.settings.text_hex) : null;
+  if (textHex) {
+    root.style.setProperty("--text", textHex);
+    root.style.setProperty("--color-text-primary", textHex);
+  }
+
+  const accentHexValue = profile.settings.accent_hex ? normalizeAccentHex(profile.settings.accent_hex) : null;
+  if (accentHexValue) {
+    const resolvedAppearance: ResolvedAppearance = root.dataset.theme === "dark" ? "dark" : "light";
+    root.style.setProperty("--accent", accentHexValue);
+    root.style.setProperty("--accent-seed", accentHexValue);
+    root.style.setProperty("--color-accent-primary", accentHexValue);
+    root.style.setProperty("--color-accent-on", accentForegroundHex(accentHexValue));
+    root.style.setProperty("--color-accent-foreground", accentTextForegroundHex(accentHexValue, resolvedAppearance));
+  }
+
+  applyTextScalePreference(profile.settings.text_scale);
+
+  const sidebarPx = clampInt(profile.settings.sidebar_width_px, 180, 360);
+  if (sidebarPx !== null) {
+    root.style.setProperty("--sidebar-width", `${sidebarPx}px`);
+    root.style.setProperty("--lumen-rail-width", `${sidebarPx}px`);
+    root.style.setProperty("--shell-navigator-width", `${sidebarPx}px`);
+  }
+
+  const sidecarPx = clampInt(profile.settings.sidecar_width_px, 300, 640);
+  if (sidecarPx !== null) {
+    root.style.setProperty("--sidecar-width", `${sidecarPx}px`);
+    root.style.setProperty("--shell-sidecar-width", `${sidecarPx}px`);
+  }
+
+  const resolveUrl = options?.resolveAssetUrl ?? ((assetId: string) => `/system/appearance/assets/${assetId}`);
+  const textureMap: ReadonlyArray<readonly [keyof UserAppearanceProfileVisual["textures"], string]> = [
+    ["shell_background", "--jarvis-texture-shell-background"],
+    ["panel_surface", "--jarvis-texture-panel-surface"],
+    ["header_banner", "--jarvis-texture-header-banner"]
+  ];
+  for (const [key, cssVar] of textureMap) {
+    const cssVal = safeTextureCssValue(profile.textures[key], resolveUrl);
+    if (cssVal) {
+      root.style.setProperty(cssVar, cssVal);
+    }
+  }
+}
+
+let appearanceSyncGeneration = 0;
+
+export async function syncActiveAppearanceProfile(options?: {
+  loadProfiles?: () => Promise<{ active_profile: UserAppearanceProfileVisual | null }>;
+  resolveAssetUrl?: (assetId: string) => string;
+}): Promise<UserAppearanceProfileVisual | null> {
+  const generation = ++appearanceSyncGeneration;
+  try {
+    let payload: { active_profile: UserAppearanceProfileVisual | null };
+    let resolveAssetUrl = options?.resolveAssetUrl;
+    if (options?.loadProfiles) {
+      payload = await options.loadProfiles();
+    } else {
+      const api = await import("./api/appearance");
+      payload = await api.listAppearanceProfiles();
+      if (!resolveAssetUrl) {
+        resolveAssetUrl = api.resolveAppearanceAssetUrl;
+      }
+    }
+    if (generation !== appearanceSyncGeneration) return null;
+    if (payload.active_profile) {
+      applyUserAppearanceProfile(payload.active_profile, { resolveAssetUrl });
+      return payload.active_profile;
+    }
+    clearUserAppearanceProfile();
+    return null;
+  } catch {
+    if (generation === appearanceSyncGeneration) {
+      clearUserAppearanceProfile();
+    }
+    return null;
+  }
 }
