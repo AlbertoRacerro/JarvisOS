@@ -1,6 +1,7 @@
 """Jarvis-owned Hermes process, session projection and governed relay."""
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
@@ -18,6 +19,7 @@ from uuid import uuid4
 
 from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
+from app.modules.agents.hermes.knowledge_read_tool import scope_knowledge_views
 from app.modules.agents.hermes.message_budget import (
     DEFAULT_STEP_OVERHEAD,
     compact_local_messages,
@@ -484,6 +486,15 @@ def compact_tool_schemas(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [compact(tool) for tool in tools]
 
 
+def _local_tool_prompt_param(schema: Any) -> str:
+    if isinstance(schema, dict):
+        enum_values = schema.get("enum")
+        if isinstance(enum_values, list) and enum_values:
+            return "|".join(str(value) for value in enum_values)
+        return str(schema.get("type", "object"))
+    return "object"
+
+
 def _local_tool_prompt(tool: dict[str, Any]) -> dict[str, Any]:
     """Give the local model argument shape without duplicating validation constraints."""
     function = tool["function"]
@@ -493,7 +504,7 @@ def _local_tool_prompt(tool: dict[str, Any]) -> dict[str, Any]:
         properties = parameters.get("properties")
         if isinstance(properties, dict):
             summary["parameters"] = {
-                name: schema.get("type", "object") if isinstance(schema, dict) else "object"
+                name: _local_tool_prompt_param(schema)
                 for name, schema in properties.items()
             }
             summary["required"] = parameters.get("required", [])
@@ -579,6 +590,52 @@ def infer_envelope(frame: dict[str, Any], *, deadline_seconds: int = 120,
         cancellation_id=ref.hermes_session_id, requested_at=now,
         deadline_at=now + timedelta(seconds=deadline_seconds),
     )
+
+
+_SURFACE_READ_TOOLS = {
+    f"mcp__jarvis__jarvis_{surface}_read": surface
+    for surface in ("process", "bluecad", "studio", "versions")
+}
+
+
+def _surface_from_allowed_tools(allowed_tools: Any) -> str | None:
+    if not isinstance(allowed_tools, list):
+        return None
+    for name in allowed_tools:
+        if isinstance(name, str) and name in _SURFACE_READ_TOOLS:
+            return _SURFACE_READ_TOOLS[name]
+    return None
+
+
+def scope_frame_knowledge_views(frame: dict[str, Any], *, question: str = "") -> dict[str, Any]:
+    """Narrow jarvis_knowledge_read's view enum on a frame copy without mutating shared schemas."""
+    allowed_tools = frame.get("allowed_tools")
+    tools = frame.get("tools")
+    if allowed_tools == [] or not isinstance(tools, list) or not tools:
+        return frame
+    scoped_views = scope_knowledge_views(_surface_from_allowed_tools(allowed_tools), question)
+    narrowed_tools: list[dict[str, Any]] = []
+    changed = False
+    for tool in tools:
+        function = tool.get("function") if isinstance(tool, dict) else None
+        if (
+            isinstance(function, dict)
+            and function.get("name") in {"mcp__jarvis__jarvis_knowledge_read", "jarvis_knowledge_read"}
+        ):
+            copied = copy.deepcopy(tool)
+            copied_fn = copied["function"]
+            params = copied_fn.get("parameters") or copied_fn.get("inputSchema")
+            if isinstance(params, dict) and isinstance(params.get("properties"), dict):
+                view_prop = params["properties"].get("view")
+                if isinstance(view_prop, dict) and "enum" in view_prop:
+                    view_prop["enum"] = list(scoped_views)
+                    changed = True
+            narrowed_tools.append(copied)
+        else:
+            narrowed_tools.append(tool)
+    if changed:
+        frame["tools"] = narrowed_tools
+    return frame
 
 
 def _admitted_tools(frame: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1290,6 +1347,7 @@ class HermesSupervisor:
             if self.active_turn_plan and (self.active_turn_plan.get("steps") or self.active_turn_plan.get("findings")):
                 frame["messages"] = inject_saved_plan(frame.get("messages", []), self.active_turn_plan)
 
+            scope_frame_knowledge_views(frame, question=self.active_turn_prompt)
             tools = _admitted_tools(frame)
             step_size: dict[str, Any] | None = None
             if selected_route.startswith("local:"):

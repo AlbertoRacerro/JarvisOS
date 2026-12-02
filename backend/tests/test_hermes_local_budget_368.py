@@ -18,6 +18,7 @@ from app.modules.agents.hermes.supervisor import (
     compact_tool_schemas,
     infer_envelope,
     run_governed_inference,
+    scope_frame_knowledge_views,
     step_deadline_from_rows,
     tool_response_schema,
     turn_deadline,
@@ -37,9 +38,10 @@ if str(REPO_ROOT) not in sys.path:
 from scripts.benchmarks.agent_eval.runner import build_parser, main, read_job_metrics  # noqa: E402
 
 
-@pytest.mark.parametrize("surface", ["none", "process", "bluecad", "studio"])
+@pytest.mark.parametrize("surface", ["none", "process", "bluecad", "studio", "versions"])
 def test_first_step_uses_real_broker_schemas_size_guard(surface: str) -> None:
-    names = _turn_tools(surface, "What is the result?")
+    question = "What is the result?"
+    names = _turn_tools(surface, question)
     assert len(names) <= 7
     tools = [
         {"type": "function", "function": {"name": "mcp__jarvis__" + tool["name"],
@@ -47,10 +49,11 @@ def test_first_step_uses_real_broker_schemas_size_guard(surface: str) -> None:
         for tool in _TOOLS if "mcp__jarvis__" + tool["name"] in names
     ]
     assert len(tools) == len(names)
-    compact = compact_tool_schemas(tools)
+    scoped = scope_frame_knowledge_views({"tools": tools, "allowed_tools": names}, question=question)["tools"]
+    compact = compact_tool_schemas(scoped)
     prompt = json.dumps({"messages": [{"role": "system", "content": get_role_instructions("isaac") +
                                        "\n\n" + COMPACT_METHODOLOGY},
-                                      {"role": "user", "content": "What is the result?\n\n" + "x" * 2500}],
+                                      {"role": "user", "content": question + "\n\n" + "x" * 2500}],
                          "tools": compact}, separators=(",", ":")) + RELAY_TOOL_PROTOCOL
     # Size regression guard for spec 368's ceil(chars/3.5) <= 4,000 estimate, not a model token count.
     assert len(prompt) < 14000
@@ -65,7 +68,10 @@ def test_first_step_uses_real_broker_schemas_size_guard(surface: str) -> None:
         schema = function["parameters"]
         assert prompted == {
             "name": function["name"], "description": function["description"],
-            "parameters": {name: prop.get("type", "object") for name, prop in schema["properties"].items()},
+            "parameters": {
+                name: "|".join(str(v) for v in prop["enum"]) if prop.get("enum") else prop.get("type", "object")
+                for name, prop in schema["properties"].items()
+            },
             "required": schema.get("required", []),
         }
     assert "maxLength" not in json.dumps(payload["tools"])
