@@ -202,7 +202,7 @@ _REACTION = {"type": "object", "properties": {
     "additionalProperties": False}
 _PROCESS_READ_TOOL = {
     "name": "jarvis_process_read",
-    "description": "Read the current process flowsheet draft: tags, parameters, findings, and result status.",
+    "description": "Read the current process flowsheet draft and results.",
     "inputSchema": {
         "type": "object", "properties": {
             "grant_id": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -520,7 +520,7 @@ _TURN_PLAN_FINDING = {
 }
 _TURN_PLAN_TOOL = {
     "name": "jarvis_turn_plan",
-    "description": "Use to save multi-step plans and sourced findings across tool calls. Prefer bench_run for computation and knowledge_read for stored facts.",
+    "description": "Save multi-step plans and sourced findings. Prefer bench_run for computation and knowledge_read for stored facts.",
     "inputSchema": {
         "type": "object",
         "properties": {
