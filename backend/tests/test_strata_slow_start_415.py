@@ -236,3 +236,22 @@ def test_initial_fallback_marker_survives_strata_ready_race(scenario, monkeypatc
     assert owner.active_model_id == owner._automatic_fallback_id == "fallback"
     model_registry._recover_configured_strata(owner, entries)
     assert owner.active_model_id == "strata"
+
+
+def test_fallback_rechecks_strata_state_inside_lock(scenario, monkeypatch):
+    controller, _, _, entries, owner, receipt = scenario
+    receipt("failed")
+    owner._lock = threading.RLock()
+    original_probe = controller.probe
+
+    def probe_then_restart(*args):
+        result = original_probe(*args)
+        # A concurrent activation restarts the same Strata model before the fallback takes the lock.
+        controller.start("strata", "strata.service", "127.0.0.1", 9876, "strata")
+        return result
+
+    monkeypatch.setattr(controller, "probe", probe_then_restart)
+    model_registry._ensure_fallback_started(owner, entries[1], entries)
+    assert owner.active_model_id == "strata" and owner.starts == 0
+    assert getattr(owner, "_automatic_fallback_id", None) is None
+    assert controller.cached_state("strata") == "loading"

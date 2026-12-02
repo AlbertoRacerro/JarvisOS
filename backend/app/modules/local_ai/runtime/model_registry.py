@@ -136,6 +136,7 @@ def determine_fallback(entries: list[ModelEntry]) -> tuple[bool, ModelEntry | No
 
 def _ensure_fallback_started(owner: Any, fallback: ModelEntry, entries: list[ModelEntry]) -> None:
     seen = owner.active_model_id
+    strata_ctrl: Any = None
     target = _configured_model_entry(entries)
     if target and target.runtime == "strata":
         from app.modules.local_ai.runtime.host_start import get_strata_controller, is_loopback_port_silent
@@ -158,6 +159,10 @@ def _ensure_fallback_started(owner: Any, fallback: ModelEntry, entries: list[Mod
         return
     try:
         if owner.active_model_id != seen:
+            return
+        # An activation may have restarted the same Strata model since the unlocked checks above.
+        cached_state = getattr(strata_ctrl, "cached_state", None)
+        if target and cached_state is not None and cached_state(target.id) not in (None, "failed"):
             return
         if owner.active_model_id != fallback.id:
             owner.active_model_id = fallback.id

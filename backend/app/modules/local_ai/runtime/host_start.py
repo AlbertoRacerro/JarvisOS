@@ -168,6 +168,11 @@ class StrataRuntimeController:
         self._port_silence_probe_fn = port_silence_probe_fn or is_loopback_port_silent
         self._states: dict[str, StrataModelState] = {}
 
+    def cached_state(self, model_id: str) -> str | None:
+        """Last known state without probing; cheap enough to read under the runtime owner lock."""
+        st = self._states.get(model_id)
+        return st.state if st is not None else None
+
     def probe(self, host: str, port: int, served_model: str) -> bool:
         return self._probe_fn(host, port, served_model)
 
