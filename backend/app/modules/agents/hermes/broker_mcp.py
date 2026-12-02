@@ -116,6 +116,7 @@ _KNOWLEDGE_READ_TOOL = {
                     "kpi_preferences",
                     "version_diff",
                     "version_pareto",
+                    "version_robustness",
                     "version_similarity",
                     "evidence_distance",
                     "fmea_checklist",

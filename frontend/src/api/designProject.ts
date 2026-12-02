@@ -317,6 +317,61 @@ export async function rankDesignVersions(projectId: string, objectives: ParetoOb
   throw new StudioApiError(typeof data?.detail === "string" ? data.detail : `Request failed with ${response.status}`, null, []);
 }
 
+export type RobustnessMetricInfo = { name: string; unit: string; default_sense: "minimize" | "maximize" };
+export type RobustnessRow = {
+  id: string; label: string; rank: number;
+  worst_case: number; worst_scenario_id: string;
+  best_case: number; best_scenario_id: string;
+  mean: number; p10: number; p50: number; p90: number;
+  spread: number; fragility_ratio: number | null;
+  covered_scenarios: string[]; missing_scenarios: string[];
+  scenario_values: Record<string, number>;
+};
+export type RobustnessIncomplete = { id: string; label: string; covered_scenarios: string[]; missing_scenarios: string[] };
+export type FragileBest =
+  | {
+    detected: true;
+    best_day_version_id: string; best_day_label: string; best_day_value: number; best_day_scenario_id: string;
+    best_day_worst_value: number; best_day_worst_scenario_id: string;
+    robust_version_id: string; robust_label: string; robust_worst_value: number; robust_worst_scenario_id: string;
+    summary: string;
+  }
+  | { detected: false; robust_version_id: string; robust_label: string; summary: string };
+type RobustnessCommon = {
+  available_scenarios: string[]; available_metrics: RobustnessMetricInfo[];
+  version_count: number; unit: string | null; skipped_corrupt_runs: number;
+};
+export type RobustnessResult = RobustnessCommon & {
+  status: "ok"; message: string; metric: string; sense: "minimize" | "maximize";
+  require_common_scenarios: boolean; envelope_scenarios: string[];
+  ranking: RobustnessRow[]; incomplete: RobustnessIncomplete[]; fragile_best: FragileBest;
+};
+export type RobustnessRefusal = RobustnessCommon & { status: "refused"; code: string; reason: string };
+export type RobustnessRequestPayload = {
+  version_ids?: string[] | null;
+  scenario_ids?: string[] | null;
+  metric?: string;
+  sense?: "minimize" | "maximize";
+  require_common_scenarios?: boolean;
+};
+
+/** Evaluate scenario-envelope robustness across the project's versions; a plain refusal (HTTP 422) comes back as data. */
+export async function evaluateVersionRobustness(
+  projectId: string,
+  payload: RobustnessRequestPayload = {},
+): Promise<RobustnessResult | RobustnessRefusal> {
+  const response = await fetch(`${API_BASE_URL}${base(projectId)}/robustness`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json().catch(() => null) as ({ detail?: unknown } & Partial<RobustnessResult>) | null;
+  if (response.ok && data?.status === "ok") return data as RobustnessResult;
+  const detail = data?.detail as Partial<RobustnessRefusal> | undefined;
+  if (response.status === 422 && detail && detail.status === "refused") return detail as RobustnessRefusal;
+  throw new StudioApiError(typeof data?.detail === "string" ? data.detail : `Request failed with ${response.status}`, null, []);
+}
+
 export type SimilarityGroup = { value: number; formula: string; regime: string | null };
 export type SimilarityRow = {
   group: string; formula: string; reference: number; candidate: number; ratio: number | null;

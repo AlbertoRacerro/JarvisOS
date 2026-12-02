@@ -41,6 +41,7 @@ from app.modules.workspaces import kpi_preferences
 from app.modules.workspaces.evidence_distance import evidence_distance_for_version
 from app.modules.workspaces.version_diff import diff_design_versions
 from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
+from app.modules.workspaces.version_robustness import RobustnessRequest, robustness_for_project
 from app.modules.workspaces.version_similarity import SimilarityRequest, compare_versions
 
 _ALLOWED_VIEWS = frozenset({
@@ -59,6 +60,7 @@ _ALLOWED_VIEWS = frozenset({
     "kpi_preferences",
     "version_diff",
     "version_pareto",
+    "version_robustness",
     "version_similarity",
     "evidence_distance",
     "fmea_checklist",
@@ -86,6 +88,7 @@ _VIEW_ALLOWED_KEYS = {
     "kpi_preferences": {"view", "workspace_id", "limit"},
     "version_diff": {"view", "workspace_id", "base_version_id", "target_version_id"},
     "version_pareto": {"view", "workspace_id", "version_ids", "objectives"},
+    "version_robustness": {"view", "workspace_id", "version_ids", "query"},
     "version_similarity": {"view", "workspace_id", "reference_version_id", "candidate_version_id", "tolerance"},
     "evidence_distance": {"view", "workspace_id", "version_id"},
     # Spec 405 reuses node_ref ("component:<id>" / "requirement:<id>") and query (rule text) to keep the
@@ -1226,6 +1229,28 @@ def dispatch_knowledge_read_tool(
         except ValidationError:
             return None, "invalid_arguments"
 
+    robustness_request: RobustnessRequest | None = None
+    if view == "version_robustness":
+        robustness_payload: dict[str, Any] = {}
+        query_raw = raw_args.get("query")
+        if query_raw is not None:
+            if not isinstance(query_raw, str):
+                return None, "invalid_arguments"
+            if query_raw.strip():
+                try:
+                    parsed_query = json.loads(query_raw)
+                except json.JSONDecodeError:
+                    return None, "invalid_arguments"
+                if not isinstance(parsed_query, dict):
+                    return None, "invalid_arguments"
+                robustness_payload.update(parsed_query)
+        if "version_ids" in raw_args and "version_ids" not in robustness_payload:
+            robustness_payload["version_ids"] = raw_args.get("version_ids")
+        try:
+            robustness_request = RobustnessRequest.model_validate(robustness_payload)
+        except ValidationError:
+            return None, "invalid_arguments"
+
     similarity_request: SimilarityRequest | None = None
     if view == "version_similarity":
         try:
@@ -1446,6 +1471,20 @@ def dispatch_knowledge_read_tool(
             result["view"] = "version_pareto"
             result["workspace_id"] = target_workspace
             result["truncated"] = False
+        elif view == "version_robustness":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            assert robustness_request is not None
+            try:
+                result = robustness_for_project(connection, resolved_proj, robustness_request)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return None, "not_found"
+                return None, "invalid_arguments" if exc.status_code == 422 else default_error
+            result["view"] = "version_robustness"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
         elif view == "version_similarity":
             resolved_proj = _resolve_project_id(connection, target_workspace)
             if resolved_proj is None:
@@ -1641,7 +1680,7 @@ def dispatch_knowledge_read_tool(
         else:
             return None, "unknown_view"
 
-    if view in {"table_counts", "economics_summary", "kpi_preferences", "version_diff", "version_pareto",
+    if view in {"table_counts", "economics_summary", "kpi_preferences", "version_diff", "version_pareto", "version_robustness",
                 "version_similarity", "evidence_distance", "fmea_checklist", "regulation_impact",
                 "limiting_factors", "runtime_estimate", "parameter_elasticity", "flowsheet_profiles",
                 "balance_closure"}:
