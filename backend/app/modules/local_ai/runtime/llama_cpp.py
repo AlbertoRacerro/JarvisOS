@@ -239,6 +239,7 @@ class LlamaCppRuntimeOwner:
         self._automatic_restart_times: deque[float] = deque()
         self.active_model_id: str | None = None
         self.default_model_id: str | None = None
+        self._automatic_fallback_id: str | None = None
 
     def switch_model(self, config: LlamaCppRuntimeConfig, model_id: str, default_id: str) -> dict[str, Any]:
         with self._lock:
