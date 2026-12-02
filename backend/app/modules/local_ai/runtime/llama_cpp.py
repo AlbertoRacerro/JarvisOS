@@ -239,6 +239,7 @@ class LlamaCppRuntimeOwner:
         self._automatic_restart_times: deque[float] = deque()
         self.active_model_id: str | None = None
         self.default_model_id: str | None = None
+        self._automatic_fallback_id: str | None = None
 
     def switch_model(self, config: LlamaCppRuntimeConfig, model_id: str, default_id: str) -> dict[str, Any]:
         with self._lock:
@@ -586,16 +587,16 @@ def get_llama_cpp_runtime_owner() -> LlamaCppRuntimeOwner:
 
             from app.modules.local_ai.runtime.model_registry import (
                 config_for_entry,
-                determine_initial_model,
+                initial_model_selection,
                 read_registry,
             )
 
             try:
                 entries, present = read_registry()
                 default = next((entry for entry in entries if entry.qualification == "default"), None) if present else None
-                initial = determine_initial_model(entries) if present else None
+                initial, automatic = initial_model_selection(entries) if present else (None, False)
             except HTTPException:
-                entries, present, default, initial = [], False, None, None
+                present, default, initial, automatic = False, None, None, False
 
             active = initial or default
             llama_cfg = (
@@ -608,4 +609,6 @@ def get_llama_cpp_runtime_owner() -> LlamaCppRuntimeOwner:
                 _OWNER.default_model_id = default.id
             if active:
                 _OWNER.active_model_id = active.id
+                if automatic and initial is active:
+                    _OWNER._automatic_fallback_id = active.id
         return _OWNER
