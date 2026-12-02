@@ -1682,7 +1682,8 @@ def dispatch_knowledge_read_tool(
                 result["workspace_id"] = target_workspace
                 result["truncated"] = False
         elif view == "engineering_heuristics":
-            heuristics_limit = raw_args.get("limit", 5)
+            raw_limit = raw_args.get("limit", 5)
+            heuristics_limit = raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) else 5
             heuristics_query = _optional_str(raw_args.get("query")) or ""
             result = search_heuristics(
                 connection,
