@@ -151,6 +151,9 @@ def test_registry_accepts_empty_library_dirs_and_explicit_nulls(
         ("binary_path", "/usr/bin/llama\x00server"),
         ("binary_path", "/usr/bin/llama\nserver"),
         ("binary_path", "/usr/bin/llama\rserver"),
+        ("binary_path", "/usr/bin/llama\tserver"),
+        ("binary_path", "/usr/bin/llama\x1bserver"),
+        ("binary_path", "/usr/bin/llama\x7fserver"),
         # library_dirs: list of non-empty absolute path strings without NUL/CR/LF
         ("library_dirs", "/usr/lib"),
         ("library_dirs", 42),
@@ -163,6 +166,8 @@ def test_registry_accepts_empty_library_dirs_and_explicit_nulls(
         ("library_dirs", ["/usr/lib\x00"]),
         ("library_dirs", ["/usr/lib\n"]),
         ("library_dirs", ["/usr/lib\r"]),
+        ("library_dirs", ["/usr/lib\t"]),
+        ("library_dirs", ["/usr/lib\x1b"]),
         ("library_dirs", ["/usr/lib:."]),
         # pinned_build_id: non-empty str (<=128, no /, \, \r, \n, \x00)
         ("pinned_build_id", ""),
@@ -175,6 +180,8 @@ def test_registry_accepts_empty_library_dirs_and_explicit_nulls(
         ("pinned_build_id", "b12651\n"),
         ("pinned_build_id", "b12651\r"),
         ("pinned_build_id", "b12651\x00"),
+        ("pinned_build_id", "b12651\t"),
+        ("pinned_build_id", "b12651\x1b"),
         # served_model on llama_cpp: non-empty str (<=128, no /, \, \r, \n, \x00)
         ("served_model", ""),
         ("served_model", "   "),
@@ -186,6 +193,8 @@ def test_registry_accepts_empty_library_dirs_and_explicit_nulls(
         ("served_model", "model\n"),
         ("served_model", "model\r"),
         ("served_model", "model\x00"),
+        ("served_model", "model\t"),
+        ("served_model", "model\x1b"),
     ],
 )
 def test_registry_rejects_invalid_llamacpp_runtime_overrides(
@@ -555,3 +564,64 @@ def test_list_models_never_exposes_binary_path_library_dirs_or_model_path(
     assert "llama-server" not in serialized
     assert "b12651" not in serialized
     assert "cuda" not in serialized
+
+
+def test_cold_start_get_owner_and_start_configured_model_uses_default_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entries = _base_entries(tmp_path)
+    _setup_registry(tmp_path, monkeypatch, entries)
+
+    for path in (
+        tmp_path / "models" / "q2kxl.gguf",
+        tmp_path / "b12651" / "llama-server",
+        tmp_path / "shared" / "llama-server",
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fixture")
+
+    shared = LlamaCppRuntimeConfig(
+        binary_path=str(tmp_path / "shared" / "llama-server"),
+        model_path=str(tmp_path / "models" / "gemma.gguf"),
+        model_sha256="b" * 64,
+        model_id="shared-default",
+        library_dirs=(str(tmp_path / "shared" / "lib"),),
+        pinned_build_id="b10000",
+        startup_wait_s=0.0,
+        manage=True,
+    )
+
+    spawns: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_popen(args: list[str], **kwargs: Any) -> _FakeProcess:
+        spawns.append((list(args), dict(kwargs.get("env", {}))))
+        return _FakeProcess(301)
+
+    strata_ctrl = _FakeStrataController()
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/system/existing/lib")
+    monkeypatch.setattr(llama_cpp, "_OWNER", None)
+    monkeypatch.setattr(model_registry, "llama_cpp_runtime_config", lambda: shared)
+    monkeypatch.setattr(llama_cpp, "llama_cpp_runtime_config", lambda: shared)
+    monkeypatch.setattr(host_start, "get_strata_controller", lambda: strata_ctrl)
+
+    owner = llama_cpp.get_llama_cpp_runtime_owner()
+    owner._popen = fake_popen
+    owner._client_factory = lambda **kwargs: httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(503)), **kwargs
+    )
+    assert owner.active_model_id == "inkling-q2kxl"
+    assert owner.default_model_id == "inkling-q2kxl"
+    assert owner.config.binary_path == str(tmp_path / "b12651" / "llama-server")
+    assert owner.config.pinned_build_id == "b12651"
+    assert owner.config.model_id == "inkling-gsq-rco-q2kxl"
+
+    model_registry.start_configured_model()
+    assert len(spawns) == 1
+    args0, env0 = spawns[0]
+    assert args0[0] == str(tmp_path / "b12651" / "llama-server")
+    assert args0[args0.index("--alias") + 1] == "inkling-gsq-rco-q2kxl"
+    assert env0["LD_LIBRARY_PATH"].startswith(
+        f"{tmp_path / 'b12651' / 'lib'}:{tmp_path / 'cuda' / 'lib64'}:"
+    )
+    assert owner.status()["build_id"] == "b12651"
+    monkeypatch.setattr(llama_cpp, "_OWNER", None)

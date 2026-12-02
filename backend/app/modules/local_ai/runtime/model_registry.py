@@ -53,11 +53,15 @@ class ModelEntry:
     pinned_build_id: str | None = None
 
 
+def _has_control_char(value: str) -> bool:
+    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+
+
 def _validate_abs_path(value: Any, field: str) -> str:
     if (
         not isinstance(value, str)
         or not value.strip()
-        or any(char in value for char in "\x00\r\n")
+        or _has_control_char(value)
         or not Path(value).is_absolute()
     ):
         raise ValueError(f"invalid {field}")
@@ -65,7 +69,7 @@ def _validate_abs_path(value: Any, field: str) -> str:
 
 
 def _validate_short_token(value: Any, field: str) -> str:
-    if not isinstance(value, str) or any(char in value for char in "/\\\r\n\x00"):
+    if not isinstance(value, str) or _has_control_char(value) or any(char in value for char in "/\\"):
         raise ValueError(f"invalid {field}")
     stripped = value.strip()
     if not stripped or len(stripped) > 128:
