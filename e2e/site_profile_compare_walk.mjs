@@ -24,10 +24,7 @@ await mkdir(evidence, { recursive: true });
 const port = Number(process.env.JARVISOS_PROOF_PORT ?? 18413);
 const base = `http://127.0.0.1:${port}`;
 const defaultPython = join(backend, '.venv/bin/python');
-const mainPython = '/home/thera/src/JarvisOS/backend/.venv/bin/python';
-const python =
-  process.env.JARVISOS_PROOF_PYTHON ??
-  (existsSync(defaultPython) ? defaultPython : existsSync(mainPython) ? mainPython : 'python3');
+const python = process.env.JARVISOS_PROOF_PYTHON ?? (existsSync(defaultPython) ? defaultPython : 'python3');
 
 const summary = {
   spec: 413,
