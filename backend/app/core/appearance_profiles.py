@@ -921,8 +921,9 @@ def update_profile(
     )
     _write_profile(updated, data_root=data_root)
 
+    # Saving the active profile keeps a distinct fallback; it only fills an empty one.
     state, _ = _read_state_file(data_root)
-    if state.active_profile_id == updated.id and state.last_working_profile_id != updated.id:
+    if state.active_profile_id == updated.id and state.last_working_profile_id is None:
         _write_state_file(
             AppearanceStateFile(
                 active_profile_id=updated.id,

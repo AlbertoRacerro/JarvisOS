@@ -426,6 +426,14 @@ def test_corrupt_profile_falls_back_to_last_working_then_default(
     assert act_resp.status_code == 200
     assert act_resp.json()["active_profile_id"] == p2["id"]
     assert act_resp.json()["last_working_profile_id"] == p1["id"]
+    # Saving the active profile must keep p1 as the distinct fallback.
+    save_resp = client.put(
+        f"/system/appearance/profiles/{p2['id']}",
+        json={"settings": {"text_scale": 150}},
+    )
+    assert save_resp.status_code == 200
+    state_after_save = client.get("/system/appearance/profiles").json()
+    assert state_after_save["last_working_profile_id"] == p1["id"]
     (data_root / "appearance_profiles" / "profiles" / f"{p2['id']}.json").write_text(
         "{corrupt json",
         encoding="utf-8",
