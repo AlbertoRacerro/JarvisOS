@@ -24,8 +24,8 @@ spec 413). Two defects follow, both checked in the code:
   enum and was at 13,998 of 14,000 characters on the process surface after spec 413, which had to rename its view to
   fit (finding `L20261202184828-90e8`). The next view breaks it.
 
-Scoping the enum per turn fixes both: fewer, visible choices for the model, and a budget that does not grow with
-the total number of views.
+Scoping the enum per turn fixes the first and contains the second: fewer, visible choices for the model, and a
+per-surface budget that grows only with the views of that surface.
 
 ## Code facts checked at `10448b04`
 
@@ -114,8 +114,10 @@ Out of scope (binding non-goals):
 4. The grammar from `tool_response_schema` for a scoped turn has exactly the scoped enum for `view` (test).
 5. A model call naming a valid view outside the turn's list still dispatches (test), so scoping cannot break a
    correct call.
-6. The spec 368 guard passes for all five surface cases with the scoped enum, with margin: the process case is at
-   most 12,500 characters at merge time.
+6. The spec 368 guard passes for all five surface cases with the scoped enum, and the process case is smaller than
+   the unscoped one (measured on `10448b04`: 13,985 unscoped, 13,818 scoped). The enum is not the main consumer:
+   `jarvis_process_act` is about 5,650 of those characters, so headroom for new `process_act` operations needs its
+   own change; this spec only stops views of other surfaces from counting against a surface.
 7. `_local_tool_prompt` shows enum values joined by `|`; a non-enum parameter still shows its type (test).
 
 ## Required tests
