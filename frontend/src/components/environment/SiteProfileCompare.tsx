@@ -21,8 +21,13 @@ const formatNumber = (value: number | null | undefined, digits = 3) => {
 };
 
 export function SiteProfileCompare({ workspaceId, profiles }: Props) {
-  const [baselineId, setBaselineId] = useState("");
-  const [candidateId, setCandidateId] = useState("");
+  const [selection, setSelection] = useState<{ baselineId: string; candidateId: string }>({
+    baselineId: "",
+    candidateId: "",
+  });
+  const { baselineId, candidateId } = selection;
+  const setBaselineId = (value: string) => setSelection((prev) => ({ ...prev, baselineId: value }));
+  const setCandidateId = (value: string) => setSelection((prev) => ({ ...prev, candidateId: value }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<SiteProfileCompareResponse | null>(null);
@@ -36,20 +41,21 @@ export function SiteProfileCompare({ workspaceId, profiles }: Props) {
   }, [workspaceId]);
 
   useEffect(() => {
-    if (profiles.length >= 2) {
-      setCandidateId((prev) =>
-        profiles.some((p) => p.digest === prev) ? prev : profiles[0].digest,
-      );
-      setBaselineId((prev) =>
-        profiles.some((p) => p.digest === prev) ? prev : profiles[1].digest,
-      );
-    } else if (profiles.length === 1) {
-      setCandidateId(profiles[0].digest);
-      setBaselineId("");
-    } else {
-      setCandidateId("");
-      setBaselineId("");
-    }
+    setSelection((prev) => {
+      if (profiles.length >= 2) {
+        const nextCand = profiles.some((p) => p.digest === prev.candidateId)
+          ? prev.candidateId
+          : profiles[0].digest;
+        const nextBase = profiles.some((p) => p.digest === prev.baselineId)
+          ? prev.baselineId
+          : (profiles.find((p) => p.digest !== nextCand)?.digest ?? profiles[1].digest);
+        return { baselineId: nextBase, candidateId: nextCand };
+      }
+      if (profiles.length === 1) {
+        return { baselineId: "", candidateId: profiles[0].digest };
+      }
+      return { baselineId: "", candidateId: "" };
+    });
   }, [profiles]);
 
   const handleCompare = async () => {
