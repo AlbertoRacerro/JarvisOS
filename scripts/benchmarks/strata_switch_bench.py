@@ -351,9 +351,12 @@ def check_host_idle(
             else:
                 # If /slots returned empty list or non-list, consider idle
                 return True
-        except (OSError, ValueError, urllib.error.URLError):
-            # If /slots not available or network error, assume idle (or offline test)
-            return True
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            # A timed-out /slots probe may mean the server is busy: keep polling (fail-closed).
+            # Any other error means /slots is not available: assume idle (or offline test).
+            reason = getattr(exc, "reason", exc)
+            if not isinstance(reason, TimeoutError):
+                return True
 
         if clock_fn() >= deadline:
             return False
@@ -676,6 +679,11 @@ def run_benchmark(
             raise RuntimeError(f"Hostops spool is required for hostops {action} on {unit}")
         return _hostops_control_wait(resolved_spool, unit, action, timeout_s=timeout)
 
+    def _stop_confirmed(unit: str, host: str, port: int) -> bool:
+        """Stop a unit through hostops and confirm its port went silent (stop-first invariant)."""
+        ok_stop, _ = _do_hostops_control(unit, "stop", timeout=120.0)
+        return bool(ok_stop) and bool(_do_wait_silent(host, port, timeout=60.0))
+
     def _do_wait_silent(host: str, port: int, timeout: float = 60.0) -> bool:
         if port_silent_fn:
             return port_silent_fn(host, port)
@@ -879,8 +887,8 @@ def run_benchmark(
 
             if load_timed_out:
                 # Expiry! Fall back to hostops stop+start of target unit
-                _do_hostops_control(dst_unit, "stop", timeout=120.0)
-                _do_wait_silent(dst_parsed.hostname or "127.0.0.1", dst_parsed.port or 8080, timeout=60.0)
+                if not _stop_confirmed(dst_unit, dst_parsed.hostname or "127.0.0.1", dst_parsed.port or 8080):
+                    raise RuntimeError(f"hostops stop of {dst_unit} not confirmed after load timeout")
                 ok_start, start_dispatch_s = _do_hostops_control(dst_unit, "start", timeout=120.0)
                 if not ok_start:
                     raise RuntimeError(f"hostops start failed for {dst_unit} after load timeout")
@@ -1006,19 +1014,22 @@ def run_benchmark(
             try:
                 # 1. hostops stop specialist
                 try:
-                    _do_hostops_control(specialist_unit, "stop", timeout=120.0)
-                    _do_wait_silent(s_parsed.hostname or "127.0.0.1", s_parsed.port or 8080, timeout=60.0)
-                    final_state["specialist_unit_stopped"] = True
+                    final_state["specialist_unit_stopped"] = _stop_confirmed(
+                        specialist_unit, s_parsed.hostname or "127.0.0.1", s_parsed.port or 8080
+                    )
                 except Exception as e_sp:
                     final_state["specialist_stop_error"] = str(e_sp)
 
                 # 2. Check if default is loaded
                 default_loaded = _do_probe_loaded(d_url, default_model)
-                if not default_loaded:
+                if not default_loaded and not final_state.get("specialist_unit_stopped"):
+                    # Never start the default while the specialist may still hold the GPU.
+                    final_state["default_start_error"] = "specialist stop not confirmed; default not restarted"
+                elif not default_loaded:
                     try:
                         # hostops stop default
-                        _do_hostops_control(default_unit, "stop", timeout=120.0)
-                        _do_wait_silent(d_parsed.hostname or "127.0.0.1", d_parsed.port or 8080, timeout=60.0)
+                        if not _stop_confirmed(default_unit, d_parsed.hostname or "127.0.0.1", d_parsed.port or 8080):
+                            raise RuntimeError(f"hostops stop of {default_unit} not confirmed")
                         # hostops start default
                         _do_hostops_control(default_unit, "start", timeout=120.0)
                         # wait for /v1/models loaded up to cleanup_restore_timeout_s (default 360 s)

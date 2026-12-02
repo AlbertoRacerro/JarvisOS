@@ -1108,3 +1108,109 @@ def test_bench_max_wall_s_skips_remaining_runs() -> None:
     assert "max_wall_s" in skipped_run["skip_reason"]
     assert skipped_run["total_switch_s"] == 0.0
 
+
+def test_bench_finally_skips_default_start_when_specialist_stop_unconfirmed(tmp_path: Path) -> None:
+    """Stop-first invariant: finally never starts default when specialist stop is not confirmed."""
+    hostops_calls: list[tuple[str, str]] = []
+
+    def mock_hostops(spool: Path, unit: str, action: str, timeout: float) -> tuple[bool, float]:
+        hostops_calls.append((unit, action))
+        if unit == "jarvisos-strata-sage.service" and action == "stop":
+            return False, 0.05
+        return True, 0.05
+
+    out_file = tmp_path / "result.json"
+
+    def failing_runner(source: str, target: str, direction: str, run_idx: int) -> Any:
+        raise RuntimeError("Simulated crash")
+
+    with pytest.raises(RuntimeError, match="Simulated crash"):
+        bench.run_benchmark(
+            base_url="http://127.0.0.1:8080",
+            runs=1,
+            output_path=out_file,
+            cleanup_restore_timeout_s=0.1,
+            slots_checker=lambda: True,
+            switch_runner=failing_runner,
+            hostops_control_fn=mock_hostops,
+            port_silent_fn=lambda h, p: True,
+            models_probe_fn=lambda u, m: False,
+        )
+
+    assert ("jarvisos-strata-sage.service", "stop") in hostops_calls
+    assert ("jarvisos-strata-inkling.service", "start") not in hostops_calls
+    saved = json.loads(out_file.read_text(encoding="utf-8"))
+    assert saved["final_state"]["specialist_unit_stopped"] is False
+    assert "specialist stop not confirmed" in saved["final_state"]["default_start_error"]
+
+
+def test_has_non_consult_work_reads_title_key() -> None:
+    """_has_non_consult_work recognizes jarvis_turn_plan steps stored under 'title'."""
+    from app.modules.agents.hermes.supervisor import _has_non_consult_work
+
+    consult_only = {"steps": [{"id": "s1", "title": "Consult Sage specialist", "status": "pending"}]}
+    assert _has_non_consult_work(consult_only) is False
+
+    mixed = {
+        "steps": [
+            {"id": "s1", "title": "Consult Sage specialist", "status": "pending"},
+            {"id": "s2", "title": "Compute pressure drop", "status": "pending"},
+        ]
+    }
+    assert _has_non_consult_work(mixed) is True
+
+
+def test_fast_load_immediate_ready_clears_last_action() -> None:
+    """Immediate-ready fast /load clears last_action so a later stop reports stopped, not loading."""
+    probe_ready = {"val": False}
+    now = {"t": 100.0}
+
+    def load_fn(host: str, port: int, model: str) -> bool:
+        probe_ready["val"] = True
+        return True
+
+    ctrl = host_start.StrataRuntimeController(
+        probe_fn=lambda h, p, m: probe_ready["val"],
+        load_fn=load_fn,
+        clock_fn=lambda: now["t"],
+        enable_fast_path=True,
+    )
+    st = ctrl.start("sage", "sage.service", "127.0.0.1", 8080, "sage")
+    assert st.state == "ready"
+    assert st.last_action is None
+    assert st.last_request_time is None
+
+    # If the process later disappears, get_state must NOT report loading.
+    probe_ready["val"] = False
+    now["t"] = 105.0
+    st2 = ctrl.get_state("sage", "127.0.0.1", 8080, "sage")
+    assert st2.state != "loading"
+    assert st2.state in {"stopped", "requires host start"}
+
+
+def test_check_host_idle_fails_closed_on_timeout() -> None:
+    """check_host_idle keeps polling and returns False on /slots timeout instead of assuming idle."""
+    import urllib.error
+
+    now = {"t": 0.0}
+
+    def fake_clock() -> float:
+        now["t"] += 1.0
+        return now["t"]
+
+    def raise_timeout(url: str, timeout: float) -> Any:
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    assert (
+        bench.check_host_idle(
+            "http://127.0.0.1:8080",
+            timeout_s=2.0,
+            poll_s=0.1,
+            getter=raise_timeout,
+            clock_fn=fake_clock,
+            sleep_fn=lambda s: None,
+        )
+        is False
+    )
+
+

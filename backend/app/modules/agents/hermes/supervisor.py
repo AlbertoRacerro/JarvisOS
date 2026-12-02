@@ -380,7 +380,15 @@ def _has_non_consult_work(plan: dict[str, Any]) -> bool:
     for step in steps:
         if isinstance(step, dict):
             status = str(step.get("status", "")).lower()
-            text = str(step.get("text", "")).lower()
+            text = " ".join(
+                part
+                for part in (
+                    str(step.get("title", "")),
+                    str(step.get("text", "")),
+                    str(step.get("note", "")),
+                )
+                if part
+            ).lower()
             if status not in {"done", "completed", "skipped"}:
                 if not any(k in text for k in ("consult", "sage", "expert")):
                     return True

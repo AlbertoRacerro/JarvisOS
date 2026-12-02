@@ -331,19 +331,23 @@ class StrataRuntimeController:
             st.state = "ready"
             st.reason = None
             st.last_error = None
+            st.last_action = None
+            st.last_request_time = None
             self.last_start_dispatch_s = 0.0
             return st
 
         use_fast = self.enable_fast_path if try_fast_load is None else try_fast_load
         if use_fast and self._load_fn(host, port, served_model):
-            st.last_action = "load"
-            st.last_request_time = self._clock_fn()
             st.last_request_id = None
             st.last_error = None
             if self._probe_fn(host, port, served_model):
                 st.state = "ready"
                 st.reason = None
+                st.last_action = None
+                st.last_request_time = None
             else:
+                st.last_action = "load"
+                st.last_request_time = self._clock_fn()
                 st.state = "loading"
                 st.reason = "Strata fast load requested."
             st.elapsed_seconds = 0
