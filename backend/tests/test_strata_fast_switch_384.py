@@ -1237,3 +1237,354 @@ def test_bench_normal_switch_refuses_start_when_port_not_silent(tmp_path: Path) 
     assert ("jarvisos-strata-inkling.service", "stop") in hostops_calls
     assert ("jarvisos-strata-sage.service", "start") not in hostops_calls
 
+
+# ==============================================================================
+# 6. Hostops Start-Timeout Indeterminacy & Bounded Readiness Polling Tests
+# ==============================================================================
+
+
+def _make_fake_hostops_harness(
+    tmp_path: Path,
+    *,
+    receipt_script: dict[tuple[str, str], list[tuple[str | None, float, str | None]]],
+    ready_delays: dict[str, float] | None = None,
+    initial_active_units: set[str] | None = None,
+) -> dict[str, Any]:
+    """Build an offline fake-hostops spool and monotonic clock harness."""
+    spool = tmp_path / "spool"
+    (spool / "requests").mkdir(parents=True, exist_ok=True)
+    (spool / "receipts").mkdir(parents=True, exist_ok=True)
+
+    now = [1000.0]
+    active_units = set(initial_active_units or {"jarvisos-strata-inkling.service"})
+    unit_started_at: dict[str, float] = {}
+    if "jarvisos-strata-inkling.service" in active_units:
+        unit_started_at["jarvisos-strata-inkling.service"] = 0.0
+    events: list[tuple[str, str, str | None]] = []
+    probe_log: list[tuple[str, float]] = []
+    delays = dict(ready_delays or {})
+    seen_requests: set[str] = set()
+
+    unit_for_model = {
+        "inkling-2-mini-sq-10": "jarvisos-strata-inkling.service",
+        "sage-a1.5": "jarvisos-strata-sage.service",
+    }
+    unit_for_port = {
+        18091: "jarvisos-strata-inkling.service",
+        18092: "jarvisos-strata-sage.service",
+    }
+
+    def _process_requests() -> None:
+        for req_file in sorted((spool / "requests").glob("*.json")):
+            req_id = req_file.stem
+            if req_id in seen_requests:
+                continue
+            seen_requests.add(req_id)
+            receipt_file = spool / "receipts" / f"{req_id}.json"
+            if receipt_file.exists():
+                continue
+            req = json.loads(req_file.read_text(encoding="utf-8"))
+            unit = req["args"]["unit"]
+            action = req["args"]["action"]
+            script_list = receipt_script.get((unit, action))
+            if script_list:
+                outcome, cmd_duration_s, err = script_list.pop(0)
+            else:
+                outcome, cmd_duration_s, err = ("ok", 0.5, None)
+            now[0] += cmd_duration_s
+            events.append((unit, action, outcome))
+            if action == "stop" and outcome == "ok":
+                active_units.discard(unit)
+                unit_started_at.pop(unit, None)
+            elif action == "start" and outcome in ("ok", "timeout"):
+                active_units.add(unit)
+                unit_started_at[unit] = now[0] - cmd_duration_s
+            if outcome is not None:
+                receipt_file.write_text(
+                    json.dumps(
+                        {
+                            "schema": host_start.RECEIPT_SCHEMA,
+                            "request_id": req_id,
+                            "outcome": outcome,
+                            "error": err,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+    def fake_sleep(dt: float) -> None:
+        now[0] += dt
+        _process_requests()
+
+    def fake_port_silent(_host: str, port: int) -> bool:
+        unit = unit_for_port.get(port)
+        if unit is not None:
+            return unit not in active_units
+        return len(active_units) == 0
+
+    def fake_models_probe(_url: str, model: str) -> bool:
+        probe_log.append((model, now[0]))
+        unit = unit_for_model[model]
+        if unit not in active_units:
+            return False
+        started_at = unit_started_at.get(unit, 0.0)
+        return (now[0] - started_at) >= delays.get(model, 5.0)
+
+    return {
+        "spool": spool,
+        "now": now,
+        "clock_fn": lambda: now[0],
+        "sleep_fn": fake_sleep,
+        "port_silent_fn": fake_port_silent,
+        "models_probe_fn": fake_models_probe,
+        "events": events,
+        "probe_log": probe_log,
+        "active_units": active_units,
+    }
+
+
+def test_bench_hostops_start_timeout_polls_until_ready(tmp_path: Path) -> None:
+    """Start receipt with outcome='timeout' continues bounded readiness polling until ready."""
+    harness = _make_fake_hostops_harness(
+        tmp_path,
+        receipt_script={
+            ("jarvisos-strata-sage.service", "start"): [("ok", 0.5, None)],
+            # Mirrors j-20261202T205103Z-59af19: inkling start hits 60s host command timeout while still loading.
+            ("jarvisos-strata-inkling.service", "start"): [
+                ("timeout", 60.0, "a host command exceeded its time limit")
+            ],
+        },
+        ready_delays={
+            "sage-a1.5": 5.0,
+            "inkling-2-mini-sq-10": 150.0,
+        },
+    )
+
+    res = bench.run_benchmark(
+        default_url="http://127.0.0.1:18091",
+        specialist_url="http://127.0.0.1:18092",
+        spool_path=harness["spool"],
+        mode="hostops",
+        runs=1,
+        startup_timeout_s=360.0,
+        cleanup_restore_timeout_s=360.0,
+        slots_checker=lambda: True,
+        decode_checker=lambda m: 30.0,
+        port_silent_fn=harness["port_silent_fn"],
+        models_probe_fn=harness["models_probe_fn"],
+        first_token_poster_fn=lambda u, p, t: (200, {}),
+        clock_fn=harness["clock_fn"],
+        sleep_fn=harness["sleep_fn"],
+    )
+
+    s2d = res["specialist_to_default_runs"][0]
+    assert s2d["start_dispatch_s"] >= 60.0
+    assert s2d["model_ready_s"] >= 89.0
+    assert s2d["total_switch_s"] >= 149.0
+    assert res["final_state"]["specialist_unit_stopped"] is True
+    assert res["final_state"]["default_model_loaded"] is True
+
+
+def test_bench_hostops_start_timeout_exceeds_startup_limit_and_restores_safely(tmp_path: Path) -> None:
+    """Start timeout that never loads fails at startup_timeout_s and restores default stop-first."""
+    harness = _make_fake_hostops_harness(
+        tmp_path,
+        receipt_script={
+            ("jarvisos-strata-sage.service", "start"): [
+                ("timeout", 60.0, "a host command exceeded its time limit")
+            ],
+            ("jarvisos-strata-inkling.service", "start"): [
+                ("timeout", 60.0, "a host command exceeded its time limit")
+            ],
+        },
+        ready_delays={
+            "sage-a1.5": 10000.0,  # Never ready within 360s startup limit
+            "inkling-2-mini-sq-10": 140.0,  # Restores within 360s cleanup limit despite 60s timeout
+        },
+    )
+    out_file = tmp_path / "result.json"
+
+    with pytest.raises(RuntimeError, match="Timed out waiting for sage-a1.5 ready"):
+        bench.run_benchmark(
+            default_url="http://127.0.0.1:18091",
+            specialist_url="http://127.0.0.1:18092",
+            spool_path=harness["spool"],
+            mode="hostops",
+            runs=1,
+            startup_timeout_s=360.0,
+            cleanup_restore_timeout_s=360.0,
+            output_path=out_file,
+            slots_checker=lambda: True,
+            decode_checker=lambda m: 30.0,
+            port_silent_fn=harness["port_silent_fn"],
+            models_probe_fn=harness["models_probe_fn"],
+            first_token_poster_fn=lambda u, p, t: (200, {}),
+            clock_fn=harness["clock_fn"],
+            sleep_fn=harness["sleep_fn"],
+        )
+
+    events = harness["events"]
+    sage_stop_idx = next(
+        i for i, (u, a, o) in enumerate(events) if u == "jarvisos-strata-sage.service" and a == "stop" and o == "ok"
+    )
+    inkling_restore_start_idx = next(
+        i for i, (u, a, _) in enumerate(events) if u == "jarvisos-strata-inkling.service" and a == "start"
+    )
+    assert sage_stop_idx < inkling_restore_start_idx
+
+    saved = json.loads(out_file.read_text(encoding="utf-8"))
+    assert saved["final_state"]["specialist_unit_stopped"] is True
+    assert saved["final_state"]["default_model_loaded"] is True
+
+
+@pytest.mark.parametrize("failure_outcome", ["failed", "refused", "cancelled", None])
+def test_bench_hostops_real_start_failures_fail_immediately(
+    tmp_path: Path, failure_outcome: str | None
+) -> None:
+    """Real start failures (failed/refused/cancelled/missing receipt) fail without readiness polling."""
+    harness = _make_fake_hostops_harness(
+        tmp_path,
+        receipt_script={
+            ("jarvisos-strata-sage.service", "start"): [
+                (failure_outcome, 1.0 if failure_outcome else 0.0, "boom" if failure_outcome else None)
+            ],
+            ("jarvisos-strata-inkling.service", "start"): [("ok", 0.5, None)],
+        },
+        ready_delays={"inkling-2-mini-sq-10": 5.0},
+    )
+    out_file = tmp_path / "result.json"
+
+    with pytest.raises(RuntimeError, match="hostops start failed for jarvisos-strata-sage.service"):
+        bench.run_benchmark(
+            default_url="http://127.0.0.1:18091",
+            specialist_url="http://127.0.0.1:18092",
+            spool_path=harness["spool"],
+            mode="hostops",
+            runs=1,
+            startup_timeout_s=360.0,
+            cleanup_restore_timeout_s=360.0,
+            output_path=out_file,
+            slots_checker=lambda: True,
+            decode_checker=lambda m: 30.0,
+            port_silent_fn=harness["port_silent_fn"],
+            models_probe_fn=harness["models_probe_fn"],
+            first_token_poster_fn=lambda u, p, t: (200, {}),
+            clock_fn=harness["clock_fn"],
+            sleep_fn=harness["sleep_fn"],
+        )
+
+    assert not any(model == "sage-a1.5" for model, _t in harness["probe_log"])
+    saved = json.loads(out_file.read_text(encoding="utf-8"))
+    assert saved["final_state"]["specialist_unit_stopped"] is True
+    assert saved["final_state"]["default_model_loaded"] is True
+
+
+def test_bench_hostops_stop_timeout_preserves_stop_first(tmp_path: Path) -> None:
+    """Stop receipt with outcome='timeout' must fail stop-first in both switch and finally."""
+    # 1. Stop timeout during switch aborts before starting specialist
+    harness_switch = _make_fake_hostops_harness(
+        tmp_path / "case_switch",
+        receipt_script={
+            ("jarvisos-strata-inkling.service", "stop"): [("timeout", 60.0, "stop timed out")],
+        },
+    )
+    with pytest.raises(RuntimeError, match="hostops stop not confirmed for jarvisos-strata-inkling.service"):
+        bench.run_benchmark(
+            default_url="http://127.0.0.1:18091",
+            specialist_url="http://127.0.0.1:18092",
+            spool_path=harness_switch["spool"],
+            mode="hostops",
+            runs=1,
+            startup_timeout_s=360.0,
+            cleanup_restore_timeout_s=360.0,
+            slots_checker=lambda: True,
+            decode_checker=lambda m: 30.0,
+            port_silent_fn=harness_switch["port_silent_fn"],
+            models_probe_fn=harness_switch["models_probe_fn"],
+            clock_fn=harness_switch["clock_fn"],
+            sleep_fn=harness_switch["sleep_fn"],
+        )
+    assert not any(
+        u == "jarvisos-strata-sage.service" and a == "start" for u, a, _ in harness_switch["events"]
+    )
+
+    # 2. Stop timeout on specialist during finally refuses to start default
+    harness_finally = _make_fake_hostops_harness(
+        tmp_path / "case_finally",
+        receipt_script={
+            ("jarvisos-strata-sage.service", "stop"): [("timeout", 60.0, "stop timed out")],
+        },
+        initial_active_units={"jarvisos-strata-sage.service"},
+    )
+    out_file = tmp_path / "finally_result.json"
+
+    def crash_switch(*_args: Any) -> Any:
+        raise RuntimeError("mid-switch crash")
+
+    with pytest.raises(RuntimeError, match="mid-switch crash"):
+        bench.run_benchmark(
+            default_url="http://127.0.0.1:18091",
+            specialist_url="http://127.0.0.1:18092",
+            spool_path=harness_finally["spool"],
+            mode="hostops",
+            runs=1,
+            output_path=out_file,
+            cleanup_restore_timeout_s=360.0,
+            slots_checker=lambda: True,
+            switch_runner=crash_switch,
+            decode_checker=lambda m: 30.0,
+            port_silent_fn=harness_finally["port_silent_fn"],
+            models_probe_fn=harness_finally["models_probe_fn"],
+            clock_fn=harness_finally["clock_fn"],
+            sleep_fn=harness_finally["sleep_fn"],
+        )
+
+    assert not any(
+        u == "jarvisos-strata-inkling.service" and a == "start" for u, a, _ in harness_finally["events"]
+    )
+    saved = json.loads(out_file.read_text(encoding="utf-8"))
+    assert saved["final_state"]["specialist_unit_stopped"] is False
+    assert "specialist stop not confirmed" in saved["final_state"]["default_start_error"]
+
+
+def test_bench_finally_restore_real_start_failure_records_error(tmp_path: Path) -> None:
+    """If finally restore start fails (outcome='failed'), it records default_start_error immediately."""
+    harness = _make_fake_hostops_harness(
+        tmp_path,
+        receipt_script={
+            ("jarvisos-strata-sage.service", "stop"): [("ok", 0.5, None)],
+            ("jarvisos-strata-inkling.service", "stop"): [("ok", 0.5, None)],
+            ("jarvisos-strata-inkling.service", "start"): [("failed", 1.0, "unit failed")],
+        },
+        initial_active_units={"jarvisos-strata-sage.service"},
+    )
+    out_file = tmp_path / "restore_fail.json"
+
+    def crash_switch(*_args: Any) -> Any:
+        raise RuntimeError("mid-switch crash")
+
+    with pytest.raises(RuntimeError, match="mid-switch crash"):
+        bench.run_benchmark(
+            default_url="http://127.0.0.1:18091",
+            specialist_url="http://127.0.0.1:18092",
+            spool_path=harness["spool"],
+            mode="hostops",
+            runs=1,
+            output_path=out_file,
+            cleanup_restore_timeout_s=360.0,
+            slots_checker=lambda: True,
+            switch_runner=crash_switch,
+            decode_checker=lambda m: 30.0,
+            port_silent_fn=harness["port_silent_fn"],
+            models_probe_fn=harness["models_probe_fn"],
+            clock_fn=harness["clock_fn"],
+            sleep_fn=harness["sleep_fn"],
+        )
+
+    saved = json.loads(out_file.read_text(encoding="utf-8"))
+    assert saved["final_state"]["specialist_unit_stopped"] is True
+    assert saved["final_state"]["default_model_loaded"] is False
+    assert "hostops start failed for jarvisos-strata-inkling.service" in saved["final_state"]["default_start_error"]
+    assert harness["now"][0] < 1020.0
+
+

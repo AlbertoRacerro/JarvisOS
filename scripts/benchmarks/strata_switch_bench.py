@@ -581,34 +581,54 @@ def _hostops_control_wait(
     *,
     timeout_s: float = 120.0,
     poll_s: float = 0.1,
+    clock_fn: Callable[[], float] = time.monotonic,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[bool, float]:
-    """Dispatch a hostops service.control request and wait for its ok receipt."""
+    """Dispatch a hostops service.control request and wait for its receipt.
+
+    For ``start``, a ``timeout`` receipt means the host command exceeded its
+    timeout while the unit may still be loading (spec 415), so it returns True
+    to continue bounded readiness polling. For ``stop`` or any other non-ok
+    outcome, it returns False.
+    """
     from app.modules.local_ai.runtime.host_start import (
         check_receipt,
         write_service_control_request,
     )
 
-    t0 = time.monotonic()
+    t0 = clock_fn()
     req_id = write_service_control_request(spool, unit, action, requester="strata-switch-bench")
     deadline = t0 + timeout_s
-    while time.monotonic() < deadline:
+    while True:
         receipt = check_receipt(spool, req_id)
         if receipt is not None:
             outcome, _err = receipt
-            return outcome == "ok", round(time.monotonic() - t0, 3)
-        time.sleep(poll_s)
-    return False, round(time.monotonic() - t0, 3)
+            ok = outcome == "ok" or (action == "start" and outcome == "timeout")
+            return ok, round(clock_fn() - t0, 3)
+        if clock_fn() >= deadline:
+            break
+        sleep_fn(poll_s)
+    return False, round(clock_fn() - t0, 3)
 
 
-def _wait_port_silent(host: str, port: int, *, timeout_s: float = 60.0, poll_s: float = 0.1) -> bool:
+def _wait_port_silent(
+    host: str,
+    port: int,
+    *,
+    timeout_s: float = 60.0,
+    poll_s: float = 0.1,
+    clock_fn: Callable[[], float] = time.monotonic,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> bool:
     from app.modules.local_ai.runtime.host_start import is_loopback_port_silent
 
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
+    deadline = clock_fn() + timeout_s
+    while True:
         if is_loopback_port_silent(host, port):
             return True
-        time.sleep(poll_s)
-    return False
+        if clock_fn() >= deadline:
+            return False
+        sleep_fn(poll_s)
 
 
 def _probe_api_monitor(url: str) -> dict[str, Any] | None:
@@ -641,6 +661,7 @@ def run_benchmark(
     min_ram_release_ratio: float = 0.5,
     load_deadline_s: float = 180.0,
     max_wall_s: float = 3600.0,
+    startup_timeout_s: float = 360.0,
     cleanup_restore_timeout_s: float = 360.0,
     output_path: str | Path | None = None,
     meminfo_path: str | Path = "/proc/meminfo",
@@ -654,6 +675,8 @@ def run_benchmark(
     unload_poster_fn: Callable[[str, dict[str, Any], float], tuple[int, Any]] | None = None,
     load_poster_fn: Callable[[str, dict[str, Any], float], tuple[int, Any]] | None = None,
     first_token_poster_fn: Callable[[str, dict[str, Any], float], tuple[int, Any]] | None = None,
+    clock_fn: Callable[[], float] = time.monotonic,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """Execute full 2-directional switch latency benchmark across runs."""
     d_url = (default_url or base_url).rstrip("/")
@@ -661,7 +684,7 @@ def run_benchmark(
     d_parsed = validate_loopback_url(d_url)
     s_parsed = validate_loopback_url(s_url)
 
-    bench_start_time = time.monotonic()
+    bench_start_time = clock_fn()
     bench_deadline = bench_start_time + max_wall_s
 
     resolved_spool: Path | None = None
@@ -677,7 +700,14 @@ def run_benchmark(
             if switch_runner is not None:
                 return True, 0.0
             raise RuntimeError(f"Hostops spool is required for hostops {action} on {unit}")
-        return _hostops_control_wait(resolved_spool, unit, action, timeout_s=timeout)
+        return _hostops_control_wait(
+            resolved_spool,
+            unit,
+            action,
+            timeout_s=timeout,
+            clock_fn=clock_fn,
+            sleep_fn=sleep_fn,
+        )
 
     def _stop_confirmed(unit: str, host: str, port: int) -> bool:
         """Stop a unit through hostops and confirm its port went silent (stop-first invariant)."""
@@ -689,7 +719,7 @@ def run_benchmark(
             return port_silent_fn(host, port)
         if switch_runner is not None and resolved_spool is None:
             return True
-        return _wait_port_silent(host, port, timeout_s=timeout)
+        return _wait_port_silent(host, port, timeout_s=timeout, clock_fn=clock_fn, sleep_fn=sleep_fn)
 
     def _do_probe_loaded(url: str, model: str) -> bool:
         if models_probe_fn:
@@ -701,6 +731,32 @@ def run_benchmark(
             return is_model_loaded_response(m_data, model)
         except (OSError, ValueError, urllib.error.URLError):
             return False
+
+    def _poll_model_loaded(url: str, model: str, *, deadline: float, poll_s: float) -> bool:
+        while True:
+            if _do_probe_loaded(url, model):
+                return True
+            if clock_fn() >= deadline:
+                return False
+            sleep_fn(poll_s)
+
+    def _start_and_wait_ready(
+        unit: str,
+        url: str,
+        model: str,
+        *,
+        timeout_s: float,
+        context_suffix: str = "",
+    ) -> tuple[float, float]:
+        t_start_cmd = clock_fn()
+        ok_start, start_dispatch_s = _do_hostops_control(unit, "start", timeout=120.0)
+        if not ok_start:
+            raise RuntimeError(f"hostops start failed for {unit}{context_suffix}")
+        t_ready = clock_fn()
+        poll_s = 0.05 if timeout_s < 5.0 else 0.25
+        if not _poll_model_loaded(url, model, deadline=t_start_cmd + timeout_s, poll_s=poll_s):
+            raise RuntimeError(f"Timed out waiting for {model} ready at {url}{context_suffix}")
+        return start_dispatch_s, round(clock_fn() - t_ready, 3)
 
     final_state: dict[str, Any] = {
         "specialist_unit_stopped": False,
@@ -742,7 +798,7 @@ def run_benchmark(
     touched_services = False
     try:
         # 1. Host Idle Check
-        is_idle = slots_checker() if slots_checker else check_host_idle(d_url)
+        is_idle = slots_checker() if slots_checker else check_host_idle(d_url, clock_fn=clock_fn, sleep_fn=sleep_fn)
         if not is_idle:
             raise RuntimeError("Host is not idle: active processing found in /slots")
 
@@ -799,7 +855,7 @@ def run_benchmark(
 
             # Phase 1: Stop / Unload source model
             used_mode = "hostops"
-            t_stop = time.monotonic()
+            t_stop = clock_fn()
             unloaded_fast = False
             unload_released_ram: bool | None = None
             delta_bytes: int | None = None
@@ -815,13 +871,13 @@ def run_benchmark(
                         30.0,
                     )
                     if status in (200, 204):
-                        deadline_u = time.monotonic() + 30.0
-                        while time.monotonic() < deadline_u:
+                        deadline_u = clock_fn() + 30.0
+                        while clock_fn() < deadline_u:
                             if not _do_probe_loaded(src_url, source):
                                 unloaded_fast = True
                                 used_mode = "loopback_unload"
                                 break
-                            time.sleep(0.01)
+                            sleep_fn(0.01)
                 except (OSError, ValueError, urllib.error.URLError):
                     pass
 
@@ -863,10 +919,10 @@ def run_benchmark(
                 if not _stop_confirmed(src_unit, src_parsed.hostname or "127.0.0.1", src_parsed.port or 8080):
                     raise RuntimeError(f"hostops stop not confirmed for {src_unit}")
                 used_mode = "hostops"
-            stop_old_s = round(time.monotonic() - t_stop, 3)
+            stop_old_s = round(clock_fn() - t_stop, 3)
 
             # Phase 2 + 3: Start / Load target model
-            t_start = time.monotonic()
+            t_start = clock_fn()
             loaded_fast = False
             load_timed_out = False
 
@@ -887,51 +943,32 @@ def run_benchmark(
                 # Expiry! Fall back to hostops stop+start of target unit
                 if not _stop_confirmed(dst_unit, dst_parsed.hostname or "127.0.0.1", dst_parsed.port or 8080):
                     raise RuntimeError(f"hostops stop of {dst_unit} not confirmed after load timeout")
-                ok_start, start_dispatch_s = _do_hostops_control(dst_unit, "start", timeout=120.0)
-                if not ok_start:
-                    raise RuntimeError(f"hostops start failed for {dst_unit} after load timeout")
+                start_dispatch_s, model_ready_s = _start_and_wait_ready(
+                    dst_unit,
+                    dst_url,
+                    target,
+                    timeout_s=startup_timeout_s,
+                    context_suffix=" after load timeout",
+                )
                 used_mode = "hostops"
-                t_ready = time.monotonic()
-                deadline_r = t_ready + 360.0
-                ready_ok = False
-                while time.monotonic() < deadline_r:
-                    if _do_probe_loaded(dst_url, target):
-                        ready_ok = True
-                        break
-                    time.sleep(0.25)
-                if not ready_ok:
-                    raise RuntimeError(f"Timed out waiting for {target} ready at {dst_url} after load timeout")
-                model_ready_s = round(time.monotonic() - t_ready, 3)
             elif loaded_fast:
                 start_dispatch_s = 0.0
-                model_ready_s = round(time.monotonic() - t_start, 3)
-                t_confirm = time.monotonic()
-                deadline_c = t_confirm + 60.0
-                while time.monotonic() < deadline_c:
-                    if _do_probe_loaded(dst_url, target):
-                        break
-                    time.sleep(0.1)
-                model_ready_s = round(model_ready_s + (time.monotonic() - t_confirm), 3)
+                model_ready_s = round(clock_fn() - t_start, 3)
+                t_confirm = clock_fn()
+                _poll_model_loaded(dst_url, target, deadline=t_confirm + 60.0, poll_s=0.1)
+                model_ready_s = round(model_ready_s + (clock_fn() - t_confirm), 3)
             else:
-                ok_start, start_dispatch_s = _do_hostops_control(dst_unit, "start", timeout=120.0)
-                if not ok_start:
-                    raise RuntimeError(f"hostops start failed for {dst_unit}")
+                start_dispatch_s, model_ready_s = _start_and_wait_ready(
+                    dst_unit,
+                    dst_url,
+                    target,
+                    timeout_s=startup_timeout_s,
+                )
                 if unloaded_fast:
                     used_mode = "loopback_unload_hostops_start"
-                t_ready = time.monotonic()
-                deadline_r = t_ready + 360.0
-                ready_ok = False
-                while time.monotonic() < deadline_r:
-                    if _do_probe_loaded(dst_url, target):
-                        ready_ok = True
-                        break
-                    time.sleep(0.25)
-                if not ready_ok:
-                    raise RuntimeError(f"Timed out waiting for {target} ready at {dst_url}")
-                model_ready_s = round(time.monotonic() - t_ready, 3)
 
             # Phase 4: First token probe
-            t_tok = time.monotonic()
+            t_tok = clock_fn()
             do_first_tok = first_token_poster_fn or (
                 lambda u, p, t: http_post_json(u, p, timeout_s=t)
             )
@@ -943,7 +980,7 @@ def run_benchmark(
                 )
             except Exception:
                 pass
-            first_token_s = round(time.monotonic() - t_tok, 3)
+            first_token_s = round(clock_fn() - t_tok, 3)
 
             return SwitchPhaseTimings(
                 direction=direction,
@@ -966,7 +1003,7 @@ def run_benchmark(
 
         for i in range(1, runs + 1):
             # Direction 1: default -> specialist
-            if time.monotonic() >= bench_deadline:
+            if clock_fn() >= bench_deadline:
                 d2s_runs.append(SwitchPhaseTimings(
                     direction="default_to_specialist",
                     run_index=i,
@@ -978,7 +1015,7 @@ def run_benchmark(
                 d2s_runs.append(d2s)
 
             # Direction 2: specialist -> default
-            if time.monotonic() >= bench_deadline:
+            if clock_fn() >= bench_deadline:
                 s2d_runs.append(SwitchPhaseTimings(
                     direction="specialist_to_default",
                     run_index=i,
@@ -1005,7 +1042,7 @@ def run_benchmark(
         result_data["default_to_specialist_summary"] = summarize_timings(d2s_runs)
         result_data["specialist_to_default_summary"] = summarize_timings(s2d_runs)
         result_data["skipped_runs_count"] = sum(1 for t in d2s_runs + s2d_runs if t.skipped)
-        result_data["overall_duration_s"] = round(time.monotonic() - bench_start_time, 3)
+        result_data["overall_duration_s"] = round(clock_fn() - bench_start_time, 3)
 
         if touched_services:
             final_state["cleanup_attempted"] = True
@@ -1029,15 +1066,22 @@ def run_benchmark(
                         if not _stop_confirmed(default_unit, d_parsed.hostname or "127.0.0.1", d_parsed.port or 8080):
                             raise RuntimeError(f"hostops stop of {default_unit} not confirmed")
                         # hostops start default
-                        _do_hostops_control(default_unit, "start", timeout=120.0)
+                        t_restore = clock_fn()
+                        ok_restore_start, _ = _do_hostops_control(default_unit, "start", timeout=120.0)
+                        if not ok_restore_start:
+                            raise RuntimeError(f"hostops start failed for {default_unit}")
                         # wait for /v1/models loaded up to cleanup_restore_timeout_s (default 360 s)
-                        deadline_restore = time.monotonic() + cleanup_restore_timeout_s
                         poll_clean_s = 0.05 if cleanup_restore_timeout_s < 5.0 else 0.5
-                        while time.monotonic() < deadline_restore:
-                            if _do_probe_loaded(d_url, default_model):
-                                default_loaded = True
-                                break
-                            time.sleep(poll_clean_s)
+                        default_loaded = _poll_model_loaded(
+                            d_url,
+                            default_model,
+                            deadline=t_restore + cleanup_restore_timeout_s,
+                            poll_s=poll_clean_s,
+                        )
+                        if not default_loaded:
+                            final_state["default_start_error"] = (
+                                f"Timed out waiting for {default_model} ready at {d_url}"
+                            )
                     except Exception as e_df:
                         final_state["default_start_error"] = str(e_df)
 
