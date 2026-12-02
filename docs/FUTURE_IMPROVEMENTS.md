@@ -296,3 +296,11 @@ Each entry must contain:
 - **Disposition:** PARK / non-blocking until dedicated reconciliation and compound-formula registry contracts are accepted.
 - **Expected benefit:** support plant data reconciliation workflows and elemental closure checks on custom proprietary compounds.
 - **Likely surface:** `backend/app/modules/process_stack/balance_closure.py` and workspace compound/pack metadata.
+
+### F41 — Global default KPI weights and first-save undo — PARK
+
+- **Origin:** spec 410 (KPI-PREFERENCES-MEMORY-1) binding non-goals and review, 2026-12-01.
+- **Observation:** KPI objectives are stored per Design project in the append-only `design_kpi_preferences` history. A new project starts with no saved set, and the very first chat save has no undo because the append-only history has no earlier revision to restore (an explicit "cleared" revision would be needed).
+- **Disposition:** PARK / non-blocking until the maintainer uses per-project weights enough to show which defaults repeat across projects.
+- **Expected benefit:** a new project starts ranked by the user's usual weights, and every chat change, including the first, can be undone.
+- **Likely surface:** `backend/app/modules/workspaces/kpi_preferences.py`, `backend/app/modules/workspace_actions/service.py`, `frontend/src/components/design/VersionPareto.tsx`.

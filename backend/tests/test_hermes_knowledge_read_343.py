@@ -246,6 +246,7 @@ def test_knowledge_read_tool_registered_in_allowlists_and_broker() -> None:
         "upstream_levers",
         "economics_summary",
         "design_versions",
+        "kpi_preferences",
         "version_diff",
         "version_pareto",
         "version_similarity",

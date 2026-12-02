@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import re
+import sqlite3
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
@@ -55,6 +56,7 @@ from app.modules.workspace_actions.models import (
     ProcessAction,
     Quantity,
     SetCfdStudyTemplate,
+    SetKpiPreferences,
     StudioDraftAction,
     SurfaceBrief,
     SurfaceRef,
@@ -162,9 +164,86 @@ def _studio_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
     return SurfaceBrief.model_validate({**payload, "digest": _digest(payload)})
 
 
+def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
+    from app.modules.workspaces import kpi_preferences
+    from app.modules.workspaces.version_pareto import pareto_for_project
+
+    with open_sqlite_connection(read_only=True) as connection:
+        try:
+            project_id = kpi_preferences.resolve_design_project_id(connection, workspace_id)
+        except kpi_preferences.DesignProjectNotFoundError:
+            return _brief_none(workspace_id, ref, "No Design project versions are available in this workspace.")
+        curr = kpi_preferences.current(project_id, connection=connection)
+        pareto_info = pareto_for_project(connection, project_id, None, [])
+
+    available_kpis = pareto_info.get("available_kpis") or []
+    version_count = int(pareto_info.get("version_count") or 0)
+    base_revision = str(curr.revision) if curr is not None else "none"
+    summary = (
+        f"Versions: {version_count} version(s) · KPI preferences rev {curr.revision}"
+        if curr is not None
+        else f"Versions: {version_count} version(s) · no saved KPI preferences"
+    )
+    selected: list[dict[str, object]] = []
+    if curr is not None:
+        selected = [
+            {
+                "kind": "kpi_preferences",
+                "revision": curr.revision,
+                "objectives": [item.model_dump() for item in curr.objectives],
+                "note": _safe_surface_label(curr.note, "") if curr.note else None,
+            }
+        ]
+        prefs_text = "; ".join(
+            f"{item.kpi} ({item.sense}, weight {item.weight:g})" for item in curr.objectives
+        )
+        note_text = f" Note: {_safe_surface_label(curr.note, '')}." if curr.note else ""
+        current_line = f"Current KPI preferences (rev {curr.revision}): {prefs_text}.{note_text}\n"
+    else:
+        current_line = "Current KPI preferences: none.\n"
+
+    kpis_line = (
+        ", ".join(f"{item['name']} ({item['unit']}, {item['versions']} version(s))" for item in available_kpis)
+        or "none"
+    )
+    example_kpi = str(available_kpis[0]["name"]) if available_kpis else "annualized_cost"
+    text = (
+        f"Design project {project_id}; versions={version_count}; base_revision={base_revision} "
+        "(copy exactly into jarvis_versions_act).\n"
+        f"{current_line}"
+        f"Available KPIs: {kpis_line}.\n"
+        "Action JSON example: "
+        f'{{"op":"set_kpi_preferences","objectives":[{{"kpi":{json.dumps(example_kpi)},"sense":"minimize","weight":2}}],'
+        '"note":"optional short note"}.\n'
+        "Limits: 1-8 objectives; sense is minimize or maximize; weights >= 0 with at least one > 0; "
+        "no duplicate KPI names; note <= 200 chars without secrets or paths."
+    )[:6000]
+    actions = ["set_kpi_preferences"]
+    limits = [
+        "1-8 objectives; sense minimize or maximize; weights >= 0 with at least one > 0",
+        "No duplicate KPI names; note <= 200 chars without secrets or paths",
+    ]
+    payload: dict[str, Any] = {
+        "surface": "versions",
+        "route_id": ref.route_id,
+        "workspace_id": workspace_id,
+        "base_revision": base_revision,
+        "draft_id": None,
+        "candidate_id": None,
+        "selected": selected,
+        "summary": summary,
+        "text": text,
+        "actions": actions,
+        "limits": limits,
+    }
+    return SurfaceBrief.model_validate({**payload, "digest": _digest(payload)})
+
+
 def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
-    if ref is None or ref.route_id not in {"design-process", "design-bluecad", "design-studio"}:
+    if ref is None or ref.route_id not in {"design-process", "design-bluecad", "design-studio", "design-versions"}:
         return _brief_none(workspace_id, ref, "No engineering workspace surface is active.")
+    if ref.route_id == "design-versions":
+        return _versions_brief(workspace_id, ref)
     if ref.route_id == "design-studio":
         return _studio_brief(workspace_id, ref)
     if ref.route_id == "design-process":
@@ -669,31 +748,38 @@ def _load_candidate_spec(artifact_id: str, workspace_id: str) -> dict:
     return canonicalize_geometry_spec(spec)
 
 
-def _store(outcome: ActionOutcome, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
+def _store(
+    outcome: ActionOutcome,
+    request: ActionRequest,
+    origin: ActionOrigin,
+    connection: sqlite3.Connection | None = None,
+) -> ActionOutcome:
     now = outcome.updated_at
-    with open_sqlite_connection() as connection:
-        connection.execute(
-            """INSERT INTO workspace_actions
+    sql = """INSERT INTO workspace_actions
             (id,workspace_id,surface,state,tier,origin_json,thread_id,interaction_id,relay_run_id,request_json,request_digest,outcome_json,created_at,updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                outcome.action_id,
-                outcome.workspace_id,
-                outcome.surface,
-                outcome.state,
-                outcome.tier,
-                origin.model_dump_json(),
-                origin.thread_id,
-                origin.interaction_id,
-                origin.relay_run_id,
-                _canonical(request.model_dump(mode="json")),
-                outcome.request_digest,
-                outcome.model_dump_json(),
-                outcome.created_at,
-                now,
-            ),
-        )
-        connection.commit()
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+    params = (
+        outcome.action_id,
+        outcome.workspace_id,
+        outcome.surface,
+        outcome.state,
+        outcome.tier,
+        origin.model_dump_json(),
+        origin.thread_id,
+        origin.interaction_id,
+        origin.relay_run_id,
+        _canonical(request.model_dump(mode="json")),
+        outcome.request_digest,
+        outcome.model_dump_json(),
+        outcome.created_at,
+        now,
+    )
+    if connection is not None:
+        connection.execute(sql, params)
+        return outcome
+    with open_sqlite_connection() as own_connection:
+        own_connection.execute(sql, params)
+        own_connection.commit()
     return outcome
 
 
@@ -784,6 +870,8 @@ def _action_summary(request: ActionRequest, changes: list[ChangeLine]) -> str:
             summaries.append(f"Rename {action.target} to {action.new_tag}")
         elif action.op == "delete":
             summaries.append(f"Delete {action.target}")
+        elif action.op == "set_kpi_preferences":
+            summaries.append("Update KPI preferences")
     return "; ".join(summaries)[:400] or "Workspace action"
 
 
@@ -830,14 +918,356 @@ def _studio_proposal(workspace_id: str, request: ActionRequest, origin: ActionOr
                     changes=changes, draft_id=request.draft_id)
 
 
-def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
-    request = request.model_copy(update={"actions": _unique_actions(request)})
-    digest = _digest(request.model_dump(mode="json"))
-    if origin.kind == "relay" and not origin.relay_run_id:
+def _versions_changes(
+    previous: list[dict[str, Any]] | None,
+    current_objs: list[dict[str, Any]],
+) -> list[ChangeLine]:
+    def fmt(obj: dict[str, Any]) -> str:
+        sense = "minimise" if obj["sense"] == "minimize" else "maximise"
+        return f"{sense}, weight {float(obj['weight']):g}"
+
+    prev_map = {item["kpi"]: item for item in (previous or [])}
+    curr_map = {item["kpi"]: item for item in current_objs}
+    changes: list[ChangeLine] = []
+    for obj in current_objs:
+        prev = prev_map.get(obj["kpi"])
+        if prev is None or prev["sense"] != obj["sense"] or float(prev["weight"]) != float(obj["weight"]):
+            changes.append(ChangeLine(label=obj["kpi"], before=fmt(prev) if prev else None, after=fmt(obj)))
+    for prev in previous or []:
+        if prev["kpi"] not in curr_map:
+            changes.append(ChangeLine(label=prev["kpi"], before=fmt(prev), after="removed"))
+    if not changes:
+        changes = [ChangeLine(label=obj["kpi"], before=fmt(obj), after=fmt(obj)) for obj in current_objs]
+    return changes
+
+
+def _redact_versions_request(request: ActionRequest, action: SetKpiPreferences) -> ActionRequest:
+    return request.model_copy(
+        update={
+            "base_revision": "[redacted]",
+            "draft_id": None,
+            "rationale": None,
+            "actions": [
+                action.model_copy(
+                    update={
+                        "note": "[redacted]" if action.note else None,
+                        "objectives": [],
+                    }
+                )
+            ],
+        }
+    )
+
+
+def _versions_has_sensitive_content(request: ActionRequest, action: SetKpiPreferences) -> bool:
+    from app.modules.workspaces import kpi_preferences
+
+    return bool(
+        _secret_like(
+            _canonical(action.model_dump(mode="json")),
+            request.rationale,
+            request.base_revision,
+            request.draft_id,
+        )
+        or kpi_preferences._contains_path(request.rationale)
+        or kpi_preferences._contains_path(request.base_revision)
+        or kpi_preferences._contains_path(request.draft_id)
+        or kpi_preferences._contains_path(action.note)
+        or any(kpi_preferences._contains_path(obj.kpi) for obj in action.objectives)
+    )
+
+
+def _submit_versions(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
+    from app.modules.workspaces import kpi_preferences
+
+    action = request.actions[0]
+    assert isinstance(action, SetKpiPreferences)
+    if _secret_like(
+        _canonical(action.model_dump(mode="json")),
+        request.rationale,
+        request.base_revision,
+        request.draft_id,
+    ):
+        redacted = _redact_versions_request(request, action)
+        return _store(
+            _outcome(
+                workspace_id,
+                redacted,
+                origin,
+                "refused",
+                "none",
+                "KPI preference change refused.",
+                reason="Secret-like content cannot be stored in KPI preferences.",
+                reason_code="secret_detected",
+            ),
+            redacted,
+            origin,
+        )
+    if (
+        kpi_preferences._contains_path(request.rationale)
+        or kpi_preferences._contains_path(request.base_revision)
+        or kpi_preferences._contains_path(request.draft_id)
+    ):
+        redacted = _redact_versions_request(request, action)
+        return _store(
+            _outcome(
+                workspace_id,
+                redacted,
+                origin,
+                "refused",
+                "none",
+                "KPI preference change refused.",
+                reason="Rationale cannot contain local file paths.",
+                reason_code="path_forbidden",
+            ),
+            redacted,
+            origin,
+        )
+    try:
+        normalized_objs = kpi_preferences.validate_objectives(action.objectives)
+        validated_note = kpi_preferences.validate_note(action.note)
+    except kpi_preferences.InvalidKpiPreferencesError as exc:
+        stored_request = (
+            _redact_versions_request(request, action)
+            if exc.code in {"secret_detected", "path_forbidden", "invalid_kpi"}
+            or _versions_has_sensitive_content(request, action)
+            else request
+        )
+        return _store(
+            _outcome(
+                workspace_id,
+                stored_request,
+                origin,
+                "refused",
+                "none",
+                "KPI preference change refused.",
+                reason=exc.reason,
+                reason_code=exc.code,
+            ),
+            stored_request,
+            origin,
+        )
+
+    if origin.kind == "relay":
+        try:
+            with open_sqlite_connection(read_only=True) as connection:
+                project_id = kpi_preferences.resolve_design_project_id(connection, workspace_id)
+                current_pref = kpi_preferences.current(project_id, connection=connection)
+        except kpi_preferences.DesignProjectNotFoundError as exc:
+            return _store(
+                _outcome(
+                    workspace_id,
+                    request,
+                    origin,
+                    "refused",
+                    "none",
+                    "KPI preference change refused.",
+                    reason=str(exc),
+                    reason_code="not_design_project",
+                ),
+                request,
+                origin,
+            )
+        actual_base = str(current_pref.revision) if current_pref is not None else "none"
+        if request.base_revision != actual_base:
+            return _store(
+                _outcome(
+                    workspace_id,
+                    request,
+                    origin,
+                    "stale",
+                    "none",
+                    "KPI preferences changed; refresh the brief.",
+                    reason=f"Current KPI preferences revision is {actual_base}, not {request.base_revision}.",
+                    reason_code="stale",
+                ),
+                request,
+                origin,
+            )
+        prev_objs = [item.model_dump() for item in current_pref.objectives] if current_pref is not None else None
+        changes = _versions_changes(prev_objs, normalized_objs)
+        change_line = kpi_preferences.describe_change(prev_objs, normalized_objs)
         return _store(
             _outcome(
                 workspace_id,
                 request,
+                origin,
+                "proposed",
+                "confirm",
+                f"Proposta pesi KPI: {change_line}",
+                changes=changes,
+            ),
+            request,
+            origin,
+        )
+
+    fallback_outcome: ActionOutcome | None = None
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            project_id = kpi_preferences.resolve_design_project_id(connection, workspace_id)
+            current_pref = kpi_preferences.current(project_id, connection=connection)
+            actual_base = str(current_pref.revision) if current_pref is not None else "none"
+            if request.base_revision != actual_base:
+                raise kpi_preferences.KpiPreferenceStaleError(actual_base, request.base_revision)
+            prev_objs = [item.model_dump() for item in current_pref.objectives] if current_pref is not None else None
+            changes = _versions_changes(prev_objs, normalized_objs)
+            outcome = _outcome(workspace_id, request, origin, "applied", "immediate", "", changes=changes)
+            saved = kpi_preferences.save(
+                project_id,
+                normalized_objs,
+                origin="chat",
+                note=validated_note,
+                action_id=outcome.action_id,
+                expected_base_revision=actual_base,
+                connection=connection,
+            )
+            changed_rev = (current_pref is None) or (saved.revision != current_pref.revision)
+            outcome.result_revision = str(saved.revision)
+            outcome.undo_available = changed_rev and (actual_base != "none")
+            outcome.summary = (
+                f"Pesi KPI aggiornati (rev {saved.revision}): {saved.change_summary}"
+                if changed_rev
+                else f"Pesi KPI invariati (rev {saved.revision})"
+            )
+            _store(outcome, request, origin, connection=connection)
+            connection.commit()
+            return outcome
+        except kpi_preferences.KpiPreferenceStaleError as exc:
+            connection.rollback()
+            fallback_outcome = _outcome(
+                workspace_id,
+                request,
+                origin,
+                "stale",
+                "none",
+                "KPI preferences changed; refresh the brief.",
+                reason=str(exc),
+                reason_code="stale",
+            )
+        except kpi_preferences.DesignProjectNotFoundError as exc:
+            connection.rollback()
+            fallback_outcome = _outcome(
+                workspace_id,
+                request,
+                origin,
+                "refused",
+                "none",
+                "KPI preference change refused.",
+                reason=str(exc),
+                reason_code="not_design_project",
+            )
+        except kpi_preferences.InvalidKpiPreferencesError as exc:
+            connection.rollback()
+            fallback_outcome = _outcome(
+                workspace_id,
+                request,
+                origin,
+                "refused",
+                "none",
+                "KPI preference change refused.",
+                reason=exc.reason,
+                reason_code=exc.code,
+            )
+        except Exception:
+            connection.rollback()
+            raise
+    assert fallback_outcome is not None
+    return _store(fallback_outcome, request, origin)
+
+
+def _apply_versions(workspace_id: str, outcome: ActionOutcome, request: ActionRequest) -> ActionOutcome:
+    from app.modules.workspaces import kpi_preferences
+
+    action = request.actions[0]
+    assert isinstance(action, SetKpiPreferences)
+    fallback_reason: tuple[Literal["stale", "refused"], str, str] | None = None
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='applying' WHERE id=? AND workspace_id=? AND state='proposed'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
+            normalized_objs = kpi_preferences.validate_objectives(action.objectives)
+            validated_note = kpi_preferences.validate_note(action.note)
+            project_id = kpi_preferences.resolve_design_project_id(connection, workspace_id)
+            current_pref = kpi_preferences.current(project_id, connection=connection)
+            actual_base = str(current_pref.revision) if current_pref is not None else "none"
+            if request.base_revision != actual_base:
+                raise kpi_preferences.KpiPreferenceStaleError(actual_base, request.base_revision)
+            saved = kpi_preferences.save(
+                project_id,
+                normalized_objs,
+                origin="chat",
+                note=validated_note,
+                action_id=outcome.action_id,
+                expected_base_revision=actual_base,
+                connection=connection,
+            )
+            changed_rev = (current_pref is None) or (saved.revision != current_pref.revision)
+            outcome.state = "applied"
+            outcome.result_revision = str(saved.revision)
+            outcome.undo_available = changed_rev and (actual_base != "none")
+            outcome.summary = (
+                f"Pesi KPI aggiornati (rev {saved.revision}): {saved.change_summary}"
+                if changed_rev
+                else f"Pesi KPI invariati (rev {saved.revision})"
+            )
+            _save_outcome(outcome, connection=connection)
+            connection.commit()
+            return outcome
+        except ActionError:
+            raise
+        except kpi_preferences.KpiPreferenceStaleError as exc:
+            connection.rollback()
+            fallback_reason = ("stale", "stale", str(exc))
+        except (kpi_preferences.InvalidKpiPreferencesError, kpi_preferences.DesignProjectNotFoundError) as exc:
+            connection.rollback()
+            fallback_reason = ("refused", getattr(exc, "code", "apply_failed"), str(exc)[:500])
+        except Exception:
+            connection.rollback()
+            raise
+
+    assert fallback_reason is not None
+    outcome.state, outcome.reason_code, outcome.reason = fallback_reason
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='applying' WHERE id=? AND workspace_id=? AND state='proposed'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
+            _save_outcome(outcome, connection=connection)
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+    return outcome
+
+
+def _safe_refusal_request(request: ActionRequest) -> ActionRequest:
+    if request.surface == "versions" and request.actions and isinstance(request.actions[0], SetKpiPreferences):
+        if _versions_has_sensitive_content(request, request.actions[0]):
+            return _redact_versions_request(request, request.actions[0])
+    return request
+
+
+def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
+    request = request.model_copy(update={"actions": _unique_actions(request)})
+    digest = _digest(request.model_dump(mode="json"))
+    if origin.kind == "relay" and not origin.relay_run_id:
+        stored = _safe_refusal_request(request)
+        return _store(
+            _outcome(
+                workspace_id,
+                stored,
                 origin,
                 "refused",
                 "none",
@@ -845,14 +1275,15 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
                 reason="A relay_run_id is required for Relay-origin actions.",
                 reason_code="origin_invalid",
             ),
-            request,
+            stored,
             origin,
         )
     if origin.kind == "local" and not origin.interaction_id:
+        stored = _safe_refusal_request(request)
         return _store(
             _outcome(
                 workspace_id,
-                request,
+                stored,
                 origin,
                 "refused",
                 "none",
@@ -860,7 +1291,7 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
                 reason="An interaction_id is required for local actions.",
                 reason_code="origin_invalid",
             ),
-            request,
+            stored,
             origin,
         )
     if origin.kind == "local":
@@ -869,6 +1300,8 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
             # One local turn may repeat an identical tool call; it must not
             # create a second card or a second BLUECAD child.
             return previous
+    if request.surface == "versions":
+        return _submit_versions(workspace_id, request, origin)
     if request.surface == "studio":
         action = request.actions[0]
         if _secret_like(_canonical(action.model_dump(mode="json")), request.rationale):
@@ -1121,9 +1554,11 @@ def find_local_duplicate(workspace_id: str, interaction_id: str, request: Action
     return ActionOutcome.model_validate_json(row["outcome_json"]) if row else None
 
 
-def _unique_actions(request: ActionRequest) -> list[ProcessAction | BluecadAction | StudioDraftAction]:
+def _unique_actions(
+    request: ActionRequest,
+) -> list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences]:
     """Drop repeated idempotent assignments, preserving repeated additive actions."""
-    actions: list[ProcessAction | BluecadAction | StudioDraftAction] = []
+    actions: list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences] = []
     seen: set[str] = set()
     for action in request.actions:
         if action.op not in {"set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_part_param"}:
@@ -1511,6 +1946,9 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
     outcome = ActionOutcome.model_validate_json(row["outcome_json"])
     if outcome.state != "proposed":
         raise ActionError("action_not_proposed", "Only proposed actions can be applied.", 409)
+    request = ActionRequest.model_validate_json(row["request_json"])
+    if outcome.surface == "versions":
+        return _apply_versions(workspace_id, outcome, request)
     # Claim the proposal before any owner mutation. The outcome JSON remains proposed
     # during execution; the durable state column prevents another request from racing.
     with open_sqlite_connection() as connection:
@@ -1521,7 +1959,6 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
         connection.commit()
     if not claimed:
         raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
-    request = ActionRequest.model_validate_json(row["request_json"])
     origin = ActionOrigin.model_validate_json(row["origin_json"])
     if outcome.surface == "studio":
         from app.modules.studio import service as studio
@@ -1632,11 +2069,68 @@ def dismiss(workspace_id: str, action_id: str) -> ActionOutcome:
     return outcome
 
 
+def _undo_versions(workspace_id: str, outcome: ActionOutcome) -> ActionOutcome:
+    from app.modules.workspaces import kpi_preferences
+
+    if not outcome.result_revision or outcome.base_revision == "none":
+        raise ActionError("undo_unavailable", "Action revision details are unavailable.", 409)
+    try:
+        target_rev = int(outcome.base_revision)
+        expected_rev = int(outcome.result_revision)
+    except ValueError as exc:
+        raise ActionError("undo_unavailable", "Action revision details are unavailable.", 409) from exc
+
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='undoing' WHERE id=? AND workspace_id=? AND state='applied'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("undo_unavailable", "This action is already being undone.", 409)
+            project_id = kpi_preferences.resolve_design_project_id(connection, workspace_id)
+            head = kpi_preferences.current(project_id, connection=connection)
+            if head is None or head.revision != expected_rev:
+                raise kpi_preferences.KpiPreferenceStaleError(
+                    str(head.revision) if head is not None else "none",
+                    str(expected_rev),
+                )
+            restored = kpi_preferences.restore(
+                project_id,
+                target_rev,
+                origin="chat",
+                action_id=outcome.action_id,
+                expected_result_revision=expected_rev,
+                connection=connection,
+            )
+            outcome.state = "undone"
+            outcome.undo_available = False
+            outcome.result_revision = str(restored.revision)
+            _save_outcome(outcome, connection=connection)
+            connection.commit()
+            return outcome
+        except ActionError:
+            raise
+        except kpi_preferences.KpiPreferenceStaleError as exc:
+            connection.rollback()
+            raise ActionError("stale", str(exc), 409) from exc
+        except sqlite3.Error:
+            connection.rollback()
+            raise
+        except Exception as exc:
+            connection.rollback()
+            raise ActionError("undo_failed", str(exc)[:500], 409) from exc
+
+
 def undo(workspace_id: str, action_id: str) -> ActionOutcome:
     row = _row(workspace_id, action_id)
     outcome = ActionOutcome.model_validate_json(row["outcome_json"])
     if outcome.state != "applied" or not outcome.undo_available:
         raise ActionError("undo_unavailable", "This action has no available undo.", 409)
+    if outcome.surface == "versions":
+        return _undo_versions(workspace_id, outcome)
     with open_sqlite_connection() as connection:
         claimed = connection.execute(
             "UPDATE workspace_actions SET state='undoing' WHERE id=? AND workspace_id=? AND state='applied'",
@@ -1691,14 +2185,16 @@ def get(workspace_id: str, action_id: str) -> ActionOutcome:
     return ActionOutcome.model_validate_json(_row(workspace_id, action_id)["outcome_json"])
 
 
-def _save_outcome(outcome: ActionOutcome) -> None:
+def _save_outcome(outcome: ActionOutcome, connection: sqlite3.Connection | None = None) -> None:
     outcome.updated_at = _now()
-    with open_sqlite_connection() as connection:
-        connection.execute(
-            "UPDATE workspace_actions SET state=?,outcome_json=?,updated_at=? WHERE id=? AND workspace_id=?",
-            (outcome.state, outcome.model_dump_json(), outcome.updated_at, outcome.action_id, outcome.workspace_id),
-        )
-        connection.commit()
+    sql = "UPDATE workspace_actions SET state=?,outcome_json=?,updated_at=? WHERE id=? AND workspace_id=?"
+    params = (outcome.state, outcome.model_dump_json(), outcome.updated_at, outcome.action_id, outcome.workspace_id)
+    if connection is not None:
+        connection.execute(sql, params)
+        return
+    with open_sqlite_connection() as own_connection:
+        own_connection.execute(sql, params)
+        own_connection.commit()
 
 
 def list_for(

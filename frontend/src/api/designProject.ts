@@ -265,17 +265,48 @@ export type ParetoRow = {
 };
 export type ParetoIncomplete = { id: string; label: string; missing: { kpi: string; reason: "missing" | "unit_mismatch"; unit?: string; expected_unit?: string }[] };
 type ParetoCommon = { available_kpis: ParetoKpi[]; cost_complete: Record<string, boolean>; version_count: number };
+export type ParetoWeightsSource = { kind: "request" } | { kind: "stored"; revision: number };
 export type ParetoResult = ParetoCommon & {
-  status: "ok"; message: string; objectives: ParetoObjective[]; weights_source: "request"; units: Record<string, string>;
+  status: "ok"; message: string; objectives: ParetoObjective[]; weights_source: ParetoWeightsSource; units: Record<string, string>;
   front: string[]; ranking: ParetoRow[]; incomplete: ParetoIncomplete[];
 };
 export type ParetoRefusal = ParetoCommon & { status: "refused"; code: string; reason: string };
 
+export type KpiPreferenceRevision = {
+  project_id: string;
+  revision: number;
+  objectives: ParetoObjective[];
+  digest: string;
+  origin: "user" | "chat";
+  note: string | null;
+  restored_from_revision: number | null;
+  action_id: string | null;
+  created_at: string;
+  change_summary: string;
+};
+export type KpiPreferencesState = {
+  project_id: string;
+  current: KpiPreferenceRevision | null;
+  history: KpiPreferenceRevision[];
+};
+
 /** The KPIs the project's versions hold, to choose objectives from. */
 export const listParetoKpis = (projectId: string) => request<ParetoCommon>(`${base(projectId)}/pareto`);
 
+export const getKpiPreferences = (projectId: string) =>
+  request<KpiPreferencesState>(`${base(projectId)}/kpi-preferences`);
+
+export const saveKpiPreferences = (projectId: string, objectives: ParetoObjective[], note?: string | null) =>
+  request<KpiPreferencesState>(`${base(projectId)}/kpi-preferences`, "PUT", {
+    objectives,
+    ...(note !== undefined ? { note } : {}),
+  });
+
+export const restoreKpiPreferences = (projectId: string, revision: number) =>
+  request<KpiPreferencesState>(`${base(projectId)}/kpi-preferences/restore`, "POST", { revision });
+
 /** Rank the project's versions on the chosen KPIs; a plain refusal (HTTP 422) comes back as data, with the KPIs on offer. */
-export async function rankDesignVersions(projectId: string, objectives: ParetoObjective[]): Promise<ParetoResult | ParetoRefusal> {
+export async function rankDesignVersions(projectId: string, objectives: ParetoObjective[] | null): Promise<ParetoResult | ParetoRefusal> {
   const response = await fetch(`${API_BASE_URL}${base(projectId)}/pareto`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version_ids: null, objectives }),
   });

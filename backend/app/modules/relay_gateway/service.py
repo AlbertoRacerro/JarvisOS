@@ -48,7 +48,7 @@ CLOUD_READABLE_LEVELS = frozenset({"S0", "S1"})
 _ACTION_BLOCK_OPEN = "```jarvis-actions"
 _ACTION_BLOCK_RE = re.compile(r"(?m)^```jarvis-actions\n(.*?)\n```[ \t]*$", re.DOTALL)
 _ACTION_CONTEXT_RE = re.compile(
-    r"(?m)^Jarvis action target: surface=(process|bluecad|studio); base_revision=([^\s;]{1,128})$"
+    r"(?m)^Jarvis action target: surface=(process|bluecad|studio|versions); base_revision=([^\s;]{1,128})$"
 )
 _ACTION_FAILURE_TEXT = "Relay suggested a change Jarvis could not validate; nothing was proposed."
 _ACTION_BLOCK_MAX_BYTES = 96 * 1024
@@ -551,7 +551,7 @@ def draft_relay_escalation(workspace_id: str, thread_id: str, interaction_id: st
             "Never claim the change was applied. If unsupported, say so and include no block."
         )
         target = (f"Jarvis action target: surface={brief.surface}; base_revision={brief.base_revision}\n"
-                  if brief.surface in {"process", "bluecad", "studio"} and brief.base_revision else "")
+                  if brief.surface in {"process", "bluecad", "studio", "versions"} and brief.base_revision else "")
         action_instruction = (instruction if target else
                               "Answer normally. This route has no supported workspace actions; "
                               "do not include an action block.")

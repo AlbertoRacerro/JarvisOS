@@ -48,8 +48,8 @@ def test_front_and_dominance_evidence() -> None:
     diffs = {d["kpi"]: d for d in b["beaten_by"]["differences"]}
     assert diffs["cost"]["difference"] == -2.0
     assert diffs["yield"]["difference"] == 2.0
-    assert out["weights_source"] == "request"
-    assert out["message"].startswith("2 of 3 versions are on the front: A, C. Best by your weights:")
+    assert out["weights_source"] == {"kind": "request"}
+    assert out["message"].startswith("2 of 3 versions are on the front: A, C. Best by the weights in this request:")
 
 
 def test_senses_are_honoured() -> None:

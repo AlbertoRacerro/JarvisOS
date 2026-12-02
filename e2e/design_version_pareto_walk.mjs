@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Specs 398 and 405: Real-Chromium walks of the version comparison and component FMEA inspector.
+// Specs 398, 405, and 410: Real-Chromium walks of the version comparison, component FMEA inspector, and KPI preferences memory.
 // Two versions hold stored KPI results (seeded: there is no visible control that fabricates results). From a clean
 // profile at "/", visible controls only: Design, Versions fold, "Confronta versioni", choose two KPIs, "Calcola fronte",
-// then the message and the table are shown. Zero console, page, or HTTP errors throughout.
+// save KPI preferences (rev 1), reload and verify persistence, change a weight and save (rev 2), restore rev 1 from
+// "Cronologia pesi" (rev 3), and recompute Pareto using saved weights (rev 3). Zero console, page, or HTTP errors throughout.
 
 import { createHash } from "node:crypto";
 import { existsSync, openSync } from "node:fs";
@@ -109,7 +110,7 @@ const server = spawn(python, ["-m", "uvicorn", "app.main:app", "--host", "127.0.
 });
 
 const summary = {
-  spec: "398+405",
+  spec: "398+405+410",
   head,
   browser: null,
   started_at: new Date().toISOString(),
@@ -225,6 +226,58 @@ try {
   assert(tableText.includes("Variant B"), "table lists the second version");
   await shot("front-computed");
   step("calcola_fronte", { message: messageText, rows });
+
+  // Spec 410 criterion 8: save preferences (rev 1), reload and verify, update weight (rev 2), restore rev 1 (rev 3), recompute.
+  await section.getByRole("button", { name: "Salva come preferenze", exact: true }).click();
+  await section.getByText(/Pesi salvati: rev 1\b/).waitFor();
+  await shot("prefs-saved-rev1");
+  step("save_preferences_rev1");
+
+  await page.reload({ waitUntil: "networkidle" });
+  await page.locator(".design-project").waitFor();
+  await page.getByRole("navigation", { name: "Design stages" }).getByRole("button", { name: "CAD", exact: true }).click();
+  const reloadedVersionsFold = page.locator("details.design-project__fold").filter({ has: page.locator(":scope > summary", { hasText: "Versions" }) });
+  await reloadedVersionsFold.waitFor();
+  if ((await reloadedVersionsFold.getAttribute("open")) === null) await reloadedVersionsFold.locator(":scope > summary").click();
+  const reloadedSection = reloadedVersionsFold.locator("details.design-project__pareto");
+  await reloadedSection.waitFor();
+  if ((await reloadedSection.getAttribute("open")) === null) await reloadedSection.locator("summary", { hasText: "Confronta versioni" }).click();
+  await reloadedSection.getByText(/Pesi salvati: rev 1\b/).waitFor();
+  await reloadedSection.getByRole("checkbox", { name: "Include capital index" }).waitFor();
+  assert(
+    await reloadedSection.getByRole("checkbox", { name: "Include capital index" }).isChecked(),
+    "capital index should remain checked after reload"
+  );
+  assert(
+    await reloadedSection.getByRole("checkbox", { name: "Include product yield" }).isChecked(),
+    "product yield should remain checked after reload"
+  );
+  await shot("reload-prefs-persisted");
+  step("reload_and_verify_rev1");
+
+  await reloadedSection.getByRole("spinbutton", { name: "Weight for capital index" }).fill("2");
+  await reloadedSection.getByRole("button", { name: "Salva come preferenze", exact: true }).click();
+  await reloadedSection.getByText(/Pesi salvati: rev 2\b/).waitFor();
+  await shot("prefs-saved-rev2");
+  step("change_weight_save_rev2");
+
+  await reloadedSection.getByText("Cronologia pesi", { exact: true }).click();
+  const historyList = reloadedSection.getByRole("list", { name: "Cronologia pesi" });
+  await historyList.waitFor();
+  const rev1Entry = historyList.getByRole("listitem").filter({ hasText: /^rev 1\b/ });
+  await rev1Entry.getByRole("button", { name: "Ripristina", exact: true }).click();
+  await reloadedSection.getByText(/Pesi salvati: rev 3\b/).waitFor();
+  await historyList.getByText(/ripristinata da rev 1/).waitFor();
+  await shot("prefs-restored-rev3");
+  step("restore_rev1_to_rev3");
+
+  await reloadedSection.getByRole("button", { name: "Calcola fronte", exact: true }).click();
+  const rev3Message = reloadedSection.getByRole("status").filter({ hasText: "saved weights (rev 3)" });
+  await rev3Message.waitFor();
+  const rev3MessageText = await rev3Message.innerText();
+  assert(rev3MessageText.includes("saved weights (rev 3)"), `unexpected rev 3 message: ${rev3MessageText}`);
+  await shot("front-computed-rev3");
+  step("calcola_fronte_saved_weights_rev3", { message: rev3MessageText });
 
   if (summary.console_errors.length) {
     throw new Error(`Console errors during walk: ${JSON.stringify(summary.console_errors)}`);
