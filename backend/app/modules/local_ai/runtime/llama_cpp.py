@@ -585,6 +585,7 @@ def get_llama_cpp_runtime_owner() -> LlamaCppRuntimeOwner:
             from fastapi import HTTPException
 
             from app.modules.local_ai.runtime.model_registry import (
+                automatic_fallback_id,
                 config_for_entry,
                 determine_initial_model,
                 read_registry,
@@ -608,4 +609,6 @@ def get_llama_cpp_runtime_owner() -> LlamaCppRuntimeOwner:
                 _OWNER.default_model_id = default.id
             if active:
                 _OWNER.active_model_id = active.id
+                if automatic_fallback_id(entries) == active.id:
+                    _OWNER._automatic_fallback_id = active.id
         return _OWNER

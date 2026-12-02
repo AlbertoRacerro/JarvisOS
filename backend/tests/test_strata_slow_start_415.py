@@ -142,3 +142,75 @@ def test_immediate_timeout_receipt_stays_loading(scenario, monkeypatch):
     controller, _, _, _, _, _ = scenario
     monkeypatch.setattr(host_start, "check_receipt", lambda *_: ("timeout", "timed out"))
     assert controller.start("strata", "strata.service", "127.0.0.1", 9876, "strata").state == "loading"
+
+
+def test_initial_automatic_fallback_recovers(scenario, monkeypatch):
+    from app.modules.local_ai.runtime import llama_cpp
+
+    _, _, ready, entries, _, receipt = scenario
+    receipt("failed")
+    monkeypatch.setattr(model_registry, "read_registry", lambda: (entries, True))
+    monkeypatch.setattr(llama_cpp, "_OWNER", None)
+    monkeypatch.setattr(llama_cpp, "LlamaCppRuntimeOwner", lambda _: SimpleNamespace(stop=lambda: None))
+    owner = llama_cpp.get_llama_cpp_runtime_owner()
+    assert owner.active_model_id == owner._automatic_fallback_id == "fallback"
+    ready[0] = True
+    model_registry._recover_configured_strata(owner, entries)
+    assert owner.active_model_id == "strata"
+    assert owner._automatic_fallback_id is None
+
+
+def test_initial_no_spool_fallback_has_no_marker(scenario, monkeypatch):
+    from app.modules.local_ai.runtime import llama_cpp
+
+    _, _, _, entries, _, _ = scenario
+    monkeypatch.delenv("JARVISOS_HOSTOPS_SPOOL")
+    monkeypatch.setattr(model_registry, "read_registry", lambda: (entries, True))
+    monkeypatch.setattr(llama_cpp, "_OWNER", None)
+    monkeypatch.setattr(llama_cpp, "LlamaCppRuntimeOwner", lambda _: SimpleNamespace())
+    owner = llama_cpp.get_llama_cpp_runtime_owner()
+    assert owner.active_model_id == "fallback"
+    assert getattr(owner, "_automatic_fallback_id", None) is None
+
+
+def test_fallback_does_not_wait_for_owner_lock(scenario):
+    _, _, _, entries, owner, receipt = scenario
+    receipt("failed")
+    owner._lock = threading.RLock()
+    with owner._lock:
+        thread = threading.Thread(target=model_registry._ensure_fallback_started, args=(owner, entries[1], entries))
+        thread.start()
+        thread.join(timeout=1)
+        assert not thread.is_alive()
+    assert owner.active_model_id == "strata" and owner.starts == 0
+    assert getattr(owner, "_automatic_fallback_id", None) is None
+
+
+def test_fallback_rechecks_active_identity(scenario, monkeypatch):
+    controller, _, _, entries, owner, receipt = scenario
+    receipt("failed")
+    owner._lock = threading.RLock()
+    def probe(*_):
+        owner.active_model_id = "explicit"
+        return False
+    monkeypatch.setattr(controller, "probe", probe)
+    model_registry._ensure_fallback_started(owner, entries[1], entries)
+    assert owner.active_model_id == "explicit" and owner.starts == 0
+    assert getattr(owner, "_automatic_fallback_id", None) is None
+
+
+def test_eligible_recovery_does_not_wait_for_owner_lock(scenario, monkeypatch):
+    _, _, ready, entries, owner, _ = scenario
+    monkeypatch.setattr(model_registry, "read_registry", lambda: (entries, True))
+    owner._lock = threading.RLock()
+    owner.active_model_id = owner._automatic_fallback_id = "fallback"
+    ready[0] = True
+    result = []
+    with owner._lock:
+        thread = threading.Thread(target=lambda: result.append(model_registry.get_active_model_entry()))
+        thread.start()
+        thread.join(timeout=1)
+        assert not thread.is_alive()
+    assert result == [entries[1]]
+    assert model_registry.get_active_model_entry() == entries[0]
+    assert owner.stops == 1

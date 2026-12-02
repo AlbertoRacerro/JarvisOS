@@ -135,6 +135,7 @@ def determine_fallback(entries: list[ModelEntry]) -> tuple[bool, ModelEntry | No
 
 
 def _ensure_fallback_started(owner: Any, fallback: ModelEntry, entries: list[ModelEntry]) -> None:
+    seen = owner.active_model_id
     target = _configured_model_entry(entries)
     if target and target.runtime == "strata":
         from app.modules.local_ai.runtime.host_start import get_strata_controller, is_loopback_port_silent
@@ -152,18 +153,37 @@ def _ensure_fallback_started(owner: Any, fallback: ModelEntry, entries: list[Mod
             return
     default_entry = next((e for e in entries if e.qualification == "default"), fallback)
     cfg = config_for_entry(fallback)
-    if owner.active_model_id != fallback.id:
-        owner.active_model_id = fallback.id
-        owner.default_model_id = default_entry.id
-        owner.config = cfg
-        owner._automatic_fallback_id = fallback.id
-        if llama_cpp_runtime_config().manage:
-            owner.start()
-    elif llama_cpp_runtime_config().manage:
-        status = owner.status() if hasattr(owner, "status") else {}
-        if not status.get("runtime_reachable") and not status.get("model_loaded"):
+    lock = getattr(owner, "_lock", None)
+    if lock is not None and not lock.acquire(blocking=False):
+        return
+    try:
+        if owner.active_model_id != seen:
+            return
+        if owner.active_model_id != fallback.id:
+            owner.active_model_id = fallback.id
+            owner.default_model_id = default_entry.id
             owner.config = cfg
-            owner.start()
+            owner._automatic_fallback_id = fallback.id
+            if llama_cpp_runtime_config().manage:
+                owner.start()
+        elif llama_cpp_runtime_config().manage:
+            status = owner.status() if hasattr(owner, "status") else {}
+            if not status.get("runtime_reachable") and not status.get("model_loaded"):
+                owner.config = cfg
+                owner.start()
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def automatic_fallback_id(entries: list[ModelEntry]) -> str | None:
+    from app.modules.local_ai.runtime.host_start import get_spool_path
+
+    target = _configured_model_entry(entries)
+    if not target or target.runtime != "strata" or get_spool_path() is None:
+        return None
+    active, fallback, _ = determine_fallback(entries)
+    return fallback.id if active and fallback else None
 
 
 def determine_initial_model(entries: list[ModelEntry]) -> ModelEntry | None:
@@ -377,8 +397,6 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
 
 
 def _recover_configured_strata(owner: Any, entries: list[ModelEntry]) -> None:
-    from contextlib import nullcontext
-
     from app.modules.local_ai.runtime.host_start import get_strata_controller
 
     fallback_id = getattr(owner, "_automatic_fallback_id", None)
@@ -391,8 +409,10 @@ def _recover_configured_strata(owner: Any, entries: list[ModelEntry]) -> None:
     # Probe outside the owner lock so status reads never queue behind it.
     if not get_strata_controller().probe(target.host, target.port or 8080, target.served_model or ""):
         return
-    lock = getattr(owner, "_lock", None) or nullcontext()
-    with lock:
+    lock = getattr(owner, "_lock", None)
+    if lock is not None and not lock.acquire(blocking=False):
+        return
+    try:
         if getattr(owner, "_automatic_fallback_id", None) != fallback_id or owner.active_model_id != fallback_id:
             return
         # Set the identity before stop(), whose status snapshot re-enters this read path.
@@ -400,6 +420,9 @@ def _recover_configured_strata(owner: Any, entries: list[ModelEntry]) -> None:
         owner._automatic_fallback_id = None
         if llama_cpp_runtime_config().manage:
             owner.stop()
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 def get_active_model_entry() -> ModelEntry | None:
