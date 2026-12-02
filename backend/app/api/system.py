@@ -4,9 +4,33 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 
+from app.core.appearance_profiles import (
+    MAX_MULTIPART_BODY_BYTES,
+    AppearanceActiveRequest,
+    AppearanceNotFoundError,
+    AppearancePermissionError,
+    AppearanceProfileCreateRequest,
+    AppearanceProfileDuplicateRequest,
+    AppearanceProfileError,
+    AppearanceProfileRenameRequest,
+    AppearanceProfileRestoreRequest,
+    AppearanceProfileUpdateRequest,
+    AppearanceValidationError,
+    activate_profile,
+    create_profile,
+    delete_profile,
+    duplicate_profile,
+    extract_upload_bytes_and_filename,
+    list_profiles,
+    read_safe_appearance_asset,
+    rename_profile,
+    restore_revision,
+    update_profile,
+    upload_appearance_asset,
+)
 from app.core.bootstrap import initialize_storage
 from app.core.config import get_settings
 from app.core.database import get_database_info
@@ -176,4 +200,134 @@ def system_theme_asset(asset_path: str) -> Response:
         content=content,
         media_type=media_type,
         headers={"X-Content-Type-Options": "nosniff"},
+    )
+
+
+def _appearance_http_error(exc: AppearanceProfileError) -> HTTPException:
+    if isinstance(exc, AppearancePermissionError):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, AppearanceNotFoundError):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, AppearanceValidationError):
+        return HTTPException(status_code=400, detail=str(exc))
+    return HTTPException(status_code=400, detail="Appearance operation failed.")
+
+
+@router.get("/appearance/profiles")
+def system_list_appearance_profiles() -> dict[str, Any]:
+    return list_profiles()
+
+
+@router.post("/appearance/profiles", status_code=201)
+def system_create_appearance_profile(payload: AppearanceProfileCreateRequest) -> dict[str, Any]:
+    try:
+        return create_profile(
+            name=payload.name,
+            settings=payload.settings,
+            textures=payload.textures,
+            activate=payload.activate,
+        )
+    except AppearanceProfileError as exc:
+        raise _appearance_http_error(exc) from exc
+
+
+@router.put("/appearance/profiles/{profile_id}")
+def system_update_appearance_profile(
+    profile_id: str,
+    payload: AppearanceProfileUpdateRequest,
+) -> dict[str, Any]:
+    try:
+        return update_profile(
+            profile_id,
+            name=payload.name,
+            settings=payload.settings,
+            textures=payload.textures,
+        )
+    except AppearanceProfileError as exc:
+        raise _appearance_http_error(exc) from exc
+
+
+@router.delete("/appearance/profiles/{profile_id}")
+def system_delete_appearance_profile(profile_id: str) -> dict[str, Any]:
+    try:
+        return delete_profile(profile_id)
+    except AppearanceProfileError as exc:
+        raise _appearance_http_error(exc) from exc
+
+
+@router.post("/appearance/profiles/{profile_id}/duplicate", status_code=201)
+def system_duplicate_appearance_profile(
+    profile_id: str,
+    payload: AppearanceProfileDuplicateRequest,
+) -> dict[str, Any]:
+    try:
+        return duplicate_profile(profile_id, name=payload.name, activate=payload.activate)
+    except AppearanceProfileError as exc:
+        raise _appearance_http_error(exc) from exc
+
+
+@router.post("/appearance/profiles/{profile_id}/rename")
+def system_rename_appearance_profile(
+    profile_id: str,
+    payload: AppearanceProfileRenameRequest,
+) -> dict[str, Any]:
+    try:
+        return rename_profile(profile_id, name=payload.name)
+    except AppearanceProfileError as exc:
+        raise _appearance_http_error(exc) from exc
+
+
+@router.post("/appearance/profiles/{profile_id}/restore")
+def system_restore_appearance_profile_revision(
+    profile_id: str,
+    payload: AppearanceProfileRestoreRequest,
+) -> dict[str, Any]:
+    try:
+        return restore_revision(profile_id, payload.revision)
+    except AppearanceProfileError as exc:
+        raise _appearance_http_error(exc) from exc
+
+
+@router.post("/appearance/active")
+def system_activate_appearance_profile(payload: AppearanceActiveRequest) -> dict[str, Any]:
+    try:
+        return activate_profile(payload.profile_id)
+    except AppearanceProfileError as exc:
+        raise _appearance_http_error(exc) from exc
+
+
+@router.post("/appearance/assets", status_code=201)
+async def system_upload_appearance_asset(
+    request: Request,
+    filename: str | None = Query(default=None),
+) -> dict[str, Any]:
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_MULTIPART_BODY_BYTES:
+        raise HTTPException(status_code=400, detail="Uploaded image exceeds maximum size of 5 MiB.")
+    body = await request.body()
+    try:
+        raw_bytes, resolved_name = extract_upload_bytes_and_filename(
+            body,
+            content_type=request.headers.get("content-type", ""),
+            header_filename=request.headers.get("x-filename"),
+            query_filename=filename,
+        )
+        return upload_appearance_asset(raw_bytes, resolved_name)
+    except AppearanceProfileError as exc:
+        raise _appearance_http_error(exc) from exc
+
+
+@router.get("/appearance/assets/{asset_id}")
+def system_get_appearance_asset(asset_id: str) -> Response:
+    try:
+        content, media_type = read_safe_appearance_asset(asset_id)
+    except AppearanceProfileError as exc:
+        raise _appearance_http_error(exc) from exc
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=300",
+        },
     )
