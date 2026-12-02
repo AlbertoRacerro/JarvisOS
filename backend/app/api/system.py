@@ -304,7 +304,16 @@ async def system_upload_appearance_asset(
     declared = request.headers.get("content-length", "")
     if declared.isdigit() and int(declared) > MAX_MULTIPART_BODY_BYTES:
         raise HTTPException(status_code=400, detail="Uploaded image exceeds maximum size of 5 MiB.")
-    body = await request.body()
+    chunks: list[bytes] = []
+    total_bytes = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total_bytes += len(chunk)
+        if total_bytes > MAX_MULTIPART_BODY_BYTES:
+            raise HTTPException(status_code=400, detail="Uploaded image exceeds maximum size of 5 MiB.")
+        chunks.append(chunk)
+    body = b"".join(chunks)
     try:
         raw_bytes, resolved_name = extract_upload_bytes_and_filename(
             body,

@@ -421,12 +421,11 @@ def test_corrupt_profile_falls_back_to_last_working_then_default(
         json={"name": "Broken Active", "settings": {"text_scale": 125}, "activate": False},
     ).json()
 
-    # Point state.json active -> p2, last_working -> p1, then corrupt p2 JSON
-    state_path = data_root / "appearance_profiles" / "state.json"
-    state_path.write_text(
-        json.dumps({"active_profile_id": p2["id"], "last_working_profile_id": p1["id"]}),
-        encoding="utf-8",
-    )
+    # Activate p2 via the real API; last_working_profile_id must preserve p1 automatically
+    act_resp = client.post("/system/appearance/active", json={"profile_id": p2["id"]})
+    assert act_resp.status_code == 200
+    assert act_resp.json()["active_profile_id"] == p2["id"]
+    assert act_resp.json()["last_working_profile_id"] == p1["id"]
     (data_root / "appearance_profiles" / "profiles" / f"{p2['id']}.json").write_text(
         "{corrupt json",
         encoding="utf-8",

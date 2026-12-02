@@ -870,10 +870,11 @@ def create_profile(
     _write_profile(profile, data_root=data_root)
     if activate:
         state, _ = _read_state_file(data_root)
+        prev_working = _resolve_previous_working_id(state, new_active_id=profile.id, data_root=data_root)
         _write_state_file(
             AppearanceStateFile(
                 active_profile_id=profile.id,
-                last_working_profile_id=profile.id if state else profile.id,
+                last_working_profile_id=prev_working,
             ),
             data_root=data_root,
         )
@@ -1015,16 +1016,36 @@ def delete_profile(profile_id: str, *, data_root: Path | None = None) -> dict[st
     }
 
 
+def _resolve_previous_working_id(
+    state: AppearanceStateFile,
+    *,
+    new_active_id: str,
+    data_root: Path | None = None,
+) -> str:
+    """Keep the prior valid active profile as last_working when switching profiles."""
+    for candidate in (state.active_profile_id, state.last_working_profile_id):
+        if candidate and candidate != new_active_id:
+            try:
+                _load_profile(candidate, data_root=data_root)
+                return candidate
+            except AppearanceProfileError:
+                continue
+    return new_active_id
+
+
 def activate_profile(profile_id: str | None, *, data_root: Path | None = None) -> dict[str, Any]:
     """Activate a validated profile, or pass ``None`` to reset to the default look."""
     state, _ = _read_state_file(data_root)
     if profile_id is None:
-        last_working = state.last_working_profile_id
-        if last_working is not None:
-            try:
-                _load_profile(last_working, data_root=data_root)
-            except AppearanceProfileError:
-                last_working = None
+        last_working: str | None = None
+        for candidate in (state.active_profile_id, state.last_working_profile_id):
+            if candidate is not None:
+                try:
+                    _load_profile(candidate, data_root=data_root)
+                    last_working = candidate
+                    break
+                except AppearanceProfileError:
+                    continue
         _write_state_file(
             AppearanceStateFile(active_profile_id=None, last_working_profile_id=last_working),
             data_root=data_root,
@@ -1032,8 +1053,9 @@ def activate_profile(profile_id: str | None, *, data_root: Path | None = None) -
         return get_active_appearance_state(data_root=data_root)
 
     profile = _load_profile(profile_id, data_root=data_root)
+    prev_working = _resolve_previous_working_id(state, new_active_id=profile.id, data_root=data_root)
     _write_state_file(
-        AppearanceStateFile(active_profile_id=profile.id, last_working_profile_id=profile.id),
+        AppearanceStateFile(active_profile_id=profile.id, last_working_profile_id=prev_working),
         data_root=data_root,
     )
     return get_active_appearance_state(data_root=data_root)
