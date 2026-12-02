@@ -176,20 +176,15 @@ def _ensure_fallback_started(owner: Any, fallback: ModelEntry, entries: list[Mod
             lock.release()
 
 
-def automatic_fallback_id(entries: list[ModelEntry]) -> str | None:
-    from app.modules.local_ai.runtime.host_start import get_spool_path
-
-    target = _configured_model_entry(entries)
-    if not target or target.runtime != "strata" or get_spool_path() is None:
-        return None
-    active, fallback, _ = determine_fallback(entries)
-    return fallback.id if active and fallback else None
-
-
 def determine_initial_model(entries: list[ModelEntry]) -> ModelEntry | None:
+    return initial_model_selection(entries)[0]
+
+
+def initial_model_selection(entries: list[ModelEntry]) -> tuple[ModelEntry | None, bool]:
+    """Return the initial model and whether it is an automatic fallback for a failed Strata start."""
     target = _configured_model_entry(entries)
     if target is None:
-        return None
+        return None, False
 
     # Without JARVISOS_HOSTOPS_SPOOL behaviour is exactly as today for llama_cpp-only registries;
     # with a strata default and no spool, start the llama_cpp entry.
@@ -201,14 +196,14 @@ def determine_initial_model(entries: list[ModelEntry]) -> ModelEntry | None:
             None,
         )
         if llama_entry is not None:
-            return llama_entry
+            return llama_entry, False
 
     if target.runtime == "strata":
         fallback_active, fallback, _ = determine_fallback(entries)
         if fallback_active and fallback:
-            return fallback
+            return fallback, True
 
-    return target
+    return target, False
 
 
 def _host_startable(entry: ModelEntry) -> bool:

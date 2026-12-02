@@ -214,3 +214,25 @@ def test_eligible_recovery_does_not_wait_for_owner_lock(scenario, monkeypatch):
     assert result == [entries[1]]
     assert model_registry.get_active_model_entry() == entries[0]
     assert owner.stops == 1
+
+
+def test_initial_fallback_marker_survives_strata_ready_race(scenario, monkeypatch):
+    from app.modules.local_ai.runtime import llama_cpp
+
+    _, _, ready, entries, _, receipt = scenario
+    receipt("failed")
+    monkeypatch.setattr(model_registry, "read_registry", lambda: (entries, True))
+    monkeypatch.setattr(llama_cpp, "_OWNER", None)
+    original = model_registry.find_fallback_llama_entry
+
+    def find_then_ready(rows):
+        found = original(rows)
+        ready[0] = True  # Strata answers right after the initial fallback decision.
+        return found
+
+    monkeypatch.setattr(model_registry, "find_fallback_llama_entry", find_then_ready)
+    monkeypatch.setattr(llama_cpp, "LlamaCppRuntimeOwner", lambda _: SimpleNamespace(stop=lambda: None))
+    owner = llama_cpp.get_llama_cpp_runtime_owner()
+    assert owner.active_model_id == owner._automatic_fallback_id == "fallback"
+    model_registry._recover_configured_strata(owner, entries)
+    assert owner.active_model_id == "strata"
