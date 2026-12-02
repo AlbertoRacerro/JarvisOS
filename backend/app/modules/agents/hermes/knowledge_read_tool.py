@@ -74,7 +74,7 @@ _ALLOWED_VIEWS = frozenset({
     "flowsheet_profiles",
     "balance_closure",
     "engineering_heuristics",
-    "site_profile_compare",
+    "site_delta",
 })
 
 _VIEW_ALLOWED_KEYS = {
@@ -108,7 +108,7 @@ _VIEW_ALLOWED_KEYS = {
     "flowsheet_profiles": {"view", "workspace_id", "draft_id", "job_id"},
     "balance_closure": {"view", "workspace_id", "draft_id", "job_id"},
     "engineering_heuristics": {"view", "workspace_id", "query", "limit"},
-    "site_profile_compare": {"view", "workspace_id", "draft_id", "query"},
+    "site_delta": {"view", "workspace_id", "draft_id", "query"},
 }
 
 _VIEW_LIMIT_BOUNDS = {
@@ -1610,7 +1610,7 @@ def dispatch_knowledge_read_tool(
             result["draft_id"] = fp_draft_id
             result["job_id"] = fp_run_id
             result["truncated"] = False
-        elif view == "site_profile_compare":
+        elif view == "site_delta":
             site_draft_id = _optional_str(raw_args.get("draft_id"))
             raw_query = _optional_str(raw_args.get("query"))
             baseline_id: str | None = None
@@ -1634,7 +1634,7 @@ def dispatch_knowledge_read_tool(
                     return None, "not_found"
                 if len(listed) < 2:
                     result = {
-                        "view": "site_profile_compare",
+                        "view": "site_delta",
                         "workspace_id": target_workspace,
                         "status": "refused",
                         "code": "too_few_profiles",
@@ -1656,7 +1656,7 @@ def dispatch_knowledge_read_tool(
                     if exc.status_code == 422:
                         detail = exc.detail.get("error") if isinstance(exc.detail, dict) else str(exc.detail)
                         result = {
-                            "view": "site_profile_compare",
+                            "view": "site_delta",
                             "workspace_id": target_workspace,
                             "status": "refused",
                             "code": "invalid_comparison",
@@ -1672,7 +1672,7 @@ def dispatch_knowledge_read_tool(
                 except env_profiles.EnvironmentProfileError:
                     return None, "invalid_arguments"
                 else:
-                    result["view"] = "site_profile_compare"
+                    result["view"] = "site_delta"
                     result["truncated"] = False
         elif view == "change_impact":
             assert node_ref is not None
@@ -1767,7 +1767,7 @@ def dispatch_knowledge_read_tool(
     if view in {"table_counts", "economics_summary", "kpi_preferences", "version_diff", "version_pareto", "version_robustness",
                 "version_similarity", "evidence_distance", "fmea_checklist", "regulation_impact",
                 "limiting_factors", "runtime_estimate", "parameter_elasticity", "flowsheet_profiles",
-                "balance_closure", "site_profile_compare"}:
+                "balance_closure", "site_delta"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -1960,7 +1960,7 @@ def dispatch_knowledge_read_tool(
                     workspace_id=target_workspace,
                 )
         elif view in {"kpi_preferences", "fmea_checklist", "regulation_impact", "parameter_elasticity",
-                      "flowsheet_profiles", "balance_closure", "site_profile_compare"}:
+                      "flowsheet_profiles", "balance_closure", "site_delta"}:
             allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
             if not allowed:
                 log_cloud_boundary_event(

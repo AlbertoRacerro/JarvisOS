@@ -322,7 +322,7 @@ def test_hermes_site_profile_compare_view() -> None:
         requested_at="2026-06-01T10:00:00Z",
         deadline_at="2026-06-01T10:05:00Z",
         capability_id="jarvis.knowledge_read",
-        arguments={"view": "site_profile_compare", "workspace_id": wid},
+        arguments={"view": "site_delta", "workspace_id": wid},
     )
     refused, err = dispatch_knowledge_read_tool(call_auto, wid, "read_failed")
     assert refused is not None
@@ -346,7 +346,7 @@ def test_hermes_site_profile_compare_view() -> None:
     res_auto, err = dispatch_knowledge_read_tool(call_auto, wid, "read_failed")
     assert res_auto is not None
     assert res_auto["status"] == "ok"
-    assert res_auto["view"] == "site_profile_compare"
+    assert res_auto["view"] == "site_delta"
 
     call_explicit = StructuredToolCall(
         call_id="call-2",
@@ -356,7 +356,7 @@ def test_hermes_site_profile_compare_view() -> None:
         deadline_at="2026-06-01T10:05:00Z",
         capability_id="jarvis.knowledge_read",
         arguments={
-            "view": "site_profile_compare",
+            "view": "site_delta",
             "workspace_id": wid,
             "query": f"baseline={p1['profile_id']};candidate={p2['profile_id']}",
         },

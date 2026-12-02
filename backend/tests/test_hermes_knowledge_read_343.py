@@ -260,7 +260,7 @@ def test_knowledge_read_tool_registered_in_allowlists_and_broker() -> None:
         "flowsheet_profiles",
         "balance_closure",
         "engineering_heuristics",
-        "site_profile_compare",
+        "site_delta",
     }
     assert schema["properties"]["draft_id"]["type"] == "string"
     assert schema["properties"]["job_id"]["type"] == "string"

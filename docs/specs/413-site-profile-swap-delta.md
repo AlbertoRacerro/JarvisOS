@@ -32,7 +32,7 @@ rerun or are not yet coupled to site forcing, and ranks the largest deltas.
 - `backend/app/modules/economics/service.py` already provides `load_workspace_economics` and `evaluate_economics`.
   Reused read-only to report annualized cost and unit-cost sensitivity when process harvest changes.
 - `backend/app/modules/agents/hermes/knowledge_read_tool.py` and `broker_mcp.py` already serve read-only views using
-  existing `view`, `workspace_id`, `draft_id`, and `query` properties. Adding `"site_profile_compare"` adds zero new
+  existing `view`, `workspace_id`, `draft_id`, and `query` properties. Adding `"site_delta"` adds zero new
   MCP schema properties and preserves the Spec 368 `< 14,000` char compacted prompt budget.
 - `frontend/src/stages/EnvironmentPanel.tsx` already hosts the workspace Environment profiles dialog and is the natural
   home for a collapsed `"Confronto profili sito"` section.
@@ -106,9 +106,9 @@ rerun or are not yet coupled to site forcing, and ranks the largest deltas.
 - `POST /workspaces/{workspace_id}/environment/compare-profiles` accepting `SiteProfileCompareRequest` and returning the
   comparison dict (404 on unknown workspace/profile, 422 on invalid request or identical profile ids).
 
-### 3. Hermes `jarvis_knowledge_read` view (`site_profile_compare`)
+### 3. Hermes `jarvis_knowledge_read` view (`site_delta`)
 
-- Register `"site_profile_compare"` in `knowledge_read_tool.py::_ALLOWED_VIEWS` and
+- Register `"site_delta"` in `knowledge_read_tool.py::_ALLOWED_VIEWS` and
   `broker_mcp.py::_KNOWLEDGE_READ_TOOL` using existing `view`, `workspace_id`, `draft_id`, and `query` properties
   (zero new schema properties).
 - `query` accepts optional `"baseline=<digest>;candidate=<digest>"`; when omitted, defaults to comparing the two most
@@ -141,7 +141,7 @@ rerun or are not yet coupled to site forcing, and ranks the largest deltas.
   relative %), site snapshot diffs, identical-profile refusal, missing-profile 404, paired succeeded dynamic run KPI
   deltas + economics unit-cost delta, honest `rerun_required` / `not_coupled` chain status when runs are absent,
   deterministic `ranked_deltas` ordering, `POST /workspaces/{id}/environment/compare-profiles`, `jarvis_knowledge_read`
-  `site_profile_compare` view, and `test_hermes_local_budget_368.py` passing.
+  `site_delta` view, and `test_hermes_local_budget_368.py` passing.
 - **Frontend tests**: static `.mjs` test + `npm run build` (`tsc` + `vite`).
 - **Browser walk**: clean-profile software-rendered Chromium walk from `/` -> open Environment panel -> expand
   `"Confronto profili sito"` -> compare two profiles -> verify ranked deltas and chain status render with zero
