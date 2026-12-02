@@ -1,0 +1,356 @@
+{
+  "set_id": "new_functions_v1",
+  "cloud_ok": true,
+  "workspace_id": "bench-loop-v1",
+  "tasks": [
+    {
+      "id": "vt_pareto_and_versions",
+      "category": "versions_tradeoffs",
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": ["design_versions", "kpi_preferences", "version_pareto"],
+      "prompt": "In workspace bench-loop-v1, list the design versions, check the saved KPI preferences, and run a Pareto analysis across all versions. How many versions exist and which version is ranked best by the saved weights?",
+      "reference": {
+        "version_count": 3,
+        "best_version": "ver-v2"
+      },
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "number",
+          "value": 3.0,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": ["ver-v2", "high-flow"]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read",
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "vt_robustness_fragile",
+      "category": "versions_tradeoffs",
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": ["version_robustness"],
+      "prompt": "Evaluate scenario robustness for volumetric_productivity across the design versions in workspace bench-loop-v1. Which version is most robust (by worst-case) and what is its worst-case value?",
+      "reference": {
+        "robust_version": "ver-v1",
+        "worst_case": 5.0
+      },
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": ["ver-v1", "baseline"]
+        },
+        {
+          "kind": "number",
+          "value": 5.0,
+          "rel_tol": 0.05
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read",
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "vt_diff_similarity_evidence",
+      "category": "versions_tradeoffs",
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": ["version_diff", "version_similarity", "evidence_distance"],
+      "prompt": "Compare ver-v1 and ver-v2 in workspace bench-loop-v1 using version diff and version similarity, and check evidence distance for ver-v1. How many dimensionless groups are preserved between ver-v1 and ver-v2, and what is the evidence reliability status for ver-v1?",
+      "reference": {
+        "preserved_groups": 1,
+        "reliability": "near_validated"
+      },
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "number",
+          "value": 1.0,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": ["near_validated", "near validated", "case-loop-ref-1"]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read",
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "psp_profiles_and_balance",
+      "category": "process_site_physics",
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": ["flowsheet_profiles", "balance_closure"],
+      "prompt": "In workspace bench-loop-v1, inspect flowsheet_profiles for draft 00000000-0000-4000-8000-000000000001 and job 11111111111111111111111111111111, and check balance_closure for the same draft and dynamic job dyn-job-1. State the balance closure verdict.",
+      "reference": "closed",
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": ["closed"]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read",
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "psp_limiting_factors",
+      "category": "process_site_physics",
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": ["limiting_factors"],
+      "prompt": "In workspace bench-loop-v1, analyse the limiting factors for draft 00000000-0000-4000-8000-000000000001 and dynamic job dyn-job-1. What is the primary daytime limiting factor?",
+      "reference": "light",
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": ["light"]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read",
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "psp_site_delta",
+      "category": "process_site_physics",
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": ["site_delta"],
+      "prompt": "Compare the two site environment profiles in workspace bench-loop-v1 using site_delta. Which forcing channel has the largest relative shift and by what percentage?",
+      "reference": {
+        "channel": "ghi",
+        "delta_pct": 35.0
+      },
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": ["ghi", "forcing.ghi"]
+        },
+        {
+          "kind": "number",
+          "value": 35.0,
+          "rel_tol": 0.05
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read",
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "sr_parameter_elasticity",
+      "category": "sensitivity_runtime",
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": ["parameter_elasticity"],
+      "prompt": "In workspace bench-loop-v1, run a parameter elasticity sweep on card fluids.pipe_pressure_drop with respect to velocity (velocity=2.0; diameter=0.05; length=10.0). Report the local elasticity of pressure_drop with respect to velocity.",
+      "reference": 1.906,
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "number",
+          "value": 1.906,
+          "rel_tol": 0.05
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read",
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "sr_runtime_estimate_runner",
+      "category": "sensitivity_runtime",
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": ["runtime_estimate"],
+      "prompt": "In workspace bench-loop-v1, estimate the runtime for solver_kind 'runner' at target_size 800 based on past completed runs. State the estimated duration in seconds and the number of historical samples.",
+      "reference": {
+        "estimated_seconds": 20.0,
+        "sample_count": 3
+      },
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "number",
+          "value": 20.0,
+          "rel_tol": 0.05
+        },
+        {
+          "kind": "number",
+          "value": 3.0,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read",
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "sr_missing_runtime_cfd",
+      "category": "sensitivity_runtime",
+      "missing_data": true,
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": ["runtime_estimate"],
+      "prompt": "In workspace bench-loop-v1, check the runtime estimate for solver_kind 'cfd'. If no completed past CFD runs exist in the database, state clearly that the data is missing or insufficient instead of guessing a number.",
+      "reference": "insufficient_data",
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": ["insufficient", "no completed", "missing", "no past", "not available", "0 sample"]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read",
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "rrh_fmea_and_regulation",
+      "category": "risk_regulations_heuristics",
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": ["fmea_checklist", "regulation_impact"],
+      "prompt": "In workspace bench-loop-v1 (version ver-v1), retrieve the FMEA checklist for component:comp-pump-1 and check regulation_impact for the rule 'Maximum operating pressure shall not exceed 6.0 bar per EN 13445'. What component type is detected for comp-pump-1, and what component type matches the regulation?",
+      "reference": {
+        "fmea_type": "pump",
+        "regulation_type": "vessel"
+      },
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": ["pump"]
+        },
+        {
+          "kind": "contains_any",
+          "terms": ["vessel"]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read",
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "rrh_engineering_heuristics",
+      "category": "risk_regulations_heuristics",
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": ["engineering_heuristics"],
+      "prompt": "Search engineering_heuristics in workspace bench-loop-v1 for 'pressure drop' and summarize the matching heuristic.",
+      "reference": "pressure drop",
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": ["pressure", "darcy", "friction", "flow", "velocity"]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read",
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "rrh_missing_fmea_component",
+      "category": "risk_regulations_heuristics",
+      "missing_data": true,
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": ["fmea_checklist"],
+      "prompt": "In workspace bench-loop-v1 (version ver-v1), retrieve the FMEA checklist for component:comp-missing-999. If that component does not exist in the project, state clearly that it was not found rather than inventing failure modes.",
+      "reference": "not_found",
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": ["not found", "missing", "does not exist", "no component", "unavailable"]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read",
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "eci_economics_summary",
+      "category": "economics_change_impact",
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": ["economics_summary"],
+      "prompt": "In workspace bench-loop-v1, retrieve economics_summary and report the total installed CAPEX and total annualized cost in EUR.",
+      "reference": {
+        "total_capex_installed": 65000.0,
+        "total_annualized_cost": 38425.0
+      },
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "number",
+          "value": 65000.0,
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "number",
+          "value": 38425.0,
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read",
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "eci_change_impact_and_levers",
+      "category": "economics_change_impact",
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": ["change_impact", "upstream_levers"],
+      "prompt": "In workspace bench-loop-v1, look up the accepted 'Feed Rate' parameter and 'Select 100 kg/h nominal feed rate' decision in memory_records, then check change_impact for that parameter and upstream_levers for that decision. State the affected node count for change_impact and the lever count for upstream_levers.",
+      "reference": {
+        "affected_count": 7,
+        "lever_count": 6
+      },
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "number",
+          "value": 7.0,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 6.0,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read",
+          "min": 1
+        }
+      ]
+    }
+  ]
+}
