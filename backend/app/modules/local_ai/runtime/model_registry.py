@@ -156,6 +156,7 @@ def _ensure_fallback_started(owner: Any, fallback: ModelEntry, entries: list[Mod
         owner.active_model_id = fallback.id
         owner.default_model_id = default_entry.id
         owner.config = cfg
+        owner._automatic_fallback_id = fallback.id
         if llama_cpp_runtime_config().manage:
             owner.start()
     elif llama_cpp_runtime_config().manage:
@@ -380,16 +381,23 @@ def _recover_configured_strata(owner: Any, entries: list[ModelEntry]) -> None:
 
     from app.modules.local_ai.runtime.host_start import get_strata_controller
 
+    fallback_id = getattr(owner, "_automatic_fallback_id", None)
+    if not fallback_id or owner.active_model_id != fallback_id:
+        return
+    target = _configured_model_entry(entries)
+    fallback = find_fallback_llama_entry(entries)
+    if not target or target.runtime != "strata" or not fallback or fallback_id != fallback.id:
+        return
+    # Probe outside the owner lock so status reads never queue behind it.
+    if not get_strata_controller().probe(target.host, target.port or 8080, target.served_model or ""):
+        return
     lock = getattr(owner, "_lock", None) or nullcontext()
     with lock:
-        target = _configured_model_entry(entries)
-        fallback = find_fallback_llama_entry(entries)
-        if not target or target.runtime != "strata" or not fallback or owner.active_model_id != fallback.id:
-            return
-        if not get_strata_controller().probe(target.host, target.port or 8080, target.served_model or ""):
+        if getattr(owner, "_automatic_fallback_id", None) != fallback_id or owner.active_model_id != fallback_id:
             return
         # Set the identity before stop(), whose status snapshot re-enters this read path.
         owner.active_model_id = target.id
+        owner._automatic_fallback_id = None
         if llama_cpp_runtime_config().manage:
             owner.stop()
 
@@ -570,6 +578,7 @@ def activate_model(model_id: str, persist_choice: bool = True) -> dict[str, Any]
                     raise HTTPException(status_code=409, detail="The previous local model has not stopped yet.")
             strata_ctrl.start(entry.id, entry.unit or "", entry.host, entry.port or 8080, entry.served_model or "")
             owner.active_model_id = entry.id
+            owner._automatic_fallback_id = None
             if persist_choice:
                 save_model_choice(entry.id)
             return owner.status()
@@ -610,6 +619,7 @@ def activate_model(model_id: str, persist_choice: bool = True) -> dict[str, Any]
         if current_entry and current_entry.runtime == "strata":
             # Strata is stopped; the owner refuses to spawn llama-server while a Strata entry is active.
             owner.active_model_id = entry.id
+        owner._automatic_fallback_id = None
         result = owner.switch_model(config_for_entry(entry), entry.id, default.id)
         if persist_choice:
             save_model_choice(entry.id)

@@ -1,5 +1,6 @@
 """Offline coverage of slow Strata starts and fallback recovery."""
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -80,7 +81,7 @@ def test_timeout_past_limit_allows_fallback(scenario):
 
 
 def test_ready_strata_replaces_managed_fallback_without_writing_registry(scenario, tmp_path, monkeypatch):
-    _, _, ready, entries, owner, _ = scenario
+    _, _, ready, entries, owner, receipt = scenario
     registry = tmp_path / "registry.json"
     registry.write_text(json.dumps({"models": [
         {"id": "strata", "label": "Strata", "runtime": "strata", "qualification": "default",
@@ -90,7 +91,9 @@ def test_ready_strata_replaces_managed_fallback_without_writing_registry(scenari
     ]}))
     before = registry.read_bytes()
     monkeypatch.setattr(model_registry, "build_paths", lambda: SimpleNamespace(local_models_file=registry))
-    owner.active_model_id = "fallback"
+    receipt("failed")
+    model_registry._ensure_fallback_started(owner, entries[1], entries)
+    assert owner.active_model_id == "fallback" and owner.starts == 1
     ready[0] = True
     assert model_registry.get_active_model_entry().id == entries[0].id
     assert owner.stops == 1 and owner.active_model_id == "strata"
@@ -98,13 +101,41 @@ def test_ready_strata_replaces_managed_fallback_without_writing_registry(scenari
 
 
 def test_unmanaged_fallback_is_not_stopped(scenario, monkeypatch):
-    _, _, ready, entries, owner, _ = scenario
+    _, _, ready, entries, owner, receipt = scenario
     monkeypatch.setattr(model_registry, "read_registry", lambda: (entries, True))
     monkeypatch.setattr(model_registry, "llama_cpp_runtime_config", lambda: SimpleNamespace(manage=False))
-    owner.active_model_id = "fallback"
+    receipt("failed")
+    model_registry._ensure_fallback_started(owner, entries[1], entries)
     ready[0] = True
     assert model_registry.list_models()["active_id"] == "strata"
     assert owner.stops == 0
+
+
+def test_explicit_temporary_selection_is_not_recovered(scenario, monkeypatch):
+    controller, _, ready, entries, owner, _ = scenario
+    monkeypatch.setattr(model_registry, "read_registry", lambda: (entries, True))
+    monkeypatch.setattr(controller, "stop", lambda *_: SimpleNamespace(state="stopped"))
+    owner.switch_model = lambda *_: {}
+    owner._automatic_fallback_id = "fallback"
+    model_registry.activate_model("fallback", persist_choice=False)
+    ready[0] = True
+    assert model_registry.get_active_model_entry().id == "fallback"
+    assert model_registry.list_models()["active_id"] == "fallback"
+    assert owner.stops == 0
+
+
+def test_ineligible_recovery_does_not_wait_for_owner_lock(scenario, monkeypatch):
+    _, _, _, entries, owner, _ = scenario
+    monkeypatch.setattr(model_registry, "read_registry", lambda: (entries, True))
+    owner._lock = threading.Lock()
+    owner.active_model_id = "fallback"
+    result = []
+    with owner._lock:
+        thread = threading.Thread(target=lambda: result.append(model_registry.get_active_model_entry()))
+        thread.start()
+        thread.join(timeout=1)
+        assert not thread.is_alive()
+    assert result == [entries[1]]
 
 
 def test_immediate_timeout_receipt_stays_loading(scenario, monkeypatch):
