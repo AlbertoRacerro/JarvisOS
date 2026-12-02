@@ -1,6 +1,6 @@
 # 412 — ENGINEERING-HEURISTICS-LIBRARY-1
 
-Status: in_review
+Status: merged
 Depends on: —
 
 ## Goal

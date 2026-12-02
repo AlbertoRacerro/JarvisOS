@@ -31,6 +31,8 @@ from app.modules.engineering.elasticity_sweep import (
 )
 from app.modules.engineering.fmea_regulations import component_fmea_and_regulations, regulation_impact
 from app.modules.engineering.runtime_estimator import SUPPORTED_SOLVER_KINDS, estimate_runtime
+from app.modules.environment import profiles as env_profiles
+from app.modules.environment import site_compare as env_site_compare
 from app.modules.flowsheet.freshness import (
     FreshnessError,
     find_upstream_levers_from_connection,
@@ -72,6 +74,7 @@ _ALLOWED_VIEWS_ORDER: tuple[str, ...] = (
     "flowsheet_profiles",
     "balance_closure",
     "engineering_heuristics",
+    "site_delta",
 )
 _ALLOWED_VIEWS = frozenset(_ALLOWED_VIEWS_ORDER)
 
@@ -93,6 +96,7 @@ _VIEW_GROUPS: dict[str, tuple[str, ...]] = {
         "calc_runs",
         "flowsheet_profiles",
         "balance_closure",
+        "site_delta",
         "limiting_factors",
         "economics_summary",
         "parameter_elasticity",
@@ -148,7 +152,6 @@ def scope_knowledge_views(surface: str | None, question: str = "") -> list[str]:
     for group in matched_groups:
         selected.update(_VIEW_GROUPS[group])
     return [view for view in _ALLOWED_VIEWS_ORDER if view in selected]
-
 _VIEW_ALLOWED_KEYS = {
     "workspaces": {"view", "workspace_id", "limit"},
     "memory_records": {"view", "workspace_id", "limit", "status", "record_type", "query"},
@@ -180,6 +183,7 @@ _VIEW_ALLOWED_KEYS = {
     "flowsheet_profiles": {"view", "workspace_id", "draft_id", "job_id"},
     "balance_closure": {"view", "workspace_id", "draft_id", "job_id"},
     "engineering_heuristics": {"view", "workspace_id", "query", "limit"},
+    "site_delta": {"view", "workspace_id", "draft_id", "query"},
 }
 
 _VIEW_LIMIT_BOUNDS = {
@@ -1256,7 +1260,7 @@ def dispatch_knowledge_read_tool(
 
     # Type validation for optional string filters
     for str_key in (
-        "status", "record_type", "query", "source_id", "calculator_id", "state", "version_id",
+        "status", "record_type", "query", "source_id", "calculator_id", "state", "version_id", "draft_id",
     ):
         if str_key in raw_args:
             val = raw_args[str_key]
@@ -1681,6 +1685,70 @@ def dispatch_knowledge_read_tool(
             result["draft_id"] = fp_draft_id
             result["job_id"] = fp_run_id
             result["truncated"] = False
+        elif view == "site_delta":
+            site_draft_id = _optional_str(raw_args.get("draft_id"))
+            raw_query = _optional_str(raw_args.get("query"))
+            baseline_id: str | None = None
+            candidate_id: str | None = None
+            if raw_query is not None:
+                parsed: dict[str, str] = {}
+                for part in raw_query.split(";"):
+                    chunk = part.strip()
+                    if not chunk or "=" not in chunk:
+                        return None, "invalid_arguments"
+                    k, v = chunk.split("=", 1)
+                    parsed[k.strip()] = v.strip()
+                baseline_id = parsed.get("baseline") or None
+                candidate_id = parsed.get("candidate") or None
+                if not baseline_id or not candidate_id:
+                    return None, "invalid_arguments"
+            else:
+                try:
+                    listed = env_profiles.list_profiles(target_workspace)
+                except env_profiles.EnvironmentNotFound:
+                    return None, "not_found"
+                if len(listed) < 2:
+                    result = {
+                        "view": "site_delta",
+                        "workspace_id": target_workspace,
+                        "status": "refused",
+                        "code": "too_few_profiles",
+                        "reason": "At least two environment profiles are required to compare.",
+                        "truncated": False,
+                    }
+                else:
+                    candidate_id = str(listed[0]["profile_id"])
+                    baseline_id = str(listed[1]["profile_id"])
+            if baseline_id is not None and candidate_id is not None:
+                try:
+                    result = env_site_compare.compare_site_profiles(
+                        target_workspace,
+                        baseline_id,
+                        candidate_id,
+                        draft_id=site_draft_id,
+                    )
+                except HTTPException as exc:
+                    if exc.status_code == 422:
+                        detail = exc.detail.get("error") if isinstance(exc.detail, dict) else str(exc.detail)
+                        result = {
+                            "view": "site_delta",
+                            "workspace_id": target_workspace,
+                            "status": "refused",
+                            "code": "invalid_comparison",
+                            "reason": str(detail),
+                            "truncated": False,
+                        }
+                    elif exc.status_code == 404:
+                        return None, "not_found"
+                    else:
+                        return None, default_error
+                except env_profiles.EnvironmentNotFound:
+                    return None, "not_found"
+                except env_profiles.EnvironmentProfileError:
+                    return None, "invalid_arguments"
+                else:
+                    result["view"] = "site_delta"
+                    result["truncated"] = False
         elif view == "change_impact":
             assert node_ref is not None
             try:
@@ -1774,7 +1842,7 @@ def dispatch_knowledge_read_tool(
     if view in {"table_counts", "economics_summary", "kpi_preferences", "version_diff", "version_pareto", "version_robustness",
                 "version_similarity", "evidence_distance", "fmea_checklist", "regulation_impact",
                 "limiting_factors", "runtime_estimate", "parameter_elasticity", "flowsheet_profiles",
-                "balance_closure"}:
+                "balance_closure", "site_delta"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -1967,7 +2035,7 @@ def dispatch_knowledge_read_tool(
                     workspace_id=target_workspace,
                 )
         elif view in {"kpi_preferences", "fmea_checklist", "regulation_impact", "parameter_elasticity",
-                      "flowsheet_profiles", "balance_closure"}:
+                      "flowsheet_profiles", "balance_closure", "site_delta"}:
             allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
             if not allowed:
                 log_cloud_boundary_event(
