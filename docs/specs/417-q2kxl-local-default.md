@@ -1,6 +1,6 @@
 # 417 — Q2KXL-LOCAL-DEFAULT-1: Per-entry llama.cpp build selection and Q2_K_XL local default switch
 
-Status: ready
+Status: merged
 Depends on: —
 
 ## Goal
