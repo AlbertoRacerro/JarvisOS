@@ -1,7 +1,9 @@
 """Offline tests for Spec 418: INKLING-HAIKU-NEW-FUNCTIONS-BENCH-1."""
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -279,7 +281,14 @@ def test_failure_classifier_all_6_classes() -> None:
     }
 
 
-def _synthetic_arm(label: str, tasks_data: list[dict[str, Any]], *, sha: str = "sha-418", fail_area: str | None = None) -> dict[str, Any]:
+def _synthetic_arm(
+    label: str,
+    tasks_data: list[dict[str, Any]],
+    *,
+    sha: str | None = None,
+    fail_area: str | None = None,
+) -> dict[str, Any]:
+    resolved_sha = sha if sha is not None else hashlib.sha256(_TASKS_PATH.read_bytes()).hexdigest()
     tasks_map: dict[str, Any] = {}
     for t in tasks_data:
         tid = t["id"]
@@ -332,7 +341,7 @@ def _synthetic_arm(label: str, tasks_data: list[dict[str, Any]], *, sha: str = "
     return {
         "label": label,
         "set_id": "new_functions_v1",
-        "tasks_sha256": sha,
+        "tasks_sha256": resolved_sha,
         "complete": True,
         "tasks": tasks_map,
     }
@@ -367,3 +376,258 @@ def test_four_arm_italian_report_and_drift_rejection() -> None:
     # Explicit override works
     comp_override = compare_four_arms(arm_a, arm_b, arm_q2, arm_drift, tasks_path=_TASKS_PATH, allow_task_drift=True)
     assert comp_override["drift"] == ["task-file SHA-256 differs"]
+
+
+def _write_synthetic_tasks(path: Path) -> tuple[Path, dict[str, Any], str]:
+    payload = {
+        "set_id": "synthetic_content_v1",
+        "tasks": [
+            {
+                "id": "syn_vt_1",
+                "category": "versions_tradeoffs",
+                "expected_tool": "jarvis_knowledge_read",
+                "max_points": 2.0,
+                "checks": [
+                    {"kind": "number", "value": 42.0, "rel_tol": 0.02},
+                    {"kind": "contains_any", "terms": ["alpha-option"]},
+                    {"kind": "tool_called", "tool": "jarvis_knowledge_read", "min": 1},
+                ],
+            },
+            {
+                "id": "syn_vt_2",
+                "category": "versions_tradeoffs",
+                "expected_tool": "jarvis_knowledge_read",
+                "max_points": 2.0,
+                "checks": [
+                    {"kind": "number", "value": 15.0, "rel_tol": 0.05},
+                    {"kind": "tool_called", "tool": "jarvis_knowledge_read", "min": 1},
+                ],
+            },
+            {
+                "id": "syn_eci_1",
+                "category": "economics_change_impact",
+                "expected_tool": "jarvis_knowledge_read",
+                "max_points": 2.0,
+                "checks": [
+                    {"kind": "number", "value": 80.0, "rel_tol": 0.05},
+                    {"kind": "contains_any", "terms": ["beta-case"]},
+                    {"kind": "tool_called", "tool": "jarvis_knowledge_read", "min": 1},
+                ],
+            },
+            {
+                "id": "syn_eci_2",
+                "category": "economics_change_impact",
+                "expected_tool": "jarvis_knowledge_read",
+                "max_points": 2.0,
+                "checks": [
+                    {"kind": "number", "value": 120.0, "rel_tol": 0.05},
+                    {"kind": "tool_called", "tool": "jarvis_knowledge_read", "min": 1},
+                ],
+            },
+        ],
+    }
+    raw = json.dumps(payload, indent=2).encode("utf-8")
+    path.write_bytes(raw)
+    return path, payload, hashlib.sha256(raw).hexdigest()
+
+
+def _make_arm_from_answers(
+    label: str,
+    payload: dict[str, Any],
+    sha: str,
+    answers_by_tid: dict[str, list[str]],
+    *,
+    tool_ok: bool = True,
+    stored_points_override: float | None = None,
+    with_tokens: bool = False,
+) -> dict[str, Any]:
+    tasks_map: dict[str, Any] = {}
+    for task in payload["tasks"]:
+        tid = task["id"]
+        reps: list[dict[str, Any]] = []
+        pts_list: list[float] = []
+        for idx, ans in enumerate(answers_by_tid[tid]):
+            if stored_points_override is not None:
+                pts = stored_points_override
+                passed = pts >= float(task["max_points"]) - 1e-9
+            else:
+                ctx = None  # force tool_called failure when tool_ok is False
+                if tool_ok:
+                    content_checks = [c for c in task["checks"] if c["kind"] != "tool_called"]
+                    ok_count = sum(1 for c in content_checks if runner.check_outcome(ans, c, ctx)[0]) + 1
+                    pts = (ok_count / len(task["checks"])) * float(task["max_points"])
+                    passed = ok_count == len(task["checks"])
+                else:
+                    pts, _, _, _ = runner.score_task_detailed(ans, "completed", task, None)
+                    passed = False
+            pts_list.append(pts)
+            rep_entry: dict[str, Any] = {
+                "rep": idx,
+                "flow_state": "completed",
+                "answer": ans,
+                "wall_time_s": 1.5 if with_tokens else 2.5,
+                "tool_calls": 1 if tool_ok else 0,
+                "points": pts,
+                "max_points": float(task["max_points"]),
+                "passed": passed,
+                "trace": (
+                    [{"tool_name": "jarvis_knowledge_read", "arguments": {"view": "economics_summary"}, "status": "ok"}]
+                    if tool_ok
+                    else []
+                ),
+            }
+            if with_tokens:
+                rep_entry["input_tokens"] = 900 + idx * 10
+                rep_entry["output_tokens"] = 120 + idx * 5
+            reps.append(rep_entry)
+        tasks_map[tid] = {
+            "task_id": tid,
+            "category": task["category"],
+            "mean_score": round(sum(pts_list) / len(pts_list), 4),
+            "min_score": round(min(pts_list), 4),
+            "mean_wall_time_s": 1.5 if with_tokens else 2.5,
+            "repetitions": reps,
+        }
+    return {
+        "label": label,
+        "set_id": payload["set_id"],
+        "tasks_sha256": sha,
+        "complete": True,
+        "tasks": tasks_map,
+    }
+
+
+def test_content_score_recomputed_with_structural_tool_failure_and_k3(tmp_path: Path) -> None:
+    tasks_path, payload, sha = _write_synthetic_tasks(tmp_path / "tasks.json")
+    good_answers = {
+        "syn_vt_1": ["Value is 42 for alpha-option."] * 3,
+        "syn_vt_2": ["Result is 15."] * 3,
+        "syn_eci_1": ["Value 80 in beta-case."] * 3,
+        "syn_eci_2": ["Total is 120."] * 3,
+    }
+    # Arm A has good content but cannot call tool_called -> tool-including score is lower, content score is 2.0.
+    # Also set stored_points_override=0.0 to prove content score is recomputed from saved answer, not inferred.
+    arm_a = _make_arm_from_answers(
+        "arm_a", payload, sha, good_answers, tool_ok=False, stored_points_override=0.0, with_tokens=False
+    )
+    # Arm B has good content and tool calls, no tokens
+    arm_b = _make_arm_from_answers("arm_b", payload, sha, good_answers, tool_ok=True, with_tokens=False)
+    # Inkling Q2_K_XL has partial/weak content across tasks (varying quality -> nonzero SE), with tokens
+    q2_answers = {
+        "syn_vt_1": ["Wrong 999.", "Wrong 999.", "Wrong 999."],
+        "syn_vt_2": ["Result is 15.", "Wrong.", "Wrong."],
+        "syn_eci_1": ["Value 80 in beta-case."] * 3,
+        "syn_eci_2": ["Wrong.", "Wrong.", "Wrong."],
+    }
+    arm_q2 = _make_arm_from_answers("arm_c_q2kxl", payload, sha, q2_answers, tool_ok=True, with_tokens=True)
+    # Inkling SQ-10 differs from Arm B by a tiny amount within combined SE (only 1 of 3 reps on 1 task misses)
+    sq10_answers = {
+        "syn_vt_1": ["Value is 42 for alpha-option.", "Value is 42 for alpha-option.", "Value is 42 for alpha-option."],
+        "syn_vt_2": ["Result is 15.", "Result is 15.", "Wrong."],
+        "syn_eci_1": ["Value 80 in beta-case."] * 3,
+        "syn_eci_2": ["Total is 120."] * 3,
+    }
+    arm_sq10 = _make_arm_from_answers("arm_c_sq10", payload, sha, sq10_answers, tool_ok=True, with_tokens=True)
+
+    comp = compare_four_arms(arm_a, arm_b, arm_q2, arm_sq10, tasks_path=tasks_path)
+    ov = comp["overall"]
+
+    # k=3 preserved
+    assert ov["arm_a"]["k"] == 3
+    assert ov["arm_c_q2kxl"]["k"] == 3
+
+    # Arm A: tool-including score was 0.0, but recomputed content score is 2.0 (pass^1 = 1.0)
+    assert ov["arm_a"]["mean_points"] == 0.0
+    assert ov["arm_a"]["content_mean_points"] == 2.0
+    assert ov["arm_a"]["content_mean_pass_at_1"] == 1.0
+    assert ov["arm_a"]["content_mean_points_se"] == 0.0
+
+    # Per-area content scores also recomputed
+    assert comp["areas"]["versions_tradeoffs"]["arms"]["arm_a"]["content_mean_points"] == 2.0
+    assert comp["areas"]["economics_change_impact"]["arms"]["arm_a"]["content_mean_points"] == 2.0
+
+    # Token metrics: missing for A/B, present for Q2_K_XL / SQ-10
+    assert ov["arm_a"]["mean_input_tokens"] is None
+    assert ov["arm_a"]["mean_output_tokens"] is None
+    assert ov["arm_b"]["mean_total_tokens"] is None
+    assert ov["arm_c_q2kxl"]["mean_input_tokens"] == 910.0
+    assert ov["arm_c_q2kxl"]["mean_output_tokens"] == 125.0
+    assert ov["arm_c_q2kxl"]["mean_total_tokens"] == 1035.0
+
+    # Content comparisons:
+    by_id = {c["id"]: c for c in comp["content_comparisons"]}
+    # 1. Haiku in Jarvis vs Haiku alone -> exact tie on content
+    assert by_id["arm_b_vs_arm_a"]["exceeds_combined_se"] is False
+    assert by_id["arm_b_vs_arm_a"]["winner"] is None
+    # 2. Q2_K_XL vs Haiku in Jarvis -> Haiku in Jarvis clearly better, exceeds combined SE
+    q2_vs_b = by_id["arm_c_q2kxl_vs_arm_b"]
+    expected_se_q2 = math.sqrt(ov["arm_c_q2kxl"]["content_mean_points_se"] ** 2 + ov["arm_b"]["content_mean_points_se"] ** 2)
+    assert q2_vs_b["combined_se"] == pytest.approx(round(expected_se_q2, 4), abs=1e-4)
+    assert q2_vs_b["exceeds_combined_se"] is True
+    assert q2_vs_b["winner"] == "arm_b"
+    # 3. SQ-10 vs Haiku in Jarvis -> diff == SE (within combined SE -> honest uncertainty, no forced winner)
+    sq_vs_b = by_id["arm_c_sq10_vs_arm_b"]
+    assert sq_vs_b["exceeds_combined_se"] is False
+    assert sq_vs_b["winner"] is None
+    assert "risultato incerto" in sq_vs_b["summary_it"]
+
+    md = render_italian_report(comp)
+    assert "Punti (con tool)" in md
+    assert "Punti (solo contenuto)" in md
+    assert "Tempo / task (s)" in md
+    assert "Token / task (in / out)" in md
+    assert "n/d" in md
+    assert "910 / 125" in md
+    assert "Confronto sul solo contenuto" in md
+
+
+def test_content_scoring_rejects_missing_and_incompatible_task_metadata(tmp_path: Path) -> None:
+    tasks_path, payload, sha = _write_synthetic_tasks(tmp_path / "tasks.json")
+    good_answers = {
+        "syn_vt_1": ["Value is 42 for alpha-option."],
+        "syn_vt_2": ["Result is 15."],
+        "syn_eci_1": ["Value 80 in beta-case."],
+        "syn_eci_2": ["Total is 120."],
+    }
+    arm_a = _make_arm_from_answers("arm_a", payload, sha, good_answers, tool_ok=False)
+    arm_b = _make_arm_from_answers("arm_b", payload, sha, good_answers, tool_ok=True)
+    arm_q2 = _make_arm_from_answers("arm_c_q2kxl", payload, sha, good_answers, tool_ok=True)
+    arm_sq10 = _make_arm_from_answers("arm_c_sq10", payload, sha, good_answers, tool_ok=True)
+
+    # 1. Missing tasks_path
+    with pytest.raises(ValueError, match="tasks_path is required"):
+        compare_four_arms(arm_a, arm_b, arm_q2, arm_sq10, tasks_path=None)
+
+    # 2. Nonexistent tasks_path
+    with pytest.raises(ValueError, match="does not exist"):
+        compare_four_arms(arm_a, arm_b, arm_q2, arm_sq10, tasks_path=tmp_path / "missing.json")
+
+    # 3. Incompatible set_id
+    wrong_set = dict(payload, set_id="other_set_v9")
+    wrong_set_path = tmp_path / "wrong_set.json"
+    wrong_set_path.write_text(json.dumps(wrong_set), encoding="utf-8")
+    with pytest.raises(ValueError, match="incompatible"):
+        compare_four_arms(arm_a, arm_b, arm_q2, arm_sq10, tasks_path=wrong_set_path)
+
+    # 4. Incompatible SHA-256 (same set_id, modified task file)
+    modified = json.loads(tasks_path.read_text(encoding="utf-8"))
+    modified["tasks"][0]["max_points"] = 3.0
+    modified_path = tmp_path / "modified_sha.json"
+    modified_path.write_text(json.dumps(modified), encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256"):
+        compare_four_arms(arm_a, arm_b, arm_q2, arm_sq10, tasks_path=modified_path)
+
+    # 5. Missing task definition (even with allow_task_drift=True)
+    missing_def = dict(payload, tasks=payload["tasks"][:-1])
+    missing_def_path = tmp_path / "missing_def.json"
+    missing_def_path.write_text(json.dumps(missing_def), encoding="utf-8")
+    with pytest.raises(ValueError, match="Missing task definitions"):
+        compare_four_arms(arm_a, arm_b, arm_q2, arm_sq10, tasks_path=missing_def_path, allow_task_drift=True)
+
+    # 6. Task with no non-artifact checks
+    only_tool = json.loads(tasks_path.read_text(encoding="utf-8"))
+    only_tool["tasks"][0]["checks"] = [{"kind": "tool_called", "tool": "jarvis_knowledge_read", "min": 1}]
+    only_tool_path = tmp_path / "only_tool.json"
+    only_tool_path.write_text(json.dumps(only_tool), encoding="utf-8")
+    with pytest.raises(ValueError, match="no non-artifact checks"):
+        compare_four_arms(arm_a, arm_b, arm_q2, arm_sq10, tasks_path=only_tool_path, allow_task_drift=True)
