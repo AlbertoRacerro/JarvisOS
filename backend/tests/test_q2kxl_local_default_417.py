@@ -360,14 +360,14 @@ class _FakeStrataController:
         return StrataModelState(state="ready" if self.running else "stopped")
 
     def start(
-        self, model_id: str, unit: str, host: str, port: int, served_model: str
+        self, model_id: str, unit: str, host: str, port: int, served_model: str, **_kwargs: Any
     ) -> StrataModelState:
         self.events.append(("strata_start", model_id))
         self.running = True
         return StrataModelState(state="ready")
 
     def stop(
-        self, model_id: str, unit: str, host: str, port: int, served_model: str
+        self, model_id: str, unit: str, host: str, port: int, served_model: str, **_kwargs: Any
     ) -> StrataModelState:
         self.events.append(("strata_stop", model_id))
         if self.stop_fails:
@@ -421,13 +421,13 @@ def test_activate_model_switches_between_q2kxl_gemma_and_strata(
     orig_strata_start = strata_ctrl.start
     orig_strata_stop = strata_ctrl.stop
 
-    def wrapped_strata_start(*args: Any) -> StrataModelState:
+    def wrapped_strata_start(*args: Any, **kwargs: Any) -> StrataModelState:
         timeline.append(("strata_start", args[0]))
-        return orig_strata_start(*args)
+        return orig_strata_start(*args, **kwargs)
 
-    def wrapped_strata_stop(*args: Any) -> StrataModelState:
+    def wrapped_strata_stop(*args: Any, **kwargs: Any) -> StrataModelState:
         timeline.append(("strata_stop", args[0]))
-        return orig_strata_stop(*args)
+        return orig_strata_stop(*args, **kwargs)
 
     strata_ctrl.start = wrapped_strata_start  # type: ignore[method-assign]
     strata_ctrl.stop = wrapped_strata_stop  # type: ignore[method-assign]
