@@ -99,7 +99,8 @@ SNAPSHOT_NAME = Path(".agent-relay") / "worker-quota.json"
 SNAPSHOT_MAX_AGE = 1800
 RECORD_NAME = Path(".agent-relay") / "worker-outcomes.jsonl"
 VALID_KINDS = ("docs", "tests", "ui", "feature", "review", "fix")
-VALID_FAILURES = ("none", "harness", "model")
+VALID_FAILURES = ("none", "harness", "model", "model_unavailable")
+MODEL_UNAVAILABLE_TTL = timedelta(hours=24)
 VALID_SALVAGES = ("salvaged", "restarted", "n/a")
 VALID_FIRST_PASS = ("pass", "fail", "n/a")
 RISK_GUIDE = ("risk = harm if the worker is wrong: low docs/tests/UI copy; medium feature code covered by tests; "
@@ -120,16 +121,13 @@ class Model:
 # agy keys are agy_worker.py aliases. Order comes from capability, pools and measured spend.
 MODELS: tuple[Model, ...] = (
     Model("luna", "codex", "gpt-6-luna", "codex", 1),
-    Model("flash", "agy", "gemini-3.8-flash-low", "gemini", 1),
     Model("hydrogen-low", "agy", "gemini-4-hydrogen-low", "gemini", 1),
     Model("copilot-auto", "copilot", "auto", "copilot", 1),
     Model("haiku", "claude", "claude-haiku-5-5", "claude", 1),
-    Model("flash-medium", "agy", "gemini-3.8-flash-medium", "gemini", 2),
     Model("hydrogen-medium", "agy", "gemini-4-hydrogen-medium", "gemini", 2),
     Model("argon-medium", "agy", "gemini-4-argon-medium", "argon", 2),
     Model("terra", "codex", "gpt-6.1-terra", "codex", 2),
     Model("sonnet", "claude", "claude-sonnet-5-5", "claude", 2),
-    Model("flash-high", "agy", "gemini-3.8-flash-high", "gemini", 3),
     Model("hydrogen-high", "agy", "gemini-4-hydrogen-high", "gemini", 3),
     Model("argon-high", "agy", "gemini-4-argon-high", "argon", 3),
     Model("agy-sonnet", "agy", "claude-sonnet-5-5-high", "agy3p", 3),
@@ -1919,7 +1917,7 @@ def candidate_measured_cost(candidate: Model, kind: str | None, outcomes: list[d
         r for r in outcomes
         if (r.get("worker") == candidate.key or r.get("model") == candidate.model)
         and (kind is None or r.get("kind") == kind)
-        and r.get("failure") != "harness"
+        and r.get("failure") not in ("harness", "model_unavailable")
         and isinstance(r.get("spend"), dict)
     ]
     if not c_records:
@@ -1970,7 +1968,8 @@ def copilot_effective_capability(outcomes: list[dict[str, Any]] | None, base_cap
         return base_capability
     copilot_records = [
         r for r in outcomes
-        if (r.get("worker") == worker or r.get("model") == model) and r.get("failure") != "harness"
+        if (r.get("worker") == worker or r.get("model") == model)
+        and r.get("failure") not in ("harness", "model_unavailable")
     ]
     if not copilot_records:
         return base_capability
@@ -2047,6 +2046,19 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
                 if fam:
                     failed_families.add(fam)
 
+    def model_unavailable(candidate: Model) -> bool:
+        if not outcomes:
+            return False
+        for r in outcomes:
+            if r.get("worker") != candidate.key and r.get("model") != candidate.model:
+                continue
+            if r.get("failure") != "model_unavailable" and r.get("failure_class") != "model_unavailable":
+                continue
+            at = _parse_instant(r.get("at")) or _parse_ts(r.get("at"))
+            if at is not None and timedelta(0) <= now - at < MODEL_UNAVAILABLE_TTL:
+                return True
+        return False
+
     def check_measured_inadequate(candidate: Model) -> bool:
         if kind is None or not outcomes:
             return False
@@ -2054,7 +2066,7 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
             r for r in outcomes
             if (r.get("worker") == candidate.key or r.get("model") == candidate.model)
             and r.get("kind") == kind
-            and r.get("failure") != "harness"
+            and r.get("failure") not in ("harness", "model_unavailable")
         ]
         judged = [r for r in c_records if r.get("ci_first_pass") in ("pass", "fail")]  # n/a has no first pass
         if len(judged) < 5:
@@ -2085,7 +2097,7 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
             r for r in outcomes
             if family_of_record(r, by_key) == next_family
             and r.get("kind") == kind
-            and r.get("failure") != "harness"
+            and r.get("failure") not in ("harness", "model_unavailable")
         ]
         if not next_records:
             return False
@@ -2115,6 +2127,8 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
             skipped.append({**entry, "skipped": pool.reason or "unreadable"})
         elif below_reserve(pool, now):
             skipped.append({**entry, "skipped": "below_reserve"})
+        elif model_unavailable(model):
+            skipped.append({**entry, "skipped": "model_unavailable"})
         elif family(model) in failed_families:
             skipped.append({**entry, "skipped": "escalated_from_family"})
         elif check_measured_inadequate(model):

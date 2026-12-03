@@ -322,8 +322,8 @@ def test_argon_is_a_normal_worker(env: Env) -> None:
 
 
 @pytest.mark.parametrize(("alias", "model_id", "pool"), [
-    ("flash-medium", "gemini-3.8-flash-medium", {"gemini-5h", "gemini-weekly"}),
-    ("flash-high", "gemini-3.8-flash-high", {"gemini-5h", "gemini-weekly"}),
+    ("hydrogen-medium", "gemini-4-hydrogen-medium", {"gemini-5h", "gemini-weekly"}),
+    ("hydrogen-high", "gemini-4-hydrogen-high", {"gemini-5h", "gemini-weekly"}),
     ("argon-high", "gemini-4-argon-high", {"gemini-5h", "gemini-weekly", "gemini-argon-wtu-weekly"}),
     ("agy-sonnet", "claude-sonnet-5-5-high", {"3p-5h", "3p-weekly"}),
     ("agy-opus", "claude-opus-5-5-high", {"3p-5h", "3p-weekly"}),
@@ -348,7 +348,7 @@ def test_argon_own_bucket_exhausted(env: Env) -> None:
     quota["command"]["data"]["groups"][0]["buckets"][2]["remaining_fraction"] = 0
     env.set(quota_out=json.dumps(quota))
     refused(env.run(model="argon-high"), "quota_exhausted")
-    assert env.run(model="flash-high")["status"] == "succeeded"
+    assert env.run(model="hydrogen-high")["status"] == "succeeded"
 
 
 def test_model_id_env_override(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:

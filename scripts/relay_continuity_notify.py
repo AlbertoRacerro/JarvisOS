@@ -58,7 +58,7 @@ FIELD_RULES: dict[str, Callable[[str], bool]] = {
     "claude_until": lambda v: v in ("none", "manual") or bool(re.fullmatch(ISO_RE, v)),
     "codex_until": lambda v: v in ("none", "manual") or bool(re.fullmatch(ISO_RE, v)),
     "argon_until": lambda v: v in ("none", "manual") or bool(re.fullmatch(ISO_RE, v)),
-    "reset_source": lambda v: v in ("limits", "message", "estimate", "manual", "auth"),
+    "reset_source": lambda v: v in ("limits", "message", "estimate", "manual", "auth", "model_invalid"),
     "attempt": lambda v: bool(re.fullmatch(r"\d{1,4}", v)),
     "attempts": lambda v: bool(re.fullmatch(r"\d{1,6}", v)),
     "holds": lambda v: bool(re.fullmatch(r"\d{1,6}", v)),
@@ -96,6 +96,7 @@ EVENTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "roadmap_paused": ("Il lavoro programmato è in pausa e attende una decisione in Jarvis.", ("owner", "reason")),
     "release_withheld": ("L'aggiornamento di JarvisOS è in attesa di decisione in Jarvis.", ("owner", "mission", "sha")),
     "provider_auth_expired": ("Autenticazione scaduta per l'assistente.", ("agent",)),
+    "provider_model_invalid": ("Modello non riconosciuto per l'assistente; JarvisOS cambia assistente.", ("agent",)),
 }
 
 AUTH_INSTRUCTIONS: dict[str, str] = {
@@ -131,6 +132,9 @@ def render(event: str, fields: dict[str, Any]) -> str | None:
         agent = str(fields["agent"])
         instr = AUTH_INSTRUCTIONS.get(agent, "login agy sul sistema host")
         text = f"Autenticazione scaduta per {agent}. Per ripristinare: {instr}."
+    elif event == "provider_model_invalid":
+        agent = str(fields["agent"])
+        text = f"Modello non riconosciuto per {agent}; l'agente è in pausa per 6 ore e JarvisOS prosegue con un altro assistente."
     else:
         text = title
     return None if devctx.find_secret(text) else text

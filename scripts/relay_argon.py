@@ -88,6 +88,12 @@ QUOTA_TIMEOUT = 45
 TURN_TIMEOUT = 3600
 
 AGY_ERROR_PREFIX = "AGY_ERROR: "
+MODEL_INVALID_RE = re.compile(r"(?i)invalid model selection|is not recognized as a known model")
+
+
+def is_model_invalid(text: str | None) -> bool:
+    """Whether `agy` stderr or error text reports a rejected/unrecognized model name."""
+    return bool(text and MODEL_INVALID_RE.search(text))
 
 # Resuming an interrupted agy conversation (maintainer directive L20261109091909-a4bb): the CLI keeps the whole
 # conversation locally (full tool results, scratch artifacts) and `--conversation <id>` resumes it in print mode
@@ -119,9 +125,10 @@ def conversation_store(home: Path | None = None) -> Path:
 
 
 def native_error(stderr: str) -> dict[str, Any] | None:
-    """The CLI's own structured error line (`AGY_ERROR: {...}`), the last one if several; None when absent.
-    Model prose never reaches stderr, so this is runner evidence, not a claim by the model."""
+    """The CLI's own structured error line (`AGY_ERROR: {...}`), the last one if several, or a rejected-model
+    CLI error; None when absent. Model prose never reaches stderr, so this is runner evidence, not a claim by the model."""
     found = None
+    model_invalid_line = None
     for line in stderr.splitlines():
         if line.startswith(AGY_ERROR_PREFIX):
             try:
@@ -130,19 +137,36 @@ def native_error(stderr: str) -> dict[str, Any] | None:
                 continue
             if isinstance(item, dict):
                 found = item
-    return found
+        elif is_model_invalid(line):
+            model_invalid_line = line.strip()
+    if found is not None:
+        return found
+    if model_invalid_line is not None:
+        return {"reason": "model_invalid", "short_error": model_invalid_line}
+    return None
 
 
-def harness_cause(error: dict[str, Any] | None) -> tuple[str, str] | None:
+def harness_cause(error: dict[str, Any] | str | None) -> tuple[str, str] | None:
     """(outcome, cause) for a native error that is the harness or the provider, never a capability verdict.
     outcome uses the continuity vocabulary: quota (provider limit, cool down), transient (back off, retry),
-    unknown (retry the same agent after reconciling effects). None: no such evidence."""
+    model_invalid (rejected model name, cool down agent), unknown (retry the same agent after reconciling effects).
+    None: no such evidence."""
     if not error:
         return None
+    if isinstance(error, str):
+        parsed = native_error(error)
+        if parsed is not None:
+            error = parsed
+        elif is_model_invalid(error):
+            return "model_invalid", "model_invalid"
+        else:
+            return None
     status = str(error.get("status") or "")
     reason = str(error.get("reason") or "")
     code = error.get("error_code")
-    text = str(error.get("short_error") or "")
+    text = str(error.get("short_error") or error.get("error") or error.get("message") or "")
+    if reason == "model_invalid" or is_model_invalid(text):
+        return "model_invalid", "model_invalid"
     if status == "RESOURCE_EXHAUSTED" or code == 429:
         return "quota", "provider_quota"
     if reason == "print_timeout" or (status == "DEADLINE_EXCEEDED" and "print timeout" in text):
