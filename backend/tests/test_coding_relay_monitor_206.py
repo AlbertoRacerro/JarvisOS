@@ -86,8 +86,12 @@ def get_page(cursor: str | None = None, **params: Any) -> dict[str, Any]:
     return response.json()
 
 
-def test_restart_and_confirmed_stop_controls(owner: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_restart_and_confirmed_stop_controls(owner: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     root, _ = owner
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    monkeypatch.setenv("JARVISOS_HOSTOPS_SPOOL", str(spool))
+    monkeypatch.setattr(ro, "owner_alive", lambda _p: True)
     monkeypatch.setattr(relay_monitor, "snapshot", lambda **_kwargs: {"state": "idle"})
     refused = relay_monitor.control_supervisor("stop")
     assert refused == {"state": "refused", "reason": "confirmation_required"}
@@ -95,10 +99,113 @@ def test_restart_and_confirmed_stop_controls(owner: tuple[Path, Path], monkeypat
     restarted = relay_monitor.control_supervisor("graceful_restart")
     assert restarted["state"] == "ok" and (root / "RESTART").exists()
     assert not (root / "STOP").exists()
+    # Running owner must never submit a host-ops start request.
+    assert not (spool / "requests").exists() or list((spool / "requests").glob("*.json")) == []
     stopped = relay_monitor.control_supervisor("stop", confirm=True)
     assert stopped["state"] == "ok" and (root / "STOP").exists()
     events = [json.loads(line)["event"] for line in (root / "missions" / "journal.jsonl").read_text().splitlines()]
     assert events == ["owner_restart_requested", "owner_stop_requested"]
+
+
+def test_stopped_owner_starts_once_via_fake_spool_and_respects_stop(
+    owner: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import sys
+
+    scripts_dir = str(Path(__file__).resolve().parents[2] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import host_ops
+
+    root, _ = owner
+    monkeypatch.setattr(ro, "owner_alive", lambda _p: False)
+    monkeypatch.setattr(ro, "_ledger", lambda _r: [])
+
+    # Missing/unconfigured spool refuses cleanly and keeps STOP intact.
+    monkeypatch.setenv("JARVISOS_HOSTOPS_SPOOL", str(tmp_path / "missing-spool"))
+    (root / "STOP").write_text(rc.iso(T0) or "")
+    refused = relay_monitor.control_supervisor("graceful_restart")
+    assert refused["state"] == "refused" and refused["reason"] == "hostops_spool_unavailable"
+    assert (root / "STOP").exists()
+
+    # Fake spool configured: one deliberate restart clears STOP and writes one valid host-ops start request.
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    monkeypatch.setenv("JARVISOS_HOSTOPS_SPOOL", str(spool))
+    (root / "RESTART").write_text("stale")
+    res = client().post(
+        "/api/coding/relay-monitor/control",
+        json={"repository": CANONICAL_RUNTIME_REPOSITORY, "action": "graceful_restart"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["state"] == "ok"
+    assert not (root / "STOP").exists()
+    assert not (root / "RESTART").exists()
+    assert body["snapshot"]["stop"] is False
+    assert body["snapshot"]["start_pending"] is True
+
+    req_files = list((spool / "requests").glob("*.json"))
+    assert len(req_files) == 1
+    req_data = json.loads(req_files[0].read_text(encoding="utf-8"))
+    assert req_data["op"] == "service.control"
+    assert req_data["args"] == {"unit": "jarvisos-mission-owner.service", "action": "start"}
+    assert "start" in host_ops.OWNER_ACTIONS["jarvisos-mission-owner.service"]
+    assert host_ops.request_problem(req_data, datetime.now(UTC)) is None
+
+    # Duplicate click while request is still in spool/requests writes nothing new.
+    dup1 = relay_monitor.control_supervisor("graceful_restart")
+    assert dup1["state"] == "refused" and dup1["reason"] == "start_already_requested"
+    assert len(list((spool / "requests").glob("*.json"))) == 1
+
+    # Even after host-ops consumes requests/{id}.json (before receipt arrives), no duplicate is written.
+    req_files[0].unlink()
+    dup2 = relay_monitor.control_supervisor("graceful_restart")
+    assert dup2["state"] == "refused" and dup2["reason"] == "start_already_requested"
+    assert list((spool / "requests").glob("*.json")) == []
+
+    # A refused receipt surfaces start_problem on snapshot and lets a deliberate retry submit one new request.
+    (spool / "receipts").mkdir(parents=True, exist_ok=True)
+    (spool / "receipts" / f"{req_data['id']}.json").write_text(
+        json.dumps({"schema": "jarvisos.hostops.receipt.v1", "request_id": req_data["id"], "outcome": "refused", "error": "policy"})
+    )
+    snap_refused = relay_monitor.snapshot()
+    assert snap_refused["start_pending"] is False
+    assert snap_refused["start_problem"] == "refused"
+
+    # Confirmed stop while stopped re-asserts STOP and wins in snapshot.
+    assert relay_monitor.control_supervisor("stop", confirm=True)["state"] == "ok"
+    assert (root / "STOP").exists()
+    assert relay_monitor.snapshot()["stop"] is True and relay_monitor.snapshot()["state"] == "stopped"
+
+    # Resume clears STOP without invoking host-ops.
+    assert relay_monitor.control_supervisor("resume")["state"] == "ok"
+    assert not (root / "STOP").exists()
+    assert list((spool / "requests").glob("*.json")) == []
+
+    # Unknown liveness refuses without writing RESTART or spool requests.
+    monkeypatch.setattr(ro, "owner_alive", lambda _p: None)
+    unknown = relay_monitor.control_supervisor("graceful_restart")
+    assert unknown["state"] == "refused" and unknown["reason"] == "owner_liveness_unknown"
+    assert list((spool / "requests").glob("*.json")) == []
+    assert not (root / "RESTART").exists()
+
+
+def test_running_owner_clears_stop_and_uses_restart_marker_without_hostops(
+    owner: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root, _ = owner
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    monkeypatch.setenv("JARVISOS_HOSTOPS_SPOOL", str(spool))
+    monkeypatch.setattr(ro, "owner_alive", lambda _p: True)
+    monkeypatch.setattr(ro, "_ledger", lambda _r: [])
+    (root / "STOP").write_text(rc.iso(T0) or "")
+    res = relay_monitor.control_supervisor("graceful_restart")
+    assert res["state"] == "ok"
+    assert not (root / "STOP").exists()
+    assert (root / "RESTART").exists()
+    assert not (spool / "requests").exists() or list((spool / "requests").glob("*.json")) == []
 
 
 def test_cursor_paging_resumes_without_loss_or_repeat(owner: tuple[Path, Path]) -> None:

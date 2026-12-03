@@ -84,8 +84,35 @@ assert.ok(render({ snapshot: { state: "stopped", stop: true } }).includes("ferma
 assert.ok(render({ snapshot: { state: "waiting", restart: true }, onControl: () => {} }).includes("riavvio richiesto"));
 assert.ok(panel.includes('role="alertdialog"') && panel.includes('onControl("stop")'));
 assert.ok(api.includes('action, confirm'));
-// A restart marker cannot restart an owner process that is not running: no false promise, button disabled.
+// Stopped owner can be recovered from Coding -> Runtime via Riavvia supervisore (including after STOP).
 const deadOwner = render({ snapshot: { state: "stopped", owner: false, restart: true, roadmap: { enabled: true, cycle: 3, paused: null } }, onControl: () => {} });
-assert.ok(!deadOwner.includes("riavvio richiesto") && deadOwner.includes("scrivi a Claude in chat per riavviarlo"));
-assert.match(deadOwner, /disabled=""[^>]*>Riavvia supervisore/);
+assert.ok(!deadOwner.includes("riavvio richiesto") && deadOwner.includes("premi Riavvia supervisore per avviarlo"));
+assert.match(deadOwner, /<button[^>]*>Riavvia supervisore<\/button>/);
+assert.ok(!/<button[^>]*disabled=""[^>]*>Riavvia supervisore/.test(deadOwner));
+
+const deadAfterStop = render({ snapshot: { state: "stopped", owner: false, stop: true, roadmap: { enabled: true, cycle: 3, paused: "maintainer_stop" } }, onControl: () => {} });
+assert.ok(deadAfterStop.includes("fermato da te") && deadAfterStop.includes("premi Riavvia supervisore per annullare l") && deadAfterStop.includes("e farlo ripartire"));
+assert.ok(!/<button[^>]*disabled=""[^>]*>Riavvia supervisore/.test(deadAfterStop));
+assert.match(deadAfterStop, /disabled=""[^>]*>Riprendi supervisore/);
+
+const startPending = render({ snapshot: { state: "stopped", owner: false, start_pending: true, roadmap: { enabled: true, cycle: 3, paused: null } }, onControl: () => {} });
+assert.ok(startPending.includes("avvio richiesto") && startPending.includes("Avvio richiesto") && startPending.includes("servizio host avvii il supervisore"));
+assert.match(startPending, /disabled=""[^>]*>Riavvia supervisore/);
+
+const startRefused = render({ snapshot: { state: "stopped", owner: false, start_problem: "refused", roadmap: { enabled: true, cycle: 3, paused: null } }, onControl: () => {} });
+assert.ok(startRefused.includes("rifiutato") && startRefused.includes("rifiutata"));
+assert.ok(!/<button[^>]*disabled=""[^>]*>Riavvia supervisore/.test(startRefused));
+
+const liveRestart = render({ snapshot: { state: "running", owner: true, restart: true, roadmap: { enabled: true, cycle: 3, paused: null } }, onControl: () => {} });
+assert.ok(liveRestart.includes("riavvio richiesto"));
+assert.match(liveRestart, /disabled=""[^>]*>Riavvia supervisore/);
+
+const liveStop = render({ snapshot: { state: "stopped", owner: true, stop: true, roadmap: { enabled: true, cycle: 3, paused: null } }, onControl: () => {} });
+assert.ok(!/<button[^>]*disabled=""[^>]*>Riprendi supervisore/.test(liveStop));
+assert.ok(!/<button[^>]*disabled=""[^>]*>Riavvia supervisore/.test(liveStop));
+
+const unknownOwner = render({ snapshot: { state: "unknown", owner: null }, onControl: () => {} });
+assert.match(unknownOwner, /disabled=""[^>]*>Riavvia supervisore/);
+
+assert.ok(panel.includes("hostops_spool_unavailable") && panel.includes("start_already_requested") && panel.includes("hostops_request_refused"));
 assert.ok(render({ snapshot: { state: "stopped", stop: true } }).includes("annullare l&#x27;arresto") || render({ snapshot: { state: "stopped", stop: true } }).includes("annullare l'arresto"));

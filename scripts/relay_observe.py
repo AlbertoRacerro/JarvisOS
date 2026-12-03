@@ -398,10 +398,11 @@ def snapshot(root: Path, repo: Path, now: datetime, *, alive: Callable[[Path], b
                 else:
                     reason = "job_wait"
                 snap["state"], snap["reason"] = "waiting", reason
-                if snap["stop"] or snap["owner"] is False:
+                if snap["stop"]:
+                    snap["state"], snap["reason"] = "stopped", "maintainer_stop"
+                elif snap["owner"] is False:
                     snap["state"] = "stopped"
-                    if not snap["stop"]:
-                        snap["problems"].append("owner_down")
+                    snap["problems"].append("owner_down")
                 elif snap["owner"] is None:
                     snap["state"] = "unknown"
             else:
@@ -421,7 +422,9 @@ def snapshot(root: Path, repo: Path, now: datetime, *, alive: Callable[[Path], b
     snap["question"] = _latest(entries, ("question", "blocker"), mission.get("submitted_at"))
     if status in ("held", "waiting") and snap["owner"] is False and not snap["stop"]:
         snap["problems"].append("owner_down")  # nothing will resume the wait or pick up a release
-    if status == "held":
+    if snap["stop"]:
+        snap["state"], snap["reason"] = "stopped", "maintainer_stop"
+    elif status == "held":
         snap["state"], snap["reason"] = "held", (state.get("hold") or {}).get("reason")
     elif status == "waiting":
         snap["state"], snap["reason"] = "waiting", None
@@ -432,11 +435,9 @@ def snapshot(root: Path, repo: Path, now: datetime, *, alive: Callable[[Path], b
         elif any(isinstance(c, dict) and (until := rc.parse_ts(c.get("until"))) and until > now
                  for c in (state.get("cooldowns") or {}).values()):
             snap["wait_kind"] = "quota"
-    elif snap["stop"] or snap["owner"] is False:
-        snap["state"] = "stopped"
-        snap["reason"] = "maintainer_stop" if snap["stop"] else None
-        if not snap["stop"]:
-            snap["problems"].append("owner_down")
+    elif snap["owner"] is False:
+        snap["state"], snap["reason"] = "stopped", None
+        snap["problems"].append("owner_down")
     elif snap["owner"] is None:
         snap["state"] = "unknown"
     elif state.get("pending"):
@@ -445,8 +446,6 @@ def snapshot(root: Path, repo: Path, now: datetime, *, alive: Callable[[Path], b
         snap["state"] = "checkpointed"
     else:
         snap["state"] = "queued"
-    if snap["stop"]:
-        snap["state"], snap["reason"] = "stopped", "maintainer_stop"
     return snap
 
 
@@ -462,7 +461,7 @@ def incidents(snap: dict[str, Any], now: datetime) -> dict[str, str]:
     if snap["state"] == "held":
         found[f"held|{mission}|{reason}"] = "il lavoro è fermo in attesa di una tua verifica: scrivi a Claude in chat per decidere come proseguire"
     if snap.get("stop") and (since := rc.parse_ts(snap.get("stop_since"))) and now - since >= timedelta(minutes=30):
-        found[f"stopped|{rc.iso(since)}"] = "il supervisore è fermo perché hai premuto Ferma supervisore: premi Riprendi supervisore per annullare l'arresto e, se resta non attivo, scrivi a Claude in chat"
+        found[f"stopped|{rc.iso(since)}"] = "il supervisore è fermo perché hai premuto Ferma supervisore: premi Riavvia supervisore per farlo ripartire o Riprendi supervisore per annullare l'arresto"
     if snap["state"] == "paused" and not (reason == "coordinator_blocked" and snap.get("open_questions")):
         question = snap.get("question")
         found[f"paused|{reason}"] = (question if reason == "coordinator_blocked" and isinstance(question, str)
@@ -470,7 +469,7 @@ def incidents(snap: dict[str, Any], now: datetime) -> dict[str, str]:
                                         "c'è una domanda per te: rispondi a Claude in chat" if reason == "coordinator_blocked"
                                         else f"lo sviluppo è in pausa: {REASON_IT.get(reason, 'serve una tua verifica')}")
     if "owner_down" in snap["problems"]:
-        found[f"owner_down|{mission}"] = "il supervisore che porta avanti lo sviluppo non è attivo: scrivi a Claude in chat per riavviarlo"
+        found[f"owner_down|{mission}"] = "il supervisore che porta avanti lo sviluppo non è attivo: premi Riavvia supervisore in Coding → Runtime o scrivi a Claude in chat per riavviarlo"
     if snap["state"] == "waiting" and snap.get("wait_kind") != "jobs" and (since := rc.parse_ts(snap.get("waiting_since"))) and now - since >= WAIT_ALERT_AFTER:
         found[f"waiting|{mission}|{rc.iso(since)}"] = "il lavoro è in attesa da oltre sei ore: scrivi a Claude in chat"
     for problem in snap["problems"]:

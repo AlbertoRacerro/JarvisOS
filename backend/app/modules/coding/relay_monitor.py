@@ -4,18 +4,26 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal
 
+from app.modules.local_ai.runtime.host_start import check_receipt, write_service_control_request
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 MAX_PAYLOAD_BYTES = 512_000
 DELIVERED_SHOWN = 5
+MISSION_OWNER_UNIT = "jarvisos-mission-owner.service"
+START_REQUEST_FILE = "START_REQUEST"
+START_PENDING_TTL_SECONDS = 120
+START_OK_COOLDOWN_SECONDS = 15
 
 _observe: ModuleType | None = None
 
@@ -40,6 +48,97 @@ def observe() -> ModuleType:
 
 def control_root() -> Path:
     return Path(observe().rc.control_root())
+
+
+def hostops_spool() -> Path | None:
+    """Host-ops spool when configured or at the live control root, without touching live state in isolated tests."""
+    env_spool = os.environ.get("JARVISOS_HOSTOPS_SPOOL")
+    if env_spool is not None:
+        path = Path(env_spool)
+        return path if env_spool and path.is_dir() else None
+    root = control_root()
+    live_control = Path.home() / "jarvis-control" / "work" / "continuity"
+    default_spool = observe().rc.host_ops.Paths(Path.home()).spool
+    if root == live_control and default_spool.is_dir():
+        return default_spool
+    sibling = root.parent / "hostops"
+    return sibling if sibling.is_dir() else None
+
+
+def _pending_owner_start_in_spool(spool: Path) -> str | None:
+    requests_dir = spool / "requests"
+    if not requests_dir.is_dir():
+        return None
+    rc = observe().rc
+    try:
+        entries = sorted(requests_dir.iterdir())
+    except OSError:
+        return None
+    for path in entries:
+        if not rc.host_ops.REQUEST_NAME_RE.fullmatch(path.name):
+            continue
+        try:
+            if path.stat().st_size > 65_536:
+                continue
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        args = data.get("args")
+        if (
+            data.get("op") == "service.control"
+            and isinstance(args, dict)
+            and args.get("unit") == MISSION_OWNER_UNIT
+            and args.get("action") == "start"
+        ):
+            return str(data.get("id") or path.stem)
+    return None
+
+
+def _read_start_marker(root: Path) -> dict[str, Any] | None:
+    marker = root / START_REQUEST_FILE
+    if not marker.is_file():
+        return None
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _owner_start_state(root: Path, spool: Path | None, now: datetime) -> tuple[bool, str | None]:
+    if spool is not None and _pending_owner_start_in_spool(spool) is not None:
+        return True, None
+    marker = _read_start_marker(root)
+    if marker is None:
+        return False, None
+    req_id = marker.get("id")
+    req_at = observe().rc.parse_ts(marker.get("at"))
+    if spool is not None and isinstance(req_id, str):
+        receipt = check_receipt(spool, req_id)
+        if receipt is not None:
+            outcome, _ = receipt
+            if outcome == "ok":
+                if req_at is not None and 0 <= (now - req_at).total_seconds() < START_OK_COOLDOWN_SECONDS:
+                    return True, None
+                return False, None
+            if outcome in ("refused", "failed", "timeout", "cancelled"):
+                return False, outcome
+            return False, "failed"
+    if req_at is not None and 0 <= (now - req_at).total_seconds() < START_PENDING_TTL_SECONDS:
+        return True, None
+    return False, None
+
+
+def _acquire_control_lock(root: Path, wait: float = 2.0) -> Any:
+    lock = observe().rc.Lock(root / "control.lock")
+    deadline = time.monotonic() + wait
+    while not lock.acquire():
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.05)
+    return lock
 
 
 def relay_repo() -> Path:
@@ -92,7 +191,14 @@ def snapshot(now: datetime | None = None) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - any unreadable owner state is reported, never raised
         return {"state": "unknown", "reason": f"owner_state_unreadable:{type(exc).__name__}"}
     delivered = sorted(snap.get("delivered") or [], key=lambda d: d.get("at") or "")[-DELIVERED_SHOWN:]
-    return _checked({**snap, "delivered": delivered, "incidents": sorted(found)}, snapshot_paths=True)
+    start_pending, start_problem = (False, None) if snap.get("owner") is not False else _owner_start_state(
+        root, hostops_spool(), now
+    )
+    return _checked(
+        {**snap, "delivered": delivered, "incidents": sorted(found),
+         "start_pending": start_pending, "start_problem": start_problem},
+        snapshot_paths=True,
+    )
 
 
 def timeline(cursor: str | None, *, start: str = "turn", limit: int = 200) -> dict[str, Any]:
@@ -127,42 +233,94 @@ def control_supervisor(action: Literal["pause", "resume", "graceful_restart", "s
         return {"state": "refused", "reason": "action_invalid"}
     if action == "stop" and not confirm:
         return {"state": "refused", "reason": "confirmation_required"}
-    if action in ("graceful_restart", "stop"):
-        store = rc.Store(root)
-        store.root.mkdir(parents=True, exist_ok=True)
-        path = store.restart_path if action == "graceful_restart" else store.stop_path
-        path.write_text(rc.iso(now) or "")
-        event = "owner_restart_requested" if action == "graceful_restart" else "owner_stop_requested"
-        rc.missions_journal(root, {"event": event, "at": rc.iso(now), "source": "jarvis_ui"})
-    else:
-        lock = rc.roadmap_lock(root, wait=5.0)
-        if lock is None:
-            return {"state": "refused", "reason": "roadmap_busy"}
-        try:
-            road = rc.load_roadmap(root)
-            if road and road.get("corrupt"):
-                return {"state": "refused", "reason": "roadmap_corrupt"}
-            at = rc.iso(now)
-            if action == "pause":
-                if not road or not road.get("enabled"):
-                    return {"state": "refused", "reason": "roadmap_not_enabled"}
-                clean_note = note or "Paused from Jarvis UI"
-                road.update(paused="maintainer_stop", paused_at=at, note=clean_note)
-                rc.write_json_atomic(rc.roadmap_path(root), road)
-                rc.missions_journal(root, {"event": "roadmap_paused", "at": at, "reason": "maintainer_stop", "note": clean_note})
+    control_lock = _acquire_control_lock(root)
+    if control_lock is None:
+        return {"state": "refused", "reason": "control_busy"}
+    try:
+        if action == "stop":
+            store = rc.Store(root)
+            store.root.mkdir(parents=True, exist_ok=True)
+            store.stop_path.write_text(rc.iso(now) or "")
+            (root / START_REQUEST_FILE).unlink(missing_ok=True)
+            rc.missions_journal(root, {"event": "owner_stop_requested", "at": rc.iso(now), "source": "jarvis_ui"})
+        elif action == "graceful_restart":
+            alive = ro.owner_alive(root / "serve.lock")
+            if alive is None:
+                return {"state": "refused", "reason": "owner_liveness_unknown", "snapshot": snapshot(now=now)}
+            store = rc.Store(root)
+            store.root.mkdir(parents=True, exist_ok=True)
+            if alive is True:
+                if store.stop_path.exists():
+                    store.stop_path.unlink(missing_ok=True)
+                    rc.missions_journal(root, {"event": "owner_stop_cleared", "at": rc.iso(now), "source": "jarvis_ui"})
+                (root / START_REQUEST_FILE).unlink(missing_ok=True)
+                if not store.restart_path.exists():
+                    store.restart_path.write_text(rc.iso(now) or "")
+                    rc.missions_journal(
+                        root, {"event": "owner_restart_requested", "at": rc.iso(now), "source": "jarvis_ui"}
+                    )
             else:
-                stop_existed = (root / "STOP").exists()
-                (root / "STOP").unlink(missing_ok=True)
-                resumed_roadmap = False
-                if road and road.get("enabled") and road.get("paused") and not road.get("hostops_wait") and not road.get("job_wait"):
-                    road.update(paused=None, paused_at=None, no_progress=0)
+                spool = hostops_spool()
+                if spool is None:
+                    return {"state": "refused", "reason": "hostops_spool_unavailable", "snapshot": snapshot(now=now)}
+                start_pending, _ = _owner_start_state(root, spool, now)
+                if start_pending:
+                    return {"state": "refused", "reason": "start_already_requested", "snapshot": snapshot(now=now)}
+                stop_existed = store.stop_path.exists()
+                stop_content = store.stop_path.read_text(encoding="utf-8") if stop_existed else None
+                if stop_existed:
+                    store.stop_path.unlink(missing_ok=True)
+                store.restart_path.unlink(missing_ok=True)
+                try:
+                    req_id = write_service_control_request(
+                        spool, MISSION_OWNER_UNIT, "start", requester="jarvis_ui", now=now
+                    )
+                except OSError:
+                    if stop_existed and stop_content is not None:
+                        store.stop_path.write_text(stop_content, encoding="utf-8")
+                    return {"state": "refused", "reason": "hostops_spool_unavailable", "snapshot": snapshot(now=now)}
+                if stop_existed:
+                    rc.missions_journal(root, {"event": "owner_stop_cleared", "at": rc.iso(now), "source": "jarvis_ui"})
+                rc.write_json_atomic(root / START_REQUEST_FILE, {"id": req_id, "at": rc.iso(now)})
+                rc.missions_journal(
+                    root,
+                    {"event": "owner_start_requested", "at": rc.iso(now), "request_id": req_id, "source": "jarvis_ui"},
+                )
+                receipt = check_receipt(spool, req_id)
+                if receipt is not None and receipt[0] != "ok":
+                    reason = "hostops_request_refused" if receipt[0] == "refused" else "hostops_request_failed"
+                    return {"state": "refused", "reason": reason, "snapshot": snapshot(now=now)}
+        else:
+            lock = rc.roadmap_lock(root, wait=5.0)
+            if lock is None:
+                return {"state": "refused", "reason": "roadmap_busy"}
+            try:
+                road = rc.load_roadmap(root)
+                if road and road.get("corrupt"):
+                    return {"state": "refused", "reason": "roadmap_corrupt"}
+                at = rc.iso(now)
+                if action == "pause":
+                    if not road or not road.get("enabled"):
+                        return {"state": "refused", "reason": "roadmap_not_enabled"}
+                    clean_note = note or "Paused from Jarvis UI"
+                    road.update(paused="maintainer_stop", paused_at=at, note=clean_note)
                     rc.write_json_atomic(rc.roadmap_path(root), road)
-                    rc.missions_journal(root, {"event": "roadmap_started", "at": at, "authority": road.get("authority")})
-                    resumed_roadmap = True
-                if stop_existed and not resumed_roadmap:
-                    rc.missions_journal(root, {"event": "owner_stop_cleared", "at": at, "source": "jarvis_ui"})
-        finally:
-            lock.release()
+                    rc.missions_journal(root, {"event": "roadmap_paused", "at": at, "reason": "maintainer_stop", "note": clean_note})
+                else:
+                    stop_existed = (root / "STOP").exists()
+                    (root / "STOP").unlink(missing_ok=True)
+                    resumed_roadmap = False
+                    if road and road.get("enabled") and road.get("paused") and not road.get("hostops_wait") and not road.get("job_wait"):
+                        road.update(paused=None, paused_at=None, no_progress=0)
+                        rc.write_json_atomic(rc.roadmap_path(root), road)
+                        rc.missions_journal(root, {"event": "roadmap_started", "at": at, "authority": road.get("authority")})
+                        resumed_roadmap = True
+                    if stop_existed and not resumed_roadmap:
+                        rc.missions_journal(root, {"event": "owner_stop_cleared", "at": at, "source": "jarvis_ui"})
+            finally:
+                lock.release()
+    finally:
+        control_lock.release()
     return {"state": "ok", "action": action, "snapshot": snapshot(now=now)}
 
 

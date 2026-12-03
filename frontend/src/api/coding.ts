@@ -246,6 +246,8 @@ export type RelayMonitorSnapshot = Readonly<{
   stop?: boolean;
   stop_since?: string | null;
   restart?: boolean;
+  start_pending?: boolean;
+  start_problem?: string | null;
   wait_kind?: "network" | "quota" | "jobs";
   mission?: Readonly<{ id: string; task?: string; label?: string | null; agent?: string | null }> | null;
   turn?: Readonly<{ turn?: string; status?: string | null; at?: string | null; reason?: string | null; next_step?: string | null; running?: boolean }>;
