@@ -100,6 +100,8 @@ def test_execute_claude_cli_flags_cwd_and_env_stripping(monkeypatch: pytest.Monk
     monkeypatch.setattr(subprocess, "run", mock_run)
     monkeypatch.setenv("TEST_API_KEY", "secret-key-123")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", "/tmp/live-data-root")
+    monkeypatch.setenv("JARVISOS_VAULT_PATH", "/tmp/private-vault")
     monkeypatch.setenv("SAFE_ENV_VAR", "keep-me")
 
     out, state, err = execute_claude_cli("Calculate 40 + 2", "haiku", timeout=15.0)
@@ -114,7 +116,16 @@ def test_execute_claude_cli_flags_cwd_and_env_stripping(monkeypatch: pytest.Monk
     assert cmd[cmd.index("--model") + 1] == "haiku"
     assert "-m" not in cmd
     assert "--no-session-persistence" in cmd
+    assert "--restricted" in cmd
+    assert "--tools" in cmd
+    assert cmd[cmd.index("--tools") + 1] == ""
     assert "--strict-mcp-config" in cmd
+    assert "--mcp-config" not in cmd
+    assert "--setting-sources" in cmd
+    assert cmd[cmd.index("--setting-sources") + 1] == ""
+    assert "--disable-slash-commands" in cmd
+    assert "--permission-prompts" in cmd
+    assert cmd[cmd.index("--permission-prompts") + 1] == "none"
     assert "-p" in cmd
     assert cmd[-2:] == ["--", "Calculate 40 + 2"]
 
@@ -126,10 +137,12 @@ def test_execute_claude_cli_flags_cwd_and_env_stripping(monkeypatch: pytest.Monk
     assert isinstance(cwd, str)
     assert not cwd.startswith(str(_REPO_ROOT))
 
-    # Environment must have *_API_KEY stripped
+    # Environment must have *_API_KEY and JARVISOS_* stripped
     env = captured_kwargs["env"]
     assert "TEST_API_KEY" not in env
     assert "ANTHROPIC_API_KEY" not in env
+    assert "JARVISOS_DATA_ROOT" not in env
+    assert "JARVISOS_VAULT_PATH" not in env
     assert env.get("SAFE_ENV_VAR") == "keep-me"
 
 
