@@ -107,6 +107,28 @@ const init = spawnSync(python, ["-c", [
 });
 assert(init.status === 0, `isolated database initialization failed: ${init.stderr}`);
 
+const lockHolder = spawn(
+  python,
+  [
+    "-c",
+    "import fcntl, sys, time; f = open(sys.argv[1], 'w'); fcntl.flock(f, fcntl.LOCK_EX); print('LOCKED', flush=True); time.sleep(300)",
+    join(continuityDir, "serve.lock"),
+  ],
+  { stdio: ["ignore", "pipe", "ignore"] },
+);
+await new Promise((resolveReady, rejectReady) => {
+  let buf = "";
+  const onData = (chunk) => {
+    buf += chunk.toString();
+    if (buf.includes("LOCKED")) {
+      lockHolder.stdout.off("data", onData);
+      resolveReady();
+    }
+  };
+  lockHolder.stdout.on("data", onData);
+  lockHolder.once("exit", (code) => rejectReady(new Error(`lockHolder exited early with ${code}`)));
+});
+
 const log = openSync(join(evidence, "backend.log"), "w");
 const server = spawn(python, ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", String(port)], {
   cwd: backend,
@@ -167,6 +189,7 @@ try {
   const questions = monitor.getByRole("region", { name: "Open maintainer questions" });
   await controls.waitFor();
   await questions.waitFor();
+  await monitor.getByText("owner process alive").waitFor();
   await page.getByText("Ciclo 284 in corso").waitFor();
   await questions.getByText(/Quale modalità preferisci per il controllo supervisor\?/).waitFor();
   await shot("runtime-initial-active-and-question");
@@ -193,17 +216,19 @@ try {
   await shot("supervisor-resumed");
   summary.steps.push({ step: "resume_supervisor", status: "pass", paused_on_disk: resumedRoadmap.paused });
 
-  // 4. Verify network-wait label renders when roadmap is in network_wait, then restore active
-  await writeFile(
-    join(continuityDir, "roadmap.json"),
-    JSON.stringify({ ...resumedRoadmap, paused: "network_wait" }, null, 2) + "\n",
-  );
+  // 4. Verify network-wait label renders for active waiting mission with wait_kind=network (via intercepted GET)
+  const networkWaitRoute = async (route) => {
+    const resp = await route.fetch();
+    const json = await resp.json();
+    await route.fulfill({
+      response: resp,
+      json: { ...json, state: "waiting", wait_kind: "network" },
+    });
+  };
+  await page.route(/\/api\/coding\/relay-monitor\?/, networkWaitRoute);
   await monitor.getByText("in attesa della rete").waitFor();
   await shot("supervisor-network-wait");
-  await writeFile(
-    join(continuityDir, "roadmap.json"),
-    JSON.stringify({ ...resumedRoadmap, paused: null }, null, 2) + "\n",
-  );
+  await page.unroute(/\/api\/coding\/relay-monitor\?/, networkWaitRoute);
   await controls.getByText("Ciclo 284 in corso").waitFor();
   summary.steps.push({ step: "network_wait_label", status: "pass" });
 
@@ -230,11 +255,24 @@ try {
   await controls.getByText("Ciclo 284 in corso").waitFor();
   const stopExistsAfterResume = await access(join(continuityDir, "STOP")).then(() => true, () => false);
   assert(!stopExistsAfterResume, "STOP file should be cleared after resume");
-  const spoolRequests = await readdir(join(spoolDir, "requests"));
   summary.steps.push({
     step: "confirmed_stop_and_coherent_resume",
     status: "pass",
     stop_timestamp: stopText,
+  });
+
+  // 7. Stopped-owner restart: release serve.lock, verify owner_down in UI, click restart, and confirm 1 host-ops start request
+  lockHolder.kill("SIGTERM");
+  await monitor.getByText("owner process not running").waitFor();
+  await rm(join(continuityDir, "RESTART"), { force: true });
+  await restartBtn.click();
+  await controls.getByText("Avvio richiesto").waitFor();
+  const spoolRequests = await readdir(join(spoolDir, "requests"));
+  assert(spoolRequests.length === 1, `expected 1 host-ops start request in spool, got ${spoolRequests.length}`);
+  await shot("supervisor-stopped-owner-restart-spool");
+  summary.steps.push({
+    step: "stopped_owner_restart_enqueues_hostops_start",
+    status: "pass",
     spool_requests_count: spoolRequests.length,
   });
 
@@ -272,10 +310,11 @@ try {
 
   assert(summary.console_errors.length === 0, `console errors: ${JSON.stringify(summary.console_errors)}`);
   assert(summary.page_errors.length === 0, `page errors: ${JSON.stringify(summary.page_errors)}`);
-  summary.passed = summary.steps.length === 8 && summary.steps.every((s) => s.status === "pass");
+  summary.passed = summary.steps.length === 9 && summary.steps.every((s) => s.status === "pass");
   await context.close();
 } finally {
   await browser?.close();
+  if (lockHolder.exitCode === null) lockHolder.kill("SIGKILL");
   server.kill("SIGTERM");
   for (let i = 0; i < 20 && server.exitCode === null; i++) await delay(250);
   if (server.exitCode === null) server.kill("SIGKILL");
