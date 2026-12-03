@@ -839,7 +839,7 @@ class Supervisor:
         return []
 
     def stop_requested(self) -> bool:
-        return self.signalled or self.store.stop_path.exists()
+        return self.signalled or self.store.stop_path.exists() or self.store.restart_path.exists()
 
     def hold(self, reason: str, attempt: int | None = None, turn: str | None = None) -> str:
         """Refuse automatic continuation. `turn` names the turn whose evidence the maintainer must review; a

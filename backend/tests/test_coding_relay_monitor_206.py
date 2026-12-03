@@ -86,6 +86,21 @@ def get_page(cursor: str | None = None, **params: Any) -> dict[str, Any]:
     return response.json()
 
 
+def test_restart_and_confirmed_stop_controls(owner: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _ = owner
+    monkeypatch.setattr(relay_monitor, "snapshot", lambda **_kwargs: {"state": "idle"})
+    refused = relay_monitor.control_supervisor("stop")
+    assert refused == {"state": "refused", "reason": "confirmation_required"}
+    assert not (root / "STOP").exists() and not (root / "RESTART").exists()
+    restarted = relay_monitor.control_supervisor("graceful_restart")
+    assert restarted["state"] == "ok" and (root / "RESTART").exists()
+    assert not (root / "STOP").exists()
+    stopped = relay_monitor.control_supervisor("stop", confirm=True)
+    assert stopped["state"] == "ok" and (root / "STOP").exists()
+    events = [json.loads(line)["event"] for line in (root / "missions" / "journal.jsonl").read_text().splitlines()]
+    assert events == ["owner_restart_requested", "owner_stop_requested"]
+
+
 def test_cursor_paging_resumes_without_loss_or_repeat(owner: tuple[Path, Path]) -> None:
     root, repo = owner
     mission(root, M1)

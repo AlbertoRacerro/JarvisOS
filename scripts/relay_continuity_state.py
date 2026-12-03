@@ -176,6 +176,7 @@ class Store:
         self.state_path = root / "state.json"
         self.journal_path = root / "attempts.jsonl"
         self.stop_path = root / "STOP"
+        self.restart_path = root / "RESTART"
 
     def load(self) -> dict[str, Any]:
         if not self.state_path.exists():

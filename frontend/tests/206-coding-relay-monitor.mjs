@@ -29,7 +29,7 @@ const running = render({ snapshot: {
   turn: { turn: "turn-001", status: "continue", next_step: "wait for CI on #875" },
   problems: ["hostops_down"], incidents: [],
 } });
-for (const fragment of ['data-state="held"', ">Held<", "task check failed", "owner process alive", "m-20261022T125110Z-1fae56",
+for (const fragment of ['data-state="held"', ">fermo per una verifica<", "scrivi a Claude in chat", "owner process alive", "m-20261022T125110Z-1fae56",
   "task 1/1", "claude", "ciclo 7 della roadmap autonoma", "turn-001 · continue", "wait for CI on #875", "hostops down"]) {
   assert.ok(running.includes(fragment), `header is missing ${fragment}`);
 }
@@ -72,7 +72,20 @@ assert.ok(!/method:\s*"(POST|PUT|DELETE|PATCH)"/.test(panel) && !/#[a-f\d]{3,8}\
 console.log("206 coding relay monitor: PASS");
 
 const controls = render({ snapshot: { state: "paused", stop: false, roadmap: { enabled: true, cycle: 3, paused: "maintainer_stop" }, open_questions: [{ id: "L20261103151937-abcd", prompt: "Proceed?", options: [{ index: 1, label: "Yes", recommended: true, consequence: "Safe" }] }] }, onControl: () => {}, onAnswerQuestion: () => {}, otherDrafts: {} });
-for (const fragment of ["Supervisor controls", "Pause supervisor", "Resume supervisor", "Graceful restart", "Open maintainer questions", "Proceed?", "Yes (consigliata)", "Safe", "Altro"]) {
+for (const fragment of ["Controlli supervisore", "Metti in pausa", "Riprendi supervisore", "Riavvia supervisore", "Ferma supervisore", "Open maintainer questions", "Proceed?", "Yes (consigliata)", "Safe", "Altro"]) {
   assert.ok(controls.includes(fragment), `controls missing ${fragment}`);
 }
-assert.match(controls, /disabled=""[^>]*>Pause supervisor/);
+assert.match(controls, /disabled=""[^>]*>Metti in pausa/);
+for (const [wait_kind, label, next] of [["network", "in attesa della rete", "torna la rete"], ["quota", "in attesa della quota", "torna la quota"], ["jobs", "in attesa di lavori lunghi", "finiscono i lavori lunghi"]]) {
+  const view = render({ snapshot: { state: "waiting", wait_kind } });
+  assert.ok(view.includes(label) && view.includes(next));
+}
+assert.ok(render({ snapshot: { state: "stopped", stop: true } }).includes("fermato da te"));
+assert.ok(render({ snapshot: { state: "waiting", restart: true }, onControl: () => {} }).includes("riavvio richiesto"));
+assert.ok(panel.includes('role="alertdialog"') && panel.includes('onControl("stop")'));
+assert.ok(api.includes('action, confirm'));
+// A restart marker cannot restart an owner process that is not running: no false promise, button disabled.
+const deadOwner = render({ snapshot: { state: "stopped", owner: false, restart: true, roadmap: { enabled: true, cycle: 3, paused: null } }, onControl: () => {} });
+assert.ok(!deadOwner.includes("riavvio richiesto") && deadOwner.includes("scrivi a Claude in chat per riavviarlo"));
+assert.match(deadOwner, /disabled=""[^>]*>Riavvia supervisore/);
+assert.ok(render({ snapshot: { state: "stopped", stop: true } }).includes("annullare l&#x27;arresto") || render({ snapshot: { state: "stopped", stop: true } }).includes("annullare l'arresto"));

@@ -112,7 +112,8 @@ def timeline(cursor: str | None, *, start: str = "turn", limit: int = 200) -> di
     return _checked({"state": "ok", **page})
 
 
-def control_supervisor(action: Literal["pause", "resume", "graceful_restart"], note: str | None = None) -> dict[str, Any]:
+def control_supervisor(action: Literal["pause", "resume", "graceful_restart", "stop"], note: str | None = None,
+                       confirm: bool = False) -> dict[str, Any]:
     ro = observe()
     note = (note or "").strip()
     if len(note) > 240:
@@ -122,13 +123,17 @@ def control_supervisor(action: Literal["pause", "resume", "graceful_restart"], n
     rc, root, now = ro.rc, control_root(), datetime.now(UTC)
     if not root.is_dir():
         return {"state": "refused", "reason": "owner_state_missing"}
-    if action not in ("pause", "resume", "graceful_restart"):
+    if action not in ("pause", "resume", "graceful_restart", "stop"):
         return {"state": "refused", "reason": "action_invalid"}
-    if action == "graceful_restart":
+    if action == "stop" and not confirm:
+        return {"state": "refused", "reason": "confirmation_required"}
+    if action in ("graceful_restart", "stop"):
         store = rc.Store(root)
         store.root.mkdir(parents=True, exist_ok=True)
-        store.stop_path.write_text(rc.iso(now) or "")
-        rc.missions_journal(root, {"event": "owner_stop_requested", "at": rc.iso(now), "source": "jarvis_ui"})
+        path = store.restart_path if action == "graceful_restart" else store.stop_path
+        path.write_text(rc.iso(now) or "")
+        event = "owner_restart_requested" if action == "graceful_restart" else "owner_stop_requested"
+        rc.missions_journal(root, {"event": event, "at": rc.iso(now), "source": "jarvis_ui"})
     else:
         lock = rc.roadmap_lock(root, wait=5.0)
         if lock is None:

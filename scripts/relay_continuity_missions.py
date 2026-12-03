@@ -142,6 +142,7 @@ def missions_dir(root: Path) -> Path:
 def mission_store(root: Path, mission_id: str) -> Store:
     store = Store(missions_dir(root) / mission_id)
     store.stop_path = root / "STOP"  # one stop request stops the owner, whichever mission it executes
+    store.restart_path = root / "RESTART"
     return store
 
 

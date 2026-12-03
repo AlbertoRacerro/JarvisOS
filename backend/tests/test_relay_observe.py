@@ -120,6 +120,24 @@ def test_classification_covers_every_owner_state(tmp_path: Path) -> None:
     assert snap(root, repo)["state"] == "paused"
 
 
+def test_restart_wait_kinds_and_stopped_incident(tmp_path: Path) -> None:
+    root, repo = tmp_path / "c", tmp_path / "r"
+    mission(root, M1, ["Wait for a provider"])
+    store_state(root, M1, phase="waiting", waiting_since=rc.iso(T0), network_outage=True)
+    assert snap(root, repo)["wait_kind"] == "network"
+    store_state(root, M1, phase="waiting", waiting_since=rc.iso(T0),
+                cooldowns={"claude": {"until": rc.iso(T0 + timedelta(hours=2))}})
+    assert snap(root, repo)["wait_kind"] == "quota"
+    (root / "RESTART").write_text(rc.iso(T0))
+    assert snap(root, repo)["restart"] is True
+    (root / "STOP").write_text(rc.iso(T0))
+    young = snap(root, repo, now=T0 + timedelta(minutes=29))
+    assert young["stop_since"] == rc.iso(T0) and not any(k.startswith("stopped|") for k in ro.incidents(young, T0 + timedelta(minutes=29)))
+    old = snap(root, repo, now=T0 + timedelta(minutes=31))
+    assert old["state"] == "stopped"
+    assert "Riprendi supervisore per annullare" in next(v for k, v in ro.incidents(old, T0 + timedelta(minutes=31)).items() if k.startswith("stopped|"))
+
+
 def test_github_activity_is_never_liveness_and_corrupt_state_is_a_problem(tmp_path: Path) -> None:
     root, repo = tmp_path / "c", tmp_path / "r"
     mission(root, M1, ["Fix #866"])

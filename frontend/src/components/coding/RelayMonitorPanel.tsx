@@ -16,16 +16,16 @@ const PAGES_PER_POLL = 5;
 const ITEMS_KEPT = 600;
 
 const STATE_LABELS: Record<string, string> = {
-  running: "Running",
-  queued: "Queued",
-  checkpointed: "Checkpointed",
-  verified_complete: "Verified complete",
-  held: "Held",
-  paused: "Paused",
-  waiting: "Waiting",
-  idle: "Idle",
-  stopped: "Stopped",
-  unknown: "Unknown",
+  running: "in corso", queued: "in coda", checkpointed: "in corso",
+  verified_complete: "completato", held: "fermo per una verifica", paused: "in pausa",
+  waiting: "in attesa", idle: "in attesa", stopped: "supervisore non attivo", unknown: "sconosciuto",
+};
+const NEXT_STEPS: Record<string, string> = {
+  running: "prosegue fino al prossimo punto sicuro", queued: "inizia da solo quando arriva il suo turno",
+  checkpointed: "riprende dal punto salvato", verified_complete: "attende un nuovo lavoro",
+  held: "scrivi a Claude in chat per decidere come proseguire", paused: "premi Riprendi supervisore per continuare",
+  waiting: "riprende da solo quando può continuare", idle: "attende un nuovo lavoro",
+  stopped: "scrivi a Claude in chat per riavviarlo", unknown: "verifica lo stato del supervisore",
 };
 
 // The terminal marks (⏺, ⎿) are missing from common UI fonts; the browser shows the same kinds with plain glyphs.
@@ -55,22 +55,37 @@ export function RelayMonitorView({ snapshot, items, error, connected, timelineRe
   otherDrafts?: Readonly<Record<string, string>>;
   onOtherDraftChange?: (questionId: string, text: string) => void;
 }>) {
+  const [confirmStop, setConfirmStop] = useState(false);
   const state = snapshot?.state ?? "unknown";
+  const label = snapshot?.stop ? "fermato da te" : snapshot?.restart && snapshot?.owner !== false ? "riavvio richiesto" : state === "waiting"
+    ? snapshot?.wait_kind === "network" ? "in attesa della rete" : snapshot?.wait_kind === "quota" ? "in attesa della quota"
+      : snapshot?.wait_kind === "jobs" ? "in attesa di lavori lunghi" : "in attesa"
+    : STATE_LABELS[state] ?? "sconosciuto";
+  const nextStep = snapshot?.stop ? "premi Riprendi supervisore per annullare l'arresto; se poi resta non attivo, scrivi a Claude in chat"
+    : snapshot?.restart && snapshot?.owner !== false ? "si riavvia da solo al prossimo punto sicuro"
+    : state === "waiting" && snapshot?.wait_kind === "network" ? "riprende da solo quando torna la rete"
+    : state === "waiting" && snapshot?.wait_kind === "quota" ? "riprende da solo quando torna la quota"
+    : state === "waiting" && snapshot?.wait_kind === "jobs" ? "riprende da solo quando finiscono i lavori lunghi"
+    : NEXT_STEPS[state] ?? NEXT_STEPS.unknown;
   const mission = snapshot?.mission ?? null;
   const turn = snapshot?.turn ?? {};
   const alerts = [...(snapshot?.incidents ?? []), ...(snapshot?.problems ?? [])];
   return <section className="coding-control-section coding-relay-monitor" aria-label="Relay owner">
     <header>
       <h3>Relay owner</h3>
-      <span className="coding-state" data-state={state}>{STATE_LABELS[state] ?? words(state)}</span>
-      {snapshot?.reason ? <span>{words(snapshot.reason)}</span> : null}
+      <span className="coding-state" data-state={state}>{label}</span>
+      <span>{nextStep}</span>
       <span>{snapshot?.owner === true ? "owner process alive" : snapshot?.owner === false ? "owner process not running" : "owner liveness unknown"}{connected ? "" : " · reconnecting"}</span>
     </header>
-    {onControl ? <div className="coding-relay-controls" role="group" aria-label="Supervisor controls">
-      <span>{snapshot?.stop ? "Graceful stop requested" : snapshot?.roadmap?.paused ? `Paused (${words(snapshot.roadmap.paused)})` : snapshot?.roadmap?.enabled ? `Roadmap cycle ${snapshot.roadmap.cycle ?? "—"} · active` : "Roadmap unavailable or disabled"}</span>
-      <button type="button" disabled={busyAction != null || !snapshot?.roadmap?.enabled || snapshot.roadmap.paused === "maintainer_stop"} onClick={() => onControl("pause")}>Pause supervisor</button>
-      <button type="button" disabled={busyAction != null || (!snapshot?.roadmap?.paused && !snapshot?.stop)} onClick={() => onControl("resume")}>Resume supervisor</button>
-      <button type="button" disabled={busyAction != null || !snapshot || snapshot.stop === true} onClick={() => onControl("graceful_restart")}>Graceful restart</button>
+    {onControl ? <div className="coding-relay-controls" role="group" aria-label="Controlli supervisore">
+      <span>{snapshot?.stop ? "Arresto richiesto" : snapshot?.restart ? "Riavvio richiesto" : snapshot?.roadmap?.paused ? "In pausa" : snapshot?.roadmap?.enabled ? `Ciclo ${snapshot.roadmap.cycle ?? "—"} in corso` : "Piano non attivo"}</span>
+      <button type="button" disabled={busyAction != null || !snapshot?.roadmap?.enabled || snapshot.roadmap.paused === "maintainer_stop"} onClick={() => onControl("pause")}>Metti in pausa</button>
+      <button type="button" disabled={busyAction != null || (!snapshot?.roadmap?.paused && !snapshot?.stop)} onClick={() => onControl("resume")}>Riprendi supervisore</button>
+      <button type="button" disabled={busyAction != null || !snapshot || snapshot.stop === true || snapshot.restart === true || snapshot.owner === false} onClick={() => onControl("graceful_restart")}>Riavvia supervisore</button>
+      <button type="button" disabled={busyAction != null || !snapshot || snapshot.stop === true} onClick={() => setConfirmStop(true)}>Ferma supervisore</button>
+      {confirmStop ? <div role="alertdialog" aria-label="Conferma arresto"><p>Vuoi fermare il supervisore? Non ripartirà da solo.</p>
+        <button type="button" onClick={() => setConfirmStop(false)}>Annulla</button>
+        <button type="button" disabled={busyAction != null} onClick={() => { setConfirmStop(false); onControl("stop"); }}>Conferma arresto</button></div> : null}
       {actionFeedback ? <span role="status">{actionFeedback}</span> : null}
     </div> : null}
     {snapshot?.open_questions?.length ? <div className="coding-relay-questions" role="region" aria-label="Open maintainer questions">{snapshot.open_questions.map((question) => <div key={question.id}>
@@ -111,9 +126,9 @@ export default function RelayMonitorPanel() {
     try {
       const result = await call();
       if (result.snapshot) setSnapshot(result.snapshot);
-      setActionFeedback(result.state === "ok" ? "Done" : `Refused: ${words(result.reason ?? "unknown")}`);
-    } catch (cause) {
-      setActionFeedback(`Failed: ${cause instanceof CodingRequestError ? words(cause.code) : "unavailable"}`);
+      setActionFeedback(result.state === "ok" ? "Operazione richiesta" : "Operazione non riuscita");
+    } catch {
+      setActionFeedback("Operazione non riuscita");
     } finally { setBusyAction(null); }
   };
   const cursor = useRef<string | null>(null);
@@ -168,7 +183,7 @@ export default function RelayMonitorPanel() {
   }, []);
 
   return <RelayMonitorView snapshot={snapshot} items={items} error={error} connected={connected} timelineRef={timeline} busyAction={busyAction} actionFeedback={actionFeedback}
-    onControl={(action) => void runAction(action, () => controlRelaySupervisor(action))}
+    onControl={(action) => void runAction(action, () => controlRelaySupervisor(action, action === "stop"))}
     onAnswerQuestion={(id, answer) => void runAction(id, () => answerRelayQuestion(id, answer))}
     otherDrafts={otherDrafts} onOtherDraftChange={(id, text) => setOtherDrafts((drafts) => ({ ...drafts, [id]: text }))} />;
 }

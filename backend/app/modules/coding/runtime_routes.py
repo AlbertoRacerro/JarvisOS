@@ -521,8 +521,9 @@ def coding_suggest_modification(payload: CodingSuggestModificationRequest) -> di
 
 class RelayControlRequest(BaseModel):
     repository: str
-    action: Literal["pause", "resume", "graceful_restart"]
+    action: Literal["pause", "resume", "graceful_restart", "stop"]
     note: str | None = Field(default=None, max_length=240)
+    confirm: bool = False
 
 
 class RelayQuestionAnswerRequest(BaseModel):
@@ -535,7 +536,7 @@ class RelayQuestionAnswerRequest(BaseModel):
 @router.post("/relay-monitor/control")
 def relay_control(payload: RelayControlRequest):
     _require_runtime_repository(payload.repository)
-    return relay_monitor.control_supervisor(payload.action, note=payload.note)
+    return relay_monitor.control_supervisor(payload.action, note=payload.note, confirm=payload.confirm)
 
 
 @router.post("/relay-monitor/questions/answer")
