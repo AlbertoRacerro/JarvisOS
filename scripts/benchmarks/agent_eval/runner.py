@@ -338,18 +338,30 @@ def score_task(answer: str | None, flow_state: str, task: dict[str, Any],
 
 
 def execute_claude_cli(prompt: str, model: str, *, timeout: float) -> tuple[str, str, str | None]:
-    """Execute reference query via Claude CLI without paid API keys."""
+    """Execute reference query via Claude CLI without paid API keys or tools."""
     if _INJECTED_CLAUDE_RUNNER is not None:
         return _INJECTED_CLAUDE_RUNNER(prompt, model)
 
-    # Real Claude CLI invocation with sanitized environment
-    env = {k: v for k, v in os.environ.items() if not k.endswith("API_KEY")}
+    # Real Claude CLI invocation with sanitized environment and no built-in/MCP tools.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.endswith("API_KEY") and not k.startswith("JARVISOS_")
+    }
     cmd = [
         "claude",
         "--model",
         model,
         "--no-session-persistence",
+        "--restricted",
+        "--tools",
+        "",
         "--strict-mcp-config",
+        "--setting-sources",
+        "",
+        "--disable-slash-commands",
+        "--permission-prompts",
+        "none",
         "-p",
         "--",
         prompt,
