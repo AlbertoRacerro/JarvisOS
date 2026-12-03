@@ -34,7 +34,7 @@ AGENTS = ("claude", "neon", "argon", "agy_opus", "codex", "hydrogen")
 PREFERRED_AGENTS = ("claude", "neon", "argon", "agy_opus")
 NATIVE_AGENTS = ("neon", "argon", "agy_opus", "hydrogen")
 PREFERRED = "claude"
-OUTCOMES = ("success", "quota", "spend_limit", "transient", "auth", "crash", "unknown")
+OUTCOMES = ("success", "quota", "spend_limit", "transient", "auth", "model_invalid", "crash", "unknown")
 FAILURES = tuple(o for o in OUTCOMES if o != "success")
 EFFECT_ORDER = ("read_only", "local_write", "background", "external", "unknown")
 PHASES = ("idle", "running", "waiting", "held", "stopped")
@@ -110,6 +110,7 @@ class Limits:
     turn_wall: float = 3600.0  # seconds RelayAdapter.finish waits before terminating the process group
     native_turn_wall: float = 3690.0  # seconds outer limit for native turns: TURN_TIMEOUT + 30s subprocess grace + cleanup margin
     auth_probe_interval: float = 300.0  # seconds between periodic in-sandbox login probes for auth cooldown
+    model_invalid_cooldown: timedelta = timedelta(hours=6)  # spec 420: fixed per-agent cooldown for rejected model name
 
 
 def now_utc() -> datetime:

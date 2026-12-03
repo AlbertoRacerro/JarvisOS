@@ -42,8 +42,7 @@ FLASH_MODEL = "gemini-3.8-flash-low"
 ARGON_MODEL = "gemini-4-argon-low"
 # Spec 255: effort follows the task tier, so every family has an alias per effort the router may pick. The two base
 # aliases keep their env overrides; the others are fixed ids. agy Sonnet and Opus run on the 3p buckets.
-FIXED_MODELS = {"flash-medium": "gemini-3.8-flash-medium", "flash-high": "gemini-3.8-flash-high",
-                "hydrogen-low": "gemini-4-hydrogen-low", "hydrogen-medium": "gemini-4-hydrogen-medium",
+FIXED_MODELS = {"hydrogen-low": "gemini-4-hydrogen-low", "hydrogen-medium": "gemini-4-hydrogen-medium",
                 "hydrogen-high": "gemini-4-hydrogen-high",
                 "argon-medium": "gemini-4-argon-medium", "argon-high": "gemini-4-argon-high",
                 "agy-sonnet": "claude-sonnet-5-5-high", "agy-opus": "claude-opus-5-5-high"}
@@ -544,16 +543,19 @@ def _run(args: argparse.Namespace, result: dict[str, Any], evidence: Path, sandb
 def failure_class(status: str, reason: str | None, stderr: str) -> str | None:
     """Why a worker run did not succeed, so the coordinator never mistakes the harness for the model.
     harness / provider_quota: retry the same model (after the reset for quota); this is no capability verdict.
+    model_unavailable: this model name is not available on this account; route to another worker.
     policy: the run touched git metadata. model_or_unknown: judge the delivered diff before escalating."""
     if status == "succeeded":
         return None
     if reason == "git_metadata_modified":
         return "policy"
+    cause = relay_argon.harness_cause(relay_argon.native_error(stderr))
+    if (cause is not None and cause[1] == "model_invalid") or reason == "runner_model_invalid":
+        return "model_unavailable"
     if reason == "empty_result" or (reason or "").startswith(("permission_denied:", "stream_status_")):
         return "harness"
     if status == "timeout" or reason == "timeout" or (reason or "").startswith("spawn_failed"):
         return "harness"
-    cause = relay_argon.harness_cause(relay_argon.native_error(stderr))
     if cause is not None:
         return "provider_quota" if cause[0] == "quota" else "harness"
     if (reason or "").startswith("runner_"):
@@ -568,12 +570,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     if result.get("failure_class"):
         advice = {"harness": "retry the same model, never another provider for this; not a capability verdict",
                   "provider_quota": "retry the same model after its reset; not a capability verdict",
+                  "model_unavailable": "this model name is not available on this account: route to another worker",
                   "policy": "the run touched git metadata",
                   "model_or_unknown": "judge the delivered diff; a one-off slip gets one more try on the same model "
                                       "from the salvaged diff, and only a repeat escalates (salvaging again)"}
         print(f"failure_class: {result['failure_class']} ({advice[result['failure_class']]}); "
               f"diff_bytes: {result.get('diff_bytes', 0)}")
-        if result.get("conversation_id") and result["failure_class"] != "policy":
+        if result.get("conversation_id") and result["failure_class"] not in ("policy", "model_unavailable"):
             print(f"retry in the same conversation: --resume-conversation {result['conversation_id']}")
     return {"succeeded": 0, "refused": 2}.get(result["status"], 1)
 

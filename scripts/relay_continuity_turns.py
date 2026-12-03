@@ -1376,6 +1376,25 @@ def classify_argon_turn(turn_dir: Path, events: list[dict[str, Any]], bad: int,
             report.detail += "; harness: turn_time_limit"
         return report
 
+    # Spec 420: a turn whose only evidence is a rejected model name (no tool call, no effect, 0 turns,
+    # no unparseable JSON lines) classifies as `model_invalid` instead of hitting the output gate.
+    # If any tool call, effect, turn > 0, or corrupt JSON line is present, existing gate rules apply unchanged.
+    if cause is not None and cause[1] == "model_invalid":
+        only_rejection = (
+            bad == 0
+            and not calls
+            and all(e.get("event") in ("init", "result") for e in events)
+            and all((r.get("num_turns") or 0) == 0 and r.get("status") != "SUCCESS" for r in results)
+        )
+        if only_rejection:
+            report.outcome = "model_invalid"
+            report.harness_cause = "model_invalid"
+            report.detail = f"native {agent} rejected model name; runner: model_invalid"
+            report.bad_lines = 0
+            report.no_evidence = False
+            return report
+        cause = None
+
     valid_record = initialized and not report.bad_lines and bool(meta) and not report.no_evidence
     if cause is not None and cause[1] == "turn_time_limit" and not valid_record:
         cause = None

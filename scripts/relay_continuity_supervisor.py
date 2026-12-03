@@ -1119,6 +1119,9 @@ class Supervisor:
             return
         elif report.outcome == "spend_limit":
             until, source = None, "manual"
+        elif report.outcome == "model_invalid":
+            until = now + self.limits.model_invalid_cooldown
+            source = "model_invalid"
         elif report.outcome == "transient":
             # An outage: back off this agent briefly (the other one may still be reachable).
             strikes = counters.get(f"transient_{agent}", 0)
@@ -1142,6 +1145,11 @@ class Supervisor:
                                           "since": iso(now), "turn": report.turn_id}
         if report.outcome == "transient":
             self.host.log(f"{agent} transient failure; retry after {iso(until)}")
+            return
+        if report.outcome == "model_invalid":
+            self.notify("provider_model_invalid", dedupe_key=f"model_invalid|{agent}|{iso(until)}", agent=agent)
+            self.record("finding", f"relay-continuity: {agent} model_invalid; cooldown until "
+                                   f"{iso(until)} (source {source}).")
             return
         self.notify("provider_exhausted", dedupe_key=f"exhausted|{agent}|{iso(until)}", agent=agent,
                     outcome=report.outcome, reset_at=iso(until) or "manual", reset_source=source)
@@ -1423,7 +1431,7 @@ class Supervisor:
         retry_same = (not from_outage and report.outcome == "transient" and report.harness_cause in SAME_AGENT_CAUSES
                       and failed_agent not in cleared
                       and counters.get(f"transient_{failed_agent}", 0) < self.limits.same_agent_retries)
-        if not from_outage and not retry_same and report.outcome in ("quota", "spend_limit", "transient", "auth") and failed_agent not in cleared:
+        if not from_outage and not retry_same and report.outcome in ("quota", "spend_limit", "transient", "auth", "model_invalid") and failed_agent not in cleared:
             # A provider failure makes only that provider unavailable, until its reset or a backed-off retry.
             self.set_cooldown(failed_agent, report)
 
@@ -2174,7 +2182,7 @@ class Supervisor:
                 report.outcome = "unknown"
                 report.harness_cause = "turn_time_limit"
                 report.timed_out = True
-            elif report.outcome in ("success", "quota", "spend_limit", "auth", "transient"):
+            elif report.outcome in ("success", "quota", "spend_limit", "auth", "transient", "model_invalid"):
                 report.outcome = "crash"
             if diagnostics and diagnostics.strip() not in report.detail:
                 report.detail = f"{report.detail}; {diagnostics.strip()}" if report.detail else diagnostics.strip()

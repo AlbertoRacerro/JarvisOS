@@ -49,9 +49,9 @@ def test_tier_is_the_maximum_of_difficulty_and_risk() -> None:
 
 
 def test_models_table_is_declarative_with_effort_tiers() -> None:
-    assert [m.key for m in wr.MODELS] == ["luna", "flash", "hydrogen-low", "copilot-auto", "haiku",
-                                          "flash-medium", "hydrogen-medium", "argon-medium",
-                                          "terra", "sonnet", "flash-high", "hydrogen-high",
+    assert [m.key for m in wr.MODELS] == ["luna", "hydrogen-low", "copilot-auto", "haiku",
+                                          "hydrogen-medium", "argon-medium",
+                                          "terra", "sonnet", "hydrogen-high",
                                           "argon-high", "agy-sonnet", "agy-opus", "sol"]
     assert {m.kind for m in wr.MODELS} == {"codex", "agy", "copilot", "claude"}
     by_key = {m.key: m for m in wr.MODELS}
@@ -59,23 +59,23 @@ def test_models_table_is_declarative_with_effort_tiers() -> None:
     assert (by_key["sonnet"].model, by_key["sonnet"].pool, by_key["sonnet"].capability) == ("claude-sonnet-5-5", "claude", 2)
     assert wr.RESERVES == {"claude": 0.03, "codex": 0.05, "copilot": 0.05, "gemini": 0.05, "argon": 0.05, "agy3p": 0.05}
     assert all(1 <= m.capability <= 3 for m in wr.MODELS)
-    # spec 255: no brand bias; Flash and Argon at high effort take tier 3 until measured
+    # spec 255 / 420: no brand bias; Hydrogen and Argon at high effort take tier 3; dead flash rows removed
     assert {m.key: (m.pool, m.capability) for m in wr.MODELS if m.kind == "agy"} == {
-        "flash": ("gemini", 1), "hydrogen-low": ("gemini", 1),
-        "flash-medium": ("gemini", 2), "hydrogen-medium": ("gemini", 2),
-        "flash-high": ("gemini", 3), "hydrogen-high": ("gemini", 3),
+        "hydrogen-low": ("gemini", 1),
+        "hydrogen-medium": ("gemini", 2),
+        "hydrogen-high": ("gemini", 3),
         "argon-medium": ("argon", 2), "argon-high": ("argon", 3), "agy-sonnet": ("agy3p", 3), "agy-opus": ("agy3p", 3)}
     assert {wr.family(m) for m in wr.MODELS if m.pool == "agy3p"} == {"claude"}
 
 
 def test_cheapest_adequate_model_wins_by_smallest_surplus() -> None:
-    assert wr.decide("medium", "low", pools())["worker"] == "flash-medium"  # effort by task: medium, not high
-    assert wr.decide("high", "low", pools())["worker"] == "flash-high"
+    assert wr.decide("medium", "low", pools())["worker"] == "hydrogen-medium"  # effort by task: medium, not high
+    assert wr.decide("high", "low", pools())["worker"] == "hydrogen-high"
     low = wr.decide("low", "low", pools())
-    assert low["worker"] == "flash"  # equal surplus: the gemini family first
-    assert [a["worker"] for a in low["alternatives"]] == ["hydrogen-low", "luna", "haiku", "flash-medium",
+    assert low["worker"] == "hydrogen-low"  # equal surplus: the gemini family first
+    assert [a["worker"] for a in low["alternatives"]] == ["luna", "haiku",
                                                           "hydrogen-medium", "terra", "sonnet",
-                                                          "flash-high", "hydrogen-high", "sol"]
+                                                          "hydrogen-high", "sol"]
     no_gemini = pools(gemini=pool("gemini", 0.0))
     assert wr.decide("medium", "low", no_gemini)["worker"] == "terra"  # terra (cap 2) beats sol (cap 3)
     assert wr.decide("high", "low", no_gemini)["worker"] == "sol"
@@ -83,7 +83,7 @@ def test_cheapest_adequate_model_wins_by_smallest_surplus() -> None:
 
 def test_pool_priority_then_headroom_then_table_order_break_a_capability_tie() -> None:
     # gemini, codex, claude: the pool priority outranks headroom
-    assert wr.decide("low", "low", pools(gemini=pool("gemini", 0.15)))["worker"] == "flash"
+    assert wr.decide("low", "low", pools(gemini=pool("gemini", 0.15)))["worker"] == "hydrogen-low"
     assert wr.decide("low", "low", pools(gemini=pool("gemini", 0.04)))["worker"] == "luna"
     # other pools: quota that would expire unused first, then most headroom, then table order
     models = (wr.Model("a", "codex", "x", "p1", 1), wr.Model("b", "codex", "y", "p2", 1),
@@ -94,7 +94,7 @@ def test_pool_priority_then_headroom_then_table_order_break_a_capability_tie() -
 
 def test_pool_free_fraction_is_the_minimum_over_its_windows() -> None:
     decision = wr.decide("low", "low", pools(gemini=pool("gemini", 1.0, 0.30)))
-    assert decision["worker"] == "flash" and "luna" in [a["worker"] for a in decision["alternatives"]]
+    assert decision["worker"] == "hydrogen-low" and "luna" in [a["worker"] for a in decision["alternatives"]]
     assert wr.rank(1, pools(gemini=pool("gemini", 1.0, 0.30)))[0][0]["free"] == pytest.approx(0.30)  # the weekly window
     assert wr.decide("low", "low", pools(gemini=pool("gemini", 1.0, 0.04)))["worker"] == "luna"  # weekly under reserve
 
@@ -102,15 +102,15 @@ def test_pool_free_fraction_is_the_minimum_over_its_windows() -> None:
 def test_pool_below_the_reserve_is_skipped() -> None:
     near = wr.decide("low", "low", pools(gemini=pool("gemini", 1.0, 0.0499)))
     assert near["worker"] == "luna"
-    assert {"worker": "flash", "skipped": "below_reserve"}.items() <= next(s for s in near["skipped"] if s["worker"] == "flash").items()
-    assert wr.decide("low", "low", pools(gemini=pool("gemini", 0.05)))["worker"] == "flash"  # exactly 5% is allowed
+    assert {"worker": "hydrogen-low", "skipped": "below_reserve"}.items() <= next(s for s in near["skipped"] if s["worker"] == "hydrogen-low").items()
+    assert wr.decide("low", "low", pools(gemini=pool("gemini", 0.05)))["worker"] == "hydrogen-low"  # exactly 5% is allowed
 
 
 def test_unreadable_or_disabled_pool_fails_closed_for_that_pool_only() -> None:
     state = pools(gemini=wr.unreadable("gemini", "timeout"))
     low = wr.decide("low", "low", state)
-    assert low["worker"] == "luna" and "flash" not in [a["worker"] for a in low["alternatives"]]
-    assert next(s for s in low["skipped"] if s["worker"] == "flash")["skipped"] == "timeout"
+    assert low["worker"] == "luna" and "hydrogen-low" not in [a["worker"] for a in low["alternatives"]]
+    assert next(s for s in low["skipped"] if s["worker"] == "hydrogen-low")["skipped"] == "timeout"
     codex_down = pools(codex=wr.unreadable("codex", "no_reading"), gemini=wr.unreadable("gemini", "timeout"))
     assert wr.decide("medium", "low", codex_down)["worker"] == "sonnet"  # the claude pool still serves tier 2
     codex_down["claude"] = wr.unreadable("claude", "stale")
@@ -122,20 +122,19 @@ def test_unreadable_or_disabled_pool_fails_closed_for_that_pool_only() -> None:
 def test_no_worker_when_nothing_qualifies() -> None:
     decision = wr.decide("high", "medium", pools(codex=pool("codex", 0.04), gemini=pool("gemini", 0.04)))
     assert decision["status"] == "no_worker" and decision["reason"] == "no_worker"
-    assert [s["worker"] for s in decision["skipped"]] == ["flash-high", "hydrogen-high", "argon-high", "agy-sonnet", "agy-opus", "sol"]
+    assert [s["worker"] for s in decision["skipped"]] == ["hydrogen-high", "argon-high", "agy-sonnet", "agy-opus", "sol"]
     assert "worker" not in decision
 
 
-def test_flash_ranks_before_hydrogen_and_hydrogen_skipped_below_reserve() -> None:
-    for req_tier, flash_key, hydro_key in [
-        (1, "flash", "hydrogen-low"),
-        (2, "flash-medium", "hydrogen-medium"),
-        (3, "flash-high", "hydrogen-high"),
+def test_hydrogen_ranks_first_and_skipped_below_reserve() -> None:
+    for req_tier, hydro_key in [
+        (1, "hydrogen-low"),
+        (2, "hydrogen-medium"),
+        (3, "hydrogen-high"),
     ]:
         ranked, _ = wr.rank(req_tier, pools())
         workers = [e["worker"] for e in ranked]
-        assert flash_key in workers and hydro_key in workers
-        assert workers.index(flash_key) < workers.index(hydro_key)
+        assert workers[0] == hydro_key
 
     below = pools(gemini=pool("gemini", 0.04))
     for req_tier, hydro_key in [
@@ -157,8 +156,8 @@ def test_review_requirement_follows_risk() -> None:
 
 def test_launch_commands() -> None:
     assert wr.bare_command(next(m for m in wr.MODELS if m.key == "terra")) == 'codex exec --model gpt-6.1-terra --cd "$WORKTREE" - < "$TASK_FILE"'
-    assert wr.bare_command(next(m for m in wr.MODELS if m.key == "flash")) == (
-        'python3 scripts/agy_worker.py run --task-file "$TASK_FILE" --worktree "$WORKTREE" --model flash')
+    assert wr.bare_command(next(m for m in wr.MODELS if m.key == "hydrogen-low")) == (
+        'python3 scripts/agy_worker.py run --task-file "$TASK_FILE" --worktree "$WORKTREE" --model hydrogen-low')
     claude = wr.bare_command(next(m for m in wr.MODELS if m.key == "sonnet"))
     assert claude == ('cd "$WORKTREE" && claude -p --model claude-sonnet-5-5 --permission-mode acceptEdits '
                       '--permission-prompts none --output-format json < "$TASK_FILE"')
@@ -215,7 +214,7 @@ def test_summary_line_formatting() -> None:
     assert line.startswith("worker quota: codex 95% free (5h 100%) · gemini 99% free (5h 100%) · copilot unavailable "
                            "(no_reading) · claude 60% free (5h 60%) · argon unavailable (no_reading) · agy3p unavailable "
                            "(no_reading) — effort by task tier, gemini first, then quota expiring unused; tiers: luna t1, ")
-    assert "flash-high t3, hydrogen-high t3, argon-high t3, agy-sonnet t3, agy-opus t3, sol t3" in line
+    assert "hydrogen-high t3, argon-high t3, agy-sonnet t3, agy-opus t3, sol t3" in line
     degraded = wr.summary_line(pools(codex=pool("codex", 0.04), gemini=wr.unreadable("gemini", "timeout")))
     assert "codex 4% free (5h 4%) [below reserve]" in degraded and "gemini unavailable (timeout)" in degraded
     assert "\n" not in line
@@ -405,9 +404,9 @@ LOW_CODEX_GEMINI = {"codex": pool("codex", 0.04), "gemini": pool("gemini", 0.04)
 
 def test_gemini_first_then_quota_expiring_unused_at_equal_surplus() -> None:
     low = wr.decide("low", "low", pools(claude=pool("claude", 1.0), gemini=pool("gemini", 0.2)))
-    assert low["worker"] == "flash"  # the gemini family first, whatever the headroom elsewhere
+    assert low["worker"] == "hydrogen-low"  # the gemini family first, whatever the headroom elsewhere
     # no fixed claude-last order: with equal (unknown) resets, more free room ranks first
-    assert [a["worker"] for a in low["alternatives"]][:3] == ["hydrogen-low", "haiku", "luna"]
+    assert [a["worker"] for a in low["alternatives"]][:2] == ["haiku", "luna"]
     now = datetime.now(UTC)
     soon = wr.Pool("claude", {"5h": 0.9, "weekly": 0.4}, 0.4, resets={"weekly": now + timedelta(hours=6)})
     later = wr.Pool("codex", {"5h": 0.9, "weekly": 0.7}, 0.7, resets={"weekly": now + timedelta(days=6)})
@@ -576,7 +575,7 @@ def test_copilot_parse_entitlement_and_overage_boundaries() -> None:
 
 def test_copilot_routing_priority_and_fourth_column() -> None:
     available = pools(copilot=wr.Pool("copilot", {"monthly": 0.8}, 0.8))
-    assert wr.decide("low", "low", available)["worker"] == "flash"
+    assert wr.decide("low", "low", available)["worker"] == "hydrogen-low"
     available["gemini"] = wr.Pool("gemini", {"5h": 0.04, "weekly": 0.04}, 0.04)
     available["codex"] = wr.Pool("codex", {"5h": 0.6, "weekly": 0.6}, 0.6)
     assert wr.decide("low", "low", available)["worker"] == "copilot-auto"  # most free room among unknown resets
@@ -621,7 +620,7 @@ def test_monthly_pool_behind_pace_wins_among_qualifying_workers() -> None:
 
     ahead = pools(copilot=copilot(0.30))
     eligible, _ = wr.rank(1, ahead, now=now)
-    assert eligible[0]["worker"] == "flash"
+    assert eligible[0]["worker"] == "hydrogen-low"
     assert all("pacing" not in e for e in eligible)
     assert "pacing" not in wr.decide("low", "low", ahead, now=now)
 
@@ -712,14 +711,14 @@ def test_one_agy_reading_feeds_gemini_argon_and_3p_pools(monkeypatch: pytest.Mon
 def test_claude_codex_and_argon_out_still_route_every_tier() -> None:
     out = wr.Pool("argon", {"5h": 0.9, "weekly": 0.8, "argon-weekly": 0.0}, 0.0)
     state = pools(claude=pool("claude", 0.0), codex=pool("codex", 0.0), argon=out)
-    assert wr.decide("low", "low", state)["worker"] == "flash"
-    assert wr.decide("medium", "medium", state)["worker"] == "flash-medium"
-    assert wr.decide("medium", "high", state)["worker"] == "flash-high"
+    assert wr.decide("low", "low", state)["worker"] == "hydrogen-low"
+    assert wr.decide("medium", "medium", state)["worker"] == "hydrogen-medium"
+    assert wr.decide("medium", "high", state)["worker"] == "hydrogen-high"
     only_3p = {**state, "gemini": pool("gemini", 0.0), "agy3p": pool("agy3p", 0.6)}
     assert wr.decide("medium", "high", only_3p)["worker"] in ("agy-sonnet", "agy-opus")
     only_argon = {**state, "gemini": pool("gemini", 0.6), "argon": pool("argon", 0.6)}
     high = wr.decide("high", "high", only_argon)
-    assert high["worker"] == "flash-high" and [a["worker"] for a in high["alternatives"]][:2] == ["hydrogen-high", "argon-high"]
+    assert high["worker"] == "hydrogen-high" and [a["worker"] for a in high["alternatives"]][:1] == ["argon-high"]
     assert "--model argon-high" in wr.bare_command(next(m for m in wr.MODELS if m.key == "argon-high"))
 
 
@@ -734,12 +733,12 @@ def test_window_resetting_within_a_day_may_be_spent_down() -> None:
 
 def test_review_of_prefers_another_family_but_never_blocks() -> None:
     state = pools(agy3p=pool("agy3p", 0.6))
-    assert wr.decide("medium", "high", state)["worker"] == "flash-high"
+    assert wr.decide("medium", "high", state)["worker"] == "hydrogen-high"
     review = wr.decide("medium", "high", state, review_of="gemini")
     assert review["status"] == "ok" and wr.family(next(m for m in wr.MODELS if m.key == review["worker"])) != "gemini"
     gemini_only = pools(codex=pool("codex", 0.0), claude=pool("claude", 0.0), argon=pool("argon", 0.6))
     fallback = wr.decide("medium", "high", gemini_only, review_of="gemini")
-    assert fallback["status"] == "ok" and fallback["worker"] in ("flash-high", "argon-high")
+    assert fallback["status"] == "ok" and fallback["worker"] in ("hydrogen-high", "argon-high")
     assert wr.build_parser().parse_args(["pick", "--difficulty", "low", "--risk", "low", "--review-of", "claude"]).review_of == "claude"
 
 
@@ -749,7 +748,7 @@ def test_review_of_prefers_another_family_but_never_blocks() -> None:
 
 def test_spec_256_criterion_1_record_validation_and_append(tmp_path: Path) -> None:
     rf = tmp_path / "worker-outcomes.jsonl"
-    entry = wr.record(task="255-review", kind="review", worker="flash-medium", tier=2,
+    entry = wr.record(task="255-review", kind="review", worker="hydrogen-medium", tier=2,
                       ci_first_pass="pass", findings="0,1,0,0", rework_rounds=1,
                       escalated=False, salvage="salvaged", failure="none", coordinator_tokens=120,
                       record_file=rf)
@@ -758,8 +757,8 @@ def test_spec_256_criterion_1_record_validation_and_append(tmp_path: Path) -> No
     assert len(lines) == 1 and lines[0] == entry
     assert lines[0]["task"] == "255-review"
     assert lines[0]["kind"] == "review"
-    assert lines[0]["worker"] == "flash-medium"
-    assert lines[0]["model"] == "gemini-3.8-flash-medium"
+    assert lines[0]["worker"] == "hydrogen-medium"
+    assert lines[0]["model"] == "gemini-4-hydrogen-medium"
     assert lines[0]["tier"] == 2
     assert lines[0]["ci_first_pass"] == "pass"
     assert lines[0]["findings"] == {"P0": 0, "P1": 1, "P2": 0, "P3": 0}
@@ -777,24 +776,24 @@ def test_spec_256_criterion_1_record_validation_and_append(tmp_path: Path) -> No
     assert lines[1]["model"] == "gpt-6.1-terra"
 
     with pytest.raises(ValueError):
-        wr.record(task="t1", kind="magic", worker="flash", record_file=rf)
-    assert wr.main(["record", "--task", "t1", "--kind", "magic", "--worker", "flash", "--record-file", str(rf)]) != 0
+        wr.record(task="t1", kind="magic", worker="hydrogen-low", record_file=rf)
+    assert wr.main(["record", "--task", "t1", "--kind", "magic", "--worker", "hydrogen-low", "--record-file", str(rf)]) != 0
 
     with pytest.raises(ValueError):
-        wr.record(task="t1", kind="docs", worker="flash", failure="quantum", record_file=rf)
-    assert wr.main(["record", "--task", "t1", "--kind", "docs", "--worker", "flash", "--failure", "quantum", "--record-file", str(rf)]) != 0
+        wr.record(task="t1", kind="docs", worker="hydrogen-low", failure="quantum", record_file=rf)
+    assert wr.main(["record", "--task", "t1", "--kind", "docs", "--worker", "hydrogen-low", "--failure", "quantum", "--record-file", str(rf)]) != 0
 
     with pytest.raises(ValueError):
-        wr.record(task="t1", kind="docs", worker="flash", salvage="maybe", record_file=rf)
-    assert wr.main(["record", "--task", "t1", "--kind", "docs", "--worker", "flash", "--salvage", "maybe", "--record-file", str(rf)]) != 0
+        wr.record(task="t1", kind="docs", worker="hydrogen-low", salvage="maybe", record_file=rf)
+    assert wr.main(["record", "--task", "t1", "--kind", "docs", "--worker", "hydrogen-low", "--salvage", "maybe", "--record-file", str(rf)]) != 0
 
     with pytest.raises(ValueError):
-        wr.record(task="t1", kind="docs", worker="flash", salvage="restarted", reason=None, record_file=rf)
+        wr.record(task="t1", kind="docs", worker="hydrogen-low", salvage="restarted", reason=None, record_file=rf)
     with pytest.raises(ValueError):
-        wr.record(task="t1", kind="docs", worker="flash", salvage="restarted", reason="   ", record_file=rf)
-    assert wr.main(["record", "--task", "t1", "--kind", "docs", "--worker", "flash", "--salvage", "restarted", "--record-file", str(rf)]) != 0
+        wr.record(task="t1", kind="docs", worker="hydrogen-low", salvage="restarted", reason="   ", record_file=rf)
+    assert wr.main(["record", "--task", "t1", "--kind", "docs", "--worker", "hydrogen-low", "--salvage", "restarted", "--record-file", str(rf)]) != 0
 
-    res = wr.record(task="t1", kind="docs", worker="flash", salvage="restarted", reason="wrong approach", record_file=rf)
+    res = wr.record(task="t1", kind="docs", worker="hydrogen-low", salvage="restarted", reason="wrong approach", record_file=rf)
     assert res["salvage"] == "restarted" and res["reason"] == "wrong approach"
 
     with pytest.raises(ValueError):
@@ -805,7 +804,7 @@ def test_spec_256_criterion_1_record_validation_and_append(tmp_path: Path) -> No
 def test_spec_256_criterion_2_model_failure_escalates_away_from_gemini(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     rf = tmp_path / "worker-outcomes.jsonl"
-    wr.record(task="task-A", kind="feature", worker="flash-high", failure="model", record_file=rf)
+    wr.record(task="task-A", kind="feature", worker="hydrogen-high", failure="model", record_file=rf)
 
     outcomes = wr.load_records(rf)
     decision = wr.decide("high", "high", pools(), task="task-A", outcomes=outcomes)
@@ -813,7 +812,7 @@ def test_spec_256_criterion_2_model_failure_escalates_away_from_gemini(
     assert wr.family(next(m for m in wr.MODELS if m.key == decision["worker"])) != "gemini"
     for entry in [decision, *decision["alternatives"]]:
         assert wr.family(next(m for m in wr.MODELS if m.key == entry["worker"])) != "gemini"
-    assert next(s for s in decision["skipped"] if s["worker"] == "flash-high")["skipped"] == "escalated_from_family"
+    assert next(s for s in decision["skipped"] if s["worker"] == "hydrogen-high")["skipped"] == "escalated_from_family"
 
     gemini_only = pools(codex=pool("codex", 0.0), claude=pool("claude", 0.0), copilot=pool("copilot", 0.0))
     wait_decision = wr.decide("high", "high", gemini_only, task="task-A", outcomes=outcomes)
@@ -833,7 +832,7 @@ def test_spec_256_criterion_2_model_failure_escalates_away_from_gemini(
 
 def test_spec_256_criterion_3_harness_failure_leaves_pick_unchanged(tmp_path: Path) -> None:
     rf = tmp_path / "worker-outcomes.jsonl"
-    wr.record(task="task-B", kind="feature", worker="flash-high", failure="harness", record_file=rf)
+    wr.record(task="task-B", kind="feature", worker="hydrogen-high", failure="harness", record_file=rf)
 
     outcomes = wr.load_records(rf)
     baseline = wr.decide("high", "high", pools())
@@ -850,26 +849,25 @@ def test_spec_256_criterion_4_measured_inadequate_at_five_records(tmp_path: Path
                   findings="0,0,0,0", rework_rounds=0, record_file=rf)
 
     for i in range(2):
-        wr.record(task=f"flash-pass-{i}", kind="feature", worker="flash-medium", ci_first_pass="pass",
+        wr.record(task=f"hydro-pass-{i}", kind="feature", worker="hydrogen-medium", ci_first_pass="pass",
                   findings="0,1,0,0", rework_rounds=2, record_file=rf)
     for i in range(2):
-        wr.record(task=f"flash-fail-{i}", kind="feature", worker="flash-medium", ci_first_pass="fail",
+        wr.record(task=f"hydro-fail-{i}", kind="feature", worker="hydrogen-medium", ci_first_pass="fail",
                   findings="0,1,0,0", rework_rounds=2, record_file=rf)
 
     outcomes_4 = wr.load_records(rf)
     decision_4 = wr.decide("medium", "low", pools(), kind="feature", outcomes=outcomes_4)
-    assert decision_4["worker"] == "flash-medium"
-    assert not any(s["worker"] == "flash-medium" for s in decision_4["skipped"])
+    assert decision_4["worker"] == "hydrogen-medium"
+    assert not any(s["worker"] == "hydrogen-medium" for s in decision_4["skipped"])
 
-    wr.record(task="flash-fail-3", kind="feature", worker="flash-medium", ci_first_pass="fail",
+    wr.record(task="hydro-fail-3", kind="feature", worker="hydrogen-medium", ci_first_pass="fail",
               findings="0,1,0,0", rework_rounds=2, record_file=rf)
 
     outcomes_5 = wr.load_records(rf)
     decision_5 = wr.decide("medium", "low", pools(), kind="feature", outcomes=outcomes_5)
-    assert decision_5["worker"] == "hydrogen-medium"
-    assert "terra" in [a["worker"] for a in decision_5["alternatives"]]
-    skipped_fm = next(s for s in decision_5["skipped"] if s["worker"] == "flash-medium")
-    assert skipped_fm["skipped"] == "measured_inadequate"
+    assert decision_5["worker"] == "terra"
+    skipped_hm = next(s for s in decision_5["skipped"] if s["worker"] == "hydrogen-medium")
+    assert skipped_hm["skipped"] == "measured_inadequate"
 
 
 def test_spec_256_criterion_5_report_in_italian(
@@ -877,10 +875,10 @@ def test_spec_256_criterion_5_report_in_italian(
     rf = tmp_path / "worker-outcomes.jsonl"
     now = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
 
-    wr.record(task="t1", kind="feature", worker="flash-medium", ci_first_pass="pass",
+    wr.record(task="t1", kind="feature", worker="hydrogen-medium", ci_first_pass="pass",
               findings="0,0,0,0", rework_rounds=0, escalated=False, coordinator_tokens=150,
               record_file=rf, now=now - timedelta(days=1))
-    wr.record(task="t2", kind="fix", worker="flash-high", ci_first_pass="fail",
+    wr.record(task="t2", kind="fix", worker="hydrogen-high", ci_first_pass="fail",
               findings="0,1,0,0", rework_rounds=2, escalated=True, coordinator_tokens=300,
               record_file=rf, now=now - timedelta(days=2))
     wr.record(task="t3", kind="tests", worker="terra", ci_first_pass="pass",
@@ -888,8 +886,8 @@ def test_spec_256_criterion_5_report_in_italian(
               record_file=rf, now=now - timedelta(days=3))
 
     text = wr.report(days=7, record_file=rf, now=now)
-    assert "gemini-3.8-flash-medium" in text
-    assert "gemini-3.8-flash-high" in text
+    assert "gemini-4-hydrogen-medium" in text
+    assert "gemini-4-hydrogen-high" in text
     assert "gpt-6.1-terra" in text
     assert "compiti" in text
     assert "prima prova" in text
@@ -909,11 +907,11 @@ def test_spec_256_criterion_5_report_in_italian(
 def test_spec_256_review_records_without_a_first_pass_never_judge_a_model(tmp_path: Path) -> None:
     rf = tmp_path / "worker-outcomes.jsonl"
     for i in range(6):
-        wr.record(task=f"r{i}", kind="review", worker="flash-high", rework_rounds=3, record_file=rf)
+        wr.record(task=f"r{i}", kind="review", worker="hydrogen-high", rework_rounds=3, record_file=rf)
         wr.record(task=f"t{i}", kind="review", worker="terra", rework_rounds=0, record_file=rf)
     decision = wr.decide("medium", "high", pools(), kind="review", outcomes=wr.load_records(rf))
-    assert decision["worker"] == "flash-high"  # n/a first pass: no evidence for or against
-    wr.record(task="broken", kind="review", worker="flash-high", record_file=rf)
+    assert decision["worker"] == "hydrogen-high"  # n/a first pass: no evidence for or against
+    wr.record(task="broken", kind="review", worker="hydrogen-high", record_file=rf)
     with rf.open("a", encoding="utf-8") as handle:
         handle.write('{"model": "x", "at": "2099-01-01T00:00:00Z", "rework_rounds": "lots"}\nnot json\n')
     assert "Risparmio netto" in wr.report(record_file=rf, now=datetime(2099, 1, 2, tzinfo=UTC))
@@ -921,7 +919,7 @@ def test_spec_256_review_records_without_a_first_pass_never_judge_a_model(tmp_pa
 
 def test_spec_256_report_has_no_first_pass_rate_without_judged_records(tmp_path: Path) -> None:
     rf = tmp_path / "worker-outcomes.jsonl"
-    wr.record(task="r1", kind="review", worker="flash-high", rework_rounds=2, record_file=rf)
+    wr.record(task="r1", kind="review", worker="hydrogen-high", rework_rounds=2, record_file=rf)
     text = wr.report(record_file=rf)
     assert "prima prova n/d" in text and "rilavorazioni 2," in text
 
@@ -949,7 +947,7 @@ def test_record_with_evidence_and_spend_calculation(tmp_path: Path) -> None:
     }))
 
     rf = tmp_path / "worker-outcomes.jsonl"
-    entry = wr.record(task="t1", kind="feature", worker="flash-medium", evidence=[dir_a, dir_b], record_file=rf)
+    entry = wr.record(task="t1", kind="feature", worker="hydrogen-medium", evidence=[dir_a, dir_b], record_file=rf)
     assert "spend" in entry
     assert entry["spend"] == {
         "runs": 2,
@@ -980,7 +978,7 @@ def test_record_with_overlapped_run_adds_tokens_but_no_quota(tmp_path: Path) -> 
     }))
 
     rf = tmp_path / "worker-outcomes.jsonl"
-    entry = wr.record(task="t2", kind="feature", worker="flash-medium", evidence=[dir_a, dir_b], record_file=rf)
+    entry = wr.record(task="t2", kind="feature", worker="hydrogen-medium", evidence=[dir_a, dir_b], record_file=rf)
     assert entry["spend"] == {
         "runs": 2,
         "tokens": 800,
@@ -996,18 +994,23 @@ def test_record_missing_or_unreadable_result_refused(tmp_path: Path) -> None:
     missing = tmp_path / "missing_dir"
 
     with pytest.raises(ValueError, match="missing or unreadable"):
-        wr.record(task="t3", kind="feature", worker="flash-medium", evidence=[missing], record_file=rf)
+        wr.record(task="t3", kind="feature", worker="hydrogen-medium", evidence=[missing], record_file=rf)
     assert not rf.exists()
 
-    ret = wr.main(["record", "--task", "t3", "--kind", "feature", "--worker", "flash-medium",
+    ret = wr.main(["record", "--task", "t3", "--kind", "feature", "--worker", "hydrogen-medium",
                    "--evidence", str(missing), "--record-file", str(rf)])
     assert ret == 2
     assert not rf.exists()
 
 
-def test_measured_ordering_hydrogen_medium_cheaper_than_flash_medium_ranks_first() -> None:
-    records_flash_5 = [
-        {"task": f"f{i}", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+def test_measured_ordering_cheaper_same_pool_candidate_ranks_first() -> None:
+    same_pool_models = (
+        wr.Model("peer-medium", "agy", "gemini-peer-medium", "gemini", 2),
+        wr.Model("hydrogen-medium", "agy", "gemini-4-hydrogen-medium", "gemini", 2),
+        wr.Model("terra", "codex", "gpt-6.1-terra", "codex", 2),
+    )
+    records_peer_5 = [
+        {"task": f"p{i}", "kind": "feature", "worker": "peer-medium", "model": "gemini-peer-medium",
          "failure": "none", "spend": {"runs": 1, "tokens": 1000, "quota": 0.03, "quota_runs": 1, "overlap_runs": 0}}
         for i in range(5)
     ]
@@ -1018,30 +1021,34 @@ def test_measured_ordering_hydrogen_medium_cheaper_than_flash_medium_ranks_first
     ]
 
     # With 5 records for both: hydrogen-medium is cheaper and measured -> ranked first (with or without explicit kind)
-    ranked, _ = wr.rank(2, pools(), kind="feature", outcomes=records_flash_5 + records_hydrogen_5)
+    ranked, _ = wr.rank(2, pools(), models=same_pool_models, kind="feature", outcomes=records_peer_5 + records_hydrogen_5)
     assert ranked[0]["worker"] == "hydrogen-medium"
     assert ranked[0]["measured_cost"] == pytest.approx(0.015)
     assert ranked[0]["record_count"] == 5
-    assert ranked[1]["worker"] == "flash-medium"
+    assert ranked[1]["worker"] == "peer-medium"
     assert ranked[1]["measured_cost"] == pytest.approx(0.03)
     assert ranked[1]["record_count"] == 5
 
-    ranked_no_kind, _ = wr.rank(2, pools(), kind=None, outcomes=records_flash_5 + records_hydrogen_5)
+    ranked_no_kind, _ = wr.rank(2, pools(), models=same_pool_models, kind=None, outcomes=records_peer_5 + records_hydrogen_5)
     assert ranked_no_kind[0]["worker"] == "hydrogen-medium"
-    assert ranked_no_kind[1]["worker"] == "flash-medium"
+    assert ranked_no_kind[1]["worker"] == "peer-medium"
 
-    # With 4 records for hydrogen: unmeasured -> today's order (flash-medium first)
-    ranked_4, _ = wr.rank(2, pools(), kind="feature", outcomes=records_flash_5 + records_hydrogen_5[:4])
-    assert ranked_4[0]["worker"] == "flash-medium"
+    # With 4 records for hydrogen: unmeasured -> table order (peer-medium first)
+    ranked_4, _ = wr.rank(2, pools(), models=same_pool_models, kind="feature", outcomes=records_peer_5 + records_hydrogen_5[:4])
+    assert ranked_4[0]["worker"] == "peer-medium"
     assert ranked_4[1]["worker"] == "hydrogen-medium"
 
-    # With 4 records for flash: unmeasured -> today's order (flash-medium first)
-    ranked_flash_4, _ = wr.rank(2, pools(), kind="feature", outcomes=records_flash_5[:4] + records_hydrogen_5)
-    assert ranked_flash_4[0]["worker"] == "flash-medium"
-    assert ranked_flash_4[1]["worker"] == "hydrogen-medium"
+    # With 4 records for peer: unmeasured -> table order (peer-medium first)
+    ranked_peer_4, _ = wr.rank(2, pools(), models=same_pool_models, kind="feature", outcomes=records_peer_5[:4] + records_hydrogen_5)
+    assert ranked_peer_4[0]["worker"] == "peer-medium"
+    assert ranked_peer_4[1]["worker"] == "hydrogen-medium"
 
 
 def test_model_with_three_accepted_and_three_model_failures_has_infinite_median() -> None:
+    same_pool_models = (
+        wr.Model("peer-medium", "agy", "gemini-peer-medium", "gemini", 2),
+        wr.Model("hydrogen-medium", "agy", "gemini-4-hydrogen-medium", "gemini", 2),
+    )
     records = [
         {"task": f"h{i}", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
          "failure": "none", "spend": {"runs": 1, "tokens": 500, "quota": 0.01, "quota_runs": 1, "overlap_runs": 0}}
@@ -1051,7 +1058,7 @@ def test_model_with_three_accepted_and_three_model_failures_has_infinite_median(
          "failure": "model", "spend": {"runs": 1, "tokens": 500, "quota": 0.01, "quota_runs": 1, "overlap_runs": 0}}
         for i in range(3)
     ] + [
-        {"task": f"f{i}", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+        {"task": f"p{i}", "kind": "feature", "worker": "peer-medium", "model": "gemini-peer-medium",
          "failure": "none", "spend": {"runs": 1, "tokens": 1000, "quota": 0.05, "quota_runs": 1, "overlap_runs": 0}}
         for i in range(5)
     ]
@@ -1062,41 +1069,41 @@ def test_model_with_three_accepted_and_three_model_failures_has_infinite_median(
     assert h_count == 6
     assert h_cost == math.inf
 
-    ranked, _ = wr.rank(2, pools(), kind="feature", outcomes=records)
-    # Measured flash-medium with finite median ranks BEFORE infinite-median hydrogen-medium
+    ranked, _ = wr.rank(2, pools(), models=same_pool_models, kind="feature", outcomes=records)
+    # Measured peer-medium with finite median ranks BEFORE infinite-median hydrogen-medium
     workers = [r["worker"] for r in ranked]
-    assert workers.index("flash-medium") < workers.index("hydrogen-medium")
+    assert workers.index("peer-medium") < workers.index("hydrogen-medium")
 
 
 def test_candidates_in_different_pools_never_reordered_by_measured_cost() -> None:
-    # terra is codex pool, flash-medium is gemini pool
+    # terra is codex pool, hydrogen-medium is gemini pool
     records_terra = [
         {"task": f"t{i}", "kind": "feature", "worker": "terra", "model": "gpt-6.1-terra",
          "failure": "none", "spend": {"runs": 1, "tokens": 1000, "quota": 0.001, "quota_runs": 1, "overlap_runs": 0}}
         for i in range(5)
     ]
-    records_flash = [
-        {"task": f"f{i}", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+    records_hydro = [
+        {"task": f"h{i}", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
          "failure": "none", "spend": {"runs": 1, "tokens": 1000, "quota": 0.05, "quota_runs": 1, "overlap_runs": 0}}
         for i in range(5)
     ]
-    ranked, _ = wr.rank(2, pools(), kind="feature", outcomes=records_terra + records_flash)
+    ranked, _ = wr.rank(2, pools(), kind="feature", outcomes=records_terra + records_hydro)
     workers = [r["worker"] for r in ranked]
     # gemini pool candidate still comes before codex pool candidate despite higher measured cost
-    assert workers.index("flash-medium") < workers.index("terra")
+    assert workers.index("hydrogen-medium") < workers.index("terra")
 
 
 def test_measured_candidate_never_jumps_review_of_split() -> None:
     # review_of="gemini": gemini candidates have same=1, codex terra has same=0
-    records_flash = [
-        {"task": f"f{i}", "kind": "review", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+    records_hydro = [
+        {"task": f"h{i}", "kind": "review", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
          "failure": "none", "spend": {"runs": 1, "tokens": 1000, "quota": 0.001, "quota_runs": 1, "overlap_runs": 0}}
         for i in range(5)
     ]
-    ranked, _ = wr.rank(2, pools(), review_of="gemini", kind="review", outcomes=records_flash)
-    # terra (different family than gemini) comes before flash-medium despite flash being measured cheaper
+    ranked, _ = wr.rank(2, pools(), review_of="gemini", kind="review", outcomes=records_hydro)
+    # terra (different family than gemini) comes before hydrogen-medium despite hydrogen being measured cheaper
     workers = [r["worker"] for r in ranked]
-    assert workers.index("terra") < workers.index("flash-medium")
+    assert workers.index("terra") < workers.index("hydrogen-medium")
 
 
 def test_model_cost_deleted() -> None:
@@ -1120,15 +1127,10 @@ def test_render_shows_measured_cost_and_record_count() -> None:
         {"task": f"h{i}", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
          "failure": "none", "spend": {"runs": 1, "tokens": 1000, "quota": 0.015, "quota_runs": 1, "overlap_runs": 0}}
         for i in range(5)
-    ] + [
-        {"task": f"f{i}", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
-         "failure": "none", "spend": {"runs": 1, "tokens": 1000, "quota": 0.03, "quota_runs": 1, "overlap_runs": 0}}
-        for i in range(5)
     ]
     decision = wr.decide("medium", "low", pools(), kind="feature", outcomes=records)
     text = wr.render(decision)
     assert "worker: hydrogen-medium (gemini-4-hydrogen-medium, pool gemini, cost 0.015, 5 records)" in text
-    assert "flash-medium (gemini 99% free, cost 0.03, 5 records)" in text
     assert "terra (codex 95% free, cost unmeasured, 0 records)" in text
 
 
@@ -1145,29 +1147,29 @@ def test_duplicate_evidence_paths_refused(tmp_path: Path) -> None:
 
     # Passing same dir twice
     with pytest.raises(ValueError, match="duplicate evidence path"):
-        wr.record(task="t_dup", kind="feature", worker="flash-medium", evidence=[dir_a, dir_a], record_file=rf)
+        wr.record(task="t_dup", kind="feature", worker="hydrogen-medium", evidence=[dir_a, dir_a], record_file=rf)
     assert not rf.exists()
 
     # Passing dir and its result.json
     with pytest.raises(ValueError, match="duplicate evidence path"):
-        wr.record(task="t_dup2", kind="feature", worker="flash-medium", evidence=[dir_a, dir_a / "result.json"], record_file=rf)
+        wr.record(task="t_dup2", kind="feature", worker="hydrogen-medium", evidence=[dir_a, dir_a / "result.json"], record_file=rf)
     assert not rf.exists()
 
     # CLI rejection with code 2
-    ret = wr.main(["record", "--task", "t_dup3", "--kind", "feature", "--worker", "flash-medium",
+    ret = wr.main(["record", "--task", "t_dup3", "--kind", "feature", "--worker", "hydrogen-medium",
                    "--evidence", str(dir_a), "--evidence", str(dir_a), "--record-file", str(rf)])
     assert ret == 2
     assert not rf.exists()
 
 
 def test_harness_failure_excluded_from_candidate_measured_cost() -> None:
-    model = next(m for m in wr.MODELS if m.key == "flash-medium")
+    model = next(m for m in wr.MODELS if m.key == "hydrogen-medium")
     records = [
-        {"task": f"f{i}", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+        {"task": f"f{i}", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
          "failure": "none", "spend": {"runs": 1, "tokens": 1000, "quota": 0.02, "quota_runs": 1, "overlap_runs": 0}}
         for i in range(4)
     ] + [
-        {"task": "harn_fail", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+        {"task": "harn_fail", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
          "failure": "harness", "spend": {"runs": 1, "tokens": 99999, "quota": 0.50, "quota_runs": 1, "overlap_runs": 0}}
     ]
     # 4 normal + 1 harness failure: harness failure is excluded, so count is 4 (< 5 -> unmeasured)
@@ -1177,7 +1179,7 @@ def test_harness_failure_excluded_from_candidate_measured_cost() -> None:
 
     # Add 5th normal record: measured cost computed from 5 normal records, harness record excluded
     records.append(
-        {"task": "f4", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+        {"task": "f4", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
          "failure": "none", "spend": {"runs": 1, "tokens": 1000, "quota": 0.02, "quota_runs": 1, "overlap_runs": 0}}
     )
     cost, count = wr.candidate_measured_cost(model, "feature", records)
@@ -1203,7 +1205,7 @@ def test_cli_record_multiple_evidence(tmp_path: Path) -> None:
         "overlap": False,
     }))
     rf = tmp_path / "worker-outcomes.jsonl"
-    ret = wr.main(["record", "--task", "t-multi", "--kind", "feature", "--worker", "flash-medium",
+    ret = wr.main(["record", "--task", "t-multi", "--kind", "feature", "--worker", "hydrogen-medium",
                    "--evidence", str(dir_a), "--evidence", str(dir_b), "--record-file", str(rf)])
     assert ret == 0
     records = wr.load_records(rf)
@@ -1218,14 +1220,14 @@ def test_cli_record_multiple_evidence(tmp_path: Path) -> None:
 
 
 def test_escalated_records_yield_infinite_cost() -> None:
-    model = next(m for m in wr.MODELS if m.key == "flash-medium")
+    model = next(m for m in wr.MODELS if m.key == "hydrogen-medium")
     records = [
-        {"task": f"f{i}", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+        {"task": f"f{i}", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
          "failure": "none", "escalated": False,
          "spend": {"runs": 1, "tokens": 1000, "quota": 0.02, "quota_runs": 1, "overlap_runs": 0}}
         for i in range(2)
     ] + [
-        {"task": f"esc{i}", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+        {"task": f"esc{i}", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
          "failure": "none", "escalated": True,
          "spend": {"runs": 1, "tokens": 1000, "quota": 0.02, "quota_runs": 1, "overlap_runs": 0}}
         for i in range(3)
@@ -1247,7 +1249,7 @@ def test_quota_reset_boundary_does_not_increment_quota_runs(tmp_path: Path) -> N
         "overlap": False,
     }))
     rf = tmp_path / "worker-outcomes.jsonl"
-    entry = wr.record(task="t_reset", kind="feature", worker="flash-medium",
+    entry = wr.record(task="t_reset", kind="feature", worker="hydrogen-medium",
                       evidence=[dir_reset], record_file=rf)
     assert entry["spend"]["runs"] == 1
     assert entry["spend"]["quota"] == 0.0
@@ -1255,22 +1257,22 @@ def test_quota_reset_boundary_does_not_increment_quota_runs(tmp_path: Path) -> N
     assert wr._is_clean_spend(entry["spend"]) is False
 
     # In candidate_measured_cost without any clean run to provide a ratio, this record has no cost
-    model = next(m for m in wr.MODELS if m.key == "flash-medium")
+    model = next(m for m in wr.MODELS if m.key == "hydrogen-medium")
     cost, count = wr.candidate_measured_cost(model, "feature", [entry])
     assert count == 0
     assert cost is None
 
 
 def test_non_clean_run_with_zero_tokens_not_costed_zero() -> None:
-    model = next(m for m in wr.MODELS if m.key == "flash-medium")
+    model = next(m for m in wr.MODELS if m.key == "hydrogen-medium")
     clean_record = {
-        "task": "c1", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+        "task": "c1", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
         "failure": "none",
         "spend": {"runs": 1, "tokens": 1000, "quota": 0.05, "quota_runs": 1, "overlap_runs": 0},
     }
     # Non-clean run with 0 tokens (e.g. usage missing/null)
     non_clean_zero_tokens = {
-        "task": "nc1", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+        "task": "nc1", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
         "failure": "none",
         "spend": {"runs": 1, "tokens": 0, "quota": 0.0, "quota_runs": 0, "overlap_runs": 1},
     }
@@ -1298,17 +1300,17 @@ def test_mixed_clean_and_overlapped_record_contributes_clean_ratio(tmp_path: Pat
         "overlap": True,
     }))
     rf = tmp_path / "worker-outcomes.jsonl"
-    mixed = wr.record(task="t_mixed", kind="feature", worker="flash-medium",
+    mixed = wr.record(task="t_mixed", kind="feature", worker="hydrogen-medium",
                       evidence=[dir_clean, dir_ov], record_file=rf)
     # Only the mixed record provides a clean run (0.02 quota / 500 clean_tokens = 0.00004 ratio).
     # Its total tokens (800) * 0.00004 = 0.032 cost.
     # Add 4 overlapped-only records of 500 tokens each -> cost = 500 * 0.00004 = 0.02 each.
     ov_records = [
-        {"task": f"ov{i}", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+        {"task": f"ov{i}", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
          "failure": "none", "spend": {"runs": 1, "tokens": 500, "quota": 0.0, "quota_runs": 0, "overlap_runs": 1}}
         for i in range(4)
     ]
-    model = next(m for m in wr.MODELS if m.key == "flash-medium")
+    model = next(m for m in wr.MODELS if m.key == "hydrogen-medium")
     cost, count = wr.candidate_measured_cost(model, "feature", [mixed, *ov_records])
     assert count == 5
     assert cost == pytest.approx(0.02)
@@ -1338,16 +1340,16 @@ def test_clean_harness_failure_record_contributes_to_quota_per_token_ratio() -> 
     # A harness-failure record is not itself costed in c_records, but its clean run contributes to the model's
     # quota-per-token ratio across all records with spend.
     harness_clean = {
-        "task": "h_clean", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+        "task": "h_clean", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
         "failure": "harness",
         "spend": {"runs": 1, "tokens": 1000, "quota": 0.05, "quota_runs": 1, "overlap_runs": 0},
     }
     overlapped_records = [
-        {"task": f"ov{i}", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+        {"task": f"ov{i}", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
          "failure": "none", "spend": {"runs": 1, "tokens": 600, "quota": 0.0, "quota_runs": 0, "overlap_runs": 1}}
         for i in range(5)
     ]
-    model = next(m for m in wr.MODELS if m.key == "flash-medium")
+    model = next(m for m in wr.MODELS if m.key == "hydrogen-medium")
     cost, count = wr.candidate_measured_cost(model, "feature", [harness_clean, *overlapped_records])
     assert count == 5
     assert cost == pytest.approx(600 * (0.05 / 1000))
@@ -1358,11 +1360,11 @@ def test_pick_json_with_infinite_measured_cost_is_strict_rfc8259_json(
 ) -> None:
     rf = tmp_path / "worker-outcomes.jsonl"
     entries = [
-        {"task": f"f{i}", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+        {"task": f"f{i}", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
          "failure": "none", "spend": {"runs": 1, "tokens": 1000, "quota": 0.01, "quota_runs": 1, "overlap_runs": 0}}
         for i in range(2)
     ] + [
-        {"task": f"fm{i}", "kind": "feature", "worker": "flash-medium", "model": "gemini-3.8-flash-medium",
+        {"task": f"fm{i}", "kind": "feature", "worker": "hydrogen-medium", "model": "gemini-4-hydrogen-medium",
          "failure": "model", "spend": {"runs": 1, "tokens": 1000, "quota": 0.01, "quota_runs": 1, "overlap_runs": 0}}
         for i in range(3)
     ]
@@ -1373,7 +1375,7 @@ def test_pick_json_with_infinite_measured_cost_is_strict_rfc8259_json(
     out = capsys.readouterr().out
     # Strict JSON parser (rejecting NaN / Infinity) must parse without error
     parsed = json.loads(out, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(f"non-standard constant: {c}")))
-    assert parsed["worker"] == "flash-medium"
+    assert parsed["worker"] == "hydrogen-medium"
     assert parsed["measured_cost"] == "inf"
 
 
@@ -1386,7 +1388,7 @@ def test_record_ignores_non_finite_or_out_of_range_quota_fractions(tmp_path: Pat
         encoding="utf-8",
     )
     rf = tmp_path / "worker-outcomes.jsonl"
-    entry = wr.record(task="t_bad_q", kind="feature", worker="flash-medium", evidence=[dir_bad], record_file=rf)
+    entry = wr.record(task="t_bad_q", kind="feature", worker="hydrogen-medium", evidence=[dir_bad], record_file=rf)
     assert entry["spend"] == {"runs": 1, "tokens": 500, "quota": 0.0, "quota_runs": 0, "overlap_runs": 0}
     raw_line = rf.read_text(encoding="utf-8").strip()
     json.loads(raw_line, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(f"non-standard constant: {c}")))
