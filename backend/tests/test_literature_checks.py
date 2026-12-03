@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -161,3 +163,8 @@ def test_route_returns_checks_and_reads_backing_once(client: TestClient, monkeyp
     verdicts = sorted(item["verdict"] for item in entries)
     assert verdicts == ["not_usable", "unchecked", "usable"]
     assert len(reads) == 1
+
+
+def test_number_tokens_skip_nonfinite_values() -> None:
+    assert all(math.isfinite(value) for value in number_tokens("id 5c63df0c-86ea-10e21949d64e"))
+    assert number_tokens("1e400") == []
