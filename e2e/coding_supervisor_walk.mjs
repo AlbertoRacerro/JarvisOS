@@ -252,7 +252,7 @@ try {
   assert(stopText.length > 0, "STOP file was not written");
   await shot("supervisor-stop-confirmed");
   await resumeBtn.click();
-  await controls.getByText("Ciclo 284 in corso").waitFor();
+  await controls.getByText("Riavvio richiesto").waitFor();
   const stopExistsAfterResume = await access(join(continuityDir, "STOP")).then(() => true, () => false);
   assert(!stopExistsAfterResume, "STOP file should be cleared after resume");
   summary.steps.push({
