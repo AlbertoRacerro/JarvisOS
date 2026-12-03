@@ -58,9 +58,11 @@ def number_tokens(text: str) -> list[float]:
         elif match["e"] is not None:
             exponent = match["e"][1:].replace("−", "-")
         try:
-            values.append(float(f"{mantissa}e{exponent}" if exponent else mantissa))
+            value = float(f"{mantissa}e{exponent}" if exponent else mantissa)
         except (ValueError, OverflowError):
             continue
+        if math.isfinite(value):
+            values.append(value)
     return values
 
 

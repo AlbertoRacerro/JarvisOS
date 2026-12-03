@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import sqlite3
 from datetime import datetime
@@ -1819,10 +1820,13 @@ def interaction_number_provenance(
             status = e.get("status")
             if status not in {"verified", "unverified"}:
                 continue
+            value = float(e["value"])
+            if not math.isfinite(value):
+                continue
             entries.append(
                 NumberProvenanceEntry(
                     raw=str(e["raw"])[:48],
-                    value=float(e["value"]),
+                    value=value,
                     status=status,
                     source_ref=str(e["source_ref"])[:120] if e.get("source_ref") else None,
                     tool_name=str(e["tool_name"])[:80] if e.get("tool_name") else None,
@@ -1831,8 +1835,11 @@ def interaction_number_provenance(
             )
         if not entries:
             return None
-        verified_count = int(data.get("verified_count", sum(1 for item in entries if item.status == "verified")))
-        unverified_count = int(data.get("unverified_count", sum(1 for item in entries if item.status == "unverified")))
+        verified_count = sum(1 for item in entries if item.status == "verified")
+        unverified_count = sum(1 for item in entries if item.status == "unverified")
+        if len(entries) == len(entries_raw):
+            verified_count = int(data.get("verified_count", verified_count))
+            unverified_count = int(data.get("unverified_count", unverified_count))
         return NumberProvenanceRead(
             verified_count=verified_count,
             unverified_count=unverified_count,

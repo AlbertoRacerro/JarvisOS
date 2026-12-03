@@ -10,6 +10,7 @@ Offline backend unit tests covering:
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from datetime import UTC, datetime
 
@@ -442,3 +443,36 @@ def test_supervisor_tool_evidence_collection_and_cleanup() -> None:
         assert 0.045 in values
         assert 1.2 in values
         assert all(e.source_ref == "bench:run-geo-01" for e in supervisor.turn_evidence_ledger)
+
+
+def test_provenance_skips_overflowing_uuid_fragment() -> None:
+    prov = compute_number_provenance(
+        "Result 42, id 5c63df0c-86ea-10e21949d64e", [], interaction_id="inter-1", workspace_id="ws-1"
+    )
+    assert all(math.isfinite(entry["value"]) for entry in prov["entries"])
+    json.dumps(prov, allow_nan=False)
+
+
+def test_interaction_provenance_drops_stored_nonfinite_values() -> None:
+    conn = _connection()
+    payload = {
+        "interaction_id": "inter-infinite",
+        "verified_count": 1,
+        "unverified_count": 1,
+        "entries": [
+            {"raw": "42", "value": 42.0, "status": "verified"},
+            {"raw": "1e400", "value": float("inf"), "status": "unverified"},
+        ],
+    }
+    conn.execute(
+        """INSERT INTO events (id, workspace_id, event_type, actor, target_type, target_id, payload, created_at)
+        VALUES ('evt-infinite', 'workspace-363', 'hermes.number_provenance', 'jarvis',
+                'ai_thread_interaction', 'inter-infinite', ?, '2026-01-01T00:00:00+00:00')""",
+        (json.dumps(payload),),
+    )
+    prov = thread_service.interaction_number_provenance(conn, "inter-infinite")
+    assert prov is not None
+    assert [entry.value for entry in prov.entries] == [42.0]
+    assert (prov.verified_count, prov.unverified_count) == (1, 0)
+    json.dumps(prov.model_dump(), allow_nan=False)
+    prov.model_dump_json()
