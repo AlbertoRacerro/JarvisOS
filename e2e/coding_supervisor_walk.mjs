@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Spec 240: real-Chromium walk of Coding → Runtime supervisor controls and open maintainer question answers.
-// Starts at `/` in a clean profile, navigates via visible controls only, and exercises pause, resume,
-// graceful restart, and answering an open maintainer question against an isolated continuity/repo store.
+// Spec 419 (superseding 240): real-Chromium walk of Coding → Runtime supervisor controls (Italian UI),
+// network-wait state, RESTART marker without STOP, confirmed Stop, coherent resume + fake host-ops spool,
+// and open maintainer question answers + capability provenance.
+// Starts at `/` in a clean profile, navigates via visible controls only.
 //   (cd frontend && VITE_API_BASE_URL= npm run build)
 //   JARVISOS_PROOF_PYTHON=<backend venv python> node e2e/coding_supervisor_walk.mjs <evidence-dir>
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { openSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -28,12 +29,14 @@ if (!process.argv[2]) throw new Error("usage: coding_supervisor_walk.mjs <eviden
 const assert = (ok, message) => { if (!ok) throw new Error(message); };
 await mkdir(evidence, { recursive: true });
 
-const dataRoot = await mkdtemp(join(tmpdir(), "jarvisos-240-data-"));
+const dataRoot = await mkdtemp(join(tmpdir(), "jarvisos-419-data-"));
 const controlDir = join(dataRoot, "control");
 const continuityDir = join(controlDir, "continuity");
 const relayRepo = join(dataRoot, "relay-repo");
+const spoolDir = join(dataRoot, "hostops-spool");
 await mkdir(continuityDir, { recursive: true });
 await mkdir(join(relayRepo, ".agent-relay", "devctx"), { recursive: true });
+await mkdir(join(spoolDir, "requests"), { recursive: true });
 await mkdir(join(dataRoot, "host"), { recursive: true, mode: 0o700 });
 
 const questionId = "L20261103160000-240a";
@@ -71,6 +74,7 @@ const env = {
   JARVIS_CONTROL_DIR: controlDir,
   RELAY_CONTINUITY_DIR: continuityDir,
   JARVIS_RELAY_REPO: relayRepo,
+  JARVISOS_HOSTOPS_SPOOL: spoolDir,
   XDG_STATE_HOME: join(dataRoot, "host"),
   LOCALAPPDATA: join(dataRoot, "host"),
   JARVISOS_AGY_BIN: "/nonexistent/agy",
@@ -103,6 +107,28 @@ const init = spawnSync(python, ["-c", [
 });
 assert(init.status === 0, `isolated database initialization failed: ${init.stderr}`);
 
+const lockHolder = spawn(
+  python,
+  [
+    "-c",
+    "import fcntl, sys, time; f = open(sys.argv[1], 'w'); fcntl.flock(f, fcntl.LOCK_EX); print('LOCKED', flush=True); time.sleep(300)",
+    join(continuityDir, "serve.lock"),
+  ],
+  { stdio: ["ignore", "pipe", "ignore"] },
+);
+await new Promise((resolveReady, rejectReady) => {
+  let buf = "";
+  const onData = (chunk) => {
+    buf += chunk.toString();
+    if (buf.includes("LOCKED")) {
+      lockHolder.stdout.off("data", onData);
+      resolveReady();
+    }
+  };
+  lockHolder.stdout.on("data", onData);
+  lockHolder.once("exit", (code) => rejectReady(new Error(`lockHolder exited early with ${code}`)));
+});
+
 const log = openSync(join(evidence, "backend.log"), "w");
 const server = spawn(python, ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", String(port)], {
   cwd: backend,
@@ -111,7 +137,7 @@ const server = spawn(python, ["-m", "uvicorn", "app.main:app", "--host", "127.0.
 });
 
 const summary = {
-  spec: "240",
+  spec: "419",
   head,
   dirty,
   browser: null,
@@ -159,44 +185,96 @@ try {
   await page.getByRole("navigation", { name: "Coding destinations" }).getByRole("link", { name: "Runtime", exact: true }).click();
 
   const monitor = page.getByRole("region", { name: "Relay owner" });
-  const controls = monitor.getByRole("group", { name: "Supervisor controls" });
+  const controls = monitor.getByRole("group", { name: "Controlli supervisore" });
   const questions = monitor.getByRole("region", { name: "Open maintainer questions" });
   await controls.waitFor();
   await questions.waitFor();
-  await page.getByText("Roadmap cycle 284 · active").waitFor();
+  await monitor.getByText("owner process alive").waitFor();
+  await page.getByText("Ciclo 284 in corso").waitFor();
   await questions.getByText(/Quale modalità preferisci per il controllo supervisor\?/).waitFor();
   await shot("runtime-initial-active-and-question");
   summary.steps.push({ step: "reach_runtime_from_root_and_render_controls", status: "pass" });
 
-  // 2. Click Pause supervisor and verify state + on-disk roadmap.json
-  const pauseBtn = controls.getByRole("button", { name: "Pause supervisor", exact: true });
-  const resumeBtn = controls.getByRole("button", { name: "Resume supervisor", exact: true });
-  const restartBtn = controls.getByRole("button", { name: "Graceful restart", exact: true });
+  // 2. Click Metti in pausa and verify state + on-disk roadmap.json
+  const pauseBtn = controls.getByRole("button", { name: "Metti in pausa", exact: true });
+  const resumeBtn = controls.getByRole("button", { name: "Riprendi supervisore", exact: true });
+  const restartBtn = controls.getByRole("button", { name: "Riavvia supervisore", exact: true });
+  const stopBtn = controls.getByRole("button", { name: "Ferma supervisore", exact: true });
   await pauseBtn.click();
-  await controls.getByText("Paused (maintainer stop)").waitFor();
-  assert(await pauseBtn.isDisabled(), "Pause button should be disabled when already paused with maintainer_stop");
+  await controls.getByText("In pausa").waitFor();
+  assert(await pauseBtn.isDisabled(), "Metti in pausa should be disabled when already paused with maintainer_stop");
   const pausedRoadmap = JSON.parse(await readFile(join(continuityDir, "roadmap.json"), "utf8"));
   assert(pausedRoadmap.paused === "maintainer_stop", `expected maintainer_stop on disk, got ${pausedRoadmap.paused}`);
   await shot("supervisor-paused");
   summary.steps.push({ step: "pause_supervisor", status: "pass", paused_on_disk: pausedRoadmap.paused });
 
-  // 3. Click Resume supervisor and verify state + on-disk roadmap.json
+  // 3. Click Riprendi supervisore and verify state + on-disk roadmap.json
   await resumeBtn.click();
-  await controls.getByText("Roadmap cycle 284 · active").waitFor();
+  await controls.getByText("Ciclo 284 in corso").waitFor();
   const resumedRoadmap = JSON.parse(await readFile(join(continuityDir, "roadmap.json"), "utf8"));
   assert(resumedRoadmap.paused === null, `expected paused=null on disk, got ${resumedRoadmap.paused}`);
   await shot("supervisor-resumed");
   summary.steps.push({ step: "resume_supervisor", status: "pass", paused_on_disk: resumedRoadmap.paused });
 
-  // 4. Click Graceful restart and verify STOP file creation, then Resume to clear STOP
+  // 4. Verify network-wait label renders for active waiting mission with wait_kind=network (via intercepted GET)
+  const networkWaitRoute = async (route) => {
+    const resp = await route.fetch();
+    const json = await resp.json();
+    await route.fulfill({
+      response: resp,
+      json: { ...json, state: "waiting", wait_kind: "network" },
+    });
+  };
+  await page.route(/\/api\/coding\/relay-monitor\?/, networkWaitRoute);
+  await monitor.getByText("in attesa della rete").waitFor();
+  await shot("supervisor-network-wait");
+  await page.unroute(/\/api\/coding\/relay-monitor\?/, networkWaitRoute);
+  await controls.getByText("Ciclo 284 in corso").waitFor();
+  summary.steps.push({ step: "network_wait_label", status: "pass" });
+
+  // 5. Click Riavvia supervisore and verify RESTART file creation WITHOUT STOP
   await restartBtn.click();
-  await controls.getByText("Graceful stop requested").waitFor();
+  await controls.getByText("Riavvio richiesto").waitFor();
+  const restartText = (await readFile(join(continuityDir, "RESTART"), "utf8")).trim();
+  assert(restartText.length > 0, "RESTART file was not written");
+  const stopExistsAfterRestart = await access(join(continuityDir, "STOP")).then(() => true, () => false);
+  assert(!stopExistsAfterRestart, "STOP file must not be written on restart");
+  await shot("supervisor-restart-requested");
+  summary.steps.push({ step: "restart_writes_RESTART_without_STOP", status: "pass", restart_timestamp: restartText });
+
+  // 6. Click Ferma supervisore, confirm in dialog, verify STOP file creation, then Riprendi supervisore
+  await stopBtn.click();
+  const stopDialog = controls.getByRole("alertdialog", { name: "Conferma arresto" });
+  await stopDialog.waitFor();
+  await stopDialog.getByRole("button", { name: "Conferma arresto", exact: true }).click();
+  await controls.getByText("Arresto richiesto").waitFor();
   const stopText = (await readFile(join(continuityDir, "STOP"), "utf8")).trim();
   assert(stopText.length > 0, "STOP file was not written");
-  await shot("supervisor-graceful-restart-requested");
+  await shot("supervisor-stop-confirmed");
   await resumeBtn.click();
-  await controls.getByText("Roadmap cycle 284 · active").waitFor();
-  summary.steps.push({ step: "graceful_restart_and_resume", status: "pass", stop_timestamp: stopText });
+  await controls.getByText("Riavvio richiesto").waitFor();
+  const stopExistsAfterResume = await access(join(continuityDir, "STOP")).then(() => true, () => false);
+  assert(!stopExistsAfterResume, "STOP file should be cleared after resume");
+  summary.steps.push({
+    step: "confirmed_stop_and_coherent_resume",
+    status: "pass",
+    stop_timestamp: stopText,
+  });
+
+  // 7. Stopped-owner restart: release serve.lock, verify owner_down in UI, click restart, and confirm 1 host-ops start request
+  lockHolder.kill("SIGTERM");
+  await monitor.getByText("owner process not running").waitFor();
+  await rm(join(continuityDir, "RESTART"), { force: true });
+  await restartBtn.click();
+  await controls.getByText("Avvio richiesto").waitFor();
+  const spoolRequests = await readdir(join(spoolDir, "requests"));
+  assert(spoolRequests.length === 1, `expected 1 host-ops start request in spool, got ${spoolRequests.length}`);
+  await shot("supervisor-stopped-owner-restart-spool");
+  summary.steps.push({
+    step: "stopped_owner_restart_enqueues_hostops_start",
+    status: "pass",
+    spool_requests_count: spoolRequests.length,
+  });
 
   // 5. Answer the open maintainer question by clicking the recommended option button
   const optionBtn = questions.getByRole("button", { name: /Controlli diretti in UI \(consigliata\)/ });
@@ -232,10 +310,11 @@ try {
 
   assert(summary.console_errors.length === 0, `console errors: ${JSON.stringify(summary.console_errors)}`);
   assert(summary.page_errors.length === 0, `page errors: ${JSON.stringify(summary.page_errors)}`);
-  summary.passed = summary.steps.length === 6 && summary.steps.every((s) => s.status === "pass");
+  summary.passed = summary.steps.length === 9 && summary.steps.every((s) => s.status === "pass");
   await context.close();
 } finally {
   await browser?.close();
+  if (lockHolder.exitCode === null) lockHolder.kill("SIGKILL");
   server.kill("SIGTERM");
   for (let i = 0; i < 20 && server.exitCode === null; i++) await delay(250);
   if (server.exitCode === null) server.kill("SIGKILL");

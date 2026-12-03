@@ -235,7 +235,7 @@ export type RelayMonitorPage = Readonly<{
 
 export type RelayQuestionOption = Readonly<{ index: number; label: string; recommended?: boolean; consequence?: string | null }>;
 export type RelayOpenQuestion = Readonly<{ id: string; at?: string | null; prompt: string | null; options: readonly RelayQuestionOption[] }>;
-export type RelayControlAction = "pause" | "resume" | "graceful_restart";
+export type RelayControlAction = "pause" | "resume" | "graceful_restart" | "stop";
 export type RelayControlResult = Readonly<{ state: "ok" | "refused"; reason?: string; action?: RelayControlAction; decision_id?: string; question_id?: string; snapshot?: RelayMonitorSnapshot }>;
 
 export type RelayMonitorSnapshot = Readonly<{
@@ -244,6 +244,11 @@ export type RelayMonitorSnapshot = Readonly<{
   at?: string;
   owner?: boolean | null;
   stop?: boolean;
+  stop_since?: string | null;
+  restart?: boolean;
+  start_pending?: boolean;
+  start_problem?: string | null;
+  wait_kind?: "network" | "quota" | "jobs";
   mission?: Readonly<{ id: string; task?: string; label?: string | null; agent?: string | null }> | null;
   turn?: Readonly<{ turn?: string; status?: string | null; at?: string | null; reason?: string | null; next_step?: string | null; running?: boolean }>;
   roadmap?: Readonly<{ enabled: boolean; cycle: number | null; paused: string | null }>;
@@ -322,8 +327,8 @@ export function readRelayMonitorTimeline(cursor: string | null, repository = COD
   return requestJson(`/api/coding/relay-monitor/timeline?${query({ repository, cursor: cursor ?? undefined })}`);
 }
 
-export function controlRelaySupervisor(action: RelayControlAction, note?: string, repository = CODING_REPOSITORY): Promise<RelayControlResult> {
-  return requestJson("/api/coding/relay-monitor/control", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repository, action, note }) });
+export function controlRelaySupervisor(action: RelayControlAction, confirm = false, repository = CODING_REPOSITORY): Promise<RelayControlResult> {
+  return requestJson("/api/coding/relay-monitor/control", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repository, action, confirm }) });
 }
 export function answerRelayQuestion(questionId: string, payload: { option_index?: number; custom_text?: string }, repository = CODING_REPOSITORY): Promise<RelayControlResult> {
   return requestJson("/api/coding/relay-monitor/questions/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repository, question_id: questionId, ...payload }) });

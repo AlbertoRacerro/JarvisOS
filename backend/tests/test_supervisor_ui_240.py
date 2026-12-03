@@ -41,7 +41,10 @@ def test_controls_and_answer(tmp_path, monkeypatch):
     assert ro.rc.load_roadmap(root)["paused"] == "coordinator_blocked"
     assert ro.rc.load_roadmap(root)["job_wait"] == ["j-20261103T180000Z-abcdef"]
     road.pop("job_wait")
+    monkeypatch.setattr(ro, "owner_alive", lambda _p: True)
     assert monitor.control_supervisor("graceful_restart")["state"] == "ok"
+    assert (root / "RESTART").exists()
+    assert monitor.control_supervisor("stop", confirm=True)["state"] == "ok"
     assert (root / "STOP").exists()
     env = ro.devctx.default_env(repo)
     question = ro.devctx.make_entry(env, "question", "Choose\n1. Yes — Consequence: done")

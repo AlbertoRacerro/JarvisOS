@@ -29,6 +29,7 @@ relay_argon = load_sibling("relay_argon", "relay_argon.py")
 worker_routing = load_sibling("worker_routing", "worker_routing.py")
 
 SCHEMA = "relay-continuity.v1"
+EXIT_RESTART = 75
 AGENTS = ("claude", "neon", "argon", "agy_opus", "codex", "hydrogen")
 PREFERRED_AGENTS = ("claude", "neon", "argon", "agy_opus")
 NATIVE_AGENTS = ("neon", "argon", "agy_opus", "hydrogen")

@@ -16,16 +16,28 @@ const PAGES_PER_POLL = 5;
 const ITEMS_KEPT = 600;
 
 const STATE_LABELS: Record<string, string> = {
-  running: "Running",
-  queued: "Queued",
-  checkpointed: "Checkpointed",
-  verified_complete: "Verified complete",
-  held: "Held",
-  paused: "Paused",
-  waiting: "Waiting",
-  idle: "Idle",
-  stopped: "Stopped",
-  unknown: "Unknown",
+  running: "in corso", queued: "in coda", checkpointed: "in corso",
+  verified_complete: "completato", held: "fermo per una verifica", paused: "in pausa",
+  waiting: "in attesa", idle: "in attesa", stopped: "supervisore non attivo", unknown: "sconosciuto",
+};
+const NEXT_STEPS: Record<string, string> = {
+  running: "prosegue fino al prossimo punto sicuro", queued: "inizia da solo quando arriva il suo turno",
+  checkpointed: "riprende dal punto salvato", verified_complete: "attende un nuovo lavoro",
+  held: "scrivi a Claude in chat per decidere come proseguire", paused: "premi Riprendi supervisore per continuare",
+  waiting: "riprende da solo quando può continuare", idle: "attende un nuovo lavoro",
+  stopped: "premi Riavvia supervisore per avviarlo; se non riparte, scrivi a Claude in chat", unknown: "verifica lo stato del supervisore",
+};
+
+const REFUSAL_MESSAGES: Record<string, string> = {
+  hostops_spool_unavailable: "Impossibile avviare il supervisore: canale di avvio host non disponibile. Scrivi a Claude in chat.",
+  start_already_requested: "Avvio del supervisore già richiesto: attendi qualche istante.",
+  hostops_request_refused: "Richiesta di avvio rifiutata dal servizio host. Scrivi a Claude in chat.",
+  hostops_request_failed: "Avvio del supervisore non riuscito. Scrivi a Claude in chat.",
+  owner_liveness_unknown: "Stato del processo supervisore sconosciuto: impossibile riavviare ora.",
+  confirmation_required: "Conferma richiesta prima di fermare il supervisore.",
+  roadmap_busy: "Piano occupato da un altro aggiornamento: riprova tra poco.",
+  control_busy: "Controllo occupato: riprova tra poco.",
+  owner_state_missing: "Stato del supervisore non disponibile.",
 };
 
 // The terminal marks (⏺, ⎿) are missing from common UI fonts; the browser shows the same kinds with plain glyphs.
@@ -55,23 +67,54 @@ export function RelayMonitorView({ snapshot, items, error, connected, timelineRe
   otherDrafts?: Readonly<Record<string, string>>;
   onOtherDraftChange?: (questionId: string, text: string) => void;
 }>) {
+  const [confirmStop, setConfirmStop] = useState(false);
   const state = snapshot?.state ?? "unknown";
+  const ownerStopped = snapshot?.owner === false;
+  const startPending = ownerStopped && snapshot?.start_pending === true;
+  const startProblem = ownerStopped ? snapshot?.start_problem ?? null : null;
+  const label = snapshot?.stop ? "fermato da te"
+    : startPending ? "avvio richiesto"
+    : snapshot?.restart && !ownerStopped ? "riavvio richiesto"
+    : state === "waiting"
+      ? snapshot?.wait_kind === "network" ? "in attesa della rete" : snapshot?.wait_kind === "quota" ? "in attesa della quota"
+        : snapshot?.wait_kind === "jobs" ? "in attesa di lavori lunghi" : "in attesa"
+      : STATE_LABELS[state] ?? "sconosciuto";
+  const nextStep = snapshot?.stop
+    ? (ownerStopped ? "premi Riavvia supervisore per annullare l'arresto e farlo ripartire" : "premi Riprendi supervisore per annullare l'arresto, oppure Riavvia supervisore")
+    : startPending ? "attendi che il servizio host avvii il supervisore"
+    : startProblem === "refused" ? "avvio rifiutato dal servizio di sistema; scrivi a Claude in chat"
+    : startProblem ? "avvio del supervisore non riuscito; puoi riprovare con Riavvia supervisore o scrivere a Claude in chat"
+    : snapshot?.restart && !ownerStopped ? "si riavvia da solo al prossimo punto sicuro"
+    : state === "waiting" && snapshot?.wait_kind === "network" ? "riprende da solo quando torna la rete"
+    : state === "waiting" && snapshot?.wait_kind === "quota" ? "riprende da solo quando torna la quota"
+    : state === "waiting" && snapshot?.wait_kind === "jobs" ? "riprende da solo quando finiscono i lavori lunghi"
+    : ownerStopped && state === "waiting" ? "il processo supervisore non è attivo: premi Riavvia supervisore per avviarlo"
+    : NEXT_STEPS[state] ?? NEXT_STEPS.unknown;
+  const startErrorMessage = startProblem === "refused"
+    ? "Richiesta di avvio rifiutata dal servizio host. Scrivi a Claude in chat."
+    : startProblem ? "Avvio del supervisore non riuscito. Puoi riprovare o scrivere a Claude in chat." : null;
+  const canResume = Boolean(snapshot?.roadmap?.paused && !(ownerStopped && snapshot?.stop)) || Boolean(snapshot?.stop && !ownerStopped);
+  const canRestart = snapshot != null && snapshot.owner != null && (ownerStopped ? !startPending : snapshot.restart !== true || snapshot.stop === true);
   const mission = snapshot?.mission ?? null;
   const turn = snapshot?.turn ?? {};
   const alerts = [...(snapshot?.incidents ?? []), ...(snapshot?.problems ?? [])];
   return <section className="coding-control-section coding-relay-monitor" aria-label="Relay owner">
     <header>
       <h3>Relay owner</h3>
-      <span className="coding-state" data-state={state}>{STATE_LABELS[state] ?? words(state)}</span>
-      {snapshot?.reason ? <span>{words(snapshot.reason)}</span> : null}
+      <span className="coding-state" data-state={state}>{label}</span>
+      <span>{nextStep}</span>
       <span>{snapshot?.owner === true ? "owner process alive" : snapshot?.owner === false ? "owner process not running" : "owner liveness unknown"}{connected ? "" : " · reconnecting"}</span>
     </header>
-    {onControl ? <div className="coding-relay-controls" role="group" aria-label="Supervisor controls">
-      <span>{snapshot?.stop ? "Graceful stop requested" : snapshot?.roadmap?.paused ? `Paused (${words(snapshot.roadmap.paused)})` : snapshot?.roadmap?.enabled ? `Roadmap cycle ${snapshot.roadmap.cycle ?? "—"} · active` : "Roadmap unavailable or disabled"}</span>
-      <button type="button" disabled={busyAction != null || !snapshot?.roadmap?.enabled || snapshot.roadmap.paused === "maintainer_stop"} onClick={() => onControl("pause")}>Pause supervisor</button>
-      <button type="button" disabled={busyAction != null || (!snapshot?.roadmap?.paused && !snapshot?.stop)} onClick={() => onControl("resume")}>Resume supervisor</button>
-      <button type="button" disabled={busyAction != null || !snapshot || snapshot.stop === true} onClick={() => onControl("graceful_restart")}>Graceful restart</button>
-      {actionFeedback ? <span role="status">{actionFeedback}</span> : null}
+    {onControl ? <div className="coding-relay-controls" role="group" aria-label="Controlli supervisore">
+      <span>{snapshot?.stop ? "Arresto richiesto" : startPending ? "Avvio richiesto" : snapshot?.restart && !ownerStopped ? "Riavvio richiesto" : snapshot?.roadmap?.paused ? "In pausa" : snapshot?.roadmap?.enabled ? `Ciclo ${snapshot.roadmap.cycle ?? "—"} in corso` : "Piano non attivo"}</span>
+      <button type="button" disabled={busyAction != null || !snapshot?.roadmap?.enabled || snapshot.roadmap.paused === "maintainer_stop"} onClick={() => onControl("pause")}>Metti in pausa</button>
+      <button type="button" disabled={busyAction != null || !canResume} onClick={() => onControl("resume")}>Riprendi supervisore</button>
+      <button type="button" disabled={busyAction != null || !canRestart} onClick={() => onControl("graceful_restart")}>Riavvia supervisore</button>
+      <button type="button" disabled={busyAction != null || !snapshot || snapshot.stop === true} onClick={() => setConfirmStop(true)}>Ferma supervisore</button>
+      {confirmStop ? <div role="alertdialog" aria-label="Conferma arresto"><p>Vuoi fermare il supervisore? Non ripartirà da solo.</p>
+        <button type="button" onClick={() => setConfirmStop(false)}>Annulla</button>
+        <button type="button" disabled={busyAction != null} onClick={() => { setConfirmStop(false); onControl("stop"); }}>Conferma arresto</button></div> : null}
+      {actionFeedback ? <span role="status">{actionFeedback}</span> : startErrorMessage ? <span role="status">{startErrorMessage}</span> : null}
     </div> : null}
     {snapshot?.open_questions?.length ? <div className="coding-relay-questions" role="region" aria-label="Open maintainer questions">{snapshot.open_questions.map((question) => <div key={question.id}>
       <p>{question.prompt}</p>
@@ -111,9 +154,13 @@ export default function RelayMonitorPanel() {
     try {
       const result = await call();
       if (result.snapshot) setSnapshot(result.snapshot);
-      setActionFeedback(result.state === "ok" ? "Done" : `Refused: ${words(result.reason ?? "unknown")}`);
-    } catch (cause) {
-      setActionFeedback(`Failed: ${cause instanceof CodingRequestError ? words(cause.code) : "unavailable"}`);
+      setActionFeedback(
+        result.state === "ok"
+          ? "Operazione richiesta"
+          : (result.reason && REFUSAL_MESSAGES[result.reason]) || "Operazione non riuscita",
+      );
+    } catch {
+      setActionFeedback("Operazione non riuscita");
     } finally { setBusyAction(null); }
   };
   const cursor = useRef<string | null>(null);
@@ -168,7 +215,7 @@ export default function RelayMonitorPanel() {
   }, []);
 
   return <RelayMonitorView snapshot={snapshot} items={items} error={error} connected={connected} timelineRef={timeline} busyAction={busyAction} actionFeedback={actionFeedback}
-    onControl={(action) => void runAction(action, () => controlRelaySupervisor(action))}
+    onControl={(action) => void runAction(action, () => controlRelaySupervisor(action, action === "stop"))}
     onAnswerQuestion={(id, answer) => void runAction(id, () => answerRelayQuestion(id, answer))}
     otherDrafts={otherDrafts} onOtherDraftChange={(id, text) => setOtherDrafts((drafts) => ({ ...drafts, [id]: text }))} />;
 }

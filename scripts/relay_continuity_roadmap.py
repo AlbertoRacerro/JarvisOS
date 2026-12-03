@@ -26,6 +26,7 @@ if "relay_continuity_common" not in sys.modules:
     sys.modules["relay_continuity_common"] = _MOD
     _SPEC.loader.exec_module(_MOD)
 from relay_continuity_common import (  # noqa: E402
+    EXIT_RESTART,
     MISSION_SCHEMA,
     PREFERRED,
     devctx,
@@ -481,6 +482,10 @@ def command_serve(args: argparse.Namespace) -> int:
     if not owner.acquire():
         print("another mission owner is serving; refusing to start", file=sys.stderr)
         return 3
+    restart_path = root / "RESTART"
+    if restart_path.exists():
+        restart_path.unlink()
+        missions_journal(root, {"event": "owner_restarted", "at": iso(now_utc())})
     repo = repo_root()
     stop = {"flag": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
@@ -590,7 +595,7 @@ def command_serve(args: argparse.Namespace) -> int:
     last_ff_saved = load_serve_state().get("last_ff_logged_sha")
     last_ff_logged: dict[str, str | None] = {"sha": last_ff_saved}
     try:
-        while not stop["flag"] and not (root / "STOP").exists():
+        while not stop["flag"] and not (root / "STOP").exists() and not restart_path.exists():
             _reap_zombies()  # adopted durable wrappers also finish while the owner is idle
             try:
                 def send_free_model(kind: str, message: str) -> bool:
@@ -642,9 +647,12 @@ def command_serve(args: argparse.Namespace) -> int:
             if (outcome.startswith("ran:") and outcome.endswith(":idle")) or outcome.startswith("roadmap:submitted:"):
                 continue  # the mission completed, or a roadmap cycle was queued: take the next one now
             for _ in range(int(args.interval)):
-                if stop["flag"] or (root / "STOP").exists():
+                if stop["flag"] or (root / "STOP").exists() or restart_path.exists():
                     break
                 time.sleep(1)
+        if restart_path.exists() and not (root / "STOP").exists() and not stop["flag"]:
+            missions_journal(root, {"event": "owner_restart_exiting", "at": iso(now_utc())})
+            return EXIT_RESTART
         log("mission owner stopped")
         return 0
     finally:

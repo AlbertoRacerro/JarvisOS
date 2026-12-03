@@ -17,6 +17,62 @@ if rc is None:
     sys.modules["relay_continuity"] = rc
     SPEC.loader.exec_module(rc)
 rc_roadmap = sys.modules["relay_continuity_roadmap"]
+from relay_continuity_common import EXIT_RESTART  # noqa: E402
+
+
+def test_supervisor_restart_marker_is_safe_point(tmp_path):
+    store = rc.mission_store(tmp_path, "m-20261022T080000Z-aaaaaa")
+    supervisor = object.__new__(rc.Supervisor)
+    supervisor.store = store
+    supervisor.signalled = False
+    assert not supervisor.stop_requested()
+    (tmp_path / "RESTART").write_text("request")
+    assert supervisor.stop_requested()
+
+
+@pytest.mark.parametrize("stop_also,expected", [(False, EXIT_RESTART), (True, 0)])
+def test_serve_restart_exit_and_stop_priority(tmp_path, monkeypatch, stop_also, expected):
+    root = tmp_path / "continuity"
+    monkeypatch.setenv("RELAY_CONTINUITY_DIR", str(root))
+    monkeypatch.setattr(rc_roadmap, "in_sandbox", lambda: True)
+    monkeypatch.setattr(rc_roadmap, "become_subreaper", lambda: True)
+    monkeypatch.setattr(rc.shutil, "which", lambda cmd: "/bin/claude" if cmd == "claude" else None)
+    monkeypatch.setattr(rc_roadmap, "link_relay_claude_credentials", lambda *a: None)
+    monkeypatch.setattr(rc_roadmap, "sandbox_provider_env", lambda *a: {"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    monkeypatch.setattr(rc_roadmap, "check_and_request_release_update", lambda *a, **kw: False)
+    monkeypatch.setattr(rc_roadmap, "fast_forward_main_checkout", lambda *a, **kw: None)
+    def request_restart(*_a, **_kw):
+        (root / "RESTART").write_text(rc.iso(datetime(2026, 10, 22, tzinfo=UTC)))
+        if stop_also:
+            (root / "STOP").write_text("stop")
+        return "empty"
+    monkeypatch.setattr(rc_roadmap, "serve_step", request_restart)
+    monkeypatch.setattr(rc_roadmap, "roadmap_step", lambda *a, **kw: None)
+    args = argparse.Namespace(clear_stop=False, no_notify=True, turns=1, interval=0, once=False)
+    assert rc.command_serve(args) == expected
+    journal = (root / "missions" / "journal.jsonl")
+    events = journal.read_text() if journal.exists() else ""
+    assert ("owner_restart_exiting" in events) is not stop_also
+
+
+def test_serve_consumes_restart_after_lock(tmp_path, monkeypatch):
+    root = tmp_path / "continuity"
+    root.mkdir()
+    (root / "RESTART").write_text("old")
+    monkeypatch.setenv("RELAY_CONTINUITY_DIR", str(root))
+    monkeypatch.setattr(rc_roadmap, "in_sandbox", lambda: True)
+    monkeypatch.setattr(rc_roadmap, "become_subreaper", lambda: True)
+    monkeypatch.setattr(rc.shutil, "which", lambda cmd: "/bin/claude" if cmd == "claude" else None)
+    monkeypatch.setattr(rc_roadmap, "link_relay_claude_credentials", lambda *a: None)
+    monkeypatch.setattr(rc_roadmap, "sandbox_provider_env", lambda *a: {"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    monkeypatch.setattr(rc_roadmap, "check_and_request_release_update", lambda *a, **kw: False)
+    monkeypatch.setattr(rc_roadmap, "fast_forward_main_checkout", lambda *a, **kw: None)
+    monkeypatch.setattr(rc_roadmap, "serve_step", lambda *a, **kw: "empty")
+    monkeypatch.setattr(rc_roadmap, "roadmap_step", lambda *a, **kw: None)
+    args = argparse.Namespace(clear_stop=False, no_notify=True, turns=1, interval=0, once=True)
+    assert rc.command_serve(args) == 0
+    assert not (root / "RESTART").exists()
+    assert "owner_restarted" in (root / "missions" / "journal.jsonl").read_text()
 
 
 def test_owner_release_sha(tmp_path, monkeypatch):
