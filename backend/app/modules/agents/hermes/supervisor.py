@@ -60,16 +60,17 @@ from app.modules.ai.jarvis_context import PRODUCTION_CAPABILITY_REGISTRY, build_
 from app.modules.ai.jarvis_context_models import JarvisCapabilityDescriptor, JarvisContextRequest
 from app.modules.events.service import log_event
 
-# Adapted from JuliusBrussee/caveman, pinned revision 41d4d9afb04a62a4ced3285326998b44895493b1,
-# skills/caveman/SKILL.md (Apache-2.0). This adaptation applies only to intermediate generated prose.
+# Rule clauses from JuliusBrussee/caveman, skills/caveman/SKILL.md (Apache-2.0),
+# https://github.com/JuliusBrussee/caveman/blob/41d4d9afb04a62a4ced3285326998b44895493b1/skills/caveman/SKILL.md
 INTERMEDIATE_PROSE_INSTRUCTIONS = (
     "For intermediate assistant prose only, including text between tool calls, plan titles, findings, step notes, "
-    "and messages to other agents: lead with the point; remove greetings, hedging, recap and filler. "
-    "Use short familiar words, active voice and one idea per sentence. Keep grammar when it helps clarity. "
-    "Preserve full meaning and every negation. Copy code, commands, paths, units, numbers, citations, "
+    "and messages to other agents: No greeting, hedging, pleasantries, recap, or closer. "
+    "One idea per sentence. Compression and clarity conflict? Clarity wins. "
+    "Never drop not/never/no/only/except. Numbers and units exact. "
+    "Copy code, commands, paths, units, numbers, citations, "
     "tool arguments and tool results exactly; do not summarize technical payloads. "
-    "Follow the user's language. This style rule does not apply to the user's text or your final answer; "
-    "give the final answer in the normal voice and required format."
+    "Compress the style, not the language. This style rule does not apply to the user's prompt or your final answer; "
+    "give the final answer in the normal voice and required format. Do not limit reasoning."
 )
 
 logger = logging.getLogger(__name__)

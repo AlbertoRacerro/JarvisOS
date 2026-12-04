@@ -49,6 +49,20 @@ class _Keep:
         pass
 
 
+def test_intermediate_prose_rule_contract() -> None:
+    for clause in (
+        "No greeting, hedging, pleasantries, recap, or closer.",
+        "One idea per sentence.",
+        "Compression and clarity conflict? Clarity wins.",
+        "Never drop not/never/no/only/except. Numbers and units exact.",
+        "Compress the style, not the language.",
+        "tool arguments and tool results exactly",
+        "the user's prompt or your final answer",
+        "Do not limit reasoning.",
+    ):
+        assert clause in INTERMEDIATE_PROSE_INSTRUCTIONS
+
+
 def _relay(monkeypatch: pytest.MonkeyPatch, enabled: bool, messages: list[dict[str, Any]]) -> tuple[
         list[dict[str, Any]], list[dict[str, Any]], sqlite3.Connection]:
     db = sqlite3.connect(":memory:")
