@@ -458,8 +458,12 @@ def seed_new_functions_workspace(data_root: Path | str) -> dict[str, Any]:
     target = _assert_safe_target(Path(data_root))
     target.mkdir(parents=True, exist_ok=True)
 
+    from app.core.config import get_settings
+
     prev_env = os.environ.get("JARVISOS_DATA_ROOT")
     os.environ["JARVISOS_DATA_ROOT"] = str(target)
+    # Settings are cached per process; without this a second seed writes into the first cached root.
+    get_settings.cache_clear()
     try:
         from app.core.database import initialize_database, open_sqlite_connection
         from app.modules.environment import profiles as env_profiles
@@ -816,6 +820,7 @@ def seed_new_functions_workspace(data_root: Path | str) -> dict[str, Any]:
             os.environ.pop("JARVISOS_DATA_ROOT", None)
         else:
             os.environ["JARVISOS_DATA_ROOT"] = prev_env
+        get_settings.cache_clear()
 
 
 def main(argv: list[str] | None = None) -> int:
