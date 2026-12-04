@@ -73,6 +73,12 @@ def _drop(field: str):
     _drop("capabilities"),
     _drop("level"),
     _drop("provenance"),
+    _drop("reference"),
+    lambda t: t.update(reference=""),
+    lambda t: t.update(reference="  "),
+    lambda t: t.update(reference=None),
+    lambda t: t.update(reference=True),
+    lambda t: t.update(reference=float("inf")),
     lambda t: t.update(domain="astrology"),
     lambda t: t.update(capabilities=[]),
     lambda t: t.update(capabilities=["understanding", "planning", "tool_use", "long_chain"]),
@@ -215,6 +221,8 @@ def test_blind_export_and_grade_import(tmp_path: Path, labels: list[str]) -> Non
         assert forbidden not in text
     l4 = next(r for r in rows if r["task_id"] == "std_sample_heat_loss_report")
     assert l4["rubric"][1]["points"] == 2.0 and l4["traps"]
+    references = {t["id"]: t["reference"] for t in _sample()["tasks"]}
+    assert all(r["reference"] == references[r["task_id"]] for r in rows)
     key = json.loads((out / "key.json").read_text(encoding="utf-8"))
     assert {v["run"] for v in key.values()} == set(labels)
 

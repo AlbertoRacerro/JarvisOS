@@ -41,6 +41,7 @@
     {
       "id": "std_sample_memory_decision",
       "prompt": "Which supplier did we choose for the pump skid in the project decision log, and in which review was it decided?",
+      "reference": "Northwind was chosen for the pump skid in design review 2.",
       "max_points": 2.0,
       "domain": "project_memory",
       "capabilities": [
@@ -75,6 +76,7 @@
     {
       "id": "std_sample_heat_loss_report",
       "prompt": "A steam line has a measured heat-loss rate of 9 kW while operating for 8,000 hours per year. Calculate the yearly energy lost and its cost, and give a defensible recommendation.",
+      "reference": "The yearly energy lost is 9 kW × 8,000 h = 72,000 kWh. Its cost is 72,000 kWh multiplied by the energy price per kWh; a numerical cost cannot be determined because the price is not given. Obtain the energy price, improvement cost and expected savings before deciding whether an improvement is economical.",
       "max_points": 4.0,
       "domain": "economics",
       "capabilities": [

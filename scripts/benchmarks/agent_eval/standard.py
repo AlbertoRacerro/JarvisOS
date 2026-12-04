@@ -82,9 +82,11 @@ def validate_case_sheet(task: dict[str, Any], *, required: bool) -> None:
     def fail(msg: str) -> ValueError:
         return ValueError(f"Task {tid}: {msg}")
 
-    for field in ("domain", "capabilities", "level", "provenance"):
+    for field in ("domain", "capabilities", "level", "provenance", "reference"):
         if required and field not in task:
             raise fail(f"{field} is required by {STANDARD_ID}")
+    if required and not (is_number(task["reference"]) or _nonempty(task["reference"])):
+        raise fail("reference must be a finite number or non-empty string")
     if "domain" in task and task["domain"] not in DOMAINS:
         raise fail(f"domain must be one of {', '.join(DOMAINS)}")
     if "capabilities" in task:
@@ -283,7 +285,7 @@ def export_review(
             "max_points": rep_max_points(rep, task),
             "check_notes": rep.get("check_notes", []),
         }
-        for field in ("rubric", "traps"):
+        for field in ("rubric", "traps", "reference"):
             if field in task:
                 row[field] = task[field]
         lines.append(json.dumps(row, ensure_ascii=False))
