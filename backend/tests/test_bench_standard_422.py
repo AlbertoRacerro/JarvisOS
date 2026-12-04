@@ -227,6 +227,17 @@ def test_blind_export_and_grade_import(tmp_path: Path, labels: list[str]) -> Non
     assert review["grader_model"] == "model-y" and review["guideline_version"] == "g1" and review["blind"] is True
 
 
+def test_missing_review_grades_are_rejected(tmp_path: Path) -> None:
+    run = _run(tmp_path, "solo", GOOD)
+    out = tmp_path / "review"
+    assert standard.build_report([run], SAMPLE, export_review_dir=out)["review"] is None
+    _grade_all(out)
+    grades = (out / "grades.jsonl").read_text(encoding="utf-8").splitlines()
+    (out / "grades.jsonl").write_text("\n".join(grades[:-2]) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Missing grades for 2 review IDs"):
+        standard.build_report([run], SAMPLE, review_dir=out)
+
+
 def test_override_without_reason_is_rejected(tmp_path: Path) -> None:
     run = _run(tmp_path, "solo", GOOD)
     raw = {"grader": "g", "guideline_version": "v", "blind": True, "overrides": [

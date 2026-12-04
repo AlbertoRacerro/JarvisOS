@@ -341,6 +341,9 @@ def import_grades(
         if invented is not None:
             override["invented"] = invented
         overrides.append(override)
+    missing = set(key) - seen
+    if missing:
+        raise ValueError(f"Missing grades for {len(missing)} review IDs")
     raw: dict[str, Any] = {
         "grader": meta.get("grader"),
         "guideline_version": meta.get("guideline_version"),
