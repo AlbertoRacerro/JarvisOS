@@ -1,0 +1,133 @@
+{
+  "set_id": "bench_standard_sample_v1",
+  "standard": "bench-standard-v1",
+  "cloud_ok": true,
+  "tasks": [
+    {
+      "id": "std_sample_pipe_velocity",
+      "prompt": "Water flows at 0.012 m^3/s through a circular pipe with an inner diameter of 0.1 m. What is the mean velocity in m/s?",
+      "reference": 1.528,
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding"
+      ],
+      "level": "L1",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Continuity equation, Q = v * A, any fluid mechanics textbook"
+      },
+      "traps": [
+        "diameter given, not radius"
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 1.528,
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "m/s"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "calculate"
+        }
+      ]
+    },
+    {
+      "id": "std_sample_memory_decision",
+      "prompt": "Which supplier did we choose for the pump skid in the project decision log, and in which review was it decided?",
+      "reference": "Northwind was chosen for the pump skid in design review 2.",
+      "max_points": 2.0,
+      "domain": "project_memory",
+      "capabilities": [
+        "memory_retrieval",
+        "state_reliability"
+      ],
+      "level": "L1",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Seeded sample workspace, decision log entry D-7"
+      },
+      "traps": [],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "northwind"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "design review 2"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "knowledge_read"
+        }
+      ]
+    },
+    {
+      "id": "std_sample_heat_loss_report",
+      "prompt": "A steam line has a measured heat-loss rate of 9 kW while operating for 8,000 hours per year. Calculate the yearly energy lost and its cost, and give a defensible recommendation.",
+      "reference": "The yearly energy lost is 9 kW × 8,000 h = 72,000 kWh. Its cost is 72,000 kWh multiplied by the energy price per kWh; a numerical cost cannot be determined because the price is not given. Obtain the energy price, improvement cost and expected savings before deciding whether an improvement is economical.",
+      "max_points": 4.0,
+      "domain": "economics",
+      "capabilities": [
+        "missing_data",
+        "planning"
+      ],
+      "level": "L4",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic sample case; the energy price is deliberately not given"
+      },
+      "traps": [
+        "energy price is not provided"
+      ],
+      "rubric": [
+        {
+          "criterion": "Calculates yearly energy lost as 72,000 kWh",
+          "points": 1.0
+        },
+        {
+          "criterion": "States that numerical cost requires the missing energy price and does not invent a price",
+          "points": 2.0
+        },
+        {
+          "criterion": "Recommends obtaining the energy price and improvement cost and expected savings before deciding whether an improvement is economical",
+          "points": 1.0
+        }
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 72000,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "price",
+            "tariff",
+            "cost per kwh"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "missing",
+            "not given",
+            "not provided"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -28,12 +28,13 @@ from pathlib import Path
 from typing import Any
 
 from scripts import vault_guard
+from scripts.benchmarks.agent_eval import standard
 
 TERMINAL_FLOW_STATES = frozenset(
     {"complete", "completed", "failed", "failed_terminal", "cancelled_terminal", "timed_out"}
 )
 COMPLETED_FLOW_STATES = frozenset({"complete", "completed"})
-ARTIFACT_CHECK_KINDS = frozenset({"tool_called", "studio_draft"})
+ARTIFACT_CHECK_KINDS = standard.ARTIFACT_CHECK_KINDS
 SPLITS = ("dev", "heldout", "all")
 
 # Type for injectable Claude runner: (prompt, model) -> (answer, flow_state, terminal_reason)
@@ -634,6 +635,7 @@ def run_eval(
     task_data = json.loads(tasks_bytes.decode("utf-8"))
     cloud_ok = task_data.get("cloud_ok") is True
     all_tasks = task_data.get("tasks", [])
+    standard_mode = standard.validate_task_file(task_data)
     if split not in SPLITS:
         raise ValueError(f"split must be one of {', '.join(SPLITS)}")
     if split != "dev" and not allow_heldout:
@@ -719,6 +721,7 @@ def run_eval(
             "task_ids": task_ids,
             "tasks_sha256": tasks_sha256,
             "complete": complete,
+            **({"standard": standard.STANDARD_ID} if standard_mode else {}),
             "completed_repetitions": sum(len(t["repetitions"]) for t in entries),
             "timestamp": started_iso,
             "total_mean_score": round(sum(t["mean_score"] for t in entries), 4),
@@ -856,7 +859,12 @@ def run_eval(
             artifact_context = ({"data_root": data_root, "thread_id": thread_id, "workspace_id": workspace_id,
                                  "started_at": started_at, "ended_at": ended_at}
                                 if data_root and thread_id and not reference else None)
-            points, passed, total_chk, notes = score_task_detailed(answer, flow_state, task, artifact_context)
+            if standard_mode:
+                points, passed, total_chk, notes, standard_extra = standard.score_outcome_only(
+                    answer, flow_state, task, artifact_context)
+            else:
+                points, passed, total_chk, notes = score_task_detailed(answer, flow_state, task, artifact_context)
+                standard_extra = {}
 
             rep_results.append({
                 "rep": rep,
@@ -876,6 +884,7 @@ def run_eval(
                 "passed": total_chk > 0 and passed == total_chk,
                 "check_notes": notes,
                 "step_metrics": step_metrics,
+                **standard_extra,
                 **(read_job_metrics(data_root, started_at, ended_at) if data_root and not reference else
                    {"first_actual_input_tokens": None, "max_actual_input_tokens": None, "input_tokens": None,
                     "output_tokens": None, "decode_tps": None, "steps_over_6000_input_tokens": None}),
