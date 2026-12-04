@@ -90,6 +90,7 @@ def _view_arguments(seed: dict[str, Any]) -> list[dict[str, Any]]:
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _SHORT_ID = re.compile(r"\b[0-9a-f]{8}\b")
 _RUNTIME_TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+\+00:00")
+_SEED_FIXED_ID = "00000000-0000-4000-8000-"  # ids the seed fixes; task prompts name them, so they stay as is
 
 
 def _canonicalize(value: Any, aliases: dict[str, str]) -> Any:
@@ -101,7 +102,8 @@ def _canonicalize(value: Any, aliases: dict[str, str]) -> Any:
     if isinstance(value, str):
         if _RUNTIME_TIMESTAMP.fullmatch(value):
             return "seed-time"
-        value = _UUID.sub(lambda m: aliases.setdefault(m.group(0), f"id-{len(aliases) + 1:03d}"), value)
+        value = _UUID.sub(lambda m: m.group(0) if m.group(0).startswith(_SEED_FIXED_ID)
+                          else aliases.setdefault(m.group(0), f"id-{len(aliases) + 1:03d}"), value)
         prefixes = {full[:8]: alias for full, alias in aliases.items()}
         return _SHORT_ID.sub(lambda m: prefixes.get(m.group(0), m.group(0)), value)
     return value

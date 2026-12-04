@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -40,6 +41,9 @@ def test_snapshot_is_deterministic_and_holds_no_answers_or_host_paths(tmp_path: 
     for marker in ('"rel_tol"', '"tool_called"', str(tmp_path), os.path.expanduser("~")):
         assert marker not in text
     assert all(task["prompt"] not in text for task in tasks)
+    prompt_ids = set(re.findall(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                                " ".join(task["prompt"] for task in tasks)))
+    assert prompt_ids and all(uid in text for uid in prompt_ids)  # ids the prompts name are not aliased
 
 
 def test_verify_snapshot_rejects_extra_entries_symlinks_and_changed_bytes(tmp_path: Path) -> None:
