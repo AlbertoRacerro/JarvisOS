@@ -685,13 +685,50 @@ def test_unhinted_merge_replaces_entries_and_keeps_hinted(tmp_path: Path) -> Non
     # The weak arm replaced entry scored 1.0 before the merge; the original is kept under hinted_tasks.
     assert comp["hinted_tasks"]["arm_c_q2kxl"]["syn_vt_2"]["mean_score"] == 1.0
     assert comp["overall"]["arm_c_q2kxl"]["mean_points"] == 2.0
-    assert comp["unhinted_tasks_sha256"]["arm_a"] == {"original": _sha, "unhinted": "newsha"}
+    assert comp["unhinted_tasks_sha256"]["arm_a"] == {"original": _sha, "unhinted": "newsha", "full_rerun": False}
     md = render_italian_report(comp)
     assert "Versione con suggerimento (sostituita)" in md
     assert "newsha" in md
     assert "Revisione del coordinatore" not in md
     # The inputs are not mutated.
     assert arms["arm_c_q2kxl"]["tasks"]["syn_vt_2"]["mean_score"] == 1.0
+
+
+def test_unhinted_full_rerun_replaces_every_task_of_one_arm(tmp_path: Path) -> None:
+    tasks_path, payload, _sha, arms = _review_fixture(tmp_path)
+    sub_payload = {"set_id": "other_set", "tasks": [dict(t, prompt="Bare question")
+                                                    for t in payload["tasks"] if t["id"] == "syn_vt_2"]}
+    sub_path = tmp_path / "sub_tasks.json"
+    sub_path.write_text(json.dumps(sub_payload), encoding="utf-8")
+    sub_sha = hashlib.sha256(sub_path.read_bytes()).hexdigest()
+    unhinted = _unhinted(arms, ["syn_vt_2"], sub_sha)
+    ids = list(arms["arm_a"]["tasks"])
+    unhinted["arm_a"] = _subset(arms["arm_a"], ids, "fullsha", "Result is 15.")
+    unhinted["arm_a"].update(reference_access="public_snapshot", snapshot_sha256="snapsha")
+
+    comp = compare_four_arms(*arms.values(), tasks_path=tasks_path, unhinted=unhinted, unhinted_tasks_path=sub_path)
+    assert comp["unhinted_tasks_sha256"]["arm_a"] == {"original": _sha, "unhinted": "fullsha", "full_rerun": True}
+    assert comp["unhinted_tasks_sha256"]["arm_b"]["full_rerun"] is False
+    # Every arm keeps only the rerun subset ids as its replaced hinted entries.
+    assert set(comp["hinted_tasks"]["arm_a"]) == {"syn_vt_2"}
+    assert comp["reference_access"] == {"arm_a": {"reference_access": "public_snapshot", "snapshot_sha256": "snapsha"}}
+    md = render_italian_report(comp)
+    assert "Condizione di accesso dei riferimenti" in md
+    assert "snapsha" in md and "precalcolati" in md
+    assert "tutti i task rieseguiti senza suggerimento" in md
+
+    # A full rerun without its own access condition does not inherit the replaced run's.
+    arms["arm_a"]["reference_access"] = "no_tools"
+    bare = dict(unhinted, arm_a=_subset(arms["arm_a"], ids, "fullsha", "Result is 15."))
+    assert "reference_access" not in compare_four_arms(*arms.values(), tasks_path=tasks_path, unhinted=bare,
+                                                       unhinted_tasks_path=sub_path)
+    with pytest.raises(ValueError, match="must be a subset rerun"):
+        compare_four_arms(*arms.values(), tasks_path=tasks_path,
+                          unhinted={n: _subset(r, ids, "fullsha", "x") for n, r in arms.items()})
+    mismatched = _unhinted(arms, ["syn_vt_2"], sub_sha)
+    mismatched["arm_b"] = _subset(arms["arm_b"], ["syn_vt_1", "syn_vt_2"], sub_sha, "x")
+    with pytest.raises(ValueError, match="expected"):
+        compare_four_arms(*arms.values(), tasks_path=tasks_path, unhinted=mismatched)
 
 
 def test_unhinted_tasks_replace_rerun_definitions_in_export(tmp_path: Path) -> None:
