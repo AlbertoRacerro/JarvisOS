@@ -238,6 +238,90 @@ def read_job_metrics(data_root: Path | str, started_at: float, ended_at: float) 
         conn.close()
 
 
+def read_step_metrics(data_root: Path | str | None, started_at: float, ended_at: float,
+                      interaction_id: str | None = None) -> dict[str, Any]:
+    """Read bounded Hermes metadata; null means that provider or record did not report it."""
+    empty: dict[str, Any] = {"steps": [], "reported_reasoning_tokens": None,
+                             "intermediate_visible_output_tokens": None, "final_output_tokens": None,
+                             "input_tokens_reread": None, "prefill_ms": None,
+                             "lost_text_chars": None, "compacted_steps": None,
+                             "trimmed_tool_results": None, "shrunk_tool_results": None,
+                             "intermediate_prose_mode": None,
+                             "preserve_context_mode": None,
+                             "provenance": {"tokens": "provider usage via hermes.step_measurement",
+                                            "visible": "reported output minus reported reasoning; unavailable if either is missing",
+                                            "reread": "sum of reported inputs after the first inference; includes new context",
+                                            "prefill": "llama.cpp timings.prompt_ms via hermes.step_measurement",
+                                            "compaction": "hermes.step_size", "wall": "runner monotonic clock"},
+                             "availability": {key: "unavailable" for key in (
+                                 "reported_reasoning_tokens", "intermediate_visible_output_tokens",
+                                 "final_output_tokens", "input_tokens_reread", "prefill_ms")}}
+    if data_root is None:
+        return empty
+    root = Path(data_root)
+    db_file = root if root.is_file() else root / "jarvisos.db"
+    if not db_file.exists():
+        return empty
+    uri = f"file:{urllib.parse.quote(db_file.resolve().as_posix())}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True)
+    try:
+        try:
+            query = ("SELECT event_type, payload FROM events WHERE event_type IN "
+                     "('hermes.step_measurement', 'hermes.step_size') "
+                     "AND julianday(created_at) BETWEEN julianday(?, 'unixepoch') "
+                     "AND julianday(?, 'unixepoch')")
+            params: tuple[Any, ...] = (started_at, ended_at)
+            if interaction_id is not None:
+                query += " AND target_id = ?"
+                params += (interaction_id,)
+            rows = conn.execute(query + " ORDER BY rowid", params).fetchall()
+        except sqlite3.OperationalError:
+            return empty
+    finally:
+        conn.close()
+    measurements = []
+    sizes = []
+    for event_type, raw in rows:
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        (measurements if event_type == "hermes.step_measurement" else sizes).append(payload)
+
+    def total_if_complete(items: list[dict[str, Any]], key: str) -> int | float | None:
+        values = [item.get(key) for item in items]
+        return sum(values) if values and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values) else None
+
+    intermediate = [m for m in measurements if m.get("output_kind") == "intermediate"]
+    final = [m for m in measurements if m.get("output_kind") == "final"]
+    classified = len(intermediate) + len(final) == len(measurements)
+    mode_values = {s.get("intermediate_prose_mode") for s in sizes}
+    context_values = {s.get("preserve_context_mode") for s in sizes}
+    result = {**empty, "steps": measurements,
+            "reported_reasoning_tokens": total_if_complete(measurements, "reasoning_tokens"),
+            "intermediate_visible_output_tokens": (total_if_complete(intermediate, "visible_output_tokens")
+                                                   if classified and intermediate else None),
+            "final_output_tokens": (total_if_complete(final, "output_tokens")
+                                    if classified and final else None),
+            "input_tokens_reread": total_if_complete(measurements[1:], "input_tokens"),
+            "prefill_ms": total_if_complete(measurements, "prefill_ms"),
+            "lost_text_chars": total_if_complete(sizes, "lost_text_chars"),
+            "compacted_steps": total_if_complete(sizes, "compacted_steps"),
+            "trimmed_tool_results": total_if_complete(sizes, "trimmed_tool_results"),
+            "shrunk_tool_results": total_if_complete(sizes, "shrunk_tool_results"),
+            "intermediate_prose_mode": mode_values.pop() if len(mode_values) == 1 else None,
+            "preserve_context_mode": context_values.pop() if len(context_values) == 1 else None}
+    result["availability"] = {
+        key: ("unavailable" if result[key] is None else
+              "reported" if key in {"reported_reasoning_tokens", "prefill_ms"} else "derived from reported")
+        for key in ("reported_reasoning_tokens", "intermediate_visible_output_tokens", "final_output_tokens",
+                    "input_tokens_reread", "prefill_ms")
+    }
+    return result
+
+
 def extract_numbers(text: str) -> list[float]:
     """Extract all numeric literals from text."""
     # Remove comma thousand separators within numbers (e.g. 20,000 -> 20000)
@@ -532,6 +616,8 @@ def run_eval(
     workspace_id: str = "default",
     route_class: str | None = "hermes:agent",
     role_id: str | None = None,
+    intermediate_prose_mode: bool = False,
+    preserve_context_mode: bool = False,
     yield_to_model: str | None = None,
     yield_quiet_seconds: float = 120.0,
     split: str = "dev",
@@ -572,7 +658,11 @@ def run_eval(
 
     if reps < 1 or timeout <= 0:
         raise ValueError("reps and timeout must be positive")
+    if intermediate_prose_mode and not preserve_context_mode:
+        raise ValueError("Intermediate prose evaluation requires --preserve-context-mode in both A/B arms")
     if reference:
+        if intermediate_prose_mode or preserve_context_mode:
+            raise ValueError("Bench harness modes require the local Hermes harness")
         if reference != "haiku":
             raise ValueError("Only the haiku reference is supported")
         if not cloud_ok:
@@ -598,7 +688,9 @@ def run_eval(
     if results_file.is_file():
         prior = json.loads(results_file.read_text(encoding="utf-8"))
         if resume:
-            expected = {"label": label, "tasks_sha256": tasks_sha256, "split": split, "reps": reps}
+            expected = {"label": label, "tasks_sha256": tasks_sha256, "split": split, "reps": reps,
+                        "intermediate_prose_mode": intermediate_prose_mode,
+                        "preserve_context_mode": preserve_context_mode}
             for key, value in expected.items():
                 if prior.get(key) != value:
                     raise ValueError(f"Cannot resume: {key} differs ({prior.get(key)!r} vs {value!r})")
@@ -625,6 +717,8 @@ def run_eval(
             "set_id": set_id,
             "split": split,
             "reps": reps,
+            "intermediate_prose_mode": intermediate_prose_mode,
+            "preserve_context_mode": preserve_context_mode,
             "task_ids": task_ids,
             "tasks_sha256": tasks_sha256,
             "complete": complete,
@@ -674,6 +768,7 @@ def run_eval(
             start_wall = time.monotonic()
             deadline = start_wall + timeout
             thread_id: str | None = None
+            interaction_id: str | None = None
             answer = ""
             flow_state = "failed_terminal"
             terminal_reason: str | None = None
@@ -749,6 +844,18 @@ def run_eval(
                     tool_calls = count_thread_tool_calls(data_root, thread_id)
 
             ended_at = time.time()
+            step_metrics = read_step_metrics(data_root if interaction_id and not reference else None, started_at, ended_at,
+                                             interaction_id=interaction_id)
+            observed_mode = step_metrics["intermediate_prose_mode"]
+            observed_context = step_metrics["preserve_context_mode"]
+            if not reference and (preserve_context_mode or intermediate_prose_mode) \
+                    and observed_context is not preserve_context_mode:
+                raise ValueError("Proof backend context preservation differs from --preserve-context-mode; "
+                                 "set JARVISOS_BENCH_PRESERVE_CONTEXT=1 for both A/B arms")
+            if not reference and (preserve_context_mode or intermediate_prose_mode) \
+                    and observed_mode is not intermediate_prose_mode:
+                raise ValueError("Proof backend prose mode differs from --intermediate-prose-mode; "
+                                 "set JARVISOS_BENCH_INTERMEDIATE_PROSE=1 for treatment only")
             artifact_context = ({"data_root": data_root, "thread_id": thread_id, "workspace_id": workspace_id,
                                  "started_at": started_at, "ended_at": ended_at}
                                 if data_root and thread_id and not reference else None)
@@ -771,6 +878,7 @@ def run_eval(
                 "checks_total": total_chk,
                 "passed": total_chk > 0 and passed == total_chk,
                 "check_notes": notes,
+                "step_metrics": step_metrics,
                 **(read_job_metrics(data_root, started_at, ended_at) if data_root and not reference else
                    {"first_actual_input_tokens": None, "max_actual_input_tokens": None, "input_tokens": None,
                     "output_tokens": None, "decode_tps": None, "steps_over_6000_input_tokens": None}),
@@ -1411,6 +1519,10 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--workspace-id", default="default", help="Workspace id (default 'default')")
     run_parser.add_argument("--route-class", default="hermes:agent", help="Route class (default 'hermes:agent')")
     run_parser.add_argument("--role-id", help="Hermes role id (e.g. 'isaac')")
+    run_parser.add_argument("--intermediate-prose-mode", action="store_true",
+                            help="Require the proof backend's JARVISOS_BENCH_INTERMEDIATE_PROSE=1 opt-in")
+    run_parser.add_argument("--preserve-context-mode", action="store_true",
+                            help="Require the proof backend's JARVISOS_BENCH_PRESERVE_CONTEXT=1 opt-in in both A/B arms")
     run_parser.add_argument("--yield-to-model", help="Loopback model server base URL; wait for its /slots to be idle "
                             "before every repetition so the maintainer's own turns go first")
     run_parser.add_argument("--yield-quiet-seconds", type=_non_negative_seconds, default=120.0,
@@ -1527,6 +1639,8 @@ def main(argv: list[str] | None = None) -> int:
                 workspace_id=args.workspace_id,
                 route_class=args.route_class,
                 role_id=args.role_id,
+                intermediate_prose_mode=args.intermediate_prose_mode,
+                preserve_context_mode=args.preserve_context_mode,
                 yield_to_model=args.yield_to_model,
                 yield_quiet_seconds=args.yield_quiet_seconds,
                 split=args.split,

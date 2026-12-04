@@ -190,7 +190,7 @@ def test_size_breakdown_counts_categories_without_text() -> None:
     assert payload is not None
     assert set(payload) == {"system", "plan", "user", "assistant", "tool_args", "tool_results", "tools",
                             "protocol", "estimated_tokens", "compacted_steps", "overhead", "over_budget",
-                            "shrunk_tool_results", "trimmed_tool_results"}
+                            "shrunk_tool_results", "trimmed_tool_results", "lost_text_chars"}
     assert all(isinstance(v, bool if k == "over_budget" else int) for k, v in payload.items())
     assert payload["protocol"] == len(RELAY_TOOL_PROTOCOL) and payload["plan"] > 1000
     assert payload["system"] > 0 and payload["user"] > 1500
@@ -246,7 +246,7 @@ def test_relay_compacts_local_route_and_writes_counts_only_event(monkeypatch: py
     payload = json.loads(rows[0]["payload"])
     assert set(payload) == {"system", "plan", "user", "assistant", "tool_args", "tool_results", "tools", "protocol",
                             "estimated_tokens", "compacted_steps", "overhead", "over_budget", "step",
-                            "shrunk_tool_results", "trimmed_tool_results"}
+                            "shrunk_tool_results", "trimmed_tool_results", "lost_text_chars"}
     assert payload["step"] == 1 and payload["compacted_steps"] > 0 and payload["over_budget"] is False
     assert all(isinstance(v, (int, bool)) for v in payload.values())
     assert "What is the result" not in rows[0]["payload"]

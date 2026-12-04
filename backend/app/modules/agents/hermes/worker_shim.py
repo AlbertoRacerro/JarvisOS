@@ -235,6 +235,12 @@ def repeated_call_notice(stored: str) -> str:
     return REPEATED_CALL_NOTICE.format(stored=stored[:REPEATED_CALL_RESULT_CHARS])
 
 
+def repeated_call_response(claim: dict[str, Any]) -> dict[str, Any]:
+    if bench_preserve_context_enabled() and isinstance(claim.get("result"), dict):
+        return claim["result"]
+    return {"status": "succeeded", "result": {"notice": repeated_call_notice(claim["text"])}}
+
+
 def stored_result_text(tool_res: Any) -> str:
     """The text a repeated identical call is answered with: the compacted result the first call returned."""
     value = tool_res.get("result") if isinstance(tool_res, dict) and tool_res.get("result") is not None else tool_res
@@ -281,7 +287,22 @@ def is_research_tool(tool_name: str) -> bool:
 _PLAN_HEADER = "[Active turn plan]"
 
 
-def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400) -> str:
+def bench_intermediate_prose_enabled() -> bool:
+    """Only a proof backend launched with this exact opt-in changes its local harness."""
+    return os.environ.get("JARVISOS_BENCH_INTERMEDIATE_PROSE") == "1"
+
+
+def bench_preserve_context_enabled() -> bool:
+    """Independent bench policy shared by control and treatment turns."""
+    return os.environ.get("JARVISOS_BENCH_PRESERVE_CONTEXT") == "1"
+
+
+def tool_payload_for_context(payload: Any) -> Any:
+    return payload if bench_preserve_context_enabled() else compact_tool_payload(payload)
+
+
+def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
+                             *, preserve: bool = False) -> str:
     if not isinstance(plan, dict):
         return ""
     steps = plan.get("steps", [])
@@ -291,27 +312,27 @@ def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400) -
     lines = [_PLAN_HEADER]
     if steps:
         lines.append("Steps:")
-        for step in steps[:10]:
+        for step in steps if preserve else steps[:10]:
             if not isinstance(step, dict):
                 continue
-            s_id = str(step.get("id", ""))[:32]
-            status = str(step.get("status", "pending"))[:16]
-            title = str(step.get("title", ""))[:160]
-            note = str(step.get("note", ""))[:200] if step.get("note") else ""
+            s_id = str(step.get("id", "")) if preserve else str(step.get("id", ""))[:32]
+            status = str(step.get("status", "pending")) if preserve else str(step.get("status", "pending"))[:16]
+            title = str(step.get("title", "")) if preserve else str(step.get("title", ""))[:160]
+            note = (str(step.get("note", "")) if preserve else str(step.get("note", ""))[:200]) if step.get("note") else ""
             note_part = f" ({note})" if note else ""
             lines.append(f"- [{status}] {s_id}: {title}{note_part}")
     if findings:
         lines.append("Findings:")
-        for f in findings[:24]:
+        for f in findings if preserve else findings[:24]:
             if not isinstance(f, dict):
                 continue
-            k = str(f.get("key", ""))[:64]
-            v = str(f.get("value", ""))[:128]
+            k = str(f.get("key", "")) if preserve else str(f.get("key", ""))[:64]
+            v = str(f.get("value", "")) if preserve else str(f.get("value", ""))[:128]
             u = f" {f['unit']}" if f.get("unit") else ""
             s = f" ({f['source_ref']})" if f.get("source_ref") else ""
             lines.append(f"- {k}: {v}{u}{s}")
     summary = "\n".join(lines)
-    if len(summary) > max_len:
+    if not preserve and len(summary) > max_len:
         summary = summary[: max_len - 28] + "\n... [plan truncated]"
     return summary
 
@@ -320,10 +341,11 @@ def inject_saved_plan(
     messages: list[dict[str, Any]],
     plan: dict[str, Any] | None,
     max_len: int = 2400,
+    *, preserve: bool = False,
 ) -> list[dict[str, Any]]:
     if not isinstance(messages, list) or not plan:
         return messages
-    summary = format_turn_plan_summary(plan, max_len=max_len)
+    summary = format_turn_plan_summary(plan, max_len=max_len, preserve=preserve)
     if not summary:
         return messages
 
@@ -773,9 +795,11 @@ class Worker:
                         call_key = f"{tool_name}:{canonical_args}"
                         action, claim = worker.claim_tool_call(call_key, tool_name, is_read_plan)
                         if action == "repeat" and claim is not None:
-                            claim["done"].wait(worker.step_deadline_seconds)
-                            self._send_json({"status": "succeeded",
-                                             "result": {"notice": repeated_call_notice(claim["text"])}})
+                            completed = claim["done"].wait(worker.step_deadline_seconds)
+                            if bench_preserve_context_enabled() and not completed:
+                                self._send_json({"status": "failed", "error": "repeated_call_result_unavailable"})
+                            else:
+                                self._send_json(repeated_call_response(claim))
                             return
                         if action == "budget":
                             self._send_json({"status": "succeeded", "result": {
@@ -809,8 +833,10 @@ class Worker:
                                         "steps": list(raw_res_data.get("steps", [])),
                                         "findings": list(raw_res_data.get("findings", [])),
                                     }
-                                tool_res = {**tool_res, "result": compact_tool_payload(raw_res_data)}
+                                tool_res = {**tool_res, "result": tool_payload_for_context(raw_res_data)}
                             stored = stored_result_text(tool_res)
+                            if claim is not None:
+                                claim["result"] = tool_res
                         finally:
                             if claim is not None:
                                 claim["text"] = stored
@@ -826,7 +852,8 @@ class Worker:
                         if worker.active_turn_plan and (
                             worker.active_turn_plan.get("steps") or worker.active_turn_plan.get("findings")
                         ):
-                            messages = inject_saved_plan(messages, worker.active_turn_plan)
+                            messages = inject_saved_plan(messages, worker.active_turn_plan,
+                                                         preserve=bench_preserve_context_enabled())
                     worker.turn_step_count += 1
                     tools = body.get("tools")
                     metadata = dict(body.get("metadata") or {})
@@ -985,7 +1012,8 @@ class Worker:
                 self.agent.ephemeral_system_prompt = instructions
             result = self.agent.run_conversation(
                 user_message=prompt, conversation_history=list(self.history), task_id=self.session_id())
-            self.history = compact_history(result.get("messages") or self.history)
+            self.history = (list(result.get("messages") or self.history) if bench_preserve_context_enabled()
+                            else compact_history(result.get("messages") or self.history))
             if result.get("interrupted"):
                 self.event("turn.interrupted", request_id)
                 self.send({"type": "turn_result", "id": request_id, "status": "interrupted",
