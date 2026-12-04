@@ -789,6 +789,13 @@ def test_reviewed_score_differs_only_on_overridden_reps(tmp_path: Path) -> None:
     # One rep of one task moves from 1 (tool check only) to 2 points: the task mean rises by 1/3 over 4 tasks.
     assert rev["arm_c_q2kxl"]["mean_points"] == pytest.approx(q2_det["mean_points"] + (1 / 3) / 4, abs=1e-3)
     assert rev["arm_c_q2kxl"]["mean_pass_at_1"] == pytest.approx(q2_det["mean_pass_at_1"] + (1 / 3) / 4, abs=1e-3)
+    area = comp["areas"]["versions_tradeoffs"]
+    raw_area = plain["areas"]["versions_tradeoffs"]["arms"]
+    assert area["arms"] == raw_area
+    reviewed_area = area["reviewed_arms"]["arm_c_q2kxl"]
+    assert reviewed_area["content_mean_points"] > raw_area["arm_c_q2kxl"]["content_mean_points"]
+    assert reviewed_area["content_mean_pass_at_1"] > raw_area["arm_c_q2kxl"]["content_mean_pass_at_1"]
+    assert comp["areas"]["economics_change_impact"]["reviewed_arms"]["arm_c_q2kxl"]["overrides"] == 0
     assert comp["review"]["by_task"] == {"syn_vt_2": 1}
     assert comp["review"]["overrides"][0]["deterministic_points"] == 1.0
     assert comp["review"]["overrides"][0]["deterministic_content_points"] == 0.0
@@ -802,12 +809,20 @@ def test_report_has_review_sections_only_with_overrides(tmp_path: Path) -> None:
     assert "Punti rivisti" not in plain_md
 
     overrides = _meta([_override("arm_c_q2kxl", "syn_vt_2", 1, 2.0, 2.0, "substance correct")])
-    md = render_italian_report(compare_four_arms(*arms.values(), tasks_path=tasks_path, overrides=overrides))
+    comp = compare_four_arms(*arms.values(), tasks_path=tasks_path, overrides=overrides)
+    comp["overall"]["arm_a"]["mean_points"] = -0.00001
+    md = render_italian_report(comp)
+    assert "-0.000" not in md
+    reviewed = comp["review"]["overall"]["arm_c_q2kxl"]
+    assert f"{reviewed['content_mean_points']:.3f} ± {reviewed['content_mean_points_se']:.3f}" in md
+    assert f"{reviewed['content_mean_pass_at_1']:.3f} ± {reviewed['content_pass_at_1_se']:.3f}" in md
     assert "## Revisione del coordinatore" in md
     assert "coordinator-x" in md
     assert "Voto del coordinatore" in md
     assert "substance correct" in md
-    assert "Punti rivisti (finale)" in md
+    assert "Punti rivisti (con tool, diagnostico)" in md
+    assert "Risultato finale rivisto (solo qualità della risposta)" in md
+    assert "Risultati finali rivisti per area (solo contenuto)" in md
     assert "Versione con suggerimento" not in md
 
 

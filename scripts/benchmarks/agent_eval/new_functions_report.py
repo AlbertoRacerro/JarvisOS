@@ -343,7 +343,7 @@ def _build_content_comparison(
         winner: str | None = None
         summary_it = (
             f"Sul solo contenuto, {left_label} e {right_label} hanno lo stesso punteggio medio "
-            f"({left_mean:.3f} vs {right_mean:.3f}, differenza 0.000 ± {combined_se:.3f}): nessuna differenza."
+            f"({left_mean:z.3f} vs {right_mean:z.3f}, differenza 0.000 ± {combined_se:z.3f}): nessuna differenza."
         )
     elif exceeds:
         if diff > 0:
@@ -353,8 +353,8 @@ def _build_content_comparison(
             winner = right_arm
             w_label, w_mean, l_label, l_mean = right_label, right_mean, left_label, left_mean
         summary_it = (
-            f"Sul solo contenuto, {w_label} supera {l_label} ({w_mean:.3f} vs {l_mean:.3f}, "
-            f"differenza {abs_diff:.3f} > SE combinato {combined_se:.3f}): "
+            f"Sul solo contenuto, {w_label} supera {l_label} ({w_mean:z.3f} vs {l_mean:z.3f}, "
+            f"differenza {abs_diff:z.3f} > SE combinato {combined_se:z.3f}): "
             f"il vantaggio supera l'errore standard combinato."
         )
     else:
@@ -365,7 +365,7 @@ def _build_content_comparison(
             h_label, h_mean, l_label, l_mean = right_label, right_mean, left_label, left_mean
         summary_it = (
             f"Sul solo contenuto, {h_label} ha una media leggermente superiore a {l_label} "
-            f"({h_mean:.3f} vs {l_mean:.3f}), ma la differenza ({abs_diff:.3f} <= SE combinato {combined_se:.3f}) "
+            f"({h_mean:z.3f} vs {l_mean:z.3f}), ma la differenza ({abs_diff:z.3f} <= SE combinato {combined_se:z.3f}) "
             f"non supera l'errore standard combinato: risultato incerto, nessun vincitore netto."
         )
 
@@ -563,6 +563,13 @@ def compare_four_arms(
             sub = {tid: run["tasks"][tid] for tid in area_ids}
             area_arms[arm_name] = _arm_metrics(sub, arm_name)
 
+        reviewed_arms = {
+            name: standard.reviewed_run_summary(name, run, area_ids, tasks_by_id,
+                                                [o for o in review["overrides"] if o["task_id"] in area_ids],
+                                                label_field="arm")
+            for name, run in arms
+        } if review is not None else None
+
         # Classify Inkling failures across both Inkling arms (Q2_K_XL and SQ-10)
         failure_counts: Counter[str] = Counter()
         examples_by_class: dict[str, dict[str, Any]] = {}
@@ -602,6 +609,7 @@ def compare_four_arms(
             "tasks": len(area_ids),
             "task_ids": area_ids,
             "arms": area_arms,
+            **({"reviewed_arms": reviewed_arms} if review is not None else {}),
             "failure_counts": dict(failure_counts),
             "dominant_failure_class": dominant_class,
             "dominant_example": dominant_example,
@@ -629,8 +637,8 @@ def _format_tokens(summary: dict[str, Any]) -> str:
     out_tok = summary.get("mean_output_tokens")
     if in_tok is None and out_tok is None:
         return "n/d"
-    in_str = f"{in_tok:.0f}" if in_tok is not None else "n/d"
-    out_str = f"{out_tok:.0f}" if out_tok is not None else "n/d"
+    in_str = f"{in_tok:z.0f}" if in_tok is not None else "n/d"
+    out_str = f"{out_tok:z.0f}" if out_tok is not None else "n/d"
     return f"{in_str} / {out_str}"
 
 
@@ -655,7 +663,7 @@ def _render_review_section(review: dict[str, Any]) -> list[str]:
     for o in review["overrides"]:
         lines.append(
             f"| {_ARM_LABELS_IT[o['arm']]} | `{o['task_id']}` | {o['rep']} "
-            f"| {o['deterministic_points']:.3f} | {o['points']:.3f} | {o['reason']} |"
+            f"| {o['deterministic_points']:z.3f} | {o['points']:z.3f} | {o['reason']} |"
         )
     lines.append("")
     return lines
@@ -669,7 +677,7 @@ def _render_hinted_section(comparison: dict[str, Any]) -> list[str]:
         mean = sum(scores) / len(scores) if scores else 0.0
         shas = comparison.get("unhinted_tasks_sha256", {}).get(key, {})
         lines.append(
-            f"- **{label}**: punti medi {mean:.3f} su {len(scores)} task ({', '.join(f'`{t}`' for t in entries)}); "
+            f"- **{label}**: punti medi {mean:z.3f} su {len(scores)} task ({', '.join(f'`{t}`' for t in entries)}); "
             f"tasks_sha256 originale `{shas.get('original')}`, senza suggerimento `{shas.get('unhinted')}`"
         )
     lines.append("")
@@ -689,9 +697,22 @@ def render_italian_report(comparison: dict[str, Any]) -> str:
         "## Riepilogo generale (4 bracci)",
         "",
         "| Braccio | Punti (con tool) | Pass^1 (con tool) | Punti (solo contenuto) | Pass^1 (solo contenuto) | Tempo / task (s) | Token / task (in / out) |"
-        + (" Punti rivisti (finale) | Pass^1 rivisto | Punti rivisti (solo contenuto) |" if review else ""),
+        + (" Punti rivisti (con tool, diagnostico) | Pass^1 rivisto (con tool, diagnostico) | Punti rivisti (solo contenuto) |" if review else ""),
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: |" + (" ---: | ---: | ---: |" if review else ""),
     ]
+    if review:
+        lines[5:5] = [
+            "## Risultato finale rivisto (solo qualità della risposta)", "",
+            "| Braccio | Punti finali | Pass^1 finale |",
+            "| --- | ---: | ---: |",
+            *(
+                f"| {label} | {review['overall'][key]['content_mean_points']:z.3f} "
+                f"± {review['overall'][key]['content_mean_points_se']:z.3f} "
+                f"| {review['overall'][key]['content_mean_pass_at_1']:z.3f} "
+                f"± {review['overall'][key]['content_pass_at_1_se']:z.3f} |"
+                for key, label in _ARM_LABELS_IT.items()
+            ), "",
+        ]
     arm_labels = (
         ("arm_a", "Haiku solo"),
         ("arm_b", "Haiku in Jarvis"),
@@ -702,17 +723,17 @@ def render_italian_report(comparison: dict[str, Any]) -> str:
         s = ov[key]
         lines.append(
             f"| {label} "
-            f"| {s['mean_points']:.3f} ± {s['mean_points_se']:.3f} "
-            f"| {s['mean_pass_at_1']:.3f} ± {s['pass_at_1_se']:.3f} "
-            f"| {s['content_mean_points']:.3f} ± {s['content_mean_points_se']:.3f} "
-            f"| {s['content_mean_pass_at_1']:.3f} ± {s['content_pass_at_1_se']:.3f} "
-            f"| {s['mean_wall_time_s']:.2f} "
+            f"| {s['mean_points']:z.3f} ± {s['mean_points_se']:z.3f} "
+            f"| {s['mean_pass_at_1']:z.3f} ± {s['pass_at_1_se']:z.3f} "
+            f"| {s['content_mean_points']:z.3f} ± {s['content_mean_points_se']:z.3f} "
+            f"| {s['content_mean_pass_at_1']:z.3f} ± {s['content_pass_at_1_se']:z.3f} "
+            f"| {s['mean_wall_time_s']:z.2f} "
             f"| {_format_tokens(s)} |"
             + (
-                f" {review['overall'][key]['mean_points']:.3f} ± {review['overall'][key]['mean_points_se']:.3f} "
-                f"| {review['overall'][key]['mean_pass_at_1']:.3f} ± {review['overall'][key]['pass_at_1_se']:.3f} "
-                f"| {review['overall'][key]['content_mean_points']:.3f} "
-                f"± {review['overall'][key]['content_mean_points_se']:.3f} |"
+                f" {review['overall'][key]['mean_points']:z.3f} ± {review['overall'][key]['mean_points_se']:z.3f} "
+                f"| {review['overall'][key]['mean_pass_at_1']:z.3f} ± {review['overall'][key]['pass_at_1_se']:z.3f} "
+                f"| {review['overall'][key]['content_mean_points']:z.3f} "
+                f"± {review['overall'][key]['content_mean_points_se']:z.3f} |"
                 if review
                 else ""
             )
@@ -727,7 +748,7 @@ def render_italian_report(comparison: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "## Confronto per area",
+            "## Confronto per area (valori deterministici)",
             "",
             "| Area | Haiku solo (con tool / cont.) | Haiku in Jarvis (con tool / cont.) | Inkling Q2_K_XL (con tool / cont.) | Inkling SQ-10 (con tool / cont.) | Tempo Q2_K_XL (s) | Errore dominante Inkling |",
             "| --- | ---: | ---: | ---: | ---: | ---: | --- |",
@@ -744,14 +765,27 @@ def render_italian_report(comparison: dict[str, Any]) -> str:
         dom_str = FAILURE_LABELS_IT.get(dom, dom) if dom else "Nessuno"
         lines.append(
             f"| {area_label} (`{area}`) "
-            f"| {a['mean_points']:.3f} / {a['content_mean_points']:.3f} "
-            f"| {b['mean_points']:.3f} / {b['content_mean_points']:.3f} "
-            f"| {q2['mean_points']:.3f} / {q2['content_mean_points']:.3f} "
-            f"| {sq['mean_points']:.3f} / {sq['content_mean_points']:.3f} "
-            f"| {q2['mean_wall_time_s']:.2f} | {dom_str} |"
+            f"| {a['mean_points']:z.3f} / {a['content_mean_points']:z.3f} "
+            f"| {b['mean_points']:z.3f} / {b['content_mean_points']:z.3f} "
+            f"| {q2['mean_points']:z.3f} / {q2['content_mean_points']:z.3f} "
+            f"| {sq['mean_points']:z.3f} / {sq['content_mean_points']:z.3f} "
+            f"| {q2['mean_wall_time_s']:z.2f} | {dom_str} |"
         )
 
-    lines.extend(["", "## Dettaglio per area e prossimi passi", ""])
+    if review:
+        lines.extend(["", "### Risultati finali rivisti per area (solo contenuto)", "",
+                      "| Area | Braccio | Punti finali | Pass^1 finale |",
+                      "| --- | --- | ---: | ---: |"])
+        for area, info in comparison["areas"].items():
+            for key, label in _ARM_LABELS_IT.items():
+                s = info["reviewed_arms"][key]
+                lines.append(
+                    f"| {AREA_LABELS_IT.get(area, area)} (`{area}`) | {label} "
+                    f"| {s['content_mean_points']:z.3f} ± {s['content_mean_points_se']:z.3f} "
+                    f"| {s['content_mean_pass_at_1']:z.3f} ± {s['content_pass_at_1_se']:z.3f} |"
+                )
+
+    lines.extend(["", "## Dettaglio deterministico per area e prossimi passi", ""])
     for area, info in comparison["areas"].items():
         area_label = AREA_LABELS_IT.get(area, area)
         a = info["arms"]["arm_a"]
@@ -762,26 +796,26 @@ def render_italian_report(comparison: dict[str, Any]) -> str:
         dom_str = f"{FAILURE_LABELS_IT.get(dom, dom)} (`{dom}`)" if dom else "Nessun errore registrato"
         lines.append(f"### {area_label} (`{area}`)")
         lines.append(
-            f"- **Punteggi (con uso tool)**: Haiku solo {a['mean_points']:.3f} ± {a['mean_points_se']:.3f}, "
-            f"Haiku in Jarvis {b['mean_points']:.3f} ± {b['mean_points_se']:.3f}, "
-            f"Inkling Q2_K_XL {q2['mean_points']:.3f} ± {q2['mean_points_se']:.3f}, "
-            f"Inkling SQ-10 {sq['mean_points']:.3f} ± {sq['mean_points_se']:.3f}"
+            f"- **Punteggi (con uso tool)**: Haiku solo {a['mean_points']:z.3f} ± {a['mean_points_se']:z.3f}, "
+            f"Haiku in Jarvis {b['mean_points']:z.3f} ± {b['mean_points_se']:z.3f}, "
+            f"Inkling Q2_K_XL {q2['mean_points']:z.3f} ± {q2['mean_points_se']:z.3f}, "
+            f"Inkling SQ-10 {sq['mean_points']:z.3f} ± {sq['mean_points_se']:z.3f}"
         )
         lines.append(
-            f"- **Punteggi (solo contenuto)**: Haiku solo {a['content_mean_points']:.3f} ± {a['content_mean_points_se']:.3f} "
-            f"(Pass^1 {a['content_mean_pass_at_1']:.3f}), "
-            f"Haiku in Jarvis {b['content_mean_points']:.3f} ± {b['content_mean_points_se']:.3f} "
-            f"(Pass^1 {b['content_mean_pass_at_1']:.3f}), "
-            f"Inkling Q2_K_XL {q2['content_mean_points']:.3f} ± {q2['content_mean_points_se']:.3f} "
-            f"(Pass^1 {q2['content_mean_pass_at_1']:.3f}), "
-            f"Inkling SQ-10 {sq['content_mean_points']:.3f} ± {sq['content_mean_points_se']:.3f} "
-            f"(Pass^1 {sq['content_mean_pass_at_1']:.3f})"
+            f"- **Punteggi (solo contenuto)**: Haiku solo {a['content_mean_points']:z.3f} ± {a['content_mean_points_se']:z.3f} "
+            f"(Pass^1 {a['content_mean_pass_at_1']:z.3f}), "
+            f"Haiku in Jarvis {b['content_mean_points']:z.3f} ± {b['content_mean_points_se']:z.3f} "
+            f"(Pass^1 {b['content_mean_pass_at_1']:z.3f}), "
+            f"Inkling Q2_K_XL {q2['content_mean_points']:z.3f} ± {q2['content_mean_points_se']:z.3f} "
+            f"(Pass^1 {q2['content_mean_pass_at_1']:z.3f}), "
+            f"Inkling SQ-10 {sq['content_mean_points']:z.3f} ± {sq['content_mean_points_se']:z.3f} "
+            f"(Pass^1 {sq['content_mean_pass_at_1']:z.3f})"
         )
         lines.append(
-            f"- **Tempo medio per task (s)**: Haiku solo {a['mean_wall_time_s']:.2f}, "
-            f"Haiku in Jarvis {b['mean_wall_time_s']:.2f}, "
-            f"Q2_K_XL {q2['mean_wall_time_s']:.2f}, "
-            f"SQ-10 {sq['mean_wall_time_s']:.2f}"
+            f"- **Tempo medio per task (s)**: Haiku solo {a['mean_wall_time_s']:z.2f}, "
+            f"Haiku in Jarvis {b['mean_wall_time_s']:z.2f}, "
+            f"Q2_K_XL {q2['mean_wall_time_s']:z.2f}, "
+            f"SQ-10 {sq['mean_wall_time_s']:z.2f}"
         )
         lines.append(
             f"- **Token medi per task (in / out)**: Haiku solo {_format_tokens(a)}, "
