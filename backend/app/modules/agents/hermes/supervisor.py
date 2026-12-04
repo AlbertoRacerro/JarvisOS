@@ -64,7 +64,8 @@ from app.modules.events.service import log_event
 # https://github.com/JuliusBrussee/caveman/blob/41d4d9afb04a62a4ced3285326998b44895493b1/skills/caveman/SKILL.md
 INTERMEDIATE_PROSE_INSTRUCTIONS = (
     "For intermediate assistant prose only, including text between tool calls, plan titles, findings, step notes, "
-    "and messages to other agents: No greeting, hedging, pleasantries, recap, or closer. "
+    "and messages to other agents: Answer, then reason, then next step. "
+    "No greeting, hedging, pleasantries, recap, or closer. "
     "One idea per sentence. Compression and clarity conflict? Clarity wins. "
     "Never drop not/never/no/only/except. Numbers and units exact. "
     "Copy code, commands, paths, units, numbers, citations, "

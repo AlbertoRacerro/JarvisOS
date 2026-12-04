@@ -51,6 +51,7 @@ class _Keep:
 
 def test_intermediate_prose_rule_contract() -> None:
     for clause in (
+        "Answer, then reason, then next step.",
         "No greeting, hedging, pleasantries, recap, or closer.",
         "One idea per sentence.",
         "Compression and clarity conflict? Clarity wins.",
@@ -234,3 +235,16 @@ def test_metrics_present_and_missing(tmp_path: Path) -> None:
     assert missing["final_output_tokens"] is None
     assert missing["input_tokens_reread"] is None
     assert missing["prefill_ms"] is None
+
+
+def test_long_multipart_set_is_public_and_outcome_graded() -> None:
+    data = json.loads((REPO / "scripts" / "benchmarks" / "agent_eval" / "long_multipart_tasks.json")
+                      .read_text(encoding="utf-8"))
+    assert data["set_id"] == "long_multipart_v1"
+    assert data["cloud_ok"] is True
+    assert data["provenance"]["classification"] == "public_synthetic"
+    assert len(data["tasks"]) >= 3
+    for task in data["tasks"]:
+        assert len(task["expected_views"]) >= 3
+        assert task["checks"]
+        assert all(check["kind"] in {"number", "contains_any"} for check in task["checks"])
