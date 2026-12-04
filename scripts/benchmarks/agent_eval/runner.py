@@ -14,6 +14,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from typing import Any
 
 from scripts import vault_guard
 from scripts.benchmarks.agent_eval import standard
+from scripts.benchmarks.agent_eval.reference_snapshot import SNAPSHOT_NAME, build_snapshot, verify_snapshot
 
 TERMINAL_FLOW_STATES = frozenset(
     {"complete", "completed", "failed", "failed_terminal", "cancelled_terminal", "timed_out"}
@@ -419,8 +421,82 @@ def score_task(answer: str | None, flow_state: str, task: dict[str, Any],
     return score_task_detailed(answer, flow_state, task, context)[:3]
 
 
-def execute_claude_cli(prompt: str, model: str, *, timeout: float) -> tuple[str, str, str | None]:
+_REFERENCE_DENIED_READS = ("//proc/**", "//etc/**", "//usr/**", "//opt/**", "//home/**", "//tmp/**", "//dev/**")
+
+
+def _reference_command(cli: Path, snapshot: Path, prompt: str, model: str) -> list[str]:
+    """Use a fresh mount namespace with only public input and system runtime files."""
+    if not shutil.which("bwrap") or not cli.is_absolute() or not cli.is_file() or not os.access(cli, os.X_OK):
+        raise ValueError("Reference isolation requires bwrap and an explicit executable CLI file")
+    cmd = ["bwrap", "--die-with-parent", "--unshare-all", "--share-net", "--new-session",
+           "--tmpfs", "/", "--dev", "/dev", "--proc", "/proc", "--dir", "/snapshot", "--dir", "/opt",
+           "--dir", "/tmp", "--dir", "/home", "--dir", "/home/reference"]
+    for path in ("/usr", "/bin", "/lib", "/lib64", "/etc/ssl", "/etc/ca-certificates", "/etc/resolv.conf",
+                 "/etc/hosts", "/etc/nsswitch.conf"):
+        if Path(path).exists():
+            cmd.extend(("--ro-bind", path, path))
+    # The CLI process can see /proc (its runtime needs it), so CLI deny rules keep the model's
+    # Read tool on the snapshot; the mount namespace keeps host files out of reach entirely.
+    cmd.extend(("--ro-bind", str(cli), "/opt/claude", "--ro-bind", str(snapshot), "/snapshot/public_views.json",
+                "--chdir", "/snapshot", "/opt/claude", "--restricted",
+                "--model", model, "--no-session-persistence", "--tools", "Read", "--allowedTools", "Read",
+                "--disallowedTools", *(f"Read({pattern})" for pattern in _REFERENCE_DENIED_READS),
+                "--strict-mcp-config", "--disable-slash-commands", "--permission-mode", "dontAsk",
+                "--append-system-prompt",
+                "The only reference input is /snapshot/public_views.json. Use Read to inspect it. "
+                "The file holds public read-only knowledge view results. Answer the user's question from those results.",
+                "-p", "--", prompt))
+    return cmd
+
+
+def _reference_environment() -> dict[str, str]:
+    """Pass only the subscription access token; no credentials file enters the sandbox."""
+    config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    try:
+        oauth = json.loads((config_dir / ".credentials.json").read_text(encoding="utf-8"))["claudeAiOauth"]
+        token = oauth["accessToken"]
+        expires_at = float(oauth["expiresAt"]) / 1000.0
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError("Reference snapshot mode requires a signed-in reference CLI subscription") from exc
+    if not token or expires_at - time.time() < 900:
+        raise ValueError("Reference CLI subscription token is missing or about to expire; refresh the CLI login")
+    return {"CLAUDE_CODE_OAUTH_TOKEN": token, "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8", "HOME": "/home/reference", "TMPDIR": "/tmp"}
+
+
+def _check_reference_capabilities(cli: Path, snapshot: Path, env: dict[str, str]) -> None:
+    command = _reference_command(cli, snapshot, "", "haiku")
+    help_command = command[:command.index("--restricted")] + ["--help"]
+    try:
+        proc = subprocess.run(help_command, capture_output=True, text=True, env=env,
+                              stdin=subprocess.DEVNULL, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("Reference filesystem boundary could not start") from exc
+    required = ("--restricted", "--tools", "--allowedTools", "--disallowedTools", "--strict-mcp-config",
+                "--permission-mode", "--no-session-persistence", "--disable-slash-commands")
+    if proc.returncode or any(flag not in proc.stdout for flag in required):
+        raise ValueError("Reference CLI lacks required restricted read-only capabilities")
+
+
+def execute_claude_cli(prompt: str, model: str, *, timeout: float,
+                       snapshot: Path | None = None, snapshot_sha256: str | None = None,
+                       reference_cli: Path | None = None) -> tuple[str, str, str | None]:
     """Execute reference query via Claude CLI without paid API keys or tools."""
+    if snapshot is not None:
+        if snapshot_sha256 is None or reference_cli is None:
+            raise ValueError("Snapshot reference needs its hash and explicit CLI")
+        verify_snapshot(snapshot.parent, snapshot_sha256)
+        env = _reference_environment()
+        cmd = _reference_command(reference_cli, snapshot, prompt, model)
+        _check_reference_capabilities(reference_cli, snapshot, env)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, env=env,
+                                  stdin=subprocess.DEVNULL, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError("reference task deadline expired") from exc
+        if proc.returncode == 0:
+            return proc.stdout.strip(), "completed", None
+        return "", "failed_terminal", f"claude_cli_exit_{proc.returncode}"
     if _INJECTED_CLAUDE_RUNNER is not None:
         return _INJECTED_CLAUDE_RUNNER(prompt, model)
 
@@ -610,6 +686,8 @@ def run_eval(
     out_dir: Path | str,
     data_root: Path | str | None = None,
     reference: str | None = None,
+    reference_access: str = "no_tools",
+    reference_cli: Path | str | None = None,
     timeout: float = 3600.0,
     workspace_id: str = "default",
     route_class: str | None = "hermes:agent",
@@ -668,7 +746,13 @@ def run_eval(
             raise ValueError(
                 "Reference runner requires cloud_ok: true in tasks file; task content must be cloud-safe"
             )
+        if reference_access not in {"no_tools", "public_snapshot"}:
+            raise ValueError("Unknown reference access mode")
+        if reference_access == "public_snapshot" and set_id != "new_functions_v1":
+            raise ValueError("Public snapshot is limited to new_functions_v1")
     else:
+        if reference_access != "no_tools" or reference_cli is not None:
+            raise ValueError("Reference access options require --reference")
         if not base_url:
             raise ValueError("--base-url is required when not using --reference")
         validate_base_url(base_url)
@@ -676,6 +760,21 @@ def run_eval(
         validate_base_url(yield_to_model)
         if not math.isfinite(yield_quiet_seconds) or yield_quiet_seconds < 0:
             raise ValueError("yield_quiet_seconds must be a finite number >= 0")
+
+    snapshot_tmp: tempfile.TemporaryDirectory[str] | None = None
+    snapshot_file: Path | None = None
+    snapshot_sha256: str | None = None
+    cli_path: Path | None = None
+    if reference and reference_access == "public_snapshot":
+        if reference_cli is None:
+            raise ValueError("--reference-cli is required for public_snapshot")
+        cli_path = Path(reference_cli)
+        snapshot_tmp = tempfile.TemporaryDirectory(prefix="public-reference-")
+        snapshot_dir = Path(snapshot_tmp.name) / "snapshot"
+        snapshot_dir.mkdir()
+        snapshot_sha256 = build_snapshot(snapshot_dir, tasks_sha256)
+        snapshot_file = snapshot_dir / SNAPSHOT_NAME
+        _check_reference_capabilities(cli_path, snapshot_file, _reference_environment())
 
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
@@ -688,10 +787,18 @@ def run_eval(
         prior = json.loads(results_file.read_text(encoding="utf-8"))
         if resume:
             expected = {"label": label, "tasks_sha256": tasks_sha256, "split": split, "reps": reps,
+                        "reference_access": reference_access if reference else None,
+                        "reference_model": reference, "snapshot_sha256": snapshot_sha256,
                         "intermediate_prose_mode": intermediate_prose_mode,
                         "preserve_context_mode": preserve_context_mode}
+            # Runs written before access conditions were recorded were no-tools references.
+            prior_tasks = prior.get("tasks") or {}
+            prior_tasks = prior_tasks.values() if isinstance(prior_tasks, dict) else prior_tasks
+            legacy = {"reference_access": "no_tools" if reference else None, "snapshot_sha256": None,
+                      "reference_model": next((rep.get("model_id") for task in prior_tasks
+                                               for rep in task.get("repetitions", [])), None) if reference else None}
             for key, value in expected.items():
-                if prior.get(key) != value:
+                if prior.get(key, legacy.get(key)) != value:
                     raise ValueError(f"Cannot resume: {key} differs ({prior.get(key)!r} vs {value!r})")
         elif prior.get("complete") is False:
             raise ValueError(f"{results_file} holds an unfinished run; use --resume or another --out")
@@ -720,6 +827,9 @@ def run_eval(
             "preserve_context_mode": preserve_context_mode,
             "task_ids": task_ids,
             "tasks_sha256": tasks_sha256,
+            "reference_access": reference_access if reference else None,
+            "reference_model": reference,
+            "snapshot_sha256": snapshot_sha256,
             "complete": complete,
             **({"standard": standard.STANDARD_ID} if standard_mode else {}),
             "completed_repetitions": sum(len(t["repetitions"]) for t in entries),
@@ -779,7 +889,9 @@ def run_eval(
             if reference:
                 model_id = reference
                 try:
-                    answer, flow_state, terminal_reason = execute_claude_cli(prompt, reference, timeout=timeout)
+                    answer, flow_state, terminal_reason = execute_claude_cli(
+                        prompt, reference, timeout=timeout, snapshot=snapshot_file,
+                        snapshot_sha256=snapshot_sha256, reference_cli=cli_path)
                 except TimeoutError:
                     flow_state, terminal_reason = "timed_out", "timeout"
                 elapsed_wall = time.monotonic() - start_wall
@@ -873,6 +985,8 @@ def run_eval(
                 "flow_state": flow_state,
                 "terminal_reason": terminal_reason,
                 "model_id": model_id,
+                "reference_access": reference_access if reference else None,
+                "snapshot_sha256": snapshot_sha256,
                 "role_id": resp_role_id,
                 "wall_time_s": round(elapsed_wall, 3),
                 "yield_wait_s": round(yield_wait_s, 3),
@@ -895,7 +1009,10 @@ def run_eval(
 
         task_results[task_id] = _task_entry(task_id, rep_results, category=category)
 
-    return write_results(True)
+    result = write_results(True)
+    if snapshot_tmp is not None:
+        snapshot_tmp.cleanup()
+    return result
 
 
 def load_run_results(path_input: str | Path) -> dict[str, Any]:
@@ -1521,6 +1638,9 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--out", required=True, help="Output directory for results")
     run_parser.add_argument("--data-root", help="Path to proof data-root copy")
     run_parser.add_argument("--reference", help="Reference model (e.g. haiku)")
+    run_parser.add_argument("--reference-access", choices=("no_tools", "public_snapshot"), default="no_tools",
+                            help="Reference input condition (default no_tools)")
+    run_parser.add_argument("--reference-cli", help="Absolute path to the real Claude CLI for public_snapshot")
     run_parser.add_argument("--timeout", type=float, default=3600.0, help="Per-task wall timeout in seconds")
     run_parser.add_argument("--workspace-id", default="default", help="Workspace id (default 'default')")
     run_parser.add_argument("--route-class", default="hermes:agent", help="Route class (default 'hermes:agent')")
@@ -1641,6 +1761,8 @@ def main(argv: list[str] | None = None) -> int:
                 out_dir=args.out,
                 data_root=args.data_root,
                 reference=args.reference,
+                reference_access=args.reference_access,
+                reference_cli=args.reference_cli,
                 timeout=args.timeout,
                 workspace_id=args.workspace_id,
                 route_class=args.route_class,
