@@ -602,6 +602,13 @@ def fetch_free_ids(entry: dict[str, Any], opener: Callable[..., Any] | None = No
         elif "prompt_price" in item or "completion_price" in item:
             prompt_p = item.get("prompt_price")
             comp_p = item.get("completion_price")
+        else:
+            cost = item.get("cost")
+            text_cost = cost.get("text") if isinstance(cost, dict) else None
+            input_cost = text_cost.get("input") if isinstance(text_cost, dict) else None
+            output_cost = text_cost.get("output") if isinstance(text_cost, dict) else None
+            prompt_p = input_cost.get("price") if isinstance(input_cost, dict) else None
+            comp_p = output_cost.get("price") if isinstance(output_cost, dict) else None
 
         if prompt_p is not None or comp_p is not None:
             pricing_map[mid] = {"prompt": prompt_p, "completion": comp_p}
