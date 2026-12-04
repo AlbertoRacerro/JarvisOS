@@ -331,3 +331,40 @@ def test_report_subcommand_prints_italian_tables(tmp_path: Path, capsys: pytest.
 
     legacy = _write(tmp_path, {"set_id": "legacy", "tasks": []}, "legacy.json")
     assert standard.report_main(["--tasks", str(legacy), "--run", str(run_file)]) == 1
+
+
+def test_rubric_only_l4_runs_and_requires_reviewer_grade(tmp_path: Path) -> None:
+    data = _sample()
+    data["tasks"] = [data["tasks"][2]]
+    task = data["tasks"][0]
+    task["checks"] = []
+    path = _write(tmp_path, data)
+    run = _run(tmp_path, "solo", GOOD, tasks=path, reps=2)
+    reps = run["tasks"][task["id"]]["repetitions"]
+    assert all(r["points"] == 0 and r["stage1_scored"] is False for r in reps)
+    out = tmp_path / "review"
+    report = standard.build_report([run], path, export_review_dir=out)
+    assert report["runs"][0]["levels"][0]["det_score"] is None
+    assert "| L4 | 1 | n/d | n/d |" in standard.render_report(report)
+    rows = [json.loads(line) for line in (out / "answers.jsonl").read_text().splitlines()]
+    assert all(r["deterministic_points"] is None and r["deterministic_content_points"] is None for r in rows)
+    grades = {r["review_id"]: {"points": 3.0, "content_points": 3.0, "reason": "Rubric applied"} for r in rows}
+    _grade_all(out, **grades)
+    reviewed = standard.build_report([run], path, review_dir=out)
+    level = reviewed["runs"][0]["levels"][0]
+    assert level["det_score"] is None and level["rev_score"] == 0.75
+    assert reviewed["review"]["confirmed"] == 0
+    summary = standard.reviewed_run_summary("solo", run, [task["id"]], {task["id"]: task},
+                                            reviewed["review"]["overrides"])
+    assert summary["content_mean_points"] == 3.0
+    partial = copy.deepcopy(reviewed["review"])
+    partial["overrides"].pop()
+    assert standard.run_cell_rows("solo", run, {task["id"]: task}, partial)["levels"][0]["rev_score"] is None
+
+
+@pytest.mark.parametrize("level", ["L1", "L2", "L3"])
+def test_lower_levels_require_content_checks(level: str) -> None:
+    data = _sample()
+    data["tasks"][0].update(level=level, checks=[])
+    with pytest.raises(ValueError, match="at least one content check"):
+        standard.validate_task_file(data)

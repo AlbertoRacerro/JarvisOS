@@ -109,7 +109,9 @@ Out of scope (binding non-goals):
    `max_points`, makes `run_eval` raise before any request.
 2. A `literature` provenance without a DOI is rejected.
 3. Under `bench-standard-v1`, a repetition with all content checks passed and a failed `tool_called` check scores
-   `max_points`; the opposite case scores by content only and is labelled `right_tool_wrong_answer`.
+   `max_points`; the opposite case scores by content only and is labelled `right_tool_wrong_answer`. L1–L3 require
+   a content check; an L4 case with a valid rubric may have none. Its deterministic score is unavailable, and its
+   final score requires a reviewer grade under that rubric, including through blind export, import and reporting.
 4. Blind export and grade import work for one run and for three runs; the export includes the reference answer and
    holds no run label or model name.
 5. A grade with `invented` scores 0 and the report shows the would-be score and the invented item.

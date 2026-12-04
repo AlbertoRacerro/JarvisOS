@@ -132,7 +132,9 @@ def validate_task_file(task_data: dict[str, Any]) -> bool:
     tasks = task_data.get("tasks", [])
     for task in tasks:
         validate_case_sheet(task, required=standard)
-        if standard and not [c for c in task.get("checks", []) if c.get("kind") not in ARTIFACT_CHECK_KINDS]:
+        if standard and task.get("level") != "L4" and not [
+            c for c in task.get("checks", []) if c.get("kind") not in ARTIFACT_CHECK_KINDS
+        ]:
             raise ValueError(f"Task {task.get('id')}: {STANDARD_ID} needs at least one content check")
     ids = {t.get("id") for t in tasks}
     for task in tasks:
@@ -169,7 +171,7 @@ def score_outcome_only(answer: str | None, flow_state: str, task: dict[str, Any]
     points = (passed / len(content)) * max_points if content and completed else 0.0
     wrong = bool(content) and passed != len(content)
     right_tool = bool(tool_path) and all(t["passed"] is True for t in tool_path)
-    extra = {"tool_path": tool_path,
+    extra = {"stage1_scored": bool(content), "tool_path": tool_path,
              "outcome_label": LABEL_RIGHT_TOOL_WRONG_ANSWER if wrong and right_tool else None,
              "tool_calls_recorded": bool(context and context.get("data_root") and context.get("thread_id"))}
     return points, passed, len(content), [], extra
@@ -195,11 +197,13 @@ def rep_max_points(rep: dict[str, Any], task: dict[str, Any]) -> float:
     return float(val) if is_number(val) else float(task.get("max_points", 2.0))
 
 
-def score_repetition_content(rep: dict[str, Any], task: dict[str, Any]) -> tuple[float, bool]:
+def score_repetition_content(rep: dict[str, Any], task: dict[str, Any]) -> tuple[float | None, bool | None]:
     """Recompute content-only (points, passed) from the saved answer using non-artifact checks."""
     runner = _runner()
     content_checks = [c for c in task.get("checks", []) if c.get("kind") not in ARTIFACT_CHECK_KINDS]
     if not content_checks:
+        if task.get("level") == "L4" and task.get("rubric"):
+            return None, None
         raise ValueError(f"Task {task.get('id', '<unknown>')} has no non-artifact checks for content scoring")
     max_points = float(task.get("max_points", 2.0))
     flow_state = str(rep.get("flow_state") or "")
@@ -235,6 +239,10 @@ def content_summary(
             if forced is not None:
                 pts = forced
                 ok = forced >= float(task_meta.get("max_points", 2.0)) - _EPS
+            if pts is None:
+                return {key: None for key in ("content_mean_points", "content_mean_points_se",
+                        "content_mean_pass_at_1", "content_pass_at_1_se", "content_mean_pass_at_k",
+                        "content_pass_at_k_se")}
             pts_list.append(pts)
             flags.append({"passed": ok})
         entries[tid] = {"mean_score": round(sum(pts_list) / len(pts_list), 4), "repetitions": flags}
@@ -280,7 +288,7 @@ def export_review(
             "task_id": tid,
             "prompt": task.get("prompt"),
             "answer": rep.get("answer"),
-            "deterministic_points": rep.get("points"),
+            "deterministic_points": rep.get("points") if score_repetition_content(rep, task)[0] is not None else None,
             "deterministic_content_points": score_repetition_content(rep, task)[0],
             "max_points": rep_max_points(rep, task),
             "check_notes": rep.get("check_notes", []),
@@ -331,6 +339,7 @@ def import_grades(
         invented = grade.get("invented")
         if (
             invented is None
+            and det_content is not None
             and is_number(grade.get("points"))
             and is_number(grade.get("content_points"))
             and abs(float(grade["points"]) - det_pts) <= _EPS
@@ -433,7 +442,7 @@ def validate_overrides(
             "content_points": values["content_points"],
             "reason": reason.strip(),
             "max_points": max_points,
-            "deterministic_points": det_pts,
+            "deterministic_points": det_pts if det_content is not None else None,
             "deterministic_content_points": det_content,
         }
         if invented is not None:
@@ -475,6 +484,14 @@ def reviewed_run_summary(
         pts = [float(r["points"]) for r in reps]
         sub[tid] = {**entry, "mean_score": round(sum(pts) / len(pts), 4), "repetitions": reps}
     summary = _runner().run_summary(sub)
+    if any(
+        score_repetition_content(rep, tasks_by_id[tid])[0] is None
+        and (tid, rep_index(rep, pos)) not in mine
+        for tid in common_ids for pos, rep in enumerate(run["tasks"][tid]["repetitions"])
+    ):
+        for key in ("mean_points", "mean_points_se", "mean_pass_at_1", "pass_at_1_se",
+                    "mean_pass_at_k", "pass_at_k_se"):
+            summary[key] = None
     content = content_summary(
         {tid: run["tasks"][tid] for tid in common_ids},
         tasks_by_id,
@@ -498,8 +515,8 @@ def _rep_record(rep: dict[str, Any], task: dict[str, Any], override: dict[str, A
     in_tok, out_tok = rep.get("input_tokens"), rep.get("output_tokens")
     recorded = rep.get("tool_calls_recorded", True)
     return {
-        "det": det / max_points if max_points else 0.0,
-        "rev": rev / max_points if max_points else 0.0,
+        "det": det / max_points if det is not None and max_points else None,
+        "rev": rev / max_points if rev is not None and max_points else None,
         "overridden": override is not None,
         "invented": bool(override and override.get("invented")),
         "wall": float(rep["wall_time_s"]) if is_number(rep.get("wall_time_s")) else None,
@@ -517,8 +534,8 @@ def _aggregate(cases: set[str], records: list[dict[str, Any]], reviewed: bool) -
     return {
         "cases": len(cases),
         "repetitions": len(records),
-        "det_score": _mean([r["det"] for r in records]),
-        "rev_score": _mean([r["rev"] for r in records]) if reviewed else None,
+        "det_score": mean_of("det") if all(r["det"] is not None for r in records) else None,
+        "rev_score": mean_of("rev") if reviewed and all(r["rev"] is not None for r in records) else None,
         "overrides": sum(1 for r in records if r["overridden"]),
         "inventions": sum(1 for r in records if r["invented"]),
         "wall_time_s": mean_of("wall"),
