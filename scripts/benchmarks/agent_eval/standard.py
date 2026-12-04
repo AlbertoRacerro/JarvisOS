@@ -691,7 +691,7 @@ def render_report(report: dict[str, Any]) -> str:
             lines += ["", "### Invenzioni", ""]
             for inv in run["inventions"]:
                 lines.append(
-                    f"- `{inv['task_id']}` rep {inv['rep']}: sarebbe {inv['would_be_points']:.1f}, "
+                    f"- `{inv['task_id']}` rep {inv['rep']}: sarebbe {100 * inv['would_be_points'] / inv['max_points'] if inv['max_points'] else 0.0:.1f}%, "
                     f"azzerato per invenzione: {inv['invented']}"
                 )
         lines.append("")

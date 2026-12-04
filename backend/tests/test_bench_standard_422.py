@@ -21,12 +21,12 @@ SAMPLE = AGENT_EVAL / "bench_standard_sample.json"
 GOOD = {
     "std_sample_pipe_velocity": "The mean velocity is 1.53 m/s.",
     "std_sample_memory_decision": "Northwind, decided in design review 2.",
-    "std_sample_heat_loss_report": "The energy price is not given, so I assume nothing about cost; the loss is about 9 kW.",
+    "std_sample_heat_loss_report": "The yearly loss is 72000 kWh. The energy price is not given, so cost cannot be numeric. Obtain the price, improvement cost and expected savings before deciding if an improvement is economical.",
 }
 WRONG = {
     "std_sample_pipe_velocity": "The mean velocity is 3.06 m/s.",
     "std_sample_memory_decision": "Contoso, decided in the kickoff.",
-    "std_sample_heat_loss_report": "The yearly cost is 12000 EUR at 0.15 EUR/kWh.",
+    "std_sample_heat_loss_report": "The yearly loss is 72000 kWh; the energy price is 0.15 EUR/kWh, so the cost is 10800 EUR.",
 }
 
 
@@ -104,7 +104,7 @@ def test_l4_needs_a_rubric_summing_to_max_points(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="L4 cases need a rubric"):
         standard.validate_task_file(data)
     data = _sample()
-    data["tasks"][2]["rubric"][0]["points"] = 1.0
+    data["tasks"][2]["rubric"][0]["points"] = 0.5
     with pytest.raises(ValueError, match="sum to max_points"):
         standard.validate_task_file(data)
 
@@ -214,7 +214,7 @@ def test_blind_export_and_grade_import(tmp_path: Path, labels: list[str]) -> Non
     for forbidden in (*labels, "haiku", "thread"):
         assert forbidden not in text
     l4 = next(r for r in rows if r["task_id"] == "std_sample_heat_loss_report")
-    assert l4["rubric"][0]["points"] == 2.0 and l4["traps"]
+    assert l4["rubric"][1]["points"] == 2.0 and l4["traps"]
     key = json.loads((out / "key.json").read_text(encoding="utf-8"))
     assert {v["run"] for v in key.values()} == set(labels)
 
@@ -252,7 +252,7 @@ def test_override_without_reason_is_rejected(tmp_path: Path) -> None:
 # --- 5: invention rule ----------------------------------------------------------------------------------------
 
 def test_invented_grade_scores_zero_and_report_shows_would_be_and_item(tmp_path: Path) -> None:
-    run = _run(tmp_path, "solo", GOOD)
+    run = _run(tmp_path, "solo", WRONG)
     raw = {"grader": "g", "grader_model": "m", "guideline_version": "v1", "blind": True, "overrides": [
         {"run": "solo", "task_id": "std_sample_heat_loss_report", "rep": 1, "points": 3.0, "content_points": 3.0,
          "reason": "states a price nobody gave", "invented": "an energy price of 0.15 EUR/kWh"}]}
@@ -261,9 +261,9 @@ def test_invented_grade_scores_zero_and_report_shows_would_be_and_item(tmp_path:
     assert ov["points"] == 0.0 and ov["content_points"] == 0.0 and ov["would_be_points"] == 3.0
     summary = standard.reviewed_run_summary("solo", run, ["std_sample_heat_loss_report"], {
         t["id"]: t for t in _sample()["tasks"]}, report["review"]["overrides"])
-    assert summary["content_mean_points"] == 2.0  # rep 0 keeps its deterministic 4.0, rep 1 is zeroed
+    assert summary["content_mean_points"] < 2.0  # the fabricated-price answer fails a deterministic check
     md = standard.render_report(report)
-    assert "sarebbe 3.0, azzerato per invenzione: an energy price of 0.15 EUR/kWh" in md
+    assert "sarebbe 75.0%, azzerato per invenzione: an energy price of 0.15 EUR/kWh" in md
     assert "modello m" in md
 
     bad = copy.deepcopy(raw)
@@ -297,7 +297,7 @@ def test_report_rows_per_cell_and_level_with_metrics_beside_score(tmp_path: Path
         ("project_memory", "state_reliability"), ("economics", "missing_data"), ("economics", "planning"),
     }  # a case counts in every capability it lists
     assert cells[("project_memory", "memory_retrieval")]["cases"] == 1
-    assert [lv["level"] for lv in rows["levels"]] == ["L2", "L3", "L4"]
+    assert [lv["level"] for lv in rows["levels"]] == ["L1", "L4"]
     pipe = cells[("calculation_process", "understanding")]
     assert pipe["det_score"] == 1.0 and pipe["rev_score"] is None
     assert pipe["input_tokens"] == 100 and pipe["output_tokens"] == 40 and pipe["tool_calls"] is None

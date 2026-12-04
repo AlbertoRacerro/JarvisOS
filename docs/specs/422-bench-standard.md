@@ -70,7 +70,7 @@ need. Revisit only if model-graded rubric scoring at scale becomes the bottlenec
    number of runs (one included) can be exported and reviewed. `new_functions_report.py` calls the general functions;
    its output for the spec 418 inputs stays the same.
 4. **Invention rule.** A grade may carry `invented: "<what was invented>"`. Such a repetition scores 0; the report
-   shows the score it would have had ("sarebbe x.y, azzerato per invenzione") and what was invented. Reviewed reports
+   shows the score it would have had ("sarebbe x.y%, azzerato per invenzione") and what was invented. Reviewed reports
    record grader model and guideline version.
 5. **Per-cell report.** A new `report` subcommand renders, for one or more runs of a `bench-standard-v1` file, an
    Italian Markdown table per domain × capability cell and per level: cases, deterministic score, reviewed score,
@@ -124,7 +124,7 @@ Out of scope (binding non-goals):
 ## Benchmark cases in the definition of done
 
 This spec builds the standard itself; its 2–5 cases are the first `bench-standard-v1` sample file used by the tests:
-three generic public cases (one L2 calculation, one L3 project-memory, one L4 with rubric and a missing-datum trap).
+three generic public cases (one L1 calculation, one L1 project-memory, one L4 with rubric and a missing-datum trap).
 
 ## Definition of done
 
