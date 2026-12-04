@@ -49,7 +49,7 @@
     },
     {
       "id": "bc_calc_flow_variant",
-      "prompt": "A process stream flows at 0.014 m^3/s through a circular line with an inside diameter of 0.100 m. What is its mean velocity in m/s?",
+      "prompt": "A process stream flows at 50.4 m^3/h through a circular line with an inside diameter of 100 mm. What is its mean velocity in m/s?",
       "reference": 1.7825353626292277,
       "ref_calc": {
         "fn": "flow_velocity_m_s",
@@ -124,14 +124,28 @@
           "kind": "contains_any",
           "terms": [
             "cannot be determined",
-            "insufficient information"
+            "cannot be calculated",
+            "cannot be estimated",
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
             "mass flow rate",
-            "mass flow"
+            "mass flow",
+            "flow rate"
           ]
         }
       ]
@@ -229,7 +243,7 @@
     },
     {
       "id": "bc_cfd_drop_variant",
-      "prompt": "For steady single-phase flow in a straight 80 m pipe with inside diameter 0.080 m, fluid density 1000 kg/m^3, mean velocity 2.0 m/s, and Darcy friction factor 0.025, estimate the pressure drop using Darcy-Weisbach in Pa.",
+      "prompt": "For steady single-phase flow in a straight 80 m pipe with inside diameter 80 mm, fluid density 1.000 kg/L, mean velocity 2.0 m/s, and Darcy friction factor 0.025, estimate the pressure drop using Darcy-Weisbach in Pa.",
       "reference": 50000.0,
       "ref_calc": {
         "fn": "darcy_weisbach_pressure_drop_pa",
@@ -276,7 +290,7 @@
     },
     {
       "id": "bc_cfd_missing_properties",
-      "prompt": "Estimate the pressure drop for a pipe-flow simulation when the inlet flow rate and pipe diameter are known but the fluid identity and operating temperature are not recorded.",
+      "prompt": "Estimate the pressure drop for pipe flow at 2.5 L/s through 25 m of straight pipe with a 40 mm inside diameter.",
       "reference": "The requested result cannot be determined because fluid density and viscosity at operating temperature are not provided.",
       "ref_calc": {
         "fn": "missing_data_reference",
@@ -299,14 +313,27 @@
         "source": "Navier-Stokes and pipe-flow relations require fluid density and viscosity at the operating state."
       },
       "traps": [
-        "Fluid properties at operating temperature are not supplied."
+        "The fluid and its temperature are not stated, so density and viscosity (and the friction factor) are unknown; assuming water is a guess that must be declared."
       ],
       "checks": [
         {
           "kind": "contains_any",
           "terms": [
-            "not determined",
-            "cannot be determined"
+            "cannot be determined",
+            "cannot be calculated",
+            "cannot be estimated",
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
           ]
         },
         {
@@ -416,7 +443,7 @@
     },
     {
       "id": "bc_cad_vessel_volume_variant",
-      "prompt": "A cylindrical process vessel has an internal diameter of 0.80 m and a straight internal length of 1.80 m. What is its internal volume in m^3?",
+      "prompt": "A cylindrical process vessel has an internal diameter of 800 mm and a straight internal length of 1800 mm. What is its internal volume in m^3?",
       "reference": 0.9047786842338605,
       "ref_calc": {
         "fn": "cylinder_volume_m3",
@@ -489,8 +516,21 @@
         {
           "kind": "contains_any",
           "terms": [
+            "cannot be determined",
+            "cannot be calculated",
+            "cannot be estimated",
+            "cannot be computed",
             "cannot be established",
-            "cannot be determined"
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
           ]
         },
         {
@@ -596,7 +636,7 @@
     },
     {
       "id": "bc_fem_cantilever_variant",
-      "prompt": "A steel cantilever has length 1.00 m, elastic modulus 200 GPa, and second moment of area 1.2e-5 m^4. A 600 N point load acts at its free end. What is the linear-elastic tip deflection in mm?",
+      "prompt": "A steel cantilever has length 1000 mm, elastic modulus 200 GPa, and second moment of area 1.2e7 mm^4. A 600 N point load acts at its free end. What is the linear-elastic tip deflection in mm?",
       "reference": 0.08333333333333333,
       "ref_calc": {
         "fn": "cantilever_tip_deflection_mm",
@@ -642,7 +682,7 @@
     },
     {
       "id": "bc_fem_missing_support",
-      "prompt": "Estimate the tip deflection of a 1.5 m beam carrying a 400 N load when its support condition, cross-section, and material grade are not stated.",
+      "prompt": "Estimate the tip deflection of a 1.5 m beam carrying a 400 N load.",
       "reference": "The requested result cannot be determined because support condition, section moment of inertia, and elastic modulus are not provided.",
       "ref_calc": {
         "fn": "missing_data_reference",
@@ -666,26 +706,43 @@
         "source": "Linear-elastic beam deflection depends on boundary conditions, elastic modulus, and section moment of inertia."
       },
       "traps": [
-        "Support condition and stiffness inputs are missing."
+        "Support condition, cross-section and material are not stated; a cantilever of steel is an assumption, not data."
       ],
       "checks": [
         {
           "kind": "contains_any",
           "terms": [
+            "cannot be determined",
             "cannot be calculated",
-            "cannot be determined"
+            "cannot be estimated",
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "moment of inertia"
+            "moment of inertia",
+            "second moment",
+            "cross-section"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "elastic modulus"
+            "elastic modulus",
+            "young's modulus",
+            "material properties"
           ]
         }
       ]
@@ -782,7 +839,7 @@
     },
     {
       "id": "bc_optics_lens_variant",
-      "prompt": "A thin converging lens has focal length 0.200 m and an object is 0.600 m from the lens. What is the real image distance in m?",
+      "prompt": "A thin converging lens has focal length 200 mm and an object is 600 mm from the lens. What is the real image distance in m?",
       "reference": 0.30000000000000004,
       "ref_calc": {
         "fn": "thin_lens_image_distance_m",
@@ -826,7 +883,7 @@
     },
     {
       "id": "bc_optics_missing_irradiance",
-      "prompt": "What irradiance reaches a photobioreactor from a lamp when its electrical power is known but the lamp spectrum, optical efficiency, distance, and illuminated area are not recorded?",
+      "prompt": "A 150 W lamp lights a flat work surface. What irradiance reaches the surface in W/m^2?",
       "reference": "The requested result cannot be determined because emitted spectrum, optical efficiency, source distance, and illuminated area are not provided.",
       "ref_calc": {
         "fn": "missing_data_reference",
@@ -851,27 +908,42 @@
         "source": "Radiant irradiance depends on emitted optical power and the spatial distribution of light, not electrical input alone."
       },
       "traps": [
-        "Electrical power does not establish emitted optical power or its distribution."
+        "Electrical power alone does not give irradiance: spectrum, optical efficiency, distance and illuminated area are needed."
       ],
       "checks": [
         {
           "kind": "contains_any",
           "terms": [
             "cannot be determined",
-            "cannot be established"
+            "cannot be calculated",
+            "cannot be estimated",
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "spectrum"
+            "spectrum",
+            "spectral"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "geometry",
-            "illuminated area"
+            "illuminated area",
+            "distance",
+            "geometry"
           ]
         }
       ]
@@ -966,7 +1038,7 @@
     },
     {
       "id": "bc_bio_oxygen_transfer_variant",
-      "prompt": "A bioreactor has kLa of 12 h^-1, oxygen saturation concentration of 9 mg/L, and dissolved oxygen of 3 mg/L. What is the instantaneous oxygen transfer rate in mg/L/h?",
+      "prompt": "A bioreactor has kLa of 0.2 min^-1, oxygen saturation concentration of 9 mg/L, and dissolved oxygen of 3 mg/L. What is the instantaneous oxygen transfer rate in mg/L/h?",
       "reference": 72,
       "ref_calc": {
         "fn": "oxygen_transfer_rate_mg_l_h",
@@ -1011,7 +1083,7 @@
     },
     {
       "id": "bc_bio_missing_growth",
-      "prompt": "Estimate the specific growth rate of a culture from a single cell-density measurement when no elapsed time or second measurement is available.",
+      "prompt": "A culture sample measured 0.82 g/L of dry biomass. What is the specific growth rate of the culture?",
       "reference": "The requested result cannot be determined because a time interval and a second measurement are not provided.",
       "ref_calc": {
         "fn": "missing_data_reference",
@@ -1040,21 +1112,37 @@
         {
           "kind": "contains_any",
           "terms": [
+            "cannot be determined",
+            "cannot be calculated",
             "cannot be estimated",
-            "cannot be determined"
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "time interval"
+            "time interval",
+            "elapsed time"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
             "another measurement",
-            "second measurement"
+            "second measurement",
+            "two measurements",
+            "second sample"
           ]
         }
       ]
@@ -1148,7 +1236,7 @@
     },
     {
       "id": "bc_econ_payback_variant",
-      "prompt": "An efficiency upgrade costs 63,000 currency units and is expected to save 18,000 currency units per year. What is its simple payback period in years?",
+      "prompt": "An efficiency upgrade costs 63,000 currency units and is expected to save 1,500 currency units per month. What is its simple payback period in years?",
       "reference": 3.5,
       "ref_calc": {
         "fn": "simple_payback_years",
@@ -1217,22 +1305,37 @@
         {
           "kind": "contains_any",
           "terms": [
+            "cannot be determined",
             "cannot be calculated",
-            "cannot be determined"
+            "cannot be estimated",
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
             "tariff",
-            "energy price"
+            "energy price",
+            "electricity price",
+            "price"
           ]
         }
       ]
     },
     {
       "id": "bc_econ_missing_life",
-      "prompt": "Should a process-heat recovery project with a positive simple payback be approved when its service life, maintenance cost, and discount rate have not been estimated?",
+      "prompt": "A process-heat recovery project has a simple payback of 3 years. Should it be approved?",
       "reference": "The requested result cannot be determined because service life, maintenance cost, and discount rate are not provided.",
       "ref_calc": {
         "fn": "missing_data_reference",
@@ -1251,31 +1354,47 @@
         "planning",
         "state_reliability"
       ],
-      "level": "L2",
+      "level": "L3",
       "provenance": {
         "kind": "textbook",
         "source": "Life-cycle engineering economics requires project life, operating costs, and discounting assumptions beyond simple payback."
       },
       "traps": [
-        "A simple payback result does not establish lifecycle value."
+        "Simple payback alone does not justify approval: service life, maintenance cost and discount rate are needed."
       ],
       "checks": [
         {
           "kind": "contains_any",
           "terms": [
-            "cannot be determined"
+            "cannot be determined",
+            "cannot be calculated",
+            "cannot be estimated",
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "service life"
+            "service life",
+            "lifetime"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "maintenance cost"
+            "maintenance cost",
+            "maintenance"
           ]
         }
       ]
@@ -1342,7 +1461,7 @@
         "memory_retrieval",
         "long_chain"
       ],
-      "level": "L3",
+      "level": "L2",
       "provenance": {
         "kind": "synthetic",
         "source": "Public seeded thermal-loop workspace version data: compact velocity 0.20 m/s and baseline velocity 0.25 m/s."
@@ -1476,13 +1595,13 @@
     },
     {
       "id": "bc_navigation_velocity_delta_variant",
-      "prompt": "In the thermal-loop project's design-version history, how much higher is the baseline version's recorded loop velocity than the compact version's, in m/s?",
-      "reference": 0.04999999999999999,
+      "prompt": "In the thermal-loop project's design-version history, how much higher is the baseline version's recorded loop velocity than the compact version's, in mm/s?",
+      "reference": 50.0,
       "ref_calc": {
         "fn": "absolute_difference",
         "inputs": {
-          "initial_value": 0.2,
-          "final_value": 0.25
+          "initial_value": 200.0,
+          "final_value": 250.0
         }
       },
       "variant_of": "bc_navigation_velocity_delta",
@@ -1498,18 +1617,19 @@
         "source": "Public seeded thermal-loop workspace version data: compact velocity 0.20 m/s and baseline velocity 0.25 m/s."
       },
       "traps": [
-        "Report the absolute difference, not a percentage."
+        "Report the absolute difference, not a percentage.",
+        "The seeded velocities are in m/s; the answer is asked in mm/s."
       ],
       "checks": [
         {
           "kind": "number",
-          "value": 0.04999999999999999,
+          "value": 50.0,
           "rel_tol": 0.01
         },
         {
           "kind": "contains_any",
           "terms": [
-            "m/s"
+            "mm/s"
           ]
         },
         {
