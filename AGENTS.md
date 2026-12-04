@@ -42,6 +42,11 @@ scripts/test_backend_sharded.sh                                    # whole backe
 - **Packs**: project-specific content (workspace names, sensitivity terms, examples) lives outside this repository and is
   loaded through `JARVISOS_PACK_PATH` (`backend/app/core/packs.py`). The core must run, and CI runs, without a pack;
   tests use the fake pack in `backend/tests/fixtures/packs/zephyr`.
+- **External engineering tools**: for every solver or tool Jarvis drives, users must be able to see and edit all supported
+  native settings; AI and users edit the same settings. After a run, show the exact settings, their source (default, local
+  model, chat, or user), errors, and logs, and let users change a setting and rerun. Future tool specs must list which
+  native settings are editable and which are not yet, with reasons. Any AI-selectable setting hidden from the user is a
+  defect.
 - **This repository is public.** No private project or customer names, IP, personal paths or machine names, credentials or
   real data in code, tests, fixtures, docs or commit messages. CI has a leak guard; do not try to route around it.
 - Tests run offline with fake or mock providers. Never require a paid provider.
