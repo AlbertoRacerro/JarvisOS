@@ -374,15 +374,17 @@ def _record_step_measurement(record_event: Callable[[str, dict[str, object]], No
     response = outcome.response
     usage = getattr(response, "usage", None)
     actual = usage is not None and usage.usage_source == AIUsageSource.actual
-    raw = getattr(response, "raw_provider_metadata", None) or {}
-    timings = raw.get("timings") if isinstance(raw.get("timings"), dict) else {}
+    raw_metadata = getattr(response, "raw_provider_metadata", None)
+    raw = raw_metadata if isinstance(raw_metadata, dict) else {}
+    raw_timings = raw.get("timings")
+    timings = raw_timings if isinstance(raw_timings, dict) else {}
     prompt_ms = timings.get("prompt_ms")
     prefill_ms = (float(prompt_ms) if isinstance(prompt_ms, (int, float)) and not isinstance(prompt_ms, bool)
                   and math.isfinite(prompt_ms) and prompt_ms >= 0 else None)
     reported_reasoning = raw.get("reasoning_tokens")
     reasoning = (reported_reasoning if isinstance(reported_reasoning, int) and not isinstance(reported_reasoning, bool)
                  and reported_reasoning > 0 else None)
-    output = usage.output_tokens if actual and usage.output_tokens >= 0 else None
+    output = usage.output_tokens if usage is not None and actual and usage.output_tokens >= 0 else None
     visible = output - reasoning if output is not None and reasoning is not None and reasoning <= output else None
     text = getattr(response, "text", None)
     try:
@@ -395,7 +397,7 @@ def _record_step_measurement(record_event: Callable[[str, dict[str, object]], No
             else "unknown")
     record_event("hermes.step_measurement", {
         "step": step, "flow_id": outcome.flow_id, "output_kind": kind,
-        "input_tokens": usage.input_tokens if actual and usage.input_tokens >= 0 else None,
+        "input_tokens": usage.input_tokens if usage is not None and actual and usage.input_tokens >= 0 else None,
         "output_tokens": output, "reasoning_tokens": reasoning, "visible_output_tokens": visible,
         "prefill_ms": prefill_ms, "usage_source": str(usage.usage_source.value) if usage else None,
     })
@@ -1470,13 +1472,16 @@ class HermesSupervisor:
             if selected_route.startswith("local:"):
                 frame["tools"] = compact_tool_schemas(tools)
                 tools = frame["tools"]
-                budget_fn = preserve_local_messages if self.bench_preserve_context else compact_local_messages
                 capacity, context_window, output_reserve = (bench_input_capacity(selected_route, frame.get("max_output_tokens"))
                                                              if self.bench_preserve_context else (None, None, None))
-                frame["messages"], step_size = budget_fn(
-                    frame.get("messages", []), [_local_tool_prompt(tool) for tool in tools],
-                    RELAY_TOOL_PROTOCOL if tools else "", self.step_overhead,
-                    **({"budget": capacity} if self.bench_preserve_context else {}))
+                tool_prompts = [_local_tool_prompt(tool) for tool in tools]
+                protocol = RELAY_TOOL_PROTOCOL if tools else ""
+                if self.bench_preserve_context:
+                    frame["messages"], step_size = preserve_local_messages(
+                        frame.get("messages", []), tool_prompts, protocol, self.step_overhead, budget=capacity)
+                else:
+                    frame["messages"], step_size = compact_local_messages(
+                        frame.get("messages", []), tool_prompts, protocol, self.step_overhead)
                 if self.bench_preserve_context and step_size is not None and (capacity is None or step_size["over_budget"]):
                     record_event("hermes.context_over_budget", {
                         "step": self.turn_step_count, "estimated_tokens": step_size["estimated_tokens"],
