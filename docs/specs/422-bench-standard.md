@@ -38,12 +38,12 @@ need. Revisit only if model-graded rubric scoring at scale becomes the bottlenec
   (`tool_called`, `studio_draft`).
 - `scripts/benchmarks/agent_eval/runner.py::run_summary` computes mean points, pass^1, pass^k and standard errors over
   task entries; `scripts/benchmarks/agent_eval/runner.py::paired_stats` compares two runs on common tasks.
-- `scripts/benchmarks/agent_eval/new_functions_report.py::_content_summary` recomputes the score on non-artifact checks.
-- `scripts/benchmarks/agent_eval/new_functions_report.py::_export_review` writes shuffled arm-free answers plus a key;
-  `scripts/benchmarks/agent_eval/new_functions_report.py::_overrides_from_review` turns blind grades into overrides;
-  `scripts/benchmarks/agent_eval/new_functions_report.py::_validate_overrides` requires grader, guideline version,
-  blind flag and a reason per override; `scripts/benchmarks/agent_eval/new_functions_report.py::_reviewed_arm_summary`
-  replaces overridden repetitions. All four are bound to the fixed four arm names of spec 418.
+- `scripts/benchmarks/agent_eval/standard.py::content_summary` recomputes the score on non-artifact checks.
+- `scripts/benchmarks/agent_eval/standard.py::export_review` writes shuffled arm-free answers plus a key;
+  `scripts/benchmarks/agent_eval/standard.py::import_grades` turns blind grades into overrides;
+  `scripts/benchmarks/agent_eval/standard.py::validate_overrides` requires grader, guideline version,
+  blind flag and a reason per override; `scripts/benchmarks/agent_eval/standard.py::reviewed_run_summary`
+  replaces overridden repetitions. All four were bound to the fixed four arm names of spec 418; this spec moved them to the `standard.py` names listed here (references updated).
 
 ## Scope
 

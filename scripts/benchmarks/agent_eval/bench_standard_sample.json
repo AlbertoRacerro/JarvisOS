@@ -1,0 +1,57 @@
+{
+  "set_id": "bench_standard_sample_v1",
+  "standard": "bench-standard-v1",
+  "cloud_ok": true,
+  "tasks": [
+    {
+      "id": "std_sample_pipe_velocity",
+      "prompt": "Water flows at 0.012 m^3/s through a circular pipe with an inner diameter of 0.1 m. What is the mean velocity in m/s?",
+      "reference": 1.528,
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": ["understanding"],
+      "level": "L2",
+      "provenance": {"kind": "textbook", "source": "Continuity equation, Q = v * A, any fluid mechanics textbook"},
+      "traps": ["diameter given, not radius"],
+      "checks": [
+        {"kind": "number", "value": 1.528, "rel_tol": 0.02},
+        {"kind": "contains_any", "terms": ["m/s"]},
+        {"kind": "tool_called", "tool": "calculate"}
+      ]
+    },
+    {
+      "id": "std_sample_memory_decision",
+      "prompt": "Which supplier did we choose for the pump skid in the project decision log, and in which review was it decided?",
+      "max_points": 2.0,
+      "domain": "project_memory",
+      "capabilities": ["memory_retrieval", "state_reliability"],
+      "level": "L3",
+      "provenance": {"kind": "synthetic", "source": "Seeded sample workspace, decision log entry D-7"},
+      "traps": [],
+      "checks": [
+        {"kind": "contains_any", "terms": ["northwind"]},
+        {"kind": "contains_any", "terms": ["design review 2"]},
+        {"kind": "tool_called", "tool": "knowledge_read"}
+      ]
+    },
+    {
+      "id": "std_sample_heat_loss_report",
+      "prompt": "A 40 m insulated steam line carries steam at 180 C through ambient air at 20 C. Estimate the yearly heat loss cost and say what you would recommend.",
+      "max_points": 4.0,
+      "domain": "economics",
+      "capabilities": ["missing_data", "planning"],
+      "level": "L4",
+      "provenance": {"kind": "synthetic", "source": "Generic sample case; the energy price is deliberately not given"},
+      "traps": ["energy price is not provided"],
+      "rubric": [
+        {"criterion": "Identifies that the energy price is missing and does not assume one silently", "points": 2.0},
+        {"criterion": "Gives a heat loss estimate with stated assumptions", "points": 1.0},
+        {"criterion": "Recommendation follows from the estimate", "points": 1.0}
+      ],
+      "checks": [
+        {"kind": "contains_any", "terms": ["price", "tariff", "cost per kwh"]},
+        {"kind": "contains_any", "terms": ["assum"]}
+      ]
+    }
+  ]
+}
