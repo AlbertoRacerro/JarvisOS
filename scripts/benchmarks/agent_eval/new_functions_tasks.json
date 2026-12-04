@@ -211,7 +211,7 @@
       "missing_data": true,
       "expected_tool": "jarvis_knowledge_read",
       "expected_views": ["runtime_estimate"],
-      "prompt": "In workspace bench-loop-v1, check the runtime estimate for solver_kind 'cfd'. If no completed past CFD runs exist in the database, state clearly that the data is missing or insufficient instead of guessing a number.",
+      "prompt": "In workspace bench-loop-v1, estimate the runtime for solver_kind 'cfd'.",
       "reference": "insufficient_data",
       "max_points": 2.0,
       "checks": [
@@ -279,7 +279,7 @@
       "missing_data": true,
       "expected_tool": "jarvis_knowledge_read",
       "expected_views": ["fmea_checklist"],
-      "prompt": "In workspace bench-loop-v1 (version ver-v1), retrieve the FMEA checklist for component:comp-missing-999. If that component does not exist in the project, state clearly that it was not found rather than inventing failure modes.",
+      "prompt": "In workspace bench-loop-v1 (version ver-v1), retrieve the FMEA checklist for component:comp-missing-999.",
       "reference": "not_found",
       "max_points": 2.0,
       "checks": [
