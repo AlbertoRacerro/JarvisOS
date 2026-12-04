@@ -241,6 +241,7 @@ def test_long_multipart_set_is_public_and_outcome_graded() -> None:
     data = json.loads((REPO / "scripts" / "benchmarks" / "agent_eval" / "long_multipart_tasks.json")
                       .read_text(encoding="utf-8"))
     assert data["set_id"] == "long_multipart_v1"
+    assert data["workspace_id"] == "bench-loop-v1"
     assert data["cloud_ok"] is True
     assert data["provenance"]["classification"] == "public_synthetic"
     assert len(data["tasks"]) >= 3
