@@ -258,12 +258,9 @@ def read_step_metrics(data_root: Path | str | None, started_at: float, ended_at:
                                  "final_output_tokens", "input_tokens_reread", "prefill_ms")}}
     if data_root is None:
         return empty
-    root = Path(data_root)
-    db_file = root if root.is_file() else root / "jarvisos.db"
-    if not db_file.exists():
+    conn = _open_proof_db(data_root)
+    if conn is None:
         return empty
-    uri = f"file:{urllib.parse.quote(db_file.resolve().as_posix())}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True)
     try:
         try:
             query = ("SELECT event_type, payload FROM events WHERE event_type IN "
