@@ -393,14 +393,22 @@ def _merge_unhinted(
     arms: list[tuple[str, dict[str, Any]]],
     unhinted: dict[str, Any] | None,
 ) -> tuple[list[tuple[str, dict[str, Any]]], dict[str, Any] | None]:
-    """Replace the rerun task entries in each arm; keep the replaced originals and both tasks_sha256 values."""
+    """Replace the rerun task entries in each arm; keep the replaced originals and both tasks_sha256 values.
+
+    An arm may instead give a full unhinted rerun (same task ids as its run): it replaces every task of that arm.
+    """
     given = {name: val for name, val in (unhinted or {}).items() if val is not None}
     if not given:
         return arms, None
     if set(given) != set(_ARM_NAMES):
         raise ValueError("Unhinted subset runs must be given for all four arms or for none")
     subs = {name: _load_arm(given[name], f"unhinted {name}") for name in _ARM_NAMES}
-    sub_shas = {str(sub.get("tasks_sha256")) for sub in subs.values() if sub.get("tasks_sha256")}
+    runs = dict(arms)
+    full = {name for name, sub in subs.items() if set(sub["tasks"]) == set(runs[name]["tasks"])}
+    if full == set(_ARM_NAMES):
+        raise ValueError("At least one unhinted run must be a subset rerun")
+    sub_ids = set.intersection(*(set(subs[name]["tasks"]) for name in _ARM_NAMES if name not in full))
+    sub_shas = {str(sub.get("tasks_sha256")) for name, sub in subs.items() if name not in full and sub.get("tasks_sha256")}
     if len(sub_shas) > 1:
         raise ValueError("Unhinted subset runs do not share one tasks_sha256: " + ", ".join(sorted(sub_shas)))
 
@@ -418,10 +426,15 @@ def _merge_unhinted(
                 raise ValueError(
                     f"Unhinted task {tid} in {name} has {new_reps} repetitions; the {name} run has {arm_k}"
                 )
-        hinted[name] = {tid: run["tasks"][tid] for tid in sub["tasks"]}
-        shas[name] = {"original": run.get("tasks_sha256"), "unhinted": sub.get("tasks_sha256")}
+        if name not in full and set(sub["tasks"]) != sub_ids:
+            raise ValueError(f"Unhinted subset run for {name} has tasks {sorted(sub['tasks'])}; expected {sorted(sub_ids)}")
+        hinted[name] = {tid: run["tasks"][tid] for tid in sorted(sub_ids)}
+        shas[name] = {"original": run.get("tasks_sha256"), "unhinted": sub.get("tasks_sha256"), "full_rerun": name in full}
         merged_run = dict(run)
         merged_run["tasks"] = {**run["tasks"], **sub["tasks"]}
+        if sub.get("reference_access"):
+            merged_run["reference_access"] = sub["reference_access"]
+            merged_run["snapshot_sha256"] = sub.get("snapshot_sha256")
         merged.append((name, merged_run))
     return merged, {"hinted_tasks": hinted, "tasks_sha256": shas}
 
@@ -494,7 +507,9 @@ def compare_four_arms(
             raise PermissionError(vault_guard.REFUSED_MESSAGE)
         sub_bytes = Path(unhinted_tasks_path).read_bytes()
         sub_sha = hashlib.sha256(sub_bytes).hexdigest()
-        run_sub_shas = {str(s["unhinted"]) for s in merged_info["tasks_sha256"].values() if s.get("unhinted")}
+        run_sub_shas = {
+            str(s["unhinted"]) for s in merged_info["tasks_sha256"].values() if s.get("unhinted") and not s.get("full_rerun")
+        }
         if run_sub_shas and run_sub_shas != {sub_sha}:
             raise ValueError(f"Unhinted tasks file SHA-256 {sub_sha} does not match subset runs {sorted(run_sub_shas)}")
         sub_ids = set(next(iter(merged_info["hinted_tasks"].values())))
@@ -624,6 +639,10 @@ def compare_four_arms(
         "content_comparisons": content_comparisons,
         "areas": area_reports,
     }
+    access = {name: {"reference_access": run["reference_access"], "snapshot_sha256": run.get("snapshot_sha256")}
+              for name, run in arms if run.get("reference_access")}
+    if access:
+        result["reference_access"] = access
     if merged_info is not None:
         result["hinted_tasks"] = merged_info["hinted_tasks"]
         result["unhinted_tasks_sha256"] = merged_info["tasks_sha256"]
@@ -676,10 +695,32 @@ def _render_hinted_section(comparison: dict[str, Any]) -> list[str]:
         scores = [float(e["mean_score"]) for e in entries.values()]
         mean = sum(scores) / len(scores) if scores else 0.0
         shas = comparison.get("unhinted_tasks_sha256", {}).get(key, {})
+        full = " (tutti i task rieseguiti senza suggerimento in questa condizione)" if shas.get("full_rerun") else ""
         lines.append(
             f"- **{label}**: punti medi {mean:z.3f} su {len(scores)} task ({', '.join(f'`{t}`' for t in entries)}); "
-            f"tasks_sha256 originale `{shas.get('original')}`, senza suggerimento `{shas.get('unhinted')}`"
+            f"tasks_sha256 originale `{shas.get('original')}`, senza suggerimento `{shas.get('unhinted')}`{full}"
         )
+    lines.append("")
+    return lines
+
+
+_ACCESS_LIMITS_IT: dict[str, str] = {
+    "no_tools": "nessun dato e nessuno strumento: risponde solo dal testo della domanda.",
+    "public_snapshot": (
+        "legge in sola lettura un'istantanea pubblica e deterministica dei risultati delle viste per le richieste "
+        "che i task nominano, in una directory isolata e usa-e-getta. Limiti: i risultati sono precalcolati, quindi "
+        "il modello non sceglie né esegue chiamate agli strumenti; il token della CLI resta nell'ambiente del sandbox, "
+        "protetto solo dalla regola di divieto della CLI."
+    ),
+}
+
+
+def _render_access_section(comparison: dict[str, Any]) -> list[str]:
+    lines = ["## Condizione di accesso dei riferimenti", ""]
+    for key, info in comparison.get("reference_access", {}).items():
+        mode = info["reference_access"]
+        snap = f" (snapshot_sha256 `{info['snapshot_sha256']}`)" if info.get("snapshot_sha256") else ""
+        lines.append(f"- **{_ARM_LABELS_IT[key]}**: `{mode}`{snap}: {_ACCESS_LIMITS_IT.get(mode, mode)}")
     lines.append("")
     return lines
 
@@ -832,6 +873,8 @@ def render_italian_report(comparison: dict[str, Any]) -> str:
         lines.append(f"- **Prossimo passo concreto**: {info['next_step_it']}")
         lines.append("")
 
+    if comparison.get("reference_access"):
+        lines.extend(_render_access_section(comparison))
     if review:
         lines.extend(_render_review_section(review))
     if comparison.get("hinted_tasks"):
