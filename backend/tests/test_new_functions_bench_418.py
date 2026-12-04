@@ -717,6 +717,11 @@ def test_unhinted_full_rerun_replaces_every_task_of_one_arm(tmp_path: Path) -> N
     assert "snapsha" in md and "precalcolati" in md
     assert "tutti i task rieseguiti senza suggerimento" in md
 
+    # A full rerun without its own access condition does not inherit the replaced run's.
+    arms["arm_a"]["reference_access"] = "no_tools"
+    bare = dict(unhinted, arm_a=_subset(arms["arm_a"], ids, "fullsha", "Result is 15."))
+    assert "reference_access" not in compare_four_arms(*arms.values(), tasks_path=tasks_path, unhinted=bare,
+                                                       unhinted_tasks_path=sub_path)
     with pytest.raises(ValueError, match="must be a subset rerun"):
         compare_four_arms(*arms.values(), tasks_path=tasks_path,
                           unhinted={n: _subset(r, ids, "fullsha", "x") for n, r in arms.items()})

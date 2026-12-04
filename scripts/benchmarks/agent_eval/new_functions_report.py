@@ -408,7 +408,9 @@ def _merge_unhinted(
     if full == set(_ARM_NAMES):
         raise ValueError("At least one unhinted run must be a subset rerun")
     sub_ids = set.intersection(*(set(subs[name]["tasks"]) for name in _ARM_NAMES if name not in full))
-    sub_shas = {str(sub.get("tasks_sha256")) for name, sub in subs.items() if name not in full and sub.get("tasks_sha256")}
+    sub_shas = {
+        str(sub.get("tasks_sha256")) for name, sub in subs.items() if name not in full and sub.get("tasks_sha256")
+    }
     if len(sub_shas) > 1:
         raise ValueError("Unhinted subset runs do not share one tasks_sha256: " + ", ".join(sorted(sub_shas)))
 
@@ -427,13 +429,18 @@ def _merge_unhinted(
                     f"Unhinted task {tid} in {name} has {new_reps} repetitions; the {name} run has {arm_k}"
                 )
         if name not in full and set(sub["tasks"]) != sub_ids:
-            raise ValueError(f"Unhinted subset run for {name} has tasks {sorted(sub['tasks'])}; expected {sorted(sub_ids)}")
+            raise ValueError(
+                f"Unhinted subset run for {name} has tasks {sorted(sub['tasks'])}; expected {sorted(sub_ids)}"
+            )
         hinted[name] = {tid: run["tasks"][tid] for tid in sorted(sub_ids)}
-        shas[name] = {"original": run.get("tasks_sha256"), "unhinted": sub.get("tasks_sha256"), "full_rerun": name in full}
+        shas[name] = {
+            "original": run.get("tasks_sha256"), "unhinted": sub.get("tasks_sha256"), "full_rerun": name in full
+        }
         merged_run = dict(run)
         merged_run["tasks"] = {**run["tasks"], **sub["tasks"]}
-        if sub.get("reference_access"):
-            merged_run["reference_access"] = sub["reference_access"]
+        if name in full or sub.get("reference_access"):
+            # A full rerun carries its own access condition; it never inherits the replaced run's.
+            merged_run["reference_access"] = sub.get("reference_access")
             merged_run["snapshot_sha256"] = sub.get("snapshot_sha256")
         merged.append((name, merged_run))
     return merged, {"hinted_tasks": hinted, "tasks_sha256": shas}
@@ -508,7 +515,9 @@ def compare_four_arms(
         sub_bytes = Path(unhinted_tasks_path).read_bytes()
         sub_sha = hashlib.sha256(sub_bytes).hexdigest()
         run_sub_shas = {
-            str(s["unhinted"]) for s in merged_info["tasks_sha256"].values() if s.get("unhinted") and not s.get("full_rerun")
+            str(s["unhinted"])
+            for s in merged_info["tasks_sha256"].values()
+            if s.get("unhinted") and not s.get("full_rerun")
         }
         if run_sub_shas and run_sub_shas != {sub_sha}:
             raise ValueError(f"Unhinted tasks file SHA-256 {sub_sha} does not match subset runs {sorted(run_sub_shas)}")
