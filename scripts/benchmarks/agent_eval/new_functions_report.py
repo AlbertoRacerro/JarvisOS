@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import math
+import random
 import sys
 from collections import Counter
 from pathlib import Path
@@ -260,6 +261,11 @@ def _mean_token_metrics(task_entries: list[dict[str, Any]]) -> dict[str, float |
     }
 
 
+def _rep_index(rep: dict[str, Any], position: int) -> int:
+    val = rep.get("rep", position)
+    return val if isinstance(val, int) and not isinstance(val, bool) else position
+
+
 def _score_repetition_content(rep: dict[str, Any], task: dict[str, Any]) -> tuple[float, bool]:
     """Recompute content-only (points, passed) from saved answer using non-artifact checks."""
     content_checks = [c for c in task.get("checks", []) if c.get("kind") not in ARTIFACT_CHECK_KINDS]
@@ -276,8 +282,16 @@ def _score_repetition_content(rep: dict[str, Any], task: dict[str, Any]) -> tupl
     return points, (passed_count == len(content_checks))
 
 
-def _content_summary(sub: dict[str, Any], tasks_by_id: dict[str, dict[str, Any]], arm_name: str) -> dict[str, Any]:
-    """Compute content-only summary stats with the same k and per-task SE as run_summary."""
+def _content_summary(
+    sub: dict[str, Any],
+    tasks_by_id: dict[str, dict[str, Any]],
+    arm_name: str,
+    content_overrides: dict[tuple[str, int], float] | None = None,
+) -> dict[str, Any]:
+    """Compute content-only summary stats with the same k and per-task SE as run_summary.
+
+    `content_overrides` maps (task_id, rep index) to coordinator content points that replace the recomputed ones.
+    """
     content_entries: dict[str, Any] = {}
     for tid, entry in sub.items():
         task_meta = tasks_by_id[tid]
@@ -286,8 +300,12 @@ def _content_summary(sub: dict[str, Any], tasks_by_id: dict[str, dict[str, Any]]
             raise ValueError(f"Task {tid} in {arm_name} has no repetitions")
         pts_list: list[float] = []
         rep_flags: list[dict[str, Any]] = []
-        for rep in reps:
+        for idx, rep in enumerate(reps):
             pts, ok = _score_repetition_content(rep, task_meta)
+            forced = (content_overrides or {}).get((tid, _rep_index(rep, idx)))
+            if forced is not None:
+                pts = forced
+                ok = forced >= float(task_meta.get("max_points", 2.0)) - 1e-9
             pts_list.append(pts)
             rep_flags.append({"passed": ok})
         content_entries[tid] = {
@@ -437,6 +455,253 @@ def _build_content_comparison(
     }
 
 
+_ARM_NAMES: tuple[str, ...] = ("arm_a", "arm_b", "arm_c_q2kxl", "arm_c_sq10")
+_EPS = 1e-9
+
+
+def _merge_unhinted(
+    arms: list[tuple[str, dict[str, Any]]],
+    unhinted: dict[str, Any] | None,
+) -> tuple[list[tuple[str, dict[str, Any]]], dict[str, Any] | None]:
+    """Replace the rerun task entries in each arm; keep the replaced originals and both tasks_sha256 values."""
+    given = {name: val for name, val in (unhinted or {}).items() if val is not None}
+    if not given:
+        return arms, None
+    if set(given) != set(_ARM_NAMES):
+        raise ValueError("Unhinted subset runs must be given for all four arms or for none")
+    subs = {name: _load_arm(given[name], f"unhinted {name}") for name in _ARM_NAMES}
+    sub_shas = {str(sub.get("tasks_sha256")) for sub in subs.values() if sub.get("tasks_sha256")}
+    if len(sub_shas) > 1:
+        raise ValueError("Unhinted subset runs do not share one tasks_sha256: " + ", ".join(sorted(sub_shas)))
+
+    merged: list[tuple[str, dict[str, Any]]] = []
+    hinted: dict[str, dict[str, Any]] = {}
+    shas: dict[str, dict[str, Any]] = {}
+    for name, run in arms:
+        sub = subs[name]
+        arm_k = max((len(e.get("repetitions", [])) for e in run["tasks"].values()), default=0)
+        for tid, entry in sub["tasks"].items():
+            if tid not in run["tasks"]:
+                raise ValueError(f"Unhinted task {tid} is not in the {name} run")
+            new_reps = len(entry.get("repetitions", []))
+            if new_reps != arm_k or new_reps != len(run["tasks"][tid].get("repetitions", [])):
+                raise ValueError(
+                    f"Unhinted task {tid} in {name} has {new_reps} repetitions; the {name} run has {arm_k}"
+                )
+        hinted[name] = {tid: run["tasks"][tid] for tid in sub["tasks"]}
+        shas[name] = {"original": run.get("tasks_sha256"), "unhinted": sub.get("tasks_sha256")}
+        merged_run = dict(run)
+        merged_run["tasks"] = {**run["tasks"], **sub["tasks"]}
+        merged.append((name, merged_run))
+    return merged, {"hinted_tasks": hinted, "tasks_sha256": shas}
+
+
+def _find_rep(run: dict[str, Any], task_id: str, rep_index: int) -> dict[str, Any] | None:
+    entry = run["tasks"].get(task_id)
+    if not entry:
+        return None
+    for pos, rep in enumerate(entry.get("repetitions", [])):
+        if _rep_index(rep, pos) == rep_index:
+            return rep
+    return None
+
+
+def _rep_max_points(rep: dict[str, Any], task: dict[str, Any]) -> float:
+    val = rep.get("max_points")
+    return float(val) if _is_number(val) else float(task.get("max_points", 2.0))
+
+
+def _validate_overrides(
+    raw: dict[str, Any],
+    arms_by_name: dict[str, dict[str, Any]],
+    tasks_by_id: dict[str, dict[str, Any]],
+    common_ids: list[str],
+) -> dict[str, Any]:
+    """Validate a coordinator-review structure and attach the deterministic grades to each override."""
+    if not isinstance(raw, dict):
+        raise ValueError("Overrides must be a JSON object")
+    grader = raw.get("grader")
+    version = raw.get("guideline_version")
+    if not isinstance(grader, str) or not grader.strip():
+        raise ValueError("Overrides need a non-empty grader")
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError("Overrides need a non-empty guideline_version")
+    if not isinstance(raw.get("blind"), bool):
+        raise ValueError("Overrides need a boolean blind flag")
+    items = raw.get("overrides")
+    if not isinstance(items, list):
+        raise ValueError("Overrides need an overrides list")
+
+    seen: set[tuple[str, str, int]] = set()
+    out: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("Each override must be an object")
+        arm, tid, rep_idx = item.get("arm"), item.get("task_id"), item.get("rep")
+        if arm not in arms_by_name:
+            raise ValueError(f"Override has unknown arm {arm!r}")
+        if tid not in common_ids:
+            raise ValueError(f"Override has unknown task id {tid!r}")
+        if not isinstance(rep_idx, int) or isinstance(rep_idx, bool):
+            raise ValueError(f"Override for {arm}/{tid} needs an integer rep")
+        rep = _find_rep(arms_by_name[arm], tid, rep_idx)
+        if rep is None:
+            raise ValueError(f"Override rep {rep_idx} does not exist for {arm}/{tid}")
+        key = (arm, tid, rep_idx)
+        if key in seen:
+            raise ValueError(f"Duplicate override for {arm}/{tid}/rep {rep_idx}")
+        seen.add(key)
+        max_points = _rep_max_points(rep, tasks_by_id[tid])
+        for field in ("points", "content_points"):
+            val = item.get(field)
+            if not _is_number(val) or not -_EPS <= float(val) <= max_points + _EPS:
+                raise ValueError(
+                    f"Override {field} for {arm}/{tid}/rep {rep_idx} must be a number within 0..{max_points}"
+                )
+        reason = item.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f"Override for {arm}/{tid}/rep {rep_idx} needs a non-empty reason")
+        out.append(
+            {
+                "arm": arm,
+                "task_id": tid,
+                "rep": rep_idx,
+                "points": float(item["points"]),
+                "content_points": float(item["content_points"]),
+                "reason": reason.strip(),
+                "max_points": max_points,
+                "deterministic_points": float(rep.get("points", 0.0)),
+                "deterministic_content_points": _score_repetition_content(rep, tasks_by_id[tid])[0],
+            }
+        )
+    return {"grader": grader, "guideline_version": version, "blind": raw["blind"], "overrides": out}
+
+
+def _reviewed_arm_summary(
+    arm_name: str,
+    run: dict[str, Any],
+    common_ids: list[str],
+    tasks_by_id: dict[str, dict[str, Any]],
+    overrides: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Final and content scores with coordinator grades replacing the overridden repetitions."""
+    mine = {(o["task_id"], o["rep"]): o for o in overrides if o["arm"] == arm_name}
+    sub: dict[str, Any] = {}
+    for tid in common_ids:
+        entry = run["tasks"][tid]
+        if not any(key[0] == tid for key in mine):
+            sub[tid] = entry
+            continue
+        reps = []
+        for pos, rep in enumerate(entry["repetitions"]):
+            ov = mine.get((tid, _rep_index(rep, pos)))
+            if ov is None:
+                reps.append(rep)
+            else:
+                reps.append(
+                    {**rep, "points": ov["points"], "passed": ov["points"] >= ov["max_points"] - _EPS}
+                )
+        pts = [float(r["points"]) for r in reps]
+        sub[tid] = {**entry, "mean_score": round(sum(pts) / len(pts), 4), "repetitions": reps}
+    summary = run_summary(sub)
+    content = _content_summary(
+        {tid: run["tasks"][tid] for tid in common_ids},
+        tasks_by_id,
+        arm_name,
+        {key: o["content_points"] for key, o in mine.items()},
+    )
+    return {**summary, **content, "overrides": len(mine)}
+
+
+def _overrides_from_review(
+    review_dir: Path | str,
+    arms_by_name: dict[str, dict[str, Any]],
+    tasks_by_id: dict[str, dict[str, Any]],
+) -> tuple[dict[str, Any], int]:
+    """Turn blind grades into the overrides structure; grades equal to the deterministic ones are confirmations."""
+    base = Path(review_dir)
+    key = json.loads((base / "key.json").read_text(encoding="utf-8"))
+    meta = json.loads((base / "grades_meta.json").read_text(encoding="utf-8"))
+    overrides: list[dict[str, Any]] = []
+    confirmed = 0
+    seen: set[str] = set()
+    for line in (base / "grades.jsonl").read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        grade = json.loads(line)
+        rid = grade.get("review_id")
+        if rid not in key:
+            raise ValueError(f"Grade has unknown review_id {rid!r}")
+        if rid in seen:
+            raise ValueError(f"Duplicate grade for review_id {rid!r}")
+        seen.add(rid)
+        ref = key[rid]
+        rep = _find_rep(arms_by_name[ref["arm"]], ref["task_id"], ref["rep"])
+        if rep is None:
+            raise ValueError(f"Review key {rid!r} points at a missing repetition")
+        det_pts = float(rep.get("points", 0.0))
+        det_content = _score_repetition_content(rep, tasks_by_id[ref["task_id"]])[0]
+        if (
+            _is_number(grade.get("points"))
+            and _is_number(grade.get("content_points"))
+            and abs(float(grade["points"]) - det_pts) <= _EPS
+            and abs(float(grade["content_points"]) - det_content) <= _EPS
+        ):
+            confirmed += 1
+            continue
+        overrides.append({**ref, "points": grade.get("points"), "content_points": grade.get("content_points"),
+                          "reason": grade.get("reason")})
+    raw = {
+        "grader": meta.get("grader"),
+        "guideline_version": meta.get("guideline_version"),
+        "blind": meta.get("blind", True),
+        "overrides": overrides,
+    }
+    return raw, confirmed
+
+
+def _export_review(
+    out_dir: Path | str,
+    arms_by_name: dict[str, dict[str, Any]],
+    tasks_by_id: dict[str, dict[str, Any]],
+    common_ids: list[str],
+) -> None:
+    """Write the shuffled, arm-free answers for blind review plus the key that maps ids back."""
+    if vault_guard.touches_vault(out_dir, vault_guard.vault_root()):
+        raise PermissionError(vault_guard.REFUSED_MESSAGE)
+    items: list[tuple[str, str, int, dict[str, Any]]] = []
+    for name in _ARM_NAMES:
+        for tid in common_ids:
+            for pos, rep in enumerate(arms_by_name[name]["tasks"][tid].get("repetitions", [])):
+                items.append((name, tid, _rep_index(rep, pos), rep))
+    random.Random(418).shuffle(items)
+    key: dict[str, Any] = {}
+    lines: list[str] = []
+    for n, (arm, tid, rep_idx, rep) in enumerate(items):
+        rid = f"r{n:04d}"
+        task = tasks_by_id[tid]
+        key[rid] = {"arm": arm, "task_id": tid, "rep": rep_idx}
+        lines.append(
+            json.dumps(
+                {
+                    "review_id": rid,
+                    "task_id": tid,
+                    "prompt": task.get("prompt"),
+                    "answer": rep.get("answer"),
+                    "deterministic_points": rep.get("points"),
+                    "deterministic_content_points": _score_repetition_content(rep, task)[0],
+                    "max_points": _rep_max_points(rep, task),
+                    "check_notes": rep.get("check_notes", []),
+                },
+                ensure_ascii=False,
+            )
+        )
+    base = Path(out_dir)
+    base.mkdir(parents=True, exist_ok=True)
+    (base / "answers.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (base / "key.json").write_text(json.dumps(key, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def compare_four_arms(
     arm_a: dict[str, Any] | str | Path,
     arm_b: dict[str, Any] | str | Path,
@@ -446,12 +711,23 @@ def compare_four_arms(
     tasks_path: Path | str | None = None,
     data_root: Path | str | None = None,
     allow_task_drift: bool = False,
+    unhinted: dict[str, Any] | None = None,
+    overrides: dict[str, Any] | None = None,
+    review_dir: Path | str | None = None,
+    export_review_dir: Path | str | None = None,
+    unhinted_tasks_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Compare all 4 arms on identical tasks/SHA and classify Inkling failures by area."""
+    """Compare all 4 arms on identical tasks/SHA and classify Inkling failures by area.
+
+    `unhinted` maps arm name to a rerun subset that replaces the same task ids; `overrides` (or `review_dir`)
+    adds coordinator-reviewed grades; `export_review_dir` writes the blind review export.
+    """
     vault = vault_guard.vault_root()
-    for p in (tasks_path, data_root):
+    for p in (tasks_path, data_root, review_dir):
         if p is not None and vault_guard.touches_vault(p, vault):
             raise PermissionError(vault_guard.REFUSED_MESSAGE)
+    if overrides is not None and review_dir is not None:
+        raise ValueError("Give either overrides or a review directory, not both")
 
     arms: list[tuple[str, dict[str, Any]]] = [
         ("arm_a", _load_arm(arm_a, "arm_a")),
@@ -459,6 +735,7 @@ def compare_four_arms(
         ("arm_c_q2kxl", _load_arm(arm_c_q2kxl, "arm_c_q2kxl")),
         ("arm_c_sq10", _load_arm(arm_c_sq10, "arm_c_sq10")),
     ]
+    arms, merged_info = _merge_unhinted(arms, unhinted)
 
     # Drift checks matching runner.parity_report
     drift: list[str] = []
@@ -484,6 +761,31 @@ def compare_four_arms(
         arms,
         common_ids,
         allow_task_drift=allow_task_drift,
+    )
+
+    if unhinted_tasks_path is not None:
+        if merged_info is None:
+            raise ValueError("unhinted_tasks_path needs the unhinted subset runs")
+        if vault_guard.touches_vault(unhinted_tasks_path, vault):
+            raise PermissionError(vault_guard.REFUSED_MESSAGE)
+        sub_bytes = Path(unhinted_tasks_path).read_bytes()
+        sub_sha = hashlib.sha256(sub_bytes).hexdigest()
+        run_sub_shas = {str(s["unhinted"]) for s in merged_info["tasks_sha256"].values() if s.get("unhinted")}
+        if run_sub_shas and run_sub_shas != {sub_sha}:
+            raise ValueError(f"Unhinted tasks file SHA-256 {sub_sha} does not match subset runs {sorted(run_sub_shas)}")
+        sub_ids = set(next(iter(merged_info["hinted_tasks"].values())))
+        for t in json.loads(sub_bytes.decode("utf-8")).get("tasks", []):
+            if isinstance(t, dict) and t.get("id") in sub_ids:
+                tasks_by_id[str(t["id"])] = t
+
+    arms_by_name = dict(arms)
+    if export_review_dir is not None:
+        _export_review(export_review_dir, arms_by_name, tasks_by_id, common_ids)
+    confirmed = 0
+    if review_dir is not None:
+        overrides, confirmed = _overrides_from_review(review_dir, arms_by_name, tasks_by_id)
+    review = (
+        _validate_overrides(overrides, arms_by_name, tasks_by_id, common_ids) if overrides is not None else None
     )
 
     def _category(tid: str) -> str:
@@ -512,10 +814,19 @@ def compare_four_arms(
         sub = {tid: run["tasks"][tid] for tid in common_ids}
         overall[arm_name] = _arm_metrics(sub, arm_name)
 
+    content_view = overall
+    if review is not None:
+        review["confirmed"] = confirmed
+        review["overall"] = {
+            name: _reviewed_arm_summary(name, run, common_ids, tasks_by_id, review["overrides"])
+            for name, run in arms
+        }
+        review["by_task"] = dict(Counter(o["task_id"] for o in review["overrides"]))
+        content_view = review["overall"]
     content_comparisons = [
-        _build_content_comparison(overall, "arm_b", "arm_a"),
-        _build_content_comparison(overall, "arm_c_q2kxl", "arm_b"),
-        _build_content_comparison(overall, "arm_c_sq10", "arm_b"),
+        _build_content_comparison(content_view, "arm_b", "arm_a"),
+        _build_content_comparison(content_view, "arm_c_q2kxl", "arm_b"),
+        _build_content_comparison(content_view, "arm_c_sq10", "arm_b"),
     ]
 
     area_reports: dict[str, dict[str, Any]] = {}
@@ -571,7 +882,7 @@ def compare_four_arms(
             "next_step_it": next_step,
         }
 
-    return {
+    result: dict[str, Any] = {
         "set_id": next(iter(set_ids), "unknown"),
         "tasks_count": len(common_ids),
         "drift": drift,
@@ -579,6 +890,12 @@ def compare_four_arms(
         "content_comparisons": content_comparisons,
         "areas": area_reports,
     }
+    if merged_info is not None:
+        result["hinted_tasks"] = merged_info["hinted_tasks"]
+        result["unhinted_tasks_sha256"] = merged_info["tasks_sha256"]
+    if review is not None:
+        result["review"] = review
+    return result
 
 
 def _format_tokens(summary: dict[str, Any]) -> str:
@@ -591,9 +908,52 @@ def _format_tokens(summary: dict[str, Any]) -> str:
     return f"{in_str} / {out_str}"
 
 
+def _render_review_section(review: dict[str, Any]) -> list[str]:
+    counts = ", ".join(
+        f"{label}: {review['overall'][key]['overrides']}" for key, label in _ARM_LABELS_IT.items()
+    )
+    by_task = ", ".join(f"`{tid}`: {n}" for tid, n in sorted(review.get("by_task", {}).items())) or "nessuno"
+    lines = [
+        "## Revisione del coordinatore",
+        "",
+        f"- **Valutatore**: {review['grader']}",
+        f"- **Versione delle linee guida**: {review['guideline_version']}",
+        f"- **Cieca**: {'sì' if review['blind'] else 'no'}",
+        f"- **Correzioni per braccio**: {counts}",
+        f"- **Correzioni per task**: {by_task}",
+        f"- **Confermati**: {review.get('confirmed', 0)}",
+        "",
+        "| Braccio | Task | Rep | Voto deterministico | Voto del coordinatore | Motivo |",
+        "| --- | --- | ---: | ---: | ---: | --- |",
+    ]
+    for o in review["overrides"]:
+        lines.append(
+            f"| {_ARM_LABELS_IT[o['arm']]} | `{o['task_id']}` | {o['rep']} "
+            f"| {o['deterministic_points']:.3f} | {o['points']:.3f} | {o['reason']} |"
+        )
+    lines.append("")
+    return lines
+
+
+def _render_hinted_section(comparison: dict[str, Any]) -> list[str]:
+    lines = ["## Versione con suggerimento (sostituita)", ""]
+    for key, label in _ARM_LABELS_IT.items():
+        entries = comparison["hinted_tasks"].get(key, {})
+        scores = [float(e["mean_score"]) for e in entries.values()]
+        mean = sum(scores) / len(scores) if scores else 0.0
+        shas = comparison.get("unhinted_tasks_sha256", {}).get(key, {})
+        lines.append(
+            f"- **{label}**: punti medi {mean:.3f} su {len(scores)} task ({', '.join(f'`{t}`' for t in entries)}); "
+            f"tasks_sha256 originale `{shas.get('original')}`, senza suggerimento `{shas.get('unhinted')}`"
+        )
+    lines.append("")
+    return lines
+
+
 def render_italian_report(comparison: dict[str, Any]) -> str:
     """Render a plain-Italian Markdown report from a 4-arm comparison dictionary."""
     ov = comparison["overall"]
+    review = comparison.get("review")
     lines: list[str] = [
         "# Benchmark nuove funzioni Jarvis: Inkling vs Haiku",
         "",
@@ -602,8 +962,9 @@ def render_italian_report(comparison: dict[str, Any]) -> str:
         "",
         "## Riepilogo generale (4 bracci)",
         "",
-        "| Braccio | Punti (con tool) | Pass^1 (con tool) | Punti (solo contenuto) | Pass^1 (solo contenuto) | Tempo / task (s) | Token / task (in / out) |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Braccio | Punti (con tool) | Pass^1 (con tool) | Punti (solo contenuto) | Pass^1 (solo contenuto) | Tempo / task (s) | Token / task (in / out) |"
+        + (" Punti rivisti (finale) | Pass^1 rivisto | Punti rivisti (solo contenuto) |" if review else ""),
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |" + (" ---: | ---: | ---: |" if review else ""),
     ]
     arm_labels = (
         ("arm_a", "Haiku solo"),
@@ -621,9 +982,19 @@ def render_italian_report(comparison: dict[str, Any]) -> str:
             f"| {s['content_mean_pass_at_1']:.3f} ± {s['content_pass_at_1_se']:.3f} "
             f"| {s['mean_wall_time_s']:.2f} "
             f"| {_format_tokens(s)} |"
+            + (
+                f" {review['overall'][key]['mean_points']:.3f} ± {review['overall'][key]['mean_points_se']:.3f} "
+                f"| {review['overall'][key]['mean_pass_at_1']:.3f} ± {review['overall'][key]['pass_at_1_se']:.3f} "
+                f"| {review['overall'][key]['content_mean_points']:.3f} "
+                f"± {review['overall'][key]['content_mean_points_se']:.3f} |"
+                if review
+                else ""
+            )
         )
 
     lines.extend(["", "## Confronto sul solo contenuto", ""])
+    if review:
+        lines.append("_Il confronto usa i punti di contenuto rivisti dal coordinatore._")
     for item in comparison.get("content_comparisons", []):
         lines.append(f"- **{item['left_label']} vs {item['right_label']}**: {item['summary_it']}")
 
@@ -701,6 +1072,11 @@ def render_italian_report(comparison: dict[str, Any]) -> str:
         lines.append(f"- **Prossimo passo concreto**: {info['next_step_it']}")
         lines.append("")
 
+    if review:
+        lines.extend(_render_review_section(review))
+    if comparison.get("hinted_tasks"):
+        lines.extend(_render_hinted_section(comparison))
+
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -714,7 +1090,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-root", default=None, help="Optional isolated proof data root for SQLite traces")
     parser.add_argument("--out", default=None, help="Optional output Markdown file path")
     parser.add_argument("--allow-task-drift", action="store_true", help="Allow task/SHA drift across arms")
+    for arm in _ARM_NAMES:
+        parser.add_argument(f"--unhinted-{arm.replace('_', '-')}", default=None, help=f"Rerun subset for {arm} (results JSON/dir)")
+    parser.add_argument("--overrides", default=None, help="Coordinator-reviewed grades JSON")
+    parser.add_argument("--overrides-from-review", default=None, help="Blind review directory with key.json and grades.jsonl")
+    parser.add_argument("--unhinted-tasks", default=None,
+                        help="Task file of the unhinted subset runs; its definitions replace the rerun task ids")
+    parser.add_argument("--export-review", default=None, help="Write the blind review export (answers.jsonl, key.json) here")
     args = parser.parse_args(argv)
+
+    overrides = None
+    if args.overrides:
+        if vault_guard.touches_vault(args.overrides, vault_guard.vault_root()):
+            raise PermissionError(vault_guard.REFUSED_MESSAGE)
+        overrides = json.loads(Path(args.overrides).read_text(encoding="utf-8"))
 
     comp = compare_four_arms(
         args.arm_a,
@@ -724,6 +1113,11 @@ def main(argv: list[str] | None = None) -> int:
         tasks_path=args.tasks,
         data_root=args.data_root,
         allow_task_drift=args.allow_task_drift,
+        unhinted={arm: getattr(args, f"unhinted_{arm}") for arm in _ARM_NAMES},
+        overrides=overrides,
+        review_dir=args.overrides_from_review,
+        export_review_dir=args.export_review,
+        unhinted_tasks_path=args.unhinted_tasks,
     )
     md = render_italian_report(comp)
     if args.out:

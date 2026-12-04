@@ -23,6 +23,7 @@ from scripts.benchmarks.agent_eval.new_functions_report import (  # noqa: E402
     compare_four_arms,
     render_italian_report,
 )
+from scripts.benchmarks.agent_eval.new_functions_report import main as report_main  # noqa: E402
 from scripts.benchmarks.agent_eval.new_functions_seed import seed_new_functions_workspace  # noqa: E402
 
 from app.modules.agents.hermes.knowledge_read_tool import dispatch_knowledge_read_tool  # noqa: E402
@@ -631,3 +632,245 @@ def test_content_scoring_rejects_missing_and_incompatible_task_metadata(tmp_path
     only_tool_path.write_text(json.dumps(only_tool), encoding="utf-8")
     with pytest.raises(ValueError, match="no non-artifact checks"):
         compare_four_arms(arm_a, arm_b, arm_q2, arm_sq10, tasks_path=only_tool_path, allow_task_drift=True)
+
+
+# --- Unhinted merge, coordinator-reviewed grades and blind review export ---------------------------------------
+
+
+def _review_fixture(tmp_path: Path, reps: int = 3):
+    tasks_path, payload, sha = _write_synthetic_tasks(tmp_path / "tasks.json")
+    for t in payload["tasks"]:
+        t["prompt"] = f"Question for {t['id']}"
+    raw = json.dumps(payload, indent=2).encode("utf-8")
+    tasks_path.write_bytes(raw)
+    sha = hashlib.sha256(raw).hexdigest()
+    good = {
+        "syn_vt_1": ["Value is 42 for alpha-option."] * reps,
+        "syn_vt_2": ["Result is 15."] * reps,
+        "syn_eci_1": ["Value 80 in beta-case."] * reps,
+        "syn_eci_2": ["Total is 120."] * reps,
+    }
+    weak = dict(good, syn_vt_2=["Wrong."] * reps)
+    arms = {
+        "arm_a": _make_arm_from_answers("arm_a", payload, sha, good, tool_ok=True),
+        "arm_b": _make_arm_from_answers("arm_b", payload, sha, good, tool_ok=True),
+        "arm_c_q2kxl": _make_arm_from_answers("arm_c_q2kxl", payload, sha, weak, tool_ok=True),
+        "arm_c_sq10": _make_arm_from_answers("arm_c_sq10", payload, sha, good, tool_ok=True),
+    }
+    return tasks_path, payload, sha, arms
+
+
+def _subset(run: dict[str, Any], ids: list[str], sha: str, answer: str) -> dict[str, Any]:
+    tasks: dict[str, Any] = {}
+    for tid in ids:
+        entry = json.loads(json.dumps(run["tasks"][tid]))
+        for rep in entry["repetitions"]:
+            rep["answer"] = answer
+            rep["points"] = 2.0
+            rep["passed"] = True
+        entry["mean_score"] = 2.0
+        tasks[tid] = entry
+    return {"label": "sub", "set_id": "other_set", "tasks_sha256": sha, "complete": True, "tasks": tasks}
+
+
+def _unhinted(arms: dict[str, Any], ids: list[str], sha: str = "newsha") -> dict[str, Any]:
+    return {name: _subset(run, ids, sha, "Result is 15.") for name, run in arms.items()}
+
+
+def test_unhinted_merge_replaces_entries_and_keeps_hinted(tmp_path: Path) -> None:
+    tasks_path, _payload, _sha, arms = _review_fixture(tmp_path)
+    comp = compare_four_arms(
+        *arms.values(), tasks_path=tasks_path, unhinted=_unhinted(arms, ["syn_vt_2"])
+    )
+    # The weak arm replaced entry scored 1.0 before the merge; the original is kept under hinted_tasks.
+    assert comp["hinted_tasks"]["arm_c_q2kxl"]["syn_vt_2"]["mean_score"] == 1.0
+    assert comp["overall"]["arm_c_q2kxl"]["mean_points"] == 2.0
+    assert comp["unhinted_tasks_sha256"]["arm_a"] == {"original": _sha, "unhinted": "newsha"}
+    md = render_italian_report(comp)
+    assert "Versione con suggerimento (sostituita)" in md
+    assert "newsha" in md
+    assert "Revisione del coordinatore" not in md
+    # The inputs are not mutated.
+    assert arms["arm_c_q2kxl"]["tasks"]["syn_vt_2"]["mean_score"] == 1.0
+
+
+def test_unhinted_tasks_replace_rerun_definitions_in_export(tmp_path: Path) -> None:
+    tasks_path, payload, _sha, arms = _review_fixture(tmp_path)
+    sub_payload = {"set_id": "other_set", "tasks": [dict(t, prompt="Bare question")
+                                                    for t in payload["tasks"] if t["id"] == "syn_vt_2"]}
+    sub_path = tmp_path / "sub_tasks.json"
+    sub_path.write_text(json.dumps(sub_payload), encoding="utf-8")
+    sub_sha = hashlib.sha256(sub_path.read_bytes()).hexdigest()
+    compare_four_arms(*arms.values(), tasks_path=tasks_path, unhinted=_unhinted(arms, ["syn_vt_2"], sub_sha),
+                      unhinted_tasks_path=sub_path, export_review_dir=tmp_path / "rev")
+    lines = [json.loads(x) for x in (tmp_path / "rev" / "answers.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert {x["prompt"] for x in lines if x["task_id"] == "syn_vt_2"} == {"Bare question"}
+    assert {x["prompt"] for x in lines if x["task_id"] == "syn_vt_1"} == {"Question for syn_vt_1"}
+    with pytest.raises(ValueError, match="does not match subset runs"):
+        compare_four_arms(*arms.values(), tasks_path=tasks_path, unhinted=_unhinted(arms, ["syn_vt_2"]),
+                          unhinted_tasks_path=sub_path)
+    with pytest.raises(ValueError, match="needs the unhinted subset runs"):
+        compare_four_arms(*arms.values(), tasks_path=tasks_path, unhinted_tasks_path=sub_path)
+
+
+def test_unhinted_merge_rejections(tmp_path: Path) -> None:
+    tasks_path, _payload, _sha, arms = _review_fixture(tmp_path)
+    good = _unhinted(arms, ["syn_vt_2"])
+
+    partial = dict(good, arm_c_sq10=None)
+    with pytest.raises(ValueError, match="all four arms or for none"):
+        compare_four_arms(*arms.values(), tasks_path=tasks_path, unhinted=partial)
+
+    unknown = _unhinted(arms, ["syn_vt_2"])
+    unknown["arm_b"]["tasks"]["nope"] = unknown["arm_b"]["tasks"]["syn_vt_2"]
+    with pytest.raises(ValueError, match="not in the arm_b run"):
+        compare_four_arms(*arms.values(), tasks_path=tasks_path, unhinted=unknown)
+
+    short = _unhinted(arms, ["syn_vt_2"])
+    short["arm_a"]["tasks"]["syn_vt_2"]["repetitions"].pop()
+    with pytest.raises(ValueError, match="repetitions"):
+        compare_four_arms(*arms.values(), tasks_path=tasks_path, unhinted=short)
+
+    mixed = _unhinted(arms, ["syn_vt_2"])
+    mixed["arm_a"]["tasks_sha256"] = "othersha"
+    with pytest.raises(ValueError, match="do not share one tasks_sha256"):
+        compare_four_arms(*arms.values(), tasks_path=tasks_path, unhinted=mixed)
+
+
+def _override(arm: str, tid: str, rep: int, points: float, content: float, reason: str = "ok") -> dict[str, Any]:
+    return {"arm": arm, "task_id": tid, "rep": rep, "points": points, "content_points": content, "reason": reason}
+
+
+def _meta(overrides: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"grader": "coordinator-x", "guideline_version": "g1", "blind": True, "overrides": overrides}
+
+
+def test_override_validation_errors(tmp_path: Path) -> None:
+    tasks_path, _payload, _sha, arms = _review_fixture(tmp_path)
+
+    def run(overrides: list[dict[str, Any]], **meta: Any) -> None:
+        compare_four_arms(*arms.values(), tasks_path=tasks_path, overrides=dict(_meta(overrides), **meta))
+
+    with pytest.raises(ValueError, match="unknown arm"):
+        run([_override("arm_z", "syn_vt_2", 0, 1.0, 1.0)])
+    with pytest.raises(ValueError, match="unknown task id"):
+        run([_override("arm_a", "missing", 0, 1.0, 1.0)])
+    with pytest.raises(ValueError, match="rep 7 does not exist"):
+        run([_override("arm_a", "syn_vt_2", 7, 1.0, 1.0)])
+    with pytest.raises(ValueError, match="within 0..2.0"):
+        run([_override("arm_a", "syn_vt_2", 0, 2.5, 1.0)])
+    with pytest.raises(ValueError, match="within 0..2.0"):
+        run([_override("arm_a", "syn_vt_2", 0, 1.0, -0.5)])
+    with pytest.raises(ValueError, match="non-empty reason"):
+        run([_override("arm_a", "syn_vt_2", 0, 1.0, 1.0, reason="  ")])
+    with pytest.raises(ValueError, match="Duplicate override"):
+        run([_override("arm_a", "syn_vt_2", 0, 1.0, 1.0), _override("arm_a", "syn_vt_2", 0, 0.5, 0.5)])
+    with pytest.raises(ValueError, match="non-empty grader"):
+        run([], grader="")
+
+
+def test_reviewed_score_differs_only_on_overridden_reps(tmp_path: Path) -> None:
+    tasks_path, _payload, _sha, arms = _review_fixture(tmp_path)
+    plain = compare_four_arms(*arms.values(), tasks_path=tasks_path)
+    overrides = _meta([_override("arm_c_q2kxl", "syn_vt_2", 1, 2.0, 2.0, "answer is right in substance")])
+    comp = compare_four_arms(*arms.values(), tasks_path=tasks_path, overrides=overrides)
+    rev = comp["review"]["overall"]
+
+    # Deterministic scores are unchanged by the overrides.
+    assert comp["overall"] == plain["overall"]
+    # Arms without overrides: reviewed == deterministic.
+    for name in ("arm_a", "arm_b", "arm_c_sq10"):
+        assert rev[name]["mean_points"] == plain["overall"][name]["mean_points"]
+        assert rev[name]["content_mean_points"] == plain["overall"][name]["content_mean_points"]
+        assert rev[name]["overrides"] == 0
+    q2_det = plain["overall"]["arm_c_q2kxl"]
+    assert rev["arm_c_q2kxl"]["overrides"] == 1
+    assert rev["arm_c_q2kxl"]["k"] == q2_det["k"] == 3
+    # One rep of one task moves from 1 (tool check only) to 2 points: the task mean rises by 1/3 over 4 tasks.
+    assert rev["arm_c_q2kxl"]["mean_points"] == pytest.approx(q2_det["mean_points"] + (1 / 3) / 4, abs=1e-3)
+    assert rev["arm_c_q2kxl"]["mean_pass_at_1"] == pytest.approx(q2_det["mean_pass_at_1"] + (1 / 3) / 4, abs=1e-3)
+    assert comp["review"]["by_task"] == {"syn_vt_2": 1}
+    assert comp["review"]["overrides"][0]["deterministic_points"] == 1.0
+    assert comp["review"]["overrides"][0]["deterministic_content_points"] == 0.0
+
+
+def test_report_has_review_sections_only_with_overrides(tmp_path: Path) -> None:
+    tasks_path, _payload, _sha, arms = _review_fixture(tmp_path)
+    plain_md = render_italian_report(compare_four_arms(*arms.values(), tasks_path=tasks_path))
+    assert "Revisione del coordinatore" not in plain_md
+    assert "Versione con suggerimento" not in plain_md
+    assert "Punti rivisti" not in plain_md
+
+    overrides = _meta([_override("arm_c_q2kxl", "syn_vt_2", 1, 2.0, 2.0, "substance correct")])
+    md = render_italian_report(compare_four_arms(*arms.values(), tasks_path=tasks_path, overrides=overrides))
+    assert "## Revisione del coordinatore" in md
+    assert "coordinator-x" in md
+    assert "Voto del coordinatore" in md
+    assert "substance correct" in md
+    assert "Punti rivisti (finale)" in md
+    assert "Versione con suggerimento" not in md
+
+
+def test_export_review_is_blind_and_round_trips(tmp_path: Path) -> None:
+    tasks_path, _payload, _sha, arms = _review_fixture(tmp_path)
+    out = tmp_path / "review"
+    compare_four_arms(*arms.values(), tasks_path=tasks_path, export_review_dir=out)
+
+    text = (out / "answers.jsonl").read_text(encoding="utf-8")
+    rows = [json.loads(line) for line in text.splitlines()]
+    assert len(rows) == 4 * 4 * 3
+    for forbidden in ("arm_a", "arm_b", "arm_c", "q2kxl", "sq10", "thread"):
+        assert forbidden not in text
+    assert set(rows[0]) == {
+        "review_id", "task_id", "prompt", "answer", "deterministic_points",
+        "deterministic_content_points", "max_points", "check_notes",
+    }
+    assert rows[0]["prompt"] == f"Question for {rows[0]['task_id']}"
+    key = json.loads((out / "key.json").read_text(encoding="utf-8"))
+    assert set(key) == {r["review_id"] for r in rows}
+    assert {v["arm"] for v in key.values()} == {"arm_a", "arm_b", "arm_c_q2kxl", "arm_c_sq10"}
+
+    # Grade: confirm everything except one weak-arm rep that the coordinator raises to full marks.
+    target = next(rid for rid, ref in key.items() if ref == {"arm": "arm_c_q2kxl", "task_id": "syn_vt_2", "rep": 2})
+    lines = []
+    for r in rows:
+        if r["review_id"] == target:
+            lines.append({"review_id": target, "points": 2.0, "content_points": 2.0, "reason": "correct in substance"})
+        else:
+            lines.append({"review_id": r["review_id"], "points": r["deterministic_points"],
+                          "content_points": r["deterministic_content_points"], "reason": ""})
+    (out / "grades.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+    (out / "grades_meta.json").write_text(
+        json.dumps({"grader": "coordinator-x", "guideline_version": "g1", "blind": True}), encoding="utf-8"
+    )
+
+    comp = compare_four_arms(*arms.values(), tasks_path=tasks_path, review_dir=out)
+    review = comp["review"]
+    assert [(o["arm"], o["task_id"], o["rep"]) for o in review["overrides"]] == [("arm_c_q2kxl", "syn_vt_2", 2)]
+    assert review["confirmed"] == len(rows) - 1
+    assert review["blind"] is True and review["grader"] == "coordinator-x"
+    assert "confermati" in render_italian_report(comp).lower() or "Confermati" in render_italian_report(comp)
+
+    with pytest.raises(ValueError, match="either overrides or a review directory"):
+        compare_four_arms(*arms.values(), tasks_path=tasks_path, review_dir=out, overrides=_meta([]))
+
+
+def test_cli_accepts_unhinted_overrides_and_export(tmp_path: Path) -> None:
+    tasks_path, _payload, _sha, arms = _review_fixture(tmp_path)
+    args: list[str] = ["--tasks", str(tasks_path)]
+    for name, run in arms.items():
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(run), encoding="utf-8")
+        args += [f"--{name.replace('_', '-')}", str(path)]
+    for name, sub in _unhinted(arms, ["syn_vt_2"]).items():
+        path = tmp_path / f"sub_{name}.json"
+        path.write_text(json.dumps(sub), encoding="utf-8")
+        args += [f"--unhinted-{name.replace('_', '-')}", str(path)]
+    ov = tmp_path / "ov.json"
+    ov.write_text(json.dumps(_meta([_override("arm_a", "syn_vt_1", 0, 1.0, 1.0, "partial")])), encoding="utf-8")
+    out_md = tmp_path / "report.md"
+    args += ["--overrides", str(ov), "--export-review", str(tmp_path / "exp"), "--out", str(out_md)]
+    assert report_main(args) == 0
+    md = out_md.read_text(encoding="utf-8")
+    assert "Revisione del coordinatore" in md and "Versione con suggerimento (sostituita)" in md
+    assert (tmp_path / "exp" / "answers.jsonl").is_file()
