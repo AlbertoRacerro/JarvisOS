@@ -23,6 +23,7 @@ from app.modules.agents.hermes.message_budget import (
     DEFAULT_STEP_OVERHEAD,
     compact_local_messages,
     measured_overhead,
+    preserve_local_messages,
 )
 from app.modules.agents.hermes.worker_shim import (
     _PLAN_HEADER,
@@ -32,6 +33,8 @@ from app.modules.agents.hermes.worker_shim import (
     PRESENTATION_INSTRUCTIONS,
     RESEARCH_BUDGET_NOTICE,
     STEP_CAP_MESSAGE,
+    bench_intermediate_prose_enabled,
+    bench_preserve_context_enabled,
     inject_saved_plan,
     repair_proposal,
     shrink_tool_history,
@@ -56,6 +59,20 @@ from app.modules.ai.execution import AiTaskOutcome, run_ai_task
 from app.modules.ai.jarvis_context import PRODUCTION_CAPABILITY_REGISTRY, build_jarvis_context_preview
 from app.modules.ai.jarvis_context_models import JarvisCapabilityDescriptor, JarvisContextRequest
 from app.modules.events.service import log_event
+
+# Rule clauses from JuliusBrussee/caveman, skills/caveman/SKILL.md (Apache-2.0),
+# https://github.com/JuliusBrussee/caveman/blob/41d4d9afb04a62a4ced3285326998b44895493b1/skills/caveman/SKILL.md
+INTERMEDIATE_PROSE_INSTRUCTIONS = (
+    "For intermediate assistant prose only, including text between tool calls, plan titles, findings, step notes, "
+    "and messages to other agents: Answer, then reason, then next step. "
+    "No greeting, hedging, pleasantries, recap, or closer. "
+    "One idea per sentence. Compression and clarity conflict? Clarity wins. "
+    "Never drop not/never/no/only/except. Numbers and units exact. "
+    "Copy code, commands, paths, units, numbers, citations, "
+    "tool arguments and tool results exactly; do not summarize technical payloads. "
+    "Compress the style, not the language. This style rule does not apply to the user's prompt or your final answer; "
+    "give the final answer in the normal voice and required format. Do not limit reasoning."
+)
 
 logger = logging.getLogger(__name__)
 
@@ -320,7 +337,7 @@ def durable_history(connection: sqlite3.Connection, thread_id: str) -> list[dict
 
 def worker_environment(home: Path, backend_root: Path) -> dict[str, str]:
     """Allowlist excludes provider credentials, ambient Python config and user secrets."""
-    return {
+    env = {
         "PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(backend_root),
         "HERMES_HOME": str(home), "PYTHONUNBUFFERED": "1",
         "HERMES_DISABLE_LAZY_INSTALLS": "1", "HERMES_ACP_SKIP_CONFIGURED_MCP": "1",
@@ -329,6 +346,61 @@ def worker_environment(home: Path, backend_root: Path) -> dict[str, str]:
         "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
         "HOME": str(home), "XDG_CONFIG_HOME": str(home),
     }
+    if bench_intermediate_prose_enabled():
+        env["JARVISOS_BENCH_INTERMEDIATE_PROSE"] = "1"
+    if bench_preserve_context_enabled():
+        env["JARVISOS_BENCH_PRESERVE_CONTEXT"] = "1"
+    return env
+
+
+def bench_input_capacity(route: str, requested_output: Any) -> tuple[int | None, int | None, int | None]:
+    """Use the active local runtime window and the bound model's allowed output reserve."""
+    from app.modules.ai.execution import resolve_binding
+    from app.modules.local_ai.runtime.model_registry import get_active_model_entry
+
+    binding, _ = resolve_binding(route)
+    entry = get_active_model_entry()
+    window = getattr(entry, "ctx_size", None) or (binding.context_window_tokens if binding else None)
+    output = requested_output if isinstance(requested_output, int) and not isinstance(requested_output, bool) \
+        and requested_output > 0 else DEFAULT_LOCAL_OUTPUT_CAP
+    if binding is not None:
+        output = min(output, binding.max_output_tokens)
+    return (window - output if isinstance(window, int) and window > 0 else None, window, output)
+
+
+def _record_step_measurement(record_event: Callable[[str, dict[str, object]], None],
+                             outcome: AiTaskOutcome, step: int, kind_hint: str | None = None) -> None:
+    """Record only provider-reported counts and timing; unknown values stay null."""
+    response = outcome.response
+    usage = getattr(response, "usage", None)
+    actual = usage is not None and usage.usage_source == AIUsageSource.actual
+    raw_metadata = getattr(response, "raw_provider_metadata", None)
+    raw = raw_metadata if isinstance(raw_metadata, dict) else {}
+    raw_timings = raw.get("timings")
+    timings = raw_timings if isinstance(raw_timings, dict) else {}
+    prompt_ms = timings.get("prompt_ms")
+    prefill_ms = (float(prompt_ms) if isinstance(prompt_ms, (int, float)) and not isinstance(prompt_ms, bool)
+                  and math.isfinite(prompt_ms) and prompt_ms >= 0 else None)
+    reported_reasoning = raw.get("reasoning_tokens")
+    reasoning = (reported_reasoning if isinstance(reported_reasoning, int) and not isinstance(reported_reasoning, bool)
+                 and reported_reasoning > 0 else None)
+    output = usage.output_tokens if usage is not None and actual and usage.output_tokens >= 0 else None
+    visible = output - reasoning if output is not None and reasoning is not None and reasoning <= output else None
+    text = getattr(response, "text", None)
+    try:
+        proposal = json.loads(text) if isinstance(text, str) else None
+    except ValueError:
+        proposal = None
+    kind = kind_hint or ("final" if (isinstance(proposal, dict) and isinstance(proposal.get("answer"), str))
+            or (isinstance(text, str) and text.lstrip().startswith("Answer:"))
+            else "intermediate" if isinstance(proposal, dict) and isinstance(proposal.get("tool_calls"), list)
+            else "unknown")
+    record_event("hermes.step_measurement", {
+        "step": step, "flow_id": outcome.flow_id, "output_kind": kind,
+        "input_tokens": usage.input_tokens if usage is not None and actual and usage.input_tokens >= 0 else None,
+        "output_tokens": output, "reasoning_tokens": reasoning, "visible_output_tokens": visible,
+        "prefill_ms": prefill_ms, "usage_source": str(usage.usage_source.value) if usage else None,
+    })
 
 
 # The relay flattens Hermes messages and tool schemas into one Jarvis prompt, so the
@@ -1182,6 +1254,8 @@ class HermesSupervisor:
         self.turn_cap: int = DEFAULT_TURN_CAP
         self.step_deadline_seconds: int = 240
         self.compact_system_prompt: str = f"{PRESENTATION_INSTRUCTIONS}\n\n{COMPACT_METHODOLOGY}"
+        self.bench_intermediate_prose = bench_intermediate_prose_enabled()
+        self.bench_preserve_context = bench_preserve_context_enabled()
         self.turn_evidence_ledger: list[Any] = []
         self.evidence_lock = threading.Lock()
         self.turn_sage_queued: bool = False
@@ -1389,7 +1463,8 @@ class HermesSupervisor:
             if selected_route.startswith("local:"):
                 frame["messages"] = compact_system_message(frame.get("messages", []), self.compact_system_prompt)
             if self.active_turn_plan and (self.active_turn_plan.get("steps") or self.active_turn_plan.get("findings")):
-                frame["messages"] = inject_saved_plan(frame.get("messages", []), self.active_turn_plan)
+                frame["messages"] = inject_saved_plan(frame.get("messages", []), self.active_turn_plan,
+                                                        preserve=self.bench_preserve_context)
 
             scope_frame_knowledge_views(frame, question=self.active_turn_prompt)
             tools = _admitted_tools(frame)
@@ -1397,15 +1472,37 @@ class HermesSupervisor:
             if selected_route.startswith("local:"):
                 frame["tools"] = compact_tool_schemas(tools)
                 tools = frame["tools"]
-                frame["messages"], step_size = compact_local_messages(
-                    frame.get("messages", []), [_local_tool_prompt(tool) for tool in tools],
-                    RELAY_TOOL_PROTOCOL if tools else "", self.step_overhead)
+                capacity, context_window, output_reserve = (bench_input_capacity(selected_route, frame.get("max_output_tokens"))
+                                                             if self.bench_preserve_context else (None, None, None))
+                tool_prompts = [_local_tool_prompt(tool) for tool in tools]
+                protocol = RELAY_TOOL_PROTOCOL if tools else ""
+                if self.bench_preserve_context:
+                    frame["messages"], step_size = preserve_local_messages(
+                        frame.get("messages", []), tool_prompts, protocol, self.step_overhead, budget=capacity)
+                else:
+                    frame["messages"], step_size = compact_local_messages(
+                        frame.get("messages", []), tool_prompts, protocol, self.step_overhead)
+                if self.bench_preserve_context and step_size is not None and (capacity is None or step_size["over_budget"]):
+                    record_event("hermes.context_over_budget", {
+                        "step": self.turn_step_count, "estimated_tokens": step_size["estimated_tokens"],
+                        "overhead": step_size["overhead"], "input_capacity": capacity,
+                        "context_window": context_window, "output_reserve": output_reserve,
+                    })
+                    result = {"status": "failed", "error": ("experimental_context_over_budget" if capacity is not None
+                                                                 else "experimental_context_window_unavailable"),
+                              "step": self.turn_step_count, "estimated_tokens": step_size["estimated_tokens"],
+                              "context_window": context_window, "output_reserve": output_reserve}
+                    self._send({"type": "relay_result", "id": frame.get("id"), **result})
+                    return
             envelope = infer_envelope(frame, deadline_seconds=self.step_deadline_seconds,
                                       route_class=selected_route)
             if envelope.agent_session != self.session:
                 result = {"status": "refused"}
             else:
+                step_outcomes: list[AiTaskOutcome] = []
+
                 def record_flow(outcome: AiTaskOutcome) -> None:
+                    step_outcomes.append(outcome)
                     usage = getattr(outcome.response, "usage", None)
                     if (step_size is not None and usage is not None and usage.usage_source == AIUsageSource.actual
                             and usage.input_tokens > 0):
@@ -1425,7 +1522,11 @@ class HermesSupervisor:
                     record_event("hermes.turn_guard", payload)
 
                 if step_size is not None:
-                    record_event("hermes.step_size", {**step_size, "step": self.turn_step_count})
+                    record_event("hermes.step_size", {**step_size, "step": self.turn_step_count,
+                                                     **({"intermediate_prose_mode": self.bench_intermediate_prose,
+                                                         "preserve_context_mode": self.bench_preserve_context}
+                                                        if self.bench_preserve_context or self.bench_intermediate_prose
+                                                        else {})})
 
                 result = run_governed_inference(
                     envelope, runner=self.runner,
@@ -1437,6 +1538,14 @@ class HermesSupervisor:
                     max_continuations=max(0, MAX_CONTINUATIONS - self.turn_continuations),
                     reasoning_effort="low" if self.turn_light else None,
                 )
+                for index, outcome in enumerate(step_outcomes):
+                    last = index == len(step_outcomes) - 1
+                    kind_hint = None
+                    if not last:
+                        kind_hint = "intermediate"
+                    elif result.get("status") == "success" and (is_capped or not tools):
+                        kind_hint = "final"
+                    _record_step_measurement(record_event, outcome, self.turn_step_count, kind_hint)
                 if is_capped:
                     result["admitted_tools"] = []
         except (ValueError, KeyError):
@@ -1524,7 +1633,8 @@ class HermesSupervisor:
                 if is_fail:
                     self.turn_solver_failures[norm_tool] = self.turn_solver_failures.get(norm_tool, 0) + 1
 
-            if result.status == "succeeded" and isinstance(result.result, dict) and len(self.turn_tool_outputs) < 50:
+            if (result.status == "succeeded" and isinstance(result.result, dict)
+                    and (self.bench_preserve_context or len(self.turn_tool_outputs) < 50)):
                 self.turn_tool_outputs.append(result.result)
             if capability_id == "jarvis.consult" and result.status == "succeeded" and isinstance(result.result, dict):
                 if result.result.get("status") == "queued_for_sage":
@@ -1766,6 +1876,8 @@ class HermesSupervisor:
         role_instructions = get_role_instructions(self.session.profile_id, sheldon_mode=sheldon_mode)
         self.compact_system_prompt = (LIGHT_ROLE_LINE if self.turn_light
                                       else f"{role_instructions}\n\n{COMPACT_METHODOLOGY}")
+        if self.bench_intermediate_prose:
+            self.compact_system_prompt += "\n\n" + INTERMEDIATE_PROSE_INSTRUCTIONS
         request_id = str(uuid4())
         try:
             self._send({"type": "turn", "id": request_id, "prompt": prompt,

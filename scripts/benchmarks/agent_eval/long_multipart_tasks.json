@@ -1,0 +1,204 @@
+{
+  "set_id": "long_multipart_v1",
+  "workspace_id": "bench-loop-v1",
+  "cloud_ok": true,
+  "provenance": {
+    "classification": "public_synthetic",
+    "fixture": "bench-loop-v1",
+    "source": "scripts/benchmarks/agent_eval/new_functions_seed.py and new_functions_tasks.json",
+    "note": "Expected values describe the deterministic generic benchmark fixture; this set contains no private project or user content."
+  },
+  "tasks": [
+    {
+      "id": "design_tradeoffs_and_robustness",
+      "category": "versions_tradeoffs",
+      "tags": [
+        "long_multipart",
+        "design",
+        "robustness",
+        "public_synthetic"
+      ],
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": [
+        "design_versions",
+        "kpi_preferences",
+        "version_pareto",
+        "version_robustness"
+      ],
+      "prompt": "I’m writing a short review note for the generic bench-loop-v1 fixture and want the recommendation to distinguish preference from evidence, rather than naming a winner from one table. First establish how many design versions are present and report the saved KPI preferences, including which direction each KPI is optimized. Then run the Pareto comparison across the versions and the scenario-robustness comparison for volumetric_productivity. Please state the most robust version and its worst-case value, and say whether the Pareto result itself leaves one unique preferred version or preserves alternatives. Finish with a concise recommendation for a maintainer who wants a defensible robust baseline, explaining how the saved preferences and robustness result should be read together.",
+      "reference": {
+        "version_count": 3,
+        "kpi_preferences": [
+          {
+            "kpi": "annualized_cost",
+            "sense": "minimize",
+            "weight": 1.0
+          },
+          {
+            "kpi": "harvest_kg",
+            "sense": "maximize",
+            "weight": 2.0
+          }
+        ],
+        "pareto_front": [
+          "ver-v1",
+          "ver-v2",
+          "ver-v3"
+        ],
+        "robust_version": "ver-v1",
+        "worst_case_volumetric_productivity": 5.0,
+        "synthesis": "The baseline ver-v1 is the robust choice by worst-case productivity; all three versions remain on the Pareto front, so the saved KPI preferences do not imply a unique Pareto winner."
+      },
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "number",
+          "value": 3.0,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 5.0,
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "ver-v1",
+            "baseline"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "ver-v2"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "ver-v3"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "annualized_cost"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "harvest_kg"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "process_site_and_limiting_factor_synthesis",
+      "category": "process_site_physics",
+      "tags": [
+        "long_multipart",
+        "process",
+        "site",
+        "public_synthetic"
+      ],
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": [
+        "flowsheet_profiles",
+        "balance_closure",
+        "limiting_factors",
+        "site_delta"
+      ],
+      "prompt": "I’m checking whether the bench-loop-v1 process note should focus on a run issue, a biological limitation, or a changed site condition. Inspect flowsheet_profiles for draft 00000000-0000-4000-8000-000000000001 and run 11111111111111111111111111111111, then check balance_closure and limiting_factors for that draft with dynamic job dyn-job-1. Also compare the two site environment profiles with site_delta. Please report the flowsheet pressure drop, the balance verdict, the primary daytime limiting factor, and the forcing channel with the largest relative shift and its percentage. End with a brief synthesis that keeps the internal daytime limitation distinct from the site-to-site forcing difference.",
+      "reference": {
+        "pressure_drop_pa": 12450.0,
+        "balance_verdict": "closed",
+        "primary_daytime_limiting_factor": "light",
+        "largest_shift_channel": "ghi",
+        "largest_shift_pct": 35.0,
+        "synthesis": "The seeded process balance is closed; light is the primary daytime limiting factor, while ghi has the largest relative shift between the site profiles at 35%."
+      },
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "number",
+          "value": 12450.0,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "closed"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "light"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "ghi"
+          ]
+        },
+        {
+          "kind": "number",
+          "value": 35.0,
+          "rel_tol": 0.02
+        }
+      ]
+    },
+    {
+      "id": "economics_and_safety_record_synthesis",
+      "category": "economics_safety",
+      "tags": [
+        "long_multipart",
+        "economics",
+        "risk",
+        "public_synthetic"
+      ],
+      "expected_tool": "jarvis_knowledge_read",
+      "expected_views": [
+        "economics_summary",
+        "fmea_checklist",
+        "regulation_impact"
+      ],
+      "prompt": "I’m preparing a maintainer-facing review note for bench-loop-v1, and want the cost figures kept separate from what the safety records establish. Retrieve economics_summary for the workspace and report total installed CAPEX and total annualized cost in EUR. Next retrieve the FMEA checklist for component:comp-pump-1 in version ver-v1, and assess regulation_impact for the seeded requirement, “Maximum operating pressure shall not exceed 6.0 bar per EN 13445”. State the component type detected for the FMEA and the component type that matches the regulation. Close with a concise synthesis that puts both cost figures alongside those two types without implying that one evidence source substitutes for the other.",
+      "reference": {
+        "total_capex_installed_eur": 65000.0,
+        "total_annualized_cost_eur": 38425.0,
+        "fmea_component_type": "pump",
+        "regulation_matching_type": "vessel",
+        "synthesis": "The workspace economics summary reports EUR 65,000 installed CAPEX and EUR 38,425 annualized cost; the FMEA component is a pump, while the regulation matches a vessel."
+      },
+      "max_points": 2.0,
+      "checks": [
+        {
+          "kind": "number",
+          "value": 65000.0,
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "number",
+          "value": 38425.0,
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "pump"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "vessel"
+          ]
+        }
+      ]
+    }
+  ]
+}

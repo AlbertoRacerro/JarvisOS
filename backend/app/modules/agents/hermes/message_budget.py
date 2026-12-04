@@ -210,6 +210,13 @@ def _trimmed_count(messages: list[dict[str, Any]]) -> int:
     return sum(1 for m in messages if m.get("role") == "tool" and str(m.get("content", "")).endswith(TRIMMED_MARKER))
 
 
+def _lost_text_chars(original: list[dict[str, Any]], sent: list[dict[str, Any]],
+                     tools: list[dict[str, Any]], protocol: str) -> int:
+    before = size_breakdown(original, tools, protocol)
+    after = size_breakdown(sent, tools, protocol)
+    return max(0, sum(before[key] - after[key] for key in ("assistant", "tool_args", "tool_results")))
+
+
 def fit_to_budget(
     messages: Any, tools: list[dict[str, Any]], protocol: str, overhead: int = DEFAULT_STEP_OVERHEAD,
     budget: int = LOCAL_STEP_TOKEN_BUDGET,
@@ -276,7 +283,24 @@ def compact_local_messages(
             "estimated_tokens": estimated, "compacted_steps": 0, "overhead": overhead, "over_budget": False,
             "shrunk_tool_results": 0,
         }
-        return trimmed, {**payload, "trimmed_tool_results": _trimmed_count(trimmed)}
+        return trimmed, {**payload, "trimmed_tool_results": _trimmed_count(trimmed),
+                         "lost_text_chars": _lost_text_chars(messages, trimmed, tools, protocol)}
     working, fallback = fit_to_budget(trimmed, tools, protocol, overhead, budget)
     assert fallback is not None
-    return working, {**fallback, "trimmed_tool_results": _trimmed_count(working)}
+    return working, {**fallback, "trimmed_tool_results": _trimmed_count(working),
+                     "lost_text_chars": _lost_text_chars(messages, working, tools, protocol)}
+
+
+def preserve_local_messages(
+    messages: Any, tools: list[dict[str, Any]], protocol: str, overhead: int = DEFAULT_STEP_OVERHEAD,
+    budget: int | None = None,
+) -> tuple[Any, dict[str, Any] | None]:
+    """Bench path: keep every message byte; compare with the selected model's input capacity."""
+    if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) for m in messages):
+        return messages, None
+    estimated = estimate_tokens(_prompt_chars(messages, tools, protocol))
+    sizes = size_breakdown(messages, tools, protocol)
+    payload = {**sizes, "estimated_tokens": estimated, "compacted_steps": 0,
+               "overhead": overhead, "over_budget": budget is not None and estimated + overhead > budget,
+               "shrunk_tool_results": 0, "trimmed_tool_results": 0, "lost_text_chars": 0}
+    return messages, payload

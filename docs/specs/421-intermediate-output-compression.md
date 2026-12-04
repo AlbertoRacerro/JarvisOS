@@ -1,6 +1,6 @@
 # 421 — INTERMEDIATE-OUTPUT-COMPRESSION-1
 
-Status: ready
+Status: in_review
 Depends on: 418
 
 ## Goal
@@ -24,7 +24,7 @@ Long local turns repeatedly read earlier assistant text. Concise prose may reduc
 
 1. **Baseline accounting.** For the same public task sets and model, report per task and step: reported reasoning tokens, intermediate visible output tokens, final output tokens, input tokens reread, and prefill time. Separate measured values from estimates and unavailable fields. Never infer hidden reasoning or prefill from total output or wall time. Record existing context compaction and its lost text count before changing it.
 2. **One opt-in harness rule.** Reuse the short, applicable writing rules from [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman/blob/41d4d9afb04a62a4ced3285326998b44895493b1/skills/caveman/SKILL.md) with source and Apache-2.0 attribution. Apply them only to generated intermediate prose: text between tool calls, plan titles/findings, step notes, and messages to Hermes or other agents when those surfaces exist. Do not add a new agent channel for this experiment. Scope the rule in the local harness prompt, not model settings. Explicitly preserve full meaning, negations, exact code, commands, paths, units, numbers, citations, tool arguments and tool results. The user's input and final reply retain their current voice. No reasoning effort or reasoning-token limit changes.
-3. **Evidence-preserving context.** The experimental arm must not shorten or omit tool results, numerical evidence or citations when preparing later model context. Keep current context behavior as the control arm. If full evidence exceeds model context, fail visibly with the offending step and size instead of silently truncating. This is a bounded change to the local path used by the experiment, not a general context rewrite.
+3. **Evidence-preserving context.** Both A/B arms use the same bench-only context policy: do not shorten or omit tool results, numerical evidence or citations when preparing later model context. The production context policy stays unchanged. If full evidence exceeds the selected model's context window after reserving output capacity, fail visibly with the offending step and size instead of silently truncating. The existing 6k local target is a performance target, not the model's context limit. This is a bounded change to the local path used by the experiment, not a general context rewrite.
 4. **Paired A/B.** Run the same Q2_K_XL build, public inputs, grader and `k >= 3` with mode off/on on the eight hard tasks, all fourteen `new_functions_v1` tasks, and a small public set of long multi-part requests. One local model occupies the GPU at a time. Reuse matching completed control repetitions; rerun only where task prompts, grader or metrics needed for this decision differ. The report includes total and intermediate tokens, per-step prefill and wall time, original and content-only scores, pass^k and standard errors per set. No tuning on the held-out split.
 5. **Decision.** Enable by default only when each set's score drop is no larger than its standard error and tokens or time fall. Otherwise leave mode off. Record the decision and reasons in Italian, with a short maintainer pointer.
 
@@ -40,7 +40,7 @@ Long local turns repeatedly read earlier assistant text. Concise prose may reduc
 
 - Keep `route_class="auto"`, grants, provider selection, tool execution, and safe defaults intact.
 - The experiment must be selectable only by an explicit bench setting; production stays unchanged until the evidence gate passes.
-- Preserve raw tool results in the proof record and in experimental context. Do not copy private prompts, results or task material into the public repository or a cloud arm.
+- Preserve raw tool results in memory and bench context. The proof record may hold only counts, hashes or other secret-safe metadata, never raw payloads. Do not copy private prompts, results or task material into the public repository or a cloud arm.
 - Use the upstream writing guidance as prompt text with attribution; do not install its proxy, hooks or dependencies.
 - Add no framework, service or third-party dependency.
 - Treat unavailable timing or token fields as unavailable. Do not fabricate them or call an estimate a measurement.
@@ -48,7 +48,7 @@ Long local turns repeatedly read earlier assistant text. Concise prose may reduc
 ## Acceptance criteria
 
 1. Offline tests prove mode-off prompt parity; mode-on changes intermediate prose instructions only, across local roles; the original user prompt and final answer instruction remain unchanged.
-2. Offline tests prove that mode-on context retains exact code, numbers, citations, tool arguments and tool results, and over-context failure is explicit.
+2. Offline tests prove that both A/B bench contexts retain exact code, numbers, citations, tool arguments and tool results, including repeated calls, and over-context failure is explicit at the selected model's actual window.
 3. The benchmark report distinguishes reported reasoning, visible intermediate, final, reread input, prefill and wall time, with provenance for each metric and `unavailable` where necessary.
 4. The three public sets complete paired `k >= 3` runs with matched grader and model build; the Italian report applies the quality and efficiency gate per set. The mode stays off until this evidence exists.
 
