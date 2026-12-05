@@ -84,6 +84,28 @@ def test_project_retrieval_keeps_structured_and_surface_tools(surface, question)
         assert prefix + "bench_read" not in tools
 
 
+@pytest.mark.parametrize("surface", ["process", "studio", "versions", "bluecad"])
+def test_local_literature_lookup_keeps_local_and_native_tools(surface):
+    tools = set(thread_service._turn_tools(surface, "Show our literature entries"))
+    prefix = "mcp__jarvis__jarvis_"
+    assert len(tools) <= 7
+    assert {prefix + name for name in (
+        "python", surface + "_read", surface + "_act", "web_search", "browser_page_read",
+        "retrieval_query", "knowledge_read",
+    )} <= tools
+    assert prefix + "paper_search" not in tools
+    assert prefix + "paper_pdf_read" not in tools
+
+
+def test_public_paper_search_offers_search_and_pdf_tools():
+    tools = set(thread_service._turn_tools("general", "Find research papers"))
+    prefix = "mcp__jarvis__jarvis_"
+    assert len(tools) <= 7
+    assert {prefix + name for name in (
+        "web_search", "browser_page_read", "paper_search", "paper_pdf_read",
+    )} <= tools
+
+
 @pytest.mark.parametrize("query, reason_text", [
     ("public%2Dthread density", "private IDs"),
     ("public%252Dthread density", "private IDs"),
@@ -160,6 +182,23 @@ def test_null_proxy_results_do_not_break_dispatch(monkeypatch):
     assert result.status == "succeeded"
     assert result.result["status"] == "unavailable"
     assert result.result["results"] == []
+    assert "SI metre definition" not in str(result.result)
+
+
+def test_invalid_utf8_search_proxy_response_is_unavailable_without_query(monkeypatch):
+    class _InvalidUtf8Opener:
+        def open(self, request, timeout):
+            return BytesIO(b"\xff")
+
+    monkeypatch.setattr(mcp_server, "evaluate_search_guard", lambda *_a, **_kw: (True, "ok"))
+    call, grant = _call()
+    result = supervisor.dispatch_tool(
+        call,
+        live_grants={grant.grant_id: grant},
+        web_search_opener=_InvalidUtf8Opener(),
+    )
+    assert result.status == "succeeded"
+    assert result.result["status"] == "unavailable"
     assert "SI metre definition" not in str(result.result)
 
 

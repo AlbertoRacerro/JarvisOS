@@ -1145,10 +1145,16 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
     prefix = "mcp__jarvis__jarvis_"
     names = ["python"]
     words = set(re.findall(r"[a-z]+", question.lower()))
+    local_scope = words & {"local", "saved", "project", "workspace", "our", "my"}
+    record_terms = words & {
+        "record", "records", "entry", "entries", "document", "documents",
+        "literature", "paper", "papers", "study", "studies", "decision", "decisions",
+    }
     retrieval = bool(
         re.search(r"\bsecond[ -]brain\b", question.lower())
         or words & {"retrieval", "retrieve", "memory", "memories"}
         or (words & {"project", "workspace"} and words & {"record", "records", "document", "documents"})
+        or (local_scope and record_terms)
     )
     if surface in {"process", "bluecad", "studio", "versions"}:
         names.extend([f"{surface}_read", f"{surface}_act"])
