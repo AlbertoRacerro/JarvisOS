@@ -1,0 +1,121 @@
+"""Offline broker and guarded general-search checks for spec 430."""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from io import BytesIO
+from threading import Lock
+from types import SimpleNamespace
+
+import pytest
+
+from app.modules.agents.hermes import broker_mcp, supervisor, web_search_tool, worker_shim
+from app.modules.ai import thread_service
+from app.modules.ai.agent_contracts import AgentSessionRef, CapabilityGrantRef, CapabilityScope, StructuredToolCall
+from app.modules.consult import mcp_server
+
+
+class _Opener:
+    def __init__(self, results):
+        self.results = results
+        self.requests = []
+
+    def open(self, request, timeout):
+        self.requests.append(request.full_url)
+        return BytesIO(json.dumps({"results": self.results}).encode())
+
+
+def _call():
+    now = datetime.now(UTC)
+    grant = CapabilityGrantRef(
+        grant_id="public-grant", capability_id="jarvis.web_search", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id="public-workspace", jarvis_thread_id="public-thread"),
+        issued_at=now, expires_at=now + timedelta(minutes=5),
+    )
+    session = AgentSessionRef(
+        jarvis_thread_id="public-thread", hermes_session_id="public-session", profile_id="isaac",
+        workspace_id="public-workspace", generation=1, upstream_revision=supervisor.UPSTREAM_REVISION,
+    )
+    call = StructuredToolCall(
+        call_id="search-call", capability_id="jarvis.web_search", grant_id=grant.grant_id,
+        correlation_id="search-call", session_ref=session, arguments={"query": "SI metre definition", "count": 2},
+        requested_at=now, deadline_at=now + timedelta(seconds=30),
+    )
+    return call, grant
+
+
+@pytest.mark.parametrize("surface", ["none", "process", "bluecad", "studio", "versions"])
+def test_selected_without_web_word(surface):
+    tools = thread_service._turn_tools(surface, "What defines the SI metre?")
+    assert len(tools) <= 7
+    assert "mcp__jarvis__jarvis_web_search" in tools
+    if surface == "none":
+        assert "mcp__jarvis__jarvis_browser_page_read" in tools
+    if surface == "bluecad":
+        assert {"mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run"} <= set(tools)
+    elif surface != "none":
+        assert "mcp__jarvis__jarvis_knowledge_read" in tools
+
+
+def test_broker_schema_and_grant():
+    schema = next(tool for tool in broker_mcp._TOOLS if tool["name"] == "jarvis_web_search")["inputSchema"]
+    assert schema["required"] == ["grant_id", "query"]
+    assert schema["properties"]["count"]["maximum"] == 5
+    assert "mcp__jarvis__jarvis_web_search" in supervisor.HERMES_TOOL_ALLOWLIST
+    assert "mcp__jarvis__jarvis_web_search" in worker_shim.ADMITTED_TOOLS
+    assert next(item for item in supervisor.PRODUCTION_CAPABILITY_REGISTRY.for_route("ai-threads")
+                if item.capability_id == "jarvis.web_search").action_class == "READ"
+
+
+def test_fake_proxy_returns_bounded_citeable_results(monkeypatch):
+    monkeypatch.setattr(mcp_server, "evaluate_search_guard", lambda *_a, **_kw: (True, "ok"))
+    monkeypatch.setattr(web_search_tool, "evaluate_zone_c_request", lambda *_a, **_kw: SimpleNamespace(allowed=True))
+    opener = _Opener([
+        {"title": "<b>Metre</b>", "url": "https://www.bipm.org/en/measurement-units", "content": "Defined using light."},
+        {"title": "Private", "url": "https://127.0.0.1/secret", "content": "Never cite"},
+        {"title": "Extra", "url": "https://example.org/extra", "content": "Omitted"},
+    ])
+    call, grant = _call()
+    result = supervisor.dispatch_tool(call, live_grants={grant.grant_id: grant}, web_search_opener=opener)
+    assert result.status == "succeeded"
+    assert result.result == {"status": "ok", "results": [{
+        "title": "Metre", "url": "https://www.bipm.org/en/measurement-units",
+        "snippet": "Defined using light.", "retrieval_status": "search_result",
+    }], "count": 1}
+    assert len(opener.requests) == 1 and "SI+metre+definition" in opener.requests[0]
+
+
+@pytest.mark.parametrize("reason", ["pack_term", "sanitized_diff", "exact_combination"])
+def test_blocked_query_never_reaches_fake_proxy(monkeypatch, reason):
+    opener = _Opener([])
+    monkeypatch.setattr(mcp_server, "evaluate_search_guard", lambda *_a, **_kw: (False, reason))
+    call, grant = _call()
+    result = supervisor.dispatch_tool(call, live_grants={grant.grant_id: grant}, web_search_opener=opener)
+    assert result.status == "succeeded"
+    assert result.result["status"] == "blocked"
+    assert result.result["results"] == []
+    assert "SI metre definition" not in result.result["reason"]
+    assert not opener.requests
+
+
+def test_unsafe_returned_urls_are_dropped(monkeypatch):
+    monkeypatch.setattr(mcp_server, "evaluate_search_guard", lambda *_a, **_kw: (True, "ok"))
+    monkeypatch.setattr(web_search_tool, "evaluate_zone_c_request", lambda *_a, **_kw: SimpleNamespace(allowed=True))
+    opener = _Opener([
+        {"title": "Bad", "url": "http://example.org/a", "content": "x"},
+        {"title": "Bad", "url": "https://10.0.0.1/a", "content": "x"},
+    ])
+    call, grant = _call()
+    result = supervisor.dispatch_tool(call, live_grants={grant.grant_id: grant}, web_search_opener=opener)
+    assert result.result["status"] == "empty"
+
+
+def test_web_reads_survive_earlier_research_budget():
+    shim = worker_shim.Worker.__new__(worker_shim.Worker)
+    shim.tool_results_lock = Lock()
+    shim.tool_results = {}
+    shim.turn_research_count = shim.research_budget = 8
+    assert shim.claim_tool_call("search", "mcp__jarvis__jarvis_web_search", False)[0] == "run"
+    assert shim.claim_tool_call("page", "mcp__jarvis__jarvis_browser_page_read", False)[0] == "run"
+    assert shim.claim_tool_call("search", "mcp__jarvis__jarvis_web_search", False)[0] == "repeat"
+    assert shim.claim_tool_call("paper", "mcp__jarvis__jarvis_paper_search", False)[0] == "budget"

@@ -128,6 +128,8 @@ def completion_message(text: str, tools: Any) -> dict[str, Any]:
             admitted = "mcp__jarvis__jarvis_paper_search"
         elif admitted is None and name == "patent_read" and "mcp__jarvis__jarvis_patent_read" in permitted:
             admitted = "mcp__jarvis__jarvis_patent_read"
+        elif admitted is None and name == "web_search" and "mcp__jarvis__jarvis_web_search" in permitted:
+            admitted = "mcp__jarvis__jarvis_web_search"
         elif admitted is None and name == "browser_page_read" and "mcp__jarvis__jarvis_browser_page_read" in permitted:
             admitted = "mcp__jarvis__jarvis_browser_page_read"
         elif admitted is None and name == "paper_pdf_read" and "mcp__jarvis__jarvis_paper_pdf_read" in permitted:
@@ -177,6 +179,7 @@ ADMITTED_TOOLS = frozenset({"mcp__jarvis__jarvis_context_preview",
                             "paper_search", "jarvis_paper_search",
                             "mcp__jarvis__patent_read", "mcp__jarvis__jarvis_patent_read",
                             "patent_read", "jarvis_patent_read",
+                            "mcp__jarvis__jarvis_web_search", "jarvis_web_search",
                             "mcp__jarvis__browser_page_read", "mcp__jarvis__jarvis_browser_page_read",
                             "browser_page_read", "jarvis_browser_page_read",
                             "mcp__jarvis__paper_pdf_read", "mcp__jarvis__jarvis_paper_pdf_read",
@@ -191,6 +194,7 @@ RESEARCH_TOOLS = frozenset({
     "mcp__jarvis__paper_search", "mcp__jarvis__jarvis_paper_search",
     "patent_read", "jarvis_patent_read",
     "mcp__jarvis__patent_read", "mcp__jarvis__jarvis_patent_read",
+    "jarvis_web_search", "mcp__jarvis__jarvis_web_search",
     "browser_page_read", "jarvis_browser_page_read",
     "mcp__jarvis__browser_page_read", "mcp__jarvis__jarvis_browser_page_read",
     "paper_pdf_read", "jarvis_paper_pdf_read",
@@ -279,6 +283,12 @@ def extract_capped_text(text: str) -> str:
         return TURN_CAP_REACHED_MESSAGE
 
     return stripped
+
+
+def is_public_web_read(tool_name: str) -> bool:
+    return tool_name.removeprefix("mcp__jarvis__") in {
+        "jarvis_web_search", "browser_page_read", "jarvis_browser_page_read",
+    }
 
 
 def is_research_tool(tool_name: str) -> bool:
@@ -742,7 +752,7 @@ class Worker:
             stored = self.tool_results.get(call_key)
             if stored is not None:
                 return "repeat", stored
-            if is_research_tool(tool_name):
+            if is_research_tool(tool_name) and not is_public_web_read(tool_name):
                 if self.turn_research_count >= self.research_budget:
                     return "budget", None
                 self.turn_research_count += 1

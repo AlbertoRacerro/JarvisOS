@@ -720,6 +720,8 @@ def run_eval(
     workspace_id: str = "default",
     route_class: str | None = "hermes:agent",
     role_id: str | None = None,
+    web_condition: str = "unspecified",
+    network_condition: str = "unspecified",
     intermediate_prose_mode: bool = False,
     preserve_context_mode: bool = False,
     yield_to_model: str | None = None,
@@ -763,6 +765,10 @@ def run_eval(
 
     if reps < 1 or timeout <= 0:
         raise ValueError("reps and timeout must be positive")
+    if web_condition not in {"unspecified", "guarded", "disabled", "unavailable"}:
+        raise ValueError("web_condition must be guarded, disabled, unavailable or unspecified")
+    if network_condition not in {"unspecified", "online", "offline", "degraded"}:
+        raise ValueError("network_condition must be online, offline, degraded or unspecified")
     if intermediate_prose_mode and not preserve_context_mode:
         raise ValueError("Intermediate prose evaluation requires --preserve-context-mode in both A/B arms")
     if reference:
@@ -824,6 +830,7 @@ def run_eval(
                         "reference_model": reference, "snapshot_sha256": snapshot_sha256,
                         "intermediate_prose_mode": intermediate_prose_mode,
                         "preserve_context_mode": preserve_context_mode}
+            expected.update(web_condition=web_condition, network_condition=network_condition)
             # Runs written before access conditions were recorded were no-tools references.
             prior_tasks = prior.get("tasks") or {}
             prior_tasks = prior_tasks.values() if isinstance(prior_tasks, dict) else prior_tasks
@@ -858,6 +865,8 @@ def run_eval(
             "reps": reps,
             "intermediate_prose_mode": intermediate_prose_mode,
             "preserve_context_mode": preserve_context_mode,
+            "web_condition": web_condition,
+            "network_condition": network_condition,
             "task_ids": task_ids,
             "tasks_sha256": tasks_sha256,
             "reference_access": reference_access if reference else None,
@@ -1024,6 +1033,8 @@ def run_eval(
                 "wall_time_s": round(elapsed_wall, 3),
                 "yield_wait_s": round(yield_wait_s, 3),
                 "tool_calls": tool_calls,
+                "web_search_calls": (count_named_tool_calls(data_root, thread_id, "jarvis_web_search")
+                                     if data_root and thread_id and not reference else 0),
                 "points": round(points, 4),
                 "max_points": float(task.get("max_points", 2.0)),
                 "checks_passed": passed,
@@ -1686,6 +1697,10 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--workspace-id", default="default", help="Workspace id (default 'default')")
     run_parser.add_argument("--route-class", default="hermes:agent", help="Route class (default 'hermes:agent')")
     run_parser.add_argument("--role-id", help="Hermes role id (e.g. 'isaac')")
+    run_parser.add_argument("--web-condition", choices=("guarded", "disabled", "unavailable", "unspecified"),
+                            default="unspecified", help="Declared web availability for this run")
+    run_parser.add_argument("--network-condition", choices=("online", "offline", "degraded", "unspecified"),
+                            default="unspecified", help="Observed network condition for this run")
     run_parser.add_argument("--intermediate-prose-mode", action="store_true",
                             help="Require the proof backend's JARVISOS_BENCH_INTERMEDIATE_PROSE=1 opt-in")
     run_parser.add_argument("--preserve-context-mode", action="store_true",
@@ -1814,6 +1829,8 @@ def main(argv: list[str] | None = None) -> int:
                 workspace_id=args.workspace_id,
                 route_class=args.route_class,
                 role_id=args.role_id,
+                web_condition=args.web_condition,
+                network_condition=args.network_condition,
                 intermediate_prose_mode=args.intermediate_prose_mode,
                 preserve_context_mode=args.preserve_context_mode,
                 yield_to_model=args.yield_to_model,

@@ -469,6 +469,20 @@ _JARVIS_PATENT_READ_TOOL = {
         "additionalProperties": False,
     },
 }
+_JARVIS_WEB_SEARCH_TOOL = {
+    "name": "jarvis_web_search",
+    "description": "Search public general facts, typical values, methods and recent information through the guarded local proxy. Read a result page and cite its URL.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "query": {"type": "string", "minLength": 1, "maxLength": 300},
+            "count": {"type": "integer", "minimum": 1, "maximum": 5},
+        },
+        "required": ["grant_id", "query"],
+        "additionalProperties": False,
+    },
+}
 _JARVIS_BROWSER_PAGE_TOOL = {
     "name": "jarvis_browser_page_read",
     "description": "Use for text on a known public HTTPS page. Prefer paper_search for literature discovery and paper_pdf_read for open-access PDF text.",
@@ -586,7 +600,7 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
           _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
-          _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
+          _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
           _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL]
 _NAMED = {tool["name"] for tool in _TOOLS if tool is not _TOOL} | {"paper_search", "patent_read", "browser_page_read", "paper_pdf_read", "turn_plan"}
 

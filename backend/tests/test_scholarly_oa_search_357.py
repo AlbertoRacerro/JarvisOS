@@ -738,7 +738,7 @@ def test_hermes_tool_registration_catalogs() -> None:
     assert "mcp__jarvis__jarvis_paper_pdf_read" in worker_shim.ADMITTED_TOOLS
 
     # 6. thread_service._turn_tools
-    turn_tools = thread_service._turn_tools("none")
+    turn_tools = thread_service._turn_tools("none", "Find papers on this")
     assert "mcp__jarvis__jarvis_paper_pdf_read" in turn_tools
     assert "mcp__jarvis__jarvis_paper_search" in turn_tools
 
