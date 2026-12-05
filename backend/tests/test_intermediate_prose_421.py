@@ -256,3 +256,51 @@ def test_long_multipart_set_is_public_and_outcome_graded() -> None:
         assert len(task["expected_views"]) >= 3
         assert task["checks"]
         assert all(check["kind"] in {"number", "contains_any"} for check in task["checks"])
+
+
+def test_long_multipart_references_match_public_snapshot(tmp_path: Path) -> None:
+    from scripts.benchmarks.agent_eval.reference_snapshot import SNAPSHOT_NAME, build_snapshot
+
+    tasks = json.loads((REPO / "scripts/benchmarks/agent_eval/long_multipart_tasks.json").read_text())
+    cases = {task["id"]: task for task in tasks["tasks"]}
+    snapshot_dir = tmp_path / "snapshot"
+    snapshot_dir.mkdir()
+    build_snapshot(snapshot_dir, "test")
+    snapshot = json.loads((snapshot_dir / SNAPSHOT_NAME).read_text())
+
+    def view(name: str, **arguments: str) -> dict[str, Any]:
+        matches = [item for item in snapshot["views"] if item["arguments"]["view"] == name
+                   and all(item["arguments"].get(k) == v for k, v in arguments.items())]
+        assert len(matches) == 1 and matches[0]["error"] is None
+        return matches[0]["result"]
+
+    design = cases["design_tradeoffs_and_robustness"]["reference"]
+    assert design["version_count"] == view("design_versions")["count"]
+    assert design["kpi_preferences"] == view("kpi_preferences")["current"]["objectives"]
+    assert set(design["pareto_front"]) == set(view("version_pareto")["front"])
+    robust = view("version_robustness")["ranking"][0]
+    assert (design["robust_version"], design["worst_case_volumetric_productivity"]) == (
+        robust["id"], robust["worst_case"])
+
+    process_case = cases["process_site_and_limiting_factor_synthesis"]
+    process = process_case["reference"]
+    profiles = view("flowsheet_profiles", draft_id="00000000-0000-4000-8000-000000000001",
+                    job_id="11111111111111111111111111111111")
+    assert process["segment_count"] == profiles["segment_count"] == 0
+    assert process["pressure_profile_status"] == profiles["worst_points"]["pressure"]["status"] == "unavailable"
+    assert "pressure_drop_pa" not in json.dumps(profiles) and "12450" not in json.dumps(profiles)
+    assert "pressure_drop_pa" not in process and "12450" not in json.dumps(process_case)
+    assert any(check["kind"] == "contains_any" and "unavailable" in check["terms"]
+               for check in process_case["checks"])
+    assert process["balance_verdict"] == view("balance_closure", job_id="dyn-job-1")["verdict"]
+    assert process["primary_daytime_limiting_factor"] == view("limiting_factors", job_id="dyn-job-1")["dominant_factor"]
+    shift = view("site_delta")["ranked_deltas"][0]
+    assert (process["largest_shift_channel"], process["largest_shift_pct"]) == (
+        shift["metric"], shift["relative_delta_pct"])
+
+    economics = cases["economics_and_safety_record_synthesis"]["reference"]
+    summary = view("economics_summary")
+    assert economics["total_capex_installed_eur"] == summary["total_capex_installed"]
+    assert economics["total_annualized_cost_eur"] == summary["total_annualized_cost"]
+    assert economics["fmea_component_type"] in view("fmea_checklist", node_ref="component:comp-pump-1")["detected_types"]
+    assert economics["regulation_matching_type"] in view("regulation_impact")["matched_component_types"]
