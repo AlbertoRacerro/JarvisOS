@@ -4,15 +4,17 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
+from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
 
 import pytest
 
+from app.core import packs
 from app.modules.agents.hermes import broker_mcp, supervisor, web_search_tool, worker_shim
 from app.modules.ai import thread_service
 from app.modules.ai.agent_contracts import AgentSessionRef, CapabilityGrantRef, CapabilityScope, StructuredToolCall
-from app.modules.consult import mcp_server
+from app.modules.consult import mcp_server, zone_c_guard
 
 
 class _Opener:
@@ -44,17 +46,72 @@ def _call():
     return call, grant
 
 
-@pytest.mark.parametrize("surface", ["none", "process", "bluecad", "studio", "versions"])
-def test_selected_without_web_word(surface):
-    tools = thread_service._turn_tools(surface, "What defines the SI metre?")
+@pytest.mark.parametrize("surface", ["none", "general", "process", "bluecad", "studio", "versions"])
+@pytest.mark.parametrize("question", ["What is water density? Cite a source", "Read patent claims", "Find research papers", "Inspect repository code"])
+def test_search_and_page_reader_selected_together(surface, question):
+    tools = thread_service._turn_tools(surface, question)
     assert len(tools) <= 7
     assert "mcp__jarvis__jarvis_web_search" in tools
-    if surface == "none":
-        assert "mcp__jarvis__jarvis_browser_page_read" in tools
+    assert "mcp__jarvis__jarvis_browser_page_read" in tools
     if surface == "bluecad":
         assert {"mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run"} <= set(tools)
-    elif surface != "none":
-        assert "mcp__jarvis__jarvis_knowledge_read" in tools
+    elif surface in {"process", "studio", "versions"}:
+        assert {f"mcp__jarvis__jarvis_{surface}_read", f"mcp__jarvis__jarvis_{surface}_act"} <= set(tools)
+    assert "mcp__jarvis__jarvis_python" in tools
+    if surface != "bluecad":
+        assert {"mcp__jarvis__jarvis_knowledge_read", "mcp__jarvis__jarvis_turn_plan"} <= set(tools)
+    if surface in {"general", "none"} and "patent" in question:
+        assert "mcp__jarvis__jarvis_patent_read" in tools
+    if surface in {"general", "none"} and "papers" in question:
+        assert {"mcp__jarvis__jarvis_paper_search", "mcp__jarvis__jarvis_paper_pdf_read"} <= set(tools)
+    if surface in {"general", "none"} and "repository" in question:
+        assert {"mcp__jarvis__jarvis_repo_read", "mcp__jarvis__jarvis_dev_read"} <= set(tools)
+
+
+@pytest.mark.parametrize("surface", ["general", "process", "bluecad", "studio", "versions"])
+@pytest.mark.parametrize("question", [
+    "Search Second Brain for the project decisions and memory records",
+    "Retrieve workspace documents about the design",
+])
+def test_project_retrieval_keeps_structured_and_surface_tools(surface, question):
+    tools = set(thread_service._turn_tools(surface, question))
+    prefix = "mcp__jarvis__jarvis_"
+    assert len(tools) <= 7
+    assert {prefix + name for name in (
+        "python", "retrieval_query", "knowledge_read", "web_search", "browser_page_read",
+    )} <= tools
+    if surface != "general":
+        assert {prefix + surface + "_read", prefix + surface + "_act"} <= tools
+    assert prefix + "turn_plan" not in tools
+    if surface == "bluecad":
+        assert prefix + "bench_run" not in tools
+        assert prefix + "bench_read" not in tools
+
+
+@pytest.mark.parametrize("query, reason_text", [
+    ("public%2Dthread density", "private IDs"),
+    ("public%252Dthread density", "private IDs"),
+    ("ze%2570hyr density", "protected project terms"),
+    ("api%255Fkey%253Dabc123 density", "potential secret"),
+])
+def test_encoded_private_query_never_reaches_fake_upstream(monkeypatch, tmp_path, query, reason_text):
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", str(tmp_path))
+    monkeypatch.setenv(packs.PACK_PATH_ENV, str(Path(__file__).parent / "fixtures/packs/zephyr"))
+    monkeypatch.setenv(zone_c_guard.FAKE_TRANSPORT_ENV, "1")
+    packs._load.cache_clear()
+    try:
+        opener = _Opener([])
+        call, grant = _call()
+        call = call.model_copy(update={"arguments": {"query": query}})
+        result = supervisor.dispatch_tool(call, live_grants={grant.grant_id: grant}, web_search_opener=opener)
+        assert result.status == "succeeded"
+        assert result.result["status"] == "blocked"
+        assert result.result["results"] == []
+        assert reason_text in result.result["reason"]
+        assert query not in result.result["reason"]
+        assert not opener.requests
+    finally:
+        packs._load.cache_clear()
 
 
 def test_broker_schema_and_grant():

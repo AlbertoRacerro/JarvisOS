@@ -1143,33 +1143,39 @@ def _first_brief_bluecad_part(text: str) -> str | None:
 def _turn_tools(surface: str, question: str = "") -> list[str]:
     """Choose at most seven model-visible tools by fixed surface and word rules."""
     prefix = "mcp__jarvis__jarvis_"
-    names = ["python", "turn_plan", "retrieval_query"]
+    names = ["python"]
     words = set(re.findall(r"[a-z]+", question.lower()))
+    retrieval = bool(
+        re.search(r"\bsecond[ -]brain\b", question.lower())
+        or words & {"retrieval", "retrieve", "memory", "memories"}
+        or (words & {"project", "workspace"} and words & {"record", "records", "document", "documents"})
+    )
     if surface in {"process", "bluecad", "studio", "versions"}:
         names.extend([f"{surface}_read", f"{surface}_act"])
-    if surface == "bluecad":
-        # Spec 371: knowledge_read and (spec 430) retrieval_query give way on the CAD surface so the bench
-        # tools and general web search both fit in seven.
-        names.remove("retrieval_query")
+    if surface == "bluecad" and not retrieval:
         names.extend(["bench_read", "bench_run"])
-    else:
+    # A search result needs its page reader in the same model-visible turn.
+    names.extend(["web_search", "browser_page_read"])
+    if surface != "bluecad" or retrieval:
         names.append("knowledge_read")
-    # Spec 430: general web search is offered on every surface, not only when the question says "web".
-    names.append("web_search")
-    groups = (
-        ({"patent", "patents", "prior", "claims", "invention"}, ["patent_read"]),
-        ({"code", "repo", "repository", "source", "file", "files", "python", "bug"},
-         ["repo_read", "dev_read"]),
-        ({"research", "paper", "papers", "literature", "study", "studies", "citation", "web"},
-         ["paper_search", "paper_pdf_read", "browser_page_read"]),
-    )
-    matched = False
-    for keywords, group in groups:
-        if words & keywords:
-            matched = True
-            names.extend(group[:max(0, 7 - len(names))])
-    if not matched and len(names) == 5:
-        names.extend(["browser_page_read", "paper_search"])
+        # Record lookup takes precedence over planning; on CAD it takes the bench
+        # slots so structured knowledge views remain available alongside retrieval.
+        names.append("retrieval_query" if retrieval else "turn_plan")
+    slots = 7 - len(names)
+    if slots:
+        specialized: list[str] = []
+        if words & {"patent", "patents", "prior", "claims", "invention"}:
+            specialized.append("patent_read")
+        if words & {"code", "repo", "repository", "source", "file", "files", "python", "bug"}:
+            specialized.extend(["repo_read", "dev_read"])
+        if words & {"research", "paper", "papers", "literature", "study", "studies", "citation", "web"}:
+            specialized.extend(["paper_search", "paper_pdf_read"])
+        names.extend(specialized[:slots])
+        for name in ("paper_search",):
+            if len(names) == 7:
+                break
+            if name not in names:
+                names.append(name)
     return [prefix + name for name in names[:7]]
 
 

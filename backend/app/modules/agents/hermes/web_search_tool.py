@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from app.core import packs
 from app.modules.agents.hermes.ip_boundary import sanitize_text
 from app.modules.consult.mcp_server import execute_web_search
-from app.modules.consult.zone_c_guard import REFUSAL_MESSAGES, evaluate_zone_c_request
+from app.modules.consult.zone_c_guard import REFUSAL_MESSAGES, evaluate_zone_c_request, url_decoded_variants
 
 RESULT_COUNT = 5
 
@@ -51,7 +51,7 @@ def dispatch_web_search_tool(
         tokens.update((call.session_ref.jarvis_thread_id, call.session_ref.hermes_session_id))
     if live_grants:
         tokens.update(live_grants)
-    if any(token and token in query for token in tokens):
+    if any(token and token in variant for token in tokens for variant in url_decoded_variants(query)):
         return {"status": "blocked", "reason": "Remove private IDs and search using public terms.", "results": []}, default_error
 
     raw = execute_web_search(query, count=RESULT_COUNT, opener=opener)
