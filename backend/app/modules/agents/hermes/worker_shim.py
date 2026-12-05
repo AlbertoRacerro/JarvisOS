@@ -214,20 +214,20 @@ DEAD_TURN_NUDGE = (
 )
 TURN_CAP_REACHED_MESSAGE = "Turn cap reached."
 ANSWER_FORMAT_TEXT = (
-    "a final message without tool calls: first line `Answer:` with one to three sentences, "
-    "then sections `Numbers:`, `Sources:` and `Caveats:`"
+    "a final answer without tool calls: `Answer:` first (1-3 sentences), "
+    "then `Numbers:`, `Sources:` and `Caveats:`"
 )
 COMPACT_METHODOLOGY = (
-    "Never compute numbers in your head: every number and check comes from jarvis_python; print the results. "
-    "Read before citing; never invent a DOI or URL. "
-    "Use every given input; if you leave one out, say why. "
-    "If your own check shows an inconsistency, fix it before answering. "
+    "Do not calculate numbers mentally. Get every number and check from jarvis_python; print results. "
+    "Read sources before citing; never invent a DOI or URL. "
+    "Use every input; explain omissions. If checks find inconsistencies, fix them before answering. "
     f"Finish with {ANSWER_FORMAT_TEXT}."
 )
 FINAL_TOOL_RESULT_RULES = (
-    "Tool results rule: copy every number exactly as the tool returned it. "
-    "If a call is refused, correct the arguments and retry; a refused or failed call does not mean the data is missing. "
-    "If the data is really missing, say so and give no number for it."
+    "Copy every number exactly from tool results. Fix and retry refused or failed calls; neither means data is missing. "
+    "If data is missing but a reasonable engineering default fits, use it, say why, estimate with its reliability, "
+    "and name the datum needed for rigor. Otherwise name the missing datum, why no default fits, and concrete options; "
+    "ask how to proceed."
 )
 RESEARCH_BUDGET_NOTICE = (
     "Research budget used up ({budget} searches/reads). Do not search again: answer now with what you have, "
