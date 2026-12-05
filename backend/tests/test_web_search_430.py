@@ -119,3 +119,15 @@ def test_web_reads_survive_earlier_research_budget():
     assert shim.claim_tool_call("page", "mcp__jarvis__jarvis_browser_page_read", False)[0] == "run"
     assert shim.claim_tool_call("search", "mcp__jarvis__jarvis_web_search", False)[0] == "repeat"
     assert shim.claim_tool_call("paper", "mcp__jarvis__jarvis_paper_search", False)[0] == "budget"
+
+
+def test_public_snippets_keep_ordinary_words_but_drop_secrets(monkeypatch):
+    monkeypatch.setattr(mcp_server, "evaluate_search_guard", lambda *_a, **_kw: (True, "ok"))
+    monkeypatch.setattr(web_search_tool, "evaluate_zone_c_request", lambda *_a, **_kw: SimpleNamespace(allowed=True))
+    opener = _Opener([
+        {"title": "Guide", "url": "https://example.org/a", "content": "Confidential intervals for pipe friction."},
+        {"title": "Leak", "url": "https://example.org/b", "content": "Use api_key=abc123 in config"},
+    ])
+    call, grant = _call()
+    result = supervisor.dispatch_tool(call, live_grants={grant.grant_id: grant}, web_search_opener=opener)
+    assert [item["url"] for item in result.result["results"]] == ["https://example.org/a"]

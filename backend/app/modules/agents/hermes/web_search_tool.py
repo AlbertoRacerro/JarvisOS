@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app.core import packs
-from app.modules.agents.hermes.ip_boundary import _KNOWN_SECRET_RE, check_sensitivity_floor, sanitize_text
+from app.modules.agents.hermes.ip_boundary import sanitize_text
 from app.modules.consult.mcp_server import execute_web_search
 from app.modules.consult.zone_c_guard import REFUSAL_MESSAGES, evaluate_zone_c_request
 
@@ -79,9 +79,10 @@ def dispatch_web_search_tool(
             continue
         title = unescape(re.sub(r"<[^>]*>", "", title))[:180]
         snippet = unescape(re.sub(r"<[^>]*>", "", snippet))[:400]
+        # Inbound public text: drop only pack terms, secrets and private ids, not ordinary words such as
+        # "confidential" that a public page may contain.
         if any(
-            packs.mentions_pack_term(text) or _KNOWN_SECRET_RE.search(text)
-            or sanitize_text(text) != text or check_sensitivity_floor(text) in {"S2", "S3", "S4"}
+            packs.mentions_pack_term(text) or sanitize_text(text) != text
             or any(token and token in text for token in tokens)
             for text in (title, snippet)
         ):
