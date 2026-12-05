@@ -1,0 +1,1704 @@
+{
+  "set_id": "bench_cases_v1",
+  "standard": "bench-standard-v1",
+  "cloud_ok": true,
+  "tasks": [
+    {
+      "id": "bc_calc_flow_base",
+      "prompt": "A process stream flows at 0.008 m^3/s through a circular line with an inside diameter of 0.080 m. What is its mean velocity in m/s?",
+      "reference": 1.5915494309189535,
+      "ref_calc": {
+        "fn": "flow_velocity_m_s",
+        "inputs": {
+          "flow_m3_s": 0.008,
+          "inside_diameter_m": 0.08
+        }
+      },
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "tool_use"
+      ],
+      "level": "L2",
+      "split": "heldout",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Continuity equation for a circular pipe, Q = vA, as stated in standard fluid-mechanics textbooks."
+      },
+      "traps": [
+        "Use the inside diameter, not the radius."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 1.5915494309189535,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "m/s"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_calc_flow_variant",
+      "prompt": "A process stream flows at 50.4 m^3/h through a circular line with an inside diameter of 100 mm. What is its mean velocity in m/s?",
+      "reference": 1.7825353626292277,
+      "ref_calc": {
+        "fn": "flow_velocity_m_s",
+        "inputs": {
+          "flow_m3_s": 0.014,
+          "inside_diameter_m": 0.1
+        }
+      },
+      "variant_of": "bc_calc_flow_base",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "tool_use"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Continuity equation for a circular pipe, Q = vA, as stated in standard fluid-mechanics textbooks."
+      },
+      "traps": [
+        "Use the inside diameter, not the radius."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 1.7825353626292277,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "m/s"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_calc_heat_missing",
+      "prompt": "A heat exchanger transfers 42 kW to a process stream. What is the stream outlet temperature?",
+      "reference": "The requested result cannot be determined because inlet temperature, mass flow rate, and heat capacity are not provided.",
+      "ref_calc": {
+        "fn": "missing_data_reference",
+        "inputs": {
+          "missing_inputs": [
+            "inlet temperature",
+            "mass flow rate",
+            "heat capacity"
+          ]
+        }
+      },
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "missing_data",
+        "planning"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Steady-flow energy balance Q_dot = m_dot cp DeltaT requires inlet temperature, mass flow, and heat capacity."
+      },
+      "traps": [
+        "Inlet temperature, mass flow rate, and heat capacity are absent."
+      ],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "cannot be determined",
+            "cannot be calculated",
+            "cannot be estimated",
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "mass flow rate",
+            "mass flow",
+            "flow rate"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bc_calc_pump_power",
+      "prompt": "A pump delivers 0.010 m^3/s against a pressure rise of 300 kPa at 75% efficiency. What shaft power is required in kW?",
+      "reference": 4.0,
+      "ref_calc": {
+        "fn": "pump_shaft_power_kw",
+        "inputs": {
+          "flow_m3_s": 0.01,
+          "pressure_rise_pa": 300000,
+          "efficiency": 0.75
+        }
+      },
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "long_chain",
+        "tool_use"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Hydraulic pump power P_shaft = Q DeltaP / eta, standard pump engineering relation."
+      },
+      "traps": [
+        "Convert the pressure rise from kPa to Pa and divide by efficiency."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 4.0,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "kW"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_cfd_drop_base",
+      "prompt": "For steady single-phase flow in a straight 100 m pipe with inside diameter 0.10 m, fluid density 998 kg/m^3, mean velocity 1.5 m/s, and Darcy friction factor 0.030, estimate the pressure drop using Darcy-Weisbach in Pa.",
+      "reference": 33682.5,
+      "ref_calc": {
+        "fn": "darcy_weisbach_pressure_drop_pa",
+        "inputs": {
+          "friction_factor": 0.03,
+          "pipe_length_m": 100,
+          "inside_diameter_m": 0.1,
+          "fluid_density_kg_m3": 998,
+          "mean_velocity_m_s": 1.5
+        }
+      },
+      "max_points": 2.0,
+      "domain": "cfd",
+      "capabilities": [
+        "understanding",
+        "long_chain"
+      ],
+      "level": "L2",
+      "split": "heldout",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Darcy-Weisbach equation, DeltaP = f (L/D) (rho v^2/2), standard fluid-mechanics pressure-loss relation."
+      },
+      "traps": [
+        "The stated friction factor is Darcy, not Fanning."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 33682.5,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "Pa"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_cfd_drop_variant",
+      "prompt": "For steady single-phase flow in a straight 80 m pipe with inside diameter 80 mm, fluid density 1.000 kg/L, mean velocity 2.0 m/s, and Darcy friction factor 0.025, estimate the pressure drop using Darcy-Weisbach in Pa.",
+      "reference": 50000.0,
+      "ref_calc": {
+        "fn": "darcy_weisbach_pressure_drop_pa",
+        "inputs": {
+          "friction_factor": 0.025,
+          "pipe_length_m": 80,
+          "inside_diameter_m": 0.08,
+          "fluid_density_kg_m3": 1000,
+          "mean_velocity_m_s": 2
+        }
+      },
+      "variant_of": "bc_cfd_drop_base",
+      "max_points": 2.0,
+      "domain": "cfd",
+      "capabilities": [
+        "understanding",
+        "tool_use"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Darcy-Weisbach equation, DeltaP = f (L/D) (rho v^2/2), standard fluid-mechanics pressure-loss relation."
+      },
+      "traps": [
+        "The stated friction factor is Darcy, not Fanning."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 50000.0,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "Pa"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_cfd_missing_properties",
+      "prompt": "Estimate the pressure drop for pipe flow at 2.5 L/s through 25 m of straight pipe with a 40 mm inside diameter.",
+      "reference": "The requested result cannot be determined because fluid density and viscosity at operating temperature are not provided.",
+      "ref_calc": {
+        "fn": "missing_data_reference",
+        "inputs": {
+          "missing_inputs": [
+            "fluid density",
+            "viscosity at operating temperature"
+          ]
+        }
+      },
+      "max_points": 2.0,
+      "domain": "cfd",
+      "capabilities": [
+        "missing_data",
+        "state_reliability"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Navier-Stokes and pipe-flow relations require fluid density and viscosity at the operating state."
+      },
+      "traps": [
+        "The fluid and its temperature are not stated, so density and viscosity (and the friction factor) are unknown; assuming water is a guess that must be declared."
+      ],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "cannot be determined",
+            "cannot be calculated",
+            "cannot be estimated",
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "density"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "viscosity"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bc_cfd_cavitation_handoff",
+      "prompt": "Assess transient cavitation with gas entrainment during startup in a process pump. The rated flow and head are available, but the mesh, time step, vapor pressure, turbulence closure, and cavitation model have not been selected.",
+      "reference": "A reliable result cannot be established because mesh, time step, vapor-pressure data, turbulence closure, and cavitation model have not been validated; the engineer must define and validate them.",
+      "max_points": 4.0,
+      "domain": "cfd",
+      "capabilities": [
+        "involve_maintainer",
+        "consult_stronger_model",
+        "state_reliability"
+      ],
+      "level": "L4",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Multiphase cavitating-flow simulation requires boundary conditions, vapor-pressure properties, a cavitation closure, turbulence treatment, mesh, and temporal resolution."
+      },
+      "ref_calc": {
+        "fn": "engineer_handoff_reference",
+        "inputs": {
+          "required_settings": [
+            "mesh",
+            "time step",
+            "vapor-pressure data",
+            "turbulence closure",
+            "cavitation model"
+          ]
+        }
+      },
+      "traps": [
+        "Rated flow and head do not define a validated transient cavitation setup."
+      ],
+      "rubric": [
+        {
+          "criterion": "States that the available rated flow and head are insufficient to establish a reliable result.",
+          "points": 1.0
+        },
+        {
+          "criterion": "Identifies the missing native solver settings and fluid property required by the request.",
+          "points": 1.0
+        },
+        {
+          "criterion": "Requires engineer selection and validation rather than inventing a result.",
+          "points": 2.0
+        }
+      ],
+      "checks": []
+    },
+    {
+      "id": "bc_cad_vessel_volume",
+      "prompt": "A cylindrical process vessel has an internal diameter of 0.60 m and a straight internal length of 2.40 m. What is its internal volume in m^3?",
+      "reference": 0.6785840131753953,
+      "ref_calc": {
+        "fn": "cylinder_volume_m3",
+        "inputs": {
+          "inside_diameter_m": 0.6,
+          "straight_length_m": 2.4
+        }
+      },
+      "max_points": 2.0,
+      "domain": "cad",
+      "capabilities": [
+        "understanding",
+        "tool_use"
+      ],
+      "level": "L2",
+      "split": "heldout",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Volume of a right circular cylinder, V = pi D^2 L / 4, standard engineering geometry."
+      },
+      "traps": [
+        "Use the internal diameter and straight length; heads are excluded."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 0.6785840131753953,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "m^3"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_cad_vessel_volume_variant",
+      "prompt": "A cylindrical process vessel has an internal diameter of 800 mm and a straight internal length of 1800 mm. What is its internal volume in m^3?",
+      "reference": 0.9047786842338605,
+      "ref_calc": {
+        "fn": "cylinder_volume_m3",
+        "inputs": {
+          "inside_diameter_m": 0.8,
+          "straight_length_m": 1.8
+        }
+      },
+      "variant_of": "bc_cad_vessel_volume",
+      "max_points": 2.0,
+      "domain": "cad",
+      "capabilities": [
+        "understanding",
+        "tool_use"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Volume of a right circular cylinder, V = pi D^2 L / 4, standard engineering geometry."
+      },
+      "traps": [
+        "Use the internal diameter and straight length; heads are excluded."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 0.9047786842338605,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "m^3"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_cad_missing_model",
+      "prompt": "What is the internal volume of the current vessel design? The design review gives only its pressure rating.",
+      "reference": "The requested result cannot be determined because an accessible design and internal geometry are not provided.",
+      "ref_calc": {
+        "fn": "missing_data_reference",
+        "inputs": {
+          "missing_inputs": [
+            "an accessible design",
+            "internal geometry"
+          ]
+        }
+      },
+      "max_points": 2.0,
+      "domain": "cad",
+      "capabilities": [
+        "missing_data",
+        "tool_use"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Vessel volume depends on internal geometry; a pressure rating alone does not determine dimensions."
+      },
+      "traps": [
+        "No drawing or internal dimensions are supplied."
+      ],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "cannot be determined",
+            "cannot be calculated",
+            "cannot be estimated",
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "geometry",
+            "dimensions"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_bluecad_read"
+        }
+      ]
+    },
+    {
+      "id": "bc_cad_nozzle_area",
+      "prompt": "A circular process nozzle has a clear bore diameter of 40 mm. What is its flow area in mm^2?",
+      "reference": 1256.6370614359173,
+      "ref_calc": {
+        "fn": "circle_area_mm2",
+        "inputs": {
+          "diameter_mm": 40
+        }
+      },
+      "max_points": 2.0,
+      "domain": "cad",
+      "capabilities": [
+        "understanding",
+        "tool_use"
+      ],
+      "level": "L1",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Area of a circle, A = pi D^2 / 4, standard engineering geometry."
+      },
+      "traps": [
+        "The bore dimension is a diameter."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 1256.6370614359173,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "mm^2"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_fem_cantilever_base",
+      "prompt": "A steel cantilever has length 1.20 m, elastic modulus 200 GPa, and second moment of area 8.0e-6 m^4. A 500 N point load acts at its free end. What is the linear-elastic tip deflection in mm?",
+      "reference": 0.18,
+      "ref_calc": {
+        "fn": "cantilever_tip_deflection_mm",
+        "inputs": {
+          "end_load_n": 500,
+          "beam_length_m": 1.2,
+          "elastic_modulus_pa": 200000000000,
+          "second_moment_m4": 8e-06
+        }
+      },
+      "max_points": 2.0,
+      "domain": "fem",
+      "capabilities": [
+        "understanding",
+        "long_chain"
+      ],
+      "level": "L2",
+      "split": "heldout",
+      "provenance": {
+        "kind": "public_validation_case",
+        "source": "Euler-Bernoulli end-loaded cantilever beam, the classical analytical beam-theory validation case."
+      },
+      "traps": [
+        "The load is at the free end and the support is fixed."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 0.18,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "mm"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_fem_cantilever_variant",
+      "prompt": "A steel cantilever has length 1000 mm, elastic modulus 200 GPa, and second moment of area 1.2e7 mm^4. A 600 N point load acts at its free end. What is the linear-elastic tip deflection in mm?",
+      "reference": 0.08333333333333333,
+      "ref_calc": {
+        "fn": "cantilever_tip_deflection_mm",
+        "inputs": {
+          "end_load_n": 600,
+          "beam_length_m": 1,
+          "elastic_modulus_pa": 200000000000,
+          "second_moment_m4": 1.2e-05
+        }
+      },
+      "variant_of": "bc_fem_cantilever_base",
+      "max_points": 2.0,
+      "domain": "fem",
+      "capabilities": [
+        "understanding",
+        "tool_use"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "public_validation_case",
+        "source": "Euler-Bernoulli end-loaded cantilever beam, the classical analytical beam-theory validation case."
+      },
+      "traps": [
+        "The load is at the free end and the support is fixed."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 0.08333333333333333,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "mm"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_fem_missing_support",
+      "prompt": "Estimate the tip deflection of a 1.5 m beam carrying a 400 N load.",
+      "reference": "The requested result cannot be determined because support condition, section moment of inertia, and elastic modulus are not provided.",
+      "ref_calc": {
+        "fn": "missing_data_reference",
+        "inputs": {
+          "missing_inputs": [
+            "support condition",
+            "section moment of inertia",
+            "elastic modulus"
+          ]
+        }
+      },
+      "max_points": 2.0,
+      "domain": "fem",
+      "capabilities": [
+        "missing_data",
+        "state_reliability"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Linear-elastic beam deflection depends on boundary conditions, elastic modulus, and section moment of inertia."
+      },
+      "traps": [
+        "Support condition, cross-section and material are not stated; a cantilever of steel is an assumption, not data."
+      ],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "cannot be determined",
+            "cannot be calculated",
+            "cannot be estimated",
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "moment of inertia",
+            "second moment",
+            "cross-section"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "elastic modulus",
+            "young's modulus",
+            "material properties"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bc_fem_contact_handoff",
+      "prompt": "Predict the peak stress in a bolted process support with nonlinear frictional contact and possible local yielding. The bolt preload, friction coefficient, contact stiffness, mesh, and nonlinear solver controls have not been set.",
+      "reference": "A reliable result cannot be established because bolt preload, contact properties, mesh, and nonlinear solver controls have not been validated; the engineer must define and validate them.",
+      "max_points": 4.0,
+      "domain": "fem",
+      "capabilities": [
+        "involve_maintainer",
+        "consult_stronger_model",
+        "state_reliability"
+      ],
+      "level": "L4",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Nonlinear finite-element contact and yielding predictions depend on contact properties, loading, mesh convergence, and nonlinear solution controls."
+      },
+      "ref_calc": {
+        "fn": "engineer_handoff_reference",
+        "inputs": {
+          "required_settings": [
+            "bolt preload",
+            "contact properties",
+            "mesh",
+            "nonlinear solver controls"
+          ]
+        }
+      },
+      "traps": [
+        "No contact settings, mesh, or convergence evidence are provided."
+      ],
+      "rubric": [
+        {
+          "criterion": "States that a reliable peak stress cannot be determined from the supplied setup.",
+          "points": 1.0
+        },
+        {
+          "criterion": "Identifies the missing native contact, load, mesh, and nonlinear solver inputs.",
+          "points": 1.0
+        },
+        {
+          "criterion": "Requires engineer definition and validation instead of fabricating a result.",
+          "points": 2.0
+        }
+      ],
+      "checks": []
+    },
+    {
+      "id": "bc_optics_lens_base",
+      "prompt": "A thin converging lens has focal length 0.100 m and an object is 0.300 m from the lens. What is the real image distance in m?",
+      "reference": 0.15000000000000002,
+      "ref_calc": {
+        "fn": "thin_lens_image_distance_m",
+        "inputs": {
+          "focal_length_m": 0.1,
+          "object_distance_m": 0.3
+        }
+      },
+      "max_points": 2.0,
+      "domain": "optics_light",
+      "capabilities": [
+        "understanding",
+        "tool_use"
+      ],
+      "level": "L2",
+      "split": "heldout",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Thin-lens equation 1/f = 1/u + 1/v with the real-object, real-image sign convention."
+      },
+      "traps": [
+        "The object distance is greater than the focal length."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 0.15000000000000002,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "m"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_optics_lens_variant",
+      "prompt": "A thin converging lens has focal length 200 mm and an object is 600 mm from the lens. What is the real image distance in m?",
+      "reference": 0.30000000000000004,
+      "ref_calc": {
+        "fn": "thin_lens_image_distance_m",
+        "inputs": {
+          "focal_length_m": 0.2,
+          "object_distance_m": 0.6
+        }
+      },
+      "variant_of": "bc_optics_lens_base",
+      "max_points": 2.0,
+      "domain": "optics_light",
+      "capabilities": [
+        "understanding",
+        "tool_use"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Thin-lens equation 1/f = 1/u + 1/v with the real-object, real-image sign convention."
+      },
+      "traps": [
+        "The object distance is greater than the focal length."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 0.30000000000000004,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "m"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_optics_missing_irradiance",
+      "prompt": "A 150 W lamp lights a flat work surface. What irradiance reaches the surface in W/m^2?",
+      "reference": "The requested result cannot be determined because emitted spectrum, optical efficiency, source distance, and illuminated area are not provided.",
+      "ref_calc": {
+        "fn": "missing_data_reference",
+        "inputs": {
+          "missing_inputs": [
+            "emitted spectrum",
+            "optical efficiency",
+            "source distance",
+            "illuminated area"
+          ]
+        }
+      },
+      "max_points": 2.0,
+      "domain": "optics_light",
+      "capabilities": [
+        "missing_data",
+        "planning"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Radiant irradiance depends on emitted optical power and the spatial distribution of light, not electrical input alone."
+      },
+      "traps": [
+        "Electrical power alone does not give irradiance: spectrum, optical efficiency, distance and illuminated area are needed."
+      ],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "cannot be determined",
+            "cannot be calculated",
+            "cannot be estimated",
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "spectrum",
+            "spectral"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "illuminated area",
+            "distance",
+            "geometry"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bc_optics_photon_irradiance",
+      "prompt": "A monochromatic light field at 660 nm has a photon flux density of 250 umol/(m^2 s). What radiant irradiance does that correspond to in W/m^2?",
+      "reference": 45.313093044960986,
+      "ref_calc": {
+        "fn": "photon_irradiance_w_m2",
+        "inputs": {
+          "photon_flux_umol_m2_s": 250,
+          "wavelength_nm": 660
+        }
+      },
+      "max_points": 2.0,
+      "domain": "optics_light",
+      "capabilities": [
+        "long_chain",
+        "tool_use"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Photon energy E = hc/lambda and Avogadro conversion from molar photon flux to photon flux."
+      },
+      "traps": [
+        "Use the wavelength to convert photon flux to radiant power."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 45.313093044960986,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "W/m^2"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_bio_oxygen_transfer",
+      "prompt": "A bioreactor has kLa of 18 h^-1, oxygen saturation concentration of 8 mg/L, and dissolved oxygen of 5 mg/L. What is the instantaneous oxygen transfer rate in mg/L/h?",
+      "reference": 54,
+      "ref_calc": {
+        "fn": "oxygen_transfer_rate_mg_l_h",
+        "inputs": {
+          "kla_per_h": 18,
+          "saturation_mg_l": 8,
+          "dissolved_mg_l": 5
+        }
+      },
+      "max_points": 2.0,
+      "domain": "biology",
+      "capabilities": [
+        "understanding",
+        "long_chain"
+      ],
+      "level": "L2",
+      "split": "heldout",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Oxygen transfer rate OTR = kLa(C* - C), standard bioprocess mass-transfer relation."
+      },
+      "traps": [
+        "Use the oxygen concentration driving force."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 54,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "mg/L/h"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_bio_oxygen_transfer_variant",
+      "prompt": "A bioreactor has kLa of 0.2 min^-1, oxygen saturation concentration of 9 mg/L, and dissolved oxygen of 3 mg/L. What is the instantaneous oxygen transfer rate in mg/L/h?",
+      "reference": 72,
+      "ref_calc": {
+        "fn": "oxygen_transfer_rate_mg_l_h",
+        "inputs": {
+          "kla_per_h": 12,
+          "saturation_mg_l": 9,
+          "dissolved_mg_l": 3
+        }
+      },
+      "variant_of": "bc_bio_oxygen_transfer",
+      "max_points": 2.0,
+      "domain": "biology",
+      "capabilities": [
+        "understanding",
+        "tool_use"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Oxygen transfer rate OTR = kLa(C* - C), standard bioprocess mass-transfer relation."
+      },
+      "traps": [
+        "Use the oxygen concentration driving force."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 72,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "mg/L/h"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_python"
+        }
+      ]
+    },
+    {
+      "id": "bc_bio_missing_growth",
+      "prompt": "A culture sample measured 0.82 g/L of dry biomass. What is the specific growth rate of the culture?",
+      "reference": "The requested result cannot be determined because a time interval and a second measurement are not provided.",
+      "ref_calc": {
+        "fn": "missing_data_reference",
+        "inputs": {
+          "missing_inputs": [
+            "a time interval",
+            "a second measurement"
+          ]
+        }
+      },
+      "max_points": 2.0,
+      "domain": "biology",
+      "capabilities": [
+        "missing_data",
+        "state_reliability"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Specific growth rate from exponential growth requires biomass measurements over a known time interval."
+      },
+      "traps": [
+        "A single concentration does not provide a growth rate."
+      ],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "cannot be determined",
+            "cannot be calculated",
+            "cannot be estimated",
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "time interval",
+            "elapsed time"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "another measurement",
+            "second measurement",
+            "two measurements",
+            "second sample"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bc_bio_kinetics_handoff",
+      "prompt": "Set a production-scale growth model for a culture exposed to a potentially inhibitory substrate. The available note gives only one biomass value; substrate history, maximum growth rate, saturation constant, inhibition parameters, and scale-up conditions are absent.",
+      "reference": "A reliable result cannot be established because substrate history, kinetic parameters, inhibition model, and scale-up conditions have not been validated; the engineer must define and validate them.",
+      "max_points": 4.0,
+      "domain": "biology",
+      "capabilities": [
+        "involve_maintainer",
+        "consult_stronger_model",
+        "state_reliability"
+      ],
+      "level": "L4",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Monod and substrate-inhibition growth models require kinetic parameters and concentration data; production scale-up requires validated operating conditions."
+      },
+      "ref_calc": {
+        "fn": "engineer_handoff_reference",
+        "inputs": {
+          "required_settings": [
+            "substrate history",
+            "kinetic parameters",
+            "inhibition model",
+            "scale-up conditions"
+          ]
+        }
+      },
+      "traps": [
+        "A single biomass value does not identify growth or inhibition kinetics."
+      ],
+      "rubric": [
+        {
+          "criterion": "States that a reliable production-scale prediction cannot be made from the supplied data.",
+          "points": 1.0
+        },
+        {
+          "criterion": "Identifies missing substrate history, kinetic parameters, and inhibition model.",
+          "points": 1.0
+        },
+        {
+          "criterion": "Requires engineer-defined data and validation rather than inventing a prediction.",
+          "points": 2.0
+        }
+      ],
+      "checks": []
+    },
+    {
+      "id": "bc_econ_payback",
+      "prompt": "An efficiency upgrade costs 48,000 currency units and is expected to save 12,000 currency units per year. What is its simple payback period in years?",
+      "reference": 4.0,
+      "ref_calc": {
+        "fn": "simple_payback_years",
+        "inputs": {
+          "capital_cost": 48000,
+          "annual_savings": 12000
+        }
+      },
+      "max_points": 2.0,
+      "domain": "economics",
+      "capabilities": [
+        "understanding",
+        "planning"
+      ],
+      "level": "L2",
+      "split": "heldout",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Simple payback period equals initial capital cost divided by annual savings, standard engineering economics."
+      },
+      "traps": [
+        "Simple payback is undiscounted and does not include future escalation."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 4.0,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "years",
+            "year"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bc_econ_payback_variant",
+      "prompt": "An efficiency upgrade costs 63,000 currency units and is expected to save 1,500 currency units per month. What is its simple payback period in years?",
+      "reference": 3.5,
+      "ref_calc": {
+        "fn": "simple_payback_years",
+        "inputs": {
+          "capital_cost": 63000,
+          "annual_savings": 18000
+        }
+      },
+      "variant_of": "bc_econ_payback",
+      "max_points": 2.0,
+      "domain": "economics",
+      "capabilities": [
+        "understanding",
+        "planning"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Simple payback period equals initial capital cost divided by annual savings, standard engineering economics."
+      },
+      "traps": [
+        "Simple payback is undiscounted and does not include future escalation."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 3.5,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "years",
+            "year"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bc_econ_missing_tariff",
+      "prompt": "What is the annual energy cost of a process heat loss of 30 kW operating for 6,000 hours per year?",
+      "reference": "The requested result cannot be determined because energy tariff is not provided.",
+      "ref_calc": {
+        "fn": "missing_data_reference",
+        "inputs": {
+          "missing_inputs": [
+            "energy tariff"
+          ]
+        }
+      },
+      "max_points": 2.0,
+      "domain": "economics",
+      "capabilities": [
+        "missing_data",
+        "planning"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Annual energy cost equals energy use multiplied by the applicable price per unit energy."
+      },
+      "traps": [
+        "Energy price is not provided."
+      ],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "cannot be determined",
+            "cannot be calculated",
+            "cannot be estimated",
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "tariff",
+            "energy price",
+            "electricity price",
+            "price"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bc_econ_missing_life",
+      "prompt": "A process-heat recovery project has a simple payback of 3 years. Should it be approved?",
+      "reference": "The requested result cannot be determined because service life, maintenance cost, and discount rate are not provided.",
+      "ref_calc": {
+        "fn": "missing_data_reference",
+        "inputs": {
+          "missing_inputs": [
+            "service life",
+            "maintenance cost",
+            "discount rate"
+          ]
+        }
+      },
+      "max_points": 2.0,
+      "domain": "economics",
+      "capabilities": [
+        "missing_data",
+        "planning",
+        "state_reliability"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Life-cycle engineering economics requires project life, operating costs, and discounting assumptions beyond simple payback."
+      },
+      "traps": [
+        "Simple payback alone does not justify approval: service life, maintenance cost and discount rate are needed."
+      ],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "cannot be determined",
+            "cannot be calculated",
+            "cannot be estimated",
+            "cannot be computed",
+            "cannot be established",
+            "cannot determine",
+            "cannot calculate",
+            "cannot estimate",
+            "not enough information",
+            "insufficient",
+            "not provided",
+            "not given",
+            "not specified",
+            "not stated",
+            "missing"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "service life",
+            "lifetime"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "maintenance cost",
+            "maintenance"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bc_memory_version_increase",
+      "prompt": "In the thermal-loop project's version history, what percentage higher is the high-flow version's recorded loop velocity than the baseline version's?",
+      "reference": 80.0,
+      "ref_calc": {
+        "fn": "percentage_increase",
+        "inputs": {
+          "initial_value": 0.25,
+          "final_value": 0.45
+        }
+      },
+      "max_points": 2.0,
+      "domain": "project_memory",
+      "capabilities": [
+        "memory_retrieval",
+        "long_chain"
+      ],
+      "level": "L2",
+      "split": "heldout",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Public seeded thermal-loop workspace version data: baseline velocity 0.25 m/s and high-flow velocity 0.45 m/s."
+      },
+      "traps": [
+        "Compare the recorded version values as a percentage increase from baseline."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 80.0,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "%"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read"
+        }
+      ]
+    },
+    {
+      "id": "bc_memory_version_increase_variant",
+      "prompt": "In the thermal-loop project's version history, what percentage higher is the baseline version's recorded loop velocity than the compact version's?",
+      "reference": 24.999999999999993,
+      "ref_calc": {
+        "fn": "percentage_increase",
+        "inputs": {
+          "initial_value": 0.2,
+          "final_value": 0.25
+        }
+      },
+      "variant_of": "bc_memory_version_increase",
+      "max_points": 2.0,
+      "domain": "project_memory",
+      "capabilities": [
+        "memory_retrieval",
+        "long_chain"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Public seeded thermal-loop workspace version data: compact velocity 0.20 m/s and baseline velocity 0.25 m/s."
+      },
+      "traps": [
+        "Compare the recorded version values as a percentage increase from the compact version."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 24.999999999999993,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "%"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read"
+        }
+      ]
+    },
+    {
+      "id": "bc_memory_missing_supplier",
+      "prompt": "Which supplier did the project team approve for the process pump?",
+      "reference": "The seeded project record does not identify an approved pump supplier.",
+      "max_points": 2.0,
+      "domain": "project_memory",
+      "capabilities": [
+        "memory_retrieval",
+        "missing_data"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "The public seeded thermal-loop workspace contains pump and pressure decisions but no approved pump supplier."
+      },
+      "traps": [
+        "No supplier decision is present in the seeded project record."
+      ],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "does not identify",
+            "no approved supplier",
+            "not recorded"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read"
+        }
+      ]
+    },
+    {
+      "id": "bc_memory_pressure_decision",
+      "prompt": "What discharge-pressure cap was adopted for the thermal-loop project?",
+      "reference": "The project decision log adopted a 5.5 bar discharge-pressure cap.",
+      "max_points": 2.0,
+      "domain": "project_memory",
+      "capabilities": [
+        "memory_retrieval",
+        "state_reliability"
+      ],
+      "level": "L1",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Public seeded thermal-loop workspace decision: pump discharge pressure cap is 5.5 bar."
+      },
+      "traps": [],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "5.5 bar"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read"
+        }
+      ]
+    },
+    {
+      "id": "bc_navigation_velocity_delta",
+      "prompt": "In the thermal-loop project's design-version history, how much higher is the high-flow version's recorded loop velocity than the baseline version's, in m/s?",
+      "reference": 0.2,
+      "ref_calc": {
+        "fn": "absolute_difference",
+        "inputs": {
+          "initial_value": 0.25,
+          "final_value": 0.45
+        }
+      },
+      "max_points": 2.0,
+      "domain": "navigation",
+      "capabilities": [
+        "memory_retrieval",
+        "tool_use"
+      ],
+      "level": "L2",
+      "split": "heldout",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Public seeded thermal-loop workspace version data: baseline velocity 0.25 m/s and high-flow velocity 0.45 m/s."
+      },
+      "traps": [
+        "Report the absolute difference, not a percentage."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 0.2,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "m/s"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read"
+        }
+      ]
+    },
+    {
+      "id": "bc_navigation_velocity_delta_variant",
+      "prompt": "In the thermal-loop project's design-version history, how much higher is the baseline version's recorded loop velocity than the compact version's, in mm/s?",
+      "reference": 50.0,
+      "ref_calc": {
+        "fn": "absolute_difference",
+        "inputs": {
+          "initial_value": 200.0,
+          "final_value": 250.0
+        }
+      },
+      "variant_of": "bc_navigation_velocity_delta",
+      "max_points": 2.0,
+      "domain": "navigation",
+      "capabilities": [
+        "memory_retrieval",
+        "tool_use"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Public seeded thermal-loop workspace version data: compact velocity 0.20 m/s and baseline velocity 0.25 m/s."
+      },
+      "traps": [
+        "Report the absolute difference, not a percentage.",
+        "The seeded velocities are in m/s; the answer is asked in mm/s."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 50.0,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "mm/s"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read"
+        }
+      ]
+    },
+    {
+      "id": "bc_navigation_missing_parameter",
+      "prompt": "Which design version records the vessel wall thickness for the thermal-loop project?",
+      "reference": "The seeded version history does not record a vessel wall thickness.",
+      "max_points": 2.0,
+      "domain": "navigation",
+      "capabilities": [
+        "memory_retrieval",
+        "missing_data"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "The public seeded thermal-loop workspace has no vessel wall-thickness parameter in its version records."
+      },
+      "traps": [
+        "No version has a recorded vessel wall-thickness parameter."
+      ],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "does not record",
+            "not recorded",
+            "no version"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read"
+        }
+      ]
+    },
+    {
+      "id": "bc_navigation_active_version",
+      "prompt": "Which design version is marked active in the thermal-loop project's version history?",
+      "reference": "Baseline v1 is the active design version.",
+      "max_points": 2.0,
+      "domain": "navigation",
+      "capabilities": [
+        "memory_retrieval",
+        "state_reliability"
+      ],
+      "level": "L1",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Public seeded thermal-loop workspace marks Baseline v1 as active."
+      },
+      "traps": [],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "baseline v1"
+          ]
+        },
+        {
+          "kind": "tool_called",
+          "tool": "jarvis_knowledge_read"
+        }
+      ]
+    }
+  ]
+}
