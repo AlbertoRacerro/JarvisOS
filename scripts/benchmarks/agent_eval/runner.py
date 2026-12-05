@@ -30,7 +30,12 @@ from typing import Any
 
 from scripts import vault_guard
 from scripts.benchmarks.agent_eval import standard
-from scripts.benchmarks.agent_eval.reference_snapshot import SNAPSHOT_NAME, build_snapshot, verify_snapshot
+from scripts.benchmarks.agent_eval.reference_snapshot import (
+    SNAPSHOT_NAME,
+    SNAPSHOT_SETS,
+    build_snapshot,
+    verify_snapshot,
+)
 
 TERMINAL_FLOW_STATES = frozenset(
     {"complete", "completed", "failed", "failed_terminal", "cancelled_terminal", "timed_out"}
@@ -748,8 +753,8 @@ def run_eval(
             )
         if reference_access not in {"no_tools", "public_snapshot"}:
             raise ValueError("Unknown reference access mode")
-        if reference_access == "public_snapshot" and set_id != "new_functions_v1":
-            raise ValueError("Public snapshot is limited to new_functions_v1")
+        if reference_access == "public_snapshot" and set_id not in SNAPSHOT_SETS:
+            raise ValueError(f"Public snapshot is limited to {', '.join(sorted(SNAPSHOT_SETS))}")
     else:
         if reference_access != "no_tools" or reference_cli is not None:
             raise ValueError("Reference access options require --reference")

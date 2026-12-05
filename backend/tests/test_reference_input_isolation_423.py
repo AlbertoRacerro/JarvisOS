@@ -189,3 +189,15 @@ def test_results_record_access_mode_and_resume_refuses_changed_conditions(tmp_pa
     results_file.write_text(json.dumps(saved), encoding="utf-8")
     with pytest.raises(ValueError, match="reference_access"):
         runner.run_eval(**{**kwargs, "reference_access": "no_tools", "reference_cli": None}, resume=True)
+
+
+def test_public_snapshot_accepts_only_sets_answered_from_its_seed(tmp_path: Path, monkeypatch) -> None:
+    _patch_snapshot_run(monkeypatch)
+    bench = TASKS.with_name("bench_cases_v1.json")
+    result = runner.run_eval(tasks_path=bench, label="b", reps=1, out_dir=tmp_path / "b", reference="haiku",
+                             reference_access="public_snapshot", reference_cli=tmp_path / "cli")
+    assert result["set_id"] == "bench_cases_v1" and result["reference_access"] == "public_snapshot"
+    with pytest.raises(ValueError, match="Public snapshot is limited"):
+        runner.run_eval(tasks_path=TASKS.with_name("long_multipart_tasks.json"), label="m", reps=1,
+                        out_dir=tmp_path / "m", reference="haiku", reference_access="public_snapshot",
+                        reference_cli=tmp_path / "cli")

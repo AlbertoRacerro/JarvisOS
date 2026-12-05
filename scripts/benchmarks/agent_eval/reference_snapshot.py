@@ -16,6 +16,8 @@ from typing import Any
 from scripts.benchmarks.agent_eval.new_functions_seed import WORKSPACE_ID, seed_new_functions_workspace
 
 SNAPSHOT_NAME = "public_views.json"
+# Task sets whose project cases are answered from the new_functions seed this snapshot exports.
+SNAPSHOT_SETS = frozenset({"new_functions_v1", "bench_cases_v1"})
 MAX_SNAPSHOT_BYTES = 2_000_000
 
 
