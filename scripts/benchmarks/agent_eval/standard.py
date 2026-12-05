@@ -285,7 +285,7 @@ def rescore_saved_runs(tasks_path: Path | str, results_paths: list[Path | str]) 
                 old_points = repetition.get("points")
                 old_passed = repetition.get("passed")
                 points_changed = is_number(old_points) and not math.isclose(
-                    float(old_points), score, rel_tol=0.0, abs_tol=_EPS
+                    float(old_points), score, rel_tol=0.0, abs_tol=1e-4
                 )
                 pass_changed = isinstance(old_passed, bool) and old_passed != passed
                 if points_changed or pass_changed:
