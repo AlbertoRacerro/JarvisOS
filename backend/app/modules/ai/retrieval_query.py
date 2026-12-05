@@ -145,6 +145,11 @@ def query_context(
         "evidence": evidence,
         "truncated": truncated,
     }
+    if is_local:
+        embedder = getattr(index, "embedder", None)
+        reranker = getattr(index, "reranker", None)
+        result["embedder_identity"] = getattr(embedder, "identity", None) if embedder is not None else None
+        result["reranker_identity"] = getattr(reranker, "identity", None) if reranker is not None else None
     if not is_local:
         result["query"] = ""
         result["withheld_count"] = withheld_count

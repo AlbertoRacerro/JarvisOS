@@ -325,6 +325,37 @@ def _is_fastembed_model_cached(cache_dir: Path, model_name: str) -> bool:
     return False
 
 
+def resolve_fastembed_cache_dir(
+    model_name: str,
+    *,
+    data_root: Path | None = None,
+    home_dir: Path | None = None,
+) -> Path | None:
+    """Resolve the local FastEmbed cache directory containing *model_name*, or ``None``."""
+    env_dir = os.environ.get("JARVISOS_FASTEMBED_CACHE_DIR", "").strip()
+    if env_dir:
+        candidate = Path(env_dir)
+        return candidate if _is_fastembed_model_cached(candidate, model_name) else None
+
+    if data_root is None:
+        from app.core.paths import build_paths
+
+        effective_data_root = build_paths().data_root
+    else:
+        effective_data_root = data_root
+    effective_home = home_dir if home_dir is not None else Path.home()
+
+    candidates = (
+        effective_data_root / "models" / "fastembed",
+        effective_home / ".cache" / "fastembed",
+        effective_home / ".cache" / "huggingface" / "hub",
+    )
+    for candidate in candidates:
+        if _is_fastembed_model_cached(candidate, model_name):
+            return candidate
+    return None
+
+
 def default_embedder() -> Embedder:
     mode = os.environ.get("JARVISOS_RETRIEVAL_EMBEDDER", "auto").strip().lower()
     if mode == "hashing":
@@ -341,14 +372,9 @@ def default_embedder() -> Embedder:
         try:
             import fastembed  # noqa: F401
 
-            from app.core.paths import build_paths
-
-            cache_dir = Path(
-                os.environ.get("JARVISOS_FASTEMBED_CACHE_DIR")
-                or (build_paths().data_root / "models" / "fastembed")
-            )
-            if _is_fastembed_model_cached(cache_dir, "BAAI/bge-small-en-v1.5"):
-                return FastEmbedEmbedder(cache_dir=cache_dir)
+            cache_dir = resolve_fastembed_cache_dir("BAAI/bge-small-en-v1.5")
+            if cache_dir is not None:
+                return FastEmbedEmbedder(cache_dir=cache_dir, local_files_only=True)
         except Exception:
             pass
         return HashingEmbedder()
@@ -365,14 +391,9 @@ def default_reranker() -> Reranker | None:
         try:
             import fastembed  # noqa: F401
 
-            from app.core.paths import build_paths
-
-            cache_dir = Path(
-                os.environ.get("JARVISOS_FASTEMBED_CACHE_DIR")
-                or (build_paths().data_root / "models" / "fastembed")
-            )
-            if _is_fastembed_model_cached(cache_dir, "Xenova/ms-marco-MiniLM-L-6-v2"):
-                return FastEmbedReranker(cache_dir=cache_dir)
+            cache_dir = resolve_fastembed_cache_dir("Xenova/ms-marco-MiniLM-L-6-v2")
+            if cache_dir is not None:
+                return FastEmbedReranker(cache_dir=cache_dir, local_files_only=True)
         except Exception:
             pass
         return None
