@@ -10,7 +10,7 @@ Score physical quantities as numbers with compatible units, then rescore saved b
 ## Code facts checked at `04a95190`
 
 - `scripts/benchmarks/agent_eval/runner.py::_check_number` accepts a matching bare number anywhere in an answer; `_check_contains_any` compares literal lowercase substrings. Thus `mm^2` misses `mm²`, and a number paired with a wrong unit can pass two separate checks.
-- `standard.py::score_outcome_only` reuses `runner.check_outcome`; saved `results.json` files retain answers, task ids and repetition ids. The public `bench_cases_v1.json` has nine quantity/unit check pairs, including area, volume, irradiance, pressure, displacement and velocity.
+- `scripts/benchmarks/agent_eval/standard.py::score_outcome_only` reuses `runner.check_outcome`; saved `results.json` files retain answers, task ids and repetition ids. The public `bench_cases_v1.json` has nine quantity/unit check pairs, including area, volume, irradiance, pressure, displacement and velocity.
 - Pint 0.25.3 is already pinned in `backend/requirements.txt`; the eval package currently uses the standard library.
 
 ## Scope
