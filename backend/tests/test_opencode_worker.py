@@ -113,7 +113,7 @@ def test_run_refuses_pack_outside_repository_and_strips_environment(
     assert "{env:TEMP_POOL_API_KEY}" in config_text
     assert '"baseURL": "https://example.invalid/v1"' in config_text
     assert '"npm": "@ai-sdk/openai-compatible"' in config_text
-    assert '"external_directory": "deny"' in config_text
+    assert '"permissions"' in config_text
 
     monkeypatch.setenv("JARVISOS_PACK_PATH", "/tmp/private-pack")
     _, packed = ow.execute_run(args)
@@ -154,11 +154,48 @@ def test_zen_pool_runs_built_in_provider_without_key(
     child = json.loads(capture.read_text(encoding="utf-8"))
     assert "TEMP_POOL_API_KEY" not in child["env"]
     assert child["argv"][child["argv"].index("--model") + 1] == "opencode/zen-model-free"
+    assert child["argv"][child["argv"].index("--agent") + 1] == "jarvis_worker"
+    assert "--auto" not in child["argv"]
     assert "--print-logs" in child["argv"]
     log_level_idx = child["argv"].index("--log-level")
     assert child["argv"][log_level_idx + 1] == "info"
     config = json.loads((evidence / "opencode.json").read_text(encoding="utf-8"))
-    assert "provider" not in config and config["permission"]["external_directory"] == "deny"
+    assert config["provider"] == {"opencode": {"models": {"zen-model-free": {"name": "zen-model-free"}}}}
+    assert config["permissions"] == [{
+        "action": "*", "resource": "*", "effect": "deny"}
+    ]
+    assert config["agents"]["jarvis_worker"]["permissions"][0] == {
+        "action": "read", "resource": "*", "effect": "allow"}
+
+
+def test_v2_permissions_allow_only_worker_file_tools(tmp_path: Path) -> None:
+    worker = json.loads(ow.build_config(tmp_path / "worker", "pool", "Provider", None, "model").read_text())
+    probe = json.loads(ow.build_config(tmp_path / "probe", "pool", "Provider", None, "model",
+                                       probe=True).read_text())
+    deny = {"action": "*", "resource": "*", "effect": "deny"}
+    assert "permission" not in worker and "permission" not in probe
+    assert worker["permissions"] == [deny]
+    assert probe["permissions"] == [deny]
+    assert worker["default_agent"] == "jarvis_worker"
+    assert probe["default_agent"] == "jarvis_probe"
+    assert worker["agents"]["jarvis_worker"]["permissions"] == [*(
+        {"action": action, "resource": "*", "effect": "allow"}
+        for action in ("read", "grep", "glob", "edit")
+    ), *(
+        {"action": "edit", "resource": path, "effect": "deny"}
+        for path in ("opencode.json", "opencode.jsonc", ".opencode/*")
+    )]
+    assert probe["agents"]["jarvis_probe"]["permissions"] == []
+
+
+@pytest.mark.parametrize("name", ["opencode.json", "opencode.jsonc", ".opencode"])
+def test_project_config_refused_before_cli(tmp_path: Path, name: str) -> None:
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    (worktree / ".git").write_text("gitdir: /tmp/synthetic\n")
+    (worktree / name).write_text("{}")
+    with pytest.raises(ow.Refused, match="project_config_present"):
+        ow.check_worktree(worktree)
 
 
 def _smoke_bin(tmp_path: Path, exit_code: int) -> Path:
@@ -237,7 +274,7 @@ def test_unreadable_key_fails_closed(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     assert result["status"] == "refused" and result["reason"] == "key_unreadable"
 
 
-def test_sandbox_hides_home_tmp_and_windows_drives(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+def test_sandbox_exposes_only_runtime_and_worktree(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
                                                    linked_worktree: Path) -> None:
     monkeypatch.setattr(ow.shutil, "which", lambda name: None)
     with pytest.raises(ow.Refused) as missing:
@@ -246,8 +283,11 @@ def test_sandbox_hides_home_tmp_and_windows_drives(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(ow.shutil, "which", lambda name: "/usr/bin/bwrap")
     argv = ow.sandbox_argv("/usr/bin/true", linked_worktree, tmp_path)
     pairs = list(zip(argv, argv[1:], strict=False))
-    for hidden in (str(Path.home()), "/tmp", "/mnt"):
-        assert ("--tmpfs", hidden) in pairs
+    assert ("--tmpfs", "/") in pairs
+    assert ("--ro-bind", "/") not in pairs
+    assert ("--ro-bind", "/usr") in pairs
+    assert ("--ro-bind", "/etc") not in pairs
+    assert ("--ro-bind", "/var") not in pairs
     assert ("--bind", str(linked_worktree.resolve())) in pairs
     git_dir = subprocess.run(["git", "-C", str(linked_worktree), "rev-parse", "--path-format=absolute", "--git-dir"],
                              capture_output=True, text=True, check=True).stdout.strip()
@@ -258,7 +298,7 @@ def test_sandbox_hides_home_tmp_and_windows_drives(monkeypatch: pytest.MonkeyPat
     with pytest.raises(ow.Refused) as loose_refusal:
         ow.sandbox_argv(str(loose), linked_worktree, tmp_path)
     assert loose_refusal.value.reason == "package_unrecognised"
-    assert argv.index("--tmpfs") < argv.index("--bind")  # writable binds are mounted over the hidden trees
+    assert argv.index("--tmpfs") < argv.index("--bind")  # writable binds are mounted over the empty root
 
 
 def _bwrap_runs() -> bool:
@@ -279,6 +319,8 @@ def test_sandbox_child_cannot_see_home(tmp_path: Path, linked_worktree: Path) ->
         listed = subprocess.run([*argv, "ls", "-a", str(home)], capture_output=True, text=True, check=False)
         assert listed.returncode == 0
         assert not set(listed.stdout.split()) & {p.name for p in private}
+        host_file = subprocess.run([*argv, "test", "-e", "/etc/hostname"], capture_output=True, check=False)
+        assert host_file.returncode == 1
     finally:
         ow.shutil.rmtree(scratch, ignore_errors=True)
 

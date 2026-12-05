@@ -205,8 +205,10 @@ RESEARCH_TOOLS = frozenset({
     "jarvis_dev_read", "mcp__jarvis__jarvis_dev_read",
     "session_search",
 })
-DEFAULT_RESEARCH_BUDGET = 8
-DEFAULT_TURN_CAP = 10
+DEFAULT_RESEARCH_BUDGET: int | None = None
+RUNAWAY_TURN_CEILING = 64
+DEFAULT_TURN_CAP = RUNAWAY_TURN_CEILING
+NO_PROGRESS_STALL_THRESHOLD = 3
 DEFAULT_LOCAL_OUTPUT_CAP = 8192
 DEAD_TURN_NUDGE = (
     "No tool call or final answer was received. Please provide your next tool call "
@@ -234,6 +236,10 @@ RESEARCH_BUDGET_NOTICE = (
     "and say clearly what is unconfirmed."
 )
 STEP_CAP_MESSAGE = f"Stop using tools now and give your final answer: {ANSWER_FORMAT_TEXT}."
+STALL_NOTICE_MESSAGE = (
+    "Repeated identical tool calls produced no new information. "
+    f"Stop using tools now and give your final answer: {ANSWER_FORMAT_TEXT}."
+)
 REPEATED_CALL_NOTICE = (
     "You already made this exact call. Its result was: {stored} Do not repeat it: change the input or answer."
 )
@@ -711,7 +717,8 @@ class Worker:
         self.step_deadline_seconds: int = 240
         self.general_output_cap: int = DEFAULT_LOCAL_OUTPUT_CAP
         self.turn_research_count: int = 0
-        self.research_budget: int = DEFAULT_RESEARCH_BUDGET
+        self.research_budget: int | None = DEFAULT_RESEARCH_BUDGET
+        self.consecutive_repeat_calls: int = 0
         # Per turn, call key -> {"done": Event, "text": stored result}; the one owner of the repeated-call rule.
         self.tool_results: dict[str, dict[str, Any]] = {}
         self.tool_results_lock = threading.Lock()
@@ -751,11 +758,13 @@ class Worker:
         with self.tool_results_lock:
             stored = self.tool_results.get(call_key)
             if stored is not None:
+                self.consecutive_repeat_calls = getattr(self, "consecutive_repeat_calls", 0) + 1
                 return "repeat", stored
             if is_research_tool(tool_name) and not is_public_web_read(tool_name):
-                if self.turn_research_count >= self.research_budget:
+                if self.research_budget is not None and self.turn_research_count >= self.research_budget:
                     return "budget", None
                 self.turn_research_count += 1
+            self.consecutive_repeat_calls = 0
             claim: dict[str, Any] = {"done": threading.Event(), "text": ""}
             self.tool_results[call_key] = claim
             return "run", claim
@@ -873,10 +882,19 @@ class Worker:
                     tools = body.get("tools")
                     metadata = dict(body.get("metadata") or {})
                     allowed_tools: list[str] | None
-                    if worker.turn_step_count >= worker.turn_cap:
+                    is_stalled = getattr(worker, "consecutive_repeat_calls", 0) >= NO_PROGRESS_STALL_THRESHOLD
+                    is_runaway_capped = worker.turn_step_count >= worker.turn_cap
+                    if is_runaway_capped or is_stalled:
                         tools = []
                         allowed_tools = []
                         metadata["reasoning_phase"] = "final"
+                        if is_stalled:
+                            metadata["stall_detected"] = True
+                            metadata["consecutive_repeat_calls"] = worker.consecutive_repeat_calls
+                            if isinstance(messages, list):
+                                messages = [*messages, {"role": "user", "content": STALL_NOTICE_MESSAGE}]
+                        if is_runaway_capped:
+                            metadata["runaway_ceiling_hit"] = True
                     else:
                         allowed_tools = worker.active_turn_tools
 
@@ -902,7 +920,11 @@ class Worker:
 
                     tools = body.get("tools")
                     admitted = result.get("admitted_tools")
-                    is_capped = (worker.turn_step_count >= worker.turn_cap) or (isinstance(admitted, list) and len(admitted) == 0)
+                    is_capped = (
+                        is_runaway_capped
+                        or is_stalled
+                        or (isinstance(admitted, list) and len(admitted) == 0)
+                    )
                     if isinstance(admitted, list):
                         if not admitted:
                             tools = []
@@ -1008,6 +1030,7 @@ class Worker:
         try:
             self.turn_step_count = 0
             self.turn_research_count = 0
+            self.consecutive_repeat_calls = 0
             self.active_turn_plan = None
             self.turn_cap = getattr(self, "turn_cap", DEFAULT_TURN_CAP)
             self.research_budget = getattr(self, "research_budget", DEFAULT_RESEARCH_BUDGET)
@@ -1046,7 +1069,8 @@ class Worker:
             self.event("turn.completed", request_id)
             self.send({"type": "turn_result", "id": request_id, "status": "success",
                        "final_response": result.get("final_response", ""),
-                       "completed": result.get("completed", True)})
+                       "completed": result.get("completed", True),
+                       "runaway_ceiling_hit": self.turn_step_count >= self.turn_cap})
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)
             self.event("turn.failed", request_id)

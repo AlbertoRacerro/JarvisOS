@@ -40,10 +40,12 @@ from app.modules.agents.hermes.worker_shim import (
     completion_message,
     inject_saved_plan,
     repair_proposal,
-    shrink_tool_history,
 )
 from app.modules.agents.hermes.worker_shim import (
     compact_tool_payload as compact_tool_payload,
+)
+from app.modules.agents.hermes.worker_shim import (
+    shrink_tool_history as shrink_tool_history,
 )
 from app.modules.ai.agent_contracts import (
     AgentControlCommand,
@@ -440,8 +442,9 @@ RESEARCH_TOOLS = frozenset({
 
 _CONSULT_NAMES = frozenset({"jarvis_consult", "mcp__jarvis__jarvis_consult",
                             "jarvis_consult_read", "mcp__jarvis__jarvis_consult_read"})
-DEFAULT_RESEARCH_BUDGET = 8
-DEFAULT_TURN_CAP = 10
+DEFAULT_RESEARCH_BUDGET: int | None = None
+RUNAWAY_TURN_CEILING = 64
+DEFAULT_TURN_CAP = RUNAWAY_TURN_CEILING
 DEAD_TURN_NUDGE = (
     "No tool call or final answer was received. Please continue with your next tool call "
     "or conclude with your final answer."
@@ -725,8 +728,6 @@ def infer_envelope(frame: dict[str, Any], *, deadline_seconds: int = 120,
     messages = frame["messages"]
     if not isinstance(messages, list) or not messages:
         raise ValueError("messages must be a nonempty array")
-    if not (route_class and route_class.startswith("local:")):
-        messages = shrink_tool_history(messages)
     for message in messages:
         if not isinstance(message, dict) or message.get("role") not in {"system", "developer", "user", "assistant", "tool"}:
             raise ValueError("invalid message role")
@@ -1419,7 +1420,7 @@ class HermesSupervisor:
         self.turn_flow_ids: dict[str, list[str]] = {}
         self.active_interaction_id: str | None = None
         self.turn_research_count: int = 0
-        self.research_budget: int = DEFAULT_RESEARCH_BUDGET
+        self.research_budget: int | None = DEFAULT_RESEARCH_BUDGET
         self.turn_continuations: int = 0
         self.turn_tool_outputs: list[dict[str, Any]] = []
         self.active_turn_plan: dict[str, Any] = {"steps": [], "findings": []}
@@ -1430,6 +1431,7 @@ class HermesSupervisor:
         self.turn_fired_triggers: list[str] = []
         self.turn_solver_failures: dict[str, int] = {}
         self.turn_step_count: int = 0
+        self.turn_runaway_ceiling_hit: bool = False
         self.turn_light: bool = False
         self.step_overhead: int = DEFAULT_STEP_OVERHEAD
         self.turn_cap: int = DEFAULT_TURN_CAP
@@ -1590,13 +1592,21 @@ class HermesSupervisor:
             require_local_role_route(selected_route)
 
             self.turn_step_count += 1
-            is_capped = self.turn_step_count >= self.turn_cap
+            is_runaway_capped = self.turn_step_count >= self.turn_cap
+            if is_runaway_capped:
+                self.turn_runaway_ceiling_hit = True
+            frame_meta = frame.get("metadata")
+            is_stall_final = isinstance(frame_meta, dict) and frame_meta.get("reasoning_phase") == "final"
+            is_capped = is_runaway_capped or is_stall_final
             reasoning_phase = "final" if is_capped else None
-            if is_capped:
+            if is_runaway_capped:
                 frame["tools"] = []
                 frame["allowed_tools"] = []
                 if isinstance(frame.get("messages"), list):
                     frame["messages"] = [*frame["messages"], {"role": "user", "content": STEP_CAP_MESSAGE}]
+            elif is_stall_final:
+                frame["tools"] = []
+                frame["allowed_tools"] = []
             elif self._apply_sage_overlap_restriction(frame):
                 pass
 
@@ -1737,6 +1747,13 @@ class HermesSupervisor:
                         logger.warning("Hermes pre-answer number check unavailable: %s", type(exc).__name__)
                         return None
 
+                if is_runaway_capped:
+                    record_event("hermes.turn_guard", {
+                        "kind": "runaway_ceiling",
+                        "step": self.turn_step_count,
+                        "turn_cap": self.turn_cap,
+                        "runaway_ceiling_hit": True,
+                    })
                 if step_size is not None:
                     record_event("hermes.step_size", {**step_size, "step": self.turn_step_count,
                                                      **({"intermediate_prose_mode": self.bench_intermediate_prose,
@@ -1796,7 +1813,7 @@ class HermesSupervisor:
             # sender of tool_call frames and owns the repeated-call rule (spec 372 item 4).
             # Research budget cap
             if is_research_tool(tool_name) and not is_public_web_read(tool_name):
-                if self.turn_research_count >= self.research_budget:
+                if self.research_budget is not None and self.turn_research_count >= self.research_budget:
                     result = StructuredToolResult(
                         call_id=call_id, capability_id=capability_id,
                         status="succeeded",
@@ -2116,6 +2133,7 @@ class HermesSupervisor:
         self.turn_fired_triggers.clear()
         self.turn_solver_failures.clear()
         self.turn_step_count = 0
+        self.turn_runaway_ceiling_hit = False
         self.active_knowledge_views = None
         self.turn_tool_call_finalization_used = False
         self.turn_sage_queued = False
@@ -2171,6 +2189,27 @@ class HermesSupervisor:
                     response["evidence_ledger"] = list(self.turn_evidence_ledger)
                 if self.turn_number_repair is not None:
                     response["number_repair"] = dict(self.turn_number_repair)
+                runaway_hit = self.turn_runaway_ceiling_hit or bool(response.get("runaway_ceiling_hit"))
+                response["runaway_ceiling_hit"] = runaway_hit
+                try:
+                    with open_sqlite_connection() as connection:
+                        log_event(
+                            connection,
+                            event_type="hermes.turn_completed",
+                            actor="jarvis",
+                            target_type="ai_thread_interaction",
+                            target_id=interaction_id,
+                            workspace_id=self.session.workspace_id if self.session else None,
+                            payload={
+                                "runaway_ceiling_hit": runaway_hit,
+                                "step_count": self.turn_step_count,
+                                "research_count": self.turn_research_count,
+                            },
+                        )
+                        connection.commit()
+                except (sqlite3.OperationalError, sqlite3.IntegrityError) as exc:
+                    if "no such table: events" not in str(exc) and "foreign key constraint failed" not in str(exc).lower():
+                        raise
                 from app.modules.consult.sage import flush_sage_queue
 
                 try:

@@ -50,6 +50,7 @@ _RELEASE_SCRIPTS = (
     "worker_routing.py",
     "free_model_monitor.py",
     "account_model_resolution.py",
+    "opencode_worker.py",
     "backup.py",
 )
 

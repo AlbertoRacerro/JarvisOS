@@ -10,7 +10,7 @@ Tighten the JSON-schema grammar passed to `llama-server` for `jarvis_knowledge_r
 ## Code facts checked at `1c1eb23d`
 
 - `backend/app/modules/agents/hermes/supervisor.py::tool_response_schema` builds the constrained `oneOf` JSON schema (`{"answer": ...}` or `{"tool_calls": [...]}`) sent to `llama-server` as `response_format: {type: "json_schema", strict: True}`.
-- `backend/app/modules/agents/hermes/broker_mcp.py::_JARVIS_KNOWLEDGE_READ_TOOL` defines a single flat `inputSchema` with 27 views and 26 optional properties and only `required: ["grant_id", "view"]`, so the grammar permits any property on any view and permits omitting view-required keys.
+- `backend/app/modules/agents/hermes/broker_mcp.py::_KNOWLEDGE_READ_TOOL` defines a single flat `inputSchema` with 27 views and 26 optional properties and only `required: ["grant_id", "view"]`, so the grammar permits any property on any view and permits omitting view-required keys.
 - `backend/app/modules/agents/hermes/knowledge_read_tool.py::_VIEW_ALLOWED_KEYS` already defines the exact allowed argument keys per view, and `backend/app/modules/agents/hermes/knowledge_read_tool.py::knowledge_argument_problem` reports refused view/key mismatches after dispatch.
 - `backend/app/modules/ai/providers/local_llamacpp_adapter.py::_is_schema_rejection` falls back once without `response_format` if `llama-server` rejects an overly complex schema, and records `json_schema_fallback: True` in adapter metadata.
 

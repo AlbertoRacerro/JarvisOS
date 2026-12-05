@@ -22,6 +22,7 @@ from app.modules.agents.hermes.broker_mcp import _TOOLS
 from app.modules.agents.hermes.provenance import compute_number_provenance
 from app.modules.agents.hermes.supervisor import (
     _TOOL_CAPABILITIES,
+    DEFAULT_TURN_CAP,
     HERMES_TOOL_ALLOWLIST,
     UPSTREAM_REVISION,
     HermesSupervisor,
@@ -333,7 +334,7 @@ def test_every_surface_holds_one_calc_grant(workspace_id: str, surface: str, com
     grant = grants[0]
     assert f"mcp__jarvis__jarvis_python grant_id={grant.grant_id}" in text
     assert grant.scope.workspace_id == workspace_id and grant.scope.jarvis_thread_id == "thread-1"
-    assert grant.expires_at - grant.issued_at == timedelta(seconds=turn_deadline(120, 10) + 60)
+    assert grant.expires_at - grant.issued_at == timedelta(seconds=turn_deadline(120, DEFAULT_TURN_CAP) + 60)
     if surface == "none":
         assert len(worker.live_grants) == 1
     else:
