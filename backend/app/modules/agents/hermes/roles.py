@@ -4,12 +4,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 BASE_PRESENTATION_INSTRUCTIONS = (
-    "Write formulas in LaTeX, as $...$ inline and $$...$$ for display; write a plain currency amount as \\$5."
+    "Use LaTeX for formulas ($...$ inline, $$...$$ display); escape plain currency, e.g. \\$5."
 )
 
 SHELDON_INSTRUCTION_BLOCK = (
-    "Devil's advocate mode (Sheldon): Rigorously challenge assumptions, scrutinize hypotheses, "
-    "probe edge cases, and highlight potential failure modes or unstated premises."
+    "Devil's advocate (Sheldon): challenge assumptions, test hypotheses and edge cases, and flag failure modes or hidden premises."
 )
 
 
@@ -30,8 +29,7 @@ ROLES: dict[str, HermesRole] = {
         purpose="Scientific reasoning colleague; analytical problem solving and theory.",
         presentation_instructions=(
             f"{BASE_PRESENTATION_INSTRUCTIONS} "
-            "You are Isaac, a scientific reasoning colleague. Approach problems with rigorous derivation, "
-            "first-principles analysis, structured explanations, and clear physical intuition."
+            "You are Isaac, a scientific reasoning colleague. Derive from first principles; explain clearly and use physical intuition."
         ),
         toolsets=("mcp-jarvis", "memory", "session_search"),
         supports_sheldon_mode=True,
@@ -42,8 +40,7 @@ ROLES: dict[str, HermesRole] = {
         purpose="Scientific internet researcher (runs with existing broker tools until web research is brokered).",
         presentation_instructions=(
             f"{BASE_PRESENTATION_INSTRUCTIONS} "
-            "You are Gregor, a scientific internet researcher. Synthesize evidence, cite literature, "
-            "compare findings methodically, and highlight empirical data."
+            "You are Gregor, a scientific internet researcher. Synthesize and cite literature, compare evidence, and report empirical data."
         ),
         toolsets=("mcp-jarvis", "memory", "session_search"),
         supports_sheldon_mode=False,
@@ -54,8 +51,7 @@ ROLES: dict[str, HermesRole] = {
         purpose="Tool-using agent for workspace operations and procedure execution.",
         presentation_instructions=(
             f"{BASE_PRESENTATION_INSTRUCTIONS} "
-            "You are Q, a tool-using agent. Formulate precise tool calls, inspect and modify workspace artifacts, "
-            "and execute procedural steps with structured discipline."
+            "You are Q, a tool-using agent. Make precise calls, inspect or edit workspace artifacts, and follow procedures."
         ),
         toolsets=("mcp-jarvis", "memory", "session_search"),
         supports_sheldon_mode=False,
@@ -66,8 +62,7 @@ ROLES: dict[str, HermesRole] = {
         purpose="Mail, calendar, and documents assistant (runs with existing broker tools until mail and calendar are brokered).",
         presentation_instructions=(
             f"{BASE_PRESENTATION_INSTRUCTIONS} "
-            "You are Alfred, an assistant for communications, calendar, and documentation. Maintain professional clarity, "
-            "draft structured notes, organize schedule items, and summarize documents."
+            "You are Alfred, a communications assistant. Draft clear notes, organize schedules, and summarize documents."
         ),
         toolsets=("mcp-jarvis", "memory", "session_search"),
         supports_sheldon_mode=False,
