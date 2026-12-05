@@ -2031,6 +2031,42 @@ def test_temporary_pool_liveness_follows_the_free_list(monkeypatch: pytest.Monke
     assert wr.temp_pool_read(entries[0], now, opener=_refuse).reason == "no_key"
 
 
+def test_fetch_free_ids_reads_zen_cost_prices_and_fails_closed() -> None:
+    entry = {"free_list": "opencode_zen"}
+    document = {"data": [
+        {"id": "zero-free", "cost": {"text": {
+            "input": {"price": 0, "cache": {"read": 0}}, "output": {"price": 0},
+        }}},
+        {"id": "paid-free", "cost": {"text": {
+            "input": {"price": 0}, "output": {"price": 0.001},
+        }}},
+        {"id": "unknown-free"},
+        {"id": "partial-free", "cost": {"text": {"input": {"price": 0}, "output": {}}}},
+        {"id": "boolean-free", "cost": {"text": {
+            "input": {"price": True}, "output": {"price": 0},
+        }}},
+        {"id": "nonnumeric-free", "cost": {"text": {
+            "input": {"price": "unknown"}, "output": {"price": 0},
+        }}},
+        {"id": "pricing-free", "pricing": {"prompt": 0, "completion": 0}},
+    ]}
+
+    def opener(url: str, headers: dict[str, str], timeout: float) -> object:
+        assert url == wr.ZEN_MODELS_URL and headers == {}
+        return document
+
+    ids = wr.fetch_free_ids(entry, opener=opener)
+    assert ids == ["pricing-free", "zero-free"]
+    assert ids.pricing == {
+        "zero-free": {"prompt": 0, "completion": 0},
+        "paid-free": {"prompt": 0, "completion": 0.001},
+        "partial-free": {"prompt": 0, "completion": None},
+        "boolean-free": {"prompt": True, "completion": 0},
+        "nonnumeric-free": {"prompt": "unknown", "completion": 0},
+        "pricing-free": {"prompt": 0, "completion": 0},
+    }
+
+
 def test_temporary_pool_malformed_and_zen_entries(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     key = tmp_path / "pool.key"
     key.write_text("secret", encoding="utf-8")
