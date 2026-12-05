@@ -113,7 +113,7 @@ def test_run_refuses_pack_outside_repository_and_strips_environment(
     assert "{env:TEMP_POOL_API_KEY}" in config_text
     assert '"baseURL": "https://example.invalid/v1"' in config_text
     assert '"npm": "@ai-sdk/openai-compatible"' in config_text
-    assert '"external_directory": "deny"' in config_text
+    assert '"permissions"' in config_text
 
     monkeypatch.setenv("JARVISOS_PACK_PATH", "/tmp/private-pack")
     _, packed = ow.execute_run(args)
@@ -154,11 +154,48 @@ def test_zen_pool_runs_built_in_provider_without_key(
     child = json.loads(capture.read_text(encoding="utf-8"))
     assert "TEMP_POOL_API_KEY" not in child["env"]
     assert child["argv"][child["argv"].index("--model") + 1] == "opencode/zen-model-free"
+    assert child["argv"][child["argv"].index("--agent") + 1] == "jarvis_worker"
+    assert "--auto" not in child["argv"]
     assert "--print-logs" in child["argv"]
     log_level_idx = child["argv"].index("--log-level")
     assert child["argv"][log_level_idx + 1] == "info"
     config = json.loads((evidence / "opencode.json").read_text(encoding="utf-8"))
-    assert "provider" not in config and config["permission"]["external_directory"] == "deny"
+    assert config["provider"] == {"opencode": {"models": {"zen-model-free": {"name": "zen-model-free"}}}}
+    assert config["permissions"] == [{
+        "action": "*", "resource": "*", "effect": "deny"}
+    ]
+    assert config["agents"]["jarvis_worker"]["permissions"][0] == {
+        "action": "read", "resource": "*", "effect": "allow"}
+
+
+def test_v2_permissions_allow_only_worker_file_tools(tmp_path: Path) -> None:
+    worker = json.loads(ow.build_config(tmp_path / "worker", "pool", "Provider", None, "model").read_text())
+    probe = json.loads(ow.build_config(tmp_path / "probe", "pool", "Provider", None, "model",
+                                       probe=True).read_text())
+    deny = {"action": "*", "resource": "*", "effect": "deny"}
+    assert "permission" not in worker and "permission" not in probe
+    assert worker["permissions"] == [deny]
+    assert probe["permissions"] == [deny]
+    assert worker["default_agent"] == "jarvis_worker"
+    assert probe["default_agent"] == "jarvis_probe"
+    assert worker["agents"]["jarvis_worker"]["permissions"] == [*(
+        {"action": action, "resource": "*", "effect": "allow"}
+        for action in ("read", "grep", "glob", "edit")
+    ), *(
+        {"action": "edit", "resource": path, "effect": "deny"}
+        for path in ("opencode.json", "opencode.jsonc", ".opencode/*")
+    )]
+    assert probe["agents"]["jarvis_probe"]["permissions"] == []
+
+
+@pytest.mark.parametrize("name", ["opencode.json", "opencode.jsonc", ".opencode"])
+def test_project_config_refused_before_cli(tmp_path: Path, name: str) -> None:
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    (worktree / ".git").write_text("gitdir: /tmp/synthetic\n")
+    (worktree / name).write_text("{}")
+    with pytest.raises(ow.Refused, match="project_config_present"):
+        ow.check_worktree(worktree)
 
 
 def _smoke_bin(tmp_path: Path, exit_code: int) -> Path:
