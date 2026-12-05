@@ -86,12 +86,9 @@ def _relay(monkeypatch: pytest.MonkeyPatch, enabled: bool, messages: list[dict[s
     supervisor = HermesSupervisor("unused", runner=fake_provider)
     supervisor.bench_intermediate_prose = enabled
     supervisor.bench_preserve_context = True
-    supervisor.compact_system_prompt += "\n\n" + FINAL_TOOL_RESULT_RULES
     if enabled:
-        supervisor.compact_system_prompt = supervisor.compact_system_prompt.removesuffix(
-            "\n\n" + FINAL_TOOL_RESULT_RULES)
-        supervisor.compact_system_prompt += "\n\n" + INTERMEDIATE_PROSE_INSTRUCTIONS
-        supervisor.compact_system_prompt += "\n\n" + FINAL_TOOL_RESULT_RULES
+        supervisor.compact_system_prompt = (f"{module.PRESENTATION_INSTRUCTIONS}\n\n{COMPACT_METHODOLOGY}\n\n"
+                                            f"{INTERMEDIATE_PROSE_INSTRUCTIONS}\n\n{FINAL_TOOL_RESULT_RULES}")
     monkeypatch.setattr(module, "bench_input_capacity", lambda _route, _output: (14000, 16000, 2000))
     supervisor.session = SESSION
     sent: list[dict[str, Any]] = []
