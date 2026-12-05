@@ -58,7 +58,7 @@ def _run(route: str, replies: list[str], max_continuations: int = 2) -> tuple[di
 
 
 def test_local_methodology_has_format_and_compute_rule() -> None:
-    assert "never compute numbers in your head" in COMPACT_METHODOLOGY.lower()
+    assert "do not calculate numbers mentally" in COMPACT_METHODOLOGY.lower()
     for header in ("Answer:", "Numbers:", "Sources:", "Caveats:"):
         assert header in COMPACT_METHODOLOGY
     assert "Use jarvis_turn_plan for multi-step work" not in COMPACT_METHODOLOGY

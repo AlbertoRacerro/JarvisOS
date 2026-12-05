@@ -41,8 +41,8 @@ from app.modules.workspace_actions.models import SurfaceBrief, SurfaceRef
 from app.modules.workspaces.models import WorkspaceCreate
 from app.modules.workspaces.service import create_workspace
 
-DESCRIPTION = ("Run Python 3 code (numpy, scipy, pint available) and return what it prints. Use it for every "
-               "calculation, unit conversion and data fit. Always print() the results.")
+DESCRIPTION = ("Run Python 3 (numpy, scipy, pint). Use for every calculation, unit conversion, and data fit; "
+               "always print results.")
 SUFFIX = "\n\ndef main(inputs):\n    return None\n"
 
 
@@ -353,8 +353,8 @@ def test_tool_is_admitted_everywhere_with_the_exact_description() -> None:
     assert set(schema["properties"]) == {"grant_id", "code"} and schema["properties"]["code"]["maxLength"] == 16384
     config = pinned_config("http://127.0.0.1:1", "token")
     assert "jarvis_python" in config["mcp_servers"]["jarvis"]["tools"]["include"]
-    assert "never compute numbers in your head" in COMPACT_METHODOLOGY.lower()
-    assert "jarvis_python" in COMPACT_METHODOLOGY and "print the results" in COMPACT_METHODOLOGY
+    assert "do not calculate numbers mentally" in COMPACT_METHODOLOGY.lower()
+    assert "jarvis_python" in COMPACT_METHODOLOGY and "print results" in COMPACT_METHODOLOGY
 
 
 def test_calc_grant_does_not_authorize_other_capabilities(monkeypatch: pytest.MonkeyPatch, workspace_id: str) -> None:

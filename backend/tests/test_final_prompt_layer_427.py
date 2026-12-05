@@ -95,3 +95,15 @@ def test_cloud_agent_prompt_ends_with_rules_for_default_and_role(
 def test_methodology_keeps_doi_url_rule_but_delegates_numbers() -> None:
     assert "never invent a DOI or URL" in COMPACT_METHODOLOGY
     assert "never invent a DOI, URL or number" not in COMPACT_METHODOLOGY
+    assert "Copy every number exactly from tool results." in FINAL_TOOL_RESULT_RULES
+    assert "fix arguments and retry" in FINAL_TOOL_RESULT_RULES
+    assert "this is not missing data" in FINAL_TOOL_RESULT_RULES
+    assert "reasonable engineering default" in FINAL_TOOL_RESULT_RULES
+    assert "explain why" in FINAL_TOOL_RESULT_RULES
+    assert "reliability" in FINAL_TOOL_RESULT_RULES
+    assert "datum needed for rigor" in FINAL_TOOL_RESULT_RULES
+    assert "why no default fits" in FINAL_TOOL_RESULT_RULES
+    assert "concrete options" in FINAL_TOOL_RESULT_RULES
+    assert "web search" not in FINAL_TOOL_RESULT_RULES.lower()
+    assert "give no number" not in FINAL_TOOL_RESULT_RULES
+    assert len(FINAL_TOOL_RESULT_RULES.split()) <= 60

@@ -172,8 +172,8 @@ def test_format_is_described_in_words_and_methodology_has_the_two_rules() -> Non
         assert not {"Numbers:", "Sources:", "Caveats:"} & set(lines)
         assert "Answer: 1-3 sentences" not in text
         assert "`Answer:`" in text and "`Numbers:`" in text and "`Sources:`" in text and "`Caveats:`" in text
-    assert "Use every given input; if you leave one out, say why." in COMPACT_METHODOLOGY
-    assert "If your own check shows an inconsistency, fix it before answering." in COMPACT_METHODOLOGY
+    assert "Use every input; explain omissions." in COMPACT_METHODOLOGY
+    assert "If checks find inconsistencies, fix them before answering." in COMPACT_METHODOLOGY
 
 
 # Criterion 5
