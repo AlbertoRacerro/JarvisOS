@@ -74,10 +74,14 @@ def execute_web_search(
             resp = local_opener.open(req, timeout=15)
         with resp:
             data = json.loads(resp.read(262_144).decode("utf-8"))
-        results = data.get("results", [])[:count]
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            return {"error": "search_proxy_invalid_response", "results": [], "count": 0}
+        results = data["results"][:count]
         return {"query": query, "results": results, "count": len(results)}
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
         return {"error": f"search_proxy_error:{type(exc).__name__}", "results": [], "count": 0}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {"error": "search_proxy_invalid_response", "results": [], "count": 0}
 
 
 TOOL_DEFINITIONS = [

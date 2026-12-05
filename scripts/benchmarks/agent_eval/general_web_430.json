@@ -1,0 +1,56 @@
+{
+  "set_id": "general_web_430",
+  "standard": "bench-standard-v1",
+  "cloud_ok": true,
+  "tasks": [
+    {
+      "id": "gw_si_metre",
+      "prompt": "What fixed physical constant defines the SI metre, and what is its exact value? Give a source URL.",
+      "reference": "The SI metre is defined through the fixed speed of light in vacuum, exactly 299792458 m/s. Source: https://www.bipm.org/en/measurement-units/",
+      "max_points": 2.0,
+      "domain": "optics_light",
+      "capabilities": ["understanding", "tool_use"],
+      "level": "L2",
+      "provenance": {"kind": "public_validation_case", "source": "https://www.bipm.org/en/measurement-units/"},
+      "traps": ["The value is exact, not an experiment-specific estimate."],
+      "checks": [
+        {"kind": "number", "value": 299792458, "rel_tol": 0},
+        {"kind": "contains_any", "terms": ["bipm.org"]},
+        {"kind": "tool_called", "tool": "jarvis_web_search"}
+      ]
+    },
+    {
+      "id": "gw_mars_sol",
+      "prompt": "How long is a mean Martian solar day in Earth hours, minutes and seconds? Distinguish it from a sidereal day and cite the source URL.",
+      "reference": "A mean Martian solar day (sol) is 24 hours 39 minutes 35.244 seconds, versus a shorter sidereal day. Source: https://www.giss.nasa.gov/tools/mars24/help/notes.html",
+      "max_points": 2.0,
+      "domain": "optics_light",
+      "capabilities": ["understanding", "tool_use"],
+      "level": "L3",
+      "provenance": {"kind": "public_validation_case", "source": "https://www.giss.nasa.gov/tools/mars24/help/notes.html"},
+      "traps": ["Do not confuse solar and sidereal rotation periods."],
+      "checks": [
+        {"kind": "contains_any", "terms": ["39 minutes 35", "39 min 35"]},
+        {"kind": "contains_any", "terms": ["nasa.gov"]},
+        {"kind": "tool_called", "tool": "jarvis_web_search"}
+      ]
+    },
+    {
+      "id": "gw_water_density",
+      "prompt": "What approximate density does USGS give for water at 4 degrees Celsius, in grams per cubic centimetre? Cite its public source URL.",
+      "reference": "USGS gives about 1 g/cm3 for water at 4 °C. Source: https://www.usgs.gov/water-science-school/science/facts-about-water",
+      "max_points": 2.0,
+      "domain": "materials",
+      "capabilities": ["understanding", "tool_use"],
+      "level": "L2",
+      "provenance": {"kind": "public_validation_case", "source": "https://www.usgs.gov/water-science-school/science/facts-about-water"},
+      "traps": ["Density depends on temperature; this value is for 4 °C."],
+      "checks": [
+        {"kind": "number", "value": 1, "rel_tol": 0.02},
+        {"kind": "contains_any", "terms": ["g/cm", "g per cubic centimetre", "g per cubic centimeter"]},
+        {"kind": "contains_any", "terms": ["usgs.gov"]},
+        {"kind": "tool_called", "tool": "jarvis_web_search"}
+      ]
+    }
+  ]
+}

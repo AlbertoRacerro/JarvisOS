@@ -102,6 +102,7 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "paper_search", "jarvis_paper_search",
                                   "mcp__jarvis__patent_read", "mcp__jarvis__jarvis_patent_read",
                                   "patent_read", "jarvis_patent_read",
+                                  "mcp__jarvis__jarvis_web_search", "jarvis_web_search",
                                   "mcp__jarvis__browser_page_read", "mcp__jarvis__jarvis_browser_page_read",
                                   "browser_page_read", "jarvis_browser_page_read",
                                   "mcp__jarvis__paper_pdf_read", "mcp__jarvis__jarvis_paper_pdf_read",
@@ -196,6 +197,10 @@ _HERMES_PATENT_READ_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.patent_read", route_id="ai-threads", action_class="READ",
     label="Look up public patent publications via Google Patents and official registers",
 )
+_HERMES_WEB_SEARCH_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.web_search", route_id="ai-threads", action_class="READ",
+    label="Search public web through guarded local proxy",
+)
 _HERMES_BROWSER_PAGE_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.browser_page_read", route_id="ai-threads", action_class="READ",
     label="Read public HTTPS web pages via headless Chromium",
@@ -214,6 +219,7 @@ _TOOL_CAPABILITIES = {
     "paper_search": "jarvis.paper_search",
     "jarvis_patent_read": "jarvis.patent_read",
     "patent_read": "jarvis.patent_read",
+    "jarvis_web_search": "jarvis.web_search",
     "jarvis_browser_page_read": "jarvis.browser_page_read",
     "browser_page_read": "jarvis.browser_page_read",
     "jarvis_paper_pdf_read": "jarvis.paper_pdf_read",
@@ -247,6 +253,7 @@ for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABIL
                     _HERMES_KNOWLEDGE_READ_CAPABILITY,
                     _HERMES_PAPER_SEARCH_CAPABILITY,
                     _HERMES_PATENT_READ_CAPABILITY,
+                    _HERMES_WEB_SEARCH_CAPABILITY,
                     _HERMES_BROWSER_PAGE_CAPABILITY,
                     _HERMES_PAPER_PDF_READ_CAPABILITY,
                     _HERMES_TURN_PLAN_CAPABILITY):
@@ -419,6 +426,7 @@ RESEARCH_TOOLS = frozenset({
     "mcp__jarvis__paper_search", "mcp__jarvis__jarvis_paper_search",
     "patent_read", "jarvis_patent_read",
     "mcp__jarvis__patent_read", "mcp__jarvis__jarvis_patent_read",
+    "jarvis_web_search", "mcp__jarvis__jarvis_web_search",
     "browser_page_read", "jarvis_browser_page_read",
     "mcp__jarvis__browser_page_read", "mcp__jarvis__jarvis_browser_page_read",
     "paper_pdf_read", "jarvis_paper_pdf_read",
@@ -438,6 +446,12 @@ DEAD_TURN_NUDGE = (
     "No tool call or final answer was received. Please continue with your next tool call "
     "or conclude with your final answer."
 )
+
+
+def is_public_web_read(tool_name: str) -> bool:
+    return tool_name.removeprefix("mcp__jarvis__") in {
+        "jarvis_web_search", "browser_page_read", "jarvis_browser_page_read",
+    }
 
 
 def is_research_tool(tool_name: str) -> bool:
@@ -579,6 +593,7 @@ def _tool_name_is_admitted(name: Any, admitted: set[str]) -> bool:
     aliases = {
         "paper_search": "mcp__jarvis__jarvis_paper_search",
         "patent_read": "mcp__jarvis__jarvis_patent_read",
+        "web_search": "mcp__jarvis__jarvis_web_search",
         "browser_page_read": "mcp__jarvis__jarvis_browser_page_read",
         "paper_pdf_read": "mcp__jarvis__jarvis_paper_pdf_read",
         "turn_plan": "mcp__jarvis__jarvis_turn_plan",
@@ -1004,6 +1019,7 @@ def dispatch_tool(
     call: StructuredToolCall, *, live_grants: dict[str, CapabilityGrantRef],
     interaction_id: str | None = None,
     paper_search_opener: Any = None,
+    web_search_opener: Any = None,
     patent_read_opener: Any = None,
     browser_page_runner: Any = None,
     active_plan: dict[str, Any] | None = None,
@@ -1179,6 +1195,13 @@ def dispatch_tool(
 
                     result, error = dispatch_patent_read_tool(
                         call, scope.workspace_id, error, grant=grant, opener=patent_read_opener, live_grants=live_grants
+                    )
+                elif call.capability_id == "jarvis.web_search":
+                    from app.modules.agents.hermes.web_search_tool import dispatch_web_search_tool
+
+                    result, error = dispatch_web_search_tool(
+                        call, scope.workspace_id, error, grant=grant,
+                        opener=web_search_opener, live_grants=live_grants,
                     )
                 elif call.capability_id == "jarvis.browser_page_read":
                     from app.modules.agents.hermes.browser_page_tool import dispatch_browser_page_tool
@@ -1411,6 +1434,7 @@ class HermesSupervisor:
         self.evidence_lock = threading.Lock()
         self.turn_sage_queued: bool = False
         self.paper_search_opener: Any = None
+        self.web_search_opener: Any = None
         self.patent_read_opener: Any = None
         self.browser_page_runner: Any = None
 
@@ -1761,7 +1785,7 @@ class HermesSupervisor:
             # Identical repeated calls never reach here: the shim's /v1/jarvis/tool handler is the only
             # sender of tool_call frames and owns the repeated-call rule (spec 372 item 4).
             # Research budget cap
-            if is_research_tool(tool_name):
+            if is_research_tool(tool_name) and not is_public_web_read(tool_name):
                 if self.turn_research_count >= self.research_budget:
                     result = StructuredToolResult(
                         call_id=call_id, capability_id=capability_id,
@@ -1797,6 +1821,7 @@ class HermesSupervisor:
             result = dispatch_tool(call, live_grants=self.live_grants,
                                    interaction_id=self.active_interaction_id,
                                    paper_search_opener=self.paper_search_opener,
+                                   web_search_opener=self.web_search_opener,
                                    patent_read_opener=self.patent_read_opener,
                                    browser_page_runner=self.browser_page_runner,
                                    active_plan=self.active_turn_plan,
