@@ -16,6 +16,8 @@ from typing import Any
 from scripts.benchmarks.agent_eval.new_functions_seed import WORKSPACE_ID, seed_new_functions_workspace
 
 SNAPSHOT_NAME = "public_views.json"
+# Task sets whose project cases are answered from the new_functions seed this snapshot exports.
+SNAPSHOT_SETS = frozenset({"new_functions_v1", "bench_cases_v1"})
 MAX_SNAPSHOT_BYTES = 2_000_000
 
 
@@ -62,9 +64,11 @@ def _view_arguments(seed: dict[str, Any]) -> list[dict[str, Any]]:
     ws = WORKSPACE_ID
     base = lambda view: {"view": view, "workspace_id": ws}  # noqa: E731
     return [
-        base("design_versions"), base("kpi_preferences"), base("version_pareto"),
+        base("design_versions"), {**base("memory_records"), "record_type": "decision"},
+        base("kpi_preferences"), base("version_pareto"),
         {**base("version_robustness"), "query": '{"metric": "volumetric_productivity"}'},
         {**base("version_diff"), "base_version_id": "ver-v1", "target_version_id": "ver-v2"},
+        {**base("version_diff"), "base_version_id": "ver-v1", "target_version_id": "ver-v3"},
         {**base("version_similarity"), "reference_version_id": "ver-v1", "candidate_version_id": "ver-v2"},
         {**base("evidence_distance"), "version_id": "ver-v1"},
         {**base("flowsheet_profiles"), "draft_id": seed["draft_id"], "job_id": seed["run_id"]},

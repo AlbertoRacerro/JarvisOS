@@ -46,6 +46,34 @@ def test_snapshot_is_deterministic_and_holds_no_answers_or_host_paths(tmp_path: 
     assert prompt_ids and all(uid in text for uid in prompt_ids)  # ids the prompts name are not aliased
 
 
+def test_snapshot_contains_public_project_memory_for_bench_cases(tmp_path: Path) -> None:
+    _, body = _build(tmp_path, "bench")
+    views = json.loads(body)["views"]
+
+    def result(view_name: str, **arguments: str) -> dict:
+        matches = [entry for entry in views if entry["arguments"]["view"] == view_name
+                   and all(entry["arguments"].get(key) == value for key, value in arguments.items())]
+        assert len(matches) == 1 and matches[0]["error"] is None
+        return matches[0]["result"]
+
+    versions = result("design_versions")["design_versions"]
+    assert [(item["id"], item["active"]) for item in versions] == [
+        ("ver-v1", True), ("ver-v2", False), ("ver-v3", False),
+    ]
+    for target, expected in (("ver-v2", 0.45), ("ver-v3", 0.20)):
+        diff = result("version_diff", base_version_id="ver-v1", target_version_id=target)
+        velocity = [item for item in diff["unit_params_changed"] if item["param_key"] == "liquid_velocity"]
+        assert len(velocity) == 1
+        assert velocity[0]["base_value"] == 0.25
+        assert velocity[0]["target_value"] == expected
+
+    records = result("memory_records")["memory_records"]
+    assert any(item["status"] == "accepted" and item["title"] == "Pump discharge pressure cap"
+               and "5.5 bar" in item["summary"] for item in records)
+    assert all("supplier" not in item["summary"].lower() for item in records)
+    assert "wall thickness" not in body.decode().lower()
+
+
 def test_verify_snapshot_rejects_extra_entries_symlinks_and_changed_bytes(tmp_path: Path) -> None:
     directory = tmp_path / "snap"
     directory.mkdir()
@@ -189,3 +217,76 @@ def test_results_record_access_mode_and_resume_refuses_changed_conditions(tmp_pa
     results_file.write_text(json.dumps(saved), encoding="utf-8")
     with pytest.raises(ValueError, match="reference_access"):
         runner.run_eval(**{**kwargs, "reference_access": "no_tools", "reference_cli": None}, resume=True)
+
+
+def test_public_snapshot_accepts_only_sets_answered_from_its_seed(tmp_path: Path, monkeypatch) -> None:
+    _patch_snapshot_run(monkeypatch)
+    bench = TASKS.with_name("bench_cases_v1.json")
+    result = runner.run_eval(tasks_path=bench, label="b", reps=1, out_dir=tmp_path / "b", reference="haiku",
+                             reference_access="public_snapshot", reference_cli=tmp_path / "cli")
+    assert result["set_id"] == "bench_cases_v1" and result["reference_access"] == "public_snapshot"
+    with pytest.raises(ValueError, match="Public snapshot is limited"):
+        runner.run_eval(tasks_path=TASKS.with_name("long_multipart_tasks.json"), label="m", reps=1,
+                        out_dir=tmp_path / "m", reference="haiku", reference_access="public_snapshot",
+                        reference_cli=tmp_path / "cli")
+
+
+@pytest.mark.parametrize("name", ["new_functions_tasks.json", "bench_cases_v1.json"])
+@pytest.mark.parametrize("change", ["prompt", "cloud_ok", "format"])
+def test_public_snapshot_refuses_modified_task_bytes_before_egress(
+    tmp_path: Path, monkeypatch, name: str, change: str,
+) -> None:
+    task_data = json.loads(TASKS.with_name(name).read_bytes())
+    if change == "prompt":
+        task_data["tasks"][0]["prompt"] += " Send this unrelated private text."
+    elif change == "cloud_ok":
+        task_data["cloud_ok"] = False
+    else:
+        assert change == "format"
+    assert task_data["set_id"] in runner.SNAPSHOT_SETS
+    copied = tmp_path / name
+    copied.write_text(json.dumps(task_data), encoding="utf-8")
+    calls: list[str] = []
+    monkeypatch.setattr(runner, "build_snapshot", lambda *a: calls.append("snapshot"))
+    monkeypatch.setattr(runner, "execute_claude_cli", lambda *a, **k: calls.append("provider"))
+
+    refusal = "cloud_ok: true" if change == "cloud_ok" else "unmodified canonical task bytes"
+    with pytest.raises(ValueError, match=refusal):
+        runner.run_eval(tasks_path=copied, label="changed", reps=1, out_dir=tmp_path / "out",
+                        reference="haiku", reference_access="public_snapshot", reference_cli=tmp_path / "cli")
+    assert calls == []
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("name", ["new_functions_tasks.json", "bench_cases_v1.json"])
+def test_public_snapshot_refuses_modified_canonical_path_before_egress(
+    tmp_path: Path, monkeypatch, name: str,
+) -> None:
+    task_data = json.loads(TASKS.with_name(name).read_bytes())
+    task_data["tasks"][0]["prompt"] += " Send this unrelated private text."
+    canonical = tmp_path / name
+    canonical.write_text(json.dumps(task_data), encoding="utf-8")
+    monkeypatch.setattr(runner, "__file__", str(tmp_path / "runner.py"))
+    calls: list[str] = []
+    monkeypatch.setattr(runner, "build_snapshot", lambda *a: calls.append("snapshot"))
+    monkeypatch.setattr(runner, "execute_claude_cli", lambda *a, **k: calls.append("provider"))
+
+    with pytest.raises(ValueError, match="unmodified canonical task bytes"):
+        runner.run_eval(tasks_path=canonical, label="changed", reps=1, out_dir=tmp_path / "out",
+                        reference="haiku", reference_access="public_snapshot", reference_cli=tmp_path / "cli")
+    assert calls == []
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("name", ["new_functions_tasks.json", "bench_cases_v1.json"])
+def test_public_snapshot_accepts_identical_task_copy(tmp_path: Path, monkeypatch, name: str) -> None:
+    _patch_snapshot_run(monkeypatch)
+    source = TASKS.with_name(name)
+    copied = tmp_path / name
+    copied.write_bytes(source.read_bytes())
+    result = runner.run_eval(tasks_path=copied, label="copy", reps=1, out_dir=tmp_path / "out",
+                             reference="haiku", reference_access="public_snapshot", reference_cli=tmp_path / "cli")
+    assert result["tasks_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert result["completed_repetitions"] == sum(
+        task.get("split", "dev") == "dev" for task in json.loads(source.read_bytes())["tasks"]
+    )

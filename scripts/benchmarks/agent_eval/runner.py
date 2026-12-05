@@ -30,7 +30,12 @@ from typing import Any
 
 from scripts import vault_guard
 from scripts.benchmarks.agent_eval import standard
-from scripts.benchmarks.agent_eval.reference_snapshot import SNAPSHOT_NAME, build_snapshot, verify_snapshot
+from scripts.benchmarks.agent_eval.reference_snapshot import (
+    SNAPSHOT_NAME,
+    SNAPSHOT_SETS,
+    build_snapshot,
+    verify_snapshot,
+)
 
 TERMINAL_FLOW_STATES = frozenset(
     {"complete", "completed", "failed", "failed_terminal", "cancelled_terminal", "timed_out"}
@@ -38,6 +43,10 @@ TERMINAL_FLOW_STATES = frozenset(
 COMPLETED_FLOW_STATES = frozenset({"complete", "completed"})
 ARTIFACT_CHECK_KINDS = standard.ARTIFACT_CHECK_KINDS
 SPLITS = ("dev", "heldout", "all")
+APPROVED_SNAPSHOT_TASKS = {
+    "new_functions_v1": ("new_functions_tasks.json", "7863302d17a59150852092cf25a7b721c535ff786825d7388b3381f54ad7c7c7"),
+    "bench_cases_v1": ("bench_cases_v1.json", "cb5040dd68948a2f5008a562ae35bfb097d6b9af67b0e4b8ef825579ab1499e7"),
+}
 
 # Type for injectable Claude runner: (prompt, model) -> (answer, flow_state, terminal_reason)
 ClaudeRunner = Callable[[str, str], tuple[str, str, str | None]]
@@ -748,8 +757,13 @@ def run_eval(
             )
         if reference_access not in {"no_tools", "public_snapshot"}:
             raise ValueError("Unknown reference access mode")
-        if reference_access == "public_snapshot" and set_id != "new_functions_v1":
-            raise ValueError("Public snapshot is limited to new_functions_v1")
+        if reference_access == "public_snapshot":
+            if set_id not in SNAPSHOT_SETS:
+                raise ValueError(f"Public snapshot is limited to {', '.join(sorted(SNAPSHOT_SETS))}")
+            canonical_name, approved_sha256 = APPROVED_SNAPSHOT_TASKS[set_id]
+            canonical_tasks = Path(__file__).resolve().parent / canonical_name
+            if tasks_sha256 != approved_sha256 or tasks_bytes != canonical_tasks.read_bytes():
+                raise ValueError("Public snapshot requires unmodified canonical task bytes")
     else:
         if reference_access != "no_tools" or reference_cli is not None:
             raise ValueError("Reference access options require --reference")
