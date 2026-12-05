@@ -471,13 +471,12 @@ _JARVIS_PATENT_READ_TOOL = {
 }
 _JARVIS_WEB_SEARCH_TOOL = {
     "name": "jarvis_web_search",
-    "description": "Search public general facts, typical values, methods and recent information through the guarded local proxy. Read a result page and cite its URL.",
+    "description": "Search the public web for general facts; cite result URLs.",
     "inputSchema": {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
-            "query": {"type": "string", "minLength": 1, "maxLength": 300},
-            "count": {"type": "integer", "minimum": 1, "maximum": 5},
+            "query": {"type": "string", "maxLength": 300},
         },
         "required": ["grant_id", "query"],
         "additionalProperties": False,

@@ -38,7 +38,7 @@ def _call():
     )
     call = StructuredToolCall(
         call_id="search-call", capability_id="jarvis.web_search", grant_id=grant.grant_id,
-        correlation_id="search-call", session_ref=session, arguments={"query": "SI metre definition", "count": 2},
+        correlation_id="search-call", session_ref=session, arguments={"query": "SI metre definition"},
         requested_at=now, deadline_at=now + timedelta(seconds=30),
     )
     return call, grant
@@ -60,7 +60,7 @@ def test_selected_without_web_word(surface):
 def test_broker_schema_and_grant():
     schema = next(tool for tool in broker_mcp._TOOLS if tool["name"] == "jarvis_web_search")["inputSchema"]
     assert schema["required"] == ["grant_id", "query"]
-    assert schema["properties"]["count"]["maximum"] == 5
+    assert set(schema["properties"]) == {"grant_id", "query"}
     assert "mcp__jarvis__jarvis_web_search" in supervisor.HERMES_TOOL_ALLOWLIST
     assert "mcp__jarvis__jarvis_web_search" in worker_shim.ADMITTED_TOOLS
     assert next(item for item in supervisor.PRODUCTION_CAPABILITY_REGISTRY.for_route("ai-threads")
@@ -70,6 +70,7 @@ def test_broker_schema_and_grant():
 def test_fake_proxy_returns_bounded_citeable_results(monkeypatch):
     monkeypatch.setattr(mcp_server, "evaluate_search_guard", lambda *_a, **_kw: (True, "ok"))
     monkeypatch.setattr(web_search_tool, "evaluate_zone_c_request", lambda *_a, **_kw: SimpleNamespace(allowed=True))
+    monkeypatch.setattr(web_search_tool, "RESULT_COUNT", 2)
     opener = _Opener([
         {"title": "<b>Metre</b>", "url": "https://www.bipm.org/en/measurement-units", "content": "Defined using light."},
         {"title": "Private", "url": "https://127.0.0.1/secret", "content": "Never cite"},

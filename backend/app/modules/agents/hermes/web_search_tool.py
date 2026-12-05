@@ -13,6 +13,8 @@ from app.modules.agents.hermes.ip_boundary import sanitize_text
 from app.modules.consult.mcp_server import execute_web_search
 from app.modules.consult.zone_c_guard import REFUSAL_MESSAGES, evaluate_zone_c_request
 
+RESULT_COUNT = 5
+
 
 def _public_url(value: Any) -> str | None:
     if not isinstance(value, str) or len(value) > 1024 or any(ord(char) < 32 for char in value):
@@ -39,12 +41,10 @@ def dispatch_web_search_tool(
     opener: Any = None, live_grants: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     args = call.arguments
-    if not isinstance(args, dict) or set(args) - {"query", "count"}:
+    if not isinstance(args, dict) or set(args) - {"query"}:
         return None, "invalid_arguments"
     query = args.get("query")
-    count = args.get("count", 5)
-    if (not isinstance(query, str) or not query.strip() or len(query) > 300
-            or not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 5):
+    if (not isinstance(query, str) or not query.strip() or len(query) > 300):
         return None, "invalid_arguments"
     tokens = {workspace_id, call.grant_id, getattr(grant, "grant_id", "")}
     if call.session_ref:
@@ -54,7 +54,7 @@ def dispatch_web_search_tool(
     if any(token and token in query for token in tokens):
         return {"status": "blocked", "reason": "Remove private IDs and search using public terms.", "results": []}, default_error
 
-    raw = execute_web_search(query, count=count, opener=opener)
+    raw = execute_web_search(query, count=RESULT_COUNT, opener=opener)
     if raw.get("error"):
         error = str(raw["error"])
         if error.startswith("search_guard_blocked:"):
@@ -66,7 +66,7 @@ def dispatch_web_search_tool(
     raw_results = raw.get("results")
     if not isinstance(raw_results, list):
         return {"status": "unavailable", "reason": "Search proxy returned an invalid response; check the proxy and retry.", "results": []}, default_error
-    for item in raw_results[:count]:
+    for item in raw_results[:RESULT_COUNT]:
         if not isinstance(item, dict):
             continue
         url = _public_url(item.get("url"))
