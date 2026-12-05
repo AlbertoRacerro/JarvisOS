@@ -37,6 +37,7 @@ from app.modules.agents.hermes.worker_shim import (
     AUXILIARY_TASKS,
     DISABLED_TOOLSETS,
     ENABLED_TOOLSETS,
+    FINAL_TOOL_RESULT_RULES,
     completion_message,
     pinned_config,
 )
@@ -1011,7 +1012,8 @@ def test_hermes_agent_gets_the_thread_formula_instruction(monkeypatch) -> None:
     shim.base_url, shim.token, shim.session_db = "http://127.0.0.1:1/v1", "t", object()
     shim.session = {"hermes_session_id": "h1"}
     shim._build_agent()
-    assert captured["ephemeral_system_prompt"] == worker_shim.PRESENTATION_INSTRUCTIONS
+    assert captured["ephemeral_system_prompt"] == (
+        f"{worker_shim.PRESENTATION_INSTRUCTIONS}\n\n{FINAL_TOOL_RESULT_RULES}")
     assert captured["enabled_toolsets"] == ["mcp-jarvis", "memory", "session_search"]
 
 

@@ -215,10 +215,15 @@ ANSWER_FORMAT_TEXT = (
 )
 COMPACT_METHODOLOGY = (
     "Never compute numbers in your head: every number and check comes from jarvis_python; print the results. "
-    "Read before citing; never invent a DOI, URL or number. "
+    "Read before citing; never invent a DOI or URL. "
     "Use every given input; if you leave one out, say why. "
     "If your own check shows an inconsistency, fix it before answering. "
     f"Finish with {ANSWER_FORMAT_TEXT}."
+)
+FINAL_TOOL_RESULT_RULES = (
+    "Tool results rule: copy every number exactly as the tool returned it. "
+    "If a call is refused, correct the arguments and retry; a refused or failed call does not mean the data is missing. "
+    "If the data is really missing, say so and give no number for it."
 )
 RESEARCH_BUDGET_NOTICE = (
     "Research budget used up ({budget} searches/reads). Do not search again: answer now with what you have, "
@@ -963,6 +968,7 @@ class Worker:
             role = get_role(role_id)
             toolsets = list(role.toolsets)
             instructions = get_role_instructions(role_id)
+        instructions = f"{instructions}\n\n{FINAL_TOOL_RESULT_RULES}"
 
         registered = register_mcp_servers(pinned_config(self.base_url, self.token)["mcp_servers"])
         if not {"mcp__jarvis__jarvis_context_preview", "mcp__jarvis__jarvis_retrieval_query"} <= set(registered):
@@ -1007,7 +1013,7 @@ class Worker:
                 self.agent.clear_interrupt()
             role_id = (self.session or {}).get("profile_id", "isaac")
             from app.modules.agents.hermes.roles import get_role_instructions
-            instructions = get_role_instructions(role_id, sheldon_mode=sheldon_mode)
+            instructions = f"{get_role_instructions(role_id, sheldon_mode=sheldon_mode)}\n\n{FINAL_TOOL_RESULT_RULES}"
             if hasattr(self.agent, "ephemeral_system_prompt"):
                 self.agent.ephemeral_system_prompt = instructions
             result = self.agent.run_conversation(
