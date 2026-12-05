@@ -200,6 +200,227 @@ _VIEW_LIMIT_BOUNDS = {
     "engineering_heuristics": (1, 20, 5),
 }
 
+_KNOWLEDGE_RETRY = "retry with corrected arguments; a refused call does not mean the data is missing"
+_VIEW_REQUIRED_ARGUMENTS: dict[str, tuple[str, ...]] = {
+    "change_impact": ("node_ref",),
+    "upstream_levers": ("node_ref",),
+    "version_diff": ("base_version_id", "target_version_id"),
+    "version_similarity": ("reference_version_id", "candidate_version_id"),
+    "fmea_checklist": ("version_id", "node_ref"),
+    "regulation_impact": ("version_id",),
+    "limiting_factors": ("draft_id", "job_id"),
+    "runtime_estimate": ("solver_kind",),
+    "flowsheet_profiles": ("draft_id", "job_id"),
+    "balance_closure": ("draft_id", "job_id"),
+}
+_VIEW_EXAMPLES: dict[str, str] = {
+    "workspaces": '{"view":"workspaces"}',
+    "memory_records": '{"view":"memory_records","query":"<text>"}',
+    "literature_sources": '{"view":"literature_sources","state":"accepted"}',
+    "literature_entries": '{"view":"literature_entries","source_id":"<id>"}',
+    "project_revisions": '{"view":"project_revisions"}',
+    "calc_runs": '{"view":"calc_runs","calculator_id":"<id>"}',
+    "ai_jobs_recent": '{"view":"ai_jobs_recent"}',
+    "table_counts": '{"view":"table_counts"}',
+    "change_impact": '{"view":"change_impact","node_ref":"<node>"}',
+    "upstream_levers": '{"view":"upstream_levers","node_ref":"<node>"}',
+    "economics_summary": '{"view":"economics_summary"}',
+    "design_versions": '{"view":"design_versions"}',
+    "kpi_preferences": '{"view":"kpi_preferences"}',
+    "version_diff": '{"view":"version_diff","base_version_id":"<id>","target_version_id":"<id>"}',
+    "version_pareto": '{"view":"version_pareto","version_ids":["<id>"],"objectives":[{"kpi":"<kpi>","sense":"minimize"}]}',
+    "version_robustness": '{"view":"version_robustness"}',
+    "version_similarity": '{"view":"version_similarity","reference_version_id":"<id>","candidate_version_id":"<id>"}',
+    "evidence_distance": '{"view":"evidence_distance","version_id":"<id>"}',
+    "fmea_checklist": '{"view":"fmea_checklist","version_id":"<id>","node_ref":"component:<id>"}',
+    "regulation_impact": '{"view":"regulation_impact","version_id":"<id>","query":"<rule text>"}',
+    "limiting_factors": '{"view":"limiting_factors","draft_id":"<id>","job_id":"<id>"}',
+    "runtime_estimate": '{"view":"runtime_estimate","solver_kind":"cfd"}',
+    "parameter_elasticity": '{"view":"parameter_elasticity"}',
+    "flowsheet_profiles": '{"view":"flowsheet_profiles","draft_id":"<id>","job_id":"<id>"}',
+    "balance_closure": '{"view":"balance_closure","draft_id":"<id>","job_id":"<id>"}',
+    "engineering_heuristics": '{"view":"engineering_heuristics","query":"<text>"}',
+    "site_delta": '{"view":"site_delta"}',
+}
+
+
+def knowledge_argument_problem(
+    arguments: dict[str, Any],
+    turn_views: list[str] | tuple[str, ...] | None = None,
+    *,
+    error_code: str | None = None,
+) -> str:
+    """Explain a refused knowledge-read call without exposing any supplied values."""
+    if error_code == "cross_workspace_denied":
+        return (
+            "cross-workspace read refused: omit `workspace_id`; the current workspace is used when "
+            f"`workspace_id` is omitted; {_KNOWLEDGE_RETRY}"
+        )
+    view = arguments.get("view")
+    if not isinstance(view, str) or view not in _ALLOWED_VIEWS:
+        source_views = _ALLOWED_VIEWS_ORDER if turn_views is None else turn_views
+        views = [item for item in source_views if item in _ALLOWED_VIEWS]
+        view_list = ",".join(views)
+        return f"unknown view; valid views this turn: {view_list}; {_KNOWLEDGE_RETRY}"
+
+    accepted = _VIEW_ALLOWED_KEYS[view]
+    example = _VIEW_EXAMPLES[view]
+    problem = "invalid arguments"
+    extra_keys = set(arguments) - accepted
+    if extra_keys:
+        key = sorted(extra_keys)[0]
+        known_keys = set().union(*_VIEW_ALLOWED_KEYS.values())
+        key_text = f"`{key}`" if key in known_keys else "an unknown key"
+        problem = f"{key_text} is not accepted for {view}"
+    else:
+        required = _VIEW_REQUIRED_ARGUMENTS.get(view, ())
+        if view == "regulation_impact" and not arguments.get("node_ref") and not arguments.get("query"):
+            required = (*required, "node_ref or query")
+        elif view == "parameter_elasticity" and arguments.get("node_ref") and not arguments.get("query"):
+            required = ("query",)
+        missing = next((key for key in required if not arguments.get(key)), None)
+        if missing is not None:
+            problem = f"`{missing}` is missing"
+        elif arguments.get("workspace_id") is not None and (
+            not isinstance(arguments["workspace_id"], str) or not arguments["workspace_id"].strip()
+        ):
+            problem = "`workspace_id` must be a non-empty string"
+        elif "limit" in arguments:
+            limit = arguments["limit"]
+            bounds = _VIEW_LIMIT_BOUNDS.get(view)
+            if isinstance(limit, bool) or not isinstance(limit, int):
+                problem = "`limit` must be an integer"
+            elif bounds is not None and not bounds[0] <= limit <= bounds[1]:
+                problem = f"`limit` must be {bounds[0]}-{bounds[1]}"
+        if problem == "invalid arguments":
+            string_keys = (
+                "status", "record_type", "query", "source_id", "calculator_id", "state", "version_id", "draft_id",
+                "workspace_id", "node_ref", "base_version_id", "target_version_id", "reference_version_id",
+                "candidate_version_id", "job_id", "solver_kind", "physics_key",
+            )
+            wrong_type = next((key for key in string_keys if key in arguments and arguments[key] is not None
+                               and not isinstance(arguments[key], str)), None)
+            if wrong_type is not None:
+                problem = f"`{wrong_type}` must be a string"
+            elif arguments.get("state") is not None and arguments["state"].lower() not in {
+                "raw", "review", "accepted",
+            }:
+                problem = "`state` must be raw, review, or accepted"
+            elif view == "runtime_estimate" and arguments.get("solver_kind") not in SUPPORTED_SOLVER_KINDS:
+                problem = f"`solver_kind` must be one of {', '.join(SUPPORTED_SOLVER_KINDS)}"
+            elif view in {"fmea_checklist", "regulation_impact"}:
+                prefix = "component:" if view == "fmea_checklist" else "requirement:"
+                node_ref = arguments.get("node_ref")
+                if view == "fmea_checklist" and (
+                    not isinstance(node_ref, str) or not node_ref.startswith(prefix) or not node_ref[len(prefix):].strip()
+                ):
+                    problem = "`node_ref` must use the component: prefix"
+                elif view == "regulation_impact" and node_ref is not None and (
+                    not isinstance(node_ref, str) or not node_ref.startswith(prefix) or not node_ref[len(prefix):].strip()
+                ):
+                    problem = "`node_ref` must use the requirement: prefix"
+            elif view in {"change_impact", "upstream_levers"} and (
+                not isinstance(arguments.get("node_ref"), str) or not arguments["node_ref"].strip()
+            ):
+                problem = "`node_ref` must be a non-empty string"
+            elif view == "version_diff" and any(
+                not isinstance(arguments.get(key), str) or not arguments[key].strip()
+                for key in ("base_version_id", "target_version_id")
+            ):
+                key = next(key for key in ("base_version_id", "target_version_id")
+                           if not isinstance(arguments.get(key), str) or not arguments[key].strip())
+                problem = f"`{key}` must be a non-empty string"
+            elif view in {"limiting_factors", "flowsheet_profiles", "balance_closure"} and any(
+                not isinstance(arguments.get(key), str) or not arguments[key].strip()
+                for key in ("draft_id", "job_id")
+            ):
+                key = next(key for key in ("draft_id", "job_id")
+                           if not isinstance(arguments.get(key), str) or not arguments[key].strip())
+                problem = f"`{key}` must be a non-empty string"
+            elif view == "version_similarity":
+                try:
+                    SimilarityRequest.model_validate({
+                        "reference_version_id": arguments.get("reference_version_id"),
+                        "candidate_version_id": arguments.get("candidate_version_id"),
+                        "tolerance": arguments.get("tolerance", 0.1),
+                    })
+                except ValidationError as exc:
+                    problem = _validation_problem(exc, view, "tolerance")
+            elif view == "runtime_estimate" and arguments.get("target_size") is not None:
+                target = arguments["target_size"]
+                try:
+                    invalid_target = (
+                        isinstance(target, bool) or not isinstance(target, (int, float))
+                        or not math.isfinite(float(target)) or float(target) <= 0
+                    )
+                except OverflowError:
+                    invalid_target = True
+                if invalid_target:
+                    problem = "`target_size` must be a positive finite number"
+            elif view == "version_pareto":
+                try:
+                    ParetoRequest.model_validate({
+                        "version_ids": arguments.get("version_ids"),
+                        "objectives": arguments.get("objectives"),
+                    })
+                except ValidationError as exc:
+                    problem = _validation_problem(exc, view, "objectives")
+            elif view == "version_robustness":
+                robustness_payload: dict[str, Any] = {}
+                query = arguments.get("query")
+                if isinstance(query, str) and query.strip():
+                    try:
+                        parsed_query = json.loads(query)
+                    except json.JSONDecodeError:
+                        problem = "`query` must be a JSON object"
+                    else:
+                        if isinstance(parsed_query, dict):
+                            robustness_payload.update(parsed_query)
+                        else:
+                            problem = "`query` must be a JSON object"
+                if "version_ids" in arguments and "version_ids" not in robustness_payload:
+                    robustness_payload["version_ids"] = arguments["version_ids"]
+                if problem == "invalid arguments":
+                    try:
+                        RobustnessRequest.model_validate(robustness_payload)
+                    except ValidationError as exc:
+                        fallback = "version_ids" if "version_ids" in arguments else "query"
+                        problem = _validation_problem(exc, view, fallback)
+            elif view == "limiting_factors" and arguments.get("max_points") is not None:
+                max_points = arguments["max_points"]
+                if isinstance(max_points, bool) or not isinstance(max_points, int):
+                    problem = "`max_points` must be an integer"
+            elif view == "parameter_elasticity" and arguments.get("node_ref") is not None:
+                query = arguments.get("query")
+                if isinstance(query, str) and not any(part.strip() for part in query.split(";")):
+                    problem = "`query` must name a parameter"
+            elif view == "site_delta" and arguments.get("query") is not None:
+                query = arguments["query"]
+                if not isinstance(query, str) or any(
+                    not part.strip() or "=" not in part for part in query.split(";")
+                ):
+                    problem = "`query` must contain baseline and candidate key-value pairs"
+                else:
+                    parsed_site_query = {
+                        part.split("=", 1)[0].strip(): part.split("=", 1)[1].strip()
+                        for part in query.split(";")
+                    }
+                    if not all(parsed_site_query.get(key) for key in ("baseline", "candidate")):
+                        problem = "`query` must contain baseline and candidate key-value pairs"
+    details = f"{problem}; accepted keys: {', '.join(sorted(accepted))}; example: {example}"
+    return f"{details}; {_KNOWLEDGE_RETRY}"
+
+
+def _validation_problem(error: ValidationError, view: str, fallback_key: str) -> str:
+    detail = error.errors()[0]
+    location = detail.get("loc")
+    key = location[0] if isinstance(location, tuple) and location and isinstance(location[0], str) else fallback_key
+    if key == "tolerance" and detail.get("type") in {"greater_than", "less_than_equal"}:
+        return "`tolerance` must be greater than 0 and at most 1"
+    if key not in _VIEW_ALLOWED_KEYS[view]:
+        key = fallback_key
+    return f"`{key}` has an invalid type or value"
+
 
 _FILE_URL_RE = re.compile(r"(?i)file://[^\s,;\"'<>(){}\[\]]+")
 _ABSOLUTE_PATH_RE = re.compile(

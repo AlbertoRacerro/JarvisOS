@@ -554,6 +554,79 @@ def missing_final_answer(text: str | None) -> str | None:
     return None if _ANSWER_LINE.search(strip_empty_template(value)) else value
 
 
+def _tool_call_proposal(text: str) -> dict[str, Any] | None:
+    try:
+        value = json.loads(text)
+    except (ValueError, TypeError):
+        value = repair_proposal(text)
+    return value if isinstance(value, dict) and "tool_calls" in value else None
+
+
+_GEMMA_TOOL_CALL_MARKUP = re.compile(
+    r"<\|tool_call>call:([A-Za-z0-9_\-]+)\{.*?\}<tool_call\|>", re.S
+)
+_BARE_TOOL_CALL = re.compile(r"^\s*(?:call:)?([A-Za-z0-9_\-]+)\s*(?:\(|\{).*(?:\)|\})\s*$", re.S)
+
+
+def _tool_name_is_admitted(name: Any, admitted: set[str]) -> bool:
+    if not isinstance(name, str):
+        return False
+    if name in admitted or f"mcp__jarvis__{name}" in admitted:
+        return True
+    aliases = {
+        "paper_search": "mcp__jarvis__jarvis_paper_search",
+        "patent_read": "mcp__jarvis__jarvis_patent_read",
+        "browser_page_read": "mcp__jarvis__jarvis_browser_page_read",
+        "paper_pdf_read": "mcp__jarvis__jarvis_paper_pdf_read",
+        "turn_plan": "mcp__jarvis__jarvis_turn_plan",
+    }
+    return aliases.get(name) in admitted
+
+
+def _tool_call_syntax(text: str, *, admitted: set[str]) -> bool:
+    if not isinstance(text, str):
+        return False
+    proposal = _tool_call_proposal(text)
+    try:
+        direct = json.loads(text)
+    except (ValueError, TypeError):
+        direct = None
+    if isinstance(direct, dict) and "tool_calls" in direct:
+        return True
+    if proposal is not None:
+        calls = proposal.get("tool_calls")
+        if isinstance(calls, list) and any(
+            isinstance(call, dict) and _tool_name_is_admitted(call.get("name"), admitted) for call in calls
+        ):
+            return True
+    if any(_tool_name_is_admitted(name, admitted) for name in _GEMMA_TOOL_CALL_MARKUP.findall(text)):
+        return True
+    bare_call = _BARE_TOOL_CALL.fullmatch(text)
+    return bool(bare_call and _tool_name_is_admitted(bare_call.group(1), admitted))
+
+
+def _tool_calls_can_be_promoted(text: str, schema: dict[str, Any] | None) -> bool:
+    if schema is None:
+        return False
+    proposal = _tool_call_proposal(text)
+    if proposal is None or set(proposal) != {"tool_calls"}:
+        return False
+    calls = proposal["tool_calls"]
+    if not isinstance(calls, list) or not 1 <= len(calls) <= 4:
+        return False
+    try:
+        branches = schema["oneOf"][1]["properties"]["tool_calls"]["items"]["anyOf"]
+        admitted = {branch["properties"]["name"]["const"] for branch in branches}
+    except (KeyError, IndexError, TypeError):
+        return False
+    return all(
+        isinstance(call, dict)
+        and _tool_name_is_admitted(call.get("name"), admitted)
+        and isinstance(call.get("arguments"), dict)
+        for call in calls
+    )
+
+
 def compact_tool_schemas(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Remove descriptive prose only; keep every validation constraint."""
     def compact(value: Any, *, property_schema: bool = False) -> Any:
@@ -759,6 +832,7 @@ def run_governed_inference(
     on_guard: Callable[[str, bool | None], None] | None = None,
     max_continuations: int = 0,
     reasoning_effort: str | None = None,
+    allow_tool_call_finalization: bool = True,
 ) -> dict[str, Any]:
     if envelope.agent_session is None:
         return {"status": "refused"}
@@ -782,6 +856,8 @@ def run_governed_inference(
     current = envelope
     nudges = 0
     length_retries = 0
+    finalization_pass = False
+    finalization_used = False
     while True:
         runner_kwargs = run_ai_task_kwargs(current, structured_output_schema=structured_output_schema,
                                            temperature=temperature)
@@ -795,9 +871,52 @@ def run_governed_inference(
         if envelope.is_expired(datetime.now(UTC)) or (cancelled and envelope.cancellation_id and cancelled(envelope.cancellation_id)):
             return {"status": "cancelled"}
         if outcome.status != "success" or outcome.response is None:
+            if finalization_pass:
+                if on_guard:
+                    on_guard("finalization_failed", False)
+                return {"status": "failed", "error": "final_answer_finalization_failed",
+                        "_tool_call_finalization_used": finalization_used}
             break
         response_text = outcome.response.text
         finish = getattr(outcome.response, "finish_reason", None)
+        if finalization_pass:
+            if finish == "length" or not isinstance(response_text, str) or _tool_call_syntax(
+                response_text, admitted=set(HERMES_TOOL_ALLOWLIST)
+            ) or is_dead_turn(response_text):
+                if on_guard:
+                    on_guard("finalization_failed", False)
+                return {"status": "failed", "error": "final_answer_finalization_failed",
+                        "_tool_call_finalization_used": finalization_used}
+            break
+        active_tool_names = set(HERMES_TOOL_ALLOWLIST)
+        if structured_output_schema is not None:
+            try:
+                active_tool_names = {
+                    branch["properties"]["name"]["const"]
+                    for branch in structured_output_schema["oneOf"][1]["properties"]["tool_calls"]["items"]["anyOf"]
+                }
+            except (KeyError, IndexError, TypeError):
+                active_tool_names = set()
+        if _tool_call_syntax(response_text, admitted=active_tool_names) and not _tool_calls_can_be_promoted(
+            response_text, structured_output_schema
+        ):
+            if not allow_tool_call_finalization:
+                if on_guard:
+                    on_guard("finalization_failed", False)
+                return {"status": "failed", "error": "final_answer_finalization_failed",
+                        "_tool_call_finalization_used": finalization_used}
+            finalization_used = True
+            finalization_pass = True
+            if on_guard:
+                on_guard("forced_final", None)
+            structured_output_schema = None
+            offered = False
+            reasoning_phase = "final"
+            current = envelope.model_copy(update={
+                "prompt": f"{envelope.prompt}\n\nGive your final answer now. "
+                          "Use only results already obtained; do not make tool calls."
+            })
+            continue
         if finish == "length":
             try:
                 parsed = json.loads(response_text or "")
@@ -851,6 +970,8 @@ def run_governed_inference(
     if local and isinstance(final_text, str):
         final_text = strip_template_from_reply(final_text)
     result: dict[str, Any] = {"status": "success", "text": final_text}
+    if finalization_used:
+        result["_tool_call_finalization_used"] = True
     finish_reason = getattr(outcome.response, "finish_reason", None)
     if finish_reason is not None:
         result["finish_reason"] = finish_reason
@@ -1065,7 +1186,12 @@ def dispatch_tool(
     )
 
 
-def refusal_message(call: StructuredToolCall, error_code: str) -> str | None:
+def refusal_message(
+    call: StructuredToolCall,
+    error_code: str,
+    *,
+    turn_views: list[str] | tuple[str, ...] | None = None,
+) -> str | None:
     """Spec 374 item 2: a short, secret-free reason the model can act on; never ids, paths or argument values."""
     if error_code == "grant_expired":
         return "grant expired: answer with what you have"
@@ -1075,6 +1201,12 @@ def refusal_message(call: StructuredToolCall, error_code: str) -> str | None:
         from app.modules.agents.hermes.calc_run_tool import argument_problem
 
         return argument_problem(call.arguments)
+    if call.capability_id == "jarvis.knowledge_read" and error_code in {
+        "unknown_view", "invalid_arguments", "cross_workspace_denied",
+    }:
+        from app.modules.agents.hermes.knowledge_read_tool import knowledge_argument_problem
+
+        return knowledge_argument_problem(call.arguments, turn_views, error_code=error_code)
     return None
 
 
@@ -1245,6 +1377,8 @@ class HermesSupervisor:
         self.turn_tool_outputs: list[dict[str, Any]] = []
         self.active_turn_plan: dict[str, Any] = {"steps": [], "findings": []}
         self.active_turn_prompt: str = ""
+        self.active_knowledge_views: list[str] | None = None
+        self.turn_tool_call_finalization_used = False
         self.turn_nudged_triggers: set[str] = set()
         self.turn_fired_triggers: list[str] = []
         self.turn_solver_failures: dict[str, int] = {}
@@ -1467,6 +1601,11 @@ class HermesSupervisor:
                                                         preserve=self.bench_preserve_context)
 
             scope_frame_knowledge_views(frame, question=self.active_turn_prompt)
+            from app.modules.agents.hermes.knowledge_read_tool import scope_knowledge_views
+
+            self.active_knowledge_views = scope_knowledge_views(
+                _surface_from_allowed_tools(frame.get("allowed_tools")), self.active_turn_prompt
+            )
             tools = _admitted_tools(frame)
             step_size: dict[str, Any] | None = None
             if selected_route.startswith("local:"):
@@ -1537,7 +1676,10 @@ class HermesSupervisor:
                     on_guard=record_guard,
                     max_continuations=max(0, MAX_CONTINUATIONS - self.turn_continuations),
                     reasoning_effort="low" if self.turn_light else None,
+                    allow_tool_call_finalization=not self.turn_tool_call_finalization_used,
                 )
+                if result.pop("_tool_call_finalization_used", False):
+                    self.turn_tool_call_finalization_used = True
                 for index, outcome in enumerate(step_outcomes):
                     last = index == len(step_outcomes) - 1
                     kind_hint = None
@@ -1616,7 +1758,9 @@ class HermesSupervisor:
                                    turn_tool_outputs=self.turn_tool_outputs,
                                    trigger_codes=self.turn_fired_triggers)
             if result.error_code is not None:
-                refusal_note = refusal_message(call, result.error_code)
+                refusal_note = refusal_message(
+                    call, result.error_code, turn_views=self.active_knowledge_views
+                )
 
             from app.modules.consult.triggers import SOLVER_TOOL_NAMES, normalize_tool_name
             norm_tool = normalize_tool_name(tool_name)
@@ -1864,6 +2008,8 @@ class HermesSupervisor:
         self.turn_fired_triggers.clear()
         self.turn_solver_failures.clear()
         self.turn_step_count = 0
+        self.active_knowledge_views = None
+        self.turn_tool_call_finalization_used = False
         self.turn_sage_queued = False
         # Spec 375: a light turn on a local route offers no tools and asks for low reasoning effort.
         if self.turn_light:
@@ -1921,6 +2067,7 @@ class HermesSupervisor:
             self.active_role_route = None
             self.turn_light = False
             self.active_turn_prompt = ""
+            self.active_knowledge_views = None
             self.turn_nudged_triggers.clear()
             self.turn_fired_triggers.clear()
             self.turn_solver_failures.clear()
