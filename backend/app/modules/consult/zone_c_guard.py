@@ -110,6 +110,17 @@ def _strip_single_json_fence(raw: str) -> str:
     return stripped
 
 
+def url_decoded_variants(value: str) -> list[str]:
+    """Return the original and at most three successive URL decodings for guard checks."""
+    variants = [value]
+    for _ in range(3):
+        decoded = urllib.parse.unquote(variants[-1])
+        if decoded == variants[-1]:
+            break
+        variants.append(decoded)
+    return variants
+
+
 def _evaluate_stage1(text: str, target_url: str | None) -> tuple[bool, str, int | None]:
     """Stage 1: deterministic search guard check via scripts/search_guard.py."""
     try:
@@ -123,18 +134,10 @@ def _evaluate_stage1(text: str, target_url: str | None) -> tuple[bool, str, int 
 
     eval_targets: list[str] = []
     if target_url:
-        eval_targets.append(target_url)
-        # Unquote up to 3 times to inspect URL-encoded variants
-        decoded = target_url
-        for _ in range(3):
-            next_dec = urllib.parse.unquote(decoded)
-            if next_dec == decoded:
-                break
-            eval_targets.append(next_dec)
-            decoded = next_dec
+        eval_targets.extend(url_decoded_variants(target_url))
 
-    if text and text not in eval_targets:
-        eval_targets.append(text)
+    if text:
+        eval_targets.extend(candidate for candidate in url_decoded_variants(text) if candidate not in eval_targets)
 
     if target_url and text and text != target_url:
         eval_targets.append(f"{text} {target_url}")
