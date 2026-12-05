@@ -68,12 +68,28 @@ export type ControlRoomPlan =
   | Readonly<{ status: "invalid" }>
   | Readonly<{ status: "available"; goal: string; updated_at: string; steps: ControlRoomPlanStep[] }>;
 
+export type BenchFailureEntry = Readonly<{
+  failure_class: string;
+  task: string;
+  arm: string;
+  example: string;
+  proposed_fix: string;
+  verification_case: string;
+  status: "open" | "fixed_verified" | "wont_fix";
+  review_state: string;
+}>;
+
+export type BenchFailureRegister =
+  | Readonly<{ status: "absent" | "invalid" | "unavailable"; total: number; entries: BenchFailureEntry[] }>
+  | Readonly<{ status: "available"; total: number; entries: BenchFailureEntry[] }>;
+
 export type ControlRoom = Readonly<{
   repository: string;
   target_ref: string;
   observed_at: string;
   runtime: RuntimeTruth | null;
   plan?: ControlRoomPlan;
+  bench_failures: BenchFailureRegister;
   source: Readonly<{ git_ref: string; sha: string | null; status_path: string }>;
   recent_work: Readonly<{ status: "available" | "unavailable"; limit: number; items: ControlRoomRecentItem[] }>;
   upcoming: Readonly<{

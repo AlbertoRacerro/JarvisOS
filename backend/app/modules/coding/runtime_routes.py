@@ -27,6 +27,7 @@ from app.modules.coding.actions import (
     CodingInspectRequest,
     CodingSuggestModificationRequest,
 )
+from app.modules.coding.bench_failure_register import read_register_projection
 from app.modules.coding.capability_provenance import trace_capability
 from app.modules.coding.control_room import (
     PLAN_MAX_BYTES,
@@ -342,6 +343,9 @@ def control_room(
     else:
         plan, plan_warnings = plan_projection(plan_text, projection_service.registry)
     warnings.extend(plan_warnings)
+    bench_failures = read_register_projection(relay_monitor.control_root())
+    if bench_failures["status"] in {"invalid", "unavailable"}:
+        warnings.append(f"bench_failure_register_{bench_failures['status']}")
     runtime: dict[str, object] | None = None
     startup = getattr(request.app.state, "runtime_startup_snapshot", None)
     if isinstance(startup, RuntimeSnapshot):
@@ -364,6 +368,7 @@ def control_room(
         "target_ref": target_ref,
         "runtime": runtime,
         "plan": plan,
+        "bench_failures": bench_failures,
         **projection,
     }
 

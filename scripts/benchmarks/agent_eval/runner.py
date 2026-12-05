@@ -37,6 +37,25 @@ from scripts.benchmarks.agent_eval.reference_snapshot import (
     verify_snapshot,
 )
 
+_BACKEND_ROOT = Path(__file__).resolve().parents[3] / "backend"
+if str(_BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_ROOT))
+
+from app.modules.coding.bench_failure_register import (  # noqa: E402
+    default_control_root,
+    ingest_failed_repetitions,
+)
+
+
+def _register_failures(results: dict[str, Any], tasks_by_id: dict[str, dict[str, Any]]) -> None:
+    """A register problem must not cost the run: warn, keep the saved results, import them later."""
+    try:
+        ingest_failed_repetitions(results, control_root=default_control_root(), tasks_by_id=tasks_by_id)
+    except (OSError, ValueError) as exc:
+        print(f"WARNING: failure register not updated ({exc}); results.json is intact, "
+              "replay it with `agent_eval import-failures --results`", file=sys.stderr)
+
+
 TERMINAL_FLOW_STATES = frozenset(
     {"complete", "completed", "failed", "failed_terminal", "cancelled_terminal", "timed_out"}
 )
@@ -1019,11 +1038,19 @@ def run_eval(
             })
 
             task_results[task_id] = _task_entry(task_id, rep_results, category=category)
-            write_results(False)
+            saved = write_results(False)
+            if not rep_passed(rep_results[-1]):
+                _register_failures(saved, {task_id: task})
 
         task_results[task_id] = _task_entry(task_id, rep_results, category=category)
 
     result = write_results(True)
+    if any(
+        not rep_passed(rep)
+        for task_result in task_results.values()
+        for rep in task_result["repetitions"]
+    ):
+        _register_failures(result, {task["id"]: task for task in tasks})
     if snapshot_tmp is not None:
         snapshot_tmp.cleanup()
     return result
@@ -1674,6 +1701,12 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--resume", action="store_true",
                             help="Continue an unfinished run in --out (same label, task file, split and reps)")
 
+    import_parser = subparsers.add_parser(
+        "import-failures",
+        help="Import failed repetitions from a saved results.json into the control-area register",
+    )
+    import_parser.add_argument("--results", required=True, help="Path to a saved agent_eval results.json")
+
     # compare subcommand
     cmp_parser = subparsers.add_parser("compare", help="Compare candidate run against baseline")
     cmp_parser.add_argument("--baseline", required=True, help="Baseline run directory or results JSON")
@@ -1808,6 +1841,21 @@ def main(argv: list[str] | None = None) -> int:
             return code
         except (OSError, ValueError, KeyError, TypeError) as exc:
             print(f"Error comparing runs: {exc}", file=sys.stderr)
+            return 1
+
+    if args.subcommand == "import-failures":
+        if vault_guard.touches_vault(args.results, vault_guard.vault_root()):
+            print(vault_guard.REFUSED_MESSAGE, file=sys.stderr)
+            return vault_guard.REFUSED_EXIT
+        try:
+            results = json.loads(Path(args.results).read_text(encoding="utf-8"))
+            if not isinstance(results, dict):
+                raise TypeError("results.json must contain an object")
+            added = ingest_failed_repetitions(results, control_root=default_control_root())
+            print(f"Imported {added} new failure(s) into the control-area register.")
+            return 0
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            print(f"Error importing benchmark failures: {exc}", file=sys.stderr)
             return 1
 
     if args.subcommand == "parity":

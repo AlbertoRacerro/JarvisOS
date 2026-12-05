@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.modules.coding import control_room as cr
 from app.modules.coding import relay_monitor, runtime_routes
 from app.modules.coding import runtime_truth as rt
+from app.modules.coding.bench_failure_register import REGISTER_NAME, REGISTER_SCHEMA
 
 REPOSITORY = "AlbertoRacerro/JarvisOS"
 
@@ -294,6 +295,7 @@ def test_route_serves_valid_plan_joined_to_the_projection_registry(
     )
     body = _get(_client(monkeypatch, control, registry))
     assert body["plan"]["status"] == "available"
+    assert body["bench_failures"] == {"status": "absent", "total": 0, "entries": []}
     steps = body["plan"]["steps"]
     assert [s["title"] for s in steps] == ["Primo passo", "Secondo passo"]
     assert steps[0]["specs"][0]["title"] == "First Thing" and steps[0]["specs"][0]["status"] == "merged"
@@ -302,7 +304,8 @@ def test_route_serves_valid_plan_joined_to_the_projection_registry(
     assert body["recent_work"]["status"] == "available" and body["recent_work"]["items"][0]["pr_number"] == 1
     assert body["upcoming"]["authorized"][0]["spec_id"] == "002"
     assert set(body) == {
-        "repository", "target_ref", "runtime", "plan", "observed_at", "source", "recent_work", "upcoming", "warnings",
+        "repository", "target_ref", "runtime", "plan", "bench_failures", "observed_at", "source", "recent_work",
+        "upcoming", "warnings",
     }
 
 
@@ -381,6 +384,57 @@ def test_route_accepts_symlink_inside_the_control_root(
     body = _get(_client(monkeypatch, control, registry))
     assert body["plan"]["status"] == "available"
     assert body["warnings"] == []
+
+
+def test_route_projects_bounded_benchmark_failure_register(
+    monkeypatch: pytest.MonkeyPatch, control: Path, registry: dict[str, cr.RegistryRow]
+) -> None:
+    row = {
+        "id": "synthetic-id",
+        "failure_class": "wrong_arguments",
+        "task_id": "synthetic-task",
+        "arm": "synthetic-arm",
+        "example": "Synthetic answer only.",
+        "probable_cause": "Must not be exposed.",
+        "proposed_fix": "Synthetic proposed fix.",
+        "verification_case": "Synthetic verification variant.",
+        "status": "open",
+        "source": {"path": "/host/path/must-not-be-exposed"},
+        "review_state": "pending_review",
+    }
+    (control / REGISTER_NAME).write_text(
+        json.dumps({"schema": REGISTER_SCHEMA, "entries": [row]}),
+        encoding="utf-8",
+    )
+
+    body = _get(_client(monkeypatch, control, registry))
+    assert body["bench_failures"] == {
+        "status": "available",
+        "total": 1,
+        "entries": [
+            {
+                "failure_class": "wrong_arguments",
+                "task": "synthetic-task",
+                "arm": "synthetic-arm",
+                "example": "Synthetic answer only.",
+                "proposed_fix": "Synthetic proposed fix.",
+                "verification_case": "Synthetic verification variant.",
+                "status": "open",
+                "review_state": "pending_review",
+            }
+        ],
+    }
+    assert "Must not be exposed" not in json.dumps(body)
+    assert "/host/path" not in json.dumps(body)
+
+
+def test_route_reports_malformed_failure_register_without_breaking_control_room(
+    monkeypatch: pytest.MonkeyPatch, control: Path, registry: dict[str, cr.RegistryRow]
+) -> None:
+    (control / REGISTER_NAME).write_text("{invalid", encoding="utf-8")
+    body = _get(_client(monkeypatch, control, registry))
+    assert body["bench_failures"] == {"status": "invalid", "total": 0, "entries": []}
+    assert "bench_failure_register_invalid" in body["warnings"]
 
 
 def test_route_unreadable_plan_is_invalid(

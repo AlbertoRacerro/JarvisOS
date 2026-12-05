@@ -26,6 +26,7 @@ import {
   suggestCodingModification,
   type CodingActionResult,
   type CodingContextPreview,
+  type BenchFailureRegister,
   type ControlRoom,
   type ControlRoomPlan,
   type ControlRoomPlanStep,
@@ -611,6 +612,8 @@ function RepositorySurface({ workspaceId, jarvis }: Readonly<{ workspaceId: stri
 const WARNING_TEXT: Record<string, string> = {
   local_target_ref_differs_from_remote: "Recent work and Up next read the local copy of the target branch, which differs from the remote commit shown above. Fetch the repository to refresh it; this page never fetches.",
   plan_invalid: "The coordinator's plan file could not be read; Il percorso is hidden.",
+  bench_failure_register_invalid: "The benchmark failure register is malformed or contains an unsafe path; no entries are shown.",
+  bench_failure_register_unavailable: "The benchmark failure register could not be read; no entries are shown.",
   startup_snapshot_unavailable: "The process startup snapshot is unavailable, so runtime identity cannot be shown.",
   target_ref_invalid: "The target branch name is not a safe git ref."
 };
@@ -695,6 +698,19 @@ function UpcomingGroup({ label, note, items }: Readonly<{ label: string; note: s
   return <details className="coding-upcoming-group"><summary>{label} · {items.length}</summary><p className="coding-control-note">{note}</p><ol className="coding-work-list">{items.map((item) => <UpcomingRow key={item.spec_id} item={item} />)}</ol></details>;
 }
 
+function BenchFailures({ register }: Readonly<{ register: BenchFailureRegister | undefined }>) {
+  const status = register?.status ?? "unavailable";
+  return <section className="coding-control-section" aria-label="Benchmark failures">
+    <header><h3>Benchmark failures</h3><span>{register?.status === "available" ? `${register.total} recorded · showing ${register.entries.length}` : "Read-only control-area register"}</span></header>
+    {status === "absent" ? <p className="coding-control-note">No benchmark failures are registered.</p> :
+      register?.status !== "available" ? <p className="coding-control-empty" role="status">Benchmark failure register is {status}.</p> :
+        register.entries.length ? <details><summary>Show {register.entries.length} entries</summary><ol className="coding-bench-failures">{register.entries.map((entry, index) => <li key={`${entry.task}-${entry.arm}-${entry.failure_class}-${index}`}>
+          <strong>{humanize(entry.failure_class)} · {entry.task} · {entry.arm}</strong>
+          <dl><dt>Example</dt><dd>{entry.example || "No example"}</dd><dt>Proposed fix</dt><dd>{entry.proposed_fix || "Pending review"}</dd><dt>Verification case</dt><dd>{entry.verification_case || "Pending review"}</dd><dt>Status</dt><dd>{humanize(entry.status)}</dd><dt>Review</dt><dd>{humanize(entry.review_state)}</dd></dl>
+        </li>)}</ol></details> : <p className="coding-control-note">No benchmark failures are registered.</p>}
+  </section>;
+}
+
 function RuntimeSurface({ jarvis }: Readonly<{ jarvis?: ReactNode }>) {
   const [room, setRoom] = useState<ControlRoom | null>(null);
   const [prInput, setPrInput] = useState("");
@@ -764,6 +780,7 @@ function RuntimeSurface({ jarvis }: Readonly<{ jarvis?: ReactNode }>) {
       <LocalModelPanel />
       <div className="coding-relay-row"><RelayMonitorPanel /><ProviderQuotaPanel /></div>
       {room?.warnings.length ? <div className="final-fusion__context-note coding-control-warnings" role="status"><strong>Some evidence is incomplete</strong><ul>{room.warnings.map((code) => <li key={code}>{controlRoomWarning(code)}</li>)}</ul></div> : null}
+      <BenchFailures register={room?.bench_failures} />
       <section className="coding-control-section" aria-label="Recent work">
         <header><h3>Recent work</h3><span>Newest first · merged pull requests on {CODING_TARGET_REF}{sourceSha ? <> at <code>{sourceSha.slice(0, 12)}</code></> : null}</span></header>
         {recent?.status === "available" ? recent.items.length ? <ol className="coding-work-list">{recent.items.map((item) => <RecentWorkRow key={item.sha} item={item} />)}</ol> : <p className="coding-control-note">No merged pull requests are recorded on the target branch.</p> : <p className="coding-control-note">{loading ? "Reading merge history…" : "Merge history is unavailable."}</p>}

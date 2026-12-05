@@ -141,6 +141,11 @@
 .coding-control-section > header { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .coding-control-section > header h3 { margin: 0; font-size: 14px; font-weight: 600; }
 .coding-control-section > header span { color: var(--fusion-muted); font-size: 12px; }
+.coding-bench-failures { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.coding-bench-failures > li { padding: 10px 12px; border: 1px solid var(--fusion-line); border-radius: 5px; background: var(--fusion-panel); }
+.coding-bench-failures dl { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 4px 12px; margin: 8px 0 0; font-size: 12px; }
+.coding-bench-failures dt { color: var(--fusion-muted); }
+.coding-bench-failures dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .coding-work-list { margin: 0; padding: 0; list-style: none; border: 1px solid var(--fusion-line); border-radius: 5px; background: var(--fusion-panel); }
 .coding-work-list > li + li { border-top: 1px solid var(--fusion-line-soft); }
 .final-fusion__workbench[data-testid="coding-runtime-surface"] .coding-work-row { padding: 0; }

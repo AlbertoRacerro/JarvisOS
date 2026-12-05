@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Spec 335: real-Chromium walk of Coding → Runtime "Recent work" listing squash-merged pull requests.
 // Spec 336: the same walk proves "Up next" opens with Il percorso, the coordinator's plan in plain Italian.
+// Spec 425: and that "Benchmark failures" shows a synthetic registered failure without host paths.
 // Starts at `/` in a clean profile on an isolated data root and reads the repository's local target branch.
 //   (cd frontend && VITE_API_BASE_URL= npm run build)
 //   JARVISOS_PROOF_PYTHON=<backend venv python> node e2e/recent_work_walk.mjs <evidence-dir>
@@ -53,6 +54,23 @@ const plan = {
 };
 await writeFile(join(continuityDir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
 
+// Spec 425: one reviewed and one pending synthetic register row; the example carries a path the view must hide.
+const register = {
+  schema: "bench-failure-register-v1",
+  entries: [
+    { id: "synthetic-reviewed", failure_class: "invalid_tool_arguments_or_view", task: "synthetic-case-a", arm: "arm_b",
+      example: "Called the view without its required id.", probable_cause: "tool interface",
+      proposed_fix: "Say which argument the view needs.", verification_case: "synthetic-variant-a", status: "open",
+      source: "synthetic seeded review" },
+    { id: "synthetic-pending", failure_class: "numbers_not_from_tool", task: "synthetic-case-b", arm: "synthetic-arm",
+      example: "Used 0.25 from /home/synthetic/notes.txt instead of the tool value.", probable_cause: "Provisional class only.",
+      proposed_fix: "Pending coordinator review.", verification_case: "Pending coordinator review.", status: "open",
+      source: { run_label: "synthetic-arm", tasks_sha256: "0".repeat(64), task_id: "synthetic-case-b", repetition: 0 },
+      review_state: "pending_review" },
+  ],
+};
+await writeFile(join(continuityDir, "bench-failure-register.json"), `${JSON.stringify(register, null, 2)}\n`);
+
 const env = {
   ...process.env,
   PYTHONPATH: backend,
@@ -100,7 +118,7 @@ const server = spawn(python, ["-m", "uvicorn", "app.main:app", "--host", "127.0.
 });
 
 const summary = {
-  spec: "335, 336",
+  spec: "335, 336, 425",
   head,
   dirty,
   browser: null,
@@ -184,9 +202,23 @@ try {
   await shot("runtime-up-next-il-percorso");
   summary.steps.push({ step: "up_next_shows_il_percorso", status: "pass", titles, labels });
 
+  // 4. Spec 425: the read-only failure register panel lists both rows, hides host paths and shows review state.
+  const failures = page.getByRole("region", { name: "Benchmark failures" });
+  await failures.waitFor();
+  assert((await failures.innerText()).includes("2 recorded · showing 2"), "register count missing");
+  await failures.getByText("Show 2 entries", { exact: true }).click();
+  const failureText = await failures.innerText();
+  for (const expected of ["synthetic-case-a", "synthetic-case-b", "Say which argument the view needs.", "Pending Review", "Reviewed", "[path]"]) {
+    assert(failureText.includes(expected), `failure panel lacks ${JSON.stringify(expected)}: ${failureText}`);
+  }
+  assert(!failureText.includes("/home/"), "the failure panel shows a host path");
+  await failures.scrollIntoViewIfNeeded();
+  await shot("runtime-benchmark-failures");
+  summary.steps.push({ step: "benchmark_failures_panel", status: "pass" });
+
   assert(summary.console_errors.length === 0, `console errors: ${JSON.stringify(summary.console_errors)}`);
   assert(summary.page_errors.length === 0, `page errors: ${JSON.stringify(summary.page_errors)}`);
-  summary.passed = summary.steps.length === 3 && summary.steps.every((s) => s.status === "pass");
+  summary.passed = summary.steps.length === 4 && summary.steps.every((s) => s.status === "pass");
   await context.close();
 } finally {
   await browser?.close();
