@@ -1,6 +1,6 @@
 # 425 — BENCH-FAILURE-REGISTER-1
 
-Status: in_review
+Status: merged
 Depends on: 418, 422
 
 ## Goal

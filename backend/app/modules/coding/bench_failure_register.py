@@ -32,6 +32,8 @@ FAILURE_CLASSES = frozenset(
 _STATUSES = frozenset({"open", "fixed_verified", "wont_fix"})
 # Reviewed rows may name classes the provisional classifier does not produce.
 _CLASS_NAME = re.compile(r"[a-z][a-z0-9_]{0,79}")
+# runner.check_outcome's note for a check that needs a backend thread the run did not have.
+_UNEVALUABLE_CHECK = ": requires --data-root and a backend thread"
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _POSIX_PATH = re.compile(r"(?<![A-Za-z0-9])/(?:[^/\s]+/)*[^/\s]*")
 _WINDOWS_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/](?:[^\\/\s]+[\\/])*[^\\/\s]*")
@@ -153,6 +155,14 @@ def _clean_example(answer: object) -> str:
     return cleaned
 
 
+def _only_unevaluable_checks_failed(rep: Mapping[str, Any]) -> bool:
+    """A run without a backend (a reference arm) cannot evaluate tool checks; that alone is not a failure."""
+    notes = [str(note) for note in rep.get("check_notes") or [] if note]
+    total, passed = rep.get("checks_total"), rep.get("checks_passed")
+    return (bool(notes) and all(note.endswith(_UNEVALUABLE_CHECK) for note in notes)
+            and isinstance(total, int) and isinstance(passed, int) and passed + len(notes) == total)
+
+
 def _failure_id(label: str, tasks_sha256: str, task_id: str, repetition: int) -> str:
     identity = json.dumps(
         [label, tasks_sha256, task_id, repetition],
@@ -258,7 +268,7 @@ def ingest_failed_repetitions(
                 if rep["rep"] < 0:
                     raise RegisterDataError("results_invalid_repetition")
                 failure_class = classifier(rep, task=task)
-                if failure_class is None:
+                if failure_class is None or _only_unevaluable_checks_failed(rep):
                     continue
                 if not isinstance(failure_class, str) or failure_class not in FAILURE_CLASSES:
                     raise RegisterDataError("classifier_returned_unknown_failure_class")

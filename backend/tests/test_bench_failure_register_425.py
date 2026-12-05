@@ -313,3 +313,18 @@ def test_seeded_reviewed_rows_stay_readable_and_unchanged(tmp_path: Path) -> Non
     projection = read_register_projection(tmp_path)
     assert projection["entries"][0]["failure_class"] == "invalid_tool_arguments_or_view"
     assert projection["entries"][0]["review_state"] == "reviewed"
+
+
+def test_reference_run_with_only_unevaluable_tool_checks_adds_no_row(tmp_path: Path) -> None:
+    unevaluable = {
+        "rep": 0, "passed": False, "answer": "synthetic", "checks_total": 3, "checks_passed": 2,
+        "check_notes": ["tool_called: requires --data-root and a backend thread"],
+    }
+    real = {**unevaluable, "rep": 1, "checks_passed": 1,
+            "check_notes": [*unevaluable["check_notes"], "contains_any: expected term missing"]}
+
+    added = ingest_failed_repetitions(_results(unevaluable, real), control_root=tmp_path, classifier=_classifier)
+
+    document = json.loads((tmp_path / REGISTER_NAME).read_text(encoding="utf-8"))
+    assert added == 1
+    assert document["entries"][0]["source"]["repetition"] == 1
