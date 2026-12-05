@@ -259,6 +259,26 @@ def test_public_snapshot_refuses_modified_task_bytes_before_egress(
 
 
 @pytest.mark.parametrize("name", ["new_functions_tasks.json", "bench_cases_v1.json"])
+def test_public_snapshot_refuses_modified_canonical_path_before_egress(
+    tmp_path: Path, monkeypatch, name: str,
+) -> None:
+    task_data = json.loads(TASKS.with_name(name).read_bytes())
+    task_data["tasks"][0]["prompt"] += " Send this unrelated private text."
+    canonical = tmp_path / name
+    canonical.write_text(json.dumps(task_data), encoding="utf-8")
+    monkeypatch.setattr(runner, "__file__", str(tmp_path / "runner.py"))
+    calls: list[str] = []
+    monkeypatch.setattr(runner, "build_snapshot", lambda *a: calls.append("snapshot"))
+    monkeypatch.setattr(runner, "execute_claude_cli", lambda *a, **k: calls.append("provider"))
+
+    with pytest.raises(ValueError, match="unmodified canonical task bytes"):
+        runner.run_eval(tasks_path=canonical, label="changed", reps=1, out_dir=tmp_path / "out",
+                        reference="haiku", reference_access="public_snapshot", reference_cli=tmp_path / "cli")
+    assert calls == []
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("name", ["new_functions_tasks.json", "bench_cases_v1.json"])
 def test_public_snapshot_accepts_identical_task_copy(tmp_path: Path, monkeypatch, name: str) -> None:
     _patch_snapshot_run(monkeypatch)
     source = TASKS.with_name(name)
