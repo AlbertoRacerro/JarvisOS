@@ -3,7 +3,7 @@
 
 Stage 1 is the deterministic content score; stage 2 is a recorded reviewer grade that confirms or overrides it, with
 an invention rule. Everything is keyed by run label, so any number of runs (one included) can be exported and
-reviewed. Stdlib only. `runner.py` is imported lazily because it imports this module.
+reviewed. Report helpers use the standard library; `runner.py` is imported lazily for check execution.
 """
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ if str(_REPO_ROOT) not in sys.path:
 from scripts import vault_guard
 
 STANDARD_ID = "bench-standard-v1"
+SCORE_VERSION = "bench-score-v2-quantity"
 
 DOMAINS: tuple[str, ...] = (
     "calculation_process", "cfd", "cad", "fem", "optics_light", "biology", "materials", "economics",
@@ -124,6 +125,16 @@ def validate_case_sheet(task: dict[str, Any], *, required: bool) -> None:
                 raise fail("each rubric item needs a criterion and non-negative points")
         if abs(sum(float(i["points"]) for i in rubric) - max_points) > _EPS:
             raise fail(f"rubric points must sum to max_points ({max_points})")
+    for check in task.get("checks", []):
+        if not isinstance(check, dict) or check.get("kind") != "quantity":
+            continue
+        if not is_number(check.get("value")) or not _nonempty(check.get("unit")):
+            raise fail("quantity checks need a finite value and non-empty unit")
+        for tolerance in ("rel_tol", "abs_tol"):
+            if tolerance == "abs_tol" and tolerance not in check:
+                continue
+            if not is_number(check.get(tolerance)) or float(check[tolerance]) < 0:
+                raise fail(f"quantity check {tolerance} must be finite and non-negative")
 
 
 def validate_task_file(task_data: dict[str, Any]) -> bool:
@@ -213,6 +224,106 @@ def score_repetition_content(rep: dict[str, Any], task: dict[str, Any]) -> tuple
     outcomes = [runner.check_outcome(answer, check, None)[0] for check in content_checks]
     passed_count = sum(1 for ok in outcomes if ok)
     return (passed_count / len(content_checks)) * max_points, passed_count == len(content_checks)
+
+
+def rescore_saved_runs(tasks_path: Path | str, results_paths: list[Path | str]) -> dict[str, Any]:
+    """Read saved result files and report their scores under the current checker without writing inputs."""
+    task_bytes = Path(tasks_path).read_bytes()
+    task_data = json.loads(task_bytes.decode("utf-8"))
+    if not isinstance(task_data, dict) or not isinstance(task_data.get("tasks"), list):
+        raise ValueError("Tasks file must be a JSON object with a tasks list")
+    is_standard = validate_task_file(task_data)
+    task_sha256 = hashlib.sha256(task_bytes).hexdigest()
+    tasks_by_id = {task["id"]: task for task in task_data.get("tasks", []) if isinstance(task, dict) and "id" in task}
+    arms: list[dict[str, Any]] = []
+    labels: set[str] = set()
+
+    for results_path in results_paths:
+        results_file = Path(results_path)
+        run = json.loads(results_file.read_text(encoding="utf-8"))
+        if not isinstance(run, dict) or not isinstance(run.get("tasks"), dict):
+            raise ValueError(f"{results_file} must contain agent_eval results with a tasks object")
+        label = run.get("label")
+        if not isinstance(label, str) or not label:
+            label = results_file.parent.name if results_file.stem == "results" and results_file.parent.name else results_file.stem
+        if label in labels:
+            raise ValueError(f"Duplicate saved run label {label!r}")
+        labels.add(label)
+
+        changed: list[dict[str, Any]] = []
+        unscorable: list[str] = []
+        unmatched_task_ids: list[str] = []
+        total_points = 0.0
+        total_max_points = 0.0
+        scored_repetitions = 0
+        scored_tasks: set[str] = set()
+        repetition_count = 0
+        for task_id, entry in run["tasks"].items():
+            if not isinstance(entry, dict):
+                raise ValueError(f"Saved task {task_id} must be an object")
+            task = tasks_by_id.get(task_id)
+            if task is None:
+                unmatched_task_ids.append(task_id)
+                continue
+            repetitions = entry.get("repetitions", [])
+            if not isinstance(repetitions, list):
+                raise ValueError(f"Saved task {task_id} repetitions must be a list")
+            for position, repetition in enumerate(repetitions):
+                if not isinstance(repetition, dict):
+                    raise ValueError(f"Saved task {task_id} repetition {position} must be an object")
+                repetition_count += 1
+                score, passed = score_repetition_content(repetition, task)
+                repetition_id = f"{task_id}/rep-{rep_index(repetition, position)}"
+                if score is None or passed is None:
+                    unscorable.append(repetition_id)
+                    continue
+                scored_repetitions += 1
+                scored_tasks.add(task_id)
+                max_points = float(task.get("max_points", 2.0))
+                total_points += score
+                total_max_points += max_points
+                old_points = repetition.get("points")
+                old_passed = repetition.get("passed")
+                points_changed = is_number(old_points) and not math.isclose(
+                    float(old_points), score, rel_tol=0.0, abs_tol=1e-4
+                )
+                pass_changed = isinstance(old_passed, bool) and old_passed != passed
+                if points_changed or pass_changed:
+                    changed.append({
+                        "id": repetition_id,
+                        "previous_points": old_points if is_number(old_points) else None,
+                        "rescored_points": score,
+                        "previous_passed": old_passed if isinstance(old_passed, bool) else None,
+                        "rescored_passed": passed,
+                    })
+
+        recorded_sha = run.get("tasks_sha256")
+        arms.append({
+            "label": label,
+            "recorded_tasks_sha256": recorded_sha,
+            "task_hash_matches": recorded_sha == task_sha256 if isinstance(recorded_sha, str) else None,
+            "reference_access": run.get("reference_access"),
+            "access_condition": run.get("access_condition"),
+            "network_condition": run.get("network_condition"),
+            "web_condition": run.get("web_condition"),
+            "task_count": len(scored_tasks),
+            "repetition_count": repetition_count,
+            "scored_repetitions": scored_repetitions,
+            "unscorable_repetitions": unscorable,
+            "unmatched_task_ids": sorted(unmatched_task_ids),
+            "total_points": round(total_points, 8),
+            "total_max_points": round(total_max_points, 8),
+            "mean_points": round(total_points / scored_repetitions, 6) if scored_repetitions else None,
+            "score_fraction": total_points / total_max_points if total_max_points else None,
+            "changed_repetitions": changed,
+        })
+
+    return {
+        "score_version": SCORE_VERSION,
+        "standard": STANDARD_ID if is_standard else None,
+        "tasks_sha256": task_sha256,
+        "arms": arms,
+    }
 
 
 def content_summary(
