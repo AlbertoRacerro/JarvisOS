@@ -130,10 +130,21 @@ def test_nine_physical_check_pairs_use_quantity_checks() -> None:
     ("check", "answer"),
     [
         ({"kind": "quantity", "value": 1256.637, "unit": "mm^2", "rel_tol": 0.01}, "1256.637 mm²"),
+        ({"kind": "quantity", "value": 1256.637, "unit": "mm^2", "rel_tol": 0.01}, "**1256.637 mm²** is the area"),
+        ({"kind": "quantity", "value": 1256.637, "unit": "mm^2", "rel_tol": 0.01}, "**1256.637** mm²"),
         ({"kind": "quantity", "value": 0.678584, "unit": "m^3", "rel_tol": 0.01}, "0.678584 m³"),
+        ({"kind": "quantity", "value": 0.904779, "unit": "m^3", "rel_tol": 0.01}, r"$0.9048\,\mathrm{m}^3$"),
         (
             {"kind": "quantity", "value": 45.313, "unit": "W/m^2", "rel_tol": 0.01},
             "45.313 W/m²",
+        ),
+        (
+            {"kind": "quantity", "value": 45.313, "unit": "W/m^2", "rel_tol": 0.01},
+            "45.313 W·m⁻²",
+        ),
+        (
+            {"kind": "quantity", "value": 45.313, "unit": "W/m^2", "rel_tol": 0.01},
+            r"$45.313\ \mathrm{W}\cdot\mathrm{m}^{-2}$",
         ),
     ],
 )

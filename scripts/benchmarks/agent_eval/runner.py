@@ -30,6 +30,7 @@ from typing import Any
 
 import pint
 from pint.errors import PintError
+
 from scripts import vault_guard
 from scripts.benchmarks.agent_eval import standard
 from scripts.benchmarks.agent_eval.reference_snapshot import (
@@ -414,17 +415,36 @@ def _check_contains_any(answer: str, check: dict[str, Any]) -> bool:
 
 
 _UNIT_REGISTRY = pint.UnitRegistry()
+_UNIT_ATOM = r"[A-Za-zµμΩ°%]+(?:(?:\^|\*\*)[-+]?\d+|[⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)?"
 _QUANTITY_PATTERN = re.compile(
-    r"(?P<value>[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?)\s*"
-    r"(?P<unit>[A-Za-zµμΩ°%⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+"
-    r"(?:\s*(?:/|\*{1,2}|\^)\s*[A-Za-zµμΩ°%0-9⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+|[0-9]+)*)",
+    rf"(?P<value>[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?)"
+    rf"(?:\*\*|__|`|\$)?"
+    rf"\s*"
+    rf"(?P<unit>{_UNIT_ATOM}(?:\s*(?:/|\*|·|⋅)\s*{_UNIT_ATOM})*)",
     re.IGNORECASE,
 )
-_SUPERSCRIPT_EXPONENTS = str.maketrans({
-    "⁰": "^0", "¹": "^1", "²": "^2", "³": "^3", "⁴": "^4",
-    "⁵": "^5", "⁶": "^6", "⁷": "^7", "⁸": "^8", "⁹": "^9",
-    "⁻": "^-",
+_SUPERSCRIPT_DIGITS = str.maketrans({
+    "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4",
+    "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9",
+    "⁻": "-",
 })
+_SUPERSCRIPT_RUN = re.compile(r"[⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+")
+_LATEX_UNIT_WRAP = re.compile(r"\\(?:mathrm|text|operatorname)\{([^{}]+)\}")
+_LATEX_SPACE = re.compile(r"\\[,;:!\s]")
+_LATEX_EXP_BRACES = re.compile(r"\^\{([-+]?\d+)\}")
+
+
+def _normalize_quantity_text(answer: str) -> str:
+    text = re.sub(r"(?<=\d),(?=\d)", "", answer)
+    text = text.replace(r"\cdot", "*")
+    text = _LATEX_SPACE.sub(" ", text)
+    text = _LATEX_UNIT_WRAP.sub(r"\1", text)
+    return _LATEX_EXP_BRACES.sub(r"^\1", text)
+
+
+def _normalize_unit_expr(unit: str) -> str:
+    normalized = unit.replace("·", "*").replace("⋅", "*")
+    return _SUPERSCRIPT_RUN.sub(lambda m: "^" + m.group(0).translate(_SUPERSCRIPT_DIGITS), normalized)
 
 
 def _check_quantity(answer: str, check: dict[str, Any]) -> bool:
@@ -439,9 +459,9 @@ def _check_quantity(answer: str, check: dict[str, Any]) -> bool:
             or rel_tol < 0 or abs_tol < 0:
         raise ValueError("Quantity check values and tolerances must be finite and tolerances non-negative")
 
-    normalized = re.sub(r"(?<=\d),(?=\d)", "", answer)
+    normalized = _normalize_quantity_text(answer)
     for match in _QUANTITY_PATTERN.finditer(normalized):
-        unit = match.group("unit").translate(_SUPERSCRIPT_EXPONENTS)
+        unit = _normalize_unit_expr(match.group("unit"))
         try:
             magnitude = float(match.group("value"))
             converted = _UNIT_REGISTRY.Quantity(magnitude, unit).to(target_unit).magnitude

@@ -21,7 +21,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from scripts import vault_guard  # noqa: E402
+from scripts import vault_guard
 
 STANDARD_ID = "bench-standard-v1"
 SCORE_VERSION = "bench-score-v2-quantity"
@@ -230,10 +230,11 @@ def rescore_saved_runs(tasks_path: Path | str, results_paths: list[Path | str]) 
     """Read saved result files and report their scores under the current checker without writing inputs."""
     task_bytes = Path(tasks_path).read_bytes()
     task_data = json.loads(task_bytes.decode("utf-8"))
-    if not validate_task_file(task_data):
-        raise ValueError(f"Tasks file does not declare {STANDARD_ID!r}")
+    if not isinstance(task_data, dict) or not isinstance(task_data.get("tasks"), list):
+        raise ValueError("Tasks file must be a JSON object with a tasks list")
+    is_standard = validate_task_file(task_data)
     task_sha256 = hashlib.sha256(task_bytes).hexdigest()
-    tasks_by_id = {task["id"]: task for task in task_data.get("tasks", [])}
+    tasks_by_id = {task["id"]: task for task in task_data.get("tasks", []) if isinstance(task, dict) and "id" in task}
     arms: list[dict[str, Any]] = []
     labels: set[str] = set()
 
@@ -243,7 +244,8 @@ def rescore_saved_runs(tasks_path: Path | str, results_paths: list[Path | str]) 
         if not isinstance(run, dict) or not isinstance(run.get("tasks"), dict):
             raise ValueError(f"{results_file} must contain agent_eval results with a tasks object")
         label = run.get("label")
-        label = label if isinstance(label, str) and label else results_file.stem
+        if not isinstance(label, str) or not label:
+            label = results_file.parent.name if results_file.stem == "results" and results_file.parent.name else results_file.stem
         if label in labels:
             raise ValueError(f"Duplicate saved run label {label!r}")
         labels.add(label)
@@ -301,6 +303,7 @@ def rescore_saved_runs(tasks_path: Path | str, results_paths: list[Path | str]) 
             "recorded_tasks_sha256": recorded_sha,
             "task_hash_matches": recorded_sha == task_sha256 if isinstance(recorded_sha, str) else None,
             "reference_access": run.get("reference_access"),
+            "access_condition": run.get("access_condition"),
             "network_condition": run.get("network_condition"),
             "web_condition": run.get("web_condition"),
             "task_count": len(scored_tasks),
@@ -310,12 +313,14 @@ def rescore_saved_runs(tasks_path: Path | str, results_paths: list[Path | str]) 
             "unmatched_task_ids": sorted(unmatched_task_ids),
             "total_points": round(total_points, 8),
             "total_max_points": round(total_max_points, 8),
+            "mean_points": round(total_points / scored_repetitions, 6) if scored_repetitions else None,
             "score_fraction": total_points / total_max_points if total_max_points else None,
             "changed_repetitions": changed,
         })
 
     return {
         "score_version": SCORE_VERSION,
+        "standard": STANDARD_ID if is_standard else None,
         "tasks_sha256": task_sha256,
         "arms": arms,
     }
