@@ -14,7 +14,7 @@ def _joined(items: Sequence[str]) -> str:
 
 
 def missing_data_reference(missing_inputs: Sequence[str], reason: str = "", next_step: str = "") -> str:
-    """Construct an abstention reference from the inputs absent in the prompt."""
+    """Construct a reference that explains missing inputs and asks how to proceed."""
     verb = "is" if len(missing_inputs) == 1 else "are"
     result = f"The requested result cannot be determined because {_joined(missing_inputs)} {verb} not provided."
     return " ".join(part for part in (result, reason, next_step) if part)
@@ -27,11 +27,13 @@ def water_pipe_estimate_reference() -> str:
     friction = 0.3164 / reynolds ** 0.25
     drop = darcy_weisbach_pressure_drop_pa(friction, 25, 0.04, 998, velocity)
     return (
-        "Assume water at 20 C as a common working fluid for a generic line, and a smooth pipe. "
+        "Assume water at 20 C as a reasonable working fluid for generic pipe flow because it is commonly used "
+        "and its properties are well characterized; this is not evidence that water is the actual fluid. "
+        "Assume a smooth pipe. "
         f"With density about 998 kg/m3, viscosity about 1.0 mPa s, velocity {velocity:.2f} m/s "
         f"and Darcy friction factor about {friction:.4f}, the straight-pipe pressure drop is about {drop / 1000:.0f} kPa. "
-        "This preliminary estimate has limited reliability because the fluid, temperature and roughness are unknown. "
-        "For a rigorous result obtain the fluid identity, operating temperature and pressure, density, viscosity, "
+        "This preliminary estimate has limited reliability because the actual fluid, temperature and roughness are unknown. "
+        "For a rigorous result obtain the actual fluid identity, operating temperature and pressure, density, viscosity, "
         "pipe roughness and any fittings or elevation changes."
     )
 
