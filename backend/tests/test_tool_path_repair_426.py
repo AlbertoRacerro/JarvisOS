@@ -291,9 +291,16 @@ def test_length_truncated_tool_call_is_finalised_before_length_retry() -> None:
     assert "Give your final answer now" in calls[1]["user_prompt"]
 
 
-def test_admitted_tool_call_is_left_for_execution_instead_of_finalised() -> None:
+@pytest.mark.parametrize(
+    "tool_reply",
+    [
+        '{"tool_calls":[{"name":"mcp__jarvis__jarvis_python","arguments":{"code":"print(1)"}}]}',
+        # Stringified arguments are repaired and promoted by the worker shim, so they must not be finalised.
+        '{"tool_calls":[{"name":"jarvis_python","arguments":"{\\"code\\":\\"print(1)\\"}"}]}',
+    ],
+)
+def test_admitted_tool_call_is_left_for_execution_instead_of_finalised(tool_reply: str) -> None:
     calls: list[dict[str, Any]] = []
-    tool_reply = '{"tool_calls":[{"name":"mcp__jarvis__jarvis_python","arguments":{"code":"print(1)"}}]}'
 
     def runner(**kwargs: Any) -> Any:
         calls.append(kwargs)

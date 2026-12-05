@@ -35,6 +35,7 @@ from app.modules.agents.hermes.worker_shim import (
     STEP_CAP_MESSAGE,
     bench_intermediate_prose_enabled,
     bench_preserve_context_enabled,
+    completion_message,
     inject_saved_plan,
     repair_proposal,
     shrink_tool_history,
@@ -606,25 +607,15 @@ def _tool_call_syntax(text: str, *, admitted: set[str]) -> bool:
 
 
 def _tool_calls_can_be_promoted(text: str, schema: dict[str, Any] | None) -> bool:
+    """True when the worker shim's own `completion_message` would turn the text into admitted tool calls."""
     if schema is None:
-        return False
-    proposal = _tool_call_proposal(text)
-    if proposal is None or set(proposal) != {"tool_calls"}:
-        return False
-    calls = proposal["tool_calls"]
-    if not isinstance(calls, list) or not 1 <= len(calls) <= 4:
         return False
     try:
         branches = schema["oneOf"][1]["properties"]["tool_calls"]["items"]["anyOf"]
-        admitted = {branch["properties"]["name"]["const"] for branch in branches}
+        tools = [{"function": {"name": branch["properties"]["name"]["const"]}} for branch in branches]
     except (KeyError, IndexError, TypeError):
         return False
-    return all(
-        isinstance(call, dict)
-        and _tool_name_is_admitted(call.get("name"), admitted)
-        and isinstance(call.get("arguments"), dict)
-        for call in calls
-    )
+    return "tool_calls" in completion_message(text, tools)
 
 
 def compact_tool_schemas(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
