@@ -46,6 +46,34 @@ def test_snapshot_is_deterministic_and_holds_no_answers_or_host_paths(tmp_path: 
     assert prompt_ids and all(uid in text for uid in prompt_ids)  # ids the prompts name are not aliased
 
 
+def test_snapshot_contains_public_project_memory_for_bench_cases(tmp_path: Path) -> None:
+    _, body = _build(tmp_path, "bench")
+    views = json.loads(body)["views"]
+
+    def result(view_name: str, **arguments: str) -> dict:
+        matches = [entry for entry in views if entry["arguments"]["view"] == view_name
+                   and all(entry["arguments"].get(key) == value for key, value in arguments.items())]
+        assert len(matches) == 1 and matches[0]["error"] is None
+        return matches[0]["result"]
+
+    versions = result("design_versions")["design_versions"]
+    assert [(item["id"], item["active"]) for item in versions] == [
+        ("ver-v1", True), ("ver-v2", False), ("ver-v3", False),
+    ]
+    for target, expected in (("ver-v2", 0.45), ("ver-v3", 0.20)):
+        diff = result("version_diff", base_version_id="ver-v1", target_version_id=target)
+        velocity = [item for item in diff["unit_params_changed"] if item["param_key"] == "liquid_velocity"]
+        assert len(velocity) == 1
+        assert velocity[0]["base_value"] == 0.25
+        assert velocity[0]["target_value"] == expected
+
+    records = result("memory_records")["memory_records"]
+    assert any(item["status"] == "accepted" and item["title"] == "Pump discharge pressure cap"
+               and "5.5 bar" in item["summary"] for item in records)
+    assert all("supplier" not in item["summary"].lower() for item in records)
+    assert "wall thickness" not in body.decode().lower()
+
+
 def test_verify_snapshot_rejects_extra_entries_symlinks_and_changed_bytes(tmp_path: Path) -> None:
     directory = tmp_path / "snap"
     directory.mkdir()

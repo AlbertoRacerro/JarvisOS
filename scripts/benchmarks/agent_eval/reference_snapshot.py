@@ -64,9 +64,11 @@ def _view_arguments(seed: dict[str, Any]) -> list[dict[str, Any]]:
     ws = WORKSPACE_ID
     base = lambda view: {"view": view, "workspace_id": ws}  # noqa: E731
     return [
-        base("design_versions"), base("kpi_preferences"), base("version_pareto"),
+        base("design_versions"), {**base("memory_records"), "record_type": "decision"},
+        base("kpi_preferences"), base("version_pareto"),
         {**base("version_robustness"), "query": '{"metric": "volumetric_productivity"}'},
         {**base("version_diff"), "base_version_id": "ver-v1", "target_version_id": "ver-v2"},
+        {**base("version_diff"), "base_version_id": "ver-v1", "target_version_id": "ver-v3"},
         {**base("version_similarity"), "reference_version_id": "ver-v1", "candidate_version_id": "ver-v2"},
         {**base("evidence_distance"), "version_id": "ver-v1"},
         {**base("flowsheet_profiles"), "draft_id": seed["draft_id"], "job_id": seed["run_id"]},
