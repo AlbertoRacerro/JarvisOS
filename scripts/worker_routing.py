@@ -51,6 +51,14 @@ if "relay_argon" not in sys.modules:
     sys.modules["relay_argon"] = relay_argon
     _ARGON_SPEC.loader.exec_module(relay_argon)
 account_models = relay_argon.account_models
+_OPENCODE_SPEC = importlib.util.spec_from_file_location(
+    "routing_opencode_worker", Path(__file__).resolve().with_name("opencode_worker.py")
+)
+assert _OPENCODE_SPEC and _OPENCODE_SPEC.loader
+opencode_worker = sys.modules.get("routing_opencode_worker") or importlib.util.module_from_spec(_OPENCODE_SPEC)
+if "routing_opencode_worker" not in sys.modules:
+    sys.modules["routing_opencode_worker"] = opencode_worker
+    _OPENCODE_SPEC.loader.exec_module(opencode_worker)
 
 RESERVE = 0.05
 # Per-pool reserve. The Claude pool is also what the coordinator spends: if it is skipped the coordinator would do
@@ -410,6 +418,24 @@ def _http_post_json(url: str, headers: dict[str, str], payload: dict[str, Any], 
         return code, json.loads(response.read().decode("utf-8"))
 
 
+def _opencode_answered(stdout: str) -> bool:
+    """Only a JSON text part from `opencode run --format json` proves an answer."""
+    answered = False
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            return False
+        if not isinstance(event, dict):
+            return False
+        if event.get("type") == "error":
+            return False
+        part = event.get("part")
+        if event.get("type") == "text" and isinstance(part, dict) and part.get("type") == "text":
+            answered |= isinstance(part.get("text"), str) and bool(part["text"].strip())
+    return answered
+
+
 def probe_pool_model(
     entry: dict[str, Any],
     model_id: str,
@@ -419,6 +445,36 @@ def probe_pool_model(
     timeout: float = LIST_TIMEOUT,
 ) -> dict[str, Any]:
     now_str = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Zen's HTTP API rate-limits direct calls, so the real probe goes through the OpenCode CLI, the only supported
+    # client; an injected prober still takes the generic path below.
+    if entry.get("free_list") == "opencode_zen" and (prober or _default_prober) is None:
+        try:
+            cli_timeout = min(max(float(timeout), 1.0), 90.0)
+            with tempfile.TemporaryDirectory(prefix="worker-routing-zen-") as directory:
+                scratch = Path(directory)
+                opencode_worker.build_config(scratch, "opencode", "OpenCode Zen", None, model_id, probe=True)
+                env = opencode_worker.child_env(scratch, None)
+                binary = opencode_worker.opencode_binary()
+                sandbox = opencode_worker.probe_sandbox_argv(binary, scratch)
+                result = subprocess.run(
+                    sandbox + [binary, "run", "--standalone", "--model",
+                               f"{opencode_worker.ZEN_PROVIDER}/{model_id}", "--agent", "jarvis_probe",
+                               "--format", "json",
+                               "Reply with OK."],
+                    capture_output=True,
+                    text=True,
+                    cwd=scratch,
+                    timeout=cli_timeout,
+                    check=False,
+                    env=env,
+                )
+            answered = result.returncode == 0 and _opencode_answered(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError, opencode_worker.Refused):
+            answered = False
+        # An answer through the CLI counts as the 200 response the admission check requires.
+        return {"status": "ok" if answered else "error", "code": 200 if answered else None, "answered": answered,
+                "at": now_str}
+
     base_url = pool_base_url(entry)
     if not base_url:
         return {"status": "error", "code": None, "at": now_str}
