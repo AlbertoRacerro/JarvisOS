@@ -83,7 +83,7 @@ def test_ac1_sheldon_mode_devil_advocate_instruction() -> None:
 
     isaac_sheldon = get_role_instructions("isaac", sheldon_mode=True)
     assert SHELDON_INSTRUCTION_BLOCK in isaac_sheldon
-    assert "Devil's advocate mode (Sheldon)" in isaac_sheldon
+    assert "Devil's advocate (Sheldon)" in isaac_sheldon
 
     # Non-isaac roles do not include Sheldon block even if requested
     gregor_sheldon = get_role_instructions("gregor", sheldon_mode=True)
