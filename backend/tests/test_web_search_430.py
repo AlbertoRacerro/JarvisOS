@@ -53,18 +53,14 @@ def test_search_and_page_reader_selected_together(surface, question):
     assert len(tools) <= 7
     assert "mcp__jarvis__jarvis_web_search" in tools
     assert "mcp__jarvis__jarvis_browser_page_read" in tools
-    if surface == "bluecad":
-        assert {"mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run"} <= set(tools)
-    elif surface in {"process", "studio", "versions"}:
+    if surface in {"process", "bluecad", "studio", "versions"}:
         assert {f"mcp__jarvis__jarvis_{surface}_read", f"mcp__jarvis__jarvis_{surface}_act"} <= set(tools)
     assert "mcp__jarvis__jarvis_python" in tools
-    if surface != "bluecad":
-        assert {"mcp__jarvis__jarvis_knowledge_read", "mcp__jarvis__jarvis_turn_plan"} <= set(tools)
-    if surface in {"general", "none"} and "patent" in question:
+    if "patent" in question:
         assert "mcp__jarvis__jarvis_patent_read" in tools
-    if surface in {"general", "none"} and "papers" in question:
-        assert {"mcp__jarvis__jarvis_paper_search", "mcp__jarvis__jarvis_paper_pdf_read"} <= set(tools)
-    if surface in {"general", "none"} and "repository" in question:
+    if "papers" in question:
+        assert "mcp__jarvis__jarvis_paper_search" in tools
+    if "repository" in question:
         assert {"mcp__jarvis__jarvis_repo_read", "mcp__jarvis__jarvis_dev_read"} <= set(tools)
 
 
@@ -154,6 +150,17 @@ def test_blocked_query_never_reaches_fake_proxy(monkeypatch, reason):
     assert result.result["results"] == []
     assert "SI metre definition" not in result.result["reason"]
     assert not opener.requests
+
+
+def test_null_proxy_results_do_not_break_dispatch(monkeypatch):
+    monkeypatch.setattr(mcp_server, "evaluate_search_guard", lambda *_a, **_kw: (True, "ok"))
+    opener = _Opener(None)
+    call, grant = _call()
+    result = supervisor.dispatch_tool(call, live_grants={grant.grant_id: grant}, web_search_opener=opener)
+    assert result.status == "succeeded"
+    assert result.result["status"] == "unavailable"
+    assert result.result["results"] == []
+    assert "SI metre definition" not in str(result.result)
 
 
 def test_unsafe_returned_urls_are_dropped(monkeypatch):

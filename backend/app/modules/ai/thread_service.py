@@ -1152,30 +1152,24 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
     )
     if surface in {"process", "bluecad", "studio", "versions"}:
         names.extend([f"{surface}_read", f"{surface}_act"])
-    if surface == "bluecad" and not retrieval:
-        names.extend(["bench_read", "bench_run"])
     # A search result needs its page reader in the same model-visible turn.
     names.extend(["web_search", "browser_page_read"])
-    if surface != "bluecad" or retrieval:
-        names.append("knowledge_read")
-        # Record lookup takes precedence over planning; on CAD it takes the bench
-        # slots so structured knowledge views remain available alongside retrieval.
-        names.append("retrieval_query" if retrieval else "turn_plan")
-    slots = 7 - len(names)
-    if slots:
-        specialized: list[str] = []
-        if words & {"patent", "patents", "prior", "claims", "invention"}:
-            specialized.append("patent_read")
-        if words & {"code", "repo", "repository", "source", "file", "files", "python", "bug"}:
-            specialized.extend(["repo_read", "dev_read"])
-        if words & {"research", "paper", "papers", "literature", "study", "studies", "citation", "web"}:
-            specialized.extend(["paper_search", "paper_pdf_read"])
-        names.extend(specialized[:slots])
-        for name in ("paper_search",):
-            if len(names) == 7:
-                break
-            if name not in names:
-                names.append(name)
+    specialized: list[str] = []
+    if words & {"patent", "patents", "prior", "claims", "invention"}:
+        specialized.append("patent_read")
+    if words & {"code", "repo", "repository", "source", "file", "files", "python", "bug"}:
+        specialized.extend(["repo_read", "dev_read"])
+    if words & {"research", "paper", "papers", "literature", "study", "studies", "citation", "web"}:
+        specialized.extend(["paper_search", "paper_pdf_read"])
+    if retrieval:
+        names.extend(["retrieval_query", "knowledge_read"])
+    elif specialized:
+        names.extend(specialized)
+        names.extend(["knowledge_read", "turn_plan"])
+    elif surface == "bluecad":
+        names.extend(["bench_read", "bench_run"])
+    else:
+        names.extend(["knowledge_read", "turn_plan", "paper_search"])
     return [prefix + name for name in names[:7]]
 
 
