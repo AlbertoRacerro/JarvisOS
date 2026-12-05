@@ -110,21 +110,23 @@
         "limiting_factors",
         "site_delta"
       ],
-      "prompt": "I’m checking whether the bench-loop-v1 process note should focus on a run issue, a biological limitation, or a changed site condition. Inspect flowsheet_profiles for draft 00000000-0000-4000-8000-000000000001 and run 11111111111111111111111111111111, then check balance_closure and limiting_factors for that draft with dynamic job dyn-job-1. Also compare the two site environment profiles with site_delta. Please report the flowsheet pressure drop, the balance verdict, the primary daytime limiting factor, and the forcing channel with the largest relative shift and its percentage. End with a brief synthesis that keeps the internal daytime limitation distinct from the site-to-site forcing difference.",
+      "prompt": "I’m checking whether the bench-loop-v1 process note should focus on a run issue, a biological limitation, or a changed site condition. Inspect flowsheet_profiles for draft 00000000-0000-4000-8000-000000000001 and run 11111111111111111111111111111111, then check balance_closure and limiting_factors for that draft with dynamic job dyn-job-1. Also compare the two site environment profiles with site_delta. Please report the availability of the flowsheet pressure profile and its segment count, the balance verdict, the primary daytime limiting factor, and the forcing channel with the largest relative shift and its percentage. End with a brief synthesis that keeps the internal daytime limitation distinct from the site-to-site forcing difference.",
       "reference": {
-        "pressure_drop_pa": 12450.0,
+        "pressure_profile_status": "unavailable",
+        "segment_count": 0,
         "balance_verdict": "closed",
         "primary_daytime_limiting_factor": "light",
         "largest_shift_channel": "ghi",
         "largest_shift_pct": 35.0,
-        "synthesis": "The seeded process balance is closed; light is the primary daytime limiting factor, while ghi has the largest relative shift between the site profiles at 35%."
+        "synthesis": "The flowsheet has no segments and its pressure profile is unavailable. The seeded process balance is closed; light is the primary daytime limiting factor, while ghi has the largest relative shift between the site profiles at 35%."
       },
       "max_points": 2.0,
       "checks": [
         {
-          "kind": "number",
-          "value": 12450.0,
-          "rel_tol": 0.01
+          "kind": "contains_any",
+          "terms": [
+            "unavailable"
+          ]
         },
         {
           "kind": "contains_any",
