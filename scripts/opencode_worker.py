@@ -278,9 +278,7 @@ def child_env(scratch: Path, key: str | None) -> dict[str, str]:
 
 
 def sandbox_argv(binary: str, worktree: Path, scratch: Path) -> list[str]:
-    """bubblewrap around the child: the user's home, /tmp and /mnt (Windows drives) are empty tmpfs, so the control
-    directory, private repositories, packs, keys and credentials are not on the child's filesystem at all. Only the
-    worktree and the scratch home are writable; the OpenCode package and this repository's git dir are read-only."""
+    """Expose only runtime files, the public worktree, Git metadata and scratch to the child."""
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise Refused("sandbox_missing", "bubblewrap (bwrap) is required")
@@ -292,10 +290,14 @@ def sandbox_argv(binary: str, worktree: Path, scratch: Path) -> list[str]:
             package.is_relative_to(home) and not _is_opencode_package(package)):
         # A loose binary under the home would bind back a whole private subtree.
         raise Refused("package_unrecognised", str(package))
-    argv = [bwrap, "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-            "--tmpfs", str(Path.home()), "--tmpfs", "/tmp", "--tmpfs", "/mnt"]
-    if Path("/mnt/wsl").is_dir():  # WSL keeps resolv.conf here
-        argv += ["--ro-bind", "/mnt/wsl", "/mnt/wsl"]
+    # OpenCode's grep/glob permissions match patterns, not search paths. A read-only bind of
+    # the host root would still let those tools disclose non-home host files to the provider.
+    argv = [bwrap, "--die-with-parent", "--unshare-pid", "--tmpfs", "/",
+            "--dev", "/dev", "--proc", "/proc", "--ro-bind", "/usr", "/usr"]
+    for path in ("/lib", "/lib64", "/bin", "/sbin", "/etc/ssl/certs", "/etc/pki/tls/certs",
+                 "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"):
+        if Path(path).exists():
+            argv += ["--ro-bind", path, path]
     argv += ["--ro-bind", str(package), str(package), "--ro-bind", str(common), str(common),
              "--ro-bind", str(own_git_dir), str(own_git_dir), "--bind", str(scratch), str(scratch), "--bind", str(worktree.resolve()), str(worktree.resolve()),
              "--chdir", str(worktree.resolve()), "--"]

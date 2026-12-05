@@ -274,7 +274,7 @@ def test_unreadable_key_fails_closed(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     assert result["status"] == "refused" and result["reason"] == "key_unreadable"
 
 
-def test_sandbox_hides_home_tmp_and_windows_drives(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+def test_sandbox_exposes_only_runtime_and_worktree(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
                                                    linked_worktree: Path) -> None:
     monkeypatch.setattr(ow.shutil, "which", lambda name: None)
     with pytest.raises(ow.Refused) as missing:
@@ -283,8 +283,11 @@ def test_sandbox_hides_home_tmp_and_windows_drives(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(ow.shutil, "which", lambda name: "/usr/bin/bwrap")
     argv = ow.sandbox_argv("/usr/bin/true", linked_worktree, tmp_path)
     pairs = list(zip(argv, argv[1:], strict=False))
-    for hidden in (str(Path.home()), "/tmp", "/mnt"):
-        assert ("--tmpfs", hidden) in pairs
+    assert ("--tmpfs", "/") in pairs
+    assert ("--ro-bind", "/") not in pairs
+    assert ("--ro-bind", "/usr") in pairs
+    assert ("--ro-bind", "/etc") not in pairs
+    assert ("--ro-bind", "/var") not in pairs
     assert ("--bind", str(linked_worktree.resolve())) in pairs
     git_dir = subprocess.run(["git", "-C", str(linked_worktree), "rev-parse", "--path-format=absolute", "--git-dir"],
                              capture_output=True, text=True, check=True).stdout.strip()
@@ -295,7 +298,7 @@ def test_sandbox_hides_home_tmp_and_windows_drives(monkeypatch: pytest.MonkeyPat
     with pytest.raises(ow.Refused) as loose_refusal:
         ow.sandbox_argv(str(loose), linked_worktree, tmp_path)
     assert loose_refusal.value.reason == "package_unrecognised"
-    assert argv.index("--tmpfs") < argv.index("--bind")  # writable binds are mounted over the hidden trees
+    assert argv.index("--tmpfs") < argv.index("--bind")  # writable binds are mounted over the empty root
 
 
 def _bwrap_runs() -> bool:
@@ -316,6 +319,8 @@ def test_sandbox_child_cannot_see_home(tmp_path: Path, linked_worktree: Path) ->
         listed = subprocess.run([*argv, "ls", "-a", str(home)], capture_output=True, text=True, check=False)
         assert listed.returncode == 0
         assert not set(listed.stdout.split()) & {p.name for p in private}
+        host_file = subprocess.run([*argv, "test", "-e", "/etc/hostname"], capture_output=True, check=False)
+        assert host_file.returncode == 1
     finally:
         ow.shutil.rmtree(scratch, ignore_errors=True)
 
