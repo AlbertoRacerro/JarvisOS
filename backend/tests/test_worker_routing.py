@@ -1426,7 +1426,8 @@ def test_zen_probe_uses_standalone_cli_with_shared_config_and_timeout(
     argv = call["argv"]
     assert argv[0] == "/usr/bin/bwrap"
     assert argv[argv.index("--") + 1:] == [str(binary), "run", "--standalone", "--model",
-                                           "opencode/deepseek-v4.1-flash-free", "--format", "json", "--auto",
+                                           "opencode/deepseek-v4.1-flash-free", "--agent", "jarvis_probe",
+                                           "--format", "json",
                                            "Reply with OK."]
     mounts = list(zip(argv, argv[1:], argv[2:], strict=False))
     assert ("--tmpfs", "/") in list(zip(argv, argv[1:], strict=False))
@@ -1440,6 +1441,9 @@ def test_zen_probe_uses_standalone_cli_with_shared_config_and_timeout(
     assert call["config"]["provider"] == {
         "opencode": {"models": {"deepseek-v4.1-flash-free": {"name": "deepseek-v4.1-flash-free"}}}
     }
+    assert call["config"]["permissions"] == [
+        {"action": "*", "resource": "*", "effect": "deny"}]
+    assert call["config"]["agents"]["jarvis_probe"]["permissions"] == []
 
 
 def test_zen_probe_prober_hook_and_empty_cli_output(monkeypatch: pytest.MonkeyPatch) -> None:

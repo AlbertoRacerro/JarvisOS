@@ -452,13 +452,14 @@ def probe_pool_model(
             cli_timeout = min(max(float(timeout), 1.0), 90.0)
             with tempfile.TemporaryDirectory(prefix="worker-routing-zen-") as directory:
                 scratch = Path(directory)
-                opencode_worker.build_config(scratch, "opencode", "OpenCode Zen", None, model_id)
+                opencode_worker.build_config(scratch, "opencode", "OpenCode Zen", None, model_id, probe=True)
                 env = opencode_worker.child_env(scratch, None)
                 binary = opencode_worker.opencode_binary()
                 sandbox = opencode_worker.probe_sandbox_argv(binary, scratch)
                 result = subprocess.run(
                     sandbox + [binary, "run", "--standalone", "--model",
-                               f"{opencode_worker.ZEN_PROVIDER}/{model_id}", "--format", "json", "--auto",
+                               f"{opencode_worker.ZEN_PROVIDER}/{model_id}", "--agent", "jarvis_probe",
+                               "--format", "json",
                                "Reply with OK."],
                     capture_output=True,
                     text=True,

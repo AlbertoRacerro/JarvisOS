@@ -213,6 +213,11 @@ def check_worktree(worktree: Path) -> tuple[str, list[str]]:
         raise Refused("worktree_missing")
     if not (worktree / ".git").is_file():
         raise Refused("not_linked_worktree")
+    # V2 appends project rules after global rules. A project config could allow
+    # shell or network tools again, so do not run with one in the worktree.
+    if any((worktree / name).exists() or (worktree / name).is_symlink()
+           for name in ("opencode.json", "opencode.jsonc", ".opencode")):
+        raise Refused("project_config_present")
     common = git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
     git_dir = git(worktree, "rev-parse", "--path-format=absolute", "--git-dir").strip()
     if not common or common == git_dir:
@@ -336,17 +341,29 @@ def opencode_binary() -> str:
     return str(Path(found).resolve())  # the sandbox binds the package, not the launcher symlink
 
 
-def build_config(scratch: Path, name: str, provider: str, base_url: str | None, model: str) -> Path:
-    """OpenCode 2.x config with only this provider, declaring Zen models beyond the CLI's built-in catalog.
-    `--auto` approves every permission not explicitly denied, so files outside the worktree, web fetches and session
-    sharing are denied here."""
+def build_config(scratch: Path, name: str, provider: str, base_url: str | None, model: str,
+                 *, probe: bool = False) -> Path:
+    """OpenCode V2 config. The probe needs no tools; workers need only repository file tools."""
     config_dir = scratch / "xdg-config" / "opencode"
     config_dir.mkdir(parents=True, exist_ok=True)
+    agent = "jarvis_probe" if probe else "jarvis_worker"
+    permissions = [] if probe else [
+        *(
+            {"action": action, "resource": "*", "effect": "allow"}
+            for action in ("read", "grep", "glob", "edit")
+        ),
+        *(
+            {"action": "edit", "resource": path, "effect": "deny"}
+            for path in ("opencode.json", "opencode.jsonc", ".opencode/*")
+        ),
+    ]
     document: dict[str, Any] = {
         "$schema": "https://opencode.ai/config.json",
         "autoupdate": False,
         "share": "disabled",
-        "permission": {"external_directory": "deny", "webfetch": "deny"},
+        "default_agent": agent,
+        "permissions": [{"action": "*", "resource": "*", "effect": "deny"}],
+        "agents": {agent: {"mode": "primary", "permissions": permissions}},
     }
     if base_url is not None:
         document["provider"] = {
@@ -590,7 +607,7 @@ def execute_run(args: argparse.Namespace,
         # --standalone: a private server in this environment, never the user's background service.
         model_ref = f"{ZEN_PROVIDER}/{model}" if free_list == ZEN else f"{re_safe(args.pool)}/{model}"
         argv = sandbox + [binary, "run", "--standalone", "--print-logs", "--log-level", "info",
-                          "--model", model_ref, "--format", "json", "--auto", task]
+                          "--model", model_ref, "--agent", "jarvis_worker", "--format", "json", task]
         result["model"] = model
         proc_started = datetime.now(UTC)
         sleep_fn = sleep or time.sleep
