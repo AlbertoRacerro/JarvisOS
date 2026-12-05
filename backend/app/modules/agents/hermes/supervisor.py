@@ -2076,7 +2076,7 @@ class HermesSupervisor:
         self.turn_continuations = 0
         self.turn_tool_outputs.clear()
         self.active_turn_plan = {"steps": [], "findings": []}
-        self.active_turn_prompt = ""
+        self.active_turn_prompt = prompt
         self.turn_nudged_triggers.clear()
         self.turn_fired_triggers.clear()
         self.turn_solver_failures.clear()
@@ -2095,7 +2095,6 @@ class HermesSupervisor:
             self.turn_evidence_ledger = []
             self.turn_tool_outcomes = []
         prompt = _assemble_turn_prompt(prompt, context_blocks or [], include_rules=False)
-        self.active_turn_prompt = prompt
         with self.evidence_lock:
             self.turn_evidence_ledger = extract_prompt_numeric_evidence(prompt)
         from app.modules.agents.hermes.roles import get_role_instructions
