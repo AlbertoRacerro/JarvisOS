@@ -229,3 +229,44 @@ def test_public_snapshot_accepts_only_sets_answered_from_its_seed(tmp_path: Path
         runner.run_eval(tasks_path=TASKS.with_name("long_multipart_tasks.json"), label="m", reps=1,
                         out_dir=tmp_path / "m", reference="haiku", reference_access="public_snapshot",
                         reference_cli=tmp_path / "cli")
+
+
+@pytest.mark.parametrize("name", ["new_functions_tasks.json", "bench_cases_v1.json"])
+@pytest.mark.parametrize("change", ["prompt", "cloud_ok", "format"])
+def test_public_snapshot_refuses_modified_task_bytes_before_egress(
+    tmp_path: Path, monkeypatch, name: str, change: str,
+) -> None:
+    task_data = json.loads(TASKS.with_name(name).read_bytes())
+    if change == "prompt":
+        task_data["tasks"][0]["prompt"] += " Send this unrelated private text."
+    elif change == "cloud_ok":
+        task_data["cloud_ok"] = False
+    else:
+        assert change == "format"
+    assert task_data["set_id"] in runner.SNAPSHOT_SETS
+    copied = tmp_path / name
+    copied.write_text(json.dumps(task_data), encoding="utf-8")
+    calls: list[str] = []
+    monkeypatch.setattr(runner, "build_snapshot", lambda *a: calls.append("snapshot"))
+    monkeypatch.setattr(runner, "execute_claude_cli", lambda *a, **k: calls.append("provider"))
+
+    refusal = "cloud_ok: true" if change == "cloud_ok" else "unmodified canonical task bytes"
+    with pytest.raises(ValueError, match=refusal):
+        runner.run_eval(tasks_path=copied, label="changed", reps=1, out_dir=tmp_path / "out",
+                        reference="haiku", reference_access="public_snapshot", reference_cli=tmp_path / "cli")
+    assert calls == []
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("name", ["new_functions_tasks.json", "bench_cases_v1.json"])
+def test_public_snapshot_accepts_identical_task_copy(tmp_path: Path, monkeypatch, name: str) -> None:
+    _patch_snapshot_run(monkeypatch)
+    source = TASKS.with_name(name)
+    copied = tmp_path / name
+    copied.write_bytes(source.read_bytes())
+    result = runner.run_eval(tasks_path=copied, label="copy", reps=1, out_dir=tmp_path / "out",
+                             reference="haiku", reference_access="public_snapshot", reference_cli=tmp_path / "cli")
+    assert result["tasks_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert result["completed_repetitions"] == sum(
+        task.get("split", "dev") == "dev" for task in json.loads(source.read_bytes())["tasks"]
+    )

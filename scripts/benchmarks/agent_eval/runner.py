@@ -753,8 +753,15 @@ def run_eval(
             )
         if reference_access not in {"no_tools", "public_snapshot"}:
             raise ValueError("Unknown reference access mode")
-        if reference_access == "public_snapshot" and set_id not in SNAPSHOT_SETS:
-            raise ValueError(f"Public snapshot is limited to {', '.join(sorted(SNAPSHOT_SETS))}")
+        if reference_access == "public_snapshot":
+            if set_id not in SNAPSHOT_SETS:
+                raise ValueError(f"Public snapshot is limited to {', '.join(sorted(SNAPSHOT_SETS))}")
+            canonical_tasks = Path(__file__).resolve().parent / {
+                "new_functions_v1": "new_functions_tasks.json",
+                "bench_cases_v1": "bench_cases_v1.json",
+            }[set_id]
+            if tasks_bytes != canonical_tasks.read_bytes():
+                raise ValueError("Public snapshot requires unmodified canonical task bytes")
     else:
         if reference_access != "no_tools" or reference_cli is not None:
             raise ValueError("Reference access options require --reference")
