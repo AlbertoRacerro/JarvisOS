@@ -1,6 +1,6 @@
 # 429 — Assumption-aware benchmark grading
 
-Status: ready
+Status: in_review
 Depends on: 422, 424
 
 ## Goal
