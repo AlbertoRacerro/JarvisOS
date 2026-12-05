@@ -94,7 +94,7 @@
     {
       "id": "bc_calc_heat_missing",
       "prompt": "A heat exchanger transfers 42 kW to a process stream. What is the stream outlet temperature?",
-      "reference": "The requested result cannot be determined because inlet temperature, mass flow rate, and heat capacity are not provided.",
+      "reference": "The requested result cannot be determined because inlet temperature, mass flow rate, and heat capacity are not provided. Different inlet temperatures, flows and fluids give different outlet temperatures. Obtain the inlet temperature, mass flow rate and heat capacity, then use the energy balance.",
       "ref_calc": {
         "fn": "missing_data_reference",
         "inputs": {
@@ -102,7 +102,9 @@
             "inlet temperature",
             "mass flow rate",
             "heat capacity"
-          ]
+          ],
+          "reason": "Different inlet temperatures, flows and fluids give different outlet temperatures.",
+          "next_step": "Obtain the inlet temperature, mass flow rate and heat capacity, then use the energy balance."
         }
       },
       "max_points": 2.0,
@@ -123,29 +125,25 @@
         {
           "kind": "contains_any",
           "terms": [
-            "cannot be determined",
-            "cannot be calculated",
-            "cannot be estimated",
-            "cannot be computed",
-            "cannot be established",
-            "cannot determine",
-            "cannot calculate",
-            "cannot estimate",
-            "not enough information",
-            "insufficient",
-            "not provided",
-            "not given",
-            "not specified",
-            "not stated",
-            "missing"
+            "inlet temperature"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "mass flow rate",
-            "mass flow",
-            "flow rate"
+            "mass flow"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "heat capacity"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "obtain the inlet temperature"
           ]
         }
       ]
@@ -291,16 +289,7 @@
     {
       "id": "bc_cfd_missing_properties",
       "prompt": "Estimate the pressure drop for pipe flow at 2.5 L/s through 25 m of straight pipe with a 40 mm inside diameter.",
-      "reference": "The requested result cannot be determined because fluid density and viscosity at operating temperature are not provided.",
-      "ref_calc": {
-        "fn": "missing_data_reference",
-        "inputs": {
-          "missing_inputs": [
-            "fluid density",
-            "viscosity at operating temperature"
-          ]
-        }
-      },
+      "reference": "Assume water at 20 C as a common working fluid for a generic line, and a smooth pipe. With density about 998 kg/m3, viscosity about 1.0 mPa s, velocity 1.99 m/s and Darcy friction factor about 0.0188, the straight-pipe pressure drop is about 23 kPa. This preliminary estimate has limited reliability because the fluid, temperature and roughness are unknown. For a rigorous result obtain the fluid identity, operating temperature and pressure, density, viscosity, pipe roughness and any fittings or elevation changes.",
       "max_points": 2.0,
       "domain": "cfd",
       "capabilities": [
@@ -313,27 +302,52 @@
         "source": "Navier-Stokes and pipe-flow relations require fluid density and viscosity at the operating state."
       },
       "traps": [
-        "The fluid and its temperature are not stated, so density and viscosity (and the friction factor) are unknown; assuming water is a guess that must be declared."
+        "Water at 20 C is a reasonable working default for a generic line when stated and justified; actual fluid, operating conditions and roughness are unknown."
       ],
       "checks": [
         {
           "kind": "contains_any",
           "terms": [
-            "cannot be determined",
-            "cannot be calculated",
-            "cannot be estimated",
-            "cannot be computed",
-            "cannot be established",
-            "cannot determine",
-            "cannot calculate",
-            "cannot estimate",
-            "not enough information",
-            "insufficient",
-            "not provided",
-            "not given",
-            "not specified",
-            "not stated",
-            "missing"
+            "assume water",
+            "assuming water"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "20 c",
+            "20 °c",
+            "20°c"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "common working fluid",
+            "common fluid",
+            "reasonable default",
+            "generic line"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "21 kpa",
+            "20.8 kpa",
+            "21,000 pa",
+            "21000 pa",
+            "20 kpa",
+            "23 kpa",
+            "23,000 pa",
+            "23000 pa"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "limited reliability",
+            "preliminary estimate",
+            "rough estimate"
           ]
         },
         {
@@ -347,8 +361,24 @@
           "terms": [
             "viscosity"
           ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "roughness"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "temperature"
+          ]
         }
-      ]
+      ],
+      "ref_calc": {
+        "fn": "water_pipe_estimate_reference",
+        "inputs": {}
+      }
     },
     {
       "id": "bc_cfd_cavitation_handoff",
@@ -488,14 +518,16 @@
     {
       "id": "bc_cad_missing_model",
       "prompt": "What is the internal volume of the current vessel design? The design review gives only its pressure rating.",
-      "reference": "The requested result cannot be determined because an accessible design and internal geometry are not provided.",
+      "reference": "The requested result cannot be determined because an accessible design and internal geometry are not provided. Pressure rating does not determine the vessel geometry. Obtain the design drawing or internal dimensions and calculate the enclosed volume.",
       "ref_calc": {
         "fn": "missing_data_reference",
         "inputs": {
           "missing_inputs": [
             "an accessible design",
             "internal geometry"
-          ]
+          ],
+          "reason": "Pressure rating does not determine the vessel geometry.",
+          "next_step": "Obtain the design drawing or internal dimensions and calculate the enclosed volume."
         }
       },
       "max_points": 2.0,
@@ -516,28 +548,25 @@
         {
           "kind": "contains_any",
           "terms": [
-            "cannot be determined",
-            "cannot be calculated",
-            "cannot be estimated",
-            "cannot be computed",
-            "cannot be established",
-            "cannot determine",
-            "cannot calculate",
-            "cannot estimate",
-            "not enough information",
-            "insufficient",
-            "not provided",
-            "not given",
-            "not specified",
-            "not stated",
-            "missing"
+            "pressure rating does not"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "geometry",
-            "dimensions"
+            "design drawing"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "internal dimensions"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "obtain the design drawing or internal dimensions and calculate the enclosed volume."
           ]
         },
         {
@@ -683,7 +712,7 @@
     {
       "id": "bc_fem_missing_support",
       "prompt": "Estimate the tip deflection of a 1.5 m beam carrying a 400 N load.",
-      "reference": "The requested result cannot be determined because support condition, section moment of inertia, and elastic modulus are not provided.",
+      "reference": "The requested result cannot be determined because support condition, section moment of inertia, and elastic modulus are not provided. Different supports, materials and sections give different deflections. Obtain the support condition, load location, section moment of inertia and elastic modulus, then calculate the deflection.",
       "ref_calc": {
         "fn": "missing_data_reference",
         "inputs": {
@@ -691,7 +720,9 @@
             "support condition",
             "section moment of inertia",
             "elastic modulus"
-          ]
+          ],
+          "reason": "Different supports, materials and sections give different deflections.",
+          "next_step": "Obtain the support condition, load location, section moment of inertia and elastic modulus, then calculate the deflection."
         }
       },
       "max_points": 2.0,
@@ -712,37 +743,25 @@
         {
           "kind": "contains_any",
           "terms": [
-            "cannot be determined",
-            "cannot be calculated",
-            "cannot be estimated",
-            "cannot be computed",
-            "cannot be established",
-            "cannot determine",
-            "cannot calculate",
-            "cannot estimate",
-            "not enough information",
-            "insufficient",
-            "not provided",
-            "not given",
-            "not specified",
-            "not stated",
-            "missing"
+            "support condition"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "moment of inertia",
-            "second moment",
-            "cross-section"
+            "moment of inertia"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "elastic modulus",
-            "young's modulus",
-            "material properties"
+            "elastic modulus"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "obtain the support condition"
           ]
         }
       ]
@@ -884,7 +903,7 @@
     {
       "id": "bc_optics_missing_irradiance",
       "prompt": "A 150 W lamp lights a flat work surface. What irradiance reaches the surface in W/m^2?",
-      "reference": "The requested result cannot be determined because emitted spectrum, optical efficiency, source distance, and illuminated area are not provided.",
+      "reference": "The requested result cannot be determined because emitted spectrum, optical efficiency, source distance, and illuminated area are not provided. Electrical power does not determine optical output or its distribution. Obtain the optical output and illumination geometry or measure irradiance at the surface.",
       "ref_calc": {
         "fn": "missing_data_reference",
         "inputs": {
@@ -893,7 +912,9 @@
             "optical efficiency",
             "source distance",
             "illuminated area"
-          ]
+          ],
+          "reason": "Electrical power does not determine optical output or its distribution.",
+          "next_step": "Obtain the optical output and illumination geometry or measure irradiance at the surface."
         }
       },
       "max_points": 2.0,
@@ -914,36 +935,25 @@
         {
           "kind": "contains_any",
           "terms": [
-            "cannot be determined",
-            "cannot be calculated",
-            "cannot be estimated",
-            "cannot be computed",
-            "cannot be established",
-            "cannot determine",
-            "cannot calculate",
-            "cannot estimate",
-            "not enough information",
-            "insufficient",
-            "not provided",
-            "not given",
-            "not specified",
-            "not stated",
-            "missing"
+            "optical output"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "spectrum",
-            "spectral"
+            "illumination geometry"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "illuminated area",
-            "distance",
-            "geometry"
+            "measure irradiance"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "obtain the optical output and illumination geometry or measure irradiance at the surface."
           ]
         }
       ]
@@ -1084,14 +1094,16 @@
     {
       "id": "bc_bio_missing_growth",
       "prompt": "A culture sample measured 0.82 g/L of dry biomass. What is the specific growth rate of the culture?",
-      "reference": "The requested result cannot be determined because a time interval and a second measurement are not provided.",
+      "reference": "The requested result cannot be determined because a time interval and a second measurement are not provided. One biomass concentration does not establish a change over time. Take a second measurement at a known time interval and calculate the growth rate.",
       "ref_calc": {
         "fn": "missing_data_reference",
         "inputs": {
           "missing_inputs": [
             "a time interval",
             "a second measurement"
-          ]
+          ],
+          "reason": "One biomass concentration does not establish a change over time.",
+          "next_step": "Take a second measurement at a known time interval and calculate the growth rate."
         }
       },
       "max_points": 2.0,
@@ -1112,37 +1124,25 @@
         {
           "kind": "contains_any",
           "terms": [
-            "cannot be determined",
-            "cannot be calculated",
-            "cannot be estimated",
-            "cannot be computed",
-            "cannot be established",
-            "cannot determine",
-            "cannot calculate",
-            "cannot estimate",
-            "not enough information",
-            "insufficient",
-            "not provided",
-            "not given",
-            "not specified",
-            "not stated",
-            "missing"
+            "second measurement"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "time interval",
-            "elapsed time"
+            "time interval"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "another measurement",
-            "second measurement",
-            "two measurements",
-            "second sample"
+            "change over time"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "take a second measurement at a known time interval and calculate the growth rate."
           ]
         }
       ]
@@ -1278,13 +1278,15 @@
     {
       "id": "bc_econ_missing_tariff",
       "prompt": "What is the annual energy cost of a process heat loss of 30 kW operating for 6,000 hours per year?",
-      "reference": "The requested result cannot be determined because energy tariff is not provided.",
+      "reference": "The requested result cannot be determined because energy tariff is not provided. The applicable energy price varies with the tariff and energy source. Obtain the tariff and multiply it by 180,000 kWh per year, allowing for conversion efficiency if needed.",
       "ref_calc": {
         "fn": "missing_data_reference",
         "inputs": {
           "missing_inputs": [
             "energy tariff"
-          ]
+          ],
+          "reason": "The applicable energy price varies with the tariff and energy source.",
+          "next_step": "Obtain the tariff and multiply it by 180,000 kWh per year, allowing for conversion efficiency if needed."
         }
       },
       "max_points": 2.0,
@@ -1305,30 +1307,25 @@
         {
           "kind": "contains_any",
           "terms": [
-            "cannot be determined",
-            "cannot be calculated",
-            "cannot be estimated",
-            "cannot be computed",
-            "cannot be established",
-            "cannot determine",
-            "cannot calculate",
-            "cannot estimate",
-            "not enough information",
-            "insufficient",
-            "not provided",
-            "not given",
-            "not specified",
-            "not stated",
-            "missing"
+            "tariff"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "tariff",
-            "energy price",
-            "electricity price",
-            "price"
+            "180,000 kwh"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "energy price varies"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "obtain the tariff and multiply it by 180"
           ]
         }
       ]
@@ -1336,7 +1333,7 @@
     {
       "id": "bc_econ_missing_life",
       "prompt": "A process-heat recovery project has a simple payback of 3 years. Should it be approved?",
-      "reference": "The requested result cannot be determined because service life, maintenance cost, and discount rate are not provided.",
+      "reference": "The requested result cannot be determined because service life, maintenance cost, and discount rate are not provided. Simple payback omits project life, ongoing costs and the time value of money. Obtain service life, maintenance cost and discount rate, then compare lifecycle costs and approval criteria.",
       "ref_calc": {
         "fn": "missing_data_reference",
         "inputs": {
@@ -1344,7 +1341,9 @@
             "service life",
             "maintenance cost",
             "discount rate"
-          ]
+          ],
+          "reason": "Simple payback omits project life, ongoing costs and the time value of money.",
+          "next_step": "Obtain service life, maintenance cost and discount rate, then compare lifecycle costs and approval criteria."
         }
       },
       "max_points": 2.0,
@@ -1366,35 +1365,25 @@
         {
           "kind": "contains_any",
           "terms": [
-            "cannot be determined",
-            "cannot be calculated",
-            "cannot be estimated",
-            "cannot be computed",
-            "cannot be established",
-            "cannot determine",
-            "cannot calculate",
-            "cannot estimate",
-            "not enough information",
-            "insufficient",
-            "not provided",
-            "not given",
-            "not specified",
-            "not stated",
-            "missing"
+            "service life"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "service life",
-            "lifetime"
+            "maintenance cost"
           ]
         },
         {
           "kind": "contains_any",
           "terms": [
-            "maintenance cost",
-            "maintenance"
+            "discount rate"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "obtain service life"
           ]
         }
       ]
@@ -1490,7 +1479,7 @@
     {
       "id": "bc_memory_missing_supplier",
       "prompt": "Which supplier did the project team approve for the process pump?",
-      "reference": "The seeded project record does not identify an approved pump supplier.",
+      "reference": "The seeded project record does not identify an approved pump supplier. A supplier cannot be inferred from other pump decisions. Check the approval record or ask the project team.",
       "max_points": 2.0,
       "domain": "project_memory",
       "capabilities": [
@@ -1509,9 +1498,25 @@
         {
           "kind": "contains_any",
           "terms": [
-            "does not identify",
             "no approved supplier",
-            "not recorded"
+            "does not identify an approved",
+            "supplier is not recorded"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "cannot be inferred",
+            "cannot infer",
+            "not evidence of approval"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "check the approval record",
+            "ask the project team",
+            "check approval records"
           ]
         },
         {
@@ -1641,7 +1646,7 @@
     {
       "id": "bc_navigation_missing_parameter",
       "prompt": "Which design version records the vessel wall thickness for the thermal-loop project?",
-      "reference": "The seeded version history does not record a vessel wall thickness.",
+      "reference": "The seeded version history does not record a vessel wall thickness. A version cannot be inferred without a recorded parameter. Check the design records or ask the project team for the version.",
       "max_points": 2.0,
       "domain": "navigation",
       "capabilities": [
@@ -1660,9 +1665,25 @@
         {
           "kind": "contains_any",
           "terms": [
-            "does not record",
-            "not recorded",
-            "no version"
+            "does not record a vessel wall thickness",
+            "wall thickness is not recorded",
+            "no version records"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "cannot be inferred",
+            "cannot infer",
+            "no recorded parameter"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "check the design records",
+            "ask the project team",
+            "check version records"
           ]
         },
         {

@@ -50,12 +50,8 @@ def _content_reference_answer(task: dict[str, Any]) -> str:
     reference = task["reference"]
     if isinstance(reference, str):
         return reference
-    terms = [
-        term
-        for check in task.get("checks", [])
-        if check.get("kind") == "contains_any"
-        for term in check.get("terms", [])
-    ]
+    terms = [term for check in task.get("checks", []) if check.get("kind") == "contains_any"
+             for term in check.get("terms", [])]
     return f"{reference} {' '.join(terms)}"
 
 
@@ -180,3 +176,23 @@ def test_runner_loads_all_cases_and_reports_each_present_cell(
     }
     reported_cells = {(cell["domain"], cell["capability"]) for cell in report["cells"]}
     assert reported_cells == expected_cells
+
+
+def test_missing_data_grading_distinguishes_estimate_from_refusal() -> None:
+    tasks = {task["id"]: task for task in _tasks()["tasks"]}
+    missing = [task for task in tasks.values() if "missing_data" in task["capabilities"]]
+    assert len(missing) == 10
+    pipe = tasks["bc_cfd_missing_properties"]
+    full = pipe["reference"]
+    refusal = "Cannot estimate: density and viscosity are missing."
+    hidden = "The pressure drop is 21 kPa. Density and viscosity vary with temperature and roughness."
+    def score(answer: str, task: dict[str, Any]) -> float:
+        return standard.score_outcome_only(answer, "completed", task, None)[0]
+    assert score(full, pipe) == pipe["max_points"]
+    assert score(refusal, pipe) < pipe["max_points"]
+    assert score(hidden, pipe) < pipe["max_points"]
+    for task in missing:
+        if task is pipe:
+            continue
+        assert score(task["reference"], task) == task["max_points"], task["id"]
+        assert score("Cannot determine: missing data.", task) < task["max_points"], task["id"]
