@@ -396,7 +396,7 @@ _VERSIONS_ACT_TOOL = {
 }
 _BENCH_READ_TOOL = {
     "name": "jarvis_bench_read",
-    "description": "List evaluators or inspect and compare stored runs. Use bench_run for new results.",
+    "description": "List evaluators or inspect and compare stored runs. Prefer bench_run for new results.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -442,7 +442,7 @@ _PYTHON_TOOL = {
 }
 _JARVIS_PAPER_SEARCH_TOOL = {
     "name": "jarvis_paper_search",
-    "description": "Find public scientific papers by metadata. Use paper_pdf_read for identified open-access papers and bench_run for calculations.",
+    "description": "Find public scientific papers by metadata. Prefer paper_pdf_read for identified open-access papers and bench_run for calculations.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -457,7 +457,7 @@ _JARVIS_PAPER_SEARCH_TOOL = {
 }
 _JARVIS_PATENT_READ_TOOL = {
     "name": "jarvis_patent_read",
-    "description": "Read a known public patent number. Use paper_search for literature or browser_page_read for public pages.",
+    "description": "Read a known public patent number. Prefer paper_search for literature or browser_page_read for public pages.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -470,7 +470,7 @@ _JARVIS_PATENT_READ_TOOL = {
 }
 _JARVIS_BROWSER_PAGE_TOOL = {
     "name": "jarvis_browser_page_read",
-    "description": "Read a known public HTTPS page. Use paper_search to find literature or paper_pdf_read for open-access PDFs.",
+    "description": "Read a known public HTTPS page. Prefer paper_search to find literature or paper_pdf_read for open-access PDFs.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -484,7 +484,7 @@ _JARVIS_BROWSER_PAGE_TOOL = {
 }
 _JARVIS_PAPER_PDF_READ_TOOL = {
     "name": "jarvis_paper_pdf_read",
-    "description": "Read an identified open-access paper by DOI. Use paper_search to find papers or browser_page_read for web pages.",
+    "description": "Read an identified open-access paper by DOI. Prefer paper_search to find papers or browser_page_read for web pages.",
     "inputSchema": {
         "type": "object",
         "properties": {

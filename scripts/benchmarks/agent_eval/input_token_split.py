@@ -15,15 +15,15 @@ _BACKEND_ROOT = _REPO_ROOT / "backend"
 if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
-from app.modules.agents.hermes.broker_mcp import _TOOLS
-from app.modules.agents.hermes.roles import get_role_instructions
-from app.modules.agents.hermes.supervisor import (
+from app.modules.agents.hermes.broker_mcp import _TOOLS  # noqa: E402
+from app.modules.agents.hermes.roles import get_role_instructions  # noqa: E402
+from app.modules.agents.hermes.supervisor import (  # noqa: E402
     RELAY_TOOL_PROTOCOL,
     compact_tool_schemas,
     scope_frame_knowledge_views,
 )
-from app.modules.agents.hermes.worker_shim import COMPACT_METHODOLOGY
-from app.modules.ai.thread_service import _turn_tools
+from app.modules.agents.hermes.worker_shim import COMPACT_METHODOLOGY  # noqa: E402
+from app.modules.ai.thread_service import _turn_tools  # noqa: E402
 
 _CHARS_PER_TOKEN = 3.5
 

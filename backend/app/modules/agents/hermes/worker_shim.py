@@ -220,9 +220,10 @@ COMPACT_METHODOLOGY = (
     f"Finish with {ANSWER_FORMAT_TEXT}."
 )
 FINAL_TOOL_RESULT_RULES = (
-    "Copy every number exactly from tool results. On a refused or failed call, fix arguments and retry; this is not missing data. "
-    "If data is missing but a reasonable engineering default fits, use it, explain why, give an estimate with reliability, "
-    "and name the datum needed for rigor. Otherwise name the missing datum, why no default fits, and concrete options."
+    "Copy every number exactly from tool results. Fix and retry refused or failed calls; neither means data is missing. "
+    "If data is missing but a reasonable engineering default fits, use it, say why, estimate with its reliability, "
+    "and name the datum needed for rigor. Otherwise name the missing datum, why no default fits, and concrete options; "
+    "ask how to proceed."
 )
 RESEARCH_BUDGET_NOTICE = (
     "Research budget used up ({budget} searches/reads). Do not search again: answer now with what you have, "
