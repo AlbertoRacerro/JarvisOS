@@ -888,7 +888,8 @@ def run_governed_inference(
                 }
             except (KeyError, IndexError, TypeError):
                 active_tool_names = set()
-        if _tool_call_syntax(response_text, admitted=active_tool_names) and not _tool_calls_can_be_promoted(
+        if isinstance(response_text, str) and _tool_call_syntax(
+                response_text, admitted=active_tool_names) and not _tool_calls_can_be_promoted(
             response_text, structured_output_schema
         ):
             if not allow_tool_call_finalization:
