@@ -25,6 +25,7 @@ from app.modules.agents.hermes.roles import (
 from app.modules.agents.hermes.supervisor import HermesSupervisor
 from app.modules.agents.hermes.worker_shim import (
     ENABLED_TOOLSETS,
+    FINAL_TOOL_RESULT_RULES,
     Worker,
     withhold_tools,
 )
@@ -287,7 +288,7 @@ def test_ac3_worker_builds_agent_with_role_instructions_and_toolsets(monkeypatch
     isaac = get_role("isaac")
     call_kwargs = mock_agent_cls.call_args[1]
     assert call_kwargs["enabled_toolsets"] == list(isaac.toolsets)
-    assert call_kwargs["ephemeral_system_prompt"] == isaac.presentation_instructions
+    assert call_kwargs["ephemeral_system_prompt"] == f"{isaac.presentation_instructions}\n\n{FINAL_TOOL_RESULT_RULES}"
 
     # 2. Rebinding with a different role closes previous agent
     mock_agent_instance.close = MagicMock()
@@ -325,10 +326,12 @@ def test_ac3_sheldon_mode_applied_in_run_turn() -> None:
     # Run turn with sheldon_mode=True
     worker.run_turn("req-1", "test prompt", sheldon_mode=True)
     assert SHELDON_INSTRUCTION_BLOCK in fake_agent.ephemeral_system_prompt
+    assert fake_agent.ephemeral_system_prompt.endswith(FINAL_TOOL_RESULT_RULES)
 
     # Run turn with sheldon_mode=False
     worker.run_turn("req-2", "test prompt", sheldon_mode=False)
     assert SHELDON_INSTRUCTION_BLOCK not in fake_agent.ephemeral_system_prompt
+    assert fake_agent.ephemeral_system_prompt.endswith(FINAL_TOOL_RESULT_RULES)
 
 
 # ---------------------------------------------------------------------------

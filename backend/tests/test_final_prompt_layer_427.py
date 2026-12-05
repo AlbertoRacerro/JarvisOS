@@ -1,0 +1,97 @@
+"""Acceptance tests for Hermes' final tool-result prompt block."""
+from __future__ import annotations
+
+import sqlite3
+import sys
+from types import ModuleType
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from app.modules.agents.hermes import supervisor as supervisor_module
+from app.modules.agents.hermes.roles import get_role_instructions
+from app.modules.agents.hermes.supervisor import LIGHT_ROLE_LINE, HermesSupervisor
+from app.modules.agents.hermes.worker_shim import (
+    COMPACT_METHODOLOGY,
+    FINAL_TOOL_RESULT_RULES,
+    PRESENTATION_INSTRUCTIONS,
+    Worker,
+)
+from app.modules.ai.agent_contracts import AgentSessionRef
+
+
+def test_local_full_turn_ends_with_rules_but_light_turn_does_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = sqlite3.connect(":memory:")
+    db.execute(
+        "CREATE TABLE ai_jobs (input_tokens INTEGER, output_tokens INTEGER, latency_ms INTEGER, "
+        "status TEXT, model_id TEXT, created_at TEXT, route_reason_json TEXT)"
+    )
+    monkeypatch.setattr(supervisor_module, "open_sqlite_connection", lambda: db)
+    monkeypatch.setattr(
+        "app.modules.local_ai.runtime.model_registry.get_active_model_entry",
+        lambda: None,
+    )
+    supervisor = HermesSupervisor("unused", route_for_role=lambda _role: "local:fake")
+    supervisor.session = AgentSessionRef(
+        jarvis_thread_id="thread-427",
+        hermes_session_id="session-427",
+        profile_id="isaac",
+        workspace_id="default",
+        generation=1,
+        upstream_revision=supervisor_module.UPSTREAM_REVISION,
+    )
+    monkeypatch.setattr(supervisor, "_alive", lambda: True)
+    monkeypatch.setattr(supervisor, "_send", lambda _frame: None)
+    monkeypatch.setattr(supervisor, "_await", lambda _request_id, **_kwargs: {"status": "failed"})
+    try:
+        supervisor.turn("Question")
+        assert supervisor.compact_system_prompt.endswith(FINAL_TOOL_RESULT_RULES)
+        assert supervisor.compact_system_prompt.startswith(f"{get_role_instructions('isaac')}\n\n")
+
+        supervisor.turn("Question", light=True)
+        assert supervisor.compact_system_prompt == LIGHT_ROLE_LINE
+        assert FINAL_TOOL_RESULT_RULES not in supervisor.compact_system_prompt
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("role_id", [None, "isaac"])
+def test_cloud_agent_prompt_ends_with_rules_for_default_and_role(
+    monkeypatch: pytest.MonkeyPatch, role_id: str | None
+) -> None:
+    captured: dict[str, Any] = {}
+
+    class FakeAgent:
+        def __init__(self, **kwargs: Any) -> None:
+            captured.update(kwargs)
+            self.tools = [{"function": {"name": "mcp__jarvis__jarvis_context_preview"}}]
+
+    mock_run_agent = ModuleType("run_agent")
+    mock_run_agent.AIAgent = FakeAgent  # type: ignore[attr-defined]
+    mock_registry = ModuleType("hermes_state_registry")
+    mock_registry.acquire = MagicMock(return_value="fake_db")  # type: ignore[attr-defined]
+    mock_discovery = ModuleType("tools.mcp_tool_discovery")
+    mock_discovery.register_mcp_servers = MagicMock(  # type: ignore[attr-defined]
+        return_value=["mcp__jarvis__jarvis_context_preview", "mcp__jarvis__jarvis_retrieval_query"]
+    )
+    monkeypatch.setitem(sys.modules, "run_agent", mock_run_agent)
+    monkeypatch.setitem(sys.modules, "hermes_state_registry", mock_registry)
+    monkeypatch.setitem(sys.modules, "tools.mcp_tool_discovery", mock_discovery)
+
+    worker = Worker.__new__(Worker)
+    worker.token = "test-token"
+    worker.base_url = "http://127.0.0.1:1/v1"
+    worker.session = ({"profile_id": role_id, "hermes_session_id": "session-427"}
+                      if role_id is not None else {"hermes_session_id": "session-427"})
+    worker.session_db = object()
+    worker.tool_names = []
+    worker._build_agent()
+
+    base = PRESENTATION_INSTRUCTIONS if role_id is None else get_role_instructions(role_id)
+    assert captured["ephemeral_system_prompt"] == f"{base}\n\n{FINAL_TOOL_RESULT_RULES}"
+
+
+def test_methodology_keeps_doi_url_rule_but_delegates_numbers() -> None:
+    assert "never invent a DOI or URL" in COMPACT_METHODOLOGY
+    assert "never invent a DOI, URL or number" not in COMPACT_METHODOLOGY

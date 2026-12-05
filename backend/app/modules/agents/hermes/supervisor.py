@@ -30,6 +30,7 @@ from app.modules.agents.hermes.worker_shim import (
     ANSWER_FORMAT_TEXT,
     COMPACT_METHODOLOGY,
     DEFAULT_LOCAL_OUTPUT_CAP,
+    FINAL_TOOL_RESULT_RULES,
     PRESENTATION_INSTRUCTIONS,
     RESEARCH_BUDGET_NOTICE,
     STEP_CAP_MESSAGE,
@@ -1379,7 +1380,7 @@ class HermesSupervisor:
         self.step_overhead: int = DEFAULT_STEP_OVERHEAD
         self.turn_cap: int = DEFAULT_TURN_CAP
         self.step_deadline_seconds: int = 240
-        self.compact_system_prompt: str = f"{PRESENTATION_INSTRUCTIONS}\n\n{COMPACT_METHODOLOGY}"
+        self.compact_system_prompt: str = f"{PRESENTATION_INSTRUCTIONS}\n\n{COMPACT_METHODOLOGY}\n\n{FINAL_TOOL_RESULT_RULES}"
         self.bench_intermediate_prose = bench_intermediate_prose_enabled()
         self.bench_preserve_context = bench_preserve_context_enabled()
         self.turn_evidence_ledger: list[Any] = []
@@ -2016,6 +2017,8 @@ class HermesSupervisor:
                                       else f"{role_instructions}\n\n{COMPACT_METHODOLOGY}")
         if self.bench_intermediate_prose:
             self.compact_system_prompt += "\n\n" + INTERMEDIATE_PROSE_INSTRUCTIONS
+        if not self.turn_light:
+            self.compact_system_prompt += "\n\n" + FINAL_TOOL_RESULT_RULES
         request_id = str(uuid4())
         try:
             self._send({"type": "turn", "id": request_id, "prompt": prompt,
