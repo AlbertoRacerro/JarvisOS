@@ -213,6 +213,11 @@ def check_worktree(worktree: Path) -> tuple[str, list[str]]:
         raise Refused("worktree_missing")
     if not (worktree / ".git").is_file():
         raise Refused("not_linked_worktree")
+    # V2 appends project rules after global rules. A project config could allow
+    # shell or network tools again, so do not run with one in the worktree.
+    if any((worktree / name).exists() or (worktree / name).is_symlink()
+           for name in ("opencode.json", "opencode.jsonc", ".opencode")):
+        raise Refused("project_config_present")
     common = git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
     git_dir = git(worktree, "rev-parse", "--path-format=absolute", "--git-dir").strip()
     if not common or common == git_dir:
@@ -273,9 +278,7 @@ def child_env(scratch: Path, key: str | None) -> dict[str, str]:
 
 
 def sandbox_argv(binary: str, worktree: Path, scratch: Path) -> list[str]:
-    """bubblewrap around the child: the user's home, /tmp and /mnt (Windows drives) are empty tmpfs, so the control
-    directory, private repositories, packs, keys and credentials are not on the child's filesystem at all. Only the
-    worktree and the scratch home are writable; the OpenCode package and this repository's git dir are read-only."""
+    """Expose only runtime files, the public worktree, Git metadata and scratch to the child."""
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise Refused("sandbox_missing", "bubblewrap (bwrap) is required")
@@ -287,13 +290,40 @@ def sandbox_argv(binary: str, worktree: Path, scratch: Path) -> list[str]:
             package.is_relative_to(home) and not _is_opencode_package(package)):
         # A loose binary under the home would bind back a whole private subtree.
         raise Refused("package_unrecognised", str(package))
-    argv = [bwrap, "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-            "--tmpfs", str(Path.home()), "--tmpfs", "/tmp", "--tmpfs", "/mnt"]
-    if Path("/mnt/wsl").is_dir():  # WSL keeps resolv.conf here
-        argv += ["--ro-bind", "/mnt/wsl", "/mnt/wsl"]
+    # OpenCode's grep/glob permissions match patterns, not search paths. A read-only bind of
+    # the host root would still let those tools disclose non-home host files to the provider.
+    argv = [bwrap, "--die-with-parent", "--unshare-pid", "--tmpfs", "/",
+            "--dev", "/dev", "--proc", "/proc", "--ro-bind", "/usr", "/usr"]
+    for path in ("/lib", "/lib64", "/bin", "/sbin", "/etc/ssl/certs", "/etc/pki/tls/certs",
+                 "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"):
+        if Path(path).exists():
+            argv += ["--ro-bind", path, path]
     argv += ["--ro-bind", str(package), str(package), "--ro-bind", str(common), str(common),
              "--ro-bind", str(own_git_dir), str(own_git_dir), "--bind", str(scratch), str(scratch), "--bind", str(worktree.resolve()), str(worktree.resolve()),
              "--chdir", str(worktree.resolve()), "--"]
+    return argv
+
+
+def probe_sandbox_argv(binary: str, scratch: Path) -> list[str]:
+    """Isolate a Zen admission probe from host files while retaining network access."""
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        raise Refused("sandbox_missing", "bubblewrap (bwrap) is required")
+    executable = Path(binary).resolve()
+    package = executable.parent.parent
+    if not executable.is_file() or not _is_opencode_package(package):
+        raise Refused("package_unrecognised")
+    scratch = scratch.resolve()
+    if not scratch.is_dir() or not scratch.is_relative_to(Path("/tmp")):
+        raise Refused("scratch_unrecognised")
+    argv = [bwrap, "--die-with-parent", "--unshare-pid", "--tmpfs", "/",
+            "--dev", "/dev", "--proc", "/proc", "--ro-bind", "/usr", "/usr"]
+    for path in ("/lib", "/lib64", "/bin", "/sbin", "/etc/ssl/certs", "/etc/pki/tls/certs",
+                 "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"):
+        if Path(path).exists():
+            argv += ["--ro-bind", path, path]
+    argv += ["--ro-bind", str(package), str(package), "--bind", str(scratch), str(scratch),
+             "--chdir", str(scratch), "--"]
     return argv
 
 
@@ -313,17 +343,29 @@ def opencode_binary() -> str:
     return str(Path(found).resolve())  # the sandbox binds the package, not the launcher symlink
 
 
-def build_config(scratch: Path, name: str, provider: str, base_url: str | None, model: str) -> Path:
-    """OpenCode 2.x config with only this provider (none for Zen: the built-in provider, no key). `--auto` approves
-    every permission not explicitly denied, so files outside the worktree, web fetches and session sharing are
-    denied here."""
+def build_config(scratch: Path, name: str, provider: str, base_url: str | None, model: str,
+                 *, probe: bool = False) -> Path:
+    """OpenCode V2 config. The probe needs no tools; workers need only repository file tools."""
     config_dir = scratch / "xdg-config" / "opencode"
     config_dir.mkdir(parents=True, exist_ok=True)
+    agent = "jarvis_probe" if probe else "jarvis_worker"
+    permissions = [] if probe else [
+        *(
+            {"action": action, "resource": "*", "effect": "allow"}
+            for action in ("read", "grep", "glob", "edit")
+        ),
+        *(
+            {"action": "edit", "resource": path, "effect": "deny"}
+            for path in ("opencode.json", "opencode.jsonc", ".opencode/*")
+        ),
+    ]
     document: dict[str, Any] = {
         "$schema": "https://opencode.ai/config.json",
         "autoupdate": False,
         "share": "disabled",
-        "permission": {"external_directory": "deny", "webfetch": "deny"},
+        "default_agent": agent,
+        "permissions": [{"action": "*", "resource": "*", "effect": "deny"}],
+        "agents": {agent: {"mode": "primary", "permissions": permissions}},
     }
     if base_url is not None:
         document["provider"] = {
@@ -334,6 +376,8 @@ def build_config(scratch: Path, name: str, provider: str, base_url: str | None, 
                 "models": {model: {"name": model}},
             }
         }
+    else:
+        document["provider"] = {ZEN_PROVIDER: {"models": {model: {"name": model}}}}
     path = config_dir / "opencode.json"
     path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return path
@@ -565,7 +609,7 @@ def execute_run(args: argparse.Namespace,
         # --standalone: a private server in this environment, never the user's background service.
         model_ref = f"{ZEN_PROVIDER}/{model}" if free_list == ZEN else f"{re_safe(args.pool)}/{model}"
         argv = sandbox + [binary, "run", "--standalone", "--print-logs", "--log-level", "info",
-                          "--model", model_ref, "--format", "json", "--auto", task]
+                          "--model", model_ref, "--agent", "jarvis_worker", "--format", "json", task]
         result["model"] = model
         proc_started = datetime.now(UTC)
         sleep_fn = sleep or time.sleep

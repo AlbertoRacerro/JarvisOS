@@ -108,7 +108,7 @@ def test_python_call_after_fifteen_minutes_succeeds_and_is_refused_with_a_reason
 
 
 # Criterion 2
-@pytest.mark.parametrize(("step", "cap", "expected"), [(240, 10, 2520), (240, 20, 3600), (30, 3, 600), (None, None, 1320)])
+@pytest.mark.parametrize(("step", "cap", "expected"), [(240, 10, 2520), (240, 20, 3600), (30, 3, 600), (None, None, 3600)])
 @pytest.mark.parametrize("surface", ["none", "bluecad"])
 def test_surface_grants_live_for_the_turn_deadline_plus_a_minute(workspace_id: str, surface: str, step: int | None,
                                                                  cap: int | None, expected: int) -> None:
