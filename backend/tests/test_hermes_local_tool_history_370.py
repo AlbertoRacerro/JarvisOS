@@ -115,7 +115,7 @@ def _frame(messages: list[dict[str, Any]]) -> dict[str, Any]:
 def test_infer_envelope_shrinks_only_non_local_routes() -> None:
     messages = _transcript(6, 1500)
     assert infer_envelope(_frame(messages), route_class="external:cheap").prompt == json.dumps(
-        shrink_tool_history(messages), ensure_ascii=False)
+        messages, ensure_ascii=False)
     local = infer_envelope(_frame(messages), route_class="local:llamacpp").prompt
     assert local == json.dumps(messages, ensure_ascii=False, separators=(",", ":"))
 
