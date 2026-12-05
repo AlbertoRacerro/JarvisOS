@@ -51,6 +51,14 @@ if "relay_argon" not in sys.modules:
     sys.modules["relay_argon"] = relay_argon
     _ARGON_SPEC.loader.exec_module(relay_argon)
 account_models = relay_argon.account_models
+_OPENCODE_SPEC = importlib.util.spec_from_file_location(
+    "routing_opencode_worker", Path(__file__).resolve().with_name("opencode_worker.py")
+)
+assert _OPENCODE_SPEC and _OPENCODE_SPEC.loader
+opencode_worker = sys.modules.get("routing_opencode_worker") or importlib.util.module_from_spec(_OPENCODE_SPEC)
+if "routing_opencode_worker" not in sys.modules:
+    sys.modules["routing_opencode_worker"] = opencode_worker
+    _OPENCODE_SPEC.loader.exec_module(opencode_worker)
 
 RESERVE = 0.05
 # Per-pool reserve. The Claude pool is also what the coordinator spends: if it is skipped the coordinator would do
@@ -419,6 +427,60 @@ def probe_pool_model(
     timeout: float = LIST_TIMEOUT,
 ) -> dict[str, Any]:
     now_str = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if entry.get("free_list") == "opencode_zen":
+        url = f"{pool_base_url(entry)}/chat/completions"
+        headers: dict[str, str] = {"Content-Type": "application/json", "Accept": "application/json"}
+        payload = {
+            "model": model_id,
+            "messages": [{"role": "user", "content": "Reply with OK."}],
+            "max_tokens": 8,
+        }
+        custom_prober = prober or getattr(sys.modules.get(__name__), "_default_prober", None)
+        if custom_prober is not None:
+            try:
+                try:
+                    response = custom_prober(entry, model_id, url, headers, payload, min(timeout, 90.0))
+                except TypeError:
+                    response = custom_prober(url, headers, payload, min(timeout, 90.0))
+                if isinstance(response, dict) and "status" in response:
+                    answered = bool(response.get("answered", False))
+                elif isinstance(response, dict) and "choices" in response:
+                    choices = response.get("choices")
+                    message = (choices[0].get("message", {}) if choices and isinstance(choices, list)
+                               and isinstance(choices[0], dict) else {})
+                    answered = bool(str(message.get("content", "")).strip())
+                elif isinstance(response, tuple) and len(response) == 2:
+                    code, data = response
+                    choices = data.get("choices") if code == 200 and isinstance(data, dict) else None
+                    message = (choices[0].get("message", {}) if choices and isinstance(choices, list)
+                               and isinstance(choices[0], dict) else {})
+                    answered = bool(str(message.get("content", "")).strip())
+                else:
+                    answered = False
+            except Exception:
+                answered = False
+            return {"status": "ok" if answered else "error", "code": None, "answered": answered, "at": now_str}
+
+        try:
+            cli_timeout = min(max(float(timeout), 1.0), 90.0)
+            with tempfile.TemporaryDirectory(prefix="worker-routing-zen-") as directory:
+                scratch = Path(directory)
+                opencode_worker.build_config(scratch, "opencode", "OpenCode Zen", None, model_id)
+                env = opencode_worker.child_env(scratch, None)
+                result = subprocess.run(
+                    [opencode_worker.opencode_binary(), "run", "--standalone", "--model",
+                     f"{opencode_worker.ZEN_PROVIDER}/{model_id}", "--auto", "Reply with OK."],
+                    capture_output=True,
+                    text=True,
+                    timeout=cli_timeout,
+                    check=False,
+                    env=env,
+                )
+            answered = result.returncode == 0 and bool(result.stdout.strip())
+        except Exception:
+            answered = False
+        return {"status": "ok" if answered else "error", "code": None, "answered": answered, "at": now_str}
+
     base_url = pool_base_url(entry)
     if not base_url:
         return {"status": "error", "code": None, "at": now_str}

@@ -314,9 +314,9 @@ def opencode_binary() -> str:
 
 
 def build_config(scratch: Path, name: str, provider: str, base_url: str | None, model: str) -> Path:
-    """OpenCode 2.x config with only this provider (none for Zen: the built-in provider, no key). `--auto` approves
-    every permission not explicitly denied, so files outside the worktree, web fetches and session sharing are
-    denied here."""
+    """OpenCode 2.x config with only this provider, declaring Zen models beyond the CLI's built-in catalog.
+    `--auto` approves every permission not explicitly denied, so files outside the worktree, web fetches and session
+    sharing are denied here."""
     config_dir = scratch / "xdg-config" / "opencode"
     config_dir.mkdir(parents=True, exist_ok=True)
     document: dict[str, Any] = {
@@ -334,6 +334,8 @@ def build_config(scratch: Path, name: str, provider: str, base_url: str | None, 
                 "models": {model: {"name": model}},
             }
         }
+    else:
+        document["provider"] = {ZEN_PROVIDER: {"models": {model: {"name": model}}}}
     path = config_dir / "opencode.json"
     path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return path

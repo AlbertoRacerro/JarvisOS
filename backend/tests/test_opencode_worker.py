@@ -158,7 +158,8 @@ def test_zen_pool_runs_built_in_provider_without_key(
     log_level_idx = child["argv"].index("--log-level")
     assert child["argv"][log_level_idx + 1] == "info"
     config = json.loads((evidence / "opencode.json").read_text(encoding="utf-8"))
-    assert "provider" not in config and config["permission"]["external_directory"] == "deny"
+    assert config["provider"] == {"opencode": {"models": {"zen-model-free": {"name": "zen-model-free"}}}}
+    assert config["permission"]["external_directory"] == "deny"
 
 
 def _smoke_bin(tmp_path: Path, exit_code: int) -> Path:

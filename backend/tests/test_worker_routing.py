@@ -1394,6 +1394,60 @@ def test_record_ignores_non_finite_or_out_of_range_quota_fractions(tmp_path: Pat
     json.loads(raw_line, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(f"non-standard constant: {c}")))
 
 
+def test_zen_probe_uses_standalone_cli_with_shared_config_and_timeout(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
+    entry = {"free_list": "opencode_zen"}
+    calls: list[dict[str, Any]] = []
+
+    def fake_run(argv: list[str], **kwargs: Any) -> Any:
+        config_path = Path(kwargs["env"]["XDG_CONFIG_HOME"]) / "opencode" / "opencode.json"
+        calls.append({"argv": argv, "kwargs": kwargs, "config": json.loads(config_path.read_text(encoding="utf-8"))})
+        return subprocess.CompletedProcess(argv, 0, stdout="OK\n", stderr="")
+
+    monkeypatch.setattr(wr.opencode_worker, "opencode_binary", lambda: "fake-opencode")
+    monkeypatch.setattr(wr.subprocess, "run", fake_run)
+
+    def no_http(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("Zen probes must not call the HTTP API")
+
+    result = wr.probe_pool_model(entry, "deepseek-v4.1-flash-free", now, opener=no_http, timeout=120)
+
+    assert result == {"status": "ok", "code": None, "answered": True, "at": "2026-12-05T09:00:00Z"}
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["argv"] == [
+        "fake-opencode", "run", "--standalone", "--model", "opencode/deepseek-v4.1-flash-free", "--auto",
+        "Reply with OK.",
+    ]
+    assert call["kwargs"]["timeout"] == 90
+    assert call["config"]["provider"] == {
+        "opencode": {"models": {"deepseek-v4.1-flash-free": {"name": "deepseek-v4.1-flash-free"}}}
+    }
+
+
+def test_zen_probe_prober_hook_and_empty_cli_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
+    entry = {"free_list": "opencode_zen"}
+    calls: list[tuple[Any, ...]] = []
+
+    def fake_prober(*args: Any) -> dict[str, Any]:
+        calls.append(args)
+        return {"status": "ok", "answered": True, "code": 200}
+
+    result = wr.probe_pool_model(entry, "zen-free", now, prober=fake_prober)
+    assert result == {"status": "ok", "code": None, "answered": True, "at": "2026-12-05T09:00:00Z"}
+    assert len(calls) == 1
+
+    monkeypatch.setattr(wr.opencode_worker, "opencode_binary", lambda: "fake-opencode")
+    monkeypatch.setattr(
+        wr.subprocess, "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, stdout="   ", stderr=""),
+    )
+    empty = wr.probe_pool_model(entry, "zen-free", now)
+    assert empty == {"status": "error", "code": None, "answered": False, "at": "2026-12-05T09:00:00Z"}
+
+
 # --- Spec 306 (COORDINATOR-TOKENS-1): coordinator tokens reported per pool ---
 
 
