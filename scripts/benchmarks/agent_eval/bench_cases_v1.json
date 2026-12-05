@@ -253,15 +253,10 @@
       ],
       "checks": [
         {
-          "kind": "number",
+          "kind": "quantity",
           "value": 33682.5,
+          "unit": "Pa",
           "rel_tol": 0.01
-        },
-        {
-          "kind": "contains_any",
-          "terms": [
-            "Pa"
-          ]
         },
         {
           "kind": "tool_called",
@@ -300,15 +295,10 @@
       ],
       "checks": [
         {
-          "kind": "number",
+          "kind": "quantity",
           "value": 50000.0,
+          "unit": "Pa",
           "rel_tol": 0.01
-        },
-        {
-          "kind": "contains_any",
-          "terms": [
-            "Pa"
-          ]
         },
         {
           "kind": "tool_called",
@@ -489,15 +479,10 @@
       ],
       "checks": [
         {
-          "kind": "number",
+          "kind": "quantity",
           "value": 0.6785840131753953,
+          "unit": "m^3",
           "rel_tol": 0.01
-        },
-        {
-          "kind": "contains_any",
-          "terms": [
-            "m^3"
-          ]
         },
         {
           "kind": "tool_called",
@@ -533,15 +518,10 @@
       ],
       "checks": [
         {
-          "kind": "number",
+          "kind": "quantity",
           "value": 0.9047786842338605,
+          "unit": "m^3",
           "rel_tol": 0.01
-        },
-        {
-          "kind": "contains_any",
-          "terms": [
-            "m^3"
-          ]
         },
         {
           "kind": "tool_called",
@@ -659,15 +639,10 @@
       ],
       "checks": [
         {
-          "kind": "number",
+          "kind": "quantity",
           "value": 1256.6370614359173,
+          "unit": "mm^2",
           "rel_tol": 0.01
-        },
-        {
-          "kind": "contains_any",
-          "terms": [
-            "mm^2"
-          ]
         },
         {
           "kind": "tool_called",
@@ -705,15 +680,10 @@
       ],
       "checks": [
         {
-          "kind": "number",
+          "kind": "quantity",
           "value": 0.18,
+          "unit": "mm",
           "rel_tol": 0.01
-        },
-        {
-          "kind": "contains_any",
-          "terms": [
-            "mm"
-          ]
         },
         {
           "kind": "tool_called",
@@ -751,15 +721,10 @@
       ],
       "checks": [
         {
-          "kind": "number",
+          "kind": "quantity",
           "value": 0.08333333333333333,
+          "unit": "mm",
           "rel_tol": 0.01
-        },
-        {
-          "kind": "contains_any",
-          "terms": [
-            "mm"
-          ]
         },
         {
           "kind": "tool_called",
@@ -1119,15 +1084,10 @@
       ],
       "checks": [
         {
-          "kind": "number",
+          "kind": "quantity",
           "value": 45.313093044960986,
+          "unit": "W/m^2",
           "rel_tol": 0.01
-        },
-        {
-          "kind": "contains_any",
-          "terms": [
-            "W/m^2"
-          ]
         },
         {
           "kind": "tool_called",
@@ -1806,15 +1766,10 @@
       ],
       "checks": [
         {
-          "kind": "number",
+          "kind": "quantity",
           "value": 0.2,
+          "unit": "m/s",
           "rel_tol": 0.01
-        },
-        {
-          "kind": "contains_any",
-          "terms": [
-            "m/s"
-          ]
         },
         {
           "kind": "tool_called",
