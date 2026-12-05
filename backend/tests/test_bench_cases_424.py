@@ -53,7 +53,9 @@ def _content_reference_answer(task: dict[str, Any]) -> str:
         return reference
     terms = [term for check in task.get("checks", []) if check.get("kind") == "contains_any"
              for term in check.get("terms", [])]
-    return f"{reference} {' '.join(terms)}"
+    quantities = [f"{check['value']} {check['unit']}" for check in task.get("checks", [])
+                  if check.get("kind") == "quantity"]
+    return f"{reference} {' '.join([*terms, *quantities])}"
 
 
 def test_case_sheet_schema_counts_and_required_cells() -> None:
@@ -100,6 +102,106 @@ def test_approved_snapshot_digest_matches_case_sheet() -> None:
     assert hashlib.sha256(TASKS_PATH.read_bytes()).hexdigest() == expected_digest
 
 
+def test_nine_physical_check_pairs_use_quantity_checks() -> None:
+    data = _tasks()
+    quantity_tasks = {
+        task["id"]: [check for check in task.get("checks", []) if check.get("kind") == "quantity"]
+        for task in data["tasks"]
+    }
+    quantity_tasks = {task_id: checks for task_id, checks in quantity_tasks.items() if checks}
+    assert set(quantity_tasks) == {
+        "bc_cfd_drop_base",
+        "bc_cfd_drop_variant",
+        "bc_cad_vessel_volume",
+        "bc_cad_vessel_volume_variant",
+        "bc_cad_nozzle_area",
+        "bc_fem_cantilever_base",
+        "bc_fem_cantilever_variant",
+        "bc_optics_photon_irradiance",
+        "bc_navigation_velocity_delta",
+    }
+    assert sum(map(len, quantity_tasks.values())) == 9
+    for checks in quantity_tasks.values():
+        assert len(checks) == 1
+        assert checks[0]["unit"] and checks[0]["rel_tol"] == 0.01
+
+
+@pytest.mark.parametrize(
+    ("check", "answer"),
+    [
+        ({"kind": "quantity", "value": 1256.637, "unit": "mm^2", "rel_tol": 0.01}, "1256.637 mm²"),
+        ({"kind": "quantity", "value": 0.678584, "unit": "m^3", "rel_tol": 0.01}, "0.678584 m³"),
+        (
+            {"kind": "quantity", "value": 45.313, "unit": "W/m^2", "rel_tol": 0.01},
+            "45.313 W/m²",
+        ),
+    ],
+)
+def test_quantity_checks_accept_unicode_superscripts(check: dict[str, Any], answer: str) -> None:
+    assert runner.check_passes(answer, check)
+
+
+def test_quantity_checks_convert_equivalent_units() -> None:
+    velocity = {"kind": "quantity", "value": 0.2, "unit": "m/s", "rel_tol": 0.001}
+    pressure = {"kind": "quantity", "value": 33682.5, "unit": "Pa", "rel_tol": 0.001}
+    assert runner.check_passes("200 mm/s", velocity)
+    assert runner.check_passes("33.6825 kPa", pressure)
+
+
+def test_quantity_checks_reject_wrong_dimensions_and_separate_units() -> None:
+    check = {"kind": "quantity", "value": 0.2, "unit": "m/s", "rel_tol": 0.01}
+    assert not runner.check_passes("0.2 kg", check)
+    assert not runner.check_passes("0.2 is the result; the unit is m/s", check)
+
+
+def test_non_quantity_checks_keep_existing_behavior() -> None:
+    assert runner.check_passes("The power is 4.0 kW.", {"kind": "number", "value": 4.0})
+    assert runner.check_passes("The power is 4.0 kW.", {"kind": "contains_any", "terms": ["kW"]})
+
+
+def test_rescore_command_reports_changes_without_mutating_saved_results(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    task = next(task for task in _tasks()["tasks"] if task["id"] == "bc_navigation_velocity_delta")
+    results = {
+        "label": "public-arm",
+        "tasks_sha256": hashlib.sha256(TASKS_PATH.read_bytes()).hexdigest(),
+        "reference_access": "no_tools",
+        "network_condition": "offline",
+        "web_condition": "disabled",
+        "tasks": {
+            task["id"]: {
+                "repetitions": [{
+                    "rep": 4,
+                    "flow_state": "completed",
+                    "answer": "0.2 kg",
+                    "points": 1.0,
+                    "passed": False,
+                }]
+            }
+        },
+    }
+    results_path = tmp_path / "saved-results.json"
+    original = json.dumps(results)
+    results_path.write_text(original, encoding="utf-8")
+
+    assert runner.main(["rescore", "--tasks", str(TASKS_PATH), "--results", str(results_path)]) == 0
+    report = json.loads(capsys.readouterr().out)
+
+    arm = report["arms"][0]
+    assert arm["label"] == "public-arm"
+    assert arm["total_points"] == 0.0
+    assert arm["total_max_points"] == 2.0
+    assert arm["changed_repetitions"] == [{
+        "id": "bc_navigation_velocity_delta/rep-4",
+        "previous_points": 1.0,
+        "rescored_points": 0.0,
+        "previous_passed": False,
+        "rescored_passed": False,
+    }]
+    assert results_path.read_text(encoding="utf-8") == original
+
+
 def test_reference_calculations_are_recomputed() -> None:
     tasks = _tasks()["tasks"]
     for task in tasks:
@@ -117,7 +219,7 @@ def test_reference_calculations_are_recomputed() -> None:
         else:
             assert result == reference, task["id"]
         for check in task.get("checks", []):
-            if check.get("kind") == "number":
+            if check.get("kind") in {"number", "quantity"}:
                 assert check["value"] == reference, task["id"]
 
 
@@ -174,6 +276,7 @@ def test_runner_loads_all_cases_and_reports_each_present_cell(
     )
     tasks = _tasks()["tasks"]
     assert len(result["tasks"]) == 36
+    assert result["score_version"] == standard.SCORE_VERSION
     tasks_by_id = {task["id"]: task for task in tasks}
     report = standard.run_cell_rows("bench-cases-schema", result, tasks_by_id)
     expected_cells = {

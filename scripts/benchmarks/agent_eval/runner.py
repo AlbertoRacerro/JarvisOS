@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Repeatable agent regression eval runner and comparator for JarvisOS.
 
-Stdlib only. Drives the chat -> Hermes path, scores answers against deterministic
-checks, and compares candidate runs with baselines to fail on regressions.
+Uses the installed Pint dependency for deterministic quantity checks. Drives the
+chat -> Hermes path and compares candidate runs with baselines to fail on regressions.
 """
 
 from __future__ import annotations
@@ -28,6 +28,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pint
+from pint.errors import PintError
 from scripts import vault_guard
 from scripts.benchmarks.agent_eval import standard
 from scripts.benchmarks.agent_eval.reference_snapshot import (
@@ -64,7 +66,7 @@ ARTIFACT_CHECK_KINDS = standard.ARTIFACT_CHECK_KINDS
 SPLITS = ("dev", "heldout", "all")
 APPROVED_SNAPSHOT_TASKS = {
     "new_functions_v1": ("new_functions_tasks.json", "7863302d17a59150852092cf25a7b721c535ff786825d7388b3381f54ad7c7c7"),
-    "bench_cases_v1": ("bench_cases_v1.json", "07f7be53fecf47c8225c088aff4dda3644d8e83749593c305c0b9c9154bec016"),
+    "bench_cases_v1": ("bench_cases_v1.json", "ffe740b2bb5db003b0e51bc0b19992fef40e34355ea3ac65014b2df5643b51ae"),
 }
 
 # Type for injectable Claude runner: (prompt, model) -> (answer, flow_state, terminal_reason)
@@ -411,6 +413,45 @@ def _check_contains_any(answer: str, check: dict[str, Any]) -> bool:
     return any(isinstance(term, str) and term.lower() in answer_lower for term in terms)
 
 
+_UNIT_REGISTRY = pint.UnitRegistry()
+_QUANTITY_PATTERN = re.compile(
+    r"(?P<value>[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?)\s*"
+    r"(?P<unit>[A-Za-zµμΩ°%⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+"
+    r"(?:\s*(?:/|\*{1,2}|\^)\s*[A-Za-zµμΩ°%0-9⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+|[0-9]+)*)",
+    re.IGNORECASE,
+)
+_SUPERSCRIPT_EXPONENTS = str.maketrans({
+    "⁰": "^0", "¹": "^1", "²": "^2", "³": "^3", "⁴": "^4",
+    "⁵": "^5", "⁶": "^6", "⁷": "^7", "⁸": "^8", "⁹": "^9",
+    "⁻": "^-",
+})
+
+
+def _check_quantity(answer: str, check: dict[str, Any]) -> bool:
+    try:
+        target_value = float(check["value"])
+        target_unit = _UNIT_REGISTRY.parse_units(str(check["unit"]))
+        rel_tol = float(check["rel_tol"])
+        abs_tol = float(check.get("abs_tol", 0.0))
+    except (KeyError, TypeError, ValueError, PintError) as exc:
+        raise ValueError(f"Invalid quantity check: {exc}") from exc
+    if not math.isfinite(target_value) or not math.isfinite(rel_tol) or not math.isfinite(abs_tol) \
+            or rel_tol < 0 or abs_tol < 0:
+        raise ValueError("Quantity check values and tolerances must be finite and tolerances non-negative")
+
+    normalized = re.sub(r"(?<=\d),(?=\d)", "", answer)
+    for match in _QUANTITY_PATTERN.finditer(normalized):
+        unit = match.group("unit").translate(_SUPERSCRIPT_EXPONENTS)
+        try:
+            magnitude = float(match.group("value"))
+            converted = _UNIT_REGISTRY.Quantity(magnitude, unit).to(target_unit).magnitude
+        except (ValueError, TypeError, PintError):
+            continue
+        if math.isclose(float(converted), target_value, rel_tol=rel_tol, abs_tol=abs_tol):
+            return True
+    return False
+
+
 def check_passes(answer: str, check: dict[str, Any]) -> bool:
     """Evaluate whether an answer satisfies a check."""
     kind = check.get("kind")
@@ -418,6 +459,8 @@ def check_passes(answer: str, check: dict[str, Any]) -> bool:
         return _check_number(answer, check)
     if kind == "contains_any":
         return _check_contains_any(answer, check)
+    if kind == "quantity":
+        return _check_quantity(answer, check)
     return False
 
 
@@ -829,7 +872,8 @@ def run_eval(
                         "reference_access": reference_access if reference else None,
                         "reference_model": reference, "snapshot_sha256": snapshot_sha256,
                         "intermediate_prose_mode": intermediate_prose_mode,
-                        "preserve_context_mode": preserve_context_mode}
+                        "preserve_context_mode": preserve_context_mode,
+                        "score_version": standard.SCORE_VERSION if standard_mode else None}
             expected.update(web_condition=web_condition, network_condition=network_condition)
             # Runs written before access conditions were recorded were no-tools references.
             prior_tasks = prior.get("tasks") or {}
@@ -874,6 +918,7 @@ def run_eval(
             "snapshot_sha256": snapshot_sha256,
             "complete": complete,
             **({"standard": standard.STANDARD_ID} if standard_mode else {}),
+            **({"score_version": standard.SCORE_VERSION} if standard_mode else {}),
             "completed_repetitions": sum(len(t["repetitions"]) for t in entries),
             "timestamp": started_iso,
             "total_mean_score": round(sum(t["mean_score"] for t in entries), 4),
@@ -1722,6 +1767,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     import_parser.add_argument("--results", required=True, help="Path to a saved agent_eval results.json")
 
+    rescore_parser = subparsers.add_parser(
+        "rescore",
+        help="Read saved answers and emit current content scores without changing source files",
+    )
+    rescore_parser.add_argument("--tasks", required=True, help="Public task file used for the rescore")
+    rescore_parser.add_argument(
+        "--results", action="append", required=True,
+        help="Saved results.json to rescore; repeat once per arm",
+    )
+
     # compare subcommand
     cmp_parser = subparsers.add_parser("compare", help="Compare candidate run against baseline")
     cmp_parser.add_argument("--baseline", required=True, help="Baseline run directory or results JSON")
@@ -1858,6 +1913,19 @@ def main(argv: list[str] | None = None) -> int:
             return code
         except (OSError, ValueError, KeyError, TypeError) as exc:
             print(f"Error comparing runs: {exc}", file=sys.stderr)
+            return 1
+
+    if args.subcommand == "rescore":
+        paths = [args.tasks, *args.results]
+        if any(vault_guard.touches_vault(path, vault_guard.vault_root()) for path in paths):
+            print(vault_guard.REFUSED_MESSAGE, file=sys.stderr)
+            return vault_guard.REFUSED_EXIT
+        try:
+            report = standard.rescore_saved_runs(args.tasks, args.results)
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+            return 0
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"Error rescoring saved answers: {exc}", file=sys.stderr)
             return 1
 
     if args.subcommand == "import-failures":
