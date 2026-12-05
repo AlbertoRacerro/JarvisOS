@@ -427,40 +427,9 @@ def probe_pool_model(
     timeout: float = LIST_TIMEOUT,
 ) -> dict[str, Any]:
     now_str = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    if entry.get("free_list") == "opencode_zen":
-        url = f"{pool_base_url(entry)}/chat/completions"
-        headers: dict[str, str] = {"Content-Type": "application/json", "Accept": "application/json"}
-        payload = {
-            "model": model_id,
-            "messages": [{"role": "user", "content": "Reply with OK."}],
-            "max_tokens": 8,
-        }
-        custom_prober = prober or getattr(sys.modules.get(__name__), "_default_prober", None)
-        if custom_prober is not None:
-            try:
-                try:
-                    response = custom_prober(entry, model_id, url, headers, payload, min(timeout, 90.0))
-                except TypeError:
-                    response = custom_prober(url, headers, payload, min(timeout, 90.0))
-                if isinstance(response, dict) and "status" in response:
-                    answered = bool(response.get("answered", False))
-                elif isinstance(response, dict) and "choices" in response:
-                    choices = response.get("choices")
-                    message = (choices[0].get("message", {}) if choices and isinstance(choices, list)
-                               and isinstance(choices[0], dict) else {})
-                    answered = bool(str(message.get("content", "")).strip())
-                elif isinstance(response, tuple) and len(response) == 2:
-                    code, data = response
-                    choices = data.get("choices") if code == 200 and isinstance(data, dict) else None
-                    message = (choices[0].get("message", {}) if choices and isinstance(choices, list)
-                               and isinstance(choices[0], dict) else {})
-                    answered = bool(str(message.get("content", "")).strip())
-                else:
-                    answered = False
-            except Exception:
-                answered = False
-            return {"status": "ok" if answered else "error", "code": None, "answered": answered, "at": now_str}
-
+    # Zen's HTTP API rate-limits direct calls, so the real probe goes through the OpenCode CLI, the only supported
+    # client; an injected prober still takes the generic path below.
+    if entry.get("free_list") == "opencode_zen" and (prober or _default_prober) is None:
         try:
             cli_timeout = min(max(float(timeout), 1.0), 90.0)
             with tempfile.TemporaryDirectory(prefix="worker-routing-zen-") as directory:
@@ -472,6 +441,7 @@ def probe_pool_model(
                      f"{opencode_worker.ZEN_PROVIDER}/{model_id}", "--auto", "Reply with OK."],
                     capture_output=True,
                     text=True,
+                    cwd=scratch,
                     timeout=cli_timeout,
                     check=False,
                     env=env,
@@ -479,7 +449,9 @@ def probe_pool_model(
             answered = result.returncode == 0 and bool(result.stdout.strip())
         except Exception:
             answered = False
-        return {"status": "ok" if answered else "error", "code": None, "answered": answered, "at": now_str}
+        # An answer through the CLI counts as the 200 response the admission check requires.
+        return {"status": "ok" if answered else "error", "code": 200 if answered else None, "answered": answered,
+                "at": now_str}
 
     base_url = pool_base_url(entry)
     if not base_url:

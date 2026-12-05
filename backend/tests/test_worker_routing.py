@@ -1413,7 +1413,7 @@ def test_zen_probe_uses_standalone_cli_with_shared_config_and_timeout(
 
     result = wr.probe_pool_model(entry, "deepseek-v4.1-flash-free", now, opener=no_http, timeout=120)
 
-    assert result == {"status": "ok", "code": None, "answered": True, "at": "2026-12-05T09:00:00Z"}
+    assert result == {"status": "ok", "code": 200, "answered": True, "at": "2026-12-05T09:00:00Z"}
     assert len(calls) == 1
     call = calls[0]
     assert call["argv"] == [
@@ -1421,6 +1421,7 @@ def test_zen_probe_uses_standalone_cli_with_shared_config_and_timeout(
         "Reply with OK.",
     ]
     assert call["kwargs"]["timeout"] == 90
+    assert call["kwargs"]["cwd"] == Path(call["kwargs"]["env"]["XDG_CONFIG_HOME"]).parent
     assert call["config"]["provider"] == {
         "opencode": {"models": {"deepseek-v4.1-flash-free": {"name": "deepseek-v4.1-flash-free"}}}
     }
@@ -1436,7 +1437,7 @@ def test_zen_probe_prober_hook_and_empty_cli_output(monkeypatch: pytest.MonkeyPa
         return {"status": "ok", "answered": True, "code": 200}
 
     result = wr.probe_pool_model(entry, "zen-free", now, prober=fake_prober)
-    assert result == {"status": "ok", "code": None, "answered": True, "at": "2026-12-05T09:00:00Z"}
+    assert result == {"status": "ok", "code": 200, "answered": True, "at": "2026-12-05T09:00:00Z"}
     assert len(calls) == 1
 
     monkeypatch.setattr(wr.opencode_worker, "opencode_binary", lambda: "fake-opencode")
@@ -2147,14 +2148,13 @@ def test_temporary_pool_malformed_and_zen_entries(monkeypatch: pytest.MonkeyPatc
         if url.endswith("/models"):
             assert headers == {}
             return {"data": [{"id": "some-model-free", "pricing": {"prompt": 0, "completion": 0}}, {"id": "some-model"}]}
-        assert "Authorization" not in headers
-        return {"choices": [{"message": {"content": "OK"}}]}
+        raise AssertionError("Zen probes go through the OpenCode CLI, not the HTTP API")
 
+    monkeypatch.setattr(wr.opencode_worker, "opencode_binary", lambda: "fake-opencode")
+    monkeypatch.setattr(wr.subprocess, "run",
+                        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, stdout="OK\n", stderr=""))
     pools = {f"temp-{e['name']}": wr.temp_pool_read(e, now, opener=opener) for e in entries}
-    assert pools["temp-zen"].free == 1.0 and seen == [
-        wr.ZEN_MODELS_URL,
-        "https://opencode.ai/zen/v1/chat/completions",
-    ]
+    assert pools["temp-zen"].free == 1.0 and seen == [wr.ZEN_MODELS_URL]
     _, skipped = wr.rank(1, pools, models=wr.temp_models([]), now=now)
     assert {s["worker"]: s["skipped"] for s in skipped} == {
         "temp-invalid#0": "invalid", "temp-invalid#2": "invalid", "temp-invalid#3": "invalid",
