@@ -593,6 +593,19 @@ _CONSULT_READ_TOOL = {
         "additionalProperties": False,
     },
 }
+_TOOL_DISCOVER_TOOL = {
+    "name": "jarvis_tool_discover",
+    "description": "Discover and unlock specialized tools for the current turn by area, query, or exact names.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "area": {"type": "string", "maxLength": 64},
+            "query": {"type": "string", "maxLength": 160},
+            "select": {"type": "array", "items": {"type": "string", "maxLength": 80}, "maxItems": 16},
+        },
+        "additionalProperties": False,
+    },
+}
 _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOOL, _KNOWLEDGE_READ_TOOL,
           _PROCESS_READ_TOOL, _PROCESS_ACT_TOOL,
           _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
@@ -600,7 +613,8 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
           _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL]
-_NAMED = {tool["name"] for tool in _TOOLS if tool is not _TOOL} | {"paper_search", "patent_read", "browser_page_read", "paper_pdf_read", "turn_plan"}
+_NAMED = ({tool["name"] for tool in _TOOLS if tool is not _TOOL}
+          | {"paper_search", "patent_read", "browser_page_read", "paper_pdf_read", "turn_plan", "jarvis_tool_discover"})
 
 
 class _DenyRedirects(HTTPRedirectHandler):
@@ -618,10 +632,13 @@ def _reply(message: dict[str, Any]) -> dict[str, Any] | None:
             "protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
             "serverInfo": {"name": "jarvis", "version": "1"}}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": _TOOLS}}
+        disclosure = os.environ.get("JARVIS_TOOL_DISCLOSURE_MODE", "off").strip().lower()
+        active_tools = [*_TOOLS, _TOOL_DISCOVER_TOOL] if disclosure in {"tree", "search"} else _TOOLS
+        return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": active_tools}}
     if method == "tools/call":
         params = message.get("params") or {}
-        tool_names = {tool["name"] for tool in _TOOLS} | {"paper_search", "patent_read", "browser_page_read", "paper_pdf_read"}
+        tool_names = ({tool["name"] for tool in _TOOLS}
+                      | {"paper_search", "patent_read", "browser_page_read", "paper_pdf_read", "jarvis_tool_discover"})
         if params.get("name") not in tool_names:
             return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "unknown tool"}}
         body = params.get("arguments") or {}

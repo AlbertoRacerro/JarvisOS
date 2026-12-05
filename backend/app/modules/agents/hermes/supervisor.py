@@ -20,11 +20,19 @@ from uuid import uuid4
 
 from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
+from app.modules.agents.hermes.broker_mcp import _TOOL_DISCOVER_TOOL
 from app.modules.agents.hermes.message_budget import (
     DEFAULT_STEP_OVERHEAD,
     compact_local_messages,
     measured_overhead,
     preserve_local_messages,
+)
+from app.modules.agents.hermes.tool_disclosure import (
+    base_tool_name,
+    disclosure_index_prompt,
+    disclosure_mode,
+    discover_tools,
+    filter_turn_tools,
 )
 from app.modules.agents.hermes.worker_shim import (
     _PLAN_HEADER,
@@ -112,6 +120,7 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_turn_plan", "jarvis_turn_plan", "turn_plan",
                                   "mcp__jarvis__jarvis_consult", "mcp__jarvis__jarvis_consult_read",
                                   "jarvis_consult", "jarvis_consult_read",
+                                  "mcp__jarvis__jarvis_tool_discover", "jarvis_tool_discover",
                                   "memory", "session_search"})
 _BWRAP_PREFIX = ("bwrap", "--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", "--")
 
@@ -211,6 +220,10 @@ _HERMES_TURN_PLAN_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.turn_plan", route_id="ai-threads", action_class="PROPOSE",
     label="Create and update turn plans and intermediate findings",
 )
+_HERMES_TOOL_DISCOVER_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.tool_discover", route_id="ai-threads", action_class="READ",
+    label="Discover admitted tools for the current turn",
+)
 _TOOL_CAPABILITIES = {
     "jarvis_retrieval_query": "jarvis.retrieval_query",
     "jarvis_decide": "jarvis.decide",
@@ -234,6 +247,8 @@ _TOOL_CAPABILITIES = {
     "mcp__jarvis__jarvis_consult": "jarvis.consult",
     "jarvis_consult_read": "jarvis.consult_read",
     "mcp__jarvis__jarvis_consult_read": "jarvis.consult_read",
+    "jarvis_tool_discover": "jarvis.tool_discover",
+    "mcp__jarvis__jarvis_tool_discover": "jarvis.tool_discover",
     "jarvis_process_read": "jarvis.process_read",
     "jarvis_process_act": "jarvis.process_act",
     "jarvis_bluecad_read": "jarvis.bluecad_read",
@@ -258,7 +273,8 @@ for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABIL
                     _HERMES_WEB_SEARCH_CAPABILITY,
                     _HERMES_BROWSER_PAGE_CAPABILITY,
                     _HERMES_PAPER_PDF_READ_CAPABILITY,
-                    _HERMES_TURN_PLAN_CAPABILITY):
+                    _HERMES_TURN_PLAN_CAPABILITY,
+                    _HERMES_TOOL_DISCOVER_CAPABILITY):
     if _descriptor not in PRODUCTION_CAPABILITY_REGISTRY.for_route("ai-threads"):
         PRODUCTION_CAPABILITY_REGISTRY.register(_descriptor)
 if _HERMES_CONTEXT_CAPABILITY not in PRODUCTION_CAPABILITY_REGISTRY.for_route("ai-threads"):
@@ -721,8 +737,20 @@ def turn_deadline(step_seconds: int, turn_cap: int) -> int:
     return max(600, min(turn_cap * step_seconds + 120, 3600))
 
 
+def _discover_tool_schema() -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": "mcp__jarvis__" + _TOOL_DISCOVER_TOOL["name"],
+            "description": _TOOL_DISCOVER_TOOL["description"],
+            "parameters": _TOOL_DISCOVER_TOOL["inputSchema"],
+        },
+    }
+
+
 def infer_envelope(frame: dict[str, Any], *, deadline_seconds: int = 120,
-                   route_class: str | None = None) -> InferenceEnvelope:
+                   route_class: str | None = None,
+                   tool_protocol_suffix: str = "") -> InferenceEnvelope:
     """Untrusted OpenAI request becomes a bounded frozen Jarvis envelope."""
     ref = AgentSessionRef.model_validate(frame["session_ref"])
     messages = frame["messages"]
@@ -750,7 +778,7 @@ def infer_envelope(frame: dict[str, Any], *, deadline_seconds: int = 120,
         workspace_id=ref.workspace_id,
         prompt=json.dumps({"messages": messages, "tools": ([_local_tool_prompt(tool) for tool in tools]
                                                         if route_class and route_class.startswith("local:") else tools)},
-                          ensure_ascii=False, separators=separators) + RELAY_TOOL_PROTOCOL
+                          ensure_ascii=False, separators=separators) + RELAY_TOOL_PROTOCOL + tool_protocol_suffix
                if tools else json.dumps(messages, ensure_ascii=False, separators=separators),
         route_class=route_class,
         model_candidate=str(frame["model_candidate"])[:256] if frame.get("model_candidate") else None,
@@ -1416,6 +1444,8 @@ class HermesSupervisor:
         self.active_turn_plan: dict[str, Any] = {"steps": [], "findings": []}
         self.active_turn_prompt: str = ""
         self.active_knowledge_views: list[str] | None = None
+        self.turn_unlocked_tools: set[str] = set()
+        self.turn_all_admitted_tools: list[dict[str, Any]] = []
         self.turn_tool_call_finalization_used = False
         self.turn_nudged_triggers: set[str] = set()
         self.turn_fired_triggers: list[str] = []
@@ -1658,6 +1688,23 @@ class HermesSupervisor:
                 _surface_from_allowed_tools(frame.get("allowed_tools")), self.active_turn_prompt
             )
             tools = _admitted_tools(frame)
+            mode = disclosure_mode()
+            tool_protocol_suffix = ""
+            if tools and mode != "off":
+                self.turn_all_admitted_tools = list(tools)
+                has_discover = any(
+                    base_tool_name(str(tool.get("function", {}).get("name", ""))) == "jarvis_tool_discover"
+                    for tool in tools
+                )
+                if not has_discover:
+                    tools = [*tools, _discover_tool_schema()]
+                    if isinstance(frame.get("allowed_tools"), list):
+                        frame["allowed_tools"] = [*frame["allowed_tools"], "mcp__jarvis__jarvis_tool_discover"]
+                tool_protocol_suffix = disclosure_index_prompt(
+                    self.turn_all_admitted_tools, self.turn_unlocked_tools, mode
+                )
+                tools = filter_turn_tools(tools, self.turn_unlocked_tools, mode)
+                frame["tools"] = tools
             step_size: dict[str, Any] | None = None
             if selected_route.startswith("local:"):
                 frame["tools"] = compact_tool_schemas(tools)
@@ -1665,7 +1712,7 @@ class HermesSupervisor:
                 capacity, context_window, output_reserve = (bench_input_capacity(selected_route, frame.get("max_output_tokens"))
                                                              if self.bench_preserve_context else (None, None, None))
                 tool_prompts = [_local_tool_prompt(tool) for tool in tools]
-                protocol = RELAY_TOOL_PROTOCOL if tools else ""
+                protocol = (RELAY_TOOL_PROTOCOL + tool_protocol_suffix) if tools else ""
                 if self.bench_preserve_context:
                     frame["messages"], step_size = preserve_local_messages(
                         frame.get("messages", []), tool_prompts, protocol, self.step_overhead, budget=capacity)
@@ -1685,7 +1732,8 @@ class HermesSupervisor:
                     self._send({"type": "relay_result", "id": frame.get("id"), **result})
                     return
             envelope = infer_envelope(frame, deadline_seconds=self.step_deadline_seconds,
-                                      route_class=selected_route)
+                                      route_class=selected_route,
+                                      tool_protocol_suffix=tool_protocol_suffix)
             if envelope.agent_session != self.session:
                 result = {"status": "refused"}
             else:
@@ -1825,7 +1873,7 @@ class HermesSupervisor:
                 connection.commit()
             grant_id = (
                 arguments.pop("grant_id", None) or "session-turn"
-                if capability_id in {"jarvis.turn_plan", "jarvis.consult", "jarvis.consult_read"}
+                if capability_id in {"jarvis.turn_plan", "jarvis.consult", "jarvis.consult_read", "jarvis.tool_discover"}
                 else arguments.pop("grant_id")
             )
             call = StructuredToolCall(
@@ -1835,15 +1883,31 @@ class HermesSupervisor:
                                             else arguments["request"]),
                 requested_at=now, deadline_at=now + timedelta(seconds=self.step_deadline_seconds),
             )
-            result = dispatch_tool(call, live_grants=self.live_grants,
-                                   interaction_id=self.active_interaction_id,
-                                   paper_search_opener=self.paper_search_opener,
-                                   web_search_opener=self.web_search_opener,
-                                   patent_read_opener=self.patent_read_opener,
-                                   browser_page_runner=self.browser_page_runner,
-                                   active_plan=self.active_turn_plan,
-                                   turn_tool_outputs=self.turn_tool_outputs,
-                                   trigger_codes=self.turn_fired_triggers)
+            if capability_id == "jarvis.tool_discover":
+                payload, newly_unlocked = discover_tools(
+                    self.turn_all_admitted_tools,
+                    area=arguments.get("area") if isinstance(arguments.get("area"), str) else None,
+                    query=arguments.get("query") if isinstance(arguments.get("query"), str) else None,
+                    select=arguments.get("select") if isinstance(arguments.get("select"), list) else None,
+                )
+                self.turn_unlocked_tools.update(newly_unlocked)
+                result = StructuredToolResult(
+                    call_id=call_id,
+                    capability_id=capability_id,
+                    status="succeeded",
+                    result=payload,
+                    completed_at=now,
+                )
+            else:
+                result = dispatch_tool(call, live_grants=self.live_grants,
+                                       interaction_id=self.active_interaction_id,
+                                       paper_search_opener=self.paper_search_opener,
+                                       web_search_opener=self.web_search_opener,
+                                       patent_read_opener=self.patent_read_opener,
+                                       browser_page_runner=self.browser_page_runner,
+                                       active_plan=self.active_turn_plan,
+                                       turn_tool_outputs=self.turn_tool_outputs,
+                                       trigger_codes=self.turn_fired_triggers)
             if result.error_code is not None:
                 refusal_note = refusal_message(
                     call, result.error_code, turn_views=self.active_knowledge_views
@@ -2125,6 +2189,8 @@ class HermesSupervisor:
         self.turn_step_count = 0
         self.turn_runaway_ceiling_hit = False
         self.active_knowledge_views = None
+        self.turn_unlocked_tools.clear()
+        self.turn_all_admitted_tools = []
         self.turn_tool_call_finalization_used = False
         self.turn_sage_queued = False
         self.turn_number_repair_used = False
@@ -2216,6 +2282,8 @@ class HermesSupervisor:
             self.turn_light = False
             self.active_turn_prompt = ""
             self.active_knowledge_views = None
+            self.turn_unlocked_tools.clear()
+            self.turn_all_admitted_tools = []
             self.turn_nudged_triggers.clear()
             self.turn_fired_triggers.clear()
             self.turn_solver_failures.clear()
