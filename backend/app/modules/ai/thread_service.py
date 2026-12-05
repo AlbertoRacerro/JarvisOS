@@ -494,6 +494,21 @@ def _retain_images(workspace_id: str, interaction_id: str, images: list[str]) ->
     return artifact_ids
 
 
+def _attach_number_repair_annotation(
+    provenance_payload: dict[str, Any],
+    result: dict[str, Any],
+) -> None:
+    repair = result.get("number_repair")
+    if not isinstance(repair, dict) or not isinstance(repair.get("repair_pass"), bool):
+        return
+    provenance_payload["repair_pass"] = repair["repair_pass"]
+    repair_items = repair.get("repair_items")
+    if isinstance(repair_items, list):
+        provenance_payload["repair_items"] = [
+            item[:120] for item in repair_items[:10] if isinstance(item, str)
+        ]
+
+
 def _submit_hermes_interaction(
     *, workspace_id: str, thread_id: str, prompt: str, payload: AIThreadSubmit,
     request_id: str, request_digest: str, interaction_id: str, reservation_flow_id: str,
@@ -585,6 +600,7 @@ def _submit_hermes_interaction(
                 interaction_id=interaction_id,
                 workspace_id=workspace_id,
             )
+            _attach_number_repair_annotation(provenance_payload, result)
         except Exception:
             _LOGGER.warning("Hermes number provenance unavailable for %s", interaction_id)
             provenance_payload = None
