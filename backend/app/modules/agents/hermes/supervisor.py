@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -825,6 +826,7 @@ def run_governed_inference(
     max_continuations: int = 0,
     reasoning_effort: str | None = None,
     allow_tool_call_finalization: bool = True,
+    pre_answer_check: Callable[[str], str | None] | None = None,
 ) -> dict[str, Any]:
     if envelope.agent_session is None:
         return {"status": "refused"}
@@ -850,6 +852,7 @@ def run_governed_inference(
     length_retries = 0
     finalization_pass = False
     finalization_used = False
+    pre_answer_repair_requested = False
     while True:
         runner_kwargs = run_ai_task_kwargs(current, structured_output_schema=structured_output_schema,
                                            temperature=temperature)
@@ -871,6 +874,8 @@ def run_governed_inference(
             break
         response_text = outcome.response.text
         finish = getattr(outcome.response, "finish_reason", None)
+        if pre_answer_repair_requested:
+            break
         if finalization_pass:
             if finish == "length" or not isinstance(response_text, str) or _tool_call_syntax(
                 response_text, admitted=set(HERMES_TOOL_ALLOWLIST)
@@ -955,6 +960,22 @@ def run_governed_inference(
             current = envelope.model_copy(update={"prompt": f"{envelope.prompt}\n\nGive your final answer now."})
             nudges = 0
             continue
+        if (
+            pre_answer_check is not None
+            and offered
+            and not pre_answer_repair_requested
+            and isinstance(response_text, str)
+            and not _tool_call_syntax(response_text, admitted=active_tool_names)
+        ):
+            repair_message = pre_answer_check(response_text)
+            if repair_message:
+                pre_answer_repair_requested = True
+                if on_guard:
+                    on_guard("number_repair", None)
+                current = envelope.model_copy(update={
+                    "prompt": f"{envelope.prompt}\n\n{repair_message}"
+                })
+                continue
         break
 
     if outcome.status != "success" or outcome.response is None or outcome.response.text is None:
@@ -1384,6 +1405,9 @@ class HermesSupervisor:
         self.bench_intermediate_prose = bench_intermediate_prose_enabled()
         self.bench_preserve_context = bench_preserve_context_enabled()
         self.turn_evidence_ledger: list[Any] = []
+        self.turn_tool_outcomes: list[dict[str, Any]] = []
+        self.turn_number_repair_used = False
+        self.turn_number_repair: dict[str, Any] | None = None
         self.evidence_lock = threading.Lock()
         self.turn_sage_queued: bool = False
         self.paper_search_opener: Any = None
@@ -1653,6 +1677,32 @@ class HermesSupervisor:
                         self.turn_continuations += 1
                     record_event("hermes.turn_guard", payload)
 
+                def pre_answer_check(answer_text: str) -> str | None:
+                    if self.turn_number_repair_used:
+                        return None
+                    try:
+                        from app.modules.agents.hermes.provenance import (
+                            pre_answer_findings,
+                            pre_answer_repair_items,
+                            pre_answer_repair_message,
+                        )
+
+                        with self.evidence_lock:
+                            findings = pre_answer_findings(
+                                answer_text,
+                                list(self.turn_evidence_ledger),
+                                list(self.turn_tool_outcomes),
+                            )
+                        if not findings:
+                            return None
+                        items = pre_answer_repair_items(findings)
+                        self.turn_number_repair_used = True
+                        self.turn_number_repair = {"repair_pass": True, "repair_items": items}
+                        return pre_answer_repair_message(items)
+                    except Exception as exc:  # noqa: BLE001 - a failed check must not lose the draft
+                        logger.warning("Hermes pre-answer number check unavailable: %s", type(exc).__name__)
+                        return None
+
                 if step_size is not None:
                     record_event("hermes.step_size", {**step_size, "step": self.turn_step_count,
                                                      **({"intermediate_prose_mode": self.bench_intermediate_prose,
@@ -1670,6 +1720,7 @@ class HermesSupervisor:
                     max_continuations=max(0, MAX_CONTINUATIONS - self.turn_continuations),
                     reasoning_effort="low" if self.turn_light else None,
                     allow_tool_call_finalization=not self.turn_tool_call_finalization_used,
+                    pre_answer_check=pre_answer_check if not self.turn_light and tools else None,
                 )
                 if result.pop("_tool_call_finalization_used", False):
                     self.turn_tool_call_finalization_used = True
@@ -1718,6 +1769,7 @@ class HermesSupervisor:
                         result={"notice": RESEARCH_BUDGET_NOTICE.format(budget=self.research_budget)},
                         completed_at=now,
                     )
+                    self._record_turn_tool_outcome(tool_name, result)
                     self._send({"type": "tool_result", "id": call_id,
                                 "tool_result": result.model_dump(mode="json")})
                     return
@@ -1793,7 +1845,10 @@ class HermesSupervisor:
                         plan_data["task_label"] = res_data["task_label"]
                     self.active_turn_plan = plan_data
             if result.status == "succeeded" and result.result is not None:
-                from app.modules.agents.hermes.provenance import extract_tool_numeric_evidence
+                from app.modules.agents.hermes.provenance import (
+                    extract_tool_numeric_evidence,
+                    own_script_constants,
+                )
 
                 extracted_evidence = extract_tool_numeric_evidence(
                     tool_name=tool_name,
@@ -1801,6 +1856,17 @@ class HermesSupervisor:
                     arguments=arguments,
                     result=result.result,
                 )
+                if tool_name == "jarvis_python" and isinstance(arguments.get("code"), str):
+                    try:
+                        with self.evidence_lock:
+                            own_constants = own_script_constants(arguments["code"], self.turn_evidence_ledger)
+                    except SyntaxError as exc:
+                        logger.warning("Hermes calculation literal scan unavailable: %s", type(exc).__name__)
+                        own_constants = ()
+                    extracted_evidence = [
+                        replace(evidence, own_constants=own_constants)
+                        for evidence in extracted_evidence
+                    ]
                 if extracted_evidence:
                     with self.evidence_lock:
                         self.turn_evidence_ledger.extend(extracted_evidence)
@@ -1812,6 +1878,7 @@ class HermesSupervisor:
                 status="refused", error_code="capability_denied", completed_at=now,
             )
             refusal_note = "the call could not be processed: check the tool arguments and grant_id"
+        self._record_turn_tool_outcome(tool_name, result)
         try:
             with open_sqlite_connection() as connection:
                 log_event(connection, event_type="hermes.tool_result", actor="jarvis",
@@ -1850,6 +1917,19 @@ class HermesSupervisor:
             self._send({"type": "tool_result", "id": frame.get("id"), "tool_result": tool_result})
         except RuntimeError:
             self.last_error = "worker_lost_during_tool"
+
+    def _record_turn_tool_outcome(self, tool_name: str, result: StructuredToolResult) -> None:
+        from app.modules.agents.hermes.provenance import normalize_tool_name
+
+        outcome = {
+            "tool_name": normalize_tool_name(tool_name)[:80],
+            "status": result.status,
+            "error_code": result.error_code[:48] if isinstance(result.error_code, str) else None,
+        }
+        with self.evidence_lock:
+            self.turn_tool_outcomes.append(outcome)
+            if len(self.turn_tool_outcomes) > 1000:
+                self.turn_tool_outcomes = self.turn_tool_outcomes[:1000]
 
     def control(self, command: AgentControlCommand) -> AgentSessionRef | None:
         with open_sqlite_connection() as connection:
@@ -1996,7 +2076,7 @@ class HermesSupervisor:
         self.turn_continuations = 0
         self.turn_tool_outputs.clear()
         self.active_turn_plan = {"steps": [], "findings": []}
-        self.active_turn_prompt = prompt
+        self.active_turn_prompt = ""
         self.turn_nudged_triggers.clear()
         self.turn_fired_triggers.clear()
         self.turn_solver_failures.clear()
@@ -2004,12 +2084,20 @@ class HermesSupervisor:
         self.active_knowledge_views = None
         self.turn_tool_call_finalization_used = False
         self.turn_sage_queued = False
+        self.turn_number_repair_used = False
+        self.turn_number_repair = {"repair_pass": False, "repair_items": []}
         # Spec 375: a light turn on a local route offers no tools and asks for low reasoning effort.
         if self.turn_light:
             allowed_tools = []
         with self.evidence_lock:
+            from app.modules.agents.hermes.provenance import extract_prompt_numeric_evidence
+
             self.turn_evidence_ledger = []
+            self.turn_tool_outcomes = []
         prompt = _assemble_turn_prompt(prompt, context_blocks or [], include_rules=False)
+        self.active_turn_prompt = prompt
+        with self.evidence_lock:
+            self.turn_evidence_ledger = extract_prompt_numeric_evidence(prompt)
         from app.modules.agents.hermes.roles import get_role_instructions
 
         role_instructions = get_role_instructions(self.session.profile_id, sheldon_mode=sheldon_mode)
@@ -2047,6 +2135,8 @@ class HermesSupervisor:
                 response["relay_flow_ids"] = list(dict.fromkeys(self.turn_flow_ids.get(self.session.hermes_session_id, [])))
                 with self.evidence_lock:
                     response["evidence_ledger"] = list(self.turn_evidence_ledger)
+                if self.turn_number_repair is not None:
+                    response["number_repair"] = dict(self.turn_number_repair)
                 from app.modules.consult.sage import flush_sage_queue
 
                 try:
@@ -2068,6 +2158,9 @@ class HermesSupervisor:
             self.turn_solver_failures.clear()
             with self.evidence_lock:
                 self.turn_evidence_ledger = []
+                self.turn_tool_outcomes = []
+            self.turn_number_repair_used = False
+            self.turn_number_repair = None
 
     def status(self) -> dict[str, str | int | None]:
         return {"worker_pid": self.process.pid if self.process and self.process.poll() is None else None,

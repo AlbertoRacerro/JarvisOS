@@ -6,6 +6,7 @@ answer checking against gathered evidence, reusing numeric parsing from literatu
 """
 from __future__ import annotations
 
+import ast
 import math
 import re
 from collections.abc import Sequence
@@ -21,6 +22,31 @@ MAX_TOOL_NAME_LEN = 80
 MAX_ROUTE_HINT_LEN = 120
 MAX_LEDGER_ITEMS = 1000
 RELATIVE_ROUNDING_TOLERANCE = 0.01
+MAX_REPAIR_ITEMS = 10
+PRE_ANSWER_REPAIR_REQUEST = (
+    "Check the flagged numbers against the available prompt and tool results. Correct unsupported numbers, "
+    "retry a refused read if useful, or clearly label an estimate."
+)
+MISSING_DATA_PHRASES_EN = (
+    "data missing", "missing data", "data unavailable", "data is unavailable",
+    "not available", "not found", "could not find", "cannot find", "unable to find",
+    "no data", "no results",
+)
+MISSING_DATA_PHRASES_IT = (
+    "dati mancanti", "dati non disponibili", "dato non disponibile", "non disponibile",
+    "non disponibili", "non trovato", "non trovata", "non trovati", "non trovate",
+    "nessun dato", "nessun risultato", "nessuna informazione", "non ho trovato",
+)
+_IGNORED_OWN_CONSTANTS = frozenset({24.0, 60.0, 3600.0, 1000.0, 1e-3, 1e-6})
+_OWN_CONSTANT_CALC_TOOL = "jarvis_python"
+_READ_TOOL_NAMES = frozenset({
+    "jarvis_context_preview", "context_preview", "jarvis_retrieval_query", "retrieval_query",
+    "jarvis_knowledge_read", "knowledge_read", "jarvis_dev_read", "jarvis_repo_read",
+    "jarvis_process_read", "jarvis_bluecad_read", "jarvis_studio_read", "jarvis_versions_read",
+    "jarvis_bench_read", "jarvis_paper_search", "paper_search", "jarvis_patent_read", "patent_read",
+    "jarvis_browser_page_read", "browser_page_read", "jarvis_paper_pdf_read", "paper_pdf_read",
+    "jarvis_consult_read", "session_search",
+})
 
 _FORBIDDEN_PATH_OR_SECRET = re.compile(
     r"(?:/home/|/tmp/|/var/|/usr/|/etc/|[A-Za-z]:[/\\]|\b(?:secret|password|credential|token|api_key|private_key)\b)",
@@ -53,6 +79,180 @@ class NumericEvidence:
     tool_name: str
     tool_call_id: str
     route_hint: str | None = None
+    own_constants: tuple[str, ...] = ()
+
+
+def _number_literals(text: str) -> list[tuple[str, float]]:
+    literals: list[tuple[str, float]] = []
+    tree = ast.parse(text)
+    numeric_nodes = sorted(
+        (node for node in ast.walk(tree) if isinstance(node, ast.Constant)),
+        key=lambda node: (node.lineno, node.col_offset),
+    )
+    for node in numeric_nodes:
+        numeric_value = node.value
+        if isinstance(numeric_value, bool) or not isinstance(numeric_value, (int, float)):
+            continue
+        raw = ast.get_source_segment(text, node)
+        if raw is None:
+            continue
+        parsed = number_tokens(raw)
+        try:
+            value = parsed[0] if len(parsed) == 1 and _same_number(parsed[0], float(numeric_value)) else float(numeric_value)
+        except (OverflowError, ValueError):
+            continue
+        if math.isfinite(value):
+            literals.append((raw, value))
+    return literals
+
+
+def _is_exempt_own_constant(value: float) -> bool:
+    if not math.isfinite(value):
+        return True
+    absolute = abs(value)
+    if absolute.is_integer() and absolute <= 10:
+        return True
+    if absolute in _IGNORED_OWN_CONSTANTS:
+        return True
+    if absolute == 0:
+        return False
+    exponent = round(math.log10(absolute))
+    return math.isclose(absolute, 10.0**exponent, rel_tol=1e-12, abs_tol=0.0)
+
+
+def own_script_constants(
+    code: str,
+    evidence_ledger: Sequence[NumericEvidence],
+) -> tuple[str, ...]:
+    """Return non-trivial script literals absent from prompt and non-calculation evidence."""
+    non_calculation = [
+        evidence for evidence in evidence_ledger
+        if normalize_tool_name(evidence.tool_name) != _OWN_CONSTANT_CALC_TOOL
+    ]
+    constants: list[str] = []
+    seen: set[float] = set()
+    for raw, value in _number_literals(code):
+        if _is_exempt_own_constant(value) or value in seen:
+            continue
+        if match_number(raw, value, non_calculation)[0] == "verified":
+            continue
+        seen.add(value)
+        constants.append(raw[:MAX_RAW_LEN])
+    return tuple(constants)
+
+
+def extract_prompt_numeric_evidence(prompt: str) -> list[NumericEvidence]:
+    """Treat numeric values in the assembled user/context prompt as supplied evidence."""
+    return [
+        NumericEvidence(
+            value=value,
+            source_ref="prompt",
+            tool_name="prompt",
+            tool_call_id="prompt",
+        )
+        for value in number_tokens(prompt)[:MAX_LEDGER_ITEMS]
+    ]
+
+
+def _is_read_tool(tool_name: str) -> bool:
+    return normalize_tool_name(tool_name) in _READ_TOOL_NAMES
+
+
+def _has_missing_data_phrase(answer_text: str) -> bool:
+    text = answer_text.casefold()
+    return any(phrase in text for phrase in (*MISSING_DATA_PHRASES_EN, *MISSING_DATA_PHRASES_IT))
+
+
+def pre_answer_findings(
+    answer_text: str,
+    evidence_ledger: Sequence[NumericEvidence],
+    tool_outcomes: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Find untraced/assumption-derived numbers and missing-data claims after failed reads."""
+    findings: list[dict[str, Any]] = []
+    seen_numbers: set[tuple[str, str]] = set()
+    for raw, value in extract_assistant_numbers(answer_text):
+        matches = [
+            evidence for evidence in evidence_ledger
+            if match_number(raw, value, [evidence])[0] == "verified"
+        ]
+        if not matches:
+            key = ("untraced", raw)
+            if key not in seen_numbers:
+                findings.append({"kind": "untraced_number", "raw": raw})
+                seen_numbers.add(key)
+        elif all(
+            normalize_tool_name(evidence.tool_name) == _OWN_CONSTANT_CALC_TOOL and evidence.own_constants
+            for evidence in matches
+        ):
+            own_constants = tuple(dict.fromkeys(
+                constant for evidence in matches for constant in evidence.own_constants
+            ))
+            key = ("own_constant_calculation", raw)
+            if key not in seen_numbers:
+                findings.append({
+                    "kind": "own_constant_calculation",
+                    "raw": raw,
+                    "own_constants": list(own_constants[:MAX_REPAIR_ITEMS]),
+                })
+                seen_numbers.add(key)
+        if len(findings) >= MAX_REPAIR_ITEMS:
+            return findings[:MAX_REPAIR_ITEMS]
+
+    if _has_missing_data_phrase(answer_text):
+        outcomes = [item for item in tool_outcomes if isinstance(item, dict)]
+        succeeded_tools = {
+            normalize_tool_name(str(item.get("tool_name", "")))
+            for item in outcomes
+            if item.get("status") == "succeeded"
+        }
+        for item in outcomes:
+            tool_name = item.get("tool_name")
+            status = item.get("status")
+            if (
+                not isinstance(tool_name, str)
+                or not _is_read_tool(tool_name)
+                or status not in {"refused", "failed"}
+                or normalize_tool_name(tool_name) in succeeded_tools
+            ):
+                continue
+            error_code = item.get("error_code")
+            safe_error_code = (
+                re.sub(r"[^A-Za-z0-9_-]", "", error_code)[:48]
+                if isinstance(error_code, str) else "unknown"
+            ) or "unknown"
+            findings.append({
+                "kind": "refused_read",
+                "tool_name": normalize_tool_name(tool_name)[:MAX_TOOL_NAME_LEN],
+                "error_code": safe_error_code,
+            })
+            if len(findings) >= MAX_REPAIR_ITEMS:
+                break
+    return findings[:MAX_REPAIR_ITEMS]
+
+
+def pre_answer_repair_items(findings: Sequence[dict[str, Any]]) -> list[str]:
+    """Render bounded, value-free tool refusal details and raw flagged numbers."""
+    items: list[str] = []
+    for finding in findings[:MAX_REPAIR_ITEMS]:
+        if finding.get("kind") == "refused_read":
+            tool_name = finding.get("tool_name")
+            error_code = finding.get("error_code")
+            if isinstance(tool_name, str) and isinstance(error_code, str):
+                safe_tool = re.sub(r"[^A-Za-z0-9_.-]", "", tool_name)[:MAX_TOOL_NAME_LEN]
+                safe_error = re.sub(r"[^A-Za-z0-9_-]", "", error_code)[:48]
+                if safe_tool:
+                    items.append(f"refused {safe_tool} ({safe_error or 'unknown'})")
+        else:
+            raw = finding.get("raw")
+            if isinstance(raw, str):
+                items.append(raw[:MAX_RAW_LEN])
+    return items[:MAX_REPAIR_ITEMS]
+
+
+def pre_answer_repair_message(items: Sequence[str]) -> str:
+    bounded = [item[:MAX_RAW_LEN + MAX_TOOL_NAME_LEN + 16] for item in items[:MAX_REPAIR_ITEMS]]
+    return f"{PRE_ANSWER_REPAIR_REQUEST}\n" + "\n".join(f"- {item}" for item in bounded)
 
 
 def normalize_tool_name(tool_name: str) -> str:
@@ -408,6 +608,8 @@ def compute_number_provenance(
                 entry["tool_name"] = ev.tool_name[:MAX_TOOL_NAME_LEN]
             if ev.route_hint:
                 entry["route_hint"] = ev.route_hint[:MAX_ROUTE_HINT_LEN]
+            if ev.own_constants:
+                entry["own_constants"] = [value[:MAX_RAW_LEN] for value in ev.own_constants[:MAX_REPAIR_ITEMS]]
 
         entries.append(entry)
         if len(entries) >= MAX_ENTRIES:
