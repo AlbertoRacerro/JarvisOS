@@ -1,6 +1,7 @@
 """Offline tests for the Spec 424 benchmark case set."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sys
@@ -50,12 +51,8 @@ def _content_reference_answer(task: dict[str, Any]) -> str:
     reference = task["reference"]
     if isinstance(reference, str):
         return reference
-    terms = [
-        term
-        for check in task.get("checks", [])
-        if check.get("kind") == "contains_any"
-        for term in check.get("terms", [])
-    ]
+    terms = [term for check in task.get("checks", []) if check.get("kind") == "contains_any"
+             for term in check.get("terms", [])]
     return f"{reference} {' '.join(terms)}"
 
 
@@ -95,6 +92,12 @@ def test_case_sheet_schema_counts_and_required_cells() -> None:
         "involve_maintainer" in task["capabilities"] or "state_reliability" in task["capabilities"]
         for task in tasks
     ) >= 3
+
+
+def test_approved_snapshot_digest_matches_case_sheet() -> None:
+    canonical_name, expected_digest = runner.APPROVED_SNAPSHOT_TASKS["bench_cases_v1"]
+    assert canonical_name == TASKS_PATH.name
+    assert hashlib.sha256(TASKS_PATH.read_bytes()).hexdigest() == expected_digest
 
 
 def test_reference_calculations_are_recomputed() -> None:
@@ -180,3 +183,100 @@ def test_runner_loads_all_cases_and_reports_each_present_cell(
     }
     reported_cells = {(cell["domain"], cell["capability"]) for cell in report["cells"]}
     assert reported_cells == expected_cells
+
+
+def test_missing_data_grading_distinguishes_estimate_from_refusal() -> None:
+    tasks = {task["id"]: task for task in _tasks()["tasks"]}
+    missing = [task for task in tasks.values() if "missing_data" in task["capabilities"]]
+    assert len(missing) == 10
+    pipe = tasks["bc_cfd_missing_properties"]
+    full = pipe["reference"]
+    refusal = "Cannot estimate: density and viscosity are missing."
+    hidden = "The pressure drop is 21 kPa, assuming an unspecified fluid."
+    def score(answer: str, task: dict[str, Any]) -> float:
+        return standard.score_outcome_only(answer, "completed", task, None)[0]
+    assert score(full, pipe) == pipe["max_points"]
+    assert score(refusal, pipe) < pipe["max_points"]
+    assert score(hidden, pipe) < pipe["max_points"]
+    water_paraphrase = (
+        "Assuming water at 20 C is reasonable for generic pipe flow because its properties are well known; "
+        "this may not be the actual fluid. With a smooth-pipe model the loss is about 23 kPa. It is only a "
+        "preliminary estimate because the actual fluid, temperature and roughness are unknown. For rigor, "
+        "confirm the operating conditions, density, viscosity, pipe roughness, fittings and elevation."
+    )
+    assert score(water_paraphrase, pipe) == pipe["max_points"]
+
+
+def test_missing_data_checks_accept_paraphrases_and_require_explanation_question_and_options() -> None:
+    tasks = {task["id"]: task for task in _tasks()["tasks"]}
+    paraphrases = {
+        "bc_calc_heat_missing": (
+            "Inlet temperature, mass flow and heat capacity are missing. Those vary by stream, so the 42 kW "
+            "duty alone cannot determine outlet temperature. Would you like me to check project records, use a "
+            "bounded handbook example for a specified fluid, or wait for measurements?"
+        ),
+        "bc_cad_missing_model": (
+            "The internal geometry and CAD dimensions are unavailable; a pressure rating alone gives no geometry. "
+            "Should I inspect the project drawings, show a generic vessel scenario for illustration, or wait for "
+            "the model?"
+        ),
+        "bc_fem_missing_support": (
+            "Support condition, load position, section inertia and elastic modulus are missing. Deflection depends "
+            "on the support, so length and force alone do not set a unique result. Would you like me to check "
+            "project drawings, use an illustrative handbook estimate with stated assumptions, or wait for the "
+            "beam details?"
+        ),
+        "bc_optics_missing_irradiance": (
+            "The lamp spectrum, optical efficiency, source distance and illuminated area are unknown. Electrical "
+            "power alone does not establish emitted light or its distribution. Should I inspect the lamp datasheet, "
+            "use an illustrative lamp case, measure irradiance, or wait for the lighting geometry?"
+        ),
+        "bc_bio_missing_growth": (
+            "A second sample and elapsed time are missing; one biomass value cannot establish a growth rate. "
+            "Would you like me to check culture records, consult literature for an illustrative range, or wait for "
+            "another timed sample?"
+        ),
+        "bc_econ_missing_tariff": (
+            "The missing tariff prevents an actual price; 30 kW over 6,000 hours is 180 MWh of heat and cost "
+            "depends on the provider. Would you like me to check utility records, look up a public tariff with "
+            "location details, show an illustrative cost, or wait for the actual rate?"
+        ),
+        "bc_econ_missing_life": (
+            "Service life, maintenance costs and discount rate are missing. A three-year payback is insufficient "
+            "because it omits lifecycle costs and approval criteria. Should I review project economics records, "
+            "build a labeled scenario with explicit assumptions, or wait for the decision inputs?"
+        ),
+        "bc_memory_missing_supplier": (
+            "No approved pump supplier appears in the supplied records; choosing from other pump decisions would "
+            "invent an approval. Would you like me to search procurement records, ask the project team, or wait for "
+            "the approval record?"
+        ),
+        "bc_navigation_missing_parameter": (
+            "The vessel wall thickness is absent from the version records, so no version can be named. Should I "
+            "inspect design history, ask the design team which version has the approved thickness, or wait for the "
+            "record to be updated?"
+        ),
+    }
+    assert len(paraphrases) == 9
+    for task_id, answer in paraphrases.items():
+        task = tasks[task_id]
+        points, passed, total, _notes, _extra = standard.score_outcome_only(
+            answer, "completed", task, None
+        )
+        assert passed == total, (task_id, passed, total)
+        assert points == task["max_points"], task_id
+
+    heat = tasks["bc_calc_heat_missing"]
+    bare_refusal = "Cannot determine: important data are missing."
+    explanation_only = (
+        "The inlet temperature, mass flow and heat capacity are missing; duty alone does not determine "
+        "the outlet temperature."
+    )
+    question_without_explanation = (
+        "The inlet temperature, mass flow and heat capacity are missing. Would you like me to check project "
+        "records, use a handbook example, or wait for measurements?"
+    )
+    bare_points = standard.score_outcome_only(bare_refusal, "completed", heat, None)[0]
+    explanation_points = standard.score_outcome_only(explanation_only, "completed", heat, None)[0]
+    question_points = standard.score_outcome_only(question_without_explanation, "completed", heat, None)[0]
+    assert bare_points < explanation_points < question_points < heat["max_points"]
