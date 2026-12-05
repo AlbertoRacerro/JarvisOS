@@ -1395,7 +1395,7 @@ def test_record_ignores_non_finite_or_out_of_range_quota_fractions(tmp_path: Pat
 
 
 def test_zen_probe_uses_standalone_cli_with_shared_config_and_timeout(
-        monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     now = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
     entry = {"free_list": "opencode_zen"}
     calls: list[dict[str, Any]] = []
@@ -1403,9 +1403,16 @@ def test_zen_probe_uses_standalone_cli_with_shared_config_and_timeout(
     def fake_run(argv: list[str], **kwargs: Any) -> Any:
         config_path = Path(kwargs["env"]["XDG_CONFIG_HOME"]) / "opencode" / "opencode.json"
         calls.append({"argv": argv, "kwargs": kwargs, "config": json.loads(config_path.read_text(encoding="utf-8"))})
-        return subprocess.CompletedProcess(argv, 0, stdout="OK\n", stderr="")
+        answer = {"type": "text", "part": {"type": "text", "text": "OK"}}
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(answer) + "\n", stderr="")
 
-    monkeypatch.setattr(wr.opencode_worker, "opencode_binary", lambda: "fake-opencode")
+    package = tmp_path / "@opencode" / "cli"
+    binary = package / "bin" / "opencode.exe"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("fake", encoding="utf-8")
+    (package / "package.json").write_text('{"name":"@opencode/cli"}', encoding="utf-8")
+    monkeypatch.setattr(wr.opencode_worker, "opencode_binary", lambda: str(binary))
+    monkeypatch.setattr(wr.opencode_worker.shutil, "which", lambda name: "/usr/bin/bwrap" if name == "bwrap" else None)
     monkeypatch.setattr(wr.subprocess, "run", fake_run)
 
     def no_http(*args: Any, **kwargs: Any) -> Any:
@@ -1416,10 +1423,18 @@ def test_zen_probe_uses_standalone_cli_with_shared_config_and_timeout(
     assert result == {"status": "ok", "code": 200, "answered": True, "at": "2026-12-05T09:00:00Z"}
     assert len(calls) == 1
     call = calls[0]
-    assert call["argv"] == [
-        "fake-opencode", "run", "--standalone", "--model", "opencode/deepseek-v4.1-flash-free", "--auto",
-        "Reply with OK.",
-    ]
+    argv = call["argv"]
+    assert argv[0] == "/usr/bin/bwrap"
+    assert argv[argv.index("--") + 1:] == [str(binary), "run", "--standalone", "--model",
+                                           "opencode/deepseek-v4.1-flash-free", "--format", "json", "--auto",
+                                           "Reply with OK."]
+    mounts = list(zip(argv, argv[1:], argv[2:], strict=False))
+    assert ("--tmpfs", "/") in list(zip(argv, argv[1:], strict=False))
+    assert ("--ro-bind", "/", "/") not in mounts
+    assert ("--ro-bind", str(package), str(package)) in mounts
+    scratch = call["kwargs"]["cwd"]
+    assert ("--bind", str(scratch), str(scratch)) in mounts
+    assert not any(str(Path.home()) in item for item in argv if item != str(package))
     assert call["kwargs"]["timeout"] == 90
     assert call["kwargs"]["cwd"] == Path(call["kwargs"]["env"]["XDG_CONFIG_HOME"]).parent
     assert call["config"]["provider"] == {
@@ -1441,12 +1456,40 @@ def test_zen_probe_prober_hook_and_empty_cli_output(monkeypatch: pytest.MonkeyPa
     assert len(calls) == 1
 
     monkeypatch.setattr(wr.opencode_worker, "opencode_binary", lambda: "fake-opencode")
+    monkeypatch.setattr(wr.opencode_worker, "probe_sandbox_argv", lambda binary, scratch: ["bwrap", "--"])
     monkeypatch.setattr(
         wr.subprocess, "run",
         lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, stdout="   ", stderr=""),
     )
     empty = wr.probe_pool_model(entry, "zen-free", now)
     assert empty == {"status": "error", "code": None, "answered": False, "at": "2026-12-05T09:00:00Z"}
+
+
+def test_zen_probe_requires_json_answer_not_status_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
+    monkeypatch.setattr(wr.opencode_worker, "opencode_binary", lambda: "fake-opencode")
+    monkeypatch.setattr(wr.opencode_worker, "probe_sandbox_argv", lambda binary, scratch: ["bwrap", "--"])
+    outputs = [
+        "OpenCode is ready\n",
+        json.dumps({"type": "step_finish", "part": {"type": "step-finish", "reason": "stop"}}),
+        json.dumps({"type": "text", "part": {"type": "text", "text": "OK"}}),
+    ]
+    for output, expected in zip(outputs, (False, False, True), strict=True):
+        monkeypatch.setattr(wr.subprocess, "run", lambda argv, output=output, **kwargs: subprocess.CompletedProcess(
+            argv, 0, stdout=output, stderr=""))
+        result = wr.probe_pool_model({"free_list": "opencode_zen"}, "zen-free", now)
+        assert result["answered"] is expected
+        assert result["code"] == (200 if expected else None)
+
+
+def test_zen_probe_fails_closed_without_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
+    monkeypatch.setattr(wr.opencode_worker, "opencode_binary", lambda: "fake-opencode")
+    monkeypatch.setattr(wr.opencode_worker, "probe_sandbox_argv", lambda binary, scratch: (_ for _ in ()).throw(
+        wr.opencode_worker.Refused("sandbox_missing")))
+    monkeypatch.setattr(wr.subprocess, "run", lambda *args, **kwargs: pytest.fail("must not launch OpenCode"))
+    result = wr.probe_pool_model({"free_list": "opencode_zen"}, "zen-free", now)
+    assert result == {"status": "error", "code": None, "answered": False, "at": "2026-12-05T09:00:00Z"}
 
 
 # --- Spec 306 (COORDINATOR-TOKENS-1): coordinator tokens reported per pool ---
@@ -2151,8 +2194,11 @@ def test_temporary_pool_malformed_and_zen_entries(monkeypatch: pytest.MonkeyPatc
         raise AssertionError("Zen probes go through the OpenCode CLI, not the HTTP API")
 
     monkeypatch.setattr(wr.opencode_worker, "opencode_binary", lambda: "fake-opencode")
+    monkeypatch.setattr(wr.opencode_worker, "probe_sandbox_argv", lambda binary, scratch: ["bwrap", "--"])
     monkeypatch.setattr(wr.subprocess, "run",
-                        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, stdout="OK\n", stderr=""))
+                        lambda argv, **kwargs: subprocess.CompletedProcess(
+                            argv, 0, stdout=json.dumps({"type": "text", "part": {"type": "text", "text": "OK"}}),
+                            stderr=""))
     pools = {f"temp-{e['name']}": wr.temp_pool_read(e, now, opener=opener) for e in entries}
     assert pools["temp-zen"].free == 1.0 and seen == [wr.ZEN_MODELS_URL]
     _, skipped = wr.rank(1, pools, models=wr.temp_models([]), now=now)

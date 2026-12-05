@@ -297,6 +297,29 @@ def sandbox_argv(binary: str, worktree: Path, scratch: Path) -> list[str]:
     return argv
 
 
+def probe_sandbox_argv(binary: str, scratch: Path) -> list[str]:
+    """Isolate a Zen admission probe from host files while retaining network access."""
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        raise Refused("sandbox_missing", "bubblewrap (bwrap) is required")
+    executable = Path(binary).resolve()
+    package = executable.parent.parent
+    if not executable.is_file() or not _is_opencode_package(package):
+        raise Refused("package_unrecognised")
+    scratch = scratch.resolve()
+    if not scratch.is_dir() or not scratch.is_relative_to(Path("/tmp")):
+        raise Refused("scratch_unrecognised")
+    argv = [bwrap, "--die-with-parent", "--unshare-pid", "--tmpfs", "/",
+            "--dev", "/dev", "--proc", "/proc", "--ro-bind", "/usr", "/usr"]
+    for path in ("/lib", "/lib64", "/bin", "/sbin", "/etc/ssl/certs", "/etc/pki/tls/certs",
+                 "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"):
+        if Path(path).exists():
+            argv += ["--ro-bind", path, path]
+    argv += ["--ro-bind", str(package), str(package), "--bind", str(scratch), str(scratch),
+             "--chdir", str(scratch), "--"]
+    return argv
+
+
 def _is_opencode_package(package: Path) -> bool:
     try:
         name = json.loads((package / "package.json").read_text(encoding="utf-8")).get("name")

@@ -418,6 +418,24 @@ def _http_post_json(url: str, headers: dict[str, str], payload: dict[str, Any], 
         return code, json.loads(response.read().decode("utf-8"))
 
 
+def _opencode_answered(stdout: str) -> bool:
+    """Only a JSON text part from `opencode run --format json` proves an answer."""
+    answered = False
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            return False
+        if not isinstance(event, dict):
+            return False
+        if event.get("type") == "error":
+            return False
+        part = event.get("part")
+        if event.get("type") == "text" and isinstance(part, dict) and part.get("type") == "text":
+            answered |= isinstance(part.get("text"), str) and bool(part["text"].strip())
+    return answered
+
+
 def probe_pool_model(
     entry: dict[str, Any],
     model_id: str,
@@ -436,9 +454,12 @@ def probe_pool_model(
                 scratch = Path(directory)
                 opencode_worker.build_config(scratch, "opencode", "OpenCode Zen", None, model_id)
                 env = opencode_worker.child_env(scratch, None)
+                binary = opencode_worker.opencode_binary()
+                sandbox = opencode_worker.probe_sandbox_argv(binary, scratch)
                 result = subprocess.run(
-                    [opencode_worker.opencode_binary(), "run", "--standalone", "--model",
-                     f"{opencode_worker.ZEN_PROVIDER}/{model_id}", "--auto", "Reply with OK."],
+                    sandbox + [binary, "run", "--standalone", "--model",
+                               f"{opencode_worker.ZEN_PROVIDER}/{model_id}", "--format", "json", "--auto",
+                               "Reply with OK."],
                     capture_output=True,
                     text=True,
                     cwd=scratch,
@@ -446,8 +467,8 @@ def probe_pool_model(
                     check=False,
                     env=env,
                 )
-            answered = result.returncode == 0 and bool(result.stdout.strip())
-        except Exception:
+            answered = result.returncode == 0 and _opencode_answered(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError, opencode_worker.Refused):
             answered = False
         # An answer through the CLI counts as the 200 response the admission check requires.
         return {"status": "ok" if answered else "error", "code": 200 if answered else None, "answered": answered,
