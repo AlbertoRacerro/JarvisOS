@@ -725,6 +725,7 @@ class Worker:
         self.tool_results: dict[str, dict[str, Any]] = {}
         self.tool_results_lock = threading.Lock()
         self.history: list[dict[str, Any]] = []
+        self.candidate_histories: dict[str, list[dict[str, Any]]] = {}
         self.session: dict[str, Any] | None = None
         self.sequence = 0
         self.sequences: dict[tuple[str, int], int] = {}
@@ -1024,7 +1025,7 @@ class Worker:
         return agent
 
     def run_turn(self, request_id: str, prompt: str, allowed_tools: list[str] | None = None,
-                 sheldon_mode: bool = False) -> None:
+                 sheldon_mode: bool = False, ephemeral_attempt: bool = False) -> None:
         if not self.turn_lock.acquire(blocking=False):
             self.send({"type": "turn_result", "id": request_id, "status": "failed", "error": "turn_busy"})
             return
@@ -1053,8 +1054,16 @@ class Worker:
                 self.agent.ephemeral_system_prompt = instructions
             result = self.agent.run_conversation(
                 user_message=prompt, conversation_history=list(self.history), task_id=self.session_id())
-            self.history = (list(result.get("messages") or self.history) if bench_preserve_context_enabled()
+            next_history = (list(result.get("messages") or self.history) if bench_preserve_context_enabled()
                             else compact_history(result.get("messages") or self.history))
+            if ephemeral_attempt:
+                candidate_histories = getattr(self, "candidate_histories", None)
+                if candidate_histories is None:
+                    candidate_histories = {}
+                    self.candidate_histories = candidate_histories
+                candidate_histories[request_id] = next_history
+            else:
+                self.history = next_history
             if result.get("interrupted"):
                 self.event("turn.interrupted", request_id)
                 self.send({"type": "turn_result", "id": request_id, "status": "interrupted",
@@ -1106,6 +1115,7 @@ class Worker:
                             or not isinstance(item.get("content"), str) for item in seed):
                         raise ValueError("invalid history seed")
                     self.history = [{"role": item["role"], "content": item["content"]} for item in seed]
+                    self.candidate_histories = {}
                 self.session = frame["session_ref"]
                 self.sequence = self.sequences.get(
                     (self.session["hermes_session_id"], self.session["generation"]), 0)
@@ -1121,11 +1131,23 @@ class Worker:
                     or any(name not in ADMITTED_TOOLS for name in allowed_tools)):
                 raise ValueError("invalid per-turn tools")
             sheldon_mode = bool(frame.get("sheldon_mode", False))
+            ephemeral_attempt = bool(frame.get("ephemeral_attempt", False))
             self.step_deadline_seconds = max(120, min(900, int(frame.get("step_deadline_seconds", 240))))
             self.general_output_cap = max(1, min(8192, int(frame.get("general_output_cap", DEFAULT_LOCAL_OUTPUT_CAP))))
             threading.Thread(target=self.run_turn,
-                             args=(frame["id"], frame["prompt"], allowed_tools, sheldon_mode),
+                             args=(frame["id"], frame["prompt"], allowed_tools, sheldon_mode, ephemeral_attempt),
                              daemon=True).start()
+        elif kind == "commit_attempt":
+            if self.turn_lock.locked():
+                self.send({"type": "error", "id": frame["id"], "error": "turn_busy"})
+            else:
+                selected_id = frame.get("attempt_request_id")
+                candidate_histories = getattr(self, "candidate_histories", None)
+                if isinstance(selected_id, str) and isinstance(candidate_histories, dict) and selected_id in candidate_histories:
+                    self.history = candidate_histories[selected_id]
+                if isinstance(candidate_histories, dict):
+                    candidate_histories.clear()
+                self.send({"type": "ack", "id": frame["id"], "history_messages": len(self.history)})
         elif kind == "interrupt":
             if self.agent is not None:
                 self.agent.interrupt(hard_cancel=True)
