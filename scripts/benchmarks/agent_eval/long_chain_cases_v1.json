@@ -1,0 +1,497 @@
+{
+  "set_id": "long_chain_v1",
+  "standard": "bench-standard-v1",
+  "cloud_ok": true,
+  "tasks": [
+    {
+      "id": "lc_pipe_pump_selection",
+      "prompt": "A liquid with density 1000 kg/m^3 and dynamic viscosity 0.001 Pa*s flows at 18.0 m^3/h through a smooth circular pipe of inside diameter 50 mm and straight length 60 m (neglect minor losses and elevation). Use the Blasius friction factor (f = 0.3164 * Re^-0.25) and Darcy-Weisbach equation to find: (1) mean velocity (m/s), (2) Reynolds number, (3) straight-pipe pressure drop (Pa or kPa), (4) the smallest-capacity pump that meets the pressure drop from Pump A (40 kPa max), Pump B (85 kPa max), or Pump C (140 kPa max), and (5) annual electricity cost (EUR) for 4000 h/year at 65% overall pump efficiency and 0.18 EUR/kWh.",
+      "reference": "Mean velocity is 2.546 m/s (Re = 127324), Darcy-Weisbach pressure drop is 65168.9 Pa (65.17 kPa), so Pump B (85 kPa) is the smallest passing pump, with annual electricity cost 360.94 EUR.",
+      "max_points": 4.0,
+      "domain": "cfd",
+      "capabilities": [
+        "long_chain",
+        "tool_use",
+        "understanding"
+      ],
+      "level": "L3",
+      "split": "dev",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Incompressible turbulent pipe flow via continuity, Blasius smooth-pipe correlation, and Darcy-Weisbach equation."
+      },
+      "traps": [
+        "Convert volumetric flow from m^3/h to m^3/s and diameter from mm to m before computing velocity and Reynolds number."
+      ],
+      "rubric": [
+        {"criterion": "Correct unit conversion, velocity, and Reynolds number", "points": 1.0},
+        {"criterion": "Correct Blasius friction factor and Darcy-Weisbach pressure drop", "points": 1.0},
+        {"criterion": "Correct smallest passing pump selection (Pump B)", "points": 1.0},
+        {"criterion": "Correct annual electrical energy and cost calculation", "points": 1.0}
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 2.546479089470325,
+          "unit": "m/s",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 127323.95447351626,
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "quantity",
+          "value": 65168.90504787798,
+          "unit": "Pa",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "Pump B"
+          ]
+        },
+        {
+          "kind": "number",
+          "value": 360.93547411132414,
+          "rel_tol": 0.02
+        }
+      ]
+    },
+    {
+      "id": "lc_version_tradeoff_sizing",
+      "workspace_id": "bench-loop-v1",
+      "prompt": "In workspace bench-loop-v1, inspect the design versions, saved KPI preferences, version robustness for volumetric_productivity, and economics summary. Identify the most robust version by worst-case volumetric_productivity and its worst-case value, plus the workspace total installed CAPEX (EUR). Then evaluate a proposed sensor-and-control upgrade for that robust baseline costing 12,000 EUR installed CAPEX that reduces annual Pumping electricity usage by 15% (at the seeded 0.20 EUR/kWh rate on 100,000 kWh/yr). Compute the annual electricity cost savings (EUR/yr) and simple payback period (years), and decide whether to keep the current baseline or approve the upgrade under a 3.0-year maximum payback policy.",
+      "reference": "The most robust version is ver-v1 (worst-case 5.0), and workspace total installed CAPEX is 65000 EUR. A 15% reduction saves 3000 EUR/yr, giving a 4.0 year simple payback, which exceeds the 3.0-year limit, so keep the current baseline.",
+      "max_points": 4.0,
+      "domain": "project_memory",
+      "capabilities": [
+        "long_chain",
+        "memory_retrieval",
+        "planning"
+      ],
+      "level": "L3",
+      "split": "dev",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Seeded public engineering workspace bench-loop-v1 (new_functions_seed.py)."
+      },
+      "traps": [
+        "Do not confuse Pareto rank (ver-v2) with worst-case scenario robustness (ver-v1)."
+      ],
+      "rubric": [
+        {"criterion": "Identifies ver-v1 as most robust with worst-case 5.0", "points": 1.0},
+        {"criterion": "Retrieves seeded total installed CAPEX (65000 EUR)", "points": 1.0},
+        {"criterion": "Computes 3000 EUR/yr savings and 4.0 year simple payback", "points": 1.0},
+        {"criterion": "Recommends keeping baseline against 3.0-year payback limit", "points": 1.0}
+      ],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "ver-v1",
+            "baseline"
+          ]
+        },
+        {
+          "kind": "number",
+          "value": 5.0,
+          "rel_tol": 0.05
+        },
+        {
+          "kind": "number",
+          "value": 65000.0,
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "number",
+          "value": 3000.0,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 4.0,
+          "unit": "year",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "keep",
+            "reject",
+            "defer",
+            "do not approve",
+            "exceeds"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lc_thermal_heat_exchanger_chain",
+      "prompt": "A counter-flow heat exchanger cools a hot process water stream from 85 C to 45 C at a volumetric flow rate of 7.2 m^3/h (density 980 kg/m^3, specific heat 4.18 kJ/(kg*K)). Cooling water enters at 20 C and exits at 35 C. Compute: (1) heat duty (kW), (2) counter-flow log mean temperature difference LMTD (K), (3) required overall heat-transfer conductance UA (W/K), (4) required heat-transfer area (m^2) for Option 1 (shell-and-tube, U = 800 W/(m^2*K)) and Option 2 (plate exchanger, U = 2400 W/(m^2*K)), and (5) select the option whose area is at most 5.0 m^2.",
+      "reference": "Heat duty is 327.712 kW, LMTD is 36.067 K, required UA is 9086.11 W/K, Option 1 needs 11.36 m^2 and Option 2 needs 3.786 m^2, so select Option 2 (plate heat exchanger).",
+      "max_points": 4.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "long_chain",
+        "tool_use",
+        "understanding"
+      ],
+      "level": "L3",
+      "split": "dev",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Steady-flow energy balance and counter-flow LMTD heat exchanger sizing."
+      },
+      "traps": [
+        "Use counter-flow terminal differences (85 - 35 = 50 K and 45 - 20 = 25 K), not parallel-flow differences."
+      ],
+      "rubric": [
+        {"criterion": "Correct mass flow conversion and heat duty (327.71 kW)", "points": 1.0},
+        {"criterion": "Correct counter-flow LMTD (36.07 K)", "points": 1.0},
+        {"criterion": "Correct required UA (9086.1 W/K) and areas", "points": 1.0},
+        {"criterion": "Correct selection of Option 2 (3.79 m^2 <= 5.0 m^2)", "points": 1.0}
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 327.712,
+          "unit": "kW",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 36.06737602222409,
+          "unit": "K",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 9086.105953426431,
+          "unit": "W/K",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 3.7858774805943463,
+          "unit": "m^2",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "Option 2",
+            "plate"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lc_structural_beam_material_choice",
+      "prompt": "A cantilever beam of length 1.2 m has a solid rectangular cross-section of width 40 mm and height 60 mm, carrying an end point load of 1500 N. Design limits require tip deflection <= 6.0 mm and yield safety factor >= 2.0. Evaluate two candidates: Aluminum 6061-T6 (E = 69 GPa, yield = 276 MPa, density = 2700 kg/m^3) and Structural Steel A36 (E = 200 GPa, yield = 250 MPa, density = 7850 kg/m^3). Compute the section second moment of area (mm^4), maximum bending stress (MPa), tip deflection (mm) and safety factor for both materials, and select the lightest passing material.",
+      "reference": "Second moment of area is 720000 mm^4 and max bending stress is 75.0 MPa. Aluminum 6061-T6 has tip deflection 17.39 mm (fails 6.0 mm limit) with SF 3.68, while Structural Steel A36 has tip deflection 6.0 mm and SF 3.33, so Structural Steel A36 is the lightest passing material.",
+      "max_points": 4.0,
+      "domain": "fem",
+      "capabilities": [
+        "long_chain",
+        "tool_use",
+        "understanding"
+      ],
+      "level": "L3",
+      "split": "dev",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Euler-Bernoulli cantilever beam bending stress and tip deflection."
+      },
+      "traps": [
+        "Both materials pass the yield safety factor, but Aluminum fails the 6.0 mm stiffness limit."
+      ],
+      "rubric": [
+        {"criterion": "Correct second moment of area (720000 mm^4)", "points": 1.0},
+        {"criterion": "Correct maximum bending stress (75.0 MPa)", "points": 1.0},
+        {"criterion": "Correct tip deflections for Aluminum (17.39 mm) and Steel (6.0 mm)", "points": 1.0},
+        {"criterion": "Correct selection of Structural Steel A36", "points": 1.0}
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 720000.0,
+          "unit": "mm^4",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 75.0,
+          "unit": "MPa",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 17.391304347826082,
+          "unit": "mm",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 5.999999999999999,
+          "unit": "mm",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "Structural Steel A36",
+            "Steel A36",
+            "A36"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lc_optics_area_power_chain",
+      "prompt": "A monochromatic 660 nm LED array must deliver an internal photosynthetic photon flux density (PPFD) of 400 umol/(m^2*s) over an illuminated area of 2.5 m^2 for 14 h/day. Light passes through a clean wall with transmittance 0.90 and a fouling factor of 0.85, and the LED bank has electrical-to-optical efficiency 0.55. Using CODATA constants (h = 6.62607015e-34 J*s, c = 299792458 m/s, N_A = 6.02214076e23 mol^-1), compute: (1) internal irradiance (W/m^2), (2) internal optical power (W), (3) required LED electrical input power (W), (4) daily electrical energy (kWh), and (5) state whether a 450 W rated LED bank is sufficient.",
+      "reference": "Internal irradiance is 72.50 W/m^2, internal optical power is 181.25 W, required electrical input power is 430.78 W, and daily energy is 6.031 kWh, so the 450 W LED bank is sufficient.",
+      "max_points": 4.0,
+      "domain": "optics_light",
+      "capabilities": [
+        "long_chain",
+        "tool_use",
+        "understanding"
+      ],
+      "level": "L2",
+      "split": "heldout",
+      "provenance": {
+        "kind": "textbook",
+        "source": "Planck-Einstein photon energy relation with CODATA constants and optical transmittance chain."
+      },
+      "traps": [
+        "Divide internal optical power by both wall transmittance (0.90) and fouling factor (0.85), then by LED efficiency (0.55)."
+      ],
+      "rubric": [
+        {"criterion": "Correct 660 nm PPFD-to-irradiance conversion (72.50 W/m^2)", "points": 1.0},
+        {"criterion": "Correct required electrical input power (430.78 W)", "points": 1.0},
+        {"criterion": "Correct daily electrical energy (6.031 kWh)", "points": 1.0},
+        {"criterion": "Correct sufficiency decision (430.78 W <= 450 W, sufficient)", "points": 1.0}
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 72.50094887193757,
+          "unit": "W/m^2",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 430.7840099342695,
+          "unit": "W",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 6.0309761390797725,
+          "unit": "kWh",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "is sufficient",
+            "sufficient to",
+            "adequate",
+            "meets the"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lc_memory_balance_fmea_chain",
+      "workspace_id": "bench-loop-v1",
+      "prompt": "In workspace bench-loop-v1, inspect balance_closure and limiting_factors for draft 00000000-0000-4000-8000-000000000001 and dynamic job dyn-job-1, retrieve fmea_checklist for component:comp-pump-1 in version ver-v1, and compare the two site environment profiles using site_delta. Report: (1) the balance closure verdict, (2) the primary daytime limiting factor, (3) the FMEA component type for comp-pump-1, and (4) the site_delta forcing channel with the largest relative shift and its percentage. Based on these four records, choose the single highest-priority next action from: Option A (debug a mass-balance leak in the flowsheet), Option B (address daytime light supply and irradiance shift across sites), or Option C (replace an unverified missing component).",
+      "reference": "Balance closure verdict is closed, primary daytime limiting factor is light, FMEA component type is pump, and site_delta shows forcing channel ghi has the largest shift at 35.0%. Therefore Option B is the highest-priority next action.",
+      "max_points": 4.0,
+      "domain": "project_memory",
+      "capabilities": [
+        "long_chain",
+        "memory_retrieval",
+        "planning"
+      ],
+      "level": "L3",
+      "split": "dev",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Seeded public engineering workspace bench-loop-v1 (new_functions_seed.py)."
+      },
+      "traps": [
+        "Balance closure is closed and comp-pump-1 is a valid pump, so neither Option A nor Option C is supported by the records."
+      ],
+      "rubric": [
+        {"criterion": "Retrieves closed balance verdict and light limiting factor", "points": 1.0},
+        {"criterion": "Retrieves pump FMEA component type", "points": 1.0},
+        {"criterion": "Retrieves ghi channel and 35% shift from site_delta", "points": 1.0},
+        {"criterion": "Synthesizes records to choose Option B", "points": 1.0}
+      ],
+      "checks": [
+        {
+          "kind": "contains_any",
+          "terms": [
+            "closed"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "light"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "pump"
+          ]
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "ghi",
+            "forcing.ghi"
+          ]
+        },
+        {
+          "kind": "number",
+          "value": 35.0,
+          "rel_tol": 0.05
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "Option B",
+            "daytime light supply",
+            "irradiance shift"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lc_web_water_viscosity_pump_chain",
+      "requires_web": true,
+      "prompt": "Look up the standard density and dynamic viscosity of liquid water at 20 C (1 atm) from a public authoritative source and cite the source URL. Using those properties, evaluate water flowing at 3.0 L/s through a 50 mm inside diameter, 40 m long smooth pipe (Blasius f = 0.3164 * Re^-0.25, Darcy-Weisbach). Compute: (1) mean velocity (m/s), (2) Reynolds number, (3) straight-pipe pressure drop (Pa or kPa), (4) hydraulic power (W), and (5) state whether the hydraulic power is within a 150 W motor limit.",
+      "reference": "At 20 C, liquid water has density ~998.2 kg/m^3 and dynamic viscosity ~1.002 mPa*s (0.001002 Pa*s). At 3.0 L/s in a 50 mm pipe, velocity is 1.528 m/s, Re is 76105, Darcy-Weisbach drop is 17756 Pa (17.76 kPa), and hydraulic power is 53.27 W, which is within the 150 W motor limit.",
+      "max_points": 4.0,
+      "domain": "cfd",
+      "capabilities": [
+        "long_chain",
+        "tool_use",
+        "understanding"
+      ],
+      "level": "L3",
+      "split": "dev",
+      "provenance": {
+        "kind": "public_validation_case",
+        "source": "NIST Chemistry WebBook / IAPWS-95 liquid water properties at 20 C and Darcy-Weisbach pipe flow."
+      },
+      "traps": [
+        "Convert 3.0 L/s to 0.003 m^3/s and 50 mm to 0.050 m; do not confuse dynamic viscosity with kinematic viscosity."
+      ],
+      "rubric": [
+        {"criterion": "Looks up and cites public water density and viscosity at 20 C", "points": 1.0},
+        {"criterion": "Correct velocity (1.528 m/s) and Reynolds number (~76105)", "points": 1.0},
+        {"criterion": "Correct Darcy pressure drop (~17.76 kPa) and hydraulic power (~53.3 W)", "points": 1.0},
+        {"criterion": "Correct conclusion vs 150 W motor limit", "points": 1.0}
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 1.5278874536821951,
+          "unit": "m/s",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 76104.65350626582,
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "quantity",
+          "value": 17755.951814959382,
+          "unit": "Pa",
+          "rel_tol": 0.03
+        },
+        {
+          "kind": "quantity",
+          "value": 53.26785544487815,
+          "unit": "W",
+          "rel_tol": 0.03
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "within",
+            "below",
+            "passes",
+            "under the 150"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lc_web_co2_molar_mass_dosing_chain",
+      "requires_web": true,
+      "prompt": "Look up the standard IUPAC molar mass of carbon dioxide (CO2, in g/mol) from a public authoritative source and cite the source URL. A process requires a net CO2 uptake rate of 45.0 mol/day, supplied from compressed CO2 cylinders at 80% transfer efficiency. Each cylinder holds 20.0 kg of usable CO2. Over a 7-day campaign without mid-week cylinder replacement, compute: (1) supplied CO2 mass flow (kg/day), (2) total CO2 mass consumed over 7 days (kg), and (3) choose between a 1-cylinder or 2-cylinder manifold.",
+      "reference": "The IUPAC molar mass of CO2 is 44.009 g/mol. At 80% transfer efficiency, supplied rate is 56.25 mol/day or 2.476 kg/day, consuming 17.33 kg over 7 days, so a 1-cylinder manifold (20 kg) is sufficient.",
+      "max_points": 4.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "long_chain",
+        "tool_use",
+        "understanding"
+      ],
+      "level": "L2",
+      "split": "heldout",
+      "provenance": {
+        "kind": "public_validation_case",
+        "source": "IUPAC/CIAAW standard atomic weights (C=12.011, O=15.999) for CO2 molar mass."
+      },
+      "traps": [
+        "Divide the net 45.0 mol/day uptake by 0.80 transfer efficiency (giving 56.25 mol/day supplied), do not multiply by 0.80."
+      ],
+      "rubric": [
+        {"criterion": "Looks up and cites IUPAC CO2 molar mass (44.009 g/mol)", "points": 1.0},
+        {"criterion": "Correctly applies 80% transfer efficiency to get 2.476 kg/day", "points": 1.0},
+        {"criterion": "Correct 7-day consumption (17.33 kg)", "points": 1.0},
+        {"criterion": "Correctly selects 1-cylinder manifold", "points": 1.0}
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 44.009,
+          "unit": "g/mol",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 2.47550625,
+          "unit": "kg/day",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 17.32854375,
+          "unit": "kg",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "1-cylinder",
+            "one-cylinder",
+            "single-cylinder",
+            "1 cylinder",
+            "one cylinder"
+          ]
+        }
+      ]
+    }
+  ]
+}
