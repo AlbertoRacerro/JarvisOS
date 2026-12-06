@@ -19,7 +19,12 @@ from pydantic import BaseModel, Field
 from app.core.database import get_database_path, open_sqlite_connection
 from app.core.packs import readiness_case_files
 from app.modules.engineering.bench_runs_view import bench_root, list_runs
-from app.modules.engineering.process_run_values import has_usable_process_run, newest_process_run_value
+from app.modules.engineering.process_run_values import (
+    has_usable_dynamic_run,
+    has_usable_process_run,
+    newest_dynamic_run_value,
+    newest_process_run_value,
+)
 from app.modules.memory.literature_checks import check_datum
 from app.modules.memory.literature_service import BackingText
 from app.modules.process_kernel.errors import ProcessKernelError
@@ -289,6 +294,11 @@ def _compare_step(compare: CaseCompare | None, workspace_id: str, runs: list[dic
             proc_run_id, proc_run_label, value, unit = process_value
             found = (proc_run_id, value, unit, proc_run_label)
     if found is None:
+        dynamic_value = newest_dynamic_run_value(workspace_id, compare.quantity)
+        if dynamic_value is not None:
+            dyn_run_id, dyn_run_label, value, unit = dynamic_value
+            found = (dyn_run_id, value, unit, dyn_run_label)
+    if found is None:
         return StepResult(step="compare", status="red", reason=REASON_MISSING_RECORD, missing=[compare.quantity],
                           detail=f"No usable bench run or converged process run with output '{compare.quantity}'")
     run_id, value, unit, run_label = found
@@ -469,6 +479,8 @@ def _compute_case(connection, case: CaseDefinition) -> CaseResult:
     has_usable_run = any(r.get("verdict") in ("usable", "usable_with_warnings") for r in runs)
     if not has_usable_run:
         has_usable_run = has_usable_process_run(workspace_id)
+    if not has_usable_run:
+        has_usable_run = has_usable_dynamic_run(workspace_id)
 
     if has_usable_run:
         step_run = StepResult(step="run", status="green", reason=None, missing=[], detail=None)

@@ -17,7 +17,10 @@ from app.core.database import open_sqlite_connection
 from app.modules.engineering import bench_runs_view
 from app.modules.engineering.operator_models import CaseVerdictRead
 from app.modules.engineering.operator_service import SAFE_ID
-from app.modules.engineering.process_run_values import resolve_process_run_reference
+from app.modules.engineering.process_run_values import (
+    resolve_dynamic_run_reference,
+    resolve_process_run_reference,
+)
 from app.modules.engineering.readiness_board import _convert, _run_output
 from app.modules.events.service import utc_now
 
@@ -131,10 +134,14 @@ def create_verdict(workspace_id: str, payload: CreateCaseVerdictRequest) -> Case
             detail={"code": "rel_tol_invalid", "message": "rel_tol must satisfy 0 < rel_tol <= 1.0."},
         )
 
-    if payload.run_id.strip().startswith("process:"):
-        code, output = resolve_process_run_reference(
-            workspace_id, payload.run_id.strip(), payload.quantity.strip()
+    run_ref = payload.run_id.strip()
+    if run_ref.startswith(("process:", "dynamic:")):
+        resolver = (
+            resolve_process_run_reference
+            if run_ref.startswith("process:")
+            else resolve_dynamic_run_reference
         )
+        code, output = resolver(workspace_id, run_ref, payload.quantity.strip())
         if code == "run_not_found":
             raise HTTPException(
                 404,
