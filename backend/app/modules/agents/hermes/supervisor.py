@@ -2187,7 +2187,8 @@ class HermesSupervisor:
                          allowed_tools: list[str] | None = None,
                          sheldon_mode: bool = False,
                          light: bool = False,
-                         turn_timeout: float = 600) -> dict[str, Any]:
+                         turn_timeout: float = 600,
+                         ephemeral_attempt: bool = False) -> dict[str, Any]:
         assert self.session is not None
         if not self._alive():
             self._recover(self.session)
@@ -2266,10 +2267,15 @@ class HermesSupervisor:
         if not self.turn_light:
             self.compact_system_prompt += "\n\n" + FINAL_TOOL_RESULT_RULES
         request_id = str(uuid4())
-        self._send({"type": "turn", "id": request_id, "prompt": prompt,
-                    "allowed_tools": allowed_tools, "sheldon_mode": sheldon_mode,
-                    "step_deadline_seconds": self.step_deadline_seconds,
-                    "general_output_cap": output_cap})
+        turn_frame: dict[str, Any] = {
+            "type": "turn", "id": request_id, "prompt": prompt,
+            "allowed_tools": allowed_tools, "sheldon_mode": sheldon_mode,
+            "step_deadline_seconds": self.step_deadline_seconds,
+            "general_output_cap": output_cap,
+        }
+        if ephemeral_attempt:
+            turn_frame["ephemeral_attempt"] = True
+        self._send(turn_frame)
         try:
             response = self._await(request_id, timeout=turn_timeout)
         except RuntimeError as exc:
@@ -2305,12 +2311,15 @@ class HermesSupervisor:
                     "research_count": self.turn_research_count,
                 },
             )
-            from app.modules.consult.sage import flush_sage_queue
+            if not ephemeral_attempt:
+                from app.modules.consult.sage import flush_sage_queue
 
-            try:
-                flush_sage_queue(interaction_id)
-            except Exception as exc:  # noqa: BLE001 - a failed Sage batch never loses the finished turn
-                logger.warning("Sage batch failed for %s: %s", interaction_id, type(exc).__name__)
+                try:
+                    flush_sage_queue(interaction_id)
+                except Exception as exc:  # noqa: BLE001 - a failed Sage batch never loses the finished turn
+                    logger.warning("Sage batch failed for %s: %s", interaction_id, type(exc).__name__)
+        if ephemeral_attempt:
+            response["_attempt_request_id"] = request_id
         return response
 
     def turn(self, prompt: str, *, interaction_id: str | None = None,
@@ -2350,6 +2359,7 @@ class HermesSupervisor:
                     sheldon_mode=sheldon_mode,
                     light=light,
                     turn_timeout=turn_timeout,
+                    ephemeral_attempt=True,
                 )
                 with self.evidence_lock:
                     attempt_ledger = list(self.turn_evidence_ledger)
@@ -2363,6 +2373,14 @@ class HermesSupervisor:
             self.turn_evidence_ledger = list(winner.evidence_ledger)
             self.turn_tool_outcomes = list(winner.tool_outcomes)
         winning_response = dict(winner.response)
+        winner_request_id = winning_response.pop("_attempt_request_id", None)
+        if isinstance(winner_request_id, str) and self._alive():
+            commit_id = str(uuid4())
+            try:
+                self._send({"type": "commit_attempt", "id": commit_id, "attempt_request_id": winner_request_id})
+                self._await(commit_id, timeout=10)
+            except RuntimeError:
+                logger.warning("Failed to commit winning test-time attempt history for %s", interaction_id)
         winning_response["test_time_compute"] = summary
         self._record_turn_event(
             interaction_id,

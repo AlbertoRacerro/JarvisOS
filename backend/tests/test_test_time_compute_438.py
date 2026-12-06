@@ -280,3 +280,61 @@ def test_supervisor_turn_multi_attempt_selects_winner_restores_ledger_and_emits_
     assert payload["selected_index"] == 1
     assert "final_response" not in str(payload)
     assert "calculate power" not in str(payload)
+
+
+def test_worker_ephemeral_attempt_isolates_history_and_commits_winner() -> None:
+    import threading
+
+    from app.modules.agents.hermes.worker_shim import Worker
+
+    worker = Worker.__new__(Worker)
+    worker.turn_lock = threading.Lock()
+    worker.tool_results_lock = threading.Lock()
+    worker.tool_results = {}
+    worker.history = [{"role": "user", "content": "prior"}, {"role": "assistant", "content": "prior answer"}]
+    worker.candidate_histories = {}
+    worker.session = {"hermes_session_id": "sess-1", "profile_id": "isaac"}
+    sent_frames: list[dict[str, Any]] = []
+    worker.send = sent_frames.append  # type: ignore[method-assign]
+    worker.event = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
+
+    seen_histories: list[list[dict[str, Any]]] = []
+
+    class FakeAgent:
+        def __init__(self) -> None:
+            self.ephemeral_system_prompt = ""
+            self._n = 0
+
+        def clear_interrupt(self) -> None:
+            pass
+
+        def run_conversation(self, *, user_message: str, conversation_history: list[dict[str, Any]], task_id: str) -> dict[str, Any]:
+            seen_histories.append(list(conversation_history))
+            self._n += 1
+            ans = f"attempt-{self._n}"
+            return {
+                "final_response": ans,
+                "completed": True,
+                "turn_exit_reason": "text_response",
+                "messages": [*conversation_history, {"role": "user", "content": user_message}, {"role": "assistant", "content": ans}],
+            }
+
+    worker.agent = FakeAgent()
+
+    worker.run_turn("req-1", "compute X", ephemeral_attempt=True)
+    worker.run_turn("req-2", "compute X", ephemeral_attempt=True)
+
+    # Both attempts must see the exact same pre-turn history, without attempt-1 leaking into attempt-2.
+    assert len(seen_histories) == 2
+    assert seen_histories[0] == [{"role": "user", "content": "prior"}, {"role": "assistant", "content": "prior answer"}]
+    assert seen_histories[1] == [{"role": "user", "content": "prior"}, {"role": "assistant", "content": "prior answer"}]
+    assert len(worker.history) == 2
+    assert set(worker.candidate_histories.keys()) == {"req-1", "req-2"}
+
+    # Committing req-2 promotes only req-2's history and clears candidate storage.
+    worker.handle_frame({"type": "commit_attempt", "id": "commit-1", "attempt_request_id": "req-2"})
+    assert worker.candidate_histories == {}
+    assert worker.history[-1]["content"] == "attempt-2"
+    assert sent_frames[-1]["type"] == "ack"
+    assert sent_frames[-1]["id"] == "commit-1"
+
