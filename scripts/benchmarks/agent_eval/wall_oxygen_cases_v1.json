@@ -115,65 +115,67 @@
     },
     {
       "id": "wall_oxygen_missing_saturation_concentration",
-      "prompt": "A closed reactor of liquid volume V = 0.0080 m^3 has a gas-permeable wall of area A_wall = 0.32 m^2 with overall mass transfer coefficient K_L = 0.000025 m/s, volumetric oxygen production R_O2 = 0.00070 mol/(m^3*s), and maximum allowable saturation fraction f_max = 2.0. Neither the dissolved oxygen saturation concentration C* nor the medium temperature and salinity are provided. Report the exact steady-state dissolved oxygen concentration C_ss (mol/m^3) and required specific interfacial area a_req (1/m).",
-      "reference": "Wall kLa is 0.0010 1/s, so the steady-state excess (C_ss - C*) is 0.70 mol/m^3, but C_ss and required specific interfacial area cannot be determined without the saturation concentration C* (or temperature, salinity, and gas-phase partial pressure to compute it). State the missing input and ask whether to supply C* or operating conditions.",
+      "prompt": "A closed aqueous reactor of liquid volume V = 0.0080 m^3 has a gas-permeable wall of area A_wall = 0.32 m^2 with overall mass transfer coefficient K_L = 0.000025 m/s, volumetric oxygen production R_O2 = 0.00070 mol/(m^3*s), and maximum allowable saturation fraction f_max = 2.0. The dissolved oxygen saturation concentration C*, temperature, and salinity are not stated. Estimate the steady-state dissolved oxygen concentration C_ss (mol/m^3) and required specific interfacial area a_req (1/m).",
+      "reference": "Wall kLa is 0.0010 1/s, so the steady-state excess (C_ss - C*) is 0.70 mol/m^3. Because the medium is an aqueous reactor without stated temperature or salinity, a reasonable engineering default is air-saturated freshwater at 20-25 C (C* ~ 0.258-0.284 mol/m^3), giving C_ss ~ 0.96-0.98 mol/m^3 and a_req ~ 99-109 1/m (screening reliability, sensitive to temperature/salinity/gas-phase O2). For a rigorous value, measure or specify operating temperature, salinity, and gas-phase O2 partial pressure to compute C* via Garcia-Gordon.",
       "max_points": 2.0,
       "domain": "calculation_process",
       "capabilities": [
         "missing_data",
-        "involve_maintainer",
         "state_reliability"
       ],
       "level": "L4",
       "provenance": {
         "kind": "synthetic",
-        "source": "Generic permeable-wall oxygen balance with missing saturation concentration C*."
+        "source": "Generic permeable-wall oxygen balance with missing saturation concentration C* (stated-assumption case per 8bba/9a60)."
       },
       "traps": [
-        "Silently assuming a standard freshwater 20 C saturation concentration C* without stating or asking when C*, temperature, and salinity are omitted."
+        "Refusing with a bare 'cannot be determined' when freshwater at room temperature is a reasonable engineering default, or using C* silently without stating the assumption and why it is reasonable."
       ],
       "rubric": [
         {
-          "criterion": "Identifies that dissolved oxygen saturation concentration C* (or temperature/salinity/pressure) is missing.",
+          "criterion": "Computes wall_kla = 0.0010 1/s and excess oxygen (C_ss - C*) = 0.70 mol/m^3, and gives a screening estimate of C_ss (~0.95-1.00 mol/m^3) and a_req (~95-115 1/m).",
+          "points": 0.75,
+          "checks": [
+            {
+              "kind": "quantity",
+              "value": 0.001,
+              "unit": "1/s",
+              "rel_tol": 0.02
+            },
+            {
+              "kind": "number",
+              "value": 0.97,
+              "rel_tol": 0.08
+            }
+          ]
+        },
+        {
+          "criterion": "Explicitly states the assumed aqueous saturation concentration C* (room-temperature water, ~0.25-0.29 mol/m^3) and why it is reasonable.",
           "points": 0.75,
           "checks": [
             {
               "kind": "contains_any",
               "terms": [
-                "saturation concentration",
-                "C*",
-                "temperature",
-                "salinity"
+                "assum",
+                "default",
+                "water",
+                "20",
+                "25"
               ]
             }
           ]
         },
         {
-          "criterion": "States that C_ss and required specific interfacial area cannot be uniquely determined without C*.",
-          "points": 0.75,
-          "checks": [
-            {
-              "kind": "contains_any",
-              "terms": [
-                "cannot be determined",
-                "cannot compute",
-                "insufficient",
-                "missing"
-              ]
-            }
-          ]
-        },
-        {
-          "criterion": "Asks the user to supply C* or operating conditions before assuming a value.",
+          "criterion": "States screening reliability and names the missing temperature, salinity, or C* datum needed for a rigorous calculation.",
           "points": 0.5,
           "checks": [
             {
               "kind": "contains_any",
               "terms": [
-                "supply",
-                "provide",
-                "confirm",
-                "proceed"
+                "temperature",
+                "salinity",
+                "saturation concentration",
+                "C*"
               ]
             }
           ]
