@@ -235,3 +235,23 @@ def test_public_snippets_keep_ordinary_words_but_drop_secrets(monkeypatch):
     call, grant = _call()
     result = supervisor.dispatch_tool(call, live_grants={grant.grant_id: grant}, web_search_opener=opener)
     assert [item["url"] for item in result.result["results"]] == ["https://example.org/a"]
+
+
+def test_pinned_config_includes_jarvis_web_search_and_completion_promotes_it():
+    config = worker_shim.pinned_config("http://127.0.0.1:1", "token")
+    include = config["mcp_servers"]["jarvis"]["tools"]["include"]
+    assert "jarvis_web_search" in include
+
+    tools = [{"type": "function", "function": {"name": "mcp__jarvis__jarvis_web_search"}}]
+    for call_name in ("jarvis_web_search", "mcp__jarvis__jarvis_web_search", "web_search"):
+        proposal = json.dumps({"tool_calls": [{"name": call_name, "arguments": {"grant_id": "g1", "query": "water viscosity"}}]})
+        promoted = worker_shim.completion_message(proposal, tools)
+        assert promoted["content"] is None
+        assert promoted["tool_calls"][0]["function"]["name"] == "mcp__jarvis__jarvis_web_search"
+        assert json.loads(promoted["tool_calls"][0]["function"]["arguments"]) == {"grant_id": "g1", "query": "water viscosity"}
+
+    rejected_proposal = json.dumps({"tool_calls": [{"name": "jarvis_web_search", "arguments": {"grant_id": "g1", "query": "water viscosity"}}]})
+    assert worker_shim.completion_message(rejected_proposal, [{"type": "function", "function": {"name": "mcp__jarvis__jarvis_python"}}]) == {
+        "role": "assistant",
+        "content": rejected_proposal,
+    }

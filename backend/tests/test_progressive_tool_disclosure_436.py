@@ -9,9 +9,9 @@ from typing import Any
 
 import pytest
 
-from app.modules.agents.hermes import broker_mcp
+from app.modules.agents.hermes import broker_mcp, worker_shim
 from app.modules.agents.hermes import supervisor as sup_mod
-from app.modules.agents.hermes.supervisor import HermesSupervisor
+from app.modules.agents.hermes.supervisor import HermesSupervisor, worker_environment
 from app.modules.agents.hermes.tool_disclosure import (
     CORE_ALWAYS_LOADED_TOOLS,
     TOOL_AREAS,
@@ -330,3 +330,64 @@ def test_broker_mcp_respects_disclosure_mode(monkeypatch: pytest.MonkeyPatch) ->
     tree_list = broker_mcp._reply({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     assert tree_list is not None
     assert "jarvis_tool_discover" in {t["name"] for t in tree_list["result"]["tools"]}
+
+
+def test_worker_environment_forwards_disclosure_mode_only_when_active(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    home = tmp_path / "hermes-home"
+    backend_root = tmp_path / "backend"
+
+    monkeypatch.delenv("JARVIS_TOOL_DISCLOSURE_MODE", raising=False)
+    assert "JARVIS_TOOL_DISCLOSURE_MODE" not in worker_environment(home, backend_root)
+
+    for disabled in ("off", "OFF", "invalid_mode"):
+        monkeypatch.setenv("JARVIS_TOOL_DISCLOSURE_MODE", disabled)
+        assert "JARVIS_TOOL_DISCLOSURE_MODE" not in worker_environment(home, backend_root)
+
+    monkeypatch.setenv("JARVIS_TOOL_DISCLOSURE_MODE", "tree")
+    assert worker_environment(home, backend_root)["JARVIS_TOOL_DISCLOSURE_MODE"] == "tree"
+
+    monkeypatch.setenv("JARVIS_TOOL_DISCLOSURE_MODE", "SEARCH")
+    assert worker_environment(home, backend_root)["JARVIS_TOOL_DISCLOSURE_MODE"] == "search"
+
+
+def test_pinned_config_forwards_disclosure_mode_only_when_active(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("JARVIS_TOOL_DISCLOSURE_MODE", raising=False)
+    assert "JARVIS_TOOL_DISCLOSURE_MODE" not in worker_shim.pinned_config("http://127.0.0.1:1", "tok")["mcp_servers"]["jarvis"]["env"]
+
+    for disabled in ("off", "invalid_mode"):
+        monkeypatch.setenv("JARVIS_TOOL_DISCLOSURE_MODE", disabled)
+        mcp_env = worker_shim.pinned_config("http://127.0.0.1:1", "tok")["mcp_servers"]["jarvis"]["env"]
+        assert "JARVIS_TOOL_DISCLOSURE_MODE" not in mcp_env
+
+    monkeypatch.setenv("JARVIS_TOOL_DISCLOSURE_MODE", "tree")
+    mcp_env_tree = worker_shim.pinned_config("http://127.0.0.1:1", "tok")["mcp_servers"]["jarvis"]["env"]
+    assert mcp_env_tree["JARVIS_TOOL_DISCLOSURE_MODE"] == "tree"
+
+    monkeypatch.setenv("JARVIS_TOOL_DISCLOSURE_MODE", "SEARCH")
+    mcp_env_search = worker_shim.pinned_config("http://127.0.0.1:1", "tok")["mcp_servers"]["jarvis"]["env"]
+    assert mcp_env_search["JARVIS_TOOL_DISCLOSURE_MODE"] == "search"
+
+
+def test_completion_message_promotes_jarvis_tool_discover() -> None:
+    tools = _openai_tools(["jarvis_python"]) + [
+        {"type": "function", "function": {
+            "name": "mcp__jarvis__jarvis_tool_discover",
+            "description": broker_mcp._TOOL_DISCOVER_TOOL["description"],
+            "parameters": broker_mcp._TOOL_DISCOVER_TOOL["inputSchema"],
+        }},
+    ]
+    for call_name in ("jarvis_tool_discover", "mcp__jarvis__jarvis_tool_discover"):
+        proposal = json.dumps({"tool_calls": [{"name": call_name, "arguments": {"area": "process"}}]})
+        promoted = worker_shim.completion_message(proposal, tools)
+        assert promoted["content"] is None
+        assert promoted["tool_calls"][0]["function"]["name"] == "mcp__jarvis__jarvis_tool_discover"
+        assert json.loads(promoted["tool_calls"][0]["function"]["arguments"]) == {"area": "process"}
+
+    # Without jarvis_tool_discover in tools, promotion refuses it and leaves raw content.
+    rejected_proposal = json.dumps({"tool_calls": [{"name": "jarvis_tool_discover", "arguments": {"area": "process"}}]})
+    rejected = worker_shim.completion_message(rejected_proposal, _openai_tools(["jarvis_python"]))
+    assert rejected == {"role": "assistant", "content": rejected_proposal}

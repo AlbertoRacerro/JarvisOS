@@ -648,8 +648,17 @@ def compact_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[str, Any]:
+    from app.modules.agents.hermes.tool_disclosure import disclosure_mode
+
     route = {"provider": "custom", "model": "jarvis-relay", "base_url": base_url,
              "api_key": token, "api_mode": "chat_completions"}
+    mcp_env: dict[str, str] = {
+        "JARVIS_HERMES_BROKER_URL": base_url + "/jarvis/tool",
+        "JARVIS_HERMES_BROKER_TOKEN": token,
+    }
+    mode = disclosure_mode()
+    if mode != "off":
+        mcp_env["JARVIS_TOOL_DISCLOSURE_MODE"] = mode
     return {
         "model": {**{key: value for key, value in route.items() if key != "model"}, "default": "jarvis-relay"},
         "providers": {}, "custom_providers": [],
@@ -669,8 +678,7 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
             "command": python or sys.executable,
             # Script path, not ``-m``: Hermes gives MCP children a filtered env without PYTHONPATH.
             "args": [str(Path(__file__).with_name("broker_mcp.py"))],
-            "env": {"JARVIS_HERMES_BROKER_URL": base_url + "/jarvis/tool",
-                    "JARVIS_HERMES_BROKER_TOKEN": token},
+            "env": mcp_env,
             "tools": {"include": ["jarvis_context_preview", "jarvis_retrieval_query", "jarvis_decide",
                                   "jarvis_dev_read", "jarvis_repo_read", "jarvis_knowledge_read",
                                   "jarvis_process_read", "jarvis_process_act",
@@ -678,7 +686,8 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
                                   "jarvis_studio_read", "jarvis_studio_act",
                                   "jarvis_versions_read", "jarvis_versions_act",
                                   "jarvis_bench_read", "jarvis_bench_run", "jarvis_python",
-                                  "jarvis_paper_search", "jarvis_patent_read", "jarvis_browser_page_read", "jarvis_paper_pdf_read",
+                                  "jarvis_paper_search", "jarvis_patent_read", "jarvis_web_search",
+                                  "jarvis_browser_page_read", "jarvis_paper_pdf_read",
                                   "jarvis_turn_plan", "jarvis_consult", "jarvis_consult_read",
                                   "jarvis_tool_discover"]},
         }},
