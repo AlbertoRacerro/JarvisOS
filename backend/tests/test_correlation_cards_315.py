@@ -29,6 +29,7 @@ def test_card_catalog_and_workspace_validation() -> None:
         "bioprocess.tube_oxygen_buildup",
         "bioprocess.wall_oxygen_transfer",
         "bioprocess.sidestream_co2_balance",
+        "optics.wall_transmittance_fouling",
         "separation.crossflow_ultrafiltration",
     }
     for card in catalog["cards"]:

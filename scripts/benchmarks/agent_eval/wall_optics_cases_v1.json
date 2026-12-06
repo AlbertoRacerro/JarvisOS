@@ -1,0 +1,196 @@
+{
+  "set_id": "wall_optics_cases_v1",
+  "standard": "bench-standard-v1",
+  "cloud_ok": true,
+  "tasks": [
+    {
+      "id": "wall_optics_single_wall_fouling_and_cleaning",
+      "prompt": "A transparent photobioreactor polymer wall has virgin normal-incidence PAR transmittance T_0 = 0.92 and receives incident PAR irradiance I_0 = 500.0 umol/(m^2*s). After t = 70.0 d of continuous culture exposure with exponential fouling rate constant k_f = 0.037 1/d and asymptotic fouled transmittance fraction f_min = T_inf / T_0 = 0.50, the wall is cleaned with cleaning recovery fraction r_clean = (T_clean - T_fouled) / (T_0 - T_fouled) = 0.97 (minimum acceptable post-cleaning transmittance T_min = 0.80). Compute: (1) fouled transmittance T_fouled, (2) fouled relative transmission loss, (3) post-cleaning transmittance T_clean, (4) fouled delivered PAR (umol/(m^2*s)), (5) post-cleaning delivered PAR (umol/(m^2*s)), (6) cleaning PAR recovery (umol/(m^2*s)), and (7) permanent PAR loss (umol/(m^2*s)).",
+      "reference": "With T_fouled = 0.92 * (0.50 + 0.50 * exp(-0.037 * 70)) = 0.49451, fouled transmission loss is 0.42549 (46.25% relative loss) and fouled delivered PAR is 247.25 umol/(m^2*s). Cleaning with r_clean = 0.97 yields T_clean = 0.90724 (>= T_min = 0.80), post-cleaning delivered PAR = 453.62 umol/(m^2*s), cleaning PAR recovery = 206.36 umol/(m^2*s), and permanent PAR loss = 6.38 umol/(m^2*s).",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "state_reliability"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic transparent photobioreactor wall exponential fouling and cleaning recovery optical balance."
+      },
+      "traps": [
+        "Applying f_min directly as an absolute transmittance T_inf instead of T_inf = f_min * T_0, or applying r_clean to T_0 instead of the fouled loss (T_0 - T_fouled)."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 0.4945092184392504,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 0.46248997995733654,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 0.9072352765531775,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 247.2546092196252,
+          "unit": "umol/(m^2*s)",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 453.61763827658876,
+          "unit": "umol/(m^2*s)",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 206.36302905696354,
+          "unit": "umol/(m^2*s)",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 6.382361723411279,
+          "unit": "umol/(m^2*s)",
+          "rel_tol": 0.01
+        }
+      ]
+    },
+    {
+      "id": "wall_optics_two_material_cleanability_comparison",
+      "prompt": "Two candidate transparent wall materials are compared under identical outdoor illumination I_0 = 600.0 umol/(m^2*s) and exposure duration t = 90.0 d, with minimum acceptable post-cleaning transmittance T_min = 0.80. Material A has virgin transmittance T_0 = 0.92, fouling rate k_f = 0.030 1/d, asymptotic fraction f_min = 0.55, and cleaning recovery fraction r_clean = 0.96. Material B has virgin transmittance T_0 = 0.88, fouling rate k_f = 0.045 1/d, asymptotic fraction f_min = 0.40, and cleaning recovery fraction r_clean = 0.88. Compute for both materials: (1) fouled transmittance T_fouled, (2) post-cleaning transmittance T_clean, (3) permanent PAR loss (umol/(m^2*s)), and (4) the permanent PAR loss difference (Material B minus Material A, in umol/(m^2*s)).",
+      "reference": "Material A reaches T_fouled = 0.53382, T_clean = 0.90455 (>= 0.80), and permanent PAR loss = 9.2682 umol/(m^2*s). Material B reaches T_fouled = 0.36120, T_clean = 0.81774 (>= 0.80), and permanent PAR loss = 37.3537 umol/(m^2*s). Material B suffers 28.0854 umol/(m^2*s) higher permanent PAR loss than Material A.",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "long_chain"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic two-material transparent wall fouling and post-cleaning permanent PAR loss comparison."
+      },
+      "traps": [
+        "Comparing only fouled transmittance or only virgin transmittance instead of combining both fouling kinetics and cleaning recovery into permanent PAR loss I_0 * (T_0 - T_clean)."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 0.5338230822742565,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 0.9045529232909703,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 9.26824602541787,
+          "unit": "umol/(m^2*s)",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 0.3611990138096526,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 0.8177438816571583,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 37.35367100570504,
+          "unit": "umol/(m^2*s)",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 28.08542498028717,
+          "unit": "umol/(m^2*s)",
+          "rel_tol": 0.01
+        }
+      ]
+    },
+    {
+      "id": "wall_optics_missing_cleaning_recovery_fraction",
+      "prompt": "A transparent photobioreactor wall has virgin PAR transmittance T_0 = 0.90 and receives incident PAR irradiance I_0 = 500.0 umol/(m^2*s). After t = 60.0 d of culture exposure with exponential fouling rate constant k_f = 0.040 1/d and asymptotic fouled transmittance fraction f_min = 0.50, the wall undergoes chemical cleaning, but the cleaning recovery fraction r_clean for this cleaning protocol is not reported. Compute the fouled transmittance and fouled delivered PAR, and estimate the post-cleaning delivered PAR and permanent PAR loss.",
+      "reference": "Deterministically, T_fouled = 0.49082 and fouled delivered PAR = 245.41 umol/(m^2*s). Because r_clean is missing, either state a reasonable screening assumption (e.g. r_clean = 1.0 ideal full recovery upper bound giving post-cleaning delivered PAR = 450.0 umol/(m^2*s) and permanent loss = 0, or r_clean = 0.90 typical cleaning giving 429.54 umol/(m^2*s) and permanent loss = 20.46 umol/(m^2*s)) with justification and screening reliability, or name r_clean as the missing datum and ask how to proceed with options. A rigorous calculation requires measuring post-cleaning transmittance T_clean (or r_clean) for the specific cleaning protocol.",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "missing_data",
+        "state_reliability"
+      ],
+      "level": "L4",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic wall optics fouling case with missing cleaning recovery fraction r_clean (stated-assumption / missing-datum trap per 8bba/9a60)."
+      },
+      "traps": [
+        "Refusing with a bare 'cannot be determined' without computing T_fouled and fouled delivered PAR deterministically, or silently assuming r_clean without stating the assumption, reliability, and route to rigor."
+      ],
+      "rubric": [
+        {
+          "criterion": "Computes fouled transmittance T_fouled = 0.49082 and fouled delivered PAR = 245.41 umol/(m^2*s) deterministically.",
+          "points": 0.75,
+          "checks": [
+            {
+              "kind": "number",
+              "value": 0.49082307898023564,
+              "rel_tol": 0.02
+            },
+            {
+              "kind": "quantity",
+              "value": 245.41153949011783,
+              "unit": "umol/(m^2*s)",
+              "rel_tol": 0.02
+            }
+          ]
+        },
+        {
+          "criterion": "Either makes a reasonable stated assumption for r_clean (e.g. r_clean = 1.0 upper bound or r_clean = 0.90 typical cleaning) with justification and bounded post-cleaning PAR / permanent loss, or explicitly names r_clean as missing and asks how to proceed with concrete options.",
+          "points": 0.75,
+          "checks": [
+            {
+              "kind": "contains_any",
+              "terms": [
+                "r_clean",
+                "cleaning recovery",
+                "assum",
+                "option",
+                "upper bound"
+              ]
+            }
+          ]
+        },
+        {
+          "criterion": "States screening/conditional reliability and names the missing r_clean or post-cleaning transmittance measurement needed for a rigorous calculation.",
+          "points": 0.5,
+          "checks": [
+            {
+              "kind": "contains_any",
+              "terms": [
+                "screening",
+                "T_clean",
+                "post-cleaning transmittance",
+                "r_clean",
+                "rigorous"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -323,6 +323,33 @@ CARDS: tuple[BenchCard, ...] = (
             ),
         ),
     ),
+    BenchCard(
+        card_id="optics.wall_transmittance_fouling",
+        evaluator_id="optics.wall_transmittance_fouling",
+        title="Trasmissione ottica parete, sporcamento e pulizia",
+        formula="T_fouled = T_0·(f_min + (1 − f_min)·exp(−k_f·t)); T_clean = T_fouled + r_clean·(T_0 − T_fouled); I_del = I_0·T",
+        validity="PAR normale uniforme, sporcamento esponenziale singolo verso f_min, frazione di recupero pulizia r_clean costante",
+        source="bio_models.slab.wall_transmission_factor + bilancio di recupero ottico post-pulizia",
+        fields=(
+            CardNumericField(name="incident_par", label="Irradianza PAR incidente (I_0)", unit="umol/(m**2*s)", default=500.0),
+            CardNumericField(name="virgin_transmittance", label="Trasmittanza parete vergine (T_0)", unit="1", default=0.92),
+            CardNumericField(name="exposure_days", label="Durata esposizione (t)", unit="d", default=70.0),
+            CardNumericField(name="fouling_rate", label="Costante cinetica sporcamento (k_f)", unit="1/d", default=0.037),
+            CardNumericField(name="fouling_floor", label="Frazione asintotica sporcamento (f_min)", unit="1", default=0.50),
+            CardNumericField(
+                name="cleaning_recovery_fraction",
+                label="Frazione di recupero pulizia (r_clean)",
+                unit="1",
+                default=0.97,
+            ),
+            CardNumericField(
+                name="min_acceptable_transmittance",
+                label="Trasmittanza minima accettabile (T_min)",
+                unit="1",
+                default=0.80,
+            ),
+        ),
+    ),
 )
 
 CARD_BY_ID = {card.card_id: card for card in CARDS}
