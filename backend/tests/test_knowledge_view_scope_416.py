@@ -150,8 +150,8 @@ def test_tool_response_schema_has_exact_scoped_view_enum() -> None:
     compact = compact_tool_schemas(scoped)
     grammar = tool_response_schema(compact)
     branches = grammar["oneOf"][1]["properties"]["tool_calls"]["items"]["anyOf"]
-    kr_branch = next(b for b in branches if b["properties"]["name"] == {"const": "mcp__jarvis__jarvis_knowledge_read"})
-    assert kr_branch["properties"]["arguments"]["properties"]["view"]["enum"] == scope_knowledge_views(
+    kr_branches = [b for b in branches if b["properties"]["name"] == {"const": "mcp__jarvis__jarvis_knowledge_read"}]
+    assert [b["properties"]["arguments"]["properties"]["view"]["const"] for b in kr_branches] == scope_knowledge_views(
         "process", question
     )
 
@@ -278,7 +278,7 @@ def test_handle_relay_narrows_prompt_and_grammar_on_local_route(tmp_path: Any, m
     assert "version_pareto" not in view_choices
 
     branches = captured[0]["structured_output_schema"]["oneOf"][1]["properties"]["tool_calls"]["items"]["anyOf"]
-    kr_branch = next(b for b in branches if b["properties"]["name"] == {"const": "mcp__jarvis__jarvis_knowledge_read"})
-    assert kr_branch["properties"]["arguments"]["properties"]["view"]["enum"] == view_choices
+    kr_branches = [b for b in branches if b["properties"]["name"] == {"const": "mcp__jarvis__jarvis_knowledge_read"}]
+    assert [b["properties"]["arguments"]["properties"]["view"]["const"] for b in kr_branches] == view_choices
     assert _KNOWLEDGE_READ_TOOL["inputSchema"]["properties"]["view"]["enum"] == list(_ALLOWED_VIEWS_ORDER)
     assert written and written[0]["status"] == "success"
