@@ -384,6 +384,9 @@ def worker_environment(home: Path, backend_root: Path) -> dict[str, str]:
         env["JARVISOS_BENCH_INTERMEDIATE_PROSE"] = "1"
     if bench_preserve_context_enabled():
         env["JARVISOS_BENCH_PRESERVE_CONTEXT"] = "1"
+    mode = disclosure_mode()
+    if mode != "off":
+        env["JARVIS_TOOL_DISCLOSURE_MODE"] = mode
     return env
 
 
