@@ -448,9 +448,9 @@ try {
         for (let i = 0; i < rawChannels.length; i++) {
           const ch = rawChannels[i];
           const row = importBox.locator(".environment-map-row").nth(i);
-          await row.getByLabel("Channel").selectOption(String(ch.channel));
-          await row.getByLabel("Value column").selectOption(String(ch.column));
-          if (ch.unit) await row.getByLabel("Unit").fill(String(ch.unit));
+          await row.getByRole("combobox", { name: /^Channel/ }).selectOption(String(ch.channel));
+          await row.getByRole("combobox", { name: /^Value column/ }).selectOption(String(ch.column));
+          if (ch.unit) await row.getByRole("textbox", { name: /^Unit/ }).fill(String(ch.unit));
         }
       }
       await importBox.getByLabel("Profile name").fill(String(envCfg.name));
@@ -694,9 +694,13 @@ try {
     const scenarioId = String(sc.id ?? "scenario-1");
     const envSelect = scenarioEditor.getByLabel("Environment profile");
     await need("select 'Environment profile'", envSelect);
-    const envVal = await envSelect
-      .locator("option")
-      .evaluateAll((opts, name) => opts.find((o) => o.textContent?.includes(name))?.value ?? "", run.environment.name);
+    const envOpt = envSelect.locator("option", { hasText: run.environment.name }).first();
+    try {
+      await envOpt.waitFor({ state: "attached", timeout: 15_000 });
+    } catch {
+      throw new MissingControl(`Environment profile option '${run.environment.name}'`);
+    }
+    const envVal = await envOpt.getAttribute("value");
     if (!envVal) throw new MissingControl(`Environment profile option '${run.environment.name}'`);
     await envSelect.selectOption(envVal);
 
