@@ -93,10 +93,17 @@ def test_first_step_uses_real_broker_schemas_size_guard(surface: str) -> None:
     assert len(envelope.prompt) < len(json.dumps({"messages": frame["messages"], "tools": compact},
                                                    separators=(",", ":")) + RELAY_TOOL_PROTOCOL)
     branches = tool_response_schema(compact)["oneOf"][1]["properties"]["tool_calls"]["items"]["anyOf"]
-    assert len(branches) == len(names)
-    for branch, tool in zip(branches, compact, strict=True):
-        assert branch["properties"]["name"] == {"const": tool["function"]["name"]}
-        assert branch["properties"]["arguments"] == tool["function"]["parameters"]
+    assert {branch["properties"]["name"]["const"] for branch in branches} == set(names)
+    for tool in compact:
+        tool_name = tool["function"]["name"]
+        tool_branches = [b for b in branches if b["properties"]["name"] == {"const": tool_name}]
+        if tool_name == "mcp__jarvis__jarvis_knowledge_read":
+            assert [b["properties"]["arguments"]["properties"]["view"]["const"] for b in tool_branches] == (
+                tool["function"]["parameters"]["properties"]["view"]["enum"]
+            )
+        else:
+            assert len(tool_branches) == 1
+            assert tool_branches[0]["properties"]["arguments"] == tool["function"]["parameters"]
     assert all("description" not in prop for tool in compact
                for prop in tool["function"]["parameters"].get("properties", {}).values())
 
