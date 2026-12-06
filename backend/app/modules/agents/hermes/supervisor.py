@@ -27,6 +27,12 @@ from app.modules.agents.hermes.message_budget import (
     measured_overhead,
     preserve_local_messages,
 )
+from app.modules.agents.hermes.test_time_compute import (
+    AttemptCandidate,
+    resolve_test_time_attempts,
+    score_attempt,
+    select_best_attempt,
+)
 from app.modules.agents.hermes.tool_disclosure import (
     base_tool_name,
     disclosure_index_prompt,
@@ -2139,16 +2145,50 @@ class HermesSupervisor:
             return self.route_for_role(self.session.profile_id)
         return self.route_for_task("general")
 
-    def turn(self, prompt: str, *, interaction_id: str | None = None,
-             context_blocks: list[dict[str, str]] | None = None,
-             allowed_tools: list[str] | None = None,
-             sheldon_mode: bool = False,
-             light: bool = False,
-             turn_timeout: float = 600) -> dict[str, Any]:
-        if self.session is None:
-            raise RuntimeError("no bound Hermes session")
-        if not prompt or len(prompt) > 12_000:
-            raise ValueError("Hermes turn prompt must be 1..12000 characters")
+    def _record_turn_event(self, interaction_id: str | None, event_type: str, payload: dict[str, object]) -> None:
+        try:
+            with open_sqlite_connection() as connection:
+                log_event(
+                    connection,
+                    event_type=event_type,
+                    actor="jarvis",
+                    target_type="ai_thread_interaction",
+                    target_id=interaction_id,
+                    workspace_id=self.session.workspace_id if self.session else None,
+                    payload=payload,
+                )
+                connection.commit()
+        except (sqlite3.OperationalError, sqlite3.IntegrityError) as exc:
+            if "no such table: events" not in str(exc) and "foreign key constraint failed" not in str(exc).lower():
+                raise
+
+    def _cleanup_after_turn(self, interaction_id: str | None) -> None:
+        from app.modules.consult.sage import clear_sage_queue
+
+        clear_sage_queue(interaction_id)
+        self.active_interaction_id = None
+        self.active_role_route = None
+        self.turn_light = False
+        self.active_turn_prompt = ""
+        self.active_knowledge_views = None
+        self.turn_unlocked_tools.clear()
+        self.turn_all_admitted_tools = []
+        self.turn_nudged_triggers.clear()
+        self.turn_fired_triggers.clear()
+        self.turn_solver_failures.clear()
+        with self.evidence_lock:
+            self.turn_evidence_ledger = []
+            self.turn_tool_outcomes = []
+        self.turn_number_repair_used = False
+        self.turn_number_repair = None
+
+    def _run_single_turn(self, prompt: str, *, interaction_id: str | None = None,
+                         context_blocks: list[dict[str, str]] | None = None,
+                         allowed_tools: list[str] | None = None,
+                         sheldon_mode: bool = False,
+                         light: bool = False,
+                         turn_timeout: float = 600) -> dict[str, Any]:
+        assert self.session is not None
         if not self._alive():
             self._recover(self.session)
         selected_route = self.selected_turn_route()
@@ -2226,82 +2266,115 @@ class HermesSupervisor:
         if not self.turn_light:
             self.compact_system_prompt += "\n\n" + FINAL_TOOL_RESULT_RULES
         request_id = str(uuid4())
+        self._send({"type": "turn", "id": request_id, "prompt": prompt,
+                    "allowed_tools": allowed_tools, "sheldon_mode": sheldon_mode,
+                    "step_deadline_seconds": self.step_deadline_seconds,
+                    "general_output_cap": output_cap})
         try:
-            self._send({"type": "turn", "id": request_id, "prompt": prompt,
-                        "allowed_tools": allowed_tools, "sheldon_mode": sheldon_mode,
-                        "step_deadline_seconds": self.step_deadline_seconds,
-                        "general_output_cap": output_cap})
+            response = self._await(request_id, timeout=turn_timeout)
+        except RuntimeError as exc:
+            if str(exc) != "Hermes worker timed out":
+                raise
             try:
-                response = self._await(request_id, timeout=turn_timeout)
-            except RuntimeError as exc:
-                if str(exc) != "Hermes worker timed out":
-                    raise
-                try:
-                    self._send({"type": "interrupt", "id": str(uuid4())})
-                    self._await(request_id, timeout=30)
-                except RuntimeError:
-                    if self.process is not None and self.process.poll() is None:
-                        self.process.kill()
-                    self.worker_lost = True
-                return {"status": "failed", "error": "turn_deadline", "completed": False}
-            if response.get("status") == "success" and response.get("completed") is True:
-                final = response.get("final_response")
-                flow_id = self.last_flow.get(self.session.hermes_session_id)
-                if not isinstance(final, str) or not isinstance(flow_id, str):
-                    raise RuntimeError("Hermes turn lacks a durable Jarvis inference flow")
-                response["flow_id"] = flow_id
-                response["relay_flow_ids"] = list(dict.fromkeys(self.turn_flow_ids.get(self.session.hermes_session_id, [])))
-                with self.evidence_lock:
-                    response["evidence_ledger"] = list(self.turn_evidence_ledger)
-                if self.turn_number_repair is not None:
-                    response["number_repair"] = dict(self.turn_number_repair)
-                runaway_hit = self.turn_runaway_ceiling_hit or bool(response.get("runaway_ceiling_hit"))
-                response["runaway_ceiling_hit"] = runaway_hit
-                try:
-                    with open_sqlite_connection() as connection:
-                        log_event(
-                            connection,
-                            event_type="hermes.turn_completed",
-                            actor="jarvis",
-                            target_type="ai_thread_interaction",
-                            target_id=interaction_id,
-                            workspace_id=self.session.workspace_id if self.session else None,
-                            payload={
-                                "runaway_ceiling_hit": runaway_hit,
-                                "step_count": self.turn_step_count,
-                                "research_count": self.turn_research_count,
-                            },
-                        )
-                        connection.commit()
-                except (sqlite3.OperationalError, sqlite3.IntegrityError) as exc:
-                    if "no such table: events" not in str(exc) and "foreign key constraint failed" not in str(exc).lower():
-                        raise
-                from app.modules.consult.sage import flush_sage_queue
-
-                try:
-                    flush_sage_queue(interaction_id)
-                except Exception as exc:  # noqa: BLE001 - a failed Sage batch never loses the finished turn
-                    logger.warning("Sage batch failed for %s: %s", interaction_id, type(exc).__name__)
-            return response
-        finally:
-            from app.modules.consult.sage import clear_sage_queue
-
-            clear_sage_queue(interaction_id)
-            self.active_interaction_id = None
-            self.active_role_route = None
-            self.turn_light = False
-            self.active_turn_prompt = ""
-            self.active_knowledge_views = None
-            self.turn_unlocked_tools.clear()
-            self.turn_all_admitted_tools = []
-            self.turn_nudged_triggers.clear()
-            self.turn_fired_triggers.clear()
-            self.turn_solver_failures.clear()
+                self._send({"type": "interrupt", "id": str(uuid4())})
+                self._await(request_id, timeout=30)
+            except RuntimeError:
+                if self.process is not None and self.process.poll() is None:
+                    self.process.kill()
+                self.worker_lost = True
+            return {"status": "failed", "error": "turn_deadline", "completed": False}
+        if response.get("status") == "success" and response.get("completed") is True:
+            final = response.get("final_response")
+            flow_id = self.last_flow.get(self.session.hermes_session_id)
+            if not isinstance(final, str) or not isinstance(flow_id, str):
+                raise RuntimeError("Hermes turn lacks a durable Jarvis inference flow")
+            response["flow_id"] = flow_id
+            response["relay_flow_ids"] = list(dict.fromkeys(self.turn_flow_ids.get(self.session.hermes_session_id, [])))
             with self.evidence_lock:
-                self.turn_evidence_ledger = []
-                self.turn_tool_outcomes = []
-            self.turn_number_repair_used = False
-            self.turn_number_repair = None
+                response["evidence_ledger"] = list(self.turn_evidence_ledger)
+            if self.turn_number_repair is not None:
+                response["number_repair"] = dict(self.turn_number_repair)
+            runaway_hit = self.turn_runaway_ceiling_hit or bool(response.get("runaway_ceiling_hit"))
+            response["runaway_ceiling_hit"] = runaway_hit
+            self._record_turn_event(
+                interaction_id,
+                "hermes.turn_completed",
+                {
+                    "runaway_ceiling_hit": runaway_hit,
+                    "step_count": self.turn_step_count,
+                    "research_count": self.turn_research_count,
+                },
+            )
+            from app.modules.consult.sage import flush_sage_queue
+
+            try:
+                flush_sage_queue(interaction_id)
+            except Exception as exc:  # noqa: BLE001 - a failed Sage batch never loses the finished turn
+                logger.warning("Sage batch failed for %s: %s", interaction_id, type(exc).__name__)
+        return response
+
+    def turn(self, prompt: str, *, interaction_id: str | None = None,
+             context_blocks: list[dict[str, str]] | None = None,
+             allowed_tools: list[str] | None = None,
+             sheldon_mode: bool = False,
+             light: bool = False,
+             turn_timeout: float = 600,
+             test_time_attempts: int | None = None) -> dict[str, Any]:
+        if self.session is None:
+            raise RuntimeError("no bound Hermes session")
+        if not prompt or len(prompt) > 12_000:
+            raise ValueError("Hermes turn prompt must be 1..12000 characters")
+        effective_attempts = 1 if light else resolve_test_time_attempts(test_time_attempts)
+        if effective_attempts == 1:
+            try:
+                return self._run_single_turn(
+                    prompt,
+                    interaction_id=interaction_id,
+                    context_blocks=context_blocks,
+                    allowed_tools=allowed_tools,
+                    sheldon_mode=sheldon_mode,
+                    light=light,
+                    turn_timeout=turn_timeout,
+                )
+            finally:
+                self._cleanup_after_turn(interaction_id)
+
+        candidates: list[AttemptCandidate] = []
+        for attempt_idx in range(effective_attempts):
+            try:
+                attempt_response = self._run_single_turn(
+                    prompt,
+                    interaction_id=interaction_id,
+                    context_blocks=context_blocks,
+                    allowed_tools=allowed_tools,
+                    sheldon_mode=sheldon_mode,
+                    light=light,
+                    turn_timeout=turn_timeout,
+                )
+                with self.evidence_lock:
+                    attempt_ledger = list(self.turn_evidence_ledger)
+                    attempt_outcomes = list(self.turn_tool_outcomes)
+            finally:
+                self._cleanup_after_turn(interaction_id)
+            candidates.append(score_attempt(attempt_idx, attempt_response, attempt_ledger, attempt_outcomes))
+
+        winner, summary = select_best_attempt(candidates)
+        with self.evidence_lock:
+            self.turn_evidence_ledger = list(winner.evidence_ledger)
+            self.turn_tool_outcomes = list(winner.tool_outcomes)
+        winning_response = dict(winner.response)
+        winning_response["test_time_compute"] = summary
+        self._record_turn_event(
+            interaction_id,
+            "hermes.test_time_compute",
+            {
+                "attempts_requested": summary["attempts_requested"],
+                "attempts_completed": summary["attempts_completed"],
+                "selected_index": summary["selected_index"],
+                "candidates": summary["candidates"],
+            },
+        )
+        return winning_response
 
     def status(self) -> dict[str, str | int | None]:
         return {"worker_pid": self.process.pid if self.process and self.process.poll() is None else None,
