@@ -741,7 +741,7 @@ def _discover_tool_schema() -> dict[str, Any]:
     return {
         "type": "function",
         "function": {
-            "name": "mcp__jarvis__" + _TOOL_DISCOVER_TOOL["name"],
+            "name": f"mcp__jarvis__{_TOOL_DISCOVER_TOOL['name']}",
             "description": _TOOL_DISCOVER_TOOL["description"],
             "parameters": _TOOL_DISCOVER_TOOL["inputSchema"],
         },
