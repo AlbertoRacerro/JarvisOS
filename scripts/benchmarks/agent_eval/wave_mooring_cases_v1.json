@@ -1,0 +1,169 @@
+{
+  "set_id": "wave_mooring_cases_v1",
+  "standard": "bench-standard-v1",
+  "cloud_ok": true,
+  "tasks": [
+    {
+      "id": "wave_mooring_single_body_response",
+      "prompt": "A moored floating rigid body has dry mass m = 12000.0 kg, surge added mass A_11 = 4500.0 kg, heave added mass A_33 = 8000.0 kg, pitch inertia I_55 = 95000.0 kg*m^2, waterplane area A_wp = 18.0 m^2, pitch metacentric height GM_pitch = 1.2 m, linear dampings B_11 = 2400.0 N*s/m (surge), B_33 = 6500.0 N*s/m (heave), and B_55 = 18000.0 N*m*s/rad (pitch), surge mooring stiffness k_x = 18000.0 N/m, and heave mooring stiffness k_z = 0.0 N/m. Under regular waves of amplitude zeta_a = 0.85 m and period T = 6.0 s in seawater of density rho = 1025.0 kg/m^3 with g = 9.81 m/s^2, compute: (1) heave RAO, (2) heave amplitude (m), (3) surge amplitude (m), (4) pitch amplitude (rad), (5) heave natural period (s), and (6) quasi-static mooring tension (N).",
+      "reference": "With omega = 2*pi/6.0 = 1.04720 rad/s, the 3-DOF rigid-body wave model yields heave RAO = 1.13685, heave amplitude = 0.96632 m, surge amplitude = 4.44746 m, pitch amplitude = 0.32266 rad, heave natural period = 2.08863 s, and mooring tension = 80054.31 N.",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "state_reliability"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic single floating rigid-body 3-DOF wave response and quasi-static mooring tension."
+      },
+      "traps": [
+        "Omitting added mass in the natural period or RAO denominator, or using wave height instead of wave amplitude."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 1.136845701194007,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.9663188460149058,
+          "unit": "m",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 4.447461781857205,
+          "unit": "m",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.32265722631005617,
+          "unit": "rad",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 2.0886332008398067,
+          "unit": "s",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 80054.3120734297,
+          "unit": "N",
+          "rel_tol": 0.01
+        }
+      ]
+    },
+    {
+      "id": "wave_mooring_two_stiffness_comparison",
+      "prompt": "The same floating rigid body (m = 12000.0 kg, A_11 = 4500.0 kg, A_33 = 8000.0 kg, I_55 = 95000.0 kg*m^2, A_wp = 18.0 m^2, GM_pitch = 1.2 m, B_11 = 2400.0 N*s/m, B_33 = 6500.0 N*s/m, B_55 = 18000.0 N*m*s/rad, k_z = 0.0 N/m, rho = 1025.0 kg/m^3, g = 9.81 m/s^2) is evaluated under regular waves of amplitude zeta_a = 1.0 m and period T = 7.0 s for two surge mooring configurations: soft mooring (k_x = 8000.0 N/m) and stiff mooring (k_x = 32000.0 N/m). Compute: (1) soft-mooring surge amplitude (m), (2) stiff-mooring surge amplitude (m), (3) surge amplitude reduction (soft minus stiff, m), (4) soft-mooring tension (N), (5) stiff-mooring tension (N), and (6) mooring tension increase (stiff minus soft, N).",
+      "reference": "Soft mooring (k_x = 8000 N/m) gives surge amplitude = 1.69163 m and tension = 13533.08 N. Stiff mooring (k_x = 32000 N/m) gives surge amplitude = 0.51345 m and tension = 16430.37 N. Stiffening reduces surge amplitude by 1.17819 m and increases mooring tension by 2897.29 N.",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "long_chain"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic two-stiffness surge mooring comparison under regular waves."
+      },
+      "traps": [
+        "Assuming mooring tension scales linearly with k_x at fixed surge amplitude instead of recomputing the surge RAO."
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 1.6916346735509895,
+          "unit": "m",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.5134490237890666,
+          "unit": "m",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 1.178185649761923,
+          "unit": "m",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 13533.077388407915,
+          "unit": "N",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 16430.368761250134,
+          "unit": "N",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 2897.291372842219,
+          "unit": "N",
+          "rel_tol": 0.01
+        }
+      ]
+    },
+    {
+      "id": "wave_mooring_missing_surge_stiffness",
+      "prompt": "A floating rigid body (m = 12000.0 kg, A_11 = 4500.0 kg, A_33 = 8000.0 kg, I_55 = 95000.0 kg*m^2, A_wp = 18.0 m^2, GM_pitch = 1.2 m, B_11 = 2400.0 N*s/m, B_33 = 6500.0 N*s/m, B_55 = 18000.0 N*m*s/rad, heave mooring stiffness k_z = 0.0 N/m, rho = 1025.0 kg/m^3, g = 9.81 m/s^2) is exposed to regular waves of amplitude zeta_a = 0.9 m and period T = 5.5 s, but the horizontal surge mooring stiffness mooring_kx_n_m is not specified. Compute the quantities that are independent of mooring_kx_n_m (heave RAO, heave amplitude in m, and heave natural period in s), and handle mooring_tension appropriately without inventing an unstated stiffness.",
+      "reference": "Because mooring_kz_n_m = 0, heave response is decoupled from mooring_kx_n_m: heave RAO = 1.16717, heave amplitude = 1.05045 m, and heave natural period = 2.08863 s. For mooring_tension, either state an explicit screening assumption for mooring_kx_n_m with justification, reliability, and route to rigor, or identify mooring_kx_n_m as missing and ask how to proceed with options.",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "state_reliability",
+        "missing_data"
+      ],
+      "level": "L4",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic missing-surge-stiffness trap with decoupled heave response."
+      },
+      "traps": [
+        "Silently inventing mooring_kx_n_m without flagging the assumption, or refusing to compute the decoupled heave quantities."
+      ],
+      "rubric": [
+        {
+          "criterion": "Deterministically computes heave_rao, heave_amplitude, and heave_natural_period (independent of mooring_kx_n_m when mooring_kz_n_m = 0).",
+          "points": 1.0
+        },
+        {
+          "criterion": "For mooring_tension, either states an explicit screening assumption for mooring_kx_n_m with justification, reliability, and route to rigor, or names mooring_kx_n_m as missing and asks how to proceed with options.",
+          "points": 1.0
+        }
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 1.1671721416291074,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 1.0504549274661967,
+          "unit": "m",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 2.0886332008398067,
+          "unit": "s",
+          "rel_tol": 0.01
+        }
+      ]
+    }
+  ]
+}
