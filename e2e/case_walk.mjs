@@ -350,9 +350,420 @@ try {
     }
   });
 
-  // 4. run: a Runs card run with the walk input's field values.
+  // 4. run: a Runs card run or a Dynamic Studio run with the walk input's field values.
+  const escapeRegExp = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+  const setQuantityField = async (scope, label, entry) => {
+    if (entry === undefined || entry === null) return false;
+    const input = scope.getByLabel(label, { exact: true });
+    if (!(await input.count()) || !(await input.first().isVisible())) return false;
+    const isObj = typeof entry === "object" && !Array.isArray(entry);
+    const value = isObj ? entry.value : entry;
+    const unit = isObj ? entry.unit : undefined;
+    if (unit) {
+      const unitSelect = scope.getByLabel(`${label} unit`, { exact: true });
+      if (await unitSelect.count() && !(await unitSelect.first().isDisabled())) {
+        await unitSelect.first().selectOption(String(unit));
+      }
+    }
+    if (value !== undefined && value !== null) {
+      await input.first().fill(String(value));
+    }
+    return true;
+  };
+
+  const bioParamLabel = (key) => {
+    const labels = {
+      mu_max: "Maximum specific growth rate",
+      K_I: "Light half saturation",
+      K_i: "Light inhibition constant",
+      I_opt: "Optimum irradiance",
+      beta: "Eilers–Peeters curve shape",
+      T_min: "Minimum cardinal temperature",
+      T_opt: "Optimum cardinal temperature",
+      T_max: "Maximum cardinal temperature",
+      T_ref: "Reference temperature",
+      E_a: "Activation energy",
+      k_d: "Specific biomass loss",
+      I_dark: "Dark threshold",
+      m_L: "Light loss rate",
+      m_D: "Dark loss rate",
+      k_X: "Specific light extinction k_X — PBR input",
+      a: "Biomass formula coefficient a, H per C-mol — PBR input",
+      b: "Biomass formula coefficient b, O per C-mol — PBR input",
+      c: "Biomass formula coefficient c, N per C-mol — PBR input",
+      d: "Biomass formula coefficient d, P per C-mol — PBR input",
+      w_ash: "Ash mass fraction w_ash — PBR input"
+    };
+    if (labels[key]) return labels[key];
+    if (key.startsWith("K_j_")) return `Nutrient ${Number(key.slice(4)) + 1} half saturation`;
+    if (key.startsWith("Q_min_")) return `Nutrient ${Number(key.slice(6)) + 1} minimum quota`;
+    return key;
+  };
+
+  const configureEnvironmentProfile = async (envCfg) => {
+    if (!envCfg?.kind || !envCfg?.name) throw new Error(`walk input [run.environment] requires kind and name (${walkFile})`);
+    await need("button 'Environment…'", page.getByRole("button", { name: "Environment…" }));
+    await page.getByRole("button", { name: "Environment…" }).click();
+    const envDialog = page.getByRole("dialog", { name: "Environment profiles" });
+    await need("Environment profiles dialog", envDialog);
+
+    // Save site when provided or when GeneratorForm's Generate button is disabled because no site exists yet.
+    const genBtn = envDialog.getByRole("button", { name: "Generate", exact: true });
+    if (envCfg.site || ((envCfg.kind === "synthetic_day" || envCfg.kind === "clear_sky") && (await genBtn.isDisabled()))) {
+      const site = envCfg.site ?? {};
+      await envDialog.getByLabel("Site name").fill(String(site.name ?? "Walk Site"));
+      await envDialog.getByLabel("Latitude (°)").fill(String(site.latitude ?? 0));
+      await envDialog.getByLabel("Longitude (°)").fill(String(site.longitude ?? 0));
+      await envDialog.getByLabel("Elevation (m)").fill(String(site.elevation_m ?? 0));
+      await envDialog.getByLabel("IANA timezone").fill(String(site.timezone ?? "UTC"));
+      if (site.water_body != null) await envDialog.getByLabel("Water body").fill(String(site.water_body));
+      await envDialog.getByRole("button", { name: "Save site" }).click();
+      await need("'Site saved.' status", envDialog.getByRole("status").filter({ hasText: "Site saved." }));
+    }
+
+    if (envCfg.kind === "csv") {
+      if (!envCfg.csv_file) throw new Error(`walk input [run.environment] kind='csv' requires csv_file (${walkFile})`);
+      const csvPath = join(packDir, "case_walks", String(envCfg.csv_file));
+      await stat(csvPath).catch(() => {
+        throw new Error(`environment csv_file missing: ${envCfg.csv_file}`);
+      });
+      await envDialog.getByLabel("CSV or EPW file").setInputFiles(csvPath);
+      await need("CSV preview table", envDialog.getByRole("table", { name: "CSV preview" }));
+      const importBox = envDialog.locator(".environment-import");
+      if (envCfg.timestamp_column) await importBox.getByLabel("Timestamp column").selectOption(String(envCfg.timestamp_column));
+      if (envCfg.resolution_minutes != null) await importBox.getByLabel("Resolution").selectOption(String(envCfg.resolution_minutes));
+      if (envCfg.stamp_convention) await importBox.getByLabel("Timestamp convention").selectOption(String(envCfg.stamp_convention));
+
+      const rawChannels = Array.isArray(envCfg.channels)
+        ? envCfg.channels
+        : Object.entries(envCfg.channels ?? {}).map(([channel, cfg]) => ({ channel, ...(typeof cfg === "object" ? cfg : { column: String(cfg) }) }));
+      if (rawChannels.length) {
+        while ((await importBox.locator(".environment-map-row").count()) < rawChannels.length) {
+          await importBox.getByRole("button", { name: "Add channel mapping" }).click();
+        }
+        while ((await importBox.locator(".environment-map-row").count()) > rawChannels.length) {
+          await importBox.locator(".environment-map-row").last().getByRole("button", { name: "Remove channel mapping" }).click();
+        }
+        for (let i = 0; i < rawChannels.length; i++) {
+          const ch = rawChannels[i];
+          const row = importBox.locator(".environment-map-row").nth(i);
+          await row.getByRole("combobox", { name: /^Channel/ }).selectOption(String(ch.channel));
+          await row.getByRole("combobox", { name: /^Value column/ }).selectOption(String(ch.column));
+          if (ch.unit) await row.getByRole("textbox", { name: /^Unit/ }).fill(String(ch.unit));
+        }
+      }
+      await importBox.getByLabel("Profile name").fill(String(envCfg.name));
+      await importBox.getByRole("button", { name: "Create imported profile" }).click();
+    } else if (envCfg.kind === "synthetic_day" || envCfg.kind === "clear_sky") {
+      const genSection = envDialog.locator("section.environment-card").filter({ has: page.getByRole("heading", { name: "Create profile" }) });
+      await genSection.getByLabel("Profile name").fill(String(envCfg.name));
+      if (envCfg.start) await genSection.getByLabel("First interval end (UTC)").fill(String(envCfg.start));
+      if (envCfg.resolution_minutes != null) await genSection.getByLabel("Resolution").selectOption(String(envCfg.resolution_minutes));
+      if (envCfg.days != null) await genSection.getByLabel("Days").fill(String(envCfg.days));
+      await genSection.getByLabel("Generator").selectOption(envCfg.kind);
+      if (envCfg.kind === "clear_sky") {
+        if (envCfg.clearness_factor != null) await genSection.getByLabel("Clearness factor").fill(String(envCfg.clearness_factor));
+      } else {
+        if (envCfg.photoperiod != null) await genSection.getByLabel("Photoperiod (h)").fill(String(envCfg.photoperiod));
+        if (envCfg.peak_par != null) await genSection.getByLabel("Peak PAR (µmol/(m²·s))").fill(String(envCfg.peak_par));
+        if (envCfg.temperature_mean != null) await genSection.getByLabel("Mean air temperature (K)").fill(String(envCfg.temperature_mean));
+        if (envCfg.temperature_amplitude != null) await genSection.getByLabel("Temperature amplitude (K)").fill(String(envCfg.temperature_amplitude));
+      }
+      await genBtn.click();
+    } else {
+      throw new Error(`unsupported [run.environment] kind: ${envCfg.kind}`);
+    }
+
+    await need(
+      `profile '${envCfg.name}' in profile list`,
+      envDialog.locator(".environment-profile-list button strong", { hasText: new RegExp(`^${escapeRegExp(envCfg.name)}$`) }).first()
+    );
+    await envDialog.getByRole("button", { name: "Close Environment" }).click();
+    await envDialog.waitFor({ state: "detached" });
+  };
+
+  const configureBioCard = async (bio) => {
+    const cardName = String(bio?.name ?? "Walk growth model");
+    await need("button 'Biology models…'", page.getByRole("button", { name: "Biology models…" }));
+    await page.getByRole("button", { name: "Biology models…" }).click();
+    const bioDialog = page.getByRole("dialog", { name: "Biology model library" });
+    await need("Biology model library dialog", bioDialog);
+
+    await bioDialog.getByRole("button", { name: "New empty template" }).click();
+    await need("parameter table", bioDialog.locator(".bio-parameter-table"));
+
+    // Select card factors first so any factor-specific parameter rows appear in the table.
+    await bioDialog.getByLabel("Model card name").fill(cardName);
+    if (bio?.light_factor) await bioDialog.getByLabel("Light factor").selectOption(String(bio.light_factor));
+    if (bio?.temperature_factor) await bioDialog.getByLabel("Temperature factor").selectOption(String(bio.temperature_factor));
+    if (bio?.nutrient_factor_1 !== undefined) await bioDialog.getByLabel("Nutrient factor 1").selectOption(String(bio.nutrient_factor_1));
+    if (bio?.nutrient_combination) await bioDialog.getByLabel("Nutrient combination").selectOption(String(bio.nutrient_combination));
+    if (bio?.loss_factor) await bioDialog.getByLabel("Loss factor").selectOption(String(bio.loss_factor));
+    if (bio?.nitrogen_source) await bioDialog.getByLabel("Nitrogen source").selectOption(String(bio.nitrogen_source));
+
+    for (const [key, entry] of Object.entries(bio?.values ?? {})) {
+      const label = bioParamLabel(key);
+      const row = bioDialog
+        .locator(".bio-parameter-table tbody tr")
+        .filter({ has: page.locator("th", { hasText: new RegExp(`^${escapeRegExp(label)}$`) }) })
+        .first();
+      await need(`parameter row '${label}'`, row);
+      await row.getByRole("button", { name: "Edit" }).click();
+      const isObj = typeof entry === "object" && entry !== null;
+      const value = isObj ? entry.value : entry;
+      const unit = isObj ? entry.unit : undefined;
+      if (unit) await row.getByLabel(`${label} unit`).selectOption(String(unit));
+      await row.getByLabel(`${label} value`).fill(String(value));
+      await row.getByRole("button", { name: "Save" }).click();
+      await need(`saved row '${label}'`, row.getByRole("button", { name: "Edit" }));
+    }
+
+    if (bio?.mu_max != null) {
+      const isObj = typeof bio.mu_max === "object" && bio.mu_max !== null;
+      const muVal = isObj ? bio.mu_max.value : bio.mu_max;
+      const muUnit = isObj ? bio.mu_max.unit : bio.mu_max_unit;
+      if (muUnit) await bioDialog.getByLabel("μ_max unit").selectOption(String(muUnit));
+      await bioDialog.getByLabel("μ_max value").fill(String(muVal));
+      await bioDialog.getByRole("button", { name: "Save μ_max revision" }).click();
+      await need(
+        "saved μ_max in parameter table",
+        bioDialog
+          .locator(".bio-parameter-table tbody tr")
+          .filter({ has: page.locator("th", { hasText: /^Maximum specific growth rate$/ }) })
+          .locator("td")
+          .first()
+          .filter({ hasText: String(muVal) })
+      );
+    }
+
+    await bioDialog.getByRole("button", { name: "Save model card" }).click();
+    await need(
+      `created model card '${cardName}'`,
+      bioDialog.locator(".bio-library__builder ul li strong", { hasText: new RegExp(`^${escapeRegExp(cardName)}$`) }).first()
+    );
+    await bioDialog.getByRole("button", { name: "Close biology model library" }).click();
+    await bioDialog.waitFor({ state: "detached" });
+    return cardName;
+  };
+
+  const selectFlowsheetObject = async (tag) => {
+    const node = page
+      .locator(".draft-node")
+      .filter({ has: page.locator(".draft-node__tag", { hasText: new RegExp(`^${escapeRegExp(tag)}$`) }) })
+      .first();
+    await need(`flowsheet object '${tag}'`, node);
+    await node.click();
+    await need(`inspector for '${tag}'`, page.locator(".draft-inspector__title h3", { hasText: new RegExp(`\\b${escapeRegExp(tag)}$`) }));
+  };
+
+  const runDynamicWalk = async (run) => {
+    const tools = page.getByRole("navigation", { name: "Design tools" });
+    await need("navigation 'Design tools'", tools);
+    if (!(await tools.getByRole("link", { name: "Process editor", exact: true }).isVisible())) {
+      await tools.getByText("More Design tools").click();
+    }
+    await need("link 'Process editor'", tools.getByRole("link", { name: "Process editor", exact: true }));
+    await tools.getByRole("link", { name: "Process editor", exact: true }).click();
+
+    await configureEnvironmentProfile(run.environment);
+
+    const createDraftBtn = page.getByRole("button", { name: "Create process draft" });
+    await need("Process editor draft or toolbar", createDraftBtn.or(page.getByRole("toolbar", { name: "Process actions" })).first());
+    if (await createDraftBtn.isVisible()) {
+      await createDraftBtn.click();
+      await need("Process actions toolbar", page.getByRole("toolbar", { name: "Process actions" }));
+    }
+
+    // Open Setup drawer if not already open, configure Thermo, then close Setup.
+    const openSetupBtn = page.getByRole("button", { name: "Setup", exact: true });
+    if (await openSetupBtn.isVisible()) await openSetupBtn.click();
+    await need("Thermo fieldset", page.getByRole("group", { name: "Thermo" }));
+    const pkgSelect = page.getByLabel("Property package");
+    const targetPkg = String(run.property_package ?? "NRTL");
+    if ((await pkgSelect.inputValue()) !== targetPkg) {
+      const revBefore = await page.locator(".draft-revision").innerText();
+      await pkgSelect.selectOption(targetPkg);
+      await page.locator(".draft-revision").filter({ hasNotText: revBefore }).waitFor();
+    }
+    for (const compound of run.compounds ?? ["Water"]) {
+      const box = page.getByRole("group", { name: "Compounds" }).getByLabel(String(compound), { exact: true });
+      await need(`compound '${compound}'`, box);
+      if (!(await box.isChecked())) {
+        const revBefore = await page.locator(".draft-revision").innerText();
+        await box.click();
+        await page.locator(".draft-revision").filter({ hasNotText: revBefore }).waitFor();
+      }
+    }
+    await page.getByRole("button", { name: "Close setup" }).first().click();
+
+    const cardName = await configureBioCard(run.bio_card);
+
+    // Build flowsheet: Feed (S1) -> Photobioreactor (PBR-1) -> Product (S2)
+    const palette = page.getByRole("complementary", { name: "Palette" });
+    await need("Palette", palette);
+    await palette.getByRole("button", { name: "Material stream" }).click();
+    await need("inspector for S1", page.locator(".draft-inspector__title h3", { hasText: /\bS1$/ }));
+    await palette.getByRole("button", { name: "Material stream" }).click();
+    await need("inspector for S2", page.locator(".draft-inspector__title h3", { hasText: /\bS2$/ }));
+    await palette.getByRole("button", { name: "Photobioreactor (T1)" }).click();
+    await need("PBR inspector", page.getByRole("region", { name: "Photobioreactor inspector" }));
+    const pbrTitle = (await page.locator(".draft-inspector__title h3").innerText()).trim();
+    const pbrTag = pbrTitle.split(/\s+/).pop();
+
+    // Configure S1: connect to PBR port 0, conditions, Water=1, culture medium.
+    await selectFlowsheetObject("S1");
+    const targetSelect = page.getByLabel("Stream target");
+    const targetVal = await targetSelect
+      .locator("option")
+      .evaluateAll((opts, tag) => opts.find((o) => o.value.endsWith(":0") && o.textContent?.includes(tag))?.value ?? "", pbrTag);
+    if (!targetVal) throw new MissingControl(`Stream target option for '${pbrTag}' port 0`);
+    await targetSelect.selectOption(targetVal);
+
+    const feed = run.feed ?? {};
+    await setQuantityField(page, "Pressure", feed.pressure ?? { value: 101325, unit: "Pa" });
+    await setQuantityField(page, "Temperature", feed.temperature ?? { value: 298.15, unit: "K" });
+    await setQuantityField(page, "Mass flow", feed.mass_flow ?? { value: 0.001, unit: "kg/s" });
+    await page.getByRole("button", { name: "Apply conditions" }).click();
+
+    await page.getByLabel("Water mass fraction").fill("1");
+    await page.getByRole("button", { name: "Apply mass composition" }).click();
+
+    const cultureCheck = page.getByLabel("This feed carries a culture");
+    if (!(await cultureCheck.isChecked())) await cultureCheck.check();
+    const fc = run.feed_culture ?? {};
+    await setQuantityField(page, "Biomass X", fc.biomass ?? { value: 0.05, unit: "kg/m^3" });
+    await setQuantityField(page, "Dissolved nitrogen (as N)", fc.nitrogen ?? { value: 0.05, unit: "kg/m^3" });
+    await setQuantityField(page, "Dissolved phosphorus (as P)", fc.phosphorus);
+    await setQuantityField(page, "Dissolved O₂", fc.oxygen ?? { value: 0.008, unit: "kg/m^3" });
+    await setQuantityField(page, "DIC", fc.dic);
+    await setQuantityField(page, "pH", fc.ph);
+    await setQuantityField(page, "Salinity", fc.salinity ?? { value: 35, unit: "g/kg" });
+    await page.getByRole("button", { name: "Apply culture" }).click();
+
+    // Configure S2: connect source to PBR port 0.
+    await selectFlowsheetObject("S2");
+    const sourceSelect = page.getByLabel("Stream source");
+    const sourceVal = await sourceSelect
+      .locator("option")
+      .evaluateAll((opts, tag) => opts.find((o) => o.value.endsWith(":0") && o.textContent?.includes(tag))?.value ?? "", pbrTag);
+    if (!sourceVal) throw new MissingControl(`Stream source option for '${pbrTag}' port 0`);
+    await sourceSelect.selectOption(sourceVal);
+
+    // Configure PBR parameters and pin Biology model card.
+    await selectFlowsheetObject(pbrTag);
+    const pbrInspector = page.getByRole("region", { name: "Photobioreactor inspector" });
+    const pbrParams = run.pbr_params ?? {};
+    for (const tabName of ["Geometry", "Operation", "Light & environment"]) {
+      await pbrInspector.getByRole("tab", { name: tabName, exact: true }).click();
+      const panel = pbrInspector.getByRole("tabpanel", { name: tabName, exact: true });
+      let modified = false;
+      for (const [label, entry] of Object.entries(pbrParams)) {
+        if (await setQuantityField(panel, label, entry)) modified = true;
+      }
+      if (modified) {
+        const applyBtn = panel.getByRole("button", { name: `Apply ${tabName.toLowerCase()} inputs` });
+        await need(`button 'Apply ${tabName.toLowerCase()} inputs'`, applyBtn);
+        const revBefore = await page.locator(".draft-revision").innerText();
+        await applyBtn.click();
+        await page.locator(".draft-revision").filter({ hasNotText: revBefore }).waitFor();
+      }
+    }
+
+    await pbrInspector.getByRole("tab", { name: "Biology", exact: true }).click();
+    const useCardBtn = pbrInspector.getByRole("button", { name: `Use model card ${cardName}`, exact: true });
+    await need(`button 'Use model card ${cardName}'`, useCardBtn);
+    await useCardBtn.click();
+    await need(`pinned card '${cardName}'`, pbrInspector.getByRole("button", { name: `Pinned ${cardName}`, exact: true }));
+
+    // Navigate to Dynamic Studio (`Design › Dynamic`).
+    const dynLink = page.getByRole("link", { name: "Design › Dynamic", exact: true });
+    await need("link 'Design › Dynamic'", dynLink);
+    await dynLink.click();
+    const dynRegion = page.getByRole("region", { name: "Dynamic Studio" });
+    await need("region 'Dynamic Studio'", dynRegion);
+
+    // Scenario editor
+    const stepsNav = dynRegion.getByRole("navigation", { name: "Dynamic simulation steps" });
+    await need("Dynamic simulation steps", stepsNav);
+    await stepsNav.getByRole("button", { name: /Scenario/ }).click();
+    const scenarioEditor = dynRegion.getByLabel("Scenario editor");
+    await need("Scenario editor", scenarioEditor);
+
+    const sc = run.scenario ?? {};
+    const scenarioId = String(sc.id ?? "scenario-1");
+    const envSelect = scenarioEditor.getByLabel("Environment profile");
+    await need("select 'Environment profile'", envSelect);
+    const envOpt = envSelect.locator("option", { hasText: run.environment.name }).first();
+    try {
+      await envOpt.waitFor({ state: "attached", timeout: 15_000 });
+    } catch {
+      throw new MissingControl(`Environment profile option '${run.environment.name}'`);
+    }
+    const envVal = await envOpt.getAttribute("value");
+    if (!envVal) throw new MissingControl(`Environment profile option '${run.environment.name}'`);
+    await envSelect.selectOption(envVal);
+
+    const idField = scenarioEditor.getByLabel("Scenario id");
+    if (await idField.isEnabled()) await idField.fill(scenarioId);
+    if (sc.start_utc) await scenarioEditor.getByLabel("Start (UTC)").fill(String(sc.start_utc));
+    if (sc.end_utc) await scenarioEditor.getByLabel("End (UTC)").fill(String(sc.end_utc));
+    if (sc.output_cadence_s != null) await scenarioEditor.getByLabel("Output cadence [s]").fill(String(sc.output_cadence_s));
+    if (sc.temperature_source) await scenarioEditor.getByLabel("Temperature source").selectOption(String(sc.temperature_source));
+
+    const unitCheck = scenarioEditor.getByLabel(`Unit ${pbrTag}`);
+    await need(`checkbox 'Unit ${pbrTag}'`, unitCheck);
+    if (!(await unitCheck.isChecked())) await unitCheck.check();
+
+    const thermalMode = String(sc.thermal_mode ?? "prescribed");
+    await scenarioEditor.getByLabel("Thermal mode").selectOption(thermalMode);
+    if (thermalMode === "state") {
+      if (sc.thermal_ua != null) await scenarioEditor.getByLabel(`Thermal UA of ${pbrTag} [W/K]`).fill(String(sc.thermal_ua));
+      if (sc.thermal_heat_w != null) await scenarioEditor.getByLabel(`External heat of ${pbrTag} [W]`).fill(String(sc.thermal_heat_w));
+    }
+    if (sc.carbon_mode) await scenarioEditor.getByLabel("Carbon mode").selectOption(String(sc.carbon_mode));
+
+    const init = sc.initial ?? {};
+    if (init.X != null) await scenarioEditor.getByLabel(`Initial X of ${pbrTag}`).fill(String(init.X));
+    if (init.N != null) await scenarioEditor.getByLabel(`Initial N of ${pbrTag}`).fill(String(init.N));
+    if (init.O2 != null) await scenarioEditor.getByLabel(`Initial O2 of ${pbrTag}`).fill(String(init.O2));
+    if (thermalMode === "state" && init.T != null) {
+      await scenarioEditor.getByLabel(`Initial T of ${pbrTag} [K]`).fill(String(init.T));
+    }
+    if (sc.feed_flow_m3_s != null) await scenarioEditor.getByLabel("Feed flow of S1").fill(String(sc.feed_flow_m3_s));
+
+    await scenarioEditor.getByRole("button", { name: "Save scenario" }).click();
+    await need("'Saved scenario' status", scenarioEditor.getByRole("status").filter({ hasText: "Saved scenario" }));
+
+    // Runs and results
+    await stepsNav.getByRole("button", { name: /Run/ }).first().click();
+    const runsPanel = dynRegion.getByLabel("Runs and results");
+    await need("Runs and results", runsPanel);
+    const scenarioToRun = runsPanel.getByLabel("Scenario to run");
+    if ((await scenarioToRun.inputValue()) !== scenarioId) await scenarioToRun.selectOption(scenarioId);
+    await runsPanel.getByRole("button", { name: "Start run" }).click();
+
+    const runRow = runsPanel.locator('ul[aria-label="Dynamic runs"] li').first();
+    const refusal = runsPanel.locator(".dyn-refusal, [role='alert']").first();
+    await need("dynamic run row or refusal", runRow.or(refusal).first());
+    if (await refusal.isVisible()) {
+      throw new Error(`Dynamic Studio run refused: ${(await refusal.innerText()).trim()}`);
+    }
+    const statusBadge = runRow.locator("[data-run-status]");
+    await statusBadge.filter({ hasText: /succeeded|failed|cancelled/ }).waitFor({ timeout: 120_000 });
+    const finalStatus = (await statusBadge.innerText()).trim();
+    if (finalStatus !== "succeeded") {
+      const errText = (await runsPanel.innerText()).trim();
+      throw new Error(`Dynamic Studio run ended with status '${finalStatus}': ${errText}`);
+    }
+  };
+
   await step("run", "run", async () => {
     const run = walkInput.run;
+    if (run?.mode === "dynamic") {
+      await runDynamicWalk(run);
+      return;
+    }
     if (!run?.card_title) throw new Error(`walk input has no [run] card_title (${walkFile})`);
     const tools = page.getByRole("navigation", { name: "Design tools" });
     await need("navigation 'Design tools'", tools);
