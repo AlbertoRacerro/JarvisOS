@@ -158,14 +158,24 @@ def query_context(
             )
 
             if temporal_graph_memory_enabled(temporal_graph):
-                from app.core.database import open_sqlite_connection
+                import sqlite3
 
-                with open_sqlite_connection() as connection:
-                    result["temporal_graph"] = expand_evidence_with_temporal_graph(
-                        connection,
-                        workspace_id,
-                        evidence,
-                    )
+                from app.core.database import open_sqlite_connection
+                from app.modules.flowsheet.service import FlowsheetError
+
+                try:
+                    with open_sqlite_connection() as connection:
+                        result["temporal_graph"] = expand_evidence_with_temporal_graph(
+                            connection,
+                            workspace_id,
+                            evidence,
+                        )
+                except sqlite3.OperationalError:
+                    # Main app DB may be uninitialized in standalone index/CLI usage.
+                    pass
+                except FlowsheetError as exc:
+                    if exc.code != "flowsheet_workspace_not_found":
+                        raise
     if not is_local:
         result["query"] = ""
         result["withheld_count"] = withheld_count

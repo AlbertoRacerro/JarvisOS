@@ -1,4 +1,7 @@
-"""Deterministic 1-hop temporal graph memory expansion over workspace flowsheet lineage."""
+"""Deterministic 1-hop temporal graph memory expansion over workspace flowsheet lineage.
+
+Enabled by default; opt-out via ``JARVIS_TEMPORAL_GRAPH_MEMORY=0``.
+"""
 from __future__ import annotations
 
 import os
@@ -11,17 +14,27 @@ from app.modules.flowsheet.models import FlowsheetEdgeRead, FlowsheetNodeRead
 from app.modules.flowsheet.service import build_flowsheet_graph_from_connection
 
 _TRUTHY_VALUES = frozenset({"1", "true", "on", "yes"})
+_FALSY_VALUES = frozenset({"0", "false", "off", "no"})
 _MISSING_RECENCY_FACTOR = 0.75
 _MIN_RECENCY_FACTOR = 0.55
 _MAX_RECENCY_FACTOR = 1.0
 
 
 def temporal_graph_memory_enabled(override: bool | None = None) -> bool:
-    """Return whether opt-in temporal graph memory expansion is enabled."""
+    """Return whether temporal graph memory expansion is enabled.
+
+    Enabled by default, opt-out via ``JARVIS_TEMPORAL_GRAPH_MEMORY=0`` (or
+    ``false``, ``off``, ``no``). Unset, empty, truthy, or unrecognized values
+    default to ``True``.
+    """
     if override is not None:
         return bool(override)
     raw = os.environ.get("JARVIS_TEMPORAL_GRAPH_MEMORY", "").strip().lower()
-    return raw in _TRUTHY_VALUES
+    if raw in _FALSY_VALUES:
+        return False
+    if not raw or raw in _TRUTHY_VALUES:
+        return True
+    return True
 
 
 def _extract_source_ref_fields(item: Any) -> tuple[str | None, str | None]:
