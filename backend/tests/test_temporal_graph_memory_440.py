@@ -111,19 +111,21 @@ def _seed_workspace_graph(workspace_id: str = "w1") -> None:
 
 def test_temporal_graph_memory_enabled_env_and_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("JARVIS_TEMPORAL_GRAPH_MEMORY", raising=False)
-    assert temporal_graph_memory_enabled() is False
+    assert temporal_graph_memory_enabled() is True
 
-    for raw in ("1", "true", "TRUE", "on", "yes"):
+    for raw in ("", "1", "true", "TRUE", "on", "yes", "maybe"):
         monkeypatch.setenv("JARVIS_TEMPORAL_GRAPH_MEMORY", raw)
         assert temporal_graph_memory_enabled() is True
 
-    for raw in ("0", "false", "off", "no", ""):
+    for raw in ("0", "false", "FALSE", "off", "no"):
         monkeypatch.setenv("JARVIS_TEMPORAL_GRAPH_MEMORY", raw)
         assert temporal_graph_memory_enabled() is False
 
     monkeypatch.setenv("JARVIS_TEMPORAL_GRAPH_MEMORY", "0")
     assert temporal_graph_memory_enabled(True) is True
     monkeypatch.setenv("JARVIS_TEMPORAL_GRAPH_MEMORY", "1")
+    assert temporal_graph_memory_enabled(False) is False
+    monkeypatch.delenv("JARVIS_TEMPORAL_GRAPH_MEMORY", raising=False)
     assert temporal_graph_memory_enabled(False) is False
 
 
@@ -199,18 +201,7 @@ def test_query_context_temporal_graph_toggle_and_local_only(
         store = SQLiteIndexStore(documents=lambda: [doc], resolver=lambda ref: doc if ref.object_id == "param-1" else None)
         store.rebuild()
 
-        # Disabled by default -> no temporal_graph key and no graph expansion called.
-        def _fail_expand(*args, **kwargs):  # type: ignore[no-untyped-def]
-            raise AssertionError("expand_evidence_with_temporal_graph must not be called when disabled")
-
-        with monkeypatch.context() as mp:
-            import app.modules.ai.temporal_graph_memory as tgm_mod
-            mp.setattr(tgm_mod, "expand_evidence_with_temporal_graph", _fail_expand)
-            disabled_res = query_context("Feed Rate", workspace_id="w1", source_scope=("decision_fixture",), store=store)
-        assert "temporal_graph" not in disabled_res
-
-        # Enabled via env var on local query -> attaches temporal_graph.
-        monkeypatch.setenv("JARVIS_TEMPORAL_GRAPH_MEMORY", "1")
+        # Enabled by default on local query -> attaches temporal_graph.
         enabled_res = query_context("Feed Rate", workspace_id="w1", source_scope=("decision_fixture",), store=store)
         assert "temporal_graph" in enabled_res
         tg = enabled_res["temporal_graph"]
@@ -223,6 +214,28 @@ def test_query_context_temporal_graph_toggle_and_local_only(
             "assumption:asm-1",
             "simulation_run:run-stale",
         ]
+
+        # Explicit opt-out via env var or override -> no temporal_graph key and no graph expansion called.
+        def _fail_expand(*args, **kwargs):  # type: ignore[no-untyped-def]
+            raise AssertionError("expand_evidence_with_temporal_graph must not be called when disabled")
+
+        with monkeypatch.context() as mp:
+            import app.modules.ai.temporal_graph_memory as tgm_mod
+
+            mp.setattr(tgm_mod, "expand_evidence_with_temporal_graph", _fail_expand)
+            mp.setenv("JARVIS_TEMPORAL_GRAPH_MEMORY", "0")
+            disabled_env_res = query_context("Feed Rate", workspace_id="w1", source_scope=("decision_fixture",), store=store)
+            assert "temporal_graph" not in disabled_env_res
+
+            mp.delenv("JARVIS_TEMPORAL_GRAPH_MEMORY", raising=False)
+            disabled_override_res = query_context(
+                "Feed Rate",
+                workspace_id="w1",
+                source_scope=("decision_fixture",),
+                store=store,
+                temporal_graph=False,
+            )
+            assert "temporal_graph" not in disabled_override_res
 
         # Non-local / cloud query -> never attaches temporal_graph even when explicitly overridden.
         cloud_res = query_context(
