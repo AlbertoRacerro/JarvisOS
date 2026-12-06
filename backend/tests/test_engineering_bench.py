@@ -186,7 +186,7 @@ def test_list_absent_tool_registry(tmp_path: Path, capsys: pytest.CaptureFixture
     captured = capsys.readouterr()
     data = json.loads(captured.out)
     assert isinstance(data, list)
-    assert len(data) == 18
+    assert len(data) == 19
 
     by_id = {row["evaluator_id"]: row for row in data}
     assert by_id["retrieval.eval"]["availability_state"] == "available"
@@ -203,6 +203,7 @@ def test_list_absent_tool_registry(tmp_path: Path, capsys: pytest.CaptureFixture
     assert "bioprocess.tube_oxygen_buildup" in by_id
     assert "bioprocess.wall_oxygen_transfer" in by_id
     assert "bioprocess.sidestream_co2_balance" in by_id
+    assert "optics.wall_transmittance_fouling" in by_id
     assert "separation.crossflow_ultrafiltration" in by_id
 
     # Verify four BLUECAD evaluators are present and marked unavailable with reason codes
