@@ -1,6 +1,7 @@
 """Strictly read-only JarvisOS Second Brain, literature, calculation, and database view tool."""
 from __future__ import annotations
 
+import copy
 import json
 import math
 import re
@@ -213,6 +214,50 @@ _VIEW_REQUIRED_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "flowsheet_profiles": ("draft_id", "job_id"),
     "balance_closure": ("draft_id", "job_id"),
 }
+_VIEW_REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
+    view: _VIEW_REQUIRED_ARGUMENTS.get(view, ())
+    for view in _ALLOWED_VIEWS_ORDER
+}
+
+
+def knowledge_read_view_branches(parameters: dict[str, Any]) -> list[dict[str, Any]]:
+    """Expand jarvis_knowledge_read parameters into strict per-view JSON Schema draft-7 branches."""
+    if not isinstance(parameters, dict):
+        return []
+    props = parameters.get("properties")
+    if not isinstance(props, dict):
+        return []
+    view_prop = props.get("view")
+    if not isinstance(view_prop, dict):
+        return []
+    view_enum = view_prop.get("enum")
+    if not isinstance(view_enum, list) or not view_enum:
+        return []
+
+    branches: list[dict[str, Any]] = []
+    for view_name in view_enum:
+        if not isinstance(view_name, str) or view_name not in _VIEW_ALLOWED_KEYS:
+            continue
+        branch_props: dict[str, Any] = {}
+        required: list[str] = []
+        if "grant_id" in props:
+            branch_props["grant_id"] = copy.deepcopy(props["grant_id"])
+            required.append("grant_id")
+        branch_props["view"] = {"const": view_name}
+        required.append("view")
+        for key in sorted(_VIEW_ALLOWED_KEYS[view_name]):
+            if key != "view" and key in props:
+                branch_props[key] = copy.deepcopy(props[key])
+        for req_key in _VIEW_REQUIRED_KEYS.get(view_name, ()):
+            if req_key in branch_props and req_key not in required:
+                required.append(req_key)
+        branches.append({
+            "type": "object",
+            "properties": branch_props,
+            "required": required,
+            "additionalProperties": False,
+        })
+    return branches
 _VIEW_EXAMPLES: dict[str, str] = {
     "workspaces": '{"view":"workspaces"}',
     "memory_records": '{"view":"memory_records","query":"<text>"}',

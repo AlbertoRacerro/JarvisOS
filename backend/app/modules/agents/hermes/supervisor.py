@@ -1277,12 +1277,22 @@ def refusal_message(
 
 
 def tool_response_schema(tools: list[dict[str, Any]]) -> dict[str, Any]:
+    from app.modules.agents.hermes.knowledge_read_tool import knowledge_read_view_branches
+
     admitted_calls = []
     for tool in tools:
         function = tool["function"]
         parameters = function.get("parameters") or function.get("inputSchema")
         if not isinstance(parameters, dict):
             parameters = {"type": "object", "properties": {}, "additionalProperties": False}
+        if function.get("name") in {"jarvis_knowledge_read", "mcp__jarvis__jarvis_knowledge_read"}:
+            branches = knowledge_read_view_branches(parameters)
+            if branches:
+                for view_branch in branches:
+                    admitted_calls.append({"type": "object", "properties": {
+                        "name": {"const": function["name"]}, "arguments": view_branch,
+                    }, "required": ["name", "arguments"], "additionalProperties": False})
+                continue
         admitted_calls.append({"type": "object", "properties": {
             "name": {"const": function["name"]}, "arguments": parameters,
         }, "required": ["name", "arguments"], "additionalProperties": False})
