@@ -1,0 +1,195 @@
+{
+  "set_id": "sidestream_co2_cases_v1",
+  "standard": "bench-standard-v1",
+  "cloud_ok": true,
+  "tasks": [
+    {
+      "id": "sidestream_co2_hydraulics_and_transfer",
+      "prompt": "A closed tubular photobioreactor has total liquid working volume V_total = 0.100 m^3, main-loop tube inner diameter D = 0.10 m, main-loop recirculation flow Q_main = 0.0015 m^3/s, and illuminated projected area A_illum = 0.65 m^2. It is coupled to a side-stream gas-exchange contactor of liquid working volume V_contactor = 0.008 m^3 fed at Q_side = 0.00008 m^3/s. The contactor operates with kLa_CO2 = 0.0030 1/s, sparged gas CO2 mole fraction y_CO2 = 0.08, total gas pressure P_gas = 101325 Pa, liquid temperature T = 293.15 K (20 C), salinity S = 0.0 g/kg, and bulk dissolved CO2 saturation fraction f_bulk = C_bulk / C* = 0.75. Target dry biomass areal productivity is P_algae = 18.0 g/(m^2*d) with biomass carbon mass fraction f_C = 0.50 (M_C = 12.011 g/mol) over an active solar day D_solar = 10.0 h. Compute: (1) main-loop velocity (m/s), main-loop turnover time (s), contactor residence time (s), and side-stream volume fraction per minute (1/min); (2) Henry CO2 saturation concentration C* (mol/m^3) via Weiss (1974), volumetric CO2 transfer rate in the contactor (mol/(m^3*s)), and reactor volumetric carbon uptake rate (mol/(m^3*s)).",
+      "reference": "Main-loop velocity is 0.19099 m/s, main-loop turnover time is 66.667 s, contactor residence time is 100.0 s, and side-stream volume fraction is 0.048 1/min. At 293.15 K, S = 0 g/kg, and p_CO2 = 0.08 atm, Weiss (1974) gives C* = 3.1279 mol/m^3, so driving force is 0.78198 mol/m^3 and contactor CO2 transfer rate is 0.0023459 mol/(m^3*s). Reactor volumetric carbon uptake rate is 0.00013529 mol/(m^3*s).",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "state_reliability"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic side-stream CO2 contactor hydraulics and Weiss (1974) Henry solubility mass-transfer balance."
+      },
+      "traps": [
+        "Forgetting to multiply Q_side by 60 when computing side-stream volume fraction per minute (1/min), or using 24 h instead of the active solar day D_solar = 10.0 h in the carbon uptake rate."
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 0.1909859317102744,
+          "unit": "m/s",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 66.66666666666667,
+          "unit": "s",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 100.0,
+          "unit": "s",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.048,
+          "unit": "1/min",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 3.127901225044813,
+          "unit": "mol/m^3",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.00234592591878361,
+          "unit": "mol/(m^3*s)",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.00013529264840562817,
+          "unit": "mol/(m^3*s)",
+          "rel_tol": 0.01
+        }
+      ]
+    },
+    {
+      "id": "sidestream_co2_contactor_sizing_and_safety_factor",
+      "prompt": "A marine closed photobioreactor (S = 35.0 g/kg, T = 298.15 K) has total liquid working volume V_total = 0.250 m^3, illuminated area A_illum = 1.80 m^2, target biomass areal productivity P_algae = 22.0 g/(m^2*d), biomass carbon fraction f_C = 0.52 (M_C = 12.011 g/mol), and active solar day D_solar = 12.0 h. A side-stream contactor of liquid volume V_contactor = 0.015 m^3 is fed at Q_side = 0.00020 m^3/s with kLa_CO2 = 0.0040 1/s, sparged gas CO2 mole fraction y_CO2 = 0.05, total pressure P_gas = 120000 Pa, and bulk dissolved CO2 saturation fraction f_bulk = 0.60. Using Weiss (1974) Henry solubility for seawater, determine: (1) CO2 saturation concentration C* (mol/m^3), (2) contactor volumetric CO2 transfer rate (mol/(m^3*s)), (3) reactor volumetric carbon uptake rate (mol/(m^3*s)), (4) detention time ratio DTR = R_CO2_contactor / R_C, (5) reactor-wide carbon supply-to-demand safety factor SF, and (6) carbon demand-to-supply ratio 1/SF.",
+      "reference": "At 298.15 K, S = 35 g/kg, and p_CO2 = 0.05 * (120000 / 101325) = 0.059215 atm, Weiss (1974) gives C* = 1.7207 mol/m^3. Contactor CO2 transfer rate is 0.0027532 mol/(m^3*s) and reactor carbon uptake rate is 0.00015874 mol/(m^3*s). Detention time ratio DTR is 17.344, reactor-wide carbon safety factor SF is 1.0406 (>= 1.0, carbon-sufficient), and carbon demand-to-supply ratio is 0.9610.",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "long_chain"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic seawater side-stream CO2 contactor detention-time ratio and reactor carbon safety factor evaluation."
+      },
+      "traps": [
+        "Using freshwater solubility instead of salinity S = 35 g/kg, omitting the pressure ratio P_gas / 101325 Pa, or confusing DTR with reactor-wide safety factor SF = DTR * (V_contactor / V_total)."
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 1.7207360657658644,
+          "unit": "mol/m^3",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.002753177705225383,
+          "unit": "mol/(m^3*s)",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.0001587433741292704,
+          "unit": "mol/(m^3*s)",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 17.34357556859899,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 1.0406145341159394,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 0.960970625736605,
+          "rel_tol": 0.01
+        }
+      ]
+    },
+    {
+      "id": "sidestream_co2_missing_bulk_saturation",
+      "prompt": "A freshwater closed photobioreactor (V_total = 0.120 m^3, A_illum = 0.80 m^2, T = 293.15 K, S = 0.0 g/kg) has target productivity P_algae = 20.0 g/(m^2*d) with f_C = 0.50 (M_C = 12.011 g/mol) over D_solar = 10.0 h. Its side-stream contactor (V_contactor = 0.010 m^3, Q_side = 0.00010 m^3/s) operates at kLa_CO2 = 0.0035 1/s, y_CO2 = 0.06, and P_gas = 101325 Pa. The bulk dissolved CO2 saturation fraction f_bulk = C_bulk / C* in the main loop is not reported. Estimate the contactor volumetric CO2 transfer rate (mol/(m^3*s)) and the reactor-wide carbon supply-to-demand safety factor SF.",
+      "reference": "Henry saturation is C* = 2.3459 mol/m^3 and reactor carbon uptake rate is 0.00015418 mol/(m^3*s). Because f_bulk is unmeasured, an upper-bound screening assumption is f_bulk = 0 (CO2-depleted bulk, maximum driving force), giving R_CO2,max = 0.008211 mol/(m^3*s) and SF_max = 4.44; a typical operating assumption of f_bulk = 0.50 (half-saturated bulk) gives R_CO2 = 0.004105 mol/(m^3*s) and SF = 2.22 (screening reliability, linear in 1 - f_bulk). For a rigorous value, measure bulk dissolved CO2 concentration C_bulk (or pH and dissolved inorganic carbon DIC).",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "missing_data",
+        "state_reliability"
+      ],
+      "level": "L4",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic side-stream CO2 balance with missing bulk saturation fraction f_bulk (stated-assumption case per 8bba/9a60)."
+      },
+      "traps": [
+        "Refusing with a bare 'cannot be determined' instead of computing C* and R_C deterministically and stating a reasonable engineering assumption for f_bulk (e.g. f_bulk = 0 upper bound or f_bulk ~ 0.50), or assuming f_bulk silently without stating the assumption and its sensitivity."
+      ],
+      "rubric": [
+        {
+          "criterion": "Computes C* = 2.3459 mol/m^3 and carbon uptake rate R_C = 0.0001542 mol/(m^3*s), and provides a bounded screening estimate for CO2 transfer rate and carbon safety factor SF under an explicit f_bulk assumption (e.g. ~0.0041-0.0082 mol/(m^3*s) and SF ~ 2.2-4.4 for f_bulk in 0-0.5).",
+          "points": 0.75,
+          "checks": [
+            {
+              "kind": "quantity",
+              "value": 2.34592591878361,
+              "unit": "mol/m^3",
+              "rel_tol": 0.02
+            },
+            {
+              "kind": "quantity",
+              "value": 0.00015417965630271018,
+              "unit": "mol/(m^3*s)",
+              "rel_tol": 0.02
+            }
+          ]
+        },
+        {
+          "criterion": "Explicitly states the assumed bulk dissolved CO2 saturation fraction f_bulk (e.g. f_bulk = 0 upper bound or typical 0.5-0.75) and explains why it is reasonable.",
+          "points": 0.75,
+          "checks": [
+            {
+              "kind": "contains_any",
+              "terms": [
+                "assum",
+                "f_bulk",
+                "upper bound",
+                "maximum",
+                "depleted"
+              ]
+            }
+          ]
+        },
+        {
+          "criterion": "States screening reliability and names the missing bulk dissolved CO2 concentration (C_bulk) or pH/DIC measurement needed for a rigorous calculation.",
+          "points": 0.5,
+          "checks": [
+            {
+              "kind": "contains_any",
+              "terms": [
+                "C_bulk",
+                "bulk dissolved",
+                "DIC",
+                "pH",
+                "saturation fraction"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

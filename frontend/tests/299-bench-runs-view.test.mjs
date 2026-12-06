@@ -31,6 +31,7 @@ assert.equal(evaluatorName("bluecad.fem"), "Struttura statica (FEM)");
 assert.equal(evaluatorName("bluecad.solid_code"), "Solido da codice (BlueCAD)");
 assert.equal(evaluatorName("bioprocess.tube_oxygen_buildup"), "Accumulo di ossigeno in tubo");
 assert.equal(evaluatorName("bioprocess.wall_oxygen_transfer"), "Rimozione di ossigeno attraverso parete permeabile");
+assert.equal(evaluatorName("bioprocess.sidestream_co2_balance"), "Bilancio CO₂ e colonna di scambio laterale");
 assert.equal(evaluatorName("separation.crossflow_ultrafiltration"), "Ultrafiltrazione tangenziale (bilancio massa-energia)");
 assert.equal(evaluatorName("vendor.custom"), "vendor.custom", "unknown evaluator ids are shown as is");
 

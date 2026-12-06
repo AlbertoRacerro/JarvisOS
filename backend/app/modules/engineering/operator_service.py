@@ -27,6 +27,7 @@ from app.modules.process_stack.crossflow_uf import CrossflowUltrafiltrationEvalu
 from app.modules.process_stack.dwsim import DwsimEvaluator
 from app.modules.process_stack.oxygen_tube import TubeOxygenBuildupEvaluator
 from app.modules.process_stack.properties import CoolPropPropertyEvaluator
+from app.modules.process_stack.sidestream_co2 import SidestreamCO2BalanceEvaluator
 from app.modules.process_stack.standard_sizes import PumpOperatingPointEvaluator, StandardPipeSizeEvaluator
 from app.modules.process_stack.wall_oxygen import WallOxygenTransferEvaluator
 from app.modules.workspaces.service import get_workspace
@@ -49,6 +50,7 @@ def evaluator_registry() -> dict[str, EngineeringEvaluator]:
         ("marine.rigid_body_waves", RigidBodyWavesEvaluator, "specialist", "marine_motion", "screening"),
         ("bioprocess.tube_oxygen_buildup", TubeOxygenBuildupEvaluator, "specialist", "oxygen_tube", "screening"),
         ("bioprocess.wall_oxygen_transfer", WallOxygenTransferEvaluator, "specialist", "wall_oxygen", "screening"),
+        ("bioprocess.sidestream_co2_balance", SidestreamCO2BalanceEvaluator, "specialist", "sidestream_co2", "screening"),
         ("separation.crossflow_ultrafiltration", CrossflowUltrafiltrationEvaluator, "specialist", "crossflow_uf", "screening"),
     )
     registry: dict[str, EngineeringEvaluator] = {}
