@@ -1115,7 +1115,7 @@ class Worker:
                             or not isinstance(item.get("content"), str) for item in seed):
                         raise ValueError("invalid history seed")
                     self.history = [{"role": item["role"], "content": item["content"]} for item in seed]
-                    self.candidate_histories.clear()
+                    self.candidate_histories = {}
                 self.session = frame["session_ref"]
                 self.sequence = self.sequences.get(
                     (self.session["hermes_session_id"], self.session["generation"]), 0)
