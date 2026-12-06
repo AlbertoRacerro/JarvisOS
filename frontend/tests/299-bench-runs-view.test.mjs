@@ -34,6 +34,7 @@ assert.equal(evaluatorName("bioprocess.wall_oxygen_transfer"), "Rimozione di oss
 assert.equal(evaluatorName("bioprocess.sidestream_co2_balance"), "Bilancio CO₂ e colonna di scambio laterale");
 assert.equal(evaluatorName("optics.wall_transmittance_fouling"), "Trasmissione ottica parete, sporcamento e pulizia");
 assert.equal(evaluatorName("separation.crossflow_ultrafiltration"), "Ultrafiltrazione tangenziale (bilancio massa-energia)");
+assert.equal(evaluatorName("marine.rigid_body_waves"), "Moto rigido in onde e ormeggio");
 assert.equal(evaluatorName("vendor.custom"), "vendor.custom", "unknown evaluator ids are shown as is");
 
 const empty = renderToStaticMarkup(React.createElement(BenchRunsList, { data: { runs: [], skipped: 0 }, selected: null, marked: [] }));

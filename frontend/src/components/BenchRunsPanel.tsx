@@ -33,6 +33,7 @@ const EVALUATOR_NAMES: Record<string, string> = {
   "bioprocess.sidestream_co2_balance": "Bilancio CO₂ e colonna di scambio laterale",
   "optics.wall_transmittance_fouling": "Trasmissione ottica parete, sporcamento e pulizia",
   "separation.crossflow_ultrafiltration": "Ultrafiltrazione tangenziale (bilancio massa-energia)",
+  "marine.rigid_body_waves": "Moto rigido in onde e ormeggio",
   "retrieval.eval": "Qualità del recupero documentale"
 };
 const RUN_STATUS_LABELS: Record<string, string> = { succeeded: "riuscita", failed: "fallita" };
