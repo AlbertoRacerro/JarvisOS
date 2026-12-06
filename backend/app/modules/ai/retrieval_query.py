@@ -36,6 +36,7 @@ def query_context(
     store: SQLiteIndexStore | None = None,
     grant: Any = None,
     is_local: bool | None = None,
+    temporal_graph: bool | None = None,
 ) -> dict[str, Any]:
     """Return current, owner-validated evidence; index contents remain candidates only."""
     if not query.strip() or len(query) > MAX_QUERY_CHARS:
@@ -150,6 +151,21 @@ def query_context(
         reranker = getattr(index, "reranker", None)
         result["embedder_identity"] = getattr(embedder, "identity", None) if embedder is not None else None
         result["reranker_identity"] = getattr(reranker, "identity", None) if reranker is not None else None
+        if workspace_id is not None and workspace_id.strip():
+            from app.modules.ai.temporal_graph_memory import (
+                expand_evidence_with_temporal_graph,
+                temporal_graph_memory_enabled,
+            )
+
+            if temporal_graph_memory_enabled(temporal_graph):
+                from app.core.database import open_sqlite_connection
+
+                with open_sqlite_connection() as connection:
+                    result["temporal_graph"] = expand_evidence_with_temporal_graph(
+                        connection,
+                        workspace_id,
+                        evidence,
+                    )
     if not is_local:
         result["query"] = ""
         result["withheld_count"] = withheld_count
