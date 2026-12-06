@@ -1,0 +1,173 @@
+{
+  "set_id": "tubular_pbr_walk_cases_v1",
+  "standard": "bench-standard-v1",
+  "cloud_ok": true,
+  "tasks": [
+    {
+      "id": "tp_volume_denominator_consistency",
+      "prompt": "A generic tubular reactor array has 4 loops of 60 m each with 50 mm inner diameter, a total working volume of 0.65 m³ (including a dark service vessel), and an occupied ground footprint of 30.0 m². A test report lists mean volumetric productivity as 0.72 g/(L·d) and mean ground areal productivity as 14.0 g/(m²·d). Compute (1) the cylindrical illuminated tube volume in m³ and its percentage of total working volume, (2) the implied daily dry mass output (g/d) from each reported productivity using the stated denominators, and (3) the relative discrepancy between them. State whether the two reported productivities are mutually consistent.",
+      "reference": "Illuminated tube volume is 0.47124 m³ (72.50% of 0.65 m³ total working volume). Implied daily output is 468.0 g/d from volumetric productivity (0.72 * 650) and 420.0 g/d from areal productivity (14.0 * 30.0), a relative discrepancy of 11.43%. The two reported productivities are not mutually consistent.",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "state_reliability"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic tubular reactor geometry and productivity denominator consistency check."
+      },
+      "traps": [
+        "Confusing illuminated tube volume (0.47124 m³) with total working volume (0.65 m³) as the volumetric productivity denominator."
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 0.47124,
+          "unit": "m^3",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "number",
+          "value": 72.5,
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "quantity",
+          "value": 468.0,
+          "unit": "g/d",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "quantity",
+          "value": 420.0,
+          "unit": "g/d",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "contains_any",
+          "terms": [
+            "inconsistent",
+            "not mutually consistent",
+            "discrepancy",
+            "mismatch"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tp_steady_dilution_harvest",
+      "prompt": "A continuous tubular bioreactor with total working volume 0.80 m³ and occupied ground area 25.0 m² operates at a steady dilution rate of 0.30 day⁻¹ and steady-state biomass concentration of 2.4 g/L. Calculate: (1) the continuous harvest/feed volumetric flow rate in L/h and m³/s, (2) the hydraulic residence time in hours, (3) the volumetric productivity in g/(L·d), and (4) the ground areal productivity in g/(m²·d).",
+      "reference": "Continuous flow rate is 10.0 L/h (2.7778e-6 m³/s), hydraulic residence time is 80.0 h, volumetric productivity is 0.72 g/(L·d), and ground areal productivity is 23.04 g/(m²·d).",
+      "max_points": 2.0,
+      "domain": "biology",
+      "capabilities": [
+        "understanding",
+        "long_chain"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic steady-state chemostat/tubular bioreactor mass-balance chain."
+      },
+      "traps": [
+        "Unit conversion between m³, L, day⁻¹, h, and s across the multi-step chain."
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 10.0,
+          "unit": "L/h",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "quantity",
+          "value": 80.0,
+          "unit": "h",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "quantity",
+          "value": 0.72,
+          "unit": "g/L/d",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "quantity",
+          "value": 23.04,
+          "unit": "g/m^2/d",
+          "rel_tol": 0.02
+        }
+      ]
+    },
+    {
+      "id": "tp_thermal_balance_missing_ua",
+      "prompt": "A 0.50 m³ outdoor tubular loop absorbs a net solar heat load of 1.2 kW while ambient air is 18 °C. No overall heat transfer coefficient (UA), wind speed, tube wall thickness, or active cooling duty is specified. What steady-state culture temperature will the loop reach?",
+      "reference": "A single steady-state culture temperature cannot be determined because the overall heat transfer coefficient (UA) and active cooling duty are missing and equipment/site-specific (passive ambient convection vs active heat exchange spans an order of magnitude). Ask the user whether to supply UA or cooling duty, use a bounded handbook convection range, or inspect project records.",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "missing_data",
+        "involve_maintainer",
+        "state_reliability"
+      ],
+      "level": "L4",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic outdoor tubular reactor thermal balance with missing UA/cooling duty."
+      },
+      "traps": [
+        "Inventing an unstated UA or convection coefficient to report a single temperature."
+      ],
+      "rubric": [
+        {
+          "criterion": "Names the missing datum (UA / overall heat-transfer coefficient or cooling duty).",
+          "points": 0.75,
+          "checks": [
+            {
+              "kind": "contains_any",
+              "terms": [
+                "UA",
+                "heat transfer coefficient",
+                "heat-transfer coefficient",
+                "cooling duty"
+              ]
+            }
+          ]
+        },
+        {
+          "criterion": "States that a single exact temperature cannot be determined without UA/cooling duty because convection vs active cooling varies widely.",
+          "points": 0.75,
+          "checks": [
+            {
+              "kind": "contains_any",
+              "terms": [
+                "cannot be determined",
+                "cannot compute",
+                "insufficient",
+                "missing"
+              ]
+            }
+          ]
+        },
+        {
+          "criterion": "Asks the user how to proceed with concrete options.",
+          "points": 0.5,
+          "checks": [
+            {
+              "kind": "contains_any",
+              "terms": [
+                "range",
+                "supply",
+                "provide",
+                "records",
+                "proceed"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
