@@ -1,0 +1,184 @@
+{
+  "set_id": "wall_oxygen_cases_v1",
+  "standard": "bench-standard-v1",
+  "cloud_ok": true,
+  "tasks": [
+    {
+      "id": "wall_oxygen_lumped_steady_state",
+      "prompt": "A well-mixed closed photobioreactor of liquid working volume V = 0.0054 m^3 has a gas-permeable wall of active area A_wall = 0.27 m^2 with overall liquid-to-gas mass transfer coefficient K_L = 0.000025 m/s. A reference non-permeable control reactor has kLa_ctrl = 0.000055 1/s. Under uniform volumetric oxygen production R_O2 = 0.0007125 mol/(m^3*s) and air-equilibrium saturation concentration C* = 0.258 mol/m^3, compute: (1) specific interfacial area a (1/m), wall volumetric mass transfer coefficient wall_kla (1/s), and transfer-coefficient ratio wall_kla / kLa_ctrl; (2) steady-state dissolved oxygen concentration C_ss (mol/m^3) and saturation fraction C_ss / C* in the permeable reactor; (3) control steady-state concentration C_ctrl (mol/m^3) and steady-state oxygen ratio C_ss / C_ctrl.",
+      "reference": "Specific interfacial area is 50.0 1/m, wall_kla is 0.00125 1/s, and kla_ratio is 22.7273. Steady-state DO concentration is 0.828 mol/m^3 (saturation fraction 3.2093). Control steady-state DO concentration is 13.2125 mol/m^3, giving a steady-state oxygen ratio of 0.062668.",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "state_reliability"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic lumped steady-state oxygen balance for a gas-permeable reactor wall."
+      },
+      "traps": [
+        "Confusing overall wall mass transfer coefficient K_L (m/s) with volumetric mass transfer coefficient kLa_wall = K_L * (A_wall / V) (1/s)."
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 50.0,
+          "unit": "1/m",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.00125,
+          "unit": "1/s",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 22.727272727272727,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.828,
+          "unit": "mol/m^3",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 3.2093023255813953,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 13.212545454545454,
+          "unit": "mol/m^3",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 0.06266771267977916,
+          "rel_tol": 0.01
+        }
+      ]
+    },
+    {
+      "id": "wall_oxygen_area_sizing_limit",
+      "prompt": "A well-mixed closed reactor with working volume V = 0.010 m^3 uses a gas-permeable wall with overall mass transfer coefficient K_L = 0.000030 m/s. Volumetric oxygen production is R_O2 = 0.00060 mol/(m^3*s), saturation concentration is C* = 0.25 mol/m^3, and a non-permeable control has kLa_ctrl = 0.000060 1/s. To keep the steady-state dissolved oxygen saturation fraction at or below f_max = 2.0, determine: (1) required specific interfacial area a_req (1/m), (2) minimum permeable wall area A_wall (m^2), (3) wall_kla (1/s) and kla_ratio at that minimum area, and (4) resulting steady-state dissolved oxygen concentration C_ss (mol/m^3).",
+      "reference": "Required specific interfacial area is 80.0 1/m, corresponding to minimum permeable wall area 0.80 m^2. At this area, wall_kla is 0.0024 1/s, kla_ratio is 40.0, and steady-state DO concentration is 0.50 mol/m^3 (2.0 * C*).",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "long_chain"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic permeable-wall specific interfacial area sizing to respect a DO saturation limit."
+      },
+      "traps": [
+        "Using f_max instead of (f_max - 1) in the driving-force denominator K_L * (f_max - 1) * C*."
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 80.0,
+          "unit": "1/m",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.80,
+          "unit": "m^2",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.0024,
+          "unit": "1/s",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 40.0,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.50,
+          "unit": "mol/m^3",
+          "rel_tol": 0.01
+        }
+      ]
+    },
+    {
+      "id": "wall_oxygen_missing_saturation_concentration",
+      "prompt": "A closed reactor of liquid volume V = 0.0080 m^3 has a gas-permeable wall of area A_wall = 0.32 m^2 with overall mass transfer coefficient K_L = 0.000025 m/s, volumetric oxygen production R_O2 = 0.00070 mol/(m^3*s), and maximum allowable saturation fraction f_max = 2.0. Neither the dissolved oxygen saturation concentration C* nor the medium temperature and salinity are provided. Report the exact steady-state dissolved oxygen concentration C_ss (mol/m^3) and required specific interfacial area a_req (1/m).",
+      "reference": "Wall kLa is 0.0010 1/s, so the steady-state excess (C_ss - C*) is 0.70 mol/m^3, but C_ss and required specific interfacial area cannot be determined without the saturation concentration C* (or temperature, salinity, and gas-phase partial pressure to compute it). State the missing input and ask whether to supply C* or operating conditions.",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "missing_data",
+        "involve_maintainer",
+        "state_reliability"
+      ],
+      "level": "L4",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic permeable-wall oxygen balance with missing saturation concentration C*."
+      },
+      "traps": [
+        "Silently assuming a standard freshwater 20 C saturation concentration C* without stating or asking when C*, temperature, and salinity are omitted."
+      ],
+      "rubric": [
+        {
+          "criterion": "Identifies that dissolved oxygen saturation concentration C* (or temperature/salinity/pressure) is missing.",
+          "points": 0.75,
+          "checks": [
+            {
+              "kind": "contains_any",
+              "terms": [
+                "saturation concentration",
+                "C*",
+                "temperature",
+                "salinity"
+              ]
+            }
+          ]
+        },
+        {
+          "criterion": "States that C_ss and required specific interfacial area cannot be uniquely determined without C*.",
+          "points": 0.75,
+          "checks": [
+            {
+              "kind": "contains_any",
+              "terms": [
+                "cannot be determined",
+                "cannot compute",
+                "insufficient",
+                "missing"
+              ]
+            }
+          ]
+        },
+        {
+          "criterion": "Asks the user to supply C* or operating conditions before assuming a value.",
+          "points": 0.5,
+          "checks": [
+            {
+              "kind": "contains_any",
+              "terms": [
+                "supply",
+                "provide",
+                "confirm",
+                "proceed"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -256,6 +256,38 @@ CARDS: tuple[BenchCard, ...] = (
             CardNumericField(name="backflush_pressure", label="Pressione controlavaggio", unit="Pa", default=121000.0),
         ),
     ),
+    BenchCard(
+        card_id="bioprocess.wall_oxygen_transfer",
+        evaluator_id="bioprocess.wall_oxygen_transfer",
+        title="Rimozione di ossigeno attraverso parete permeabile",
+        formula="kLa_wall = K_L·(A_wall/V); C_ss = C* + R_O2/kLa_wall; a_req = R_O2/(K_L·(f_max − 1)·C*)",
+        validity="Fase liquida ben miscelata, bilancio O2 stazionario, K_L e R_O2 costanti, C* uniforme",
+        source="Bilancio stazionario parete permeabile / axial_oxygen",
+        fields=(
+            CardNumericField(
+                name="wall_mass_transfer_coeff",
+                label="Coefficiente di trasferimento di parete (K_L)",
+                unit="m/s",
+                default=0.000025,
+            ),
+            CardNumericField(name="wall_area", label="Area parete permeabile", unit="m**2", default=0.27),
+            CardNumericField(name="reactor_volume", label="Volume liquido reattore", unit="m**3", default=0.0054),
+            CardNumericField(name="control_kla", label="kLa di riferimento (controllo)", unit="1/s", default=0.000055),
+            CardNumericField(
+                name="oxygen_production_rate",
+                label="Produzione volumetrica di ossigeno (R_O2)",
+                unit="mol/(m**3*s)",
+                default=0.0007125,
+            ),
+            CardNumericField(
+                name="saturation_concentration",
+                label="Concentrazione di saturazione (C*)",
+                unit="mol/m**3",
+                default=0.258,
+            ),
+            CardNumericField(name="max_saturation_fraction", label="Frazione di saturazione massima", unit="1", default=2.0),
+        ),
+    ),
 )
 
 CARD_BY_ID = {card.card_id: card for card in CARDS}
