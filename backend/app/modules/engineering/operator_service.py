@@ -23,6 +23,7 @@ from app.modules.engineering.marine_motion import RigidBodyWavesEvaluator
 from app.modules.engineering.operator_models import CapabilityRead, EvaluatorRead
 from app.modules.photobioreactor.pbr_evaluator import PbrDayNightEvaluator
 from app.modules.process_stack.correlations import InternalConvectionEvaluator, PipePressureDropEvaluator
+from app.modules.process_stack.crossflow_uf import CrossflowUltrafiltrationEvaluator
 from app.modules.process_stack.dwsim import DwsimEvaluator
 from app.modules.process_stack.oxygen_tube import TubeOxygenBuildupEvaluator
 from app.modules.process_stack.properties import CoolPropPropertyEvaluator
@@ -46,6 +47,7 @@ def evaluator_registry() -> dict[str, EngineeringEvaluator]:
         ("photobioreactor.day_night", PbrDayNightEvaluator, "dynamic_simulator", "scikit-sundae", "reduced_order"),
         ("marine.rigid_body_waves", RigidBodyWavesEvaluator, "specialist", "marine_motion", "screening"),
         ("bioprocess.tube_oxygen_buildup", TubeOxygenBuildupEvaluator, "specialist", "oxygen_tube", "screening"),
+        ("separation.crossflow_ultrafiltration", CrossflowUltrafiltrationEvaluator, "specialist", "crossflow_uf", "screening"),
     )
     registry: dict[str, EngineeringEvaluator] = {}
     for evaluator_id, factory, kind, name, fidelity in factories:

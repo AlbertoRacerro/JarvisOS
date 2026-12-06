@@ -27,6 +27,7 @@ def test_card_catalog_and_workspace_validation() -> None:
         "coolprop.pure_fluid_properties",
         "marine.rigid_body_waves",
         "bioprocess.tube_oxygen_buildup",
+        "separation.crossflow_ultrafiltration",
     }
     for card in catalog["cards"]:
         assert card["title"] and card["formula"] and card["validity"] and card["source"]

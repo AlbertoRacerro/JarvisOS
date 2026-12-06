@@ -229,6 +229,33 @@ CARDS: tuple[BenchCard, ...] = (
             CardNumericField(name="pump_efficiency", label="Rendimento pompa", unit="percent", default=70.0),
         ),
     ),
+    BenchCard(
+        card_id="separation.crossflow_ultrafiltration",
+        evaluator_id="separation.crossflow_ultrafiltration",
+        title="Ultrafiltrazione tangenziale (bilancio massa-energia)",
+        formula="V_p = V_i·(1 − R/r); t = V_p/(J·A_f); E_tot = P_ric·t + V_bf·TMP_bf/η",
+        validity="Flusso medio J costante, nessuna dinamica di fouling; Re < 2040 laminare o Re >= 4000 turbolento; ε/D <= 0,05",
+        source="Bilancio massa-energia UF tangenziale / Darcy-Weisbach (fluids)",
+        fields=(
+            CardNumericField(name="feed_volume", label="Volume iniziale alimentazione", unit="m**3", default=0.45),
+            CardNumericField(name="feed_concentration", label="Concentrazione iniziale solidi", unit="kg/m**3", default=0.50),
+            CardNumericField(name="concentration_factor", label="Fattore di concentrazione", unit="1", default=20.0),
+            CardNumericField(name="biomass_recovery", label="Frazione di recupero biomassa", unit="1", default=1.0),
+            CardNumericField(name="membrane_area", label="Area attiva membrana", unit="m**2", default=1.0),
+            CardNumericField(name="permeate_flux", label="Flusso medio permeato", unit="L/(m**2*h)", default=16.0),
+            CardNumericField(name="crossflow_velocity", label="Velocità tangenziale", unit="m/s", default=1.2),
+            CardNumericField(name="crossflow_area", label="Sezione di passaggio modulo", unit="m**2", default=0.0003),
+            CardNumericField(name="loop_pipe_diameter", label="Diametro interno tubo ricircolo", unit="m", default=0.015),
+            CardNumericField(name="loop_equivalent_length", label="Lunghezza equivalente circuito", unit="m", default=3.5),
+            CardNumericField(name="pipe_roughness", label="Rugosità interna tubo", unit="m", default=0.000015),
+            CardNumericField(name="elevation_head", label="Prevalenza statica", unit="m", default=1.0),
+            CardNumericField(name="fluid_density", label="Densità fluido", unit="kg/m**3", default=1000.0),
+            CardNumericField(name="fluid_viscosity", label="Viscosità dinamica fluido", unit="Pa*s", default=0.001),
+            CardNumericField(name="pump_efficiency", label="Rendimento idraulico pompa", unit="1", default=0.60),
+            CardNumericField(name="backflush_volume", label="Volume controlavaggio", unit="m**3", default=0.09),
+            CardNumericField(name="backflush_pressure", label="Pressione controlavaggio", unit="Pa", default=121000.0),
+        ),
+    ),
 )
 
 CARD_BY_ID = {card.card_id: card for card in CARDS}
