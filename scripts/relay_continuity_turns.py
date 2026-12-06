@@ -1337,9 +1337,10 @@ def classify_argon_turn(turn_dir: Path, events: list[dict[str, Any]], bad: int,
                                   r"Here is a preview with the middle of the output truncated:\n")
                     iso_ts = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})"
                     timestamps = rf"(?:Created At: {iso_ts}\nCompleted At: {iso_ts}\n)?"
-                    duration = r"(?:Duration: (?:\d+h)?(?:\d+m)?\d+(?:\.\d+)?(?:ms|s)\n)?"
+                    duration = r"(?:Duration: (?:\d+h)?(?:\d+m)?\d+(?:\.\d+)?(?:ns|[µμu]s|ms|s)\n)?"
+                    headers = rf"(?:{timestamps}{duration}|{duration}{timestamps})"
                     exit_match = re.match(
-                        rf"(?:{truncation})?{timestamps}{duration}Command exited with code (-?\d+)\.\n",
+                        rf"(?:{truncation})?{headers}Command exited with code (-?\d+)\.\n",
                         output,
                     ) if isinstance(output, str) else None
                     if exit_match is None:

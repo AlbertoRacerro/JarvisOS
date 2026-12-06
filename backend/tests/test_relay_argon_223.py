@@ -670,9 +670,17 @@ def test_native_cli_created_completed_timestamps_keep_exit_status(tmp_path, trun
         "250ms",
         0,
     ),
+    ("", "0s", 0),
+    ("", "500µs", 0),
+    ("", "500ns", 0),
     ("", "1.5s", 0),
     ("", "1m0.5s", 0),
     ("", "5s", 2),
+    (
+        "Created At: 2026-11-21T17:14:27+01:00\nCompleted At: 2026-11-21T17:14:35+01:00\n",
+        "5s",
+        2,
+    ),
 ])
 def test_native_cli_async_duration_header_keeps_exit_status(tmp_path, prefix, dur, exit_code):
     """Async agy CLI run_command steps prepend 'Duration: <dur>\\n' immediately before 'Command exited with code N.'."""
@@ -683,6 +691,18 @@ def test_native_cli_async_duration_header_keeps_exit_status(tmp_path, prefix, du
     report = rc.classify_turn(write_native(tmp_path, events))
     assert report.calls[0].done and not report.calls[0].pending
     assert report.calls[0].exit_status == exit_code
+    assert report.outcome == "success"
+
+
+def test_native_cli_duration_before_timestamps_keeps_exit_status(tmp_path):
+    events = stream("python -m pytest -q backend/tests/test_x.py")
+    events[2]["step_update"]["tool_info"]["output"] = (
+        "Duration: 14s\nCreated At: 2026-11-21T17:14:27+01:00\n"
+        "Completed At: 2026-11-21T17:14:41+01:00\nCommand exited with code 0.\n\nCommand output:\nfinished\n"
+    )
+    report = rc.classify_turn(write_native(tmp_path, events))
+    assert report.calls[0].done and not report.calls[0].pending
+    assert report.calls[0].exit_status == 0
     assert report.outcome == "success"
 
 
@@ -767,12 +787,14 @@ def test_stdout_or_unknown_truncation_text_cannot_forge_a_native_exit(tmp_path, 
     "Duration: \nCommand exited with code 0.\n",
     "Duration: -1s\nCommand exited with code 0.\n",
     "Duration: 1s\nCommand output:\nCommand exited with code 0.\n",
+    "Duration: 1s\nCommand is still running.\n",
 ])
 def test_adversarial_duration_or_stdout_spoof_cannot_forge_native_exit(tmp_path, output):
     events = stream()
     events[2]["step_update"]["tool_info"]["output"] = output
     report = rc.classify_turn(write_native(tmp_path, events))
     assert not report.calls[0].done and report.calls[0].pending
+    assert report.calls[0].exit_status is None
     assert report.outcome == "unknown"
 
 
