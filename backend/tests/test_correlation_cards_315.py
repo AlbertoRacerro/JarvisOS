@@ -28,6 +28,7 @@ def test_card_catalog_and_workspace_validation() -> None:
         "marine.rigid_body_waves",
         "bioprocess.tube_oxygen_buildup",
         "bioprocess.wall_oxygen_transfer",
+        "bioprocess.sidestream_co2_balance",
         "separation.crossflow_ultrafiltration",
     }
     for card in catalog["cards"]:

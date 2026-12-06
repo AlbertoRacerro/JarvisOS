@@ -288,6 +288,41 @@ CARDS: tuple[BenchCard, ...] = (
             CardNumericField(name="max_saturation_fraction", label="Frazione di saturazione massima", unit="1", default=2.0),
         ),
     ),
+    BenchCard(
+        card_id="bioprocess.sidestream_co2_balance",
+        evaluator_id="bioprocess.sidestream_co2_balance",
+        title="Bilancio CO₂ e colonna di scambio laterale",
+        formula="DTR = (kLa_CO2·(C* − C_bulk))/R_C; SF = (R_CO2,cont·V_cont)/(R_C·V_tot); C* = K0(T,S)·y_CO2·P_gas",
+        validity="Contattore e circuito ben miscelati, kLa_CO2 e f_bulk costanti, solubilità Henry Weiss 1974, domanda diurna media",
+        source="Bilancio idraulico e di trasferimento CO₂ in colonna laterale / carbonate.co2_saturation_mol_m3",
+        fields=(
+            CardNumericField(name="reactor_volume", label="Volume liquido totale (V_tot)", unit="m**3", default=0.100),
+            CardNumericField(name="contactor_volume", label="Volume liquido contattore (V_cont)", unit="m**3", default=0.008),
+            CardNumericField(name="tube_inner_diameter", label="Diametro interno tubo (D)", unit="m", default=0.10),
+            CardNumericField(name="main_loop_flow", label="Portata circuito principale (Q_main)", unit="m**3/s", default=0.0015),
+            CardNumericField(name="sidestream_flow", label="Portata derivazione laterale (Q_side)", unit="m**3/s", default=0.00008),
+            CardNumericField(name="illuminated_area", label="Area illuminata proiettata (A_illum)", unit="m**2", default=0.65),
+            CardNumericField(
+                name="target_areal_productivity",
+                label="Produttività areale target (P_algae)",
+                unit="g/(m**2*d)",
+                default=18.0,
+            ),
+            CardNumericField(name="biomass_carbon_fraction", label="Frazione di carbonio biomassa (f_C)", unit="1", default=0.50),
+            CardNumericField(name="solar_day_hours", label="Durata giorno solare attivo (D_solar)", unit="h", default=10.0),
+            CardNumericField(name="contactor_kla", label="kLa CO₂ contattore (kLa_CO2)", unit="1/s", default=0.0030),
+            CardNumericField(name="co2_gas_mole_fraction", label="Frazione molare CO₂ gas (y_CO2)", unit="1", default=0.08),
+            CardNumericField(name="contactor_pressure", label="Pressione totale contattore (P_gas)", unit="Pa", default=101325.0),
+            CardNumericField(name="temperature", label="Temperatura liquido (T)", unit="K", default=293.15),
+            CardNumericField(name="salinity", label="Salinità liquido (S)", unit="g/kg", default=0.0),
+            CardNumericField(
+                name="bulk_co2_saturation_fraction",
+                label="Frazione di saturazione CO₂ bulk (f_bulk)",
+                unit="1",
+                default=0.75,
+            ),
+        ),
+    ),
 )
 
 CARD_BY_ID = {card.card_id: card for card in CARDS}
