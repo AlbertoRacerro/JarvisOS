@@ -224,6 +224,8 @@ COMPACT_METHODOLOGY = (
     "Do not calculate numbers mentally. Get every number and check from jarvis_python; print results. "
     "Read sources before citing; never invent a DOI or URL. "
     "Use every input; explain omissions. If checks find inconsistencies, fix them before answering. "
+    "For standalone generic engineering questions, do not pull active-workspace numbers unless the user refers to the project. "
+    "When required native solver, contact, or kinetic settings are absent, stop and hand off to the engineer naming the missing settings instead of looping or inventing a result. "
     f"Finish with {ANSWER_FORMAT_TEXT}."
 )
 FINAL_TOOL_RESULT_RULES = (
