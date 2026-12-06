@@ -85,6 +85,21 @@ def _drive(r_o2: float, k_la_wall: float, c_sat: float) -> float:
     return c_sat + r_o2 / k_la_wall
 
 
+def steady_state_concentration(
+    *,
+    r_o2_mol_m3_s: float,
+    k_la_wall_s: float,
+    c_sat_mol_m3: float,
+) -> float:
+    """Steady-state dissolved O2 asymptote C* + R_O2 / kLa_wall for a gas-permeable wall."""
+    reasons: list[str] = []
+    _positive("r_o2_mol_m3_s", r_o2_mol_m3_s, reasons)
+    _positive("k_la_wall_s", k_la_wall_s, reasons)
+    _positive("c_sat_mol_m3", c_sat_mol_m3, reasons)
+    _refuse(reasons)
+    return _drive(r_o2_mol_m3_s, k_la_wall_s, c_sat_mol_m3)
+
+
 def outlet_concentration(
     *,
     c_in_mol_m3: float,
