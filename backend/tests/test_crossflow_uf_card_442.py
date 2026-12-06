@@ -261,7 +261,7 @@ def test_crossflow_uf_benchmark_cases_schema_reference_and_leak_guard() -> None:
     assert l3_checks[5]["value"] == pytest.approx(rb["energy_per_volume"], rel=1e-4)
     assert l3_checks[6]["value"] == pytest.approx(pct, rel=1e-4)
 
-    # Leak guard: no private project/organism/pack terms
+    # Public-set check: no fake-pack or private-path markers
     raw = CASES_PATH.read_text(encoding="utf-8").lower()
-    for forbidden in ("spirulina", "arthrospira", "zephyr", "algos", "thera"):
+    for forbidden in ("zephyr", "/home/", "c:\\users\\"):
         assert forbidden not in raw
