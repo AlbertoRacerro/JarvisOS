@@ -67,7 +67,7 @@ ARTIFACT_CHECK_KINDS = standard.ARTIFACT_CHECK_KINDS
 SPLITS = ("dev", "heldout", "all")
 APPROVED_SNAPSHOT_TASKS = {
     "new_functions_v1": ("new_functions_tasks.json", "7863302d17a59150852092cf25a7b721c535ff786825d7388b3381f54ad7c7c7"),
-    "bench_cases_v1": ("bench_cases_v1.json", "ffe740b2bb5db003b0e51bc0b19992fef40e34355ea3ac65014b2df5643b51ae"),
+    "bench_cases_v1": ("bench_cases_v1.json", "e67eb0332fdd6319d69d462883ac2af54e1bf59dff11727d4b3826ca85efc928"),
 }
 
 # Type for injectable Claude runner: (prompt, model) -> (answer, flow_state, terminal_reason)

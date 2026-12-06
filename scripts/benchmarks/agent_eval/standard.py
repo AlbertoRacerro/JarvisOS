@@ -73,6 +73,35 @@ def is_standard(task_data: dict[str, Any]) -> bool:
     return True
 
 
+def _validate_check(check: Any, fail: Any, *, allow_artifact: bool) -> None:
+    if not isinstance(check, dict):
+        if not allow_artifact:
+            raise fail("each rubric check must be a dict")
+        return
+    if not allow_artifact and check.get("kind") in ARTIFACT_CHECK_KINDS:
+        raise fail("rubric checks must be non-artifact checks")
+    if check.get("kind") != "quantity":
+        return
+    if not is_number(check.get("value")) or not _nonempty(check.get("unit")):
+        raise fail("quantity checks need a finite value and non-empty unit")
+    for tolerance in ("rel_tol", "abs_tol"):
+        if tolerance == "abs_tol" and tolerance not in check:
+            continue
+        if not is_number(check.get(tolerance)) or float(check[tolerance]) < 0:
+            raise fail(f"quantity check {tolerance} must be finite and non-negative")
+
+
+def _has_rubric_checks(rubric: Any) -> bool:
+    return (
+        isinstance(rubric, list)
+        and bool(rubric)
+        and all(
+            isinstance(item, dict) and isinstance(item.get("checks"), list) and bool(item["checks"])
+            for item in rubric
+        )
+    )
+
+
 def validate_case_sheet(task: dict[str, Any], *, required: bool) -> None:
     """Validate the case-sheet fields of one task; `required` makes the core fields mandatory."""
     tid = task.get("id")
@@ -123,18 +152,16 @@ def validate_case_sheet(task: dict[str, Any], *, required: bool) -> None:
             if not isinstance(item, dict) or not _nonempty(item.get("criterion")) or not is_number(item.get("points")) \
                     or float(item["points"]) < 0:
                 raise fail("each rubric item needs a criterion and non-negative points")
+            if "checks" in item:
+                item_checks = item["checks"]
+                if not isinstance(item_checks, list):
+                    raise fail("rubric item checks must be a list")
+                for check in item_checks:
+                    _validate_check(check, fail, allow_artifact=False)
         if abs(sum(float(i["points"]) for i in rubric) - max_points) > _EPS:
             raise fail(f"rubric points must sum to max_points ({max_points})")
     for check in task.get("checks", []):
-        if not isinstance(check, dict) or check.get("kind") != "quantity":
-            continue
-        if not is_number(check.get("value")) or not _nonempty(check.get("unit")):
-            raise fail("quantity checks need a finite value and non-empty unit")
-        for tolerance in ("rel_tol", "abs_tol"):
-            if tolerance == "abs_tol" and tolerance not in check:
-                continue
-            if not is_number(check.get(tolerance)) or float(check[tolerance]) < 0:
-                raise fail(f"quantity check {tolerance} must be finite and non-negative")
+        _validate_check(check, fail, allow_artifact=True)
 
 
 def validate_task_file(task_data: dict[str, Any]) -> bool:
@@ -157,6 +184,34 @@ def validate_task_file(task_data: dict[str, Any]) -> bool:
 
 # --- Outcome-only score ---------------------------------------------------------------------------------------
 
+def score_rubric_checks(answer: str, rubric: list[dict[str, Any]]) -> tuple[float, int, int, list[dict[str, Any]]]:
+    """Score each rubric item's checks deterministically when every item has non-empty checks."""
+    if not _has_rubric_checks(rubric):
+        raise ValueError("score_rubric_checks requires every rubric item to have a non-empty checks list")
+    runner = _runner()
+    total_points = 0.0
+    total_passed = 0
+    total_checks = 0
+    rubric_scores: list[dict[str, Any]] = []
+    for item in rubric:
+        item_checks = item["checks"]
+        item_passed = sum(1 for c in item_checks if runner.check_outcome(answer, c, None)[0])
+        item_total = len(item_checks)
+        item_points = float(item["points"])
+        earned = item_points * (item_passed / item_total)
+        total_points += earned
+        total_passed += item_passed
+        total_checks += item_total
+        rubric_scores.append({
+            "criterion": item["criterion"],
+            "points": item_points,
+            "earned": earned,
+            "passed": item_passed,
+            "total": item_total,
+        })
+    return total_points, total_passed, total_checks, rubric_scores
+
+
 def score_outcome_only(answer: str | None, flow_state: str, task: dict[str, Any],
                        context: dict[str, Any] | None) -> tuple[float, int, int, list[str], dict[str, Any]]:
     """Score content checks only; artifact checks are recorded as tool path and never count in points.
@@ -178,10 +233,39 @@ def score_outcome_only(answer: str | None, flow_state: str, task: dict[str, Any]
         tool_path.append({"kind": check.get("kind"), "passed": ok, **({"note": reason} if reason else {})})
 
     completed = flow_state in runner.COMPLETED_FLOW_STATES and bool(answer and answer.strip())
+    right_tool = bool(tool_path) and all(t["passed"] is True for t in tool_path)
+    rubric = task.get("rubric")
+    if not content and _has_rubric_checks(rubric):
+        assert isinstance(rubric, list)
+        if completed:
+            points, passed, total_checks, rubric_scores = score_rubric_checks(answer or "", rubric)
+        else:
+            points = 0.0
+            passed = 0
+            total_checks = sum(len(item["checks"]) for item in rubric)
+            rubric_scores = [
+                {
+                    "criterion": item["criterion"],
+                    "points": float(item["points"]),
+                    "earned": 0.0,
+                    "passed": 0,
+                    "total": len(item["checks"]),
+                }
+                for item in rubric
+            ]
+        wrong = passed != total_checks
+        extra = {
+            "stage1_scored": True,
+            "tool_path": tool_path,
+            "outcome_label": LABEL_RIGHT_TOOL_WRONG_ANSWER if wrong and right_tool else None,
+            "tool_calls_recorded": bool(context and context.get("data_root") and context.get("thread_id")),
+            "rubric_scores": rubric_scores,
+        }
+        return points, passed, total_checks, [], extra
+
     passed = sum(1 for c in content if runner.check_outcome(answer or "", c, None)[0]) if completed else 0
     points = (passed / len(content)) * max_points if content and completed else 0.0
     wrong = bool(content) and passed != len(content)
-    right_tool = bool(tool_path) and all(t["passed"] is True for t in tool_path)
     extra = {"stage1_scored": bool(content), "tool_path": tool_path,
              "outcome_label": LABEL_RIGHT_TOOL_WRONG_ANSWER if wrong and right_tool else None,
              "tool_calls_recorded": bool(context and context.get("data_root") and context.get("thread_id"))}
@@ -212,8 +296,10 @@ def score_repetition_content(rep: dict[str, Any], task: dict[str, Any]) -> tuple
     """Recompute content-only (points, passed) from the saved answer using non-artifact checks."""
     runner = _runner()
     content_checks = [c for c in task.get("checks", []) if c.get("kind") not in ARTIFACT_CHECK_KINDS]
-    if not content_checks:
-        if task.get("level") == "L4" and task.get("rubric"):
+    rubric = task.get("rubric")
+    use_rubric = not content_checks and _has_rubric_checks(rubric)
+    if not content_checks and not use_rubric:
+        if task.get("level") == "L4" and rubric:
             return None, None
         raise ValueError(f"Task {task.get('id', '<unknown>')} has no non-artifact checks for content scoring")
     max_points = float(task.get("max_points", 2.0))
@@ -221,6 +307,10 @@ def score_repetition_content(rep: dict[str, Any], task: dict[str, Any]) -> tuple
     answer = rep.get("answer")
     if flow_state not in runner.COMPLETED_FLOW_STATES or not isinstance(answer, str) or not answer.strip():
         return 0.0, False
+    if use_rubric:
+        assert isinstance(rubric, list)
+        total_points, total_passed, total_checks, _ = score_rubric_checks(answer, rubric)
+        return total_points, total_passed == total_checks
     outcomes = [runner.check_outcome(answer, check, None)[0] for check in content_checks]
     passed_count = sum(1 for ok in outcomes if ok)
     return (passed_count / len(content_checks)) * max_points, passed_count == len(content_checks)
