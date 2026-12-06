@@ -239,25 +239,25 @@ def _quantity_from_dynamic_manifest(manifest: dict[str, Any], quantity: str) -> 
     parts = quantity.split(".")
     if len(parts) == 2 and parts[0] == "productivity":
         field = parts[1]
-        unit = _DYNAMIC_PRODUCTIVITY_FIELDS.get(field)
-        if unit is not None:
+        prod_unit = _DYNAMIC_PRODUCTIVITY_FIELDS.get(field)
+        if prod_unit is not None:
             productivity = manifest.get("productivity")
             if isinstance(productivity, dict):
                 value = _finite_number(productivity.get(field))
                 if value is not None:
-                    return value, unit
+                    return value, prod_unit
         return None
     if len(parts) == 3 and parts[0] == "productivity_loop":
         _, loop_id, field = parts
-        unit = _DYNAMIC_LOOP_FIELDS.get(field)
-        if loop_id and unit is not None:
+        loop_unit = _DYNAMIC_LOOP_FIELDS.get(field)
+        if loop_id and loop_unit is not None:
             prod_loop = manifest.get("productivity_loop")
             if isinstance(prod_loop, dict):
                 loop_entry = prod_loop.get(loop_id)
                 if isinstance(loop_entry, dict):
                     value = _finite_number(loop_entry.get(field))
                     if value is not None:
-                        return value, unit
+                        return value, loop_unit
         return None
     return None
 
