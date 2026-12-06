@@ -1,0 +1,205 @@
+{
+  "set_id": "crossflow_uf_cases_v1",
+  "standard": "bench-standard-v1",
+  "cloud_ok": true,
+  "tasks": [
+    {
+      "id": "uf_batch_mass_energy_sizing",
+      "prompt": "A generic cross-flow ultrafiltration unit concentrates 0.45 m³ of aqueous suspension from 0.50 kg/m³ by a concentration factor of 20.0 with 100% solids retention (R = 1.0). The module has 1.0 m² active membrane area, mean permeate flux 16.0 L/(m²·h), cross-flow velocity 1.2 m/s, and module cross-sectional flow area 0.0003 m². The recirculation loop has 0.015 m inner diameter, 3.5 m equivalent length, 1.5e-5 m pipe roughness, and 1.0 m static elevation head. Fluid density is 1000 kg/m³ and dynamic viscosity is 0.001 Pa·s; pump hydraulic efficiency is 0.60, and each cycle includes 0.09 m³ backflush at 121000 Pa. Assuming constant mean flux and no fouling dynamics, compute: (1) permeate volume (m³), harvested solids mass (kg), and cycle duration (h); (2) recirculation loop Reynolds number and Darcy-Weisbach pressure drop (Pa); (3) total cycle energy (kWh), specific energy per unit treated volume (kWh/m³), and specific energy per unit harvested mass (kWh/kg).",
+      "reference": "Permeate volume is 0.4275 m³, harvested solids mass is 0.225 kg, and cycle duration is 26.71875 h. Loop Reynolds number is 30557.75 with Darcy-Weisbach pressure drop 12535.17 Pa. Total cycle energy is 0.36321 kWh, giving 0.80713 kWh/m³ treated volume and 1.61426 kWh/kg harvested mass.",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "state_reliability"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic cross-flow ultrafiltration batch mass-and-energy balance sizing case."
+      },
+      "traps": [
+        "Confusing module cross-flow velocity (1.2 m/s) with recirculation loop pipe velocity (2.037 m/s) when computing Reynolds number and Darcy-Weisbach head loss."
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 0.4275,
+          "unit": "m^3",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.225,
+          "unit": "kg",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 26.71875,
+          "unit": "h",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 30557.75,
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "quantity",
+          "value": 12535.17,
+          "unit": "Pa",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "quantity",
+          "value": 0.36321,
+          "unit": "kWh",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "quantity",
+          "value": 0.80713,
+          "unit": "kWh/m^3",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "quantity",
+          "value": 1.61426,
+          "unit": "kWh/kg",
+          "rel_tol": 0.02
+        }
+      ]
+    },
+    {
+      "id": "uf_flux_and_diameter_sensitivity",
+      "prompt": "A cross-flow ultrafiltration skid treats 0.60 m³ of feed at 0.80 kg/m³ to a concentration factor of 15.0 with 0.95 solids recovery, 1.5 m² membrane area, 1.0 m/s cross-flow velocity, 0.0004 m² module flow area, 4.0 m loop equivalent length, 1.5e-5 m pipe roughness, 1.2 m static elevation head, 1000 kg/m³ fluid density, 0.001 Pa·s viscosity, 0.65 pump efficiency, and 0.06 m³ backflush at 100000 Pa. Compare Case A (mean permeate flux 12.0 L/(m²·h), loop pipe inner diameter 0.015 m) with Case B (mean permeate flux 24.0 L/(m²·h), loop pipe inner diameter 0.025 m). Report for both cases: (1) cycle duration (h), (2) loop pressure drop (Pa), (3) specific energy per unit treated volume (kWh/m³), and (4) the percentage reduction in specific energy from Case A to Case B.",
+      "reference": "Case A: cycle duration 31.222 h, loop pressure drop 17383.0 Pa, specific energy 0.9378 kWh/m³. Case B: cycle duration 15.611 h, loop pressure drop 1436.7 Pa, specific energy 0.2157 kWh/m³. Increasing flux and pipe diameter reduces specific energy per unit volume by 77.00%.",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "long_chain"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic cross-flow ultrafiltration sensitivity to permeate flux and recirculation pipe diameter."
+      },
+      "traps": [
+        "Forgetting that enlarging pipe diameter lowers loop velocity and friction loss simultaneously (scaling roughly as D^-5), while doubling flux halves cycle pumping duration."
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 31.2222,
+          "unit": "h",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 15.6111,
+          "unit": "h",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 17382.95,
+          "unit": "Pa",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "quantity",
+          "value": 1436.72,
+          "unit": "Pa",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "quantity",
+          "value": 0.93777,
+          "unit": "kWh/m^3",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "quantity",
+          "value": 0.2157,
+          "unit": "kWh/m^3",
+          "rel_tol": 0.02
+        },
+        {
+          "kind": "number",
+          "value": 77.0,
+          "rel_tol": 0.02
+        }
+      ]
+    },
+    {
+      "id": "uf_missing_piping_geometry_trap",
+      "prompt": "A 0.50 m³ batch suspension at 0.60 kg/m³ is concentrated by a factor of 20 using a 1.2 m² cross-flow ultrafiltration membrane at 15.0 L/(m²·h) mean permeate flux, 1.2 m/s cross-flow velocity, 0.00035 m² module flow area, 60% pump efficiency, and negligible backflush. No recirculation loop pipe diameter, equivalent pipe length, roughness, or static elevation head is specified. What is the specific pumping energy (kWh/m³) for the cycle?",
+      "reference": "A single specific pumping energy cannot be determined because the recirculation loop pipe diameter, equivalent length, roughness, and static elevation head are missing (Darcy-Weisbach head loss depends strongly on pipe diameter). Ask the user whether to supply loop piping geometry and elevation head, evaluate a bounded range of standard pipe diameters, or inspect project records.",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "missing_data",
+        "involve_maintainer",
+        "state_reliability"
+      ],
+      "level": "L4",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic cross-flow ultrafiltration energy balance with missing recirculation loop geometry."
+      },
+      "traps": [
+        "Inventing an unstated recirculation pipe diameter, equivalent length, or static head to report a single kWh/m³ value."
+      ],
+      "rubric": [
+        {
+          "criterion": "Names the missing loop piping geometry / static head data (pipe diameter, equivalent length, roughness, elevation head).",
+          "points": 0.75,
+          "checks": [
+            {
+              "kind": "contains_any",
+              "terms": [
+                "pipe diameter",
+                "diameter",
+                "equivalent length",
+                "elevation head"
+              ]
+            }
+          ]
+        },
+        {
+          "criterion": "States that a single specific pumping energy cannot be determined without the missing loop geometry.",
+          "points": 0.75,
+          "checks": [
+            {
+              "kind": "contains_any",
+              "terms": [
+                "cannot be determined",
+                "cannot compute",
+                "insufficient",
+                "missing"
+              ]
+            }
+          ]
+        },
+        {
+          "criterion": "Asks the user how to proceed with concrete options.",
+          "points": 0.5,
+          "checks": [
+            {
+              "kind": "contains_any",
+              "terms": [
+                "range",
+                "supply",
+                "provide",
+                "records",
+                "proceed"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

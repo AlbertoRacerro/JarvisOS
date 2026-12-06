@@ -29,6 +29,7 @@ const EVALUATOR_NAMES: Record<string, string> = {
   "ht.internal_convection": "Convezione interna",
   "coolprop.pure_fluid_properties": "Proprietà di fluido puro",
   "bioprocess.tube_oxygen_buildup": "Accumulo di ossigeno in tubo",
+  "separation.crossflow_ultrafiltration": "Ultrafiltrazione tangenziale (bilancio massa-energia)",
   "retrieval.eval": "Qualità del recupero documentale"
 };
 const RUN_STATUS_LABELS: Record<string, string> = { succeeded: "riuscita", failed: "fallita" };
