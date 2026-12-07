@@ -101,6 +101,31 @@ def test_unverifiable_job_is_never_running_or_failed(control: Path) -> None:
     assert row.state == "unknown" and row.state_word == "stato non verificabile da qui"
 
 
+def test_activity_titles_pruned_specs_without_adding_pr_links(
+    control: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = tmp_path / "repo"
+    specs_dir = repo / "docs" / "specs"
+    specs_dir.mkdir(parents=True)
+    (specs_dir / "STATUS.md").write_text(
+        "# Spec Registry\n\n## Registry\n\n| Spec | Status | Implementation PR | Name | Depends on | Description |\n"
+        "| --- | --- | --- | --- | --- | --- |\n",
+        encoding="utf-8",
+    )
+    (specs_dir / "456-closed-spec-titles.md").write_text(
+        "# Spec 456 — CLOSED-SPEC-TITLES-1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(relay_monitor, "REPO_ROOT", repo)
+    write_job(control, 3, status="succeeded", spec="456")
+
+    row = next(item for item in activity.read(NOW).rows if item.kind == "job")
+    assert row.title == "Un lavoro di calcolo registrato: Closed Spec Titles"
+    assert row.links == []
+
+
 def test_supervisor_mission_and_worker_rows(control: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(relay_monitor, "snapshot", lambda now=None: {
         "state": "running", "at": stamp(1), "mission": {"id": "m-x", "task": "1/1", "agent": "claude"}, "turn": {}})

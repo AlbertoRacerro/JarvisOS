@@ -16,7 +16,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from app.core.database import open_sqlite_connection
-from app.modules.coding import provider_quota, relay_monitor
+from app.modules.coding import control_room, provider_quota, relay_monitor
 from app.modules.coding.control_room import RegistryRow, parse_registry, short_title
 from app.modules.coding.runtime_truth import CANONICAL_RUNTIME_REPOSITORY
 from app.modules.process_stack import dynamic_jobs
@@ -185,13 +185,21 @@ def _registry() -> dict[str, RegistryRow]:
     return parse_registry(text)[0]
 
 
-def _spec_row(spec: Any, registry: dict[str, RegistryRow]) -> RegistryRow | None:
+def _spec_id(spec: Any) -> str | None:
     match = _SPEC_NUMBER.search(str(spec or ""))
-    return registry.get(match.group(1)) if match else None
+    return match.group(1) if match else None
 
 
-def _titled(phrase: str, spec: RegistryRow | None) -> str:
-    return _visible(f"{phrase}: {short_title(spec.name)}", phrase) if spec else phrase
+def _spec_title(spec: RegistryRow | None, spec_id: str | None) -> str | None:
+    if spec is not None:
+        return short_title(spec.name)
+    if spec_id is None:
+        return None
+    return control_room.worktree_spec_title(relay_monitor.REPO_ROOT / "docs" / "specs", spec_id)
+
+
+def _titled(phrase: str, title: str | None) -> str:
+    return _visible(f"{phrase}: {title}", phrase) if title else phrase
 
 
 def _spec_links(spec: RegistryRow | None) -> list[ActivityLink]:
@@ -251,9 +259,11 @@ def _job_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[ActivityR
         ended = job.get("ended_at") if kind in ("done", "failed") else None
         if kind in ("done", "failed") and not _recent(ended or job.get("created_at"), now):
             continue
-        spec = _spec_row(job.get("spec"), registry)
+        spec_id = _spec_id(job.get("spec"))
+        spec = registry.get(spec_id) if spec_id else None
         rows.append(ActivityRow(
-            key=f"job:{job['id']}", kind="job", title=_titled("Un lavoro di calcolo registrato", spec),
+            key=f"job:{job['id']}", kind="job",
+            title=_titled("Un lavoro di calcolo registrato", _spec_title(spec, spec_id)),
             runner=_job_runner(job), started_at=job.get("started_at") or job.get("created_at"), ended_at=ended,
             state=kind, state_word=word, progress=None,
             step="sto elaborando" if kind == "running" else None,
@@ -517,6 +527,8 @@ def detail(key: str, now: datetime | None = None) -> ActivityDetailRead:
     checked = relay_monitor._checked({"label": str(job.get("label") or ""), "lines": lines}, snapshot_paths=True)
     if checked.get("state") == "refused":
         return ActivityDetailRead(state="refused", reason=str(checked.get("reason")), title=None, label=None, lines=[])
-    spec = _spec_row(job.get("spec"), _registry())
-    return ActivityDetailRead(state="ok", reason=None, title=_titled("Un lavoro di calcolo registrato", spec),
+    spec_id = _spec_id(job.get("spec"))
+    spec = _registry().get(spec_id) if spec_id else None
+    return ActivityDetailRead(state="ok", reason=None,
+                              title=_titled("Un lavoro di calcolo registrato", _spec_title(spec, spec_id)),
                               label=checked["label"] or None, lines=checked["lines"])

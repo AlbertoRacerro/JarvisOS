@@ -26,7 +26,7 @@ for (const [state, label] of [["done", "Fatto"], ["in_progress", "In corso"], ["
   assert.ok(page.includes(`${state}: "${label}"`), `state ${state} must render the label ${label}`);
 }
 assert.ok(page.includes("Piano non leggibile."), "invalid plan must show Piano non leggibile.");
-assert.ok(page.includes('spec.title ?? "non nel registro"'), "a spec without a registry title shows non nel registro");
+assert.ok(page.includes('spec.title ?? "Closed spec"'), "a spec without a resolved title shows Closed spec");
 assert.ok(page.includes("<StateBadge status={spec.status} />"), "spec chips reuse the registry StateBadge");
 assert.ok(page.includes("plan_invalid:"), "the warnings text map must name plan_invalid");
 

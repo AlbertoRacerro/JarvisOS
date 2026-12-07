@@ -341,7 +341,11 @@ def control_room(
     except (OSError, UnicodeDecodeError):
         plan, plan_warnings = {"status": "invalid"}, ["plan_invalid"]
     else:
-        plan, plan_warnings = plan_projection(plan_text, projection_service.registry)
+        plan, plan_warnings = plan_projection(
+            plan_text,
+            projection_service.registry,
+            projection_service.spec_resolver,
+        )
     warnings.extend(plan_warnings)
     bench_failures = read_register_projection(relay_monitor.control_root())
     if bench_failures["status"] in {"invalid", "unavailable"}:
