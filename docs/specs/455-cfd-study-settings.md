@@ -58,6 +58,8 @@ In scope:
 - Show a truthful whole-template/run source from recorded provenance: user, chat, local model or default when provable;
   historical or ambiguous sources display `unknown`. Do not infer per-field provenance from equality to defaults.
 - Show each native setting's units and bounds, including solver wall time and the inlet turbulence parameters.
+- Permit the full contract mesh range (-2 through 4); the current form's 0 through 4 limit excludes two valid coarse
+  levels. Label the negative levels as coarse meshes rather than implying they are production-quality evidence.
 
 Out of scope (binding non-goals):
 - New CFD geometries, solver algorithms, physics or numerical defaults.
