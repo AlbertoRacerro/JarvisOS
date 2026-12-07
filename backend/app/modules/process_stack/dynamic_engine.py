@@ -26,24 +26,12 @@ from app.modules.process_stack.dynamic_models import (
     Scenario,
     Schedule,
 )
+from app.modules.process_stack.dynamic_state_layout import CULTURE_FIELDS, StateLayout
 from app.modules.process_stack.state_triggers import Trigger
 
 EVALUATOR_VERSION = "process_dynamic_t1/2"
 MAX_DWSIM_SAMPLES = 200
-STATE_STRIDE = 7
 FLOW_BALANCE_RTOL = 1e-9  # relative volumetric conservation residual accepted from the flow solve
-
-
-def _slot(index: int, field: int = 0) -> int:
-    return index * STATE_STRIDE + field
-
-
-def _dic_slot(index: int, n: int) -> int:
-    return _slot(n) + 4 + 2 * index
-
-
-def _alk_slot(index: int, n: int) -> int:
-    return _slot(n) + 4 + 2 * index + 1
 
 
 def _carbonate(dic: float, alkalinity: float, temperature_k: float, salinity: float) -> dict[str, Any]:
@@ -1323,19 +1311,21 @@ def _network_runtime(topology: dict[str, Any], flows: dict[str, float], units: l
 
 def _network_concentrations(topology: dict[str, Any], runtime: dict[str, Any], state: tuple[float, ...] | np.ndarray,
                             units: list[dict[str, Any]], flows: dict[str, float],
-                            thermal_mode: str = "prescribed", carbon_mode: str = "off") -> dict[str, tuple[float, ...]]:
+                            thermal_mode: str = "prescribed", carbon_mode: str = "off",
+                            layout: StateLayout | None = None) -> dict[str, tuple[float, ...]]:
+
+    layout = layout or StateLayout(len(units), thermal_mode, carbon_mode)
     concentrations: dict[str, tuple[float, ...]] = {}
     is_thermal_state = thermal_mode == "state"
     is_carbon_state = carbon_mode == "state"
-    n = len(units)
     for i, item in enumerate(units):
-        x, nitrogen, oxygen = (float(v) for v in state[_slot(i):_slot(i, 3)])
+        x, nitrogen, oxygen = (float(state[layout.unit(i, name)]) for name in CULTURE_FIELDS)
         u_list: list[float] = [x, nitrogen, oxygen, item["growth"].nitrogen_quota * x]
         if is_thermal_state:
-            u_list.append(float(state[_slot(i, 6)]))
+            u_list.append(float(state[layout.unit(i, "T")]))
         if is_carbon_state:
-            u_list.append(float(state[_dic_slot(i, n)]))
-            u_list.append(float(state[_alk_slot(i, n)]))
+            u_list.append(float(state[layout.unit(i, "dic")]))
+            u_list.append(float(state[layout.unit(i, "alkalinity")]))
         unit_value: tuple[float, ...] = tuple(u_list)
         concentrations[item["unit"]["id"]] = unit_value
         for stream in topology["streams"]:
@@ -1413,7 +1403,10 @@ def _result_series(snapshot: Snapshot, times: list[float], rows: list[np.ndarray
                    flow_log: list[dict[str, Any]] | None = None,
                    topology_override: dict[str, Any] | None = None,
                    volume_rows: list[list[float]] | None = None, phase_rows: list[int] | None = None,
-                   order_rows: list[int] | None = None) -> dict[str, np.ndarray]:
+                   order_rows: list[int] | None = None, layout: StateLayout | None = None) -> dict[str, np.ndarray]:
+
+    layout = layout or StateLayout(len(units), snapshot.payload.get("scenario", {}).get("thermal_mode", "prescribed"),
+                                   snapshot.payload.get("scenario", {}).get("carbon_mode", "off"))
     elapsed = np.asarray(times, dtype=np.float64)
     matrix = np.asarray(rows, dtype=np.float64)
     thermal_mode = snapshot.payload.get("scenario", {}).get("thermal_mode", "prescribed")
@@ -1430,19 +1423,19 @@ def _result_series(snapshot: Snapshot, times: list[float], rows: list[np.ndarray
         result["event_order"] = np.asarray(order_rows or [-1] * len(times), dtype=np.float64)
     result["temperature"] = np.asarray([_profile_temperature(snapshot, float(t)) for t in elapsed])
     for i, unit in enumerate(units):
-        for j, name in enumerate(("X", "N", "O2")):
-            result[f"{unit['tag']}_{name}"] = matrix[:, _slot(i, j)]
+        for name in CULTURE_FIELDS:
+            result[f"{unit['tag']}_{name}"] = matrix[:, layout.unit(i, name)]
         result[f"{unit['tag']}_temperature"] = np.asarray(
             [_profile_temperature(snapshot, float(t), i) for t in elapsed]
         )
         if is_thermal_state:
-            result[f"{unit['tag']}_T_K"] = matrix[:, _slot(i, 6)]
+            result[f"{unit['tag']}_T_K"] = matrix[:, layout.unit(i, "T")]
             result[f"{unit['tag']}_harvest_X_kg"] = np.zeros(len(times), dtype=np.float64)
         else:
-            result[f"{unit['tag']}_harvest_X_kg"] = matrix[:, _slot(i, 6)]
+            result[f"{unit['tag']}_harvest_X_kg"] = matrix[:, layout.unit(i, "harvest_X")]
         if is_carbon_state:
-            dic_idx = _dic_slot(i, len(units))
-            alk_idx = _alk_slot(i, len(units))
+            dic_idx = layout.unit(i, "dic")
+            alk_idx = layout.unit(i, "alkalinity")
             dic_col = matrix[:, dic_idx]
             alk_col = matrix[:, alk_idx]
             result[f"{unit['tag']}_dic_mol_m3"] = dic_col
@@ -1451,7 +1444,7 @@ def _result_series(snapshot: Snapshot, times: list[float], rows: list[np.ndarray
             salinity = float(snapshot.payload.get("scenario", {}).get("salinity_g_kg", 0.0))
             for step_k, t_step in enumerate(elapsed):
                 if is_thermal_state:
-                    t_k = float(matrix[step_k, _slot(i, 6)])
+                    t_k = float(matrix[step_k, layout.unit(i, "T")])
                 elif _unit_type(unit) == "PhotobioreactorT1":
                     t_k = float(_profile_temperature(snapshot, float(t_step), i))
                 else:
@@ -1477,12 +1470,12 @@ def _result_series(snapshot: Snapshot, times: list[float], rows: list[np.ndarray
                 handoff["elevation_rad"][optics_indices], handoff["azimuth_rad"][optics_indices],
                 np.asarray(optics["dni_par"], dtype=np.float64)[optics_indices],
                 np.asarray(optics["dhi_par"], dtype=np.float64)[optics_indices],
-                np.maximum(0.0, matrix[:, _slot(i)] * growth.extinction),
+                np.maximum(0.0, matrix[:, layout.unit(i, "X")] * growth.extinction),
             )["absorbed"]
             result[f"{tag}_par_absorbed_umol_s_m"] = absorbed
         if _unit_type(unit) == "HoldupTank":
             result[f"{unit['tag']}_V_m3"] = volumes[:, i]
-    result["harvest_X_kg"] = matrix[:, _slot(len(units), 3)] + sum(
+    result["harvest_X_kg"] = matrix[:, layout.boundary("harvest_X")] + sum(
         result[f"{unit['tag']}_harvest_X_kg"] for unit in units
     )
     for controller in controllers:
@@ -1532,17 +1525,17 @@ def _result_series(snapshot: Snapshot, times: list[float], rows: list[np.ndarray
                        for tag in loop["member_tags"]]
             indices = [index for index, _ in members]
             volume = volumes[:, indices].sum(axis=1)
-            biomass = (matrix[:, [_slot(index) for index in indices]] * volumes[:, indices]).sum(axis=1)
+            biomass = (matrix[:, [layout.unit(index, "X") for index in indices]] * volumes[:, indices]).sum(axis=1)
             result[f"{loop['id']}_X_mean"] = biomass / volume
-            result[f"{loop['id']}_N_mean"] = (matrix[:, [_slot(index, 1) for index in indices]]
+            result[f"{loop['id']}_N_mean"] = (matrix[:, [layout.unit(index, "N") for index in indices]]
                                                * volumes[:, indices]).sum(axis=1) / volume
             result[f"{loop['id']}_volume_m3"] = volume
             result[f"{loop['id']}_biomass_kg"] = biomass
             if is_thermal_state:
-                temp_integral = (matrix[:, [_slot(index, 6) for index in indices]] * volumes[:, indices]).sum(axis=1)
+                temp_integral = (matrix[:, [layout.unit(index, "T") for index in indices]] * volumes[:, indices]).sum(axis=1)
                 result[f"{loop['id']}_T_mean_K"] = temp_integral / volume
             if is_carbon_state:
-                dic_integral = (matrix[:, [_dic_slot(index, len(units)) for index in indices]] * volumes[:, indices]).sum(axis=1)
+                dic_integral = (matrix[:, [layout.unit(index, "dic") for index in indices]] * volumes[:, indices]).sum(axis=1)
                 result[f"{loop['id']}_dic_mean_mol_m3"] = dic_integral / volume
                 ph_integral = (np.column_stack([result[f"{u['tag']}_pH"] for _, u in members]) * volumes[:, indices]).sum(axis=1)
                 result[f"{loop['id']}_pH_mean"] = ph_integral / volume
@@ -1597,6 +1590,7 @@ def run(
     is_thermal_state = thermal_mode == "state"
     carbon_mode = scenario.get("carbon_mode", "off")
     is_carbon_state = carbon_mode == "state"
+    layout = StateLayout(n, thermal_mode, carbon_mode)
     feeds: dict[str, list[float]] = {}
     for key, value in topology["feeds"].items():
         if isinstance(value, dict):
@@ -1638,9 +1632,9 @@ def run(
         item["initial_volume_m3"] = item["volume_m3"]
     # Per unit: X,N,O2 plus integrated generation, transfer and discrete harvest.
     # Global states: boundary X/N/O2 balance and continuous harvested biomass mass.
-    initial: np.ndarray = np.zeros(_slot(n) + 4 + (2 * n if is_carbon_state else 0), dtype=np.float64)
+    initial: np.ndarray = np.zeros(layout.length, dtype=np.float64)
     for i, unit in enumerate(units):
-        initial[_slot(i) : _slot(i, 3)] = unit["state"]
+        initial[list(layout.culture(i))] = unit["state"]
         init_dict = scenario.get("initial", {}).get(unit["tag"], {})
         if "T" in init_dict:
             t0 = float(init_dict["T"])
@@ -1649,7 +1643,7 @@ def run(
         else:
             t0 = float(unit["params"]["temperature"])
         if is_thermal_state:
-            initial[_slot(i, 6)] = t0
+            initial[layout.unit(i, "T")] = t0
         if is_carbon_state:
             dic0 = float(init_dict.get("dic", init_dict.get("DIC", 0.0)))
             sal = float(scenario.get("salinity_g_kg", 0.0))
@@ -1660,8 +1654,8 @@ def run(
                 alk0 = carbonate.alkalinity_from_ph(dic0, ph0, t0, sal)
             else:
                 alk0 = carbonate.alkalinity_from_ph(dic0, 8.0, t0, sal) if dic0 > 0 else 0.0
-            initial[_dic_slot(i, n)] = dic0
-            initial[_alk_slot(i, n)] = alk0
+            initial[layout.unit(i, "dic")] = dic0
+            initial[layout.unit(i, "alkalinity")] = alk0
     rows: list[np.ndarray] = [initial.copy()]
     times_out = [0.0]
     # Per output row: unit liquid volumes, and the action-event phase (0 sample, -1 pre, +1 post) and order.
@@ -1687,7 +1681,7 @@ def run(
         if event["type"] != "actions":
             state = _apply_dynamic_event(
                 state, events[cursor], units, event_log, cursor,
-                topology, flows, feeds, setpoints, {item["id"]: item for item in controllers},
+                topology, flows, feeds, setpoints, {item["id"]: item for item in controllers}, layout,
             )
             if times_out and abs(times_out[-1] - time_s) < 1e-7:
                 overwrite_last(state)
@@ -1703,7 +1697,7 @@ def run(
             phase_rows[-1], order_rows[-1] = -1, order
         else:
             append_row(time_s, state, -1, order)
-        state = _apply_actions(state, indexed, units, event_log, order, topology, ledger)
+        state = _apply_actions(state, indexed, units, event_log, order, topology, ledger, layout)
         append_row(time_s, state, 1, order)
         return state
 
@@ -1742,7 +1736,7 @@ def run(
         controller_times.update(float(t) for t in np.arange(cadence_i, duration, cadence_i))
     flows, feeds = topology["flows"], topology["feeds"]
     topology["culture_loops"] = _culture_loops(topology, units, flows)
-    triggers = [Trigger(len(events) + k, event, _make_observer(event["condition"]["observed"], units, topology))
+    triggers = [Trigger(len(events) + k, event, _make_observer(event["condition"]["observed"], units, topology, layout))
                 for k, (_, event) in enumerate(state_events)]
     hydraulic_findings: list[dict[str, Any]] = []
     hydraulic_cache: dict[tuple[tuple[str, float], ...], dict[str, Any]] = {}
@@ -1766,12 +1760,12 @@ def run(
 
     def diagnostic(status: Literal["failed", "cancelled"], error: dict[str, Any]) -> EngineResult:
         series = _result_series(snapshot, times_out, rows, units, controllers, controller_log, flow_log, topology,
-                                volume_rows, phase_rows, order_rows)
+                                volume_rows, phase_rows, order_rows, layout)
         manifest = _manifest(snapshot, started, event_log, controller_log, downstream)
         if triggers:
             manifest["state_triggers"] = [trigger.summary() for trigger in triggers]
         _add_diagnostic_evidence(manifest, series, controllers)
-        manifest["balances"] = _partial_balances(current, units, growths, event_log)
+        manifest["balances"] = _partial_balances(current, units, growths, event_log, layout)
         manifest["artifact_label"] = f"diagnostic_{status}"
         return EngineResult(status, error, series, manifest)
 
@@ -1823,17 +1817,16 @@ def run(
                         par_value: float = par_segment, optics_step: int = optics_index) -> list[float]:
                     result = [0.0] * len(state)
                     concentrations = _network_concentrations(topology, network_state, state, units, flows,
-                                                            thermal_mode=thermal_mode, carbon_mode=carbon_mode)
+                                                            thermal_mode=thermal_mode, carbon_mode=carbon_mode, layout=layout)
                     salinity = float(scenario.get("salinity_g_kg", 0.0))
                     for i, item in enumerate(units):
-                        off = _slot(i)
-                        x, nitrogen, oxygen = state[off:off + 3]
+                        x, nitrogen, oxygen = tuple(state[layout.unit(i, name)] for name in CULTURE_FIELDS)
                         growth = growths[i]
                         temperature = _profile_temperature(snapshot, elapsed, i)
                         is_tank = _unit_type(item) == "HoldupTank"
-                        t_culture = state[off + 6] if is_thermal_state else (item["params"]["temperature"] if is_tank else temperature)
+                        t_culture = state[layout.unit(i, "T")] if is_thermal_state else (item["params"]["temperature"] if is_tank else temperature)
                         if is_carbon_state:
-                            co2_aq = float(_carbonate(float(state[_dic_slot(i, n)]), float(state[_alk_slot(i, n)]),
+                            co2_aq = float(_carbonate(float(state[layout.unit(i, "dic")]), float(state[layout.unit(i, "alkalinity")]),
                                                       float(t_culture), salinity)["co2_aq_mol_m3"])
                         else:
                             co2_aq = 0.0
@@ -1933,14 +1926,17 @@ def run(
                                     {"unit": item["tag"]},
                                 )
                             rx_alk = alkalinity_mol * rx
-                            net_dic = rx_dic + transfer_co2 + (dilution * (dic_inlet - state[_dic_slot(i, n)]) if qin > 0 else 0.0)
-                            net_alk = rx_alk + (dilution * (alk_inlet - state[_alk_slot(i, n)]) if qin > 0 else 0.0)
-                            result[_dic_slot(i, n)] = net_dic
-                            result[_alk_slot(i, n)] = net_alk
+                            net_dic = rx_dic + transfer_co2 + (dilution * (dic_inlet - state[layout.unit(i, "dic")]) if qin > 0 else 0.0)
+                            net_alk = rx_alk + (dilution * (alk_inlet - state[layout.unit(i, "alkalinity")]) if qin > 0 else 0.0)
+                            result[layout.unit(i, "dic")] = net_dic
+                            result[layout.unit(i, "alkalinity")] = net_alk
 
                         # Accumulators are inventories in kg (spec 185), so a later volume change cannot rescale them.
-                        result[off:off + 7] = [net_x, net_n, net_o, rx * volume, growth_n * volume,
-                                               transfer * volume, dT_dt]
+                        for name, value in zip((*CULTURE_FIELDS, "growth_X", "growth_N", "oxygen_transfer",
+                                                "T" if layout.thermal_mode == "state" else "harvest_X"),
+                                               (net_x, net_n, net_o, rx * volume, growth_n * volume,
+                                                transfer * volume, dT_dt), strict=True):
+                            result[layout.unit(i, name)] = value
                     # Boundary terms are inventory rates in kg/s. Fourth concentration is q*X,
                     # propagated independently through algebraic mixers/splitters.
                     active_ids = {unit["id"] for unit in topology["units"]}
@@ -1958,9 +1954,10 @@ def run(
                         else:
                             quota_x = value[3]
                         q = flows.get(stream["id"], 0.0) * (1.0 if source is None else -1.0)
-                        result[_slot(n):_slot(n, 3)] += q * np.asarray([value[0], value[1] + quota_x, value[2]])
+                        for name, amount in zip(CULTURE_FIELDS, (value[0], value[1] + quota_x, value[2]), strict=True):
+                            result[layout.boundary(name)] += q * amount
                         if source is not None:
-                            result[_slot(n, 3)] += flows.get(stream["id"], 0.0) * value[0]
+                            result[layout.boundary("harvest_X")] += flows.get(stream["id"], 0.0) * value[0]
                     return result
 
                 grid = [t0, *[float(t) for t in outputs if t0 < t < stop], stop]
@@ -1980,20 +1977,20 @@ def run(
                     raise DynamicError("SOLVER_FAILED", solved.message, {"segment_s": [t0, stop]})
                 for t, solved_state in zip(solved.times[1:], solved.states[1:], strict=True):
                     state_row = np.asarray(solved_state, dtype=np.float64)
-                    _valid_state(state_row, units, growths, thermal_mode=thermal_mode, carbon_mode=carbon_mode)
-                    _clip_tiny_negatives(state_row, units, roundoff_clips, float(t), carbon_mode=carbon_mode)
+                    _valid_state(state_row, units, growths, thermal_mode=thermal_mode, carbon_mode=carbon_mode, layout=layout)
+                    _clip_tiny_negatives(state_row, units, roundoff_clips, float(t), carbon_mode=carbon_mode, layout=layout)
                     if any(abs(float(t) - float(out)) <= 1e-7 for out in outputs):
                         append_row(float(t), state_row)
                 current = np.asarray(solved.states[-1], dtype=np.float64)
                 if solved.root_time is None:
-                    _clip_tiny_negatives(current, units, roundoff_clips, stop, carbon_mode=carbon_mode)
+                    _clip_tiny_negatives(current, units, roundoff_clips, stop, carbon_mode=carbon_mode, layout=layout)
                     t0 = stop
                     if stop >= right - 1e-9:
                         break
                     continue
                 # A root: the exact crossing time. Re-arm roots only change the trigger; a fire applies the actions.
                 root_time = float(solved.root_time)
-                _clip_tiny_negatives(current, units, roundoff_clips, root_time, carbon_mode=carbon_mode)
+                _clip_tiny_negatives(current, units, roundoff_clips, root_time, carbon_mode=carbon_mode, layout=layout)
                 observed_at_root = {id(live[k]): live[k].observe(current) for k in solved.root_indices}
                 fired = False
                 for k in solved.root_indices:
@@ -2012,9 +2009,9 @@ def run(
             if any(abs(right % float(item["cadence_s"])) < 1e-7 for item in controllers) or (
                 controller_cadence and abs(right % controller_cadence) < 1e-7
             ):
-                _sample_controllers(current, units, controllers, topology, flows, setpoints, right, controller_log)
+                _sample_controllers(current, units, controllers, topology, flows, setpoints, right, controller_log, layout)
                 _conditional_events(current, units, events, conditional_state, event_log, right,
-                                    topology, flows, feeds, setpoints, controller_by_id)
+                                    topology, flows, feeds, setpoints, controller_by_id, layout)
                 if times_out and abs(times_out[-1] - right) < 1e-7:
                     overwrite_last(current)
             record_flow(right)
@@ -2029,8 +2026,8 @@ def run(
                     result = sampler(
                         {
                             "time_s": right,
-                            "units": {u["tag"]: current[_slot(i) : _slot(i, 3)].tolist() for i, u in enumerate(units)},
-                            "streams": _boundary_streams(topology, current, units, flows, feeds),
+                            "units": {u["tag"]: current[list(layout.culture(i))].tolist() for i, u in enumerate(units)},
+                            "streams": _boundary_streams(topology, current, units, flows, feeds, layout),
                         }
                     )
                     downstream.append({"time_s": right, **result})
@@ -2043,7 +2040,7 @@ def run(
                     return diagnostic("cancelled", {"code": "CANCELLED", "message": "Run cancelled.", "detail": {}})
             progress(min(1.0, right / duration))
         series = _result_series(snapshot, times_out, rows, units, controllers, controller_log, flow_log, topology,
-                                volume_rows, phase_rows, order_rows)
+                                volume_rows, phase_rows, order_rows, layout)
         manifest = _manifest(snapshot, started, event_log, controller_log, downstream)
         carbon_findings: list[dict[str, Any]] = []
         if is_carbon_state:
@@ -2055,7 +2052,7 @@ def run(
         manifest["findings"] = [*hydraulic_findings, *carbon_findings]
         manifest["channels"] = _channel_units(series, controllers)
         manifest["diagnostics"]["roundoff_clips"] = roundoff_clips
-        net_boundary = current[_slot(n):_slot(n, 3)]
+        net_boundary = current[list(layout.boundary_culture())]
         initial_inventory: np.ndarray = np.zeros(3, dtype=np.float64)
         final_inventory: np.ndarray = np.zeros(3, dtype=np.float64)
         for i, unit in enumerate(units):
@@ -2063,11 +2060,11 @@ def run(
             initial_inventory += unit["initial_volume_m3"] * np.asarray(
                 [unit["state"][0], unit["state"][1] + growth.nitrogen_quota * unit["state"][0], unit["state"][2]])
             final_inventory += unit["volume_m3"] * np.asarray(
-                [current[_slot(i)], current[_slot(i, 1)] + growth.nitrogen_quota * current[_slot(i)], current[_slot(i, 2)]])
+                [current[layout.unit(i, "X")], current[layout.unit(i, "N")] + growth.nitrogen_quota * current[layout.unit(i, "X")], current[layout.unit(i, "O2")]])
         generated = np.asarray([
-            sum(current[_slot(i, 3)] for i in range(n)),
+            sum(current[layout.unit(i, "growth_X")] for i in range(n)),
             0.0,
-            sum(growths[i].oxygen_yield * current[_slot(i, 3)] + current[_slot(i, 5)] for i in range(n)),
+            sum(growths[i].oxygen_yield * current[layout.unit(i, "growth_X")] + current[layout.unit(i, "oxygen_transfer")] for i in range(n)),
         ])
         impulses: np.ndarray = np.zeros(3, dtype=np.float64)
         for entry in event_log:
@@ -2087,9 +2084,9 @@ def run(
             "sign_conventions": {"oxygen_transfer": "positive means oxygen absorption into liquid"},
             "units": {
                 unit["tag"]: {
-                    "biomass_generation_kg": float(current[_slot(i, 3)]),
+                    "biomass_generation_kg": float(current[layout.unit(i, "growth_X")]),
                     "nitrogen_total_generation_kg": 0.0,
-                    "oxygen_transfer_kg": float(current[_slot(i, 5)]),
+                    "oxygen_transfer_kg": float(current[layout.unit(i, "oxygen_transfer")]),
                 }
                 for i, unit in enumerate(units)
             },
@@ -2161,11 +2158,14 @@ def _unit_illuminated_area_m2(unit: dict[str, Any], scenario: dict[str, Any]) ->
 
 
 def _valid_state(state: tuple[float, ...] | np.ndarray, units: list[dict[str, Any]], growths: list[Any] | None = None,
-                 thermal_mode: str = "prescribed", carbon_mode: str = "off") -> None:
+                 thermal_mode: str = "prescribed", carbon_mode: str = "off",
+                 layout: StateLayout | None = None) -> None:
+
+    layout = layout or StateLayout(len(units), thermal_mode, carbon_mode)
     if not all(math.isfinite(float(v)) for v in state):
         raise DynamicError("STATE_NONFINITE", "CVODE produced a nonfinite state.")
     for i, item in enumerate(units):
-        for name, value in zip(("X", "N", "O2"), state[_slot(i) : _slot(i, 3)], strict=True):
+        for name, value in zip(CULTURE_FIELDS, (state[layout.unit(i, name)] for name in CULTURE_FIELDS), strict=True):
             tolerance = max(1e-9, 1e-6 * max(1.0, abs(float(value))))
             if value < -tolerance:
                 raise DynamicError(
@@ -2174,7 +2174,7 @@ def _valid_state(state: tuple[float, ...] | np.ndarray, units: list[dict[str, An
                     {"unit": item["tag"], "channel": name, "value": value},
                 )
         if thermal_mode == "state":
-            t_val = float(state[_slot(i, 6)])
+            t_val = float(state[layout.unit(i, "T")])
             if t_val <= 0:
                 raise DynamicError(
                     "STATE_NONPHYSICAL",
@@ -2182,7 +2182,7 @@ def _valid_state(state: tuple[float, ...] | np.ndarray, units: list[dict[str, An
                     {"unit": item["tag"], "channel": "T", "value": t_val},
                 )
         if carbon_mode == "state":
-            dic_val = float(state[_dic_slot(i, len(units))])
+            dic_val = float(state[layout.unit(i, "dic")])
             tolerance = max(1e-9, 1e-6 * max(1.0, abs(dic_val)))
             if dic_val < -tolerance:
                 raise DynamicError(
@@ -2199,23 +2199,25 @@ def _valid_state(state: tuple[float, ...] | np.ndarray, units: list[dict[str, An
             else growth.diameter
         )
         if (_unit_type(item) == "PhotobioreactorT1"
-                and growth.extinction * max(0.0, float(state[_slot(i)])) * depth > 1e6):
+                and growth.extinction * max(0.0, float(state[layout.unit(i, "X")])) * depth > 1e6):
             raise DynamicError("OPTICS_TAU_MAX", "Optical depth exceeds the model limit.", {"unit": item["tag"]})
 
 
 def _clip_tiny_negatives(
     state: np.ndarray, units: list[dict[str, Any]], clips: list[dict[str, Any]], time_s: float,
-    carbon_mode: str = "off",
+    carbon_mode: str = "off", layout: StateLayout | None = None,
 ) -> None:
+
+    layout = layout or StateLayout(len(units), carbon_mode=carbon_mode)
     for i, unit in enumerate(units):
-        for offset, channel in enumerate(("X", "N", "O2")):
-            index = _slot(i, offset)
+        for channel in CULTURE_FIELDS:
+            index = layout.unit(i, channel)
             if state[index] < 0:
                 clips.append({"time_s": time_s, "unit": unit["tag"], "channel": channel,
                               "value_before": float(state[index]), "value_after": 0.0})
                 state[index] = 0.0
         if carbon_mode == "state":
-            dic_idx = _dic_slot(i, len(units))
+            dic_idx = layout.unit(i, "dic")
             if state[dic_idx] < 0:
                 clips.append({"time_s": time_s, "unit": unit["tag"], "channel": "dic",
                               "value_before": float(state[dic_idx]), "value_after": 0.0})
@@ -2224,13 +2226,16 @@ def _clip_tiny_negatives(
 
 def _boundary_streams(
     topology: dict[str, Any], state: np.ndarray, units: list[dict[str, Any]],
-    flows: dict[str, float], feeds: dict[str, list[float]],
+    flows: dict[str, float], feeds: dict[str, list[float]], layout: StateLayout | None = None,
 ) -> dict[str, dict[str, Any]]:
+
+    layout = layout or StateLayout(len(units))
     for unit in units:
         if "growth" not in unit:
             unit["growth"] = _growth_for_unit(unit, dark=_unit_type(unit) == "HoldupTank")
     runtime = _network_runtime(topology, flows, units)
-    concentrations = _network_concentrations(topology, runtime, tuple(state), units, flows)
+    concentrations = _network_concentrations(topology, runtime, tuple(state), units, flows,
+                                            thermal_mode=layout.thermal_mode, carbon_mode=layout.carbon_mode, layout=layout)
     dynamic_ids = {item["id"] for item in topology["units"]}
     output = {}
     for stream in topology["streams"]:
@@ -2254,8 +2259,10 @@ def _apply_event(
     indexed: tuple[int, dict[str, Any]],
     units: list[dict[str, Any]],
     log: list[dict[str, Any]],
-    order: int,
+    order: int, layout: StateLayout | None = None,
 ) -> np.ndarray:
+
+    layout = layout or StateLayout(len(units))
     _index, event = indexed
     tag = event.get("unit")
     found = next((i for i, unit in enumerate(units) if unit["tag"] == tag), None)
@@ -2266,24 +2273,25 @@ def _apply_event(
         assert found is not None  # guarded by the EVENT_TARGET_INVALID check above
         value: Any = event.get("value")
         if isinstance(value, dict):
-            for name, channel in (("X", 0), ("N", 1), ("O2", 2)):
+            for name in CULTURE_FIELDS:
                 if name in value:
-                    state[_slot(found, channel)] = float(value[name])
+                    state[layout.unit(found, name)] = float(value[name])
         else:
-            state[_slot(found)] = float(value)
+            state[layout.unit(found, "X")] = float(value)
     elif event["type"] == "harvest":
         assert found is not None  # guarded by the EVENT_TARGET_INVALID check above
         fraction = float(event.get("fraction", 0.0))
         if not 0 <= fraction <= 1:
             raise DynamicError("EVENT_VALUE_INVALID", "Harvest fraction must be between 0 and 1.")
-        state[_slot(found):_slot(found, 3)] *= 1.0 - fraction
-        state[_slot(found, 6)] += before[_slot(found)] * fraction * units[found]["volume_m3"]
+        state[list(layout.culture(found))] *= 1.0 - fraction
+        state[layout.unit(found, "T" if layout.thermal_mode == "state" else "harvest_X")] += before[layout.unit(found, "X")] * fraction * units[found]["volume_m3"]
     elif event["type"] in {"feed_change", "dilution", "setpoint_change"}:
         # These actions affect flow/controller state; the current snapshot does not infer missing actuators.
         raise DynamicError(
             "EVENT_ACTUATOR_UNSUPPORTED", f"{event['type']} requires an explicitly bound dynamic actuator."
         )
-    _valid_state(tuple(state), units)
+    _valid_state(tuple(state), units, thermal_mode=layout.thermal_mode,
+                 carbon_mode=layout.carbon_mode, layout=layout)
     log.append(
         {
             "order": order,
@@ -2311,23 +2319,25 @@ _EVENT_BALANCE_TEST_PERTURBATION = 0.0  # test hook: added to the post-event bio
 MAX_SEGMENT_RESTARTS = 10_000
 
 
-def _make_observer(observed: str, units: list[dict[str, Any]], topology: dict[str, Any]) -> Callable[..., float]:
+def _make_observer(observed: str, units: list[dict[str, Any]], topology: dict[str, Any],
+                   layout: StateLayout | None = None) -> Callable[..., float]:
     """Value of a state-condition observable from a state vector, with unit volumes read live (spec 186).
 
     ``<unit>.X|N|O2`` is the unit's own concentration; ``<unit>.loop_X|loop_N`` is the inventory (volume-weighted)
     mean of the unit's culture loop, the same quantity the series reports as ``<loop>_X_mean`` / ``_N_mean``.
     """
+    layout = layout or StateLayout(len(units))
     tag, _, channel = observed.rpartition(".")
     index = {unit["tag"]: i for i, unit in enumerate(units)}
     if channel in {"X", "N", "O2"}:
-        slot = _slot(index[tag], {"X": 0, "N": 1, "O2": 2}[channel])
+        slot = layout.unit(index[tag], channel)
         return lambda state: float(state[slot])
     members = [index[member] for member in _tank_loops(topology, units)[tag]["member_tags"]]
-    field = {"loop_X": 0, "loop_N": 1}[channel]
+    field = {"loop_X": "X", "loop_N": "N"}[channel]
 
     def loop_mean(state: Any) -> float:
         volumes = [units[i]["volume_m3"] for i in members]
-        return sum(float(state[_slot(i, field)]) * v for i, v in zip(members, volumes, strict=True)) / sum(volumes)
+        return sum(float(state[layout.unit(i, field)]) * v for i, v in zip(members, volumes, strict=True)) / sum(volumes)
 
     return loop_mean
 
@@ -2355,10 +2365,12 @@ def _tank_loops(topology: dict[str, Any], units: list[dict[str, Any]]) -> dict[s
 
 
 def _loop_mean_x(loop: dict[str, Any], units: list[dict[str, Any]], state: np.ndarray,
-                 volumes: dict[str, float]) -> float:
+                 volumes: dict[str, float], layout: StateLayout | None = None) -> float:
+
+    layout = layout or StateLayout(len(units))
     index = {unit["tag"]: i for i, unit in enumerate(units)}
     volume = sum(volumes[tag] for tag in loop["member_tags"])
-    return sum(float(state[_slot(index[tag])]) * volumes[tag] for tag in loop["member_tags"]) / volume
+    return sum(float(state[layout.unit(index[tag], "X")]) * volumes[tag] for tag in loop["member_tags"]) / volume
 
 
 def _apply_actions(
@@ -2368,12 +2380,13 @@ def _apply_actions(
     log: list[dict[str, Any]],
     order: int,
     topology: dict[str, Any],
-    ledger: dict[str, list[float]],
+    ledger: dict[str, list[float]], layout: StateLayout | None = None,
 ) -> np.ndarray:
     """Execute one atomic ordered action list on tank inventories (spec 185) and assert its balance.
 
     Actions act on HoldupTank inventory only, never on a Splitter: flows and circulation are unchanged.
     """
+    layout = layout or StateLayout(len(units))
     _index, event = indexed
     state = state.copy()
     index = {unit["tag"]: i for i, unit in enumerate(units)}
@@ -2385,10 +2398,10 @@ def _apply_actions(
     def mix_in(i: int, volume: float, x: float, nitrogen: float, oxygen: float, extra_nitrogen_kg: float = 0.0) -> None:
         v = units[i]["volume_m3"]
         total = v + volume
-        old = state[_slot(i):_slot(i, 3)].copy()
-        state[_slot(i)] = (old[0] * v + x * volume) / total
-        state[_slot(i, 1)] = (old[1] * v + nitrogen * volume + extra_nitrogen_kg) / total
-        state[_slot(i, 2)] = (old[2] * v + oxygen * volume) / total
+        old = state[list(layout.culture(i))].copy()
+        state[layout.unit(i, "X")] = (old[0] * v + x * volume) / total
+        state[layout.unit(i, "N")] = (old[1] * v + nitrogen * volume + extra_nitrogen_kg) / total
+        state[layout.unit(i, "O2")] = (old[2] * v + oxygen * volume) / total
         units[i]["volume_m3"] = total
 
     deltas = {key: np.zeros(4) for key in ("added", "removed", "harvested", "purged", "returned")}
@@ -2409,7 +2422,7 @@ def _apply_actions(
                 volume = float(action["volume_m3"])
             if volume >= units[i]["volume_m3"]:
                 raise DynamicError("EVENT_VOLUME_INVALID", "A draw would empty its tank.", {"tank": tank})
-            x, nitrogen, oxygen = (float(value) for value in state[_slot(i):_slot(i, 3)])
+            x, nitrogen, oxygen = (float(value) for value in state[list(layout.culture(i))])
             quota = units[i]["growth"].nitrogen_quota
             drawn = np.asarray([volume, volume * x, volume * (nitrogen + quota * x), volume * oxygen])
             units[i]["volume_m3"] -= volume
@@ -2479,8 +2492,8 @@ def _apply_actions(
     if parcel is not None:  # without `separate`, the whole draw is harvested product
         deltas["harvested"] += parcel["inventory"]
     post_volumes = {unit["tag"]: unit["volume_m3"] for unit in units}
-    pre = sum((_inventory_of(pre_state, i, unit, pre_volumes) for i, unit in enumerate(units)), np.zeros(4))
-    post = sum((_inventory_of(state, i, unit, post_volumes) for i, unit in enumerate(units)), np.zeros(4))
+    pre = sum((_inventory_of(pre_state, i, unit, pre_volumes, layout) for i, unit in enumerate(units)), np.zeros(4))
+    post = sum((_inventory_of(state, i, unit, post_volumes, layout) for i, unit in enumerate(units)), np.zeros(4))
     post = post + np.asarray([0.0, _EVENT_BALANCE_TEST_PERTURBATION, 0.0, 0.0])
     closure = post - (pre + deltas["added"] - deltas["harvested"] - deltas["purged"])
     split = deltas["removed"] - (deltas["harvested"] + deltas["purged"] + deltas["returned"])
@@ -2491,12 +2504,13 @@ def _apply_actions(
             "time_s": event["time_s"], "order": order,
             "closure": dict(zip(_INVENTORY, closure.tolist(), strict=True)),
             "draw_split": dict(zip(_INVENTORY, split.tolist(), strict=True))})
-    _valid_state(tuple(state), units)
+    _valid_state(tuple(state), units, thermal_mode=layout.thermal_mode,
+                 carbon_mode=layout.carbon_mode, layout=layout)
     for key in ("added", "removed", "harvested", "purged", "returned"):
         ledger[key] = (np.asarray(ledger[key]) + deltas[key]).tolist()
     ledger["medium_nitrogen"][2] += medium_nitrogen
     # The harvested product joins the network-wide harvested-biomass ledger slot.
-    state[_slot(len(units), 3)] += deltas["harvested"][1]
+    state[layout.boundary("harvest_X")] += deltas["harvested"][1]
     touched = sorted({record["loop"] for record in applied if record.get("loop")})
     loop_by_id = {loop["id"]: loop for loop in topology.get("culture_loops") or []}
     log.append({
@@ -2509,8 +2523,8 @@ def _apply_actions(
         "balance": {"closure": dict(zip(_INVENTORY, closure.tolist(), strict=True)), "closed": True},
         "impulse_inventory": (deltas["added"] - deltas["harvested"] - deltas["purged"])[1:].tolist(),
         "loops": {loop_id: {
-            "x_mean_pre_kg_m3": _loop_mean_x(loop_by_id[loop_id], units, pre_state, pre_volumes),
-            "x_mean_post_kg_m3": _loop_mean_x(loop_by_id[loop_id], units, state, post_volumes),
+            "x_mean_pre_kg_m3": _loop_mean_x(loop_by_id[loop_id], units, pre_state, pre_volumes, layout),
+            "x_mean_post_kg_m3": _loop_mean_x(loop_by_id[loop_id], units, state, post_volumes, layout),
             "volume_pre_m3": sum(pre_volumes[tag] for tag in loop_by_id[loop_id]["member_tags"]),
             "volume_post_m3": sum(post_volumes[tag] for tag in loop_by_id[loop_id]["member_tags"]),
             "draw": any(record["type"] == "draw" and record["loop"] == loop_id for record in applied),
@@ -2602,9 +2616,10 @@ def _campaign_kpis(event_log: list[dict[str, Any]], units: list[dict[str, Any]],
             "medium_nitrogen_added_kg": ledger["medium_nitrogen"][2]}
 
 
-def _inventory_of(state: np.ndarray, i: int, unit: dict[str, Any], volumes: dict[str, float]) -> np.ndarray:
+def _inventory_of(state: np.ndarray, i: int, unit: dict[str, Any], volumes: dict[str, float],
+                  layout: StateLayout) -> np.ndarray:
     v = volumes[unit["tag"]]
-    x, nitrogen, oxygen = (float(value) for value in state[_slot(i):_slot(i, 3)])
+    x, nitrogen, oxygen = (float(value) for value in state[list(layout.culture(i))])
     return np.asarray([v, v * x, v * (nitrogen + unit["growth"].nitrogen_quota * x), v * oxygen])
 
 
@@ -2618,18 +2633,20 @@ def _apply_dynamic_event(
     flows: dict[str, float],
     feeds: dict[str, list[float]],
     setpoints: dict[str, float],
-    controllers: dict[str, dict[str, Any]],
+    controllers: dict[str, dict[str, Any]], layout: StateLayout | None = None,
 ) -> np.ndarray:
+
+    layout = layout or StateLayout(len(units))
     index, event = indexed
     if event.get("observed"):
         return state
     if event["type"] in {"inoculation", "harvest"}:
         before = state.copy()
-        state = _apply_event(state, indexed, units, [], order)
+        state = _apply_event(state, indexed, units, [], order, layout)
         unit_index = next(i for i, unit in enumerate(units) if unit["tag"] == event["unit"])
         growth = _growth_for_unit(units[unit_index], dark=_unit_type(units[unit_index]) == "HoldupTank")
         volume = units[unit_index]["volume_m3"]
-        delta = state[_slot(unit_index):_slot(unit_index, 3)] - before[_slot(unit_index):_slot(unit_index, 3)]
+        delta = state[list(layout.culture(unit_index))] - before[list(layout.culture(unit_index))]
         impulse = [delta[0] * volume, (delta[1] + growth.nitrogen_quota * delta[0]) * volume, delta[2] * volume]
         entry = {"order": order, "declared_order": event.get("declared_order", order),
                  "repeat_k": event.get("repeat_k", 0), "time_s": event["time_s"],
@@ -2699,7 +2716,10 @@ def _apply_dynamic_event(
 def _sample_controllers(
     state: np.ndarray, units: list[dict[str, Any]], controllers: list[dict[str, Any]], topology: dict[str, Any],
     flows: dict[str, float], setpoints: dict[str, float], time_s: float, log: list[dict[str, Any]],
+    layout: StateLayout | None = None,
 ) -> None:
+
+    layout = layout or StateLayout(len(units))
     for controller in controllers:
         if abs(time_s % float(controller["cadence_s"])) >= 1e-7:
             continue
@@ -2707,7 +2727,7 @@ def _sample_controllers(
         channel = controller["measurement"].split(".")[-1]
         if channel not in {"X", "N", "O2"}:
             raise DynamicError("UNSUPPORTED_MEASUREMENT", "Only X, N, and O2 can be measured.")
-        measurement = float(state[_slot(unit_index, {"X": 0, "N": 1, "O2": 2}[channel])])
+        measurement = float(state[layout.unit(unit_index, channel)])
         error = setpoints[controller["id"]] - measurement
         if controller["type"] == "onoff":
             if controller["direction"] == "above":
@@ -2751,8 +2771,10 @@ def _conditional_events(
     state: np.ndarray, units: list[dict[str, Any]], events: list[tuple[int, dict[str, Any]]],
     active: dict[int, bool], log: list[dict[str, Any]], time_s: float, topology: dict[str, Any],
     flows: dict[str, float], feeds: dict[str, list[float]], setpoints: dict[str, float],
-    controllers: dict[str, dict[str, Any]],
+    controllers: dict[str, dict[str, Any]], layout: StateLayout | None = None,
 ) -> None:
+
+    layout = layout or StateLayout(len(units))
     for order, event in events:
         if not event.get("observed") or float(event["time_s"]) > time_s:
             continue
@@ -2760,7 +2782,7 @@ def _conditional_events(
         unit_index = next((i for i, unit in enumerate(units) if unit["tag"] == unit_tag), None)
         if unit_index is None or channel not in {"X", "N", "O2"}:
             continue
-        value = float(state[_slot(unit_index, {"X": 0, "N": 1, "O2": 2}[channel])])
+        value = float(state[layout.unit(unit_index, channel)])
         threshold, band = float(event["threshold"]), float(event.get("hysteresis") or 0)
         is_active = value >= threshold if event.get("direction") == "above" else value <= threshold
         was_active = active.get(order, False)
@@ -2777,10 +2799,10 @@ def _conditional_events(
             action.pop("hysteresis", None)
             if action["type"] in {"inoculation", "harvest"}:
                 state = _apply_dynamic_event(state, (order, action), units, log, order,
-                                             topology, flows, feeds, setpoints, controllers)
+                                             topology, flows, feeds, setpoints, controllers, layout)
             else:
                 state = _apply_dynamic_event(state, (order, action), units, log, order,
-                                             topology, flows, feeds, setpoints, controllers)
+                                             topology, flows, feeds, setpoints, controllers, layout)
         if event.get("direction") == "above":
             if not was_active and value >= threshold:
                 active[order] = True
@@ -2996,9 +3018,10 @@ def _channel_units(series: dict[str, np.ndarray], controllers: list[dict[str, An
 
 def _partial_balances(
     state: np.ndarray, units: list[dict[str, Any]], growths: list[Any], events: list[dict[str, Any]],
+    layout: StateLayout,
 ) -> dict[str, Any]:
     n = len(units)
-    boundary = state[_slot(n):_slot(n, 3)]
+    boundary = state[list(layout.boundary_culture())]
     initial: np.ndarray = np.zeros(3, dtype=np.float64)
     final: np.ndarray = np.zeros(3, dtype=np.float64)
     for index, unit in enumerate(units):
@@ -3007,12 +3030,12 @@ def _partial_balances(
             unit["state"][0], unit["state"][1] + quota * unit["state"][0], unit["state"][2],
         ])
         final += unit["volume_m3"] * np.asarray([
-            state[_slot(index)], state[_slot(index, 1)] + quota * state[_slot(index)], state[_slot(index, 2)],
+            state[layout.unit(index, "X")], state[layout.unit(index, "N")] + quota * state[layout.unit(index, "X")], state[layout.unit(index, "O2")],
         ])
     generated = np.asarray([
-        sum(state[_slot(index, 3)] for index in range(n)),
+        sum(state[layout.unit(index, "growth_X")] for index in range(n)),
         0.0,
-        sum(growths[index].oxygen_yield * state[_slot(index, 3)] + state[_slot(index, 5)] for index in range(n)),
+        sum(growths[index].oxygen_yield * state[layout.unit(index, "growth_X")] + state[layout.unit(index, "oxygen_transfer")] for index in range(n)),
     ])
     impulses: np.ndarray = np.zeros(3, dtype=np.float64)
     for event in events:
