@@ -1768,9 +1768,6 @@ def run(
         series = _result_series(snapshot, times_out, rows, units, controllers, controller_log, flow_log, topology,
                                 volume_rows, phase_rows, order_rows)
         manifest = _manifest(snapshot, started, event_log, controller_log, downstream)
-        carbon_evidence, carbon_findings = _carbon_stoichiometry_evidence(scenario, units, growths)
-        manifest["carbon_stoichiometry"] = carbon_evidence
-        manifest["findings"] = [*hydraulic_findings, *carbon_findings]
         if triggers:
             manifest["state_triggers"] = [trigger.summary() for trigger in triggers]
         _add_diagnostic_evidence(manifest, series, controllers)
@@ -1927,18 +1924,14 @@ def run(
                             stoichiometry = getattr(growth, "stoichiometry", None)
                             if stoichiometry is not None:
                                 alkalinity_mol = stoichiometry.alkalinity_mol
+                            elif rx == 0.0:
+                                alkalinity_mol = 0.0
                             else:
-                                resolved = (item.get("model") or {}).get("biomass_stoichiometry")
-                                if isinstance(resolved, dict):
-                                    alkalinity_mol = float(resolved["alkalinity_mol"])
-                                elif rx == 0.0:
-                                    alkalinity_mol = 0.0
-                                else:
-                                    raise DynamicError(
-                                        "PBR_STOICHIOMETRY_UNAVAILABLE",
-                                        "Card-derived alkalinity stoichiometry is unavailable for a growing unit.",
-                                        {"unit": item["tag"]},
-                                    )
+                                raise DynamicError(
+                                    "PBR_STOICHIOMETRY_UNAVAILABLE",
+                                    "Card-derived alkalinity stoichiometry is unavailable for a growing unit.",
+                                    {"unit": item["tag"]},
+                                )
                             rx_alk = alkalinity_mol * rx
                             net_dic = rx_dic + transfer_co2 + (dilution * (dic_inlet - state[_dic_slot(i, n)]) if qin > 0 else 0.0)
                             net_alk = rx_alk + (dilution * (alk_inlet - state[_alk_slot(i, n)]) if qin > 0 else 0.0)
@@ -2052,8 +2045,9 @@ def run(
         series = _result_series(snapshot, times_out, rows, units, controllers, controller_log, flow_log, topology,
                                 volume_rows, phase_rows, order_rows)
         manifest = _manifest(snapshot, started, event_log, controller_log, downstream)
-        carbon_evidence, carbon_findings = _carbon_stoichiometry_evidence(scenario, units, growths)
-        manifest["carbon_stoichiometry"] = carbon_evidence
+        carbon_findings: list[dict[str, Any]] = []
+        if is_carbon_state:
+            manifest["carbon_stoichiometry"], carbon_findings = _carbon_stoichiometry_evidence(scenario, units, growths)
         manifest["culture_loops"] = _culture_loops(topology, units, flows)
         if triggers:
             manifest["state_triggers"] = [trigger.summary() for trigger in triggers]

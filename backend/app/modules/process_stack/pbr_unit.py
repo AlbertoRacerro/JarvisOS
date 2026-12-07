@@ -341,10 +341,7 @@ def _full_rhs(growth: Growth) -> Callable[[float, tuple[float, ...]], list[float
 
 def growth_stoichiometric_rates(growth: Growth, r_x: float) -> tuple[float, float, float]:
     """Return biomass, dissolved-nitrogen, and oxygen generation rates from one card vector."""
-    stoichiometry = getattr(growth, "stoichiometry", None)
-    nitrogen_kg = stoichiometry.nitrogen_kg if stoichiometry else growth.nitrogen_quota
-    oxygen_kg = stoichiometry.oxygen_kg if stoichiometry else growth.oxygen_yield
-    return r_x, -nitrogen_kg * r_x, oxygen_kg * r_x
+    return r_x, -growth.nitrogen_quota * r_x, growth.oxygen_yield * r_x
 
 
 def thin_growth_rate(growth: Growth) -> float:
