@@ -8,6 +8,7 @@ from app.modules.process_kernel.errors import ProcessKernelError
 from app.modules.process_kernel.units import (
     SEMANTIC_UNITS,
     normalize_magnitude,
+    parse_unit_token,
     semantic_registry_bytes,
     semantic_registry_sha256,
 )
@@ -100,3 +101,15 @@ def test_cross_basis_lookalike_and_dimension_mismatch_fail_closed(
             semantic_basis=basis,
         ),
     )
+
+
+@pytest.mark.parametrize(
+    ("token", "explicit"),
+    [
+        ("m3/h", "meter**3/hour"),
+        ("m3/s", "meter**3/second"),
+        ("kg/(m3*d)", "kilogram/(meter**3*day)"),
+    ],
+)
+def test_compact_flow_and_productivity_aliases_match_explicit_pint_form(token: str, explicit: str) -> None:
+    assert parse_unit_token(token) == parse_unit_token(explicit)
