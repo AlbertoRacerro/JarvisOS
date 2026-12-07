@@ -10,79 +10,17 @@ in MPa; no unit conversion is performed here.
 from __future__ import annotations
 
 import math
-import os
 import re
 from pathlib import Path
 from typing import Any
 
 from app.modules.bluecad.export import sha256_file
-from app.modules.bluecad.mesh_adapter import _group_label
-from app.modules.bluecad.registry import ToolRegistryError, resolve_tool, run_tool
+from app.modules.bluecad.fem_reactions import _parse_reactions
 
 _ERROR_PATTERN = re.compile(r"\*error|error:", re.IGNORECASE)
 _DIVERGED_PATTERN = re.compile(r"diverg|non.?conver|no convergence", re.IGNORECASE)
 _SUPPORTED_METRICS = {"max_displacement", "max_von_mises"}
 _VOLUME_ELEMENT_PREFIXES = ("C3D", "DC3D")
-
-
-def solve_static_analysis(
-    analysis_spec: dict[str, Any],
-    mesh_result: dict[str, Any],
-    out_dir: str | Path,
-    *,
-    registry_path: str | Path | None = None,
-    timeout_s: float | None = None,
-) -> dict[str, Any]:
-    """Assemble a static CalculiX deck, run registered ccx, and summarize results."""
-    if analysis_spec.get("analysis_type") != "static":
-        return _error("SOLVE_ERROR", {"message": "only static analysis is supported"}, {})
-    out_path = Path(out_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
-    artifacts: dict[str, Any] = {}
-    log_path = out_path / "analysis.log"
-    try:
-        tool = resolve_tool("calculix", registry_path)
-        mesh_path = Path(mesh_result["artifacts"]["mesh_inp"]["path"]).resolve()
-        mesh = _parse_mesh(mesh_path.read_text(encoding="utf-8"))
-        mesh_include = Path(os.path.relpath(mesh_path, out_path.resolve()))
-        inp_path = out_path / "analysis.inp"
-        inp_path.write_text(_deck_text(analysis_spec, mesh_include, mesh), encoding="utf-8")
-        artifacts.update(_artifact_map({"inp": inp_path}))
-        run = run_tool(
-            "calculix",
-            [inp_path.stem],
-            out_path,
-            timeout_s or float(analysis_spec.get("timeout_s", 60)),
-            registry_path,
-        )
-        log_path.write_text((run.stdout or "") + (run.stderr or ""), encoding="utf-8")
-        artifacts.update(_artifact_map({"log": log_path}))
-        if run.timed_out:
-            return _error("TIMEOUT", {"returncode": run.returncode}, artifacts, run.returncode, tool)
-        log_text = log_path.read_text(encoding="utf-8")
-        if run.returncode != 0 or _ERROR_PATTERN.search(log_text):
-            code = "SOLVE_DIVERGED" if _DIVERGED_PATTERN.search(log_text) else "SOLVE_ERROR"
-            return _error(code, {"returncode": run.returncode}, artifacts, run.returncode, tool)
-        frd_path = out_path / "analysis.frd"
-        dat_path = out_path / "analysis.dat"
-        artifacts.update(_artifact_map({"frd": frd_path, "dat": dat_path}))
-        parsed = _parse_outputs(frd_path, dat_path, mesh)
-    except ToolRegistryError as exc:
-        log_path.write_text(str(exc), encoding="utf-8")
-        artifacts.update(_artifact_map({"log": log_path}))
-        return _error("SOLVE_ERROR", {"registry_code": exc.code, **(exc.detail or {})}, artifacts)
-    except (OSError, KeyError, ValueError) as exc:
-        artifacts.update(_artifact_map({"log": log_path}))
-        return _error("PARSE_ERROR", {"message": str(exc)}, artifacts)
-    return {
-        "schema_version": "bluecad_result_summary_v0_1",
-        "verdict": "pass",
-        "errors": [],
-        "solver": {"tool_id": "calculix", "version": tool["version_pin"], "returncode": run.returncode},
-        "analysis_type": "static",
-        **parsed,
-        "artifacts": artifacts,
-    }
 
 
 def append_tier3_checks(
@@ -119,132 +57,6 @@ def append_tier3_checks(
         else ("fail" if any(check["status"] == "fail" for check in checks) else report.get("verdict", "pass"))
     )
     return {**report, "checks": checks, "errors": errors, "verdict": verdict}
-
-
-def _deck_text(spec: dict[str, Any], mesh_path: Path, mesh: dict[str, Any]) -> str:
-    material = spec["material"]
-    _require_element_set(mesh, "BODY")
-    lines = [
-        "** BLUECAD generated static deck",
-        f"*INCLUDE, INPUT={mesh_path.as_posix()}",
-        f'*MATERIAL, NAME={material["name"]}',
-        "*ELASTIC",
-        f'{material["E"]}, {material["nu"]}',
-        "*DENSITY",
-        f'{material["rho"]}',
-        f'*SOLID SECTION, ELSET=BODY, MATERIAL={material["name"]}',
-        "*BOUNDARY",
-    ]
-    fixed_sets: list[str] = []
-    for bc in spec.get("bcs", []):
-        name = f'BC_{_group_label(bc["port_label"])}'
-        _require_node_set(mesh, name)
-        if bc.get("kind", "fixed") != "fixed":
-            raise ValueError("only fixed boundary conditions are supported")
-        fixed_sets.append(name)
-        lines.append(f"{name}, 1, 3, 0")
-    lines.extend(["*STEP", "*STATIC"])
-    for load in spec.get("loads", []):
-        name = f'LOAD_{_group_label(load["port_label"])}'
-        if load.get("type", "force_total") == "force_total":
-            _require_node_set(mesh, name)
-            nodes = sorted(mesh["node_sets"][name])
-            force = load.get("force", load.get("vector_n"))
-            if not force or not nodes:
-                raise ValueError(f"load {name} has no force vector or nodes")
-            lines.append("*CLOAD")
-            for node in nodes:
-                for dof, value in enumerate(force, start=1):
-                    if value:
-                        lines.append(f"{node}, {dof}, {float(value) / len(nodes):.12g}")
-        elif load.get("type") == "pressure":
-            _require_element_set(mesh, name)
-            lines.extend(["*DLOAD", f"{name}, P, {float(load['pressure']):.12g}"])
-        else:
-            raise ValueError("unsupported load type")
-    lines.extend(["*NODE FILE", "U", "*EL FILE", "S"])
-    if fixed_sets:
-        lines.extend([f"*NODE PRINT, NSET={fixed_sets[0]}", "RF"])
-    lines.extend(["*END STEP", ""])
-    return "\n".join(lines)
-
-
-def _parse_mesh(text: str) -> dict[str, Any]:
-    nodes: set[int] = set()
-    elements: dict[int, dict[str, Any]] = {}
-    node_sets: dict[str, set[int]] = {}
-    element_sets: dict[str, set[int]] = {}
-    section: str | None = None
-    active_set: str | None = None
-    active_type: str | None = None
-
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("**") or line.startswith("*******"):
-            continue
-        if line.startswith("*"):
-            header, params = _parse_header(line)
-            section = None
-            active_set = None
-            active_type = None
-            if header == "NODE":
-                section = "node"
-            elif header == "ELEMENT":
-                section = "element"
-                active_type = params.get("TYPE", "").upper()
-                active_set = params.get("ELSET")
-                if active_set:
-                    element_sets.setdefault(active_set, set())
-            elif header == "NSET":
-                section = "nset"
-                active_set = params.get("NSET")
-                if not active_set:
-                    raise ValueError("NSET section missing NSET name")
-                node_sets.setdefault(active_set, set())
-            elif header == "ELSET":
-                section = "elset"
-                active_set = params.get("ELSET")
-                if not active_set:
-                    raise ValueError("ELSET section missing ELSET name")
-                element_sets.setdefault(active_set, set())
-            continue
-
-        values = _integer_values(line)
-        if not values:
-            continue
-        if section == "node":
-            nodes.add(values[0])
-        elif section == "element":
-            element_id = values[0]
-            connectivity = values[1:]
-            elements[element_id] = {"type": active_type or "", "nodes": connectivity}
-            if active_set:
-                element_sets[active_set].add(element_id)
-        elif section == "nset" and active_set:
-            node_sets[active_set].update(values)
-        elif section == "elset" and active_set:
-            element_sets[active_set].update(values)
-
-    for set_name, element_ids in element_sets.items():
-        if set_name.startswith(("BC_", "LOAD_")) and set_name not in node_sets:
-            member_nodes: set[int] = set()
-            for element_id in element_ids:
-                member_nodes.update(elements.get(element_id, {}).get("nodes", []))
-            if member_nodes:
-                node_sets[set_name] = member_nodes
-
-    node_to_elements: dict[int, set[int]] = {}
-    for element_id, element in elements.items():
-        if str(element["type"]).startswith(_VOLUME_ELEMENT_PREFIXES):
-            for node in element["nodes"]:
-                node_to_elements.setdefault(node, set()).add(element_id)
-    return {
-        "nodes": nodes,
-        "elements": elements,
-        "node_sets": node_sets,
-        "element_sets": element_sets,
-        "node_to_elements": node_to_elements,
-    }
 
 
 def _parse_outputs(frd_path: Path, dat_path: Path, mesh: dict[str, Any]) -> dict[str, Any]:
@@ -370,15 +182,6 @@ def _parse_legacy_frd(text: str) -> tuple[dict[int, list[float]], dict[int, list
         elif tag == "STRESS" and len(parts) >= 4:
             stress[int(parts[2])] = [float(parts[3]), 0.0, 0.0, 0.0, 0.0, 0.0]
     return displacement, stress
-
-
-def _parse_reactions(dat_path: Path) -> list[dict[str, Any]]:
-    reactions: list[dict[str, Any]] = []
-    for raw in dat_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        parts = raw.split()
-        if parts and parts[0].upper() == "REACTION" and len(parts) == 5:
-            reactions.append({"node_id": int(parts[1]), "force": [float(value) for value in parts[2:5]]})
-    return reactions
 
 
 def _von_mises(values: list[float]) -> float:

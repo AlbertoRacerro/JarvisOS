@@ -13,20 +13,14 @@ from app.modules.bluecad.fem_pressure_integration import (
     _prepare_pressure_mappings,
     _write_solid_solver_mesh,
 )
-from app.modules.bluecad.fem_reactions import _parse_reactions
+from app.modules.bluecad.fem_reactions import _parse_reactions  # noqa: F401
 from app.modules.bluecad.pressure_mapping import PressureMappingError
+from app.modules.bluecad.registry import ToolRegistryError, resolve_tool, run_tool
 
-ToolRegistryError = _base.ToolRegistryError
-resolve_tool = _base.resolve_tool
-run_tool = _base.run_tool
 _artifact_map = _base._artifact_map
 _error = _base._error
 _ERROR_PATTERN = _base._ERROR_PATTERN
 _DIVERGED_PATTERN = _base._DIVERGED_PATTERN
-
-# The retained 009 parser calls this module-global hook. Bind it to the hardened
-# native/synthetic reaction parser before any solve executes.
-_base._parse_reactions = _parse_reactions
 
 
 def solve_static_analysis(
@@ -151,18 +145,6 @@ def solve_static_analysis(
 
 append_tier3_checks = _base.append_tier3_checks
 _parse_outputs_base = _base._parse_outputs
-_parse_native_frd = _base._parse_native_frd
-_parse_frd_primary_record = _base._parse_frd_primary_record
-_parse_frd_continuation = _base._parse_frd_continuation
-_parse_frd_value_tail = _base._parse_frd_value_tail
-_parse_legacy_frd = _base._parse_legacy_frd
-_von_mises = _base._von_mises
-_parse_header = _base._parse_header
-_integer_values = _base._integer_values
-_criteria_list = _base._criteria_list
-_compare = _base._compare
-_require_node_set = _base._require_node_set
-_require_element_set = _base._require_element_set
 
 
 def _parse_outputs(
