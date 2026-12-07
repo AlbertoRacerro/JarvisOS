@@ -12,6 +12,15 @@ One paragraph: what exists after this slice that did not exist before.
 2–4 lines linking the slice to strategy. Enough for an agent to make small in-scope
 judgment calls correctly.
 
+## Removes or replaces
+
+What this slice deletes or supersedes (code, specs, documents), or why nothing.
+
+## What you will see
+
+Only when the maintainer will see the result: three plain Italian lines, what he sees at the end and where he clicks
+(`docs/PROCESS.md` section 3 rule 8). Otherwise delete this section.
+
 ## Code facts checked at `<commit>`
 
 The facts about existing code this spec relies on, one per line, each naming its symbol as a backticked

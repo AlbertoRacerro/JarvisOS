@@ -73,7 +73,7 @@ mechanism is part of the outcome. Start from `docs/specs/SPEC_TEMPLATE.md`.
 | `ready` | Accepted contract; implementation may start once hard dependencies are merged |
 | `in_progress` | Implementation active, no PR yet |
 | `in_review` | An implementation PR is open |
-| `merged` | Merged (the completing implementation PR may write this itself); prune the row and the spec file in a later change |
+| `merged` | Merged (the completing implementation PR may write this itself); pruned later (rule 7) |
 | `cancelled` | Will not be done under this identity |
 
 Rules:
@@ -95,6 +95,18 @@ Rules:
 5. A coordinator may close a `planned` row without implementing it when fresh evidence shows it adds nothing: it is
    already delivered by another owner (absorb), obsolete (cancel), or waits for a real trigger (defer). Say which, in the
    row.
+6. **Every spec states what it removes or replaces** (template section); "nothing" needs a reason. A capability the user
+   should use is not done until it is reachable from the right screen: an unconnected capability is a defect.
+7. **Closed specs leave the reading path.** The next reconciliation prunes `merged` and `cancelled` rows and their spec
+   files; git keeps the history.
+8. **Direction check.** A spec whose result the maintainer will see (interface, case results or method, product
+   directive work) carries three plain Italian lines: what he will see at the end and where he will click. Before
+   building it, send them as a `devctx.py note question` (it reaches Slack); build only after "sì procedi", and meanwhile
+   take other items. The closing browser walk checks exactly those lines. Supervisor-internal work needs no notice.
+9. **Adversarial review before `ready`.** A reviewer sub-agent (another model family when quota allows, else a reviewer
+   prompt) criticises the spec: over-engineering and over-confidence, case-specific solutions where a horizontal
+   capability would serve, and open-source, research or simpler alternatives. The writer answers each point (accept, or
+   why not) in the review note; a second short call blocks only on major problems. No further rounds.
 
 ## 4. Pull requests, evidence and merge
 
