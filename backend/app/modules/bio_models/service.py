@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
@@ -567,15 +568,19 @@ def resolve_growth_model(workspace_id: str, card_id: str, revision: str, digest:
         raise BioModelError("PBR_MODEL_CARD_SYMBOL_MISSING", f"PBR model needs {', '.join(missing)}; add them in the Biology model library.", 422, symbols=missing)
     params = {symbol: float(row["canonical_value"]) for symbol, row in parameter_set["values"].items()}
     try:
-        stoich = forms.stoich_photoautotrophic(
+        biomass_stoichiometry = forms.per_biomass_stoichiometry(
             params["a"], params["b"], params["c"], params["d"], params["w_ash"], card["n_source"])
     except (forms.FormRefusal, KeyError, ValueError) as exc:
         raise BioModelError("PBR_MODEL_CARD_UNAVAILABLE", "Pinned stoichiometry is invalid for T1; "
                             "correct the parameter set and pin a new card revision.", 422) from exc
+    stoich = biomass_stoichiometry.balanced_stoichiometry
+    biomass_vector = asdict(biomass_stoichiometry)
+    biomass_vector.pop("balanced_stoichiometry")
     return {"card": card, "set": parameter_set, "parameters": params,
             "mu_max_h": _quantity_value(card["mu_max"], "mu_max", "1/hour"),
-            "nitrogen_quota": stoich["yields"]["N_consumed_kg_per_kg_total_dry"],
-            "oxygen_yield": stoich["yields"]["O2_produced_kg_per_kg_total_dry"],
+            "nitrogen_quota": biomass_stoichiometry.nitrogen_kg,
+            "oxygen_yield": biomass_stoichiometry.oxygen_kg,
+            "biomass_stoichiometry": biomass_vector,
             "stoichiometry": stoich,
             "candidate_symbols": sorted(symbol for symbol, row in parameter_set["values"].items() if row.get("display_state", row.get("state")) == "candidate")}
 

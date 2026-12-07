@@ -151,6 +151,7 @@ class Growth:
     back_wall_albedo: float = 0.0
     front_wall_albedo: float = 0.0
     wall_transmittance: float = 1.0
+    stoichiometry: forms.BiomassStoichiometry | None = None
 
     @property
     def z_in(self) -> float:
@@ -320,7 +321,7 @@ def _integrate(rhs: Callable[[float, tuple[float, ...]], list[float]], state: li
 
 
 def _full_rhs(growth: Growth) -> Callable[[float, tuple[float, ...]], list[float]]:
-    q, y_o2, kla, o_sat = growth.nitrogen_quota, growth.oxygen_yield, growth.kla_h, growth.oxygen_saturation
+    kla, o_sat = growth.kla_h, growth.oxygen_saturation
     x_in, n_in, o_in = growth.inlet
     dilution = growth.dilution_h
 
@@ -328,13 +329,22 @@ def _full_rhs(growth: Growth) -> Callable[[float, tuple[float, ...]], list[float
         biomass, nitrogen, oxygen = state[0], state[1], state[2]
         growth_rate, loss = growth.rates(hour, biomass, nitrogen)
         r_x = (growth_rate - loss) * biomass
+        net_x, net_n, net_o = growth_stoichiometric_rates(growth, r_x)
         transfer = kla * (oxygen - o_sat)
-        return [r_x + dilution * (x_in - biomass),
-                -q * r_x + dilution * (n_in - nitrogen),
-                y_o2 * r_x - transfer + dilution * (o_in - oxygen),
+        return [net_x + dilution * (x_in - biomass),
+                net_n + dilution * (n_in - nitrogen),
+                net_o - transfer + dilution * (o_in - oxygen),
                 biomass, nitrogen, oxygen, r_x, transfer]
 
     return rhs
+
+
+def growth_stoichiometric_rates(growth: Growth, r_x: float) -> tuple[float, float, float]:
+    """Return biomass, dissolved-nitrogen, and oxygen generation rates from one card vector."""
+    stoichiometry = getattr(growth, "stoichiometry", None)
+    nitrogen_kg = stoichiometry.nitrogen_kg if stoichiometry else growth.nitrogen_quota
+    oxygen_kg = stoichiometry.oxygen_kg if stoichiometry else growth.oxygen_yield
+    return r_x, -nitrogen_kg * r_x, oxygen_kg * r_x
 
 
 def thin_growth_rate(growth: Growth) -> float:
@@ -751,11 +761,22 @@ def build_growth(params: dict[str, float], model: dict[str, Any], inlet: tuple[f
                  dilution_h: float) -> Growth:
     values = model["parameters"]
     resolved = _model_values(model)
+    biomass_stoichiometry = model.get("biomass_stoichiometry")
+    if isinstance(biomass_stoichiometry, dict):
+        biomass_stoichiometry = forms.BiomassStoichiometry(**biomass_stoichiometry)
+    if not isinstance(biomass_stoichiometry, forms.BiomassStoichiometry):
+        formula_symbols = ("a", "b", "c", "d", "w_ash")
+        if all(symbol in values for symbol in formula_symbols):
+            biomass_stoichiometry = forms.per_biomass_stoichiometry(
+                *(values[symbol] for symbol in formula_symbols), model["card"]["n_source"])
     light_saturation = values.get("K_I", values.get("I_opt", values.get("I_k", 100.0)))
     return Growth(
         mu_max_h=float(model["mu_max_h"]), light_saturation=light_saturation, extinction=values["k_X"],
-        nitrogen_half_saturation=values["K_j_0"], nitrogen_quota=float(model["nitrogen_quota"]),
-        oxygen_yield=float(model["oxygen_yield"]),
+        nitrogen_half_saturation=values["K_j_0"],
+        nitrogen_quota=(biomass_stoichiometry.nitrogen_kg if biomass_stoichiometry
+                        else float(model["nitrogen_quota"])),
+        oxygen_yield=(biomass_stoichiometry.oxygen_kg if biomass_stoichiometry
+                      else float(model["oxygen_yield"])),
         temperature_form=model["card"]["factors"]["temperature"],
         temperature_parameters=resolved["temperature_parameters"],
         loss_form=model["card"]["factors"]["loss"], loss_parameters=resolved["loss_parameters"],
@@ -764,7 +785,7 @@ def build_growth(params: dict[str, float], model: dict[str, Any], inlet: tuple[f
         photoperiod_h=params["photoperiod"] / SECONDS_PER_HOUR, diffuse_fraction=params["diffuse_fraction"],
         temperature_mean=params["temperature_mean"], temperature_amplitude=params["temperature_amplitude"],
         kla_h=SECONDS_PER_HOUR * params["oxygen_kla"], oxygen_saturation=params["oxygen_saturation"],
-        dilution_h=dilution_h, inlet=inlet)
+        dilution_h=dilution_h, inlet=inlet, stoichiometry=biomass_stoichiometry)
 
 
 CORRELATION_FIDELITY: Final = "Literature correlation (Colebrook/Clamond, screening)"
