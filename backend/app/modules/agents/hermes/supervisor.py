@@ -1811,6 +1811,13 @@ class HermesSupervisor:
                         "turn_cap": self.turn_cap,
                         "runaway_ceiling_hit": True,
                     })
+                if is_stall_final and isinstance(frame_meta, dict) and frame_meta.get("stall_detected"):
+                    record_event("hermes.turn_guard", {
+                        "kind": "stall",
+                        "step": self.turn_step_count,
+                        "stall_reason": frame_meta.get("stall_reason"),
+                        "stalled_tool": frame_meta.get("stalled_tool"),
+                    })
                 if step_size is not None:
                     record_event("hermes.step_size", {**step_size, "step": self.turn_step_count,
                                                      **({"intermediate_prose_mode": self.bench_intermediate_prose,
