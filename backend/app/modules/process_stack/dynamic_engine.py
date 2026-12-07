@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from app.modules.bio_models import slab
+from app.modules.bio_models import forms, slab
 from app.modules.process_stack import carbonate, draft, optics_t2, pbr_unit
 from app.modules.process_stack.dynamic_models import (
     MAX_CONTROLLERS,
@@ -88,6 +88,34 @@ def _growth_for_unit(item: dict[str, Any], *, dark: bool = False) -> Any:
                    temperature_mean=params["temperature"], temperature_amplitude=0.0,
                    kla_h=3600.0 * params.get("oxygen_kla", 0.0),
                    oxygen_saturation=params.get("oxygen_saturation", growth.oxygen_saturation))
+
+
+def _carbon_stoichiometry_evidence(
+    scenario: dict[str, Any], units: list[dict[str, Any]], growths: list[Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    scenario_fraction = float(scenario.get("biomass_carbon_fraction", 0.50))
+    card_fractions: dict[str, float | None] = {}
+    findings: list[dict[str, Any]] = []
+    for item, growth in zip(units, growths, strict=True):
+        stoichiometry = getattr(growth, "stoichiometry", None)
+        card_fraction = getattr(stoichiometry, "carbon_fraction", None)
+        tag = str(item["tag"])
+        card_fractions[tag] = card_fraction
+        if card_fraction is not None:
+            relative_difference = abs(scenario_fraction - card_fraction) / card_fraction
+            if relative_difference > 0.01:
+                findings.append({
+                    "code": "PBR_BIOMASS_CARBON_FRACTION_MISMATCH",
+                    "severity": "warning",
+                    "unit": tag,
+                    "scenario_biomass_carbon_fraction": scenario_fraction,
+                    "card_biomass_carbon_fraction": card_fraction,
+                    "relative_difference": relative_difference,
+                })
+    return {
+        "scenario_biomass_carbon_fraction": scenario_fraction,
+        "card_biomass_carbon_fraction_by_unit": card_fractions,
+    }, findings
 
 
 def t2_optics_for_unit(item: dict[str, Any]) -> optics_t2.Optics:
@@ -1869,9 +1897,10 @@ def run(
                                 alk_inlet += weight * float(value[-1])
                         volume = item["volume_m3"]
                         dilution = qin / volume
-                        net_x = rx + dilution * (inlet[0] - x)
-                        net_n = -growth.nitrogen_quota * rx + dilution * (inlet[1] - nitrogen)
-                        net_o = growth.oxygen_yield * rx + transfer + dilution * (inlet[2] - oxygen)
+                        growth_x, growth_n, growth_o = pbr_unit.growth_stoichiometric_rates(growth, rx)
+                        net_x = growth_x + dilution * (inlet[0] - x)
+                        net_n = growth_n + dilution * (inlet[1] - nitrogen)
+                        net_o = growth_o + transfer + dilution * (inlet[2] - oxygen)
                         if is_thermal_state:
                             ua_i = float(scenario.get("thermal_ua", {}).get(item["tag"], 0.0))
                             q_ext_i = float(scenario.get("thermal_heat_w", {}).get(item["tag"], 0.0))
@@ -1891,16 +1920,26 @@ def run(
                             co2_sat = carbonate.co2_saturation_mol_m3(p_co2, float(t_culture), salinity_g_kg=salinity)
                             transfer_co2 = c_kla_s * (co2_sat - co2_aq)
                             f_c = float(scenario.get("biomass_carbon_fraction", 0.50))
-                            n_quota = float(getattr(growth, "nitrogen_quota", 0.0))
-                            rx_dic = -(f_c / 0.012011) * rx
-                            rx_alk = +(n_quota / 0.0140067) * rx
+                            rx_dic = -(f_c / forms.MOLAR_MASS_KG_PER_MOL["C"]) * rx
+                            stoichiometry = getattr(growth, "stoichiometry", None)
+                            if stoichiometry is not None:
+                                alkalinity_mol = stoichiometry.alkalinity_mol
+                            elif rx == 0.0:
+                                alkalinity_mol = 0.0
+                            else:
+                                raise DynamicError(
+                                    "PBR_STOICHIOMETRY_UNAVAILABLE",
+                                    "Card-derived alkalinity stoichiometry is unavailable for a growing unit.",
+                                    {"unit": item["tag"]},
+                                )
+                            rx_alk = alkalinity_mol * rx
                             net_dic = rx_dic + transfer_co2 + (dilution * (dic_inlet - state[_dic_slot(i, n)]) if qin > 0 else 0.0)
                             net_alk = rx_alk + (dilution * (alk_inlet - state[_alk_slot(i, n)]) if qin > 0 else 0.0)
                             result[_dic_slot(i, n)] = net_dic
                             result[_alk_slot(i, n)] = net_alk
 
                         # Accumulators are inventories in kg (spec 185), so a later volume change cannot rescale them.
-                        result[off:off + 7] = [net_x, net_n, net_o, rx * volume, -growth.nitrogen_quota * rx * volume,
+                        result[off:off + 7] = [net_x, net_n, net_o, rx * volume, growth_n * volume,
                                                transfer * volume, dT_dt]
                     # Boundary terms are inventory rates in kg/s. Fourth concentration is q*X,
                     # propagated independently through algebraic mixers/splitters.
@@ -2006,11 +2045,14 @@ def run(
         series = _result_series(snapshot, times_out, rows, units, controllers, controller_log, flow_log, topology,
                                 volume_rows, phase_rows, order_rows)
         manifest = _manifest(snapshot, started, event_log, controller_log, downstream)
+        carbon_findings: list[dict[str, Any]] = []
+        if is_carbon_state:
+            manifest["carbon_stoichiometry"], carbon_findings = _carbon_stoichiometry_evidence(scenario, units, growths)
         manifest["culture_loops"] = _culture_loops(topology, units, flows)
         if triggers:
             manifest["state_triggers"] = [trigger.summary() for trigger in triggers]
         manifest["hydraulics"] = flow_log
-        manifest["findings"] = hydraulic_findings
+        manifest["findings"] = [*hydraulic_findings, *carbon_findings]
         manifest["channels"] = _channel_units(series, controllers)
         manifest["diagnostics"]["roundoff_clips"] = roundoff_clips
         net_boundary = current[_slot(n):_slot(n, 3)]

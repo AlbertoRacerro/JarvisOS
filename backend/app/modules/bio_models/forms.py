@@ -7,13 +7,27 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import dataclass, field
 from typing import Any
 
 FORM_VERSION = "1.0.0"
+MOLAR_MASS_KG_PER_MOL = {"C": 0.012011, "N": 0.0140067}
 
 
 class FormRefusal(ValueError):
     """An input violates a form's declared domain."""
+
+
+@dataclass(frozen=True)
+class BiomassStoichiometry:
+    """Card-derived coefficients per kg total dry biomass."""
+
+    nitrogen_kg: float
+    oxygen_kg: float
+    carbon_fraction: float
+    carbon_mol: float
+    alkalinity_mol: float
+    balanced_stoichiometry: dict[str, Any] = field(default_factory=dict)
 
 
 def _finite(name: str, value: float) -> float:
@@ -209,6 +223,26 @@ def stoich_photoautotrophic(a: float, b: float, c: float, d: float, w_ash: float
     balances = {element: sum(signed.get(name, 0.0) * atom_counts[name].get(element, 0.0)
                              for name in signed) for element in elements}
     return {"coefficients_mol_per_C_mol": coefficients, "yields": yields, "elemental_residuals_mol": balances}
+
+
+def per_biomass_stoichiometry(
+    a: float, b: float, c: float, d: float, w_ash: float, n_source: str,
+) -> BiomassStoichiometry:
+    """Resolve the balanced card formula to per-kg biomass coefficients."""
+    balanced = stoich_photoautotrophic(a, b, c, d, w_ash, n_source)
+    total_g = (
+        12.011 + 1.008 * a + 15.999 * b + 14.007 * c + 30.974 * d
+    ) / (1.0 - w_ash)
+    carbon_fraction = 12.011 / total_g
+    nitrogen_sign = 1.0 if n_source == "HNO3" else -1.0
+    return BiomassStoichiometry(
+        nitrogen_kg=balanced["yields"]["N_consumed_kg_per_kg_total_dry"],
+        oxygen_kg=balanced["yields"]["O2_produced_kg_per_kg_total_dry"],
+        carbon_fraction=carbon_fraction,
+        carbon_mol=carbon_fraction / MOLAR_MASS_KG_PER_MOL["C"],
+        alkalinity_mol=(nitrogen_sign * c + d) / total_g * 1000.0,
+        balanced_stoichiometry=balanced,
+    )
 
 
 def _symbol(symbol: str, meaning: str, unit: str, valid_range: str) -> dict[str, str]:
