@@ -4,9 +4,21 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-CULTURE_FIELDS = ("X", "N", "O2")
+
+@dataclass(frozen=True)
+class CultureField:
+    name: str
+    unit: str
+    coupled: bool = False
+
+
+CULTURE_FIELD_DECLARATION = (
+    CultureField("X", "kg/m3", True),
+    CultureField("N", "kg/m3", True),
+    CultureField("O2", "kg/m3", True),
+)
+CULTURE_FIELDS = tuple(item.name for item in CULTURE_FIELD_DECLARATION)
 _UNIT_INTEGRALS = ("growth_X", "growth_N", "oxygen_transfer")
-_BOUNDARY_FIELDS = ("X", "N", "O2", "harvest_X")
 
 
 @dataclass(frozen=True)
@@ -14,12 +26,19 @@ class StateLayout:
     unit_count: int
     thermal_mode: str = "prescribed"
     carbon_mode: str = "off"
-    culture_fields: tuple[str, ...] = CULTURE_FIELDS
+    culture_fields: tuple[str | CultureField, ...] | None = None
+    field_records: tuple[CultureField, ...] = field(init=False)
     names: tuple[str, ...] = field(init=False)
     _positions: Mapping[str, int] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "culture_fields", tuple(self.culture_fields))
+        declared = CULTURE_FIELD_DECLARATION if self.culture_fields is None else self.culture_fields
+        records = tuple(
+            item if isinstance(item, CultureField) else CultureField(item, "kg/m3", item in CULTURE_FIELDS)
+            for item in declared
+        )
+        object.__setattr__(self, "field_records", records)
+        object.__setattr__(self, "culture_fields", tuple(item.name for item in records))
         if self.unit_count < 1 or self.thermal_mode not in {"prescribed", "state"} or self.carbon_mode not in {"off", "state"}:
             raise ValueError("Invalid dynamic state layout modes or unit count")
         if len(set(self.culture_fields)) != len(self.culture_fields) or not set(CULTURE_FIELDS) <= set(self.culture_fields):
@@ -27,7 +46,7 @@ class StateLayout:
         tail = "T" if self.thermal_mode == "state" else "harvest_X"
         names = [f"unit:{i}:{name}" for i in range(self.unit_count)
                  for name in (*self.culture_fields, *_UNIT_INTEGRALS, tail)]
-        names.extend(f"boundary:{name}" for name in _BOUNDARY_FIELDS)
+        names.extend(f"boundary:{name}" for name in (*self.culture_fields, "harvest_X"))
         if self.carbon_mode == "state":
             names.extend(f"unit:{i}:{name}" for i in range(self.unit_count) for name in ("dic", "alkalinity"))
         if len(set(names)) != len(names):
@@ -54,4 +73,4 @@ class StateLayout:
         return tuple(self.unit(index, name) for name in self.culture_fields)
 
     def boundary_culture(self) -> tuple[int, ...]:
-        return tuple(self.boundary(name) for name in CULTURE_FIELDS)
+        return tuple(self.boundary(name) for name in self.culture_fields)

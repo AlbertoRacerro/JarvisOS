@@ -446,7 +446,7 @@ export function chips(manifest: Manifest | null, run: Pick<DynRun, "status" | "e
   const worst = Math.max(0, ...Object.values(aggregate).map((entry) => entry.residual_rel));
   const tolerance = balanceTolerance(manifest);
   if (!Object.keys(aggregate).length) out.push({ id: "balance", label: "Balance", tone: "neutral", text: "Balance not available: the run recorded no aggregate balance." });
-  else out.push({ id: "balance", label: "Balance", tone: worst <= tolerance ? "ok" : "danger", text: `Aggregate residual ${fmtNum(worst)} relative against tolerance ${fmtNum(tolerance)}; ${manifest.balances?.asserted ? "asserted by the engine (action events present)" : "not asserted (no action events)"}.` });
+  else out.push({ id: "balance", label: "Balance", tone: worst <= tolerance ? "ok" : "danger", text: `Aggregate residual ${fmtNum(worst)} relative against tolerance ${fmtNum(tolerance)}; ${manifest.balances?.asserted ? "asserted by the engine" : "not asserted (result from an older engine)"}.` });
   const actionEvents = (manifest.event_log ?? []).filter((entry) => entry.type === "actions");
   const closed = actionEvents.filter((entry) => (entry.balance as { closed?: boolean } | undefined)?.closed !== false).length;
   out.push({ id: "events", label: "Event balances", tone: actionEvents.length === 0 ? "neutral" : closed === actionEvents.length ? "ok" : "danger", text: actionEvents.length ? `${closed} of ${actionEvents.length} action events closed their balance.` : "No action events." });

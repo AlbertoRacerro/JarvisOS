@@ -7,6 +7,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.modules.process_stack import dynamic_state_layout
+
 MAX_DURATION_S = 120 * 86400
 MAX_OUTPUT_POINTS = 20_000
 MAX_EVENTS = 1_000
@@ -59,7 +61,10 @@ class RefillAction(StrictModel):
     def one_amount(self) -> RefillAction:
         if (self.volume_m3 is None) == (self.to_volume_m3 is None):
             raise ValueError("refill requires exactly one of volume_m3 or to_volume_m3")
-        if set(self.medium) != {"N", "O2"} or any(value < 0 for value in self.medium.values()):
+        passive = {field.name for field in dynamic_state_layout.CULTURE_FIELD_DECLARATION if not field.coupled}
+        if not {"N", "O2"} <= set(self.medium) or not set(self.medium) <= {"N", "O2", *passive} or any(
+            value < 0 for value in self.medium.values()
+        ):
             raise ValueError("refill medium requires nonnegative N and O2 in kg/m3")
         return self
 
@@ -83,7 +88,10 @@ class InoculateAction(StrictModel):
 
     @model_validator(mode="after")
     def full_culture(self) -> InoculateAction:
-        if set(self.culture) != {"X", "N", "O2"} or any(value < 0 for value in self.culture.values()):
+        passive = {field.name for field in dynamic_state_layout.CULTURE_FIELD_DECLARATION if not field.coupled}
+        if not {"X", "N", "O2"} <= set(self.culture) or not set(self.culture) <= {"X", "N", "O2", *passive} or any(
+            value < 0 for value in self.culture.values()
+        ):
             raise ValueError("inoculate culture requires nonnegative X, N and O2 in kg/m3")
         return self
 
