@@ -219,6 +219,7 @@ def test_file_size_limit_counts_bytes(registry: dict[str, cr.RegistryRow]) -> No
 class _FakeProjection:
     def __init__(self, registry: dict[str, cr.RegistryRow]) -> None:
         self.registry = registry
+        self.spec_resolver = None
 
     def project(self, target_ref: str) -> dict[str, object]:
         return {
