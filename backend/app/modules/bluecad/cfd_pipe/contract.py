@@ -39,8 +39,8 @@ class Fluid(BaseModel):
     model_config = _STRICT
 
     name: str = Field(default="water_20C", pattern=r"^[A-Za-z0-9_.-]{1,64}$")
-    density_kg_m3: float = Field(default=998.2, gt=0, le=5000)
-    dynamic_viscosity_pa_s: float = Field(default=1.002e-3, gt=0, le=10)
+    density_kg_m3: float = Field(default=998.2, gt=0, le=5000, json_schema_extra={"unit": "kg/m³"})
+    dynamic_viscosity_pa_s: float = Field(default=1.002e-3, gt=0, le=10, json_schema_extra={"unit": "Pa·s"})
 
     @property
     def kinematic_viscosity_m2_s(self) -> float:
@@ -52,10 +52,10 @@ class Inlet(BaseModel):
 
     model_config = _STRICT
 
-    mean_velocity_m_s: float | None = Field(default=None, gt=0, le=50)
-    flow_rate_m3_s: float | None = Field(default=None, gt=0)
-    turbulence_intensity: float = Field(default=0.05, gt=0, le=0.3)
-    mixing_length_over_d: float = Field(default=0.07, gt=0, le=0.5)
+    mean_velocity_m_s: float | None = Field(default=None, gt=0, le=50, json_schema_extra={"unit": "m/s"})
+    flow_rate_m3_s: float | None = Field(default=None, gt=0, json_schema_extra={"unit": "m³/s"})
+    turbulence_intensity: float = Field(default=0.05, gt=0, le=0.3, json_schema_extra={"unit": "-"})
+    mixing_length_over_d: float = Field(default=0.07, gt=0, le=0.5, json_schema_extra={"unit": "-"})
 
     @model_validator(mode="after")
     def _exactly_one(self) -> Inlet:
@@ -73,9 +73,9 @@ class SolverControls(BaseModel):
 
     model_config = _STRICT
 
-    max_iterations: int = Field(default=20000, ge=10, le=200000)
-    residual_target: float = Field(default=1e-6, gt=0, lt=1e-2)
-    wall_time_limit_s: int = Field(default=1800, ge=60, le=172800)
+    max_iterations: int = Field(default=20000, ge=10, le=200000, json_schema_extra={"unit": "iterations"})
+    residual_target: float = Field(default=1e-6, gt=0, lt=1e-2, json_schema_extra={"unit": "-"})
+    wall_time_limit_s: int = Field(default=1800, ge=60, le=172800, json_schema_extra={"unit": "s"})
 
 
 class PipeStudyContract(BaseModel):
@@ -87,11 +87,11 @@ class PipeStudyContract(BaseModel):
     domain: FluidDomain
     fluid: Fluid = Fluid()
     inlet: Inlet
-    outlet_pressure_pa: float = 0.0
+    outlet_pressure_pa: float = Field(default=0.0, json_schema_extra={"unit": "Pa"})
     regime: Regime
     turbulence_model: TurbulenceModel | None = None
     wall_treatment: WallTreatment
-    mesh_level: int = Field(default=1, ge=-2, le=MAX_MESH_LEVEL)
+    mesh_level: int = Field(default=1, ge=-2, le=MAX_MESH_LEVEL, json_schema_extra={"unit": "level"})
     solver: SolverControls = SolverControls()
 
     @property

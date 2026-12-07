@@ -313,7 +313,14 @@ def _quality(workspace_id: str, component_id: str, record: dict[str, Any]) -> di
 def read_run(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
     path = _run_dir(workspace_id, component_id, run_id)
     record = _settled(path, _read(path))
-    return {**record, "live": record["state"] in ACTIVE_STATES, "quality": _quality(workspace_id, component_id, record)}
+    try:
+        typed = read_run_contract(workspace_id, component_id, run_id)
+    except CaseRunError:
+        typed = None  # an absent or unreadable contract never fails the run view
+    contract = typed.model_dump(mode="json") if typed else None
+    digests = {"contract_digest": contract_digest(typed)} if typed else {}
+    return {**record, **digests, "live": record["state"] in ACTIVE_STATES, "quality": _quality(workspace_id, component_id, record),
+            "contract": contract, "contract_available": contract is not None}
 
 
 def read_run_fields(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:

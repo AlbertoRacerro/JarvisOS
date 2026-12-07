@@ -14,6 +14,7 @@ from app.core.database import initialize_database
 from app.main import app
 from app.modules.bluecad.cfd_pipe import case_runs
 from app.modules.bluecad.cfd_pipe.case_execution import PipeCaseExecution
+from app.modules.bluecad.cfd_pipe.contract import contract_digest
 from app.modules.bluecad.cfd_pipe.mesh_execution import MeshExecution
 from app.modules.bluecad.cfd_pipe.residuals import IterationResiduals
 from app.modules.bluecad.cfd_pipe.solver_execution import SolverExecution
@@ -290,3 +291,35 @@ def test_processors_out_of_range_or_mistyped_are_rejected(monkeypatch, setup, va
     monkeypatch.setattr(case_runs, "execute_pipe_case", lambda *a, **k: _finished())
     assert _start(client, url, processors=value).status_code == 422
     assert client.get(url).json() == []
+
+
+def test_read_run_serves_its_own_contract_and_digest_after_the_template_changes(monkeypatch, setup) -> None:
+    client, url, project_id = setup
+    monkeypatch.setattr(case_runs, "execute_pipe_case", lambda *args, **kwargs: _finished())
+    base = url.rsplit("/cfd-runs", 1)[0].rsplit("/", 1)[0]
+    component_id = url.rsplit("/cfd-runs", 1)[0].rsplit("/", 1)[1]
+    run_a = _start(client, url).json()["run_id"]
+    _wait(client, f"{url}/{run_a}", {"finished"})
+    changed = turbulent(1e4, outlet_pressure_pa=1000.0, mesh_level=-2,
+                        solver={"max_iterations": 500, "residual_target": 1e-5, "wall_time_limit_s": 600})
+    assert _set(client, base, project_id, component_id, changed).status_code == 200  # mesh level -2 is accepted
+    run_b = _start(client, url).json()["run_id"]
+    _wait(client, f"{url}/{run_b}", {"finished"})
+    a, b = (client.get(f"{url}/{run}").json() for run in (run_a, run_b))
+    assert a["contract_available"] and a["contract"]["outlet_pressure_pa"] == 0.0 and a["contract"]["mesh_level"] == 1
+    assert b["contract"] == changed.model_dump(mode="json") and b["contract"]["mesh_level"] == -2
+    assert a["contract_digest"] != b["contract_digest"] and b["contract_digest"] == contract_digest(changed)
+    assert a["template_digest"] != b["template_digest"]
+
+
+def test_read_run_without_a_readable_contract_says_unavailable(monkeypatch, setup) -> None:
+    client, url, _ = setup
+    monkeypatch.setattr(case_runs, "execute_pipe_case", lambda *args, **kwargs: _finished())
+    run_id = _start(client, url).json()["run_id"]
+    _wait(client, f"{url}/{run_id}", {"finished"})
+    (next(p for p in case_runs._component_dir(_ws(client, url), url.split("/components/")[1].split("/")[0]).glob(
+        f"{run_id}/contract.json"))).unlink()
+    response = client.get(f"{url}/{run_id}")
+    assert response.status_code == 200
+    run = response.json()
+    assert run["contract"] is None and run["contract_available"] is False and run["state"] == "finished"

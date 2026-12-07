@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { designTarget } from "../app/designTargets";
-import { getComponentCfdRunEvents, listComponentCfdRuns, startComponentCfdRun, stopComponentCfdRun,
-  type CfdRun, type StudyTemplate } from "../api/designProject";
+import { getComponentCfdRun, getComponentCfdRunEvents, listComponentCfdRuns, startComponentCfdRun, stopComponentCfdRun,
+  type CfdRun, type PipeStudyContract, type StudyTemplate } from "../api/designProject";
 import "../components/process/SolverConsole.css";
 import { Empty } from "../components/design/DesignStatus";
 import { regimeLabel, runLabel } from "../components/design/designText";
@@ -25,6 +25,7 @@ export default function CfdRunsPanel({ projectId, versionId, componentId, templa
   const [view, setView] = useState<ConsoleState>(emptyConsole);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [detail, setDetail] = useState<CfdRun | null>(null);
   const cursor = useRef(0);
   const scope = `${projectId}/${versionId}/${componentId}`;
 
@@ -37,6 +38,16 @@ export default function CfdRunsPanel({ projectId, versionId, componentId, templa
 
   const selected = runs?.find((run) => run.run_id === selectedId) ?? null;
   const following = selected !== null && isActiveState(selected.state);
+
+  // The single-run read carries the exact contract and digests; refetch when the run settles.
+  const selectedState = selected?.state;
+  useEffect(() => {
+    setDetail(null);
+    if (!selectedId) return;
+    let active = true;
+    getComponentCfdRun(projectId, versionId, componentId, selectedId).then((run) => { if (active) setDetail(run); }, () => undefined);
+    return () => { active = false; };
+  }, [projectId, versionId, componentId, selectedId, selectedState]);
 
   // Replay the selected run's events from the start, then follow by cursor until the server reports a terminal state.
   useEffect(() => {
@@ -109,6 +120,7 @@ export default function CfdRunsPanel({ projectId, versionId, componentId, templa
         <thead><tr><th>Field</th><th>Iteration</th><th>Initial</th><th>Final</th></tr></thead>
         <tbody>{rows.map((row) => <tr key={row.field}><td>{row.field}</td><td>{row.iteration}</td><td>{fmt(row.initial)}</td><td>{fmt(row.final)}</td></tr>)}</tbody>
       </table> : following ? <p className="draft-hint">Waiting for the first solver iteration…</p> : null}
+      <RunContract run={detail?.run_id === selected.run_id ? detail : null} />
       <pre aria-label="CFD run log" tabIndex={0} style={{ maxHeight: "16rem", overflow: "auto", whiteSpace: "pre-wrap" }}>
         {view.lines.map((item) => `${item.stream === "stderr" ? "[err] " : ""}${item.line}`).join("\n") || (following ? "Waiting for output…" : "No log lines were recorded.")}
       </pre>
@@ -116,4 +128,28 @@ export default function CfdRunsPanel({ projectId, versionId, componentId, templa
       {selected.events_truncated ? <p className="draft-hint">The run log reached its size bound; later output was not kept.</p> : null}
     </section> : null}
   </section>;
+}
+
+const settingRows = (contract: PipeStudyContract): [string, string][] => {
+  const rows: [string, string][] = [];
+  const walk = (node: unknown, prefix: string) => {
+    if (node && typeof node === "object" && !Array.isArray(node)) {
+      for (const [key, item] of Object.entries(node)) if (!(prefix === "" && key === "domain")) walk(item, prefix ? `${prefix}.${key}` : key);
+    } else rows.push([prefix, node == null ? "none" : String(node)]);
+  };
+  walk(contract, "");
+  return rows;
+};
+
+/** Spec 455: the exact saved contract this run used, with its digests; a run without a readable contract says so. */
+function RunContract({ run }: { run: CfdRun | null }) {
+  if (!run) return null;
+  if (!run.contract) return <p className="draft-hint" role="status">Contract unavailable: this run has no readable saved contract.</p>;
+  return <details aria-label="Run settings" open>
+    <summary>Settings used by this run</summary>
+    <p className="draft-hint" title={`${run.template_digest ?? ""} ${run.contract_digest ?? ""}`}>
+      Template {run.template_digest ? shortDigest(run.template_digest) : "n/a"} · contract {run.contract_digest ? shortDigest(run.contract_digest) : "n/a"} ·
+      started from the saved template; the run records no per-setting author</p>
+    <dl className="design-project__fields">{settingRows(run.contract).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
+  </details>;
 }

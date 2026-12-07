@@ -868,6 +868,14 @@ def list_component_study_templates(project_id: str, version_id: str, component_i
             (component_id,)).fetchall()]
 
 
+@router.get("/{component_id}/cfd-study-contract-schema")
+def component_study_contract_schema(project_id: str, version_id: str, component_id: str) -> dict:
+    """JSON schema of the study contract (bounds and units); the editor renders its controls from it."""
+    with open_sqlite_connection() as connection:
+        _component(connection, project_id, version_id, component_id)
+    return PipeStudyContract.model_json_schema()
+
+
 def record_study_template(
     project_id: str, version_id: str, component_id: str, contract: PipeStudyContract, *,
     expected_revision: int, expected_active_version_id: str, actor: str,

@@ -1,0 +1,257 @@
+{
+ "$defs": {
+  "Fluid": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "default": "water_20C",
+     "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "density_kg_m3": {
+     "default": 998.2,
+     "exclusiveMinimum": 0,
+     "maximum": 5000,
+     "title": "Density Kg M3",
+     "type": "number",
+     "unit": "kg/m³"
+    },
+    "dynamic_viscosity_pa_s": {
+     "default": 0.001002,
+     "exclusiveMinimum": 0,
+     "maximum": 10,
+     "title": "Dynamic Viscosity Pa S",
+     "type": "number",
+     "unit": "Pa·s"
+    }
+   },
+   "title": "Fluid",
+   "type": "object"
+  },
+  "FluidDomain": {
+   "additionalProperties": false,
+   "description": "Straight circular fluid volume bounded by the tube bore.\n\n``geometry_digest`` is the canonical GeometrySpec ``spec_id``; any change to\nthe tube parameters changes it, which is what downstream obsolescence keys on.",
+   "properties": {
+    "domain_version": {
+     "const": "cfd_pipe_fluid_domain_v1",
+     "default": "cfd_pipe_fluid_domain_v1",
+     "title": "Domain Version",
+     "type": "string"
+    },
+    "geometry_digest": {
+     "pattern": "^[a-z0-9_]+:[0-9a-f]{64}$",
+     "title": "Geometry Digest",
+     "type": "string"
+    },
+    "source_part_id": {
+     "minLength": 1,
+     "title": "Source Part Id",
+     "type": "string"
+    },
+    "inner_diameter_m": {
+     "exclusiveMinimum": 0,
+     "title": "Inner Diameter M",
+     "type": "number"
+    },
+    "length_m": {
+     "exclusiveMinimum": 0,
+     "title": "Length M",
+     "type": "number"
+    },
+    "patches": {
+     "default": [
+      "inlet",
+      "outlet",
+      "wall"
+     ],
+     "items": {
+      "type": "string"
+     },
+     "title": "Patches",
+     "type": "array"
+    }
+   },
+   "required": [
+    "geometry_digest",
+    "source_part_id",
+    "inner_diameter_m",
+    "length_m"
+   ],
+   "title": "FluidDomain",
+   "type": "object"
+  },
+  "Inlet": {
+   "additionalProperties": false,
+   "description": "Exactly one of mean velocity or volumetric flow rate.",
+   "properties": {
+    "mean_velocity_m_s": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "maximum": 50,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Mean Velocity M S",
+     "unit": "m/s"
+    },
+    "flow_rate_m3_s": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Flow Rate M3 S",
+     "unit": "m³/s"
+    },
+    "turbulence_intensity": {
+     "default": 0.05,
+     "exclusiveMinimum": 0,
+     "maximum": 0.3,
+     "title": "Turbulence Intensity",
+     "type": "number",
+     "unit": "-"
+    },
+    "mixing_length_over_d": {
+     "default": 0.07,
+     "exclusiveMinimum": 0,
+     "maximum": 0.5,
+     "title": "Mixing Length Over D",
+     "type": "number",
+     "unit": "-"
+    }
+   },
+   "title": "Inlet",
+   "type": "object"
+  },
+  "SolverControls": {
+   "additionalProperties": false,
+   "description": "Iteration budget, convergence target and the solver's wall-clock bound.\n\nThe runner stops the solver at ``wall_time_limit_s`` and reports the run as\nfailed; a timed-out run is never measured or published.",
+   "properties": {
+    "max_iterations": {
+     "default": 20000,
+     "maximum": 200000,
+     "minimum": 10,
+     "title": "Max Iterations",
+     "type": "integer",
+     "unit": "iterations"
+    },
+    "residual_target": {
+     "default": 1e-06,
+     "exclusiveMaximum": 0.01,
+     "exclusiveMinimum": 0,
+     "title": "Residual Target",
+     "type": "number",
+     "unit": "-"
+    },
+    "wall_time_limit_s": {
+     "default": 1800,
+     "maximum": 172800,
+     "minimum": 60,
+     "title": "Wall Time Limit S",
+     "type": "integer",
+     "unit": "s"
+    }
+   },
+   "title": "SolverControls",
+   "type": "object"
+  }
+ },
+ "additionalProperties": false,
+ "description": "Steady incompressible flow through the bore of one smooth straight tube.",
+ "properties": {
+  "contract_version": {
+   "const": "cfd_pipe_study_v1",
+   "default": "cfd_pipe_study_v1",
+   "title": "Contract Version",
+   "type": "string"
+  },
+  "domain": {
+   "$ref": "#/$defs/FluidDomain"
+  },
+  "fluid": {
+   "$ref": "#/$defs/Fluid",
+   "default": {
+    "name": "water_20C",
+    "density_kg_m3": 998.2,
+    "dynamic_viscosity_pa_s": 0.001002
+   }
+  },
+  "inlet": {
+   "$ref": "#/$defs/Inlet"
+  },
+  "outlet_pressure_pa": {
+   "default": 0.0,
+   "title": "Outlet Pressure Pa",
+   "type": "number",
+   "unit": "Pa"
+  },
+  "regime": {
+   "enum": [
+    "laminar",
+    "turbulent_rans"
+   ],
+   "title": "Regime",
+   "type": "string"
+  },
+  "turbulence_model": {
+   "anyOf": [
+    {
+     "enum": [
+      "kOmegaSST",
+      "kEpsilon"
+     ],
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "title": "Turbulence Model"
+  },
+  "wall_treatment": {
+   "enum": [
+    "resolved",
+    "low_re_resolved",
+    "wall_function"
+   ],
+   "title": "Wall Treatment",
+   "type": "string"
+  },
+  "mesh_level": {
+   "default": 1,
+   "maximum": 4,
+   "minimum": -2,
+   "title": "Mesh Level",
+   "type": "integer",
+   "unit": "level"
+  },
+  "solver": {
+   "$ref": "#/$defs/SolverControls",
+   "default": {
+    "max_iterations": 20000,
+    "residual_target": 1e-06,
+    "wall_time_limit_s": 1800
+   }
+  }
+ },
+ "required": [
+  "domain",
+  "inlet",
+  "regime",
+  "wall_treatment"
+ ],
+ "title": "PipeStudyContract",
+ "type": "object"
+}

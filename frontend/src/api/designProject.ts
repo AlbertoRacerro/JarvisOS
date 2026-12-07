@@ -158,10 +158,11 @@ export type FluidDomain = {
 export type PipeStudyContract = {
   contract_version: "cfd_pipe_study_v1"; domain: FluidDomain;
   fluid: { name: string; density_kg_m3: number; dynamic_viscosity_pa_s: number };
-  inlet: { mean_velocity_m_s: number };
+  inlet: { mean_velocity_m_s?: number | null; flow_rate_m3_s?: number | null; turbulence_intensity: number; mixing_length_over_d: number };
   outlet_pressure_pa: number; regime: "laminar" | "turbulent_rans";
   turbulence_model: "kOmegaSST" | "kEpsilon" | null;
   wall_treatment: "resolved" | "low_re_resolved" | "wall_function"; mesh_level: number;
+  solver: { max_iterations: number; residual_target: number; wall_time_limit_s: number };
 };
 export type StudyTemplate = { regime: string; template_digest: string; updated_at: string; contract: Record<string, unknown> };
 export type CfdToolchainStatus = {
@@ -174,6 +175,15 @@ export const getComponentCfdToolchain = (projectId: string, versionId: string, c
   request<CfdToolchainStatus>(`${componentPath(projectId, versionId, componentId)}/cfd-toolchain`);
 export const getComponentFluidDomain = (projectId: string, versionId: string, componentId: string) =>
   request<FluidDomain>(`${componentPath(projectId, versionId, componentId)}/fluid-domain`);
+export type JsonSchema = {
+  type?: string; title?: string; unit?: string; default?: unknown; const?: unknown; enum?: string[]; pattern?: string;
+  minimum?: number; maximum?: number; exclusiveMinimum?: number; exclusiveMaximum?: number;
+  properties?: Record<string, JsonSchema>; anyOf?: JsonSchema[]; allOf?: JsonSchema[]; $ref?: string;
+  $defs?: Record<string, JsonSchema>;
+};
+/** JSON schema of the study contract (bounds, units, choices); the template editor renders its controls from it. */
+export const getComponentStudyContractSchema = (projectId: string, versionId: string, componentId: string) =>
+  request<JsonSchema>(`${componentPath(projectId, versionId, componentId)}/cfd-study-contract-schema`);
 export const listComponentStudyTemplates = (projectId: string, versionId: string, componentId: string) =>
   request<StudyTemplate[]>(`${componentPath(projectId, versionId, componentId)}/cfd-study-templates`);
 export const setComponentStudyTemplate = (projectId: string, versionId: string, component: DesignComponent, contract: PipeStudyContract) =>
@@ -191,6 +201,8 @@ export type CfdRun = {
   measurement?: CfdRunMeasurement;
   /** Server-derived reliability label of the run; absent on responses that predate it. */
   quality?: CfdRunQuality;
+  /** Spec 455: the exact contract this run was started with, and its digests; only the single-run read serves the contract. */
+  contract?: PipeStudyContract | null; contract_available?: boolean; contract_digest?: string; template_digest?: string;
 };
 export type CfdRunQuality = {
   label: "usable" | "usable_with_warnings" | "unchecked" | "not_usable"; reasons: string[];
