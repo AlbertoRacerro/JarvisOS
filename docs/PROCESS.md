@@ -97,8 +97,8 @@ Rules:
    row.
 6. **Every spec states what it removes or replaces** (template section); "nothing" needs a reason. A capability the user
    should use is not done until it is reachable from the right screen: an unconnected capability is a defect.
-7. **Closed specs leave the reading path.** The next reconciliation prunes `merged` and `cancelled` rows and their spec
-   files; git keeps the history.
+7. **Closed specs leave the reading path.** The next reconciliation prunes `merged` and `cancelled` rows. Their spec files
+   stay: nobody reads them at start-up and capability provenance (spec 403) still finds them.
 8. **Direction check.** A spec whose result the maintainer will see (interface, case results or method, product
    directive work) carries three plain Italian lines: what he will see at the end and where he will click. Before
    building it, send them as a `devctx.py note question` (it reaches Slack); build only after "sì procedi", and meanwhile
