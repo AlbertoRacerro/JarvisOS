@@ -461,6 +461,35 @@ def test_browser_unavailable_clean_status(monkeypatch) -> None:
     assert res["url"] == "https://example.com"
 
 
+def test_browser_default_runner_selected_without_injection(monkeypatch) -> None:
+    called = []
+
+    class FakeProxy:
+        port = 12345
+        ssrf_blocked = False
+
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+    def fake_default_runner(argv: list[str], timeout: float) -> tuple[int, str, str]:
+        called.append(argv)
+        return 0, "<html><body>Public document</body></html>", ""
+
+    monkeypatch.setattr(browser_page_tool, "find_chromium_binary", lambda: "chromium")
+    monkeypatch.setattr(browser_page_tool, "_default_subprocess_runner", fake_default_runner)
+    monkeypatch.setattr(browser_page_tool, "_ValidatingProxyServer", FakeProxy)
+    res = execute_browser_page_read("https://example.com", dns_resolver=_public_dns)
+    assert res["status"] == "succeeded"
+    assert len(called) == 1
+    assert called[0][-1] == "https://example.com"
+
+
 # ==============================================================================
 # Criterion 3: Hermes wiring, scoped grant, broker schema, research budget
 # ==============================================================================

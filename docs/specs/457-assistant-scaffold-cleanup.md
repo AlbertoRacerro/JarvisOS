@@ -23,7 +23,7 @@ Delete `backend/app/modules/agents/{base,registry}.py` and the entire `backend/a
 - `backend/app/modules/agents/hermes/patent_read_tool.py::_get_opener` supports the same per-call path.
 - `backend/app/modules/agents/hermes/paper_pdf_tool.py::_get_opener` supports the same per-call path; its DNS override is called by offline tests.
 - `backend/app/modules/agents/hermes/paper_pdf_tool.py::_build_pinned_opener` is the production fallback for the separate redirect-fetch path, which also reads `_DEFAULT_OPENER` directly today.
-- `backend/app/modules/agents/hermes/browser_page_tool.py::_get_runner` supports the per-call `runner` argument; its DNS override is called by offline tests.
+- `backend/app/modules/agents/hermes/browser_page_tool.py::execute_browser_page_read` supports the per-call `runner` argument; its DNS override is called by offline tests.
 
 ## Scope
 

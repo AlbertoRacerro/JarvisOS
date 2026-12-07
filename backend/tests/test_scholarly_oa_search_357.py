@@ -905,6 +905,17 @@ def test_paper_pdf_dns_rebinding_pinned_to_verified_global_ip(tmp_path: Any) -> 
     assert "Host: rebind.example.org" in req_text
 
 
+def test_paper_pdf_default_openers_deny_redirects_and_ambient_proxies(monkeypatch: pytest.MonkeyPatch) -> None:
+    from urllib.request import ProxyHandler
+
+    from app.modules.agents.hermes.paper_pdf_tool import _build_pinned_opener, _DenyRedirects, _get_opener
+
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:9999")
+    for opener in (_get_opener(), _build_pinned_opener("93.184.216.34", "example.org")):
+        assert any(isinstance(handler, _DenyRedirects) for handler in opener.handlers)
+        assert not any(isinstance(handler, ProxyHandler) for handler in opener.handlers)
+
+
 def test_paper_pdf_redirect_to_private_target_refused(tmp_path: Any) -> None:
     """SSRF Prevention: redirects to private/loopback/non-https targets are strictly refused."""
     target_file = tmp_path / "redirect_priv.pdf"

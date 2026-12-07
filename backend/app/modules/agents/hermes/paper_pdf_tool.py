@@ -156,26 +156,7 @@ class PinnedHTTPSHandler(HTTPSHandler):
         )
 
 
-_DEFAULT_OPENER: Any = None
 _DEFAULT_DNS_RESOLVER: Callable[[str], list[str]] | None = None
-
-
-def set_default_opener(opener: Any) -> None:
-    """Set process-wide default opener for paper PDF tool (e.g. for offline test stubs)."""
-    global _DEFAULT_OPENER
-    _DEFAULT_OPENER = opener
-
-
-@contextmanager
-def override_paper_pdf_opener(opener: Any):
-    """Context manager to temporarily override paper PDF opener."""
-    global _DEFAULT_OPENER
-    prev = _DEFAULT_OPENER
-    _DEFAULT_OPENER = opener
-    try:
-        yield
-    finally:
-        _DEFAULT_OPENER = prev
 
 
 def set_default_dns_resolver(resolver: Callable[[str], list[str]] | None) -> None:
@@ -199,8 +180,6 @@ def override_paper_pdf_dns_resolver(resolver: Callable[[str], list[str]] | None)
 def _get_opener(custom_opener: Any = None) -> Any:
     if custom_opener is not None:
         return custom_opener
-    if _DEFAULT_OPENER is not None:
-        return _DEFAULT_OPENER
     return build_opener(ProxyHandler({}), _DenyRedirects())
 
 
@@ -474,8 +453,6 @@ def download_pdf(
 
         if opener is not None:
             active_opener = opener
-        elif _DEFAULT_OPENER is not None:
-            active_opener = _DEFAULT_OPENER
         else:
             active_opener = _build_pinned_opener(
                 pinned_ip=pinned_ip,
