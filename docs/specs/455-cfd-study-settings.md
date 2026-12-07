@@ -39,16 +39,16 @@ checking or repeating a run with one changed setting.
 - `backend/app/modules/bluecad/cfd_pipe/contract.py::PipeStudyContract` (strict, frozen) holds `domain`, `fluid`, `inlet`,
   `outlet_pressure_pa`, `regime`, `turbulence_model`, `wall_treatment`, `mesh_level` (-2..4) and `solver`; its validator
   checks regime/model/wall compatibility, Reynolds range and development length.
-- `contract.py::Inlet` takes exactly one of `mean_velocity_m_s` (≤ 50) and `flow_rate_m3_s` (no upper bound), plus
-  `turbulence_intensity` and `mixing_length_over_d`; `contract.py::SolverControls` holds `max_iterations`,
-  `residual_target`, `wall_time_limit_s`; `contract.py::Fluid` holds `name`, density and viscosity.
+- `backend/app/modules/bluecad/cfd_pipe/contract.py::Inlet` takes exactly one of `mean_velocity_m_s` (≤ 50) and `flow_rate_m3_s` (no upper bound), plus
+  `turbulence_intensity` and `mixing_length_over_d`; `backend/app/modules/bluecad/cfd_pipe/contract.py::SolverControls` holds `max_iterations`,
+  `residual_target`, `wall_time_limit_s`; `backend/app/modules/bluecad/cfd_pipe/contract.py::Fluid` holds `name`, density and viscosity.
 - `frontend/src/api/designProject.ts::PipeStudyContract` is hand-written and lacks `solver`, `flow_rate_m3_s` and the
   inlet turbulence fields; it is not in `frontend/src/api/generated`.
 - `frontend/src/pages/studyTemplateForm.ts::formFromStudyContract` returns null for valid contracts with non-default
   solver, inlet, outlet or fluid-name values; `::buildStudyContract` writes a velocity inlet, zero outlet pressure and
   default solver settings and mirrors the backend Reynolds and entrance-length checks.
 - `backend/app/modules/bluecad/cfd_pipe/case_runs.py::read_run` (served by
-  `design_components.py::get_component_cfd_run`) returns the run record and quality; `::read_run_contract` reads the
+  `backend/app/modules/workspaces/design_components.py::get_component_cfd_run`) returns the run record and quality; `::read_run_contract` reads the
   run's immutable `contract.json` and raises `cfd_run_contract_missing` (404) when absent. `run.json` records
   `template_digest` but no actor.
 - `backend/app/modules/workspaces/design_components.py::record_study_template` stores one `updated_by` per template; the
