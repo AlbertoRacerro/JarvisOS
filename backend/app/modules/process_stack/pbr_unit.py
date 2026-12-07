@@ -762,10 +762,9 @@ def build_growth(params: dict[str, float], model: dict[str, Any], inlet: tuple[f
     if isinstance(biomass_stoichiometry, dict):
         biomass_stoichiometry = forms.BiomassStoichiometry(**biomass_stoichiometry)
     if not isinstance(biomass_stoichiometry, forms.BiomassStoichiometry):
-        formula_symbols = ("a", "b", "c", "d", "w_ash")
-        if all(symbol in values for symbol in formula_symbols):
+        if all(symbol in values for symbol in ("a", "b", "c", "d", "w_ash")):
             biomass_stoichiometry = forms.per_biomass_stoichiometry(
-                *(values[symbol] for symbol in formula_symbols), model["card"]["n_source"])
+                values["a"], values["b"], values["c"], values["d"], values["w_ash"], model["card"]["n_source"])
     light_saturation = values.get("K_I", values.get("I_opt", values.get("I_k", 100.0)))
     return Growth(
         mu_max_h=float(model["mu_max_h"]), light_saturation=light_saturation, extinction=values["k_X"],
