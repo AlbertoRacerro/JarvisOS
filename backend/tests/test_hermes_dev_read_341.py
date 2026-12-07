@@ -269,6 +269,75 @@ def test_op_recent_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     assert [item["pr_number"] for item in res["items"]] == [11, 10]
 
 
+def test_recent_work_and_plan_resolve_pruned_spec_titles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "repo"
+    specs_dir = repo / "docs" / "specs"
+    specs_dir.mkdir(parents=True)
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=Tester", "-c", "user.email=tester@example.invalid", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    (specs_dir / "STATUS.md").write_text(
+        "# Spec Registry\n\n## Registry\n\n| Spec | Status | Implementation PR | Name | Depends on | Description |\n"
+        "| --- | --- | --- | --- | --- | --- |\n",
+        encoding="utf-8",
+    )
+    (specs_dir / "456-closed-spec-titles.md").write_text(
+        "# Spec 456 — CLOSED-SPEC-TITLES-1\n",
+        encoding="utf-8",
+    )
+    (repo / "seed.txt").write_text("seed", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-q", "-m", "seed")
+    git("checkout", "-q", "-b", "impl/456-closed-spec-titles")
+    (repo / "change.txt").write_text("change", encoding="utf-8")
+    git("add", "change.txt")
+    git("commit", "-q", "-m", "implementation")
+    git("checkout", "-q", "main")
+    git(
+        "merge",
+        "-q",
+        "--no-ff",
+        "impl/456-closed-spec-titles",
+        "-m",
+        "Merge pull request #456 from owner/impl/456-closed-spec-titles",
+    )
+
+    control_dir = tmp_path / "control"
+    control_dir.mkdir()
+    (control_dir / "plan.json").write_text(
+        json.dumps({
+            "schema": "plan.v1",
+            "updated_at": "2026-12-07T00:00:00Z",
+            "goal": "Check the closed spec",
+            "steps": [{
+                "title": "Show its name",
+                "state": "next",
+                "note": None,
+                "specs": ["456"],
+            }],
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(relay_monitor, "relay_repo", lambda: repo)
+    monkeypatch.setattr(relay_monitor, "control_root", lambda: control_dir)
+
+    recent, _ = dispatch_dev_read_tool(_make_call({"op": "recent_work"}), "workspace-test", "err")
+    plan, _ = dispatch_dev_read_tool(_make_call({"op": "plan"}), "workspace-test", "err")
+    assert recent is not None and plan is not None
+    entry = recent["items"][0]["specs"][0]
+    plan_entry = plan["steps"][0]["specs"][0]
+    assert (entry["title"], entry["status"]) == ("Closed Spec Titles", "merged")
+    assert (plan_entry["title"], plan_entry["status"]) == ("Closed Spec Titles", "merged")
+
+
 # ---------------------------------------------------------------------------
 # Op 4: plan
 # ---------------------------------------------------------------------------

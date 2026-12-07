@@ -192,7 +192,8 @@ def _handle_recent_work(args: dict[str, Any], repo_root: Path) -> dict[str, Any]
                 check=False,
             )
             if proc.returncode == 0 and proc.stdout:
-                parsed_items, _ = control_room.recent_work_items(proc.stdout, registry)
+                resolver = control_room.spec_resolver_for_ref(repo_root)
+                parsed_items, _ = control_room.recent_work_items(proc.stdout, registry, resolver)
                 items = [dict(it) for it in parsed_items if isinstance(it, dict)]
         except Exception:
             pass
@@ -227,13 +228,21 @@ def _handle_plan(repo_root: Path) -> dict[str, Any]:
         try:
             raw = plan_path.read_bytes()[:control_room.PLAN_MAX_BYTES + 1]
             plan_text = raw.decode("utf-8", errors="replace")
-            res, warnings = control_room.plan_projection(plan_text, registry)
+            res, warnings = control_room.plan_projection(
+                plan_text,
+                registry,
+                control_room.spec_resolver_for_ref(repo_root),
+            )
             plan_data = dict(res)
         except Exception:
             plan_data = {"status": "invalid"}
             warnings = ["plan_invalid"]
     else:
-        res, warnings = control_room.plan_projection(None, registry)
+        res, warnings = control_room.plan_projection(
+            None,
+            registry,
+            control_room.spec_resolver_for_ref(repo_root),
+        )
         plan_data = dict(res)
 
     return {

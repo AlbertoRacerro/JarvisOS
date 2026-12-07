@@ -160,6 +160,12 @@ check(!/const \[error, setError\]/.test(workbench), "shared cross-operation erro
 check(!/api\.github\.com|github\.com\/api|localStorage|sessionStorage|child_process|powershell|cmd\.exe/i.test(workbench), "Coding surface crossed the browser authority boundary");
 check(!/fetch\(/.test(workbench), "Coding surface bypasses the shared API client");
 check(!/merge-base|rev-list|isAncestor|compareCommits|compare_commits/i.test(workbench), "browser appears to derive repository/runtime relation locally");
+check(!workbench.includes("Not in registry") && !workbench.includes("no registry state"), "closed specs still use registry-missing labels");
+includesAll(workbench, [
+  'humanize(status ?? "closed")',
+  'first?.title ?? "Closed spec"',
+  'dep.title ?? `Spec ${dep.spec_id}`'
+], "closed specs do not show resolved titles and a closed state");
 
 if (failures.length) {
   console.error("CODING-FRONTEND-INTEGRATION-1 deterministic acceptance failed:");

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -168,7 +169,7 @@ def test_upcoming_orders_by_authority_then_dependency_readiness_not_numeric_id()
     assert [e["spec_id"] for e in groups["planned_waiting"]] == ["050"]
     assert [e["spec_id"] for e in groups["blocked"]] == ["300"]
     waiting = groups["planned_waiting"][0]
-    assert waiting["dependencies"] == [{"spec_id": "010", "status": "ready"}]
+    assert waiting["dependencies"] == [{"spec_id": "010", "title": "Name", "status": "ready"}]
     assert waiting["dependencies_merged"] is False
 
 
@@ -320,6 +321,124 @@ def test_projection_rejects_unsafe_target_ref_without_running_git() -> None:
         assert cr.ControlRoomProjection(git=git).project(ref)["warnings"] == ["target_ref_invalid"]
 
 
+def test_pruned_specs_resolve_from_target_files_and_first_parent_impl_merges() -> None:
+    sha = "a" * 40
+    status = registry_text(
+        row("001", "merged", "REGISTERED-NAME-1"),
+        row("500", "planned", "QUEUE-ITEM-1", deps="456, 457"),
+    )
+    paths = [
+        "docs/specs/001-registered.md",
+        "docs/specs/456-closed-spec.md",
+        "docs/specs/457-docs-only.md",
+        "docs/specs/458-older-closed.md",
+        "docs/specs/459-bad-heading.md",
+        "docs/specs/080-form.md",
+        "docs/specs/100c-form.md",
+    ]
+    contents = {
+        "001": "# 001 — WRONG-TITLE-1\n",
+        "456": "# Spec 456 — CLOSED-SPEC-TITLES-1\n",
+        "457": "# 457: DOCS-ONLY-SPEC-1\n",
+        "458": "# 458 OLDER-CLOSED-SPEC-1\n",
+        "459": "# 459\n",
+        "080": "# Spec 080 — HEADING-FORM-ONE-1\n",
+        "100c": "# 100c HEADING-FORM-TWO-1\n",
+    }
+    recent_subjects = [
+        "Merge pull request #10 from owner/impl/456-closed-spec",
+        "Merge pull request #11 from owner/docs/457-docs-only",
+        "Merge pull request #12 from owner/impl/459-bad-heading",
+        "Merge pull request #13 from owner/impl/999-no-file",
+        "Merge pull request #14 from owner/impl/001-registered",
+    ]
+    merged_subjects = [
+        "Merge pull request #10 from owner/impl/456-closed-spec",
+        "Merge pull request #11 from owner/docs/457-docs-only",
+        "Merge pull request #14 from owner/impl/001-registered",
+        "Merge pull request #15 from owner/impl/080-heading-form",
+    ]
+    calls: list[tuple[str, ...]] = []
+
+    def git(args: tuple[str, ...], max_bytes: int) -> str:
+        calls.append(args)
+        if args[0] == "rev-parse":
+            return sha
+        if args[0] == "show" and args[1] == f"{sha}:docs/specs/STATUS.md":
+            return status
+        if args[0] == "show":
+            for spec_id, content in contents.items():
+                if args[1] == f"{sha}:docs/specs/{spec_id}-":
+                    raise AssertionError("show path must name the complete file")
+                if args[1].startswith(f"{sha}:docs/specs/{spec_id}-"):
+                    return content
+            raise cr.GitProbeError("git_command_failed")
+        if args[0] == "ls-tree":
+            return "\x00".join(paths) + "\x00"
+        if args[0] == "log" and "--format=%s" in args:
+            return "\n".join(merged_subjects)
+        if args[0] == "log":
+            return "\n".join(
+                f"{str(index + 1):040}\x002026-12-07T00:00:00Z\x00{subject}"
+                for index, subject in enumerate(recent_subjects)
+            )
+        raise AssertionError(args)
+
+    projection = cr.ControlRoomProjection(git=git)
+    result = projection.project("master")
+    items = {
+        spec["spec_id"]: spec
+        for item in result["recent_work"]["items"]
+        for spec in item["specs"]
+    }
+    assert (items["456"]["title"], items["456"]["status"]) == ("Closed Spec Titles", "merged")
+    assert (items["457"]["title"], items["457"]["status"]) == ("Docs Only Spec", "closed")
+    assert items["459"]["title"] is None and items["459"]["status"] is None
+    assert items["999"]["title"] is None and items["999"]["status"] is None
+    assert (items["001"]["title"], items["001"]["status"]) == ("Registered Name", "merged")
+    assert projection.spec_resolver is not None
+    assert projection.spec_resolver("458") == {
+        "spec_id": "458",
+        "name": "OLDER-CLOSED-SPEC-1",
+        "title": "Older Closed Spec",
+        "status": "closed",
+    }
+
+    queue = result["upcoming"]["planned_waiting"][0]
+    assert queue["dependencies"] == [
+        {"spec_id": "456", "title": "Closed Spec Titles", "status": "merged"},
+        {"spec_id": "457", "title": "Docs Only Spec", "status": "closed"},
+    ]
+    assert queue["dependencies_merged"] is False
+    assert "dependency_absent:500:456" not in result["warnings"]
+    assert "dependency_absent:500:457" in result["warnings"]
+
+    plan, warnings = cr.plan_projection(
+        json.dumps({
+            "schema": "plan.v1",
+            "goal": "Check spec titles",
+            "updated_at": "2026-12-07T00:00:00Z",
+            "steps": [{
+                "title": "Read both heading forms",
+                "state": "next",
+                "note": None,
+                "specs": ["080", "100c"],
+            }],
+        }),
+        projection.registry,
+        projection.spec_resolver,
+    )
+    assert warnings == []
+    assert [(entry["title"], entry["status"]) for entry in plan["steps"][0]["specs"]] == [
+        ("Heading Form One", "merged"),
+        ("Heading Form Two", "closed"),
+    ]
+    assert sum(args[0] == "ls-tree" for args in calls) == 1
+    assert sum(args[0] == "log" and "--format=%s" in args for args in calls) == 1
+    assert not any(args[0] == "show" and args[1].endswith("001-registered.md") for args in calls)
+    assert sum(args[0] == "show" for args in calls) == 7
+
+
 # --- squash-merge history (spec 335) -------------------------------------------
 
 
@@ -381,6 +500,7 @@ class _FakeProjection:
     def __init__(self, sha: str | None) -> None:
         self.sha = sha
         self.registry: dict[str, cr.RegistryRow] = {}
+        self.spec_resolver: cr.SpecFileResolver | None = None
 
     def project(self, target_ref: str) -> dict[str, object]:
         return {

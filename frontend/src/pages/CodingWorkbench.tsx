@@ -624,7 +624,7 @@ function controlRoomWarning(code: string): string {
   if (kind === "target_ref_unavailable") return `The local copy of the target branch could not be read (${humanize(detail)}). Recent work and Up next are unavailable.`;
   if (kind === "status_unavailable") return `STATUS.md could not be read at the target commit (${humanize(detail)}). Registry names and states are unavailable.`;
   if (kind === "recent_work_unavailable") return `Merge history could not be read (${humanize(detail)}).`;
-  if (kind === "dependency_absent") return `Spec ${detail} names a dependency that is not in the registry; its readiness is not claimed.`;
+  if (kind === "dependency_absent") return `Spec ${detail} is absent from STATUS.md; it remains waiting.`;
   if (kind.startsWith("status_")) return `A STATUS.md registry row was skipped because it is not exact (${humanize(code.replace(":", " "))}).`;
   return humanize(code);
 }
@@ -642,7 +642,7 @@ function specLabel(ids: readonly string[]): string {
 }
 
 function StateBadge({ status }: Readonly<{ status: string | null }>) {
-  return <span className="coding-state" data-state={status ?? "unknown"}>{status ? humanize(status) : "Not in registry"}</span>;
+  return <span className="coding-state" data-state={status ?? "closed"}>{humanize(status ?? "closed")}</span>;
 }
 
 const PLAN_STATE_LABEL: Record<ControlRoomPlanStep["state"], string> = { done: "Fatto", in_progress: "In corso", next: "Prossimo", later: "Dopo" };
@@ -658,7 +658,7 @@ function PlanPath({ plan }: Readonly<{ plan?: ControlRoomPlan }>) {
         <span className="coding-state" data-state={step.state}>{PLAN_STATE_LABEL[step.state]}</span>
         <span className="coding-plan-title">{step.title}</span>
         {step.note ? <span className="coding-plan-note">{step.note}</span> : null}
-        {step.specs.map((spec) => <span key={spec.spec_id} className="coding-plan-spec"><span className="coding-work-id">{spec.spec_id}</span><span>{spec.title ?? "non nel registro"}</span>{spec.status !== null ? <StateBadge status={spec.status} /> : null}</span>)}
+        {step.specs.map((spec) => <span key={spec.spec_id} className="coding-plan-spec"><span className="coding-work-id">{spec.spec_id}</span><span>{spec.title ?? "Closed spec"}</span><StateBadge status={spec.status} /></span>)}
       </li>)}
     </ol>
   </section>;
@@ -666,11 +666,11 @@ function PlanPath({ plan }: Readonly<{ plan?: ControlRoomPlan }>) {
 
 function RecentWorkRow({ item }: Readonly<{ item: ControlRoomRecentItem }>) {
   const first = item.specs[0];
-  const title = item.maintenance ? (item.branch ? item.branch.split("/").slice(1).join("/") || item.branch : item.subject) : first?.title ?? "Spec not in registry";
+  const title = item.maintenance ? (item.branch ? item.branch.split("/").slice(1).join("/") || item.branch : item.subject) : first?.title ?? "Closed spec";
   return <li><details className="coding-work-row">
     <summary><span className="coding-work-id">{item.maintenance ? "maintenance" : specLabel(item.spec_ids)}</span><span className="coding-work-title">{title}{item.specs.length > 1 ? <small> +{item.specs.length - 1} more</small> : null}</span><span className="coding-kind">{KIND_LABEL[item.kind] ?? humanize(item.kind)}</span>{item.maintenance ? <span className="coding-state" data-state="maintenance">Maintenance</span> : <StateBadge status={first?.status ?? null} />}<time dateTime={item.merged_at}>{shortDate(item.merged_at)}</time></summary>
     <dl className="coding-work-facts">
-      {item.specs.map((spec) => <Fragment key={spec.spec_id}><dt>Spec {spec.spec_id}</dt><dd>{spec.title ?? "Not in registry"} · {spec.status ? humanize(spec.status) : "no registry state"}{spec.name && spec.name !== spec.title ? <small> · {spec.name}</small> : null}</dd></Fragment>)}
+      {item.specs.map((spec) => <Fragment key={spec.spec_id}><dt>Spec {spec.spec_id}</dt><dd>{spec.title ?? "Closed spec"} · {humanize(spec.status ?? "closed")}{spec.name && spec.name !== spec.title ? <small> · {spec.name}</small> : null}</dd></Fragment>)}
       <dt>Pull request</dt><dd>{item.pr_number ? `#${item.pr_number}` : "Not derivable"}</dd>
       <dt>Branch</dt><dd>{item.branch ?? "Not derivable"}</dd>
       <dt>Merge commit</dt><dd><code>{item.sha}</code></dd>
@@ -681,13 +681,13 @@ function RecentWorkRow({ item }: Readonly<{ item: ControlRoomRecentItem }>) {
 
 function UpcomingRow({ item }: Readonly<{ item: ControlRoomUpcomingItem }>) {
   const waiting = item.dependencies.filter((dep) => dep.status !== "merged");
-  const readiness = !item.dependencies.length ? "No dependencies" : item.dependencies_merged ? "Dependencies merged" : `Waiting on ${waiting.map((dep) => `${dep.spec_id} (${dep.status ? humanize(dep.status) : "not in registry"})`).join(", ")}`;
+  const readiness = !item.dependencies.length ? "No dependencies" : item.dependencies_merged ? "Dependencies merged" : `Waiting on ${waiting.map((dep) => `${dep.title ?? `Spec ${dep.spec_id}`} (${humanize(dep.status ?? "closed")})`).join(", ")}`;
   return <li><details className="coding-work-row">
     <summary><span className="coding-work-id">{item.spec_id}</span><span className="coding-work-title">{item.title}</span><StateBadge status={item.status} /><span className={item.dependencies_merged ? "coding-deps is-ready" : "coding-deps"}>{readiness}</span></summary>
     <dl className="coding-work-facts">
       <dt>Registry name</dt><dd>{item.name}</dd>
       <dt>Description</dt><dd>{item.description || "No description"}</dd>
-      <dt>Depends on</dt><dd>{item.dependencies.length ? item.dependencies.map((dep) => `${dep.spec_id} · ${dep.status ? humanize(dep.status) : "not in registry"}`).join("; ") : "None"}</dd>
+      <dt>Depends on</dt><dd>{item.dependencies.length ? item.dependencies.map((dep) => `${dep.title ?? `Spec ${dep.spec_id}`} · ${humanize(dep.status ?? "closed")}`).join("; ") : "None"}</dd>
       {item.implementation_prs.length ? <><dt>Implementation PR</dt><dd>{item.implementation_prs.map((pr) => `#${pr}`).join(", ")}</dd></> : null}
     </dl>
   </details></li>;
