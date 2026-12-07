@@ -74,7 +74,7 @@ const summary = { spec: "216", acceptance: "3 real-browser walk", head, browser:
   study: { inner_diameter_m: INNER_D_M, length_m: LENGTH_M, regime: "laminar", plan: PLAN, wall_mm_first: WALL_FIRST, wall_mm_changed: WALL_CHANGED },
   appearances: {}, limits: [
     "The mesh level is chosen in the Studies template form; the Mesh node displays recorded mesh status, level and cell count after a run.",
-    "The study template form records the default solver bounds (20000 iterations, 1800 s wall), and the runner judges convergence only after simpleFoam ends (no early stop on residual target), so each template is re-saved through PUT cfd-study-templates with max_iterations=600 (as integrated_evidence.py does) right after the UI records it; the UI form has no control for it.",
+    "The iteration bound is set in the study template form (#study-solver-max-iterations, 600 in this walk; the default is 20000) and the default 1800 s wall bound is kept; the runner judges convergence only after simpleFoam ends (no early stop on residual target), so the lower bound keeps each run short.",
     "Seeding (project and Process draft with the PBR unit and tube parameters) uses public API routes; everything else is driven through the UI."] };
 
 try {
@@ -146,12 +146,11 @@ try {
       await form.getByLabel("Regime").selectOption("laminar");
       await form.locator("#study-velocity").fill(velocityFor(re));
       await form.locator("#study-mesh").fill(String(level));
+      await form.locator("#study-solver-max-iterations").fill("600");
       await page.getByText(new RegExp(`Re ${re}\\b`)).first().waitFor();
       await form.getByRole("button", { name: "Record laminar study template" }).click();
       await page.getByRole("button", { name: "Edit template" }).waitFor();
-      // The form always records the contract's default solver bounds (20000 iterations; the runner judges convergence only after the
-      // solver ends), which is hours of CPU per run. Re-save the same contract through the public route with the 600-iteration bound
-      // the integrated evidence harness uses, then remount the panel so the UI shows the saved template.
+      // Read the saved template back through the public route: the form sent the 600-iteration bound and this mesh level.
       const componentId = (await api(`/workspaces/${project.id}/design-versions/${project.id}/components`))[0].id;
       let saved;
       for (let i = 0; i < 60; i++) {
@@ -160,18 +159,7 @@ try {
         await delay(250);
       }
       assert(saved && saved.contract.mesh_level === level, "UI-recorded template did not reach the server");
-      const components = await api(`/workspaces/${project.id}/design-versions/${project.id}/components`);
-      const component = components[0];
-      assert(saved.contract.solver.max_iterations === 20000, `UI template no longer carries the default solver bounds: ${JSON.stringify(saved.contract.solver)}`);
-      await api(`${compBase(component.id)}/cfd-study-templates/laminar`, { method: "PUT", body: JSON.stringify({
-        contract: { ...saved.contract, solver: { max_iterations: 600, residual_target: 1e-6, wall_time_limit_s: 1800 } },
-        expected_revision: component.revision, expected_active_version_id: project.id }) });
-      // Reload so the page holds the component's new revision, then return to the component's CFD Studies node.
-      await page.reload({ waitUntil: "networkidle" });
-      await stages.getByRole("button", { name: "CFD" }).click();
-      await tree.getByRole("treeitem", { name: /^PBR1\b/ }).first().click();
-      await openStudies();
-      await page.getByRole("button", { name: "Edit template" }).waitFor();
+      assert(saved.contract.solver.max_iterations === 600, `saved template solver bound is not 600: ${JSON.stringify(saved.contract.solver)}`);
     };
     const setRanks = async () => { const input = runsPanel.getByLabel("MPI ranks"); await input.fill(ranks); await input.blur(); };
     const consoleRegion = () => page.getByRole("region", { name: "CFD run console" });
@@ -184,6 +172,31 @@ try {
     const apiRunFor = async (re, level, known) => {
       const list = await apiRuns();
       return list.find((run) => !known.has(run.run_id) && run.measurement?.mesh_level === level && Math.abs((run.measurement?.reynolds ?? 0) - re) < 1);
+    };
+    // Select a run in the runs panel and read its "Run settings": the mesh level and iteration bound it used, and the template
+    // digest it first showed, which must not change later.
+    const templateSeen = new Map();
+    const runSettings = async (runId, level) => {
+      const button = runsPanel.locator(`li[title='${runId}'] > button`);
+      const selected = (await button.getAttribute("aria-pressed")) === "true";
+      const detail = selected ? null : page.waitForResponse((response) => response.request().method() === "GET" && response.ok() && response.url().endsWith(`/cfd-runs/${runId}`));
+      await button.click();
+      if (detail) await detail;
+      const settings = page.locator("details[aria-label='Run settings']");
+      await settings.waitFor();
+      const text = await settings.innerText();
+      assert(text.includes("mesh_level") && text.includes("solver.max_iterations"), `Run settings lacks the setting keys: ${text.slice(0, 300)}`);
+      const value = async (key) => (await settings.locator("dt").filter({ hasText: new RegExp(`^${key.replace(/\./g, "\\.")}$`) })
+        .locator("xpath=following-sibling::dd[1]").innerText()).trim();
+      const meshLevel = await value("mesh_level");
+      const maxIterations = await value("solver.max_iterations");
+      assert(meshLevel === String(level), `run ${runId.slice(0, 8)} shows mesh_level ${meshLevel}, expected ${level}`);
+      assert(maxIterations === "600", `run ${runId.slice(0, 8)} shows solver.max_iterations ${maxIterations}, expected 600`);
+      const template = (await settings.locator("p").first().innerText()).match(/Template \S+/)?.[0];
+      assert(template, `Run settings shows no template digest: ${text.slice(0, 300)}`);
+      if (templateSeen.has(runId)) assert(templateSeen.get(runId) === template, `run ${runId.slice(0, 8)} template changed from ${templateSeen.get(runId)} to ${template}`);
+      else templateSeen.set(runId, template);
+      return { run_id: runId.slice(0, 8), mesh_level: Number(meshLevel), max_iterations: Number(maxIterations), template };
     };
 
     const phases = [{ name: "first", wall: WALL_FIRST }, { name: "after_geometry_change", wall: WALL_CHANGED }];
@@ -273,6 +286,7 @@ try {
           ids["100/1"] = run.run_id;
           return { run_id: run.run_id, dp_per_l_pa_m: run.measurement.pressure_gradient_pa_m, cells: run.measurement.cells };
         });
+        await step("first_settings_run_re100_level1", () => runSettings(ids["100/1"], 1));
       }
       const remaining = phase.name === "first" ? PLAN.slice(1) : PLAN;
       for (const item of remaining) {
@@ -288,6 +302,7 @@ try {
           if (item.re === 100 && item.level === 0 || item.re === 100 && item.level === 2) await shot(`run-finished-re${item.re}-level${item.level}-console`, consoleRegion());
           return { run_id: run.run_id, dp_per_l_pa_m: run.measurement.pressure_gradient_pa_m, cells: run.measurement.cells };
         });
+        await step(`${tag}_settings_run_re${item.re}_level${item.level}`, () => runSettings(ids[`${item.re}/${item.level}`], item.level));
       }
       record.runs[tag] = ids;
       await step(`${tag}_fields_in_viewport`, async () => {
@@ -366,6 +381,7 @@ try {
         await stages.getByRole("button", { name: "CFD" }).click();
         await openStudies();
         await page.getByRole("region", { name: "CFD study templates" }).getByText("10 mm", { exact: true }).waitFor();
+        await step("first_run_settings_after_geometry_change", () => runSettings(ids["100/1"], 1));
       } else {
         publishedIds = ids;
       }
