@@ -13,7 +13,6 @@ provider-neutral execution behavior.
 from __future__ import annotations
 
 import json
-import os
 import re
 import sqlite3
 import time
@@ -131,14 +130,6 @@ _TASK_KIND_TO_AI_TASK_TYPE: dict[str, AITaskType] = {
 }
 
 
-def _local_model(default: str, *env_names: str) -> str:
-    for env_name in env_names:
-        configured = os.getenv(env_name)
-        if configured:
-            return configured
-    return default
-
-
 def _default_bindings() -> dict[str, ProviderBinding]:
     """Load default route bindings from the provider registry config."""
     from app.modules.ai.provider_registry import registry_bindings
@@ -195,12 +186,6 @@ def resolve_binding(
     return binding, RoutingDecision(
         provider_id=binding.provider_id, model_id=binding.model_id, decision_reason=f"bound:{route_class}"
     )
-
-
-def _scaleway_ready() -> bool:
-    from app.modules.secrets.storage import get_effective_scaleway_api_key
-
-    return get_effective_scaleway_api_key().key_present
 
 
 def _ai_task_type_for(task_kind: str) -> AITaskType:

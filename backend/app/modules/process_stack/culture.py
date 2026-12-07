@@ -222,18 +222,6 @@ def _on_material_cycle(document: dict[str, Any], unit_id: str) -> bool:
     return len(group) > 1 or any(a == b == unit_id for a, b, _ in edges)
 
 
-def _reachable(graph: dict[str, set[str]], start: str, goal: str) -> bool:
-    pending, seen = [start], set()
-    while pending:
-        item = pending.pop()
-        if item == goal:
-            return True
-        if item not in seen:
-            seen.add(item)
-            pending.extend(graph.get(item, ()))
-    return False
-
-
 def _density(result: dict[str, Any]) -> float | None:
     reported = result.get("reported") or result
     phases = reported.get("phases", []) if isinstance(reported, dict) else []

@@ -246,16 +246,6 @@ def decompose(vectors: np.ndarray, axis_azimuth: float) -> tuple[np.ndarray, np.
     return a, c, np.arctan2(horizontal, up)
 
 
-def source_geometry(elevation: np.ndarray, azimuth: np.ndarray,
-                    axis_azimuth: float) -> tuple[np.ndarray, np.ndarray]:
-    """Return cos(gamma), in-plane psi from source/axis angles (radians, azimuth from north)."""
-    el, az = _sun_inputs(elevation, azimuth)
-    if not math.isfinite(axis_azimuth):
-        raise OpticsError("OPTICS_INPUT_INVALID", "Axis azimuth must be finite in radians.")
-    _, cosine, psi = decompose(sun_unit_vector(el, az), axis_azimuth)
-    return cosine, psi
-
-
 def lit_gaps(centres: np.ndarray, diameter: float, psi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Unshadowed intervals of every tube for in-plane source directions ``psi`` (shape (M,)).
 
