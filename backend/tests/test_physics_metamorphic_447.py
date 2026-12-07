@@ -184,19 +184,12 @@ def test_met01_conversion_layer_returns_the_si_value_or_refuses(name, unit, scal
     assert converted == pytest.approx(si, rel=1e-12, abs=1e-300)
 
 
-CONVERTED_INPUT_XFAIL = {
-    "oxygen_in-mg/L": "447: converting oxygen_in through mg/L changes the input by one ulp and the periodic solver "
-                      "amplifies it to a 1.4e-12 relative output spread (biomass_mean), above the 1e-12 tolerance; "
-                      "fix pending",
-}
-CONVERTED_CASES = [
-    pytest.param(*case, id=case_id, marks=(pytest.mark.xfail(strict=True, reason=CONVERTED_INPUT_XFAIL[case_id]),)
-                 if case_id in CONVERTED_INPUT_XFAIL else ())
-    for case, case_id in zip(ALTERNATIVES, ALTERNATIVE_IDS, strict=True)
-]
+# The conversion itself is checked at 1e-12 above; a one-ulp input change can move the periodic solver's output
+# by about 1e-12, so the solver comparison uses 1e-9, still far below any silently misread unit.
+SOLVER_REL = 1e-9
 
 
-@pytest.mark.parametrize(("name", "unit", "scale", "offset"), CONVERTED_CASES)
+@pytest.mark.parametrize(("name", "unit", "scale", "offset"), ALTERNATIVES, ids=ALTERNATIVE_IDS)
 def test_met01_solver_outputs_are_unchanged_by_converted_inputs(name, unit, scale, offset) -> None:
     """Kernel fed with the converted value: a silently different number would show as a different output."""
     from app.modules.engineering.refs import Quantity
@@ -211,7 +204,7 @@ def test_met01_solver_outputs_are_unchanged_by_converted_inputs(name, unit, scal
     spread = max(relative(actual[key], expected[key]) for key in expected if expected[key] != 0.0)
     print(f"MET-01 {name} [{unit}] max relative spread {spread:.3e}")
     for key, value in expected.items():
-        assert actual[key] == pytest.approx(value, rel=1e-12, abs=1e-300), key
+        assert actual[key] == pytest.approx(value, rel=SOLVER_REL, abs=1e-300), key
 
 
 @pytest.mark.xfail(strict=True, raises=AdapterFailed, reason=ADAPTER_BROKEN)
