@@ -598,6 +598,17 @@ def test_paper_search_denies_http_redirects() -> None:
     assert handler.redirect_request(req, MagicMock(), 302, "msg", {}, "http://example.com") is None
 
 
+def test_paper_search_default_opener_denies_redirects_and_ambient_proxies(monkeypatch: pytest.MonkeyPatch) -> None:
+    from urllib.request import ProxyHandler
+
+    from app.modules.agents.hermes.paper_search_tool import _get_opener
+
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:9999")
+    handlers = _get_opener().handlers
+    assert any(isinstance(handler, _DenyRedirects) for handler in handlers)
+    assert not any(isinstance(handler, ProxyHandler) for handler in handlers)
+
+
 def test_paper_search_refuses_oversized_response() -> None:
     """Acceptance criterion 4: fails closed on oversized responses (>512 KB)."""
     oversized = b"x" * (MAX_RESPONSE_BYTES + 500)

@@ -375,6 +375,17 @@ def test_deny_redirects_handler() -> None:
     assert handler.redirect_request(req, MagicMock(), 302, "Found", {}, "https://example.com") is None
 
 
+def test_patent_default_opener_denies_redirects_and_ambient_proxies(monkeypatch: pytest.MonkeyPatch) -> None:
+    from urllib.request import ProxyHandler
+
+    from app.modules.agents.hermes.patent_read_tool import _get_opener
+
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:9999")
+    handlers = _get_opener().handlers
+    assert any(isinstance(handler, _DenyRedirects) for handler in handlers)
+    assert not any(isinstance(handler, ProxyHandler) for handler in handlers)
+
+
 def test_oversized_response_blocked() -> None:
     """Acceptance criterion 2: oversized response (> 512 KB) fails closed."""
     url = f"{GOOGLE_PATENTS_BASE_URL}/EP5120000A1/en"

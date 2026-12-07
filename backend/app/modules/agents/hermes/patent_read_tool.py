@@ -14,7 +14,6 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Iterable
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -60,32 +59,9 @@ class _DenyRedirects(HTTPRedirectHandler):
         return None
 
 
-_DEFAULT_OPENER: Any = None
-
-
-def set_default_opener(opener: Any) -> None:
-    """Set process-wide default opener for patent lookup (e.g. for offline test stubs)."""
-    global _DEFAULT_OPENER
-    _DEFAULT_OPENER = opener
-
-
-@contextmanager
-def override_patent_read_opener(opener: Any):
-    """Context manager to temporarily override patent lookup opener."""
-    global _DEFAULT_OPENER
-    prev = _DEFAULT_OPENER
-    _DEFAULT_OPENER = opener
-    try:
-        yield
-    finally:
-        _DEFAULT_OPENER = prev
-
-
 def _get_opener(custom_opener: Any = None) -> Any:
     if custom_opener is not None:
         return custom_opener
-    if _DEFAULT_OPENER is not None:
-        return _DEFAULT_OPENER
     return build_opener(ProxyHandler({}), _DenyRedirects())
 
 

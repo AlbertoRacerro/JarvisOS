@@ -1,2 +1,0 @@
-"""Tool registry module boundary."""
-

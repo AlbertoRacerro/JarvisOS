@@ -520,7 +520,6 @@ def _default_dns_resolver(hostname: str) -> list[str]:
 
 
 _DEFAULT_DNS_RESOLVER: Callable[[str], list[str]] | None = None
-_DEFAULT_RUNNER: Callable[[list[str], float], tuple[int, str, str]] | None = None
 
 
 def set_default_dns_resolver(resolver: Callable[[str], list[str]] | None) -> None:
@@ -547,34 +546,6 @@ def _get_dns_resolver(custom_resolver: Callable[[str], list[str]] | None = None)
     if _DEFAULT_DNS_RESOLVER is not None:
         return _DEFAULT_DNS_RESOLVER
     return _default_dns_resolver
-
-
-def set_default_runner(runner: Callable[[list[str], float], tuple[int, str, str]] | None) -> None:
-    """Set process-wide Chromium runner for tests."""
-    global _DEFAULT_RUNNER
-    _DEFAULT_RUNNER = runner
-
-
-@contextmanager
-def override_browser_runner(runner: Callable[[list[str], float], tuple[int, str, str]]):
-    """Context manager for temporary runner override in unit tests."""
-    global _DEFAULT_RUNNER
-    prev = _DEFAULT_RUNNER
-    _DEFAULT_RUNNER = runner
-    try:
-        yield
-    finally:
-        _DEFAULT_RUNNER = prev
-
-
-def _get_runner(
-    custom_runner: Callable[[list[str], float], tuple[int, str, str]] | None = None
-) -> Callable[[list[str], float], tuple[int, str, str]] | None:
-    if custom_runner is not None:
-        return custom_runner
-    if _DEFAULT_RUNNER is not None:
-        return _DEFAULT_RUNNER
-    return None
 
 
 def _default_subprocess_runner(argv: list[str], timeout: float) -> tuple[int, str, str]:
@@ -847,7 +818,7 @@ def execute_browser_page_read(
                     return {"error": "egress_blocked_private_content", "status": "error"}
 
     # 6. Locate Chromium binary or runner
-    active_runner = _get_runner(runner)
+    active_runner = runner
     chromium_bin: str | None = None
     run_func: Callable[[list[str], float], tuple[int, str, str]]
     if active_runner is None:
