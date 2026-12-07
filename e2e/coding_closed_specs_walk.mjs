@@ -25,7 +25,7 @@ await mkdir(join(relayRepo, ".agent-relay", "devctx"), { recursive: true });
 await mkdir(join(dataRoot, "host"), { recursive: true, mode: 0o700 });
 const plan = { schema: "plan.v1", updated_at: new Date().toISOString(), goal: "Verificare gli stati delle specifiche chiuse",
   steps: [{ title: "Controllare una specifica chiusa", state: "done", specs: ["446"] }] };
-await writeFile(join(controlDir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
+await writeFile(join(continuity, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
 const env = { ...process.env, PYTHONPATH: backend, JARVISOS_DATA_ROOT: dataRoot, JARVIS_CONTROL_DIR: controlDir,
   RELAY_CONTINUITY_DIR: continuity, JARVIS_RELAY_REPO: relayRepo, XDG_STATE_HOME: join(dataRoot, "host"), LOCALAPPDATA: join(dataRoot, "host") };
 for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "JARVISOS_GITHUB_READ_TOKEN"]) delete env[key];
@@ -69,8 +69,11 @@ try {
   await page.getByRole("navigation", { name: "Coding destinations" }).getByRole("link", { name: "Runtime", exact: true }).click();
   const recent = page.getByRole("region", { name: "Recent work" }); await recent.locator(".coding-work-row").first().waitFor();
   for (const f of fixtures.slice(0, 2)) {
-    const row = recent.locator("summary").filter({ has: recent.locator(".coding-work-id", { hasText: new RegExp(`^${f.id}$`) }) });
-    assert(await row.count() === 1 && (await row.innerText()).includes(f.title) && (await row.locator(".coding-state").innerText()) === "Merged", `recent work missing ${f.id} title/Merged`);
+    const row = recent.locator("summary").filter({ hasText: f.title });
+    const rowCount = await row.count();
+    const rowState = rowCount === 1 ? await row.locator(".coding-state").innerText() : "";
+    const rowId = rowCount === 1 ? await row.locator(".coding-work-id").innerText() : "";
+    assert(rowCount === 1 && rowId === f.id && rowState === "Merged", `recent work missing ${f.id} title/Merged: count=${rowCount}, id=${rowId}, state=${rowState}`);
     summary.assertions.push({ surface: "recent_work", id: f.id, title: f.title, state: "Merged", pass: true });
   }
   await recent.scrollIntoViewIfNeeded(); await shot("coding-runtime-recent-work");
