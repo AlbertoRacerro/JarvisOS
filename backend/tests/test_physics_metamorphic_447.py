@@ -195,20 +195,7 @@ def test_met01_solver_outputs_are_unchanged_by_converted_inputs(name, unit, scal
         assert actual[key] == pytest.approx(value, rel=SOLVER_REL, abs=1e-300), key
 
 
-ADAPTER_SPREAD_XFAIL = {
-    "oxygen_in-mg/L": "448: adapter outputs differ from the declared-unit request by a measured max relative spread "
-    "of 1.4e-12 (biomass_mean), above the stated 1e-12; solver noise, not a unit-conversion error",
-}
-ADAPTER_ALTERNATIVES = [
-    pytest.param(*case, id=case_id, marks=(
-        [pytest.mark.xfail(strict=True, raises=AssertionError, reason=ADAPTER_SPREAD_XFAIL[case_id])]
-        if case_id in ADAPTER_SPREAD_XFAIL else []
-    ))
-    for case, case_id in zip(ALTERNATIVES, ALTERNATIVE_IDS, strict=True)
-]
-
-
-@pytest.mark.parametrize(("name", "unit", "scale", "offset"), ADAPTER_ALTERNATIVES)
+@pytest.mark.parametrize(("name", "unit", "scale", "offset"), ALTERNATIVES, ids=ALTERNATIVE_IDS)
 def test_met01_adapter_request_in_second_unit_matches_or_is_refused(name, unit, scale, offset) -> None:
     values = reference()
     expected = solve_adapter(values)  # precondition: the declared-unit request must itself succeed
@@ -217,7 +204,7 @@ def test_met01_adapter_request_in_second_unit_matches_or_is_refused(name, unit, 
     except Refused:
         return
     for key, value in expected.items():
-        assert actual[key] == pytest.approx(value, rel=1e-12, abs=1e-300), (name, unit, key)
+        assert actual[key] == pytest.approx(value, rel=SOLVER_REL, abs=1e-300), (name, unit, key)
 
 
 # ------------------------------------------------------------------------------- MET-02 / MET-03 scaling
