@@ -7,6 +7,8 @@ tell you. How work is organised (specs, PRs, roles, supervisor): `docs/PROCESS.m
 ## Setup and commands
 
 Work on Linux (WSL2 Ubuntu on the maintainer's machine, Ubuntu in CI), in your own git worktree.
+Never check out, switch or reset the canonical checkout the maintainer's app runs from; read fresh code there with
+`git show` or `git grep` at the remote master ref.
 
 ```bash
 python3 -m venv backend/.venv && backend/.venv/bin/pip install -r backend/requirements.txt -r backend/requirements-dev.txt
