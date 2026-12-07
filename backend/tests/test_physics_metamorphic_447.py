@@ -307,7 +307,8 @@ def dp_section_hydraulics() -> float:
 
 
 def loop_params() -> dict[str, float]:
-    return {**{name: reference()[name] for name in pbr_unit.PARAMETERS}, "tube_count": 1.0}
+    params = {name: reference()[name] for name in pbr_unit.PARAMETERS}
+    return {**params, "tube_count": 1.0, "pump_efficiency": params["pump_efficiency"] / 100.0}  # fraction, as _parameters returns
 
 
 def dp_pbr_unit_hydraulics() -> float:
@@ -406,7 +407,7 @@ def test_bal11_steady_unit_pumping_power_is_dp_times_q_over_eta(path) -> None:
 
 
 def test_bal11_pbr_unit_hydraulics_pumping_power_is_dp_times_q_over_eta() -> None:
-    params = {**loop_params(), "tube_count": 4.0, "pump_efficiency": 55.0, "baffle_friction_multiplier": 1.5}
+    params = {**loop_params(), "tube_count": 4.0, "pump_efficiency": 0.55, "baffle_friction_multiplier": 1.5}
     result = pbr_unit.hydraulics(params)
     flow_m3_s = params["liquid_velocity"] * params["tube_count"] * math.pi * params["tube_inner_diameter"] ** 2 / 4.0
     assert result["pumping_power"] >= result["pressure_drop"] * flow_m3_s
