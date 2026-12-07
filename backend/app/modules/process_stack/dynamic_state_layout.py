@@ -26,13 +26,14 @@ class StateLayout:
     unit_count: int
     thermal_mode: str = "prescribed"
     carbon_mode: str = "off"
-    culture_fields: tuple[str | CultureField, ...] | None = None
+    declared_fields: tuple[str | CultureField, ...] | None = field(default=None, repr=False, compare=False)
+    culture_fields: tuple[str, ...] = field(init=False)
     field_records: tuple[CultureField, ...] = field(init=False)
     names: tuple[str, ...] = field(init=False)
     _positions: Mapping[str, int] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        declared = CULTURE_FIELD_DECLARATION if self.culture_fields is None else self.culture_fields
+        declared = CULTURE_FIELD_DECLARATION if self.declared_fields is None else self.declared_fields
         records = tuple(
             item if isinstance(item, CultureField) else CultureField(item, "kg/m3", item in CULTURE_FIELDS)
             for item in declared
