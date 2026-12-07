@@ -1,6 +1,6 @@
 # 454 — PROCESS-PROFILES-SERVER-1
 
-Status: draft
+Status: ready
 Depends on: none
 
 ## Goal
