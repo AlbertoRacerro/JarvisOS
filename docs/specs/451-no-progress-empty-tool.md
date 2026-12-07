@@ -1,6 +1,6 @@
 # 451 — Count repeated empty or failed tool calls as no progress
 
-Status: in_review
+Status: merged
 Depends on: 433, 446
 
 ## Goal

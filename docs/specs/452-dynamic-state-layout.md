@@ -1,6 +1,6 @@
 # 452 — Named state layout for the dynamic Process engine
 
-Status: ready
+Status: merged
 Depends on: 450
 
 ## Goal

@@ -1,6 +1,6 @@
 # 450 — One card stoichiometry for the steady unit and the dynamic engine
 
-Status: in_review
+Status: merged
 Depends on: 449
 
 ## Goal
