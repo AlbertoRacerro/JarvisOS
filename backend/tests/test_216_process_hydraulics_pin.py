@@ -41,7 +41,7 @@ def water(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _params(velocity: float = 0.5) -> dict[str, float]:
     return {"temperature_mean": 298.15, "liquid_velocity": velocity, "tube_inner_diameter": DIAMETER, "tube_length": 100.0,
-            "tube_count": 10.0, "baffle_friction_multiplier": 1.5, "pump_efficiency": 60.0}
+            "tube_count": 10.0, "baffle_friction_multiplier": 1.5, "pump_efficiency": 0.6}
 
 
 def _published() -> tuple[str, Any, str, str]:

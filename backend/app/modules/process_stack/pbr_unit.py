@@ -43,6 +43,7 @@ from app.modules.photobioreactor.pbr_core import (
     nitrogen_factor,
     synthetic_day_inputs,
 )
+from app.modules.process_kernel.units import SECONDS_PER_HOUR, normalize_magnitude
 from app.modules.process_stack.dynamics import OdeSolution, integrate_ode
 
 if TYPE_CHECKING:  # pragma: no cover - imported lazily to keep the 168 runtime import one-directional
@@ -697,6 +698,9 @@ def _parameters(unit: dict[str, Any]) -> dict[str, float]:
     if bad:
         raise PbrFailure("PBR_PARAMETER_INVALID", f"Photobioreactor inputs are outside their domain: {', '.join(bad)}. "
                          "Correct them in the inspector.", {"fields": bad})
+    values["pump_efficiency"] = normalize_magnitude(
+        values["pump_efficiency"], source_unit="percent", target_unit="1",
+        physical_dimension="dimensionless", semantic_basis=None)
     return values
 
 
@@ -757,9 +761,9 @@ def build_growth(params: dict[str, float], model: dict[str, Any], inlet: tuple[f
         loss_form=model["card"]["factors"]["loss"], loss_parameters=resolved["loss_parameters"],
         light_form=resolved["light_form"], light_parameters=resolved["light_parameters"],
         diameter=params["tube_inner_diameter"], peak_par=params["peak_par"],
-        photoperiod_h=params["photoperiod"] / 3600.0, diffuse_fraction=params["diffuse_fraction"],
+        photoperiod_h=params["photoperiod"] / SECONDS_PER_HOUR, diffuse_fraction=params["diffuse_fraction"],
         temperature_mean=params["temperature_mean"], temperature_amplitude=params["temperature_amplitude"],
-        kla_h=3600.0 * params["oxygen_kla"], oxygen_saturation=params["oxygen_saturation"],
+        kla_h=SECONDS_PER_HOUR * params["oxygen_kla"], oxygen_saturation=params["oxygen_saturation"],
         dilution_h=dilution_h, inlet=inlet)
 
 
@@ -852,7 +856,7 @@ def hydraulics(params: dict[str, float], deadline_s: float = 30.0, pin: dict[str
     outputs = {item.name: item.value.value for item in pipe.outputs}
     pressure_drop = outputs["pressure_drop"] * params["baffle_friction_multiplier"]
     area = math.pi * params["tube_inner_diameter"] ** 2 / 4.0
-    power = pressure_drop * params["liquid_velocity"] * area * params["tube_count"] / (params["pump_efficiency"] / 100.0)
+    power = pressure_drop * params["liquid_velocity"] * area * params["tube_count"] / params["pump_efficiency"]
     return {"reynolds_number": outputs["reynolds_number"], "pressure_drop": pressure_drop, "pumping_power": power,
             "regime": "laminar" if outputs["reynolds_number"] < 2040 else "turbulent"}
 
@@ -872,7 +876,7 @@ def _cfd_hydraulics(params: dict[str, float], props: dict[str, float], pin: dict
     if verdict.status != "refused" and verdict.pressure_gradient_pa_m is not None:
         pressure_drop = verdict.pressure_gradient_pa_m * params["tube_length"] * params["baffle_friction_multiplier"]
         area = math.pi * params["tube_inner_diameter"] ** 2 / 4.0
-        power = pressure_drop * params["liquid_velocity"] * area * params["tube_count"] / (params["pump_efficiency"] / 100.0)
+        power = pressure_drop * params["liquid_velocity"] * area * params["tube_count"] / params["pump_efficiency"]
     return {"reynolds_number": reynolds, "pressure_drop": pressure_drop, "pumping_power": power,
             "regime": verdict.regime or "unclassified", "cfd": {
                 "fidelity": CFD_FIDELITY, "studio_version_id": pin["studio_version_id"],
@@ -969,7 +973,7 @@ def evaluate_pbr(unit: dict[str, Any], inlet: dict[str, Any], context: JarvisUni
     volume = params["tube_count"] * math.pi * params["tube_inner_diameter"] ** 2 * params["tube_length"] / 4.0
     q_m3_s = flow / density
     dilution_s = q_m3_s / volume
-    dilution_h = 3600.0 * dilution_s
+    dilution_h = SECONDS_PER_HOUR * dilution_s
     hrt_d = 1.0 / dilution_s / 86400.0
     circulation = params["liquid_velocity"] * params["tube_count"] * math.pi * params["tube_inner_diameter"] ** 2 / 4.0
     growth = build_growth(params, model, culture_inlet, dilution_h)
@@ -984,9 +988,9 @@ def evaluate_pbr(unit: dict[str, Any], inlet: dict[str, Any], context: JarvisUni
     x_mean, n_mean, o_mean, r_mean, transfer_mean = (final[index] / 24.0 for index in range(3, 8))
     x_in, n_in, o_in = culture_inlet
     q, y_o2 = growth.nitrogen_quota, growth.oxygen_yield
-    generation = {"biomass": volume * r_mean / 3600.0,
-                  "nitrogen": -q * volume * r_mean / 3600.0,
-                  "oxygen": volume * (y_o2 * r_mean - transfer_mean) / 3600.0}
+    generation = {"biomass": volume * r_mean / SECONDS_PER_HOUR,
+                  "nitrogen": -q * volume * r_mean / SECONDS_PER_HOUR,
+                  "oxygen": volume * (y_o2 * r_mean - transfer_mean) / SECONDS_PER_HOUR}
     allowance = {name: volume * (abs(residual) + ALLOWANCE_FLOOR) / 86400.0
                  for name, residual in zip(("biomass", "nitrogen", "oxygen"), orbit.residuals, strict=True)}
     outlet = copy.deepcopy(inlet)
@@ -1003,8 +1007,8 @@ def evaluate_pbr(unit: dict[str, Any], inlet: dict[str, Any], context: JarvisUni
         "dilution_h": _quantity(dilution_h, "1/h", "Dilution rate D (process-inlet basis)"),
         "hrt_d": _quantity(hrt_d, "d", "Hydraulic residence time (process-inlet basis)"),
         "volume_m3": _quantity(volume, "m³", "Liquid volume"),
-        "volumetric_flow_m3_h": _quantity(3600.0 * q_m3_s, "m³/h", "Volumetric flow Q (process-inlet basis)"),
-        "circulation_flow_m3_h": _quantity(3600.0 * circulation, "m³/h", "Internal circulation flow"),
+        "volumetric_flow_m3_h": _quantity(SECONDS_PER_HOUR * q_m3_s, "m³/h", "Volumetric flow Q (process-inlet basis)"),
+        "circulation_flow_m3_h": _quantity(SECONDS_PER_HOUR * circulation, "m³/h", "Internal circulation flow"),
         "pass_transit_time_s": _quantity(params["tube_length"] / params["liquid_velocity"], "s",
                                           "Internal circulation pass transit time"),
         "circulation_to_throughflow_ratio": _quantity(circulation / q_m3_s, "1",

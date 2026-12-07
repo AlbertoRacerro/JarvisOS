@@ -12,6 +12,7 @@ from .canonical import canonical_json_bytes, canonical_sha256
 from .errors import ProcessKernelError
 
 SEMANTIC_UNIT_REGISTRY_VERSION: Final = "process_semantic_units_v1"
+SECONDS_PER_HOUR: Final = 3600.0
 
 
 @dataclass(frozen=True, slots=True)
