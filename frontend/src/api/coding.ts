@@ -51,7 +51,7 @@ export type ControlRoomUpcomingItem = Readonly<{
   name: string;
   title: string;
   description: string;
-  dependencies: Readonly<{ spec_id: string; status: string | null }>[];
+  dependencies: Readonly<{ spec_id: string; title: string | null; status: string | null }>[];
   dependencies_merged: boolean;
   implementation_prs: number[];
 }>;

@@ -36,6 +36,10 @@ _AUTHORIZED_ORDER = ("in_review", "in_progress", "ready")
 _SPEC_TOKEN = r"[0-9]{3}[a-z]?"
 _SPEC_ID_RE = re.compile(rf"^{_SPEC_TOKEN}$", re.ASCII)
 _DEP_RE = re.compile(rf"\b({_SPEC_TOKEN})\b", re.ASCII)
+_SPEC_HEADING_RE = re.compile(
+    rf"^#\s+(?:Spec\s+)?({_SPEC_TOKEN})(?:(?:\s*[—–-]\s*|\s*:\s*|\s+)(.+))?$",
+    re.ASCII | re.IGNORECASE,
+)
 _PR_RE = re.compile(r"/pull/([1-9][0-9]*)")
 _TARGET_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]+)*$", re.ASCII)
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.ASCII)
@@ -73,6 +77,7 @@ _ACRONYMS = frozenset(
 _PROPER_WORDS = {"BLUECAD": "BlueCAD", "DEVCTX": "devctx"}
 
 GitRunner = Callable[[tuple[str, ...], int], str]
+SpecEntryResolver = Callable[[str], dict[str, object] | None]
 
 
 class GitProbeError(RuntimeError):
@@ -121,6 +126,45 @@ def short_title(name: str) -> str:
         ]
         words.append(" ".join(rendered) + (":" if colon else ""))
     return " ".join(words) or name
+
+
+def spec_heading_name(text: str, spec_id: str) -> str | None:
+    """Return the heading name only when its first line names this exact spec id."""
+    if not _SPEC_ID_RE.fullmatch(spec_id):
+        return None
+    first_line = text.splitlines()[0] if text else ""
+    match = _SPEC_HEADING_RE.fullmatch(first_line.strip())
+    if match is None or match.group(1).lower() != spec_id:
+        return None
+    name = match.group(2)
+    if not name or not name.strip():
+        return None
+    return name.strip()
+
+
+def spec_heading_title(text: str, spec_id: str) -> str | None:
+    name = spec_heading_name(text, spec_id)
+    return short_title(name) if name is not None else None
+
+
+def worktree_spec_title(specs_dir: Path, spec_id: str) -> str | None:
+    """Read the unique matching spec file in the working tree, without following escapes."""
+    if not _SPEC_ID_RE.fullmatch(spec_id):
+        return None
+    try:
+        candidates = sorted(specs_dir.glob(f"{spec_id}-*.md"))
+    except OSError:
+        return None
+    if len(candidates) != 1:
+        return None
+    try:
+        resolved_dir = specs_dir.resolve()
+        resolved_file = candidates[0].resolve()
+        if not resolved_file.is_relative_to(resolved_dir) or not resolved_file.is_file():
+            return None
+        return spec_heading_title(resolved_file.read_text(encoding="utf-8"), spec_id)
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def short_description(description: str) -> str:
@@ -203,6 +247,110 @@ def branch_spec_ids(branch: str) -> list[str]:
     return list(dict.fromkeys(tokens))
 
 
+class SpecFileResolver:
+    """Resolve missing registry entries from spec files and target-ref merge history."""
+
+    def __init__(self, git: GitRunner, target_sha: str) -> None:
+        self._git = git
+        self._target_sha = target_sha
+        self._spec_paths: dict[str, list[str]] | None = None
+        self._paths_attempted = False
+        self._merged_ids: set[str] | None = None
+        self._merged_lookup_failed = False
+        self._entries: dict[str, dict[str, object] | None] = {}
+
+    def _paths(self) -> dict[str, list[str]] | None:
+        if self._paths_attempted:
+            return self._spec_paths
+        self._paths_attempted = True
+        try:
+            output = self._git(
+                ("ls-tree", "--name-only", "-r", "-z", self._target_sha, "--", "docs/specs"),
+                rt.MAX_PROBE_OUTPUT_BYTES,
+            )
+        except GitProbeError:
+            return None
+        paths: dict[str, list[str]] = {}
+        for path in output.split("\x00"):
+            if not path.startswith("docs/specs/") or not path.endswith(".md"):
+                continue
+            name = path.removeprefix("docs/specs/")
+            spec_id, separator, _ = name.partition("-")
+            if separator and _SPEC_ID_RE.fullmatch(spec_id):
+                paths.setdefault(spec_id, []).append(path)
+        self._spec_paths = paths
+        return paths
+
+    def _merged_spec_ids(self) -> set[str] | None:
+        if self._merged_ids is not None:
+            return self._merged_ids
+        if self._merged_lookup_failed:
+            return None
+        try:
+            output = self._git(
+                (
+                    "log",
+                    "--first-parent",
+                    "--merges",
+                    "--max-count=5000",
+                    "--format=%s",
+                    self._target_sha,
+                ),
+                rt.MAX_PROBE_OUTPUT_BYTES,
+            )
+        except GitProbeError:
+            self._merged_lookup_failed = True
+            return None
+        merged: set[str] = set()
+        for subject in output.splitlines():
+            parsed = parse_merge_subject(subject)
+            if parsed["kind"] == "implementation":
+                spec_ids = parsed["spec_ids"]
+                assert isinstance(spec_ids, list)
+                merged.update(spec_ids)
+        self._merged_ids = merged
+        return merged
+
+    def __call__(self, spec_id: str) -> dict[str, object] | None:
+        if spec_id in self._entries:
+            return self._entries[spec_id]
+        result: dict[str, object] | None = None
+        if _SPEC_ID_RE.fullmatch(spec_id):
+            paths = self._paths()
+            matches = paths.get(spec_id, []) if paths is not None else []
+            if len(matches) == 1:
+                try:
+                    text = self._git(
+                        ("show", f"{self._target_sha}:{matches[0]}"),
+                        rt.MAX_PROBE_OUTPUT_BYTES,
+                    )
+                except GitProbeError:
+                    text = ""
+                name = spec_heading_name(text, spec_id)
+                merged_ids = self._merged_spec_ids() if name is not None else None
+                if name is not None and merged_ids is not None:
+                    result = {
+                        "spec_id": spec_id,
+                        "name": name,
+                        "title": short_title(name),
+                        "status": "merged" if spec_id in merged_ids else "closed",
+                    }
+        self._entries[spec_id] = result
+        return result
+
+
+def spec_resolver_for_ref(root: Path, ref: str = "HEAD") -> SpecFileResolver | None:
+    """Create a memoized spec resolver for a local commit ref, or fail closed."""
+    git = _default_git(root.resolve())
+    try:
+        sha = git(("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"), 4096).strip()
+    except GitProbeError:
+        return None
+    if not _SHA_RE.fullmatch(sha):
+        return None
+    return SpecFileResolver(git, sha)
+
+
 def _subject_spec_ids(subject: str) -> list[str]:
     """Spec tokens written after the word ``spec``/``specs``, in order, deduplicated."""
     tokens: list[str] = []
@@ -246,17 +394,30 @@ def parse_merge_subject(subject: str) -> dict[str, object]:
     }
 
 
-def _registry_entry(spec_id: str, registry: dict[str, RegistryRow]) -> dict[str, object]:
+def _registry_entry(
+    spec_id: str,
+    registry: dict[str, RegistryRow],
+    resolver: SpecEntryResolver | None = None,
+) -> dict[str, object]:
     row = registry.get(spec_id)
-    return {
+    entry: dict[str, object] = {
         "spec_id": spec_id,
         "name": row.name if row else None,
         "title": short_title(row.name) if row else None,
         "status": row.status if row else None,
     }
+    if row is None and resolver is not None:
+        fallback = resolver(spec_id)
+        if fallback is not None:
+            entry.update(fallback)
+    return entry
 
 
-def plan_projection(text: str | None, registry: dict[str, RegistryRow]) -> tuple[dict[str, object], list[str]]:
+def plan_projection(
+    text: str | None,
+    registry: dict[str, RegistryRow],
+    resolver: SpecEntryResolver | None = None,
+) -> tuple[dict[str, object], list[str]]:
     """The coordinator's plan (spec 336) joined to the registry: absent, invalid or available.
 
     ``None`` means the plan file does not exist. Any shape or limit violation makes the plan
@@ -305,13 +466,17 @@ def plan_projection(text: str | None, registry: dict[str, RegistryRow]) -> tuple
                 "title": title,
                 "state": state,
                 "note": note,
-                "specs": [_registry_entry(spec_id, registry) for spec_id in specs],
+                "specs": [_registry_entry(spec_id, registry, resolver) for spec_id in specs],
             }
         )
     return {"status": "available", "goal": goal, "updated_at": updated_at, "steps": projected_steps}, []
 
 
-def recent_work_items(log_text: str, registry: dict[str, RegistryRow]) -> tuple[list[dict[str, object]], list[str]]:
+def recent_work_items(
+    log_text: str,
+    registry: dict[str, RegistryRow],
+    resolver: SpecEntryResolver | None = None,
+) -> tuple[list[dict[str, object]], list[str]]:
     items: list[dict[str, object]] = []
     warnings: list[str] = []
     for line in log_text.splitlines():
@@ -334,7 +499,7 @@ def recent_work_items(log_text: str, registry: dict[str, RegistryRow]) -> tuple[
                 "subject": subject[:200],
                 **parsed,
                 "maintenance": not spec_ids,
-                "specs": [_registry_entry(spec_id, registry) for spec_id in spec_ids],
+                "specs": [_registry_entry(spec_id, registry, resolver) for spec_id in spec_ids],
             }
         )
         if len(items) >= RECENT_WORK_LIMIT:
@@ -342,7 +507,10 @@ def recent_work_items(log_text: str, registry: dict[str, RegistryRow]) -> tuple[
     return items, warnings
 
 
-def upcoming_queue(registry: dict[str, RegistryRow]) -> tuple[dict[str, list[dict[str, object]]], list[str]]:
+def upcoming_queue(
+    registry: dict[str, RegistryRow],
+    resolver: SpecEntryResolver | None = None,
+) -> tuple[dict[str, list[dict[str, object]]], list[str]]:
     """Order open rows by authority, then dependency readiness; registry order inside a group."""
     warnings: list[str] = []
     groups: dict[str, list[dict[str, object]]] = {
@@ -358,9 +526,12 @@ def upcoming_queue(registry: dict[str, RegistryRow]) -> tuple[dict[str, list[dic
         dependencies = []
         for dep in row.depends_on:
             dep_row = registry.get(dep)
-            if dep_row is None:
+            fallback = resolver(dep) if dep_row is None and resolver is not None else None
+            dep_status = dep_row.status if dep_row else fallback.get("status") if fallback else None
+            dep_title = short_title(dep_row.name) if dep_row else fallback.get("title") if fallback else None
+            if dep_row is None and dep_status != "merged":
                 warnings.append(f"dependency_absent:{row.spec_id}:{dep}")
-            dependencies.append({"spec_id": dep, "status": dep_row.status if dep_row else None})
+            dependencies.append({"spec_id": dep, "title": dep_title, "status": dep_status})
         deps_merged = all(dep["status"] == "merged" for dep in dependencies)
         entry = {
             "spec_id": row.spec_id,
@@ -409,10 +580,12 @@ class ControlRoomProjection:
         self._git = git or _default_git((root or rt.trusted_repository_root()).resolve())
         # The registry parsed by the last project() call, for joins at the same ref (spec 336).
         self.registry: dict[str, RegistryRow] = {}
+        self.spec_resolver: SpecFileResolver | None = None
 
     def project(self, target_ref: str) -> dict[str, object]:
         warnings: list[str] = []
         self.registry = {}
+        self.spec_resolver = None
         git_ref = f"refs/remotes/origin/{target_ref}"
         source: dict[str, object] = {"git_ref": git_ref, "sha": None, "status_path": STATUS_PATH}
         recent: dict[str, object] = {"status": "unavailable", "limit": RECENT_WORK_LIMIT, "items": []}
@@ -442,6 +615,8 @@ class ControlRoomProjection:
             warnings.append("target_ref_unavailable:malformed_sha")
             return result
         source["sha"] = sha
+        resolver = SpecFileResolver(self._git, sha)
+        self.spec_resolver = resolver
 
         registry: dict[str, RegistryRow] = {}
         try:
@@ -453,7 +628,7 @@ class ControlRoomProjection:
             self.registry = registry
             warnings.extend(registry_warnings)
             if registry:
-                groups, queue_warnings = upcoming_queue(registry)
+                groups, queue_warnings = upcoming_queue(registry, resolver)
                 upcoming.update(groups)
                 upcoming["status"] = "available"
                 warnings.extend(queue_warnings)
@@ -473,7 +648,7 @@ class ControlRoomProjection:
         except GitProbeError as exc:
             warnings.append(f"recent_work_unavailable:{exc.code}")
         else:
-            items, item_warnings = recent_work_items(log_text, registry)
+            items, item_warnings = recent_work_items(log_text, registry, resolver)
             recent["items"] = items
             recent["status"] = "available"
             warnings.extend(dict.fromkeys(item_warnings))
