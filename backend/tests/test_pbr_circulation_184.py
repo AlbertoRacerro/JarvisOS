@@ -61,6 +61,32 @@ def test_pbr_reports_independent_circulation_quantities_and_process_inlet_labels
     assert pbr_adapter._OUTPUTS["circulation_to_throughflow_ratio"] == "1"
 
 
+@pytest.mark.parametrize(("source", "expected"), [(None, "NH3"), ("HNO3", "HNO3")])
+def test_legacy_and_explicit_nitrogen_source_in_growth_and_result(source, expected, monkeypatch):
+    from app.modules.bio_models import forms
+
+    model = _model()
+    model["parameters"].update({"a": 1.8, "b": 0.5, "c": 0.2, "d": 0.01, "w_ash": 0.05})
+    if source is None:
+        del model["card"]["n_source"]
+    else:
+        model["card"]["n_source"] = source
+    monkeypatch.setattr(pbr_unit, "_resolve", lambda _workspace, _pin: model)
+    params = {key: value["si"] for key, value in _pbr()["params"].items()}
+    growth = pbr_unit.build_growth(params, model, (0.0, 0.05, 0.008), 0.0)
+    expected_stoich = forms.per_biomass_stoichiometry(1.8, 0.5, 0.2, 0.01, 0.05, expected)
+    assert growth.oxygen_yield == pytest.approx(expected_stoich.oxygen_kg)
+    assert growth.nitrogen_quota == pytest.approx(expected_stoich.nitrogen_kg)
+
+    inlet = {"mass_flow_kg_s": 0.001, "temperature_K": 298.15, "vapor_fraction": 0.0,
+             "culture": {"biomass": 0.0, "nitrogen": 0.00005, "oxygen": 0.000008}}
+    result = pbr_unit.evaluate_pbr(
+        _pbr(), inlet, JarvisUnitContext(1000.0, time.monotonic() + 30.0, {}, workspace_id="ws")
+    ).result
+    assert result["model_pin"]["n_source"] == expected
+    assert any(f"N source assumed: {expected};" in caveat for caveat in result["caveats"])
+
+
 def _recycle_document(*, loop: bool, back_fraction: float = 0.9) -> dict[str, Any]:
     objects: dict[str, dict[str, Any]] = {
         "pbr": {"id": "pbr", "kind": "unit", **_pbr()},

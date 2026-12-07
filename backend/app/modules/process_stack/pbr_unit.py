@@ -764,7 +764,7 @@ def build_growth(params: dict[str, float], model: dict[str, Any], inlet: tuple[f
     if not isinstance(biomass_stoichiometry, forms.BiomassStoichiometry):
         if all(symbol in values for symbol in ("a", "b", "c", "d", "w_ash")):
             biomass_stoichiometry = forms.per_biomass_stoichiometry(
-                values["a"], values["b"], values["c"], values["d"], values["w_ash"], model["card"]["n_source"])
+                values["a"], values["b"], values["c"], values["d"], values["w_ash"], model["card"].get("n_source", "NH3"))
     light_saturation = values.get("K_I", values.get("I_opt", values.get("I_k", 100.0)))
     return Growth(
         mu_max_h=float(model["mu_max_h"]), light_saturation=light_saturation, extinction=values["k_X"],
@@ -1097,7 +1097,8 @@ def evaluate_pbr(unit: dict[str, Any], inlet: dict[str, Any], context: JarvisUni
                                  "Process throughflow exceeds internal circulation."))
     card, parameter_set = model["card"], model["set"]
     caveats = list(CAVEATS)
-    caveats.append(f"N source assumed: {card['n_source']}; inlet N speciation unverified; O₂ yield depends on this "
+    n_source = card.get("n_source", "NH3")
+    caveats.append(f"N source assumed: {n_source}; inlet N speciation unverified; O₂ yield depends on this "
                    "assumption.")
     if str(card["factors"].get("optics", "")).startswith("optics.slab_"):
         caveats.append("Card optics replaced by unit geometry (cylinder).")
@@ -1116,7 +1117,7 @@ def evaluate_pbr(unit: dict[str, Any], inlet: dict[str, Any], context: JarvisUni
                       "card_digest": pin["card_digest"], "set_id": parameter_set["id"],
                       "set_name": parameter_set.get("name"), "set_revision": parameter_set["revision"],
                       "set_digest": parameter_set["digest"], "form_versions": dict(card["form_versions"]),
-                      "n_source": card["n_source"]},
+                      "n_source": n_source},
         "reported": reported,
         "numerics": {
             "map_evaluations": solution.map_evaluations,
