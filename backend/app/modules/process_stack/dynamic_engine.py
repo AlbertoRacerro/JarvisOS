@@ -2063,13 +2063,12 @@ def run(
                         if _unit_type(unit) == "PhotobioreactorT1")
         if volume_m3 <= 0:
             volume_m3 = sum(unit["volume_m3"] for unit in units)
+        pbr_units = [unit for unit in units if _unit_type(unit) == "PhotobioreactorT1"]
+        unit_areas = [_unit_illuminated_area_m2(unit, scenario) for unit in pbr_units]
         area_m2 = (
-            sum(math.pi * unit["params"]["tube_inner_diameter"] * unit["params"]["tube_length"]
-                * unit["params"]["tube_count"] for unit in units
-                if _unit_type(unit) == "PhotobioreactorT1")
-            if any(_unit_type(unit) == "PhotobioreactorT1" for unit in units)
-            and all({"tube_inner_diameter", "tube_length", "tube_count"} <= unit["params"].keys()
-                    for unit in units if _unit_type(unit) == "PhotobioreactorT1") else None
+            sum(area for area in unit_areas if area is not None)
+            if pbr_units and all(area is not None and area > 0.0 for area in unit_areas)
+            else None
         )
         days = duration / 86400.0
         manifest["productivity"] = {
@@ -2094,6 +2093,29 @@ def run(
     except Exception as exc:
         error = {"code": "DYNAMIC_FAILED", "message": str(exc)[:600], "detail": {}}
         return diagnostic("failed", error)
+
+
+def _unit_illuminated_area_m2(unit: dict[str, Any], scenario: dict[str, Any]) -> float | None:
+    """Return illuminated area (m^2) for a PBR unit based on its scenario optics geometry."""
+    unit_tag = str(unit.get("tag", ""))
+    params = unit.get("params") or {}
+    if scenario.get("optics_geometry", {}).get(unit_tag) == "flat_slab":
+        depth = unit.get("slab_depth_m")
+        if depth is None:
+            depth = params.get("slab_depth_m")
+        if depth is None:
+            depth = getattr(unit.get("growth"), "slab_depth_m", None)
+        if depth is None:
+            depth = params.get("tube_inner_diameter")
+        volume_m3 = unit.get("volume_m3")
+        if depth is None or volume_m3 is None or float(depth) <= 0.0 or float(volume_m3) <= 0.0:
+            return None
+        return float(volume_m3) / float(depth)
+    if {"tube_inner_diameter", "tube_length", "tube_count"} <= params.keys():
+        return float(
+            math.pi * params["tube_inner_diameter"] * params["tube_length"] * params["tube_count"]
+        )
+    return None
 
 
 def _valid_state(state: tuple[float, ...] | np.ndarray, units: list[dict[str, Any]], growths: list[Any] | None = None,

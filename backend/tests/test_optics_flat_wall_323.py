@@ -154,3 +154,56 @@ def test_dynamic_run_clean_vs_fouled_wall_yield() -> None:
     )
     assert clean_result.status == fouled_result.status == "succeeded"
     assert fouled_result.series["PBR_X"][-1] < clean_result.series["PBR_X"][-1]
+
+
+def test_dynamic_run_flat_slab_areal_productivity_uses_slab_area() -> None:
+    workspace_id = new_workspace()
+    state, base_snapshot = _real_scenario(workspace_id, 3600)
+    base_scenario = dict(base_snapshot.payload["scenario"])
+    cylinder_scenario = {**base_scenario, "optics_geometry": {"PBR": "cylinder"}}
+    flat_scenario = {**base_scenario, "optics_geometry": {"PBR": "flat_slab"}}
+
+    cyl_state = draft.patch(
+        workspace_id, state["draft_id"], state["revision"],
+        [SetScenario(op="set_scenario", id="run", value=cylinder_scenario)],
+    )
+    cyl_prepared = dynamic_engine.prepare(workspace_id, cyl_state["draft_id"], "run")
+    cyl_result = dynamic_engine.run(
+        cyl_prepared, cancelled=lambda: False, progress=lambda _value: None,
+    )
+
+    flat_state = draft.patch(
+        workspace_id, cyl_state["draft_id"], cyl_state["revision"],
+        [SetScenario(op="set_scenario", id="run", value=flat_scenario)],
+    )
+    flat_prepared = dynamic_engine.prepare(workspace_id, flat_state["draft_id"], "run")
+    flat_result = dynamic_engine.run(
+        flat_prepared, cancelled=lambda: False, progress=lambda _value: None,
+    )
+
+    assert cyl_result.status == flat_result.status == "succeeded"
+    pbr = next(u for u in flat_prepared.payload["units"] if u["tag"] == "PBR")
+    depth_m = pbr["params"]["tube_inner_diameter"]
+    slab_area_m2 = pbr["volume_m3"] / depth_m
+    cylinder_area_m2 = (
+        math.pi
+        * pbr["params"]["tube_inner_diameter"]
+        * pbr["params"]["tube_length"]
+        * pbr["params"]["tube_count"]
+    )
+    assert slab_area_m2 != pytest.approx(cylinder_area_m2)
+
+    days = 3600.0 / 86400.0
+    cyl_prod = cyl_result.manifest["productivity"]
+    flat_prod = flat_result.manifest["productivity"]
+    assert cyl_prod["harvest_kg"] > 0.0
+    assert flat_prod["harvest_kg"] > 0.0
+    assert cyl_prod["areal_kg_m2_day"] == pytest.approx(
+        cyl_prod["harvest_kg"] / cylinder_area_m2 / days
+    )
+    assert flat_prod["areal_kg_m2_day"] == pytest.approx(
+        flat_prod["harvest_kg"] / slab_area_m2 / days
+    )
+    assert flat_prod["areal_kg_m2_day"] != pytest.approx(
+        flat_prod["harvest_kg"] / cylinder_area_m2 / days
+    )

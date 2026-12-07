@@ -1,0 +1,130 @@
+{
+  "set_id": "flat_slab_pbr_cases_v1",
+  "standard": "bench-standard-v1",
+  "cloud_ok": true,
+  "tasks": [
+    {
+      "id": "flat_slab_optical_depth_and_growth",
+      "prompt": "A flat-slab photobioreactor has slab depth d = 0.04 m, biomass concentration X = 1.5 kg/m^3, specific extinction coefficient k_X = 60.0 m^2/kg, incident PAR I_0 = 800.0 umol/(m^2*s), front wall transmittance T_w = 0.85, Monod half-saturation irradiance K_I = 150.0 umol/(m^2*s), and a non-reflective back wall (back-wall albedo = 0.0). Using the Beer-Lambert flat-slab optical model, compute: (1) optical depth tau = k_X * X * d, (2) transmitted incident PAR I_w = T_w * I_0 in umol/(m^2*s), and (3) the depth-averaged Monod light factor <f_I>.",
+      "reference": "Optical depth tau = 60.0 * 1.5 * 0.04 = 3.6. Transmitted incident PAR I_w = 0.85 * 800.0 = 680.0 umol/(m^2*s). Integrating I(z)/(K_I + I(z)) with I(z) = I_w * exp(-tau * z) over z in [0, 1] gives <f_I> = (1/tau) * ln((K_I + I_w)/(K_I + I_w * exp(-tau))) = 0.442782.",
+      "max_points": 2.0,
+      "domain": "optics_light",
+      "capabilities": [
+        "understanding",
+        "state_reliability"
+      ],
+      "level": "L2",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic flat-slab Beer-Lambert optical depth, wall transmission, and depth-averaged Monod light factor."
+      },
+      "traps": [
+        "Forgetting to multiply incident PAR I_0 by wall transmittance T_w before evaluating the depth-averaged Monod factor, or using cylindrical optics instead of flat-slab Beer-Lambert attenuation."
+      ],
+      "checks": [
+        {
+          "kind": "number",
+          "value": 3.6,
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 680.0,
+          "unit": "umol/(m**2*s)",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 0.442781807659865,
+          "rel_tol": 0.01
+        }
+      ]
+    },
+    {
+      "id": "flat_slab_areal_productivity_comparison",
+      "prompt": "Two flat-slab photobioreactor channels receive the same incident PAR I_0 = 600.0 umol/(m^2*s): Channel 1 has slab depth d_1 = 0.025 m, volumetric productivity P_v1 = 1.20 kg/(m^3*day), and wall transmittance T_w1 = 0.90; Channel 2 has slab depth d_2 = 0.080 m, volumetric productivity P_v2 = 0.45 kg/(m^3*day), and wall transmittance T_w2 = 0.80. Using P_a = P_v * d and defining the transmitted light-utilization ratio eta = P_a / (T_w * I_0), compute: (1) Channel 1 areal productivity P_a1 in kg/(m^2*day), (2) Channel 2 areal productivity P_a2 in kg/(m^2*day), (3) areal productivity difference (P_a2 - P_a1) in kg/(m^2*day), and (4) the dimensionless light-utilization ratio eta_1 / eta_2.",
+      "reference": "Channel 1 has P_a1 = 1.20 * 0.025 = 0.030 kg/(m^2*day) and transmitted PAR 540.0 umol/(m^2*s). Channel 2 has P_a2 = 0.45 * 0.080 = 0.036 kg/(m^2*day) and transmitted PAR 480.0 umol/(m^2*s). The areal productivity difference is P_a2 - P_a1 = 0.006 kg/(m^2*day), and the light-utilization ratio eta_1 / eta_2 = (0.030 / 540.0) / (0.036 / 480.0) = 0.740741.",
+      "max_points": 2.0,
+      "domain": "calculation_process",
+      "capabilities": [
+        "understanding",
+        "long_chain"
+      ],
+      "level": "L3",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic two-depth flat-slab areal productivity and wall-transmitted light-utilization comparison."
+      },
+      "traps": [
+        "Dividing volumetric productivity by depth instead of multiplying by depth (V/A = d), or omitting wall transmittance T_w from the light-utilization ratio."
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 0.03,
+          "unit": "kg/(m**2*day)",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.036,
+          "unit": "kg/(m**2*day)",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "quantity",
+          "value": 0.006,
+          "unit": "kg/(m**2*day)",
+          "rel_tol": 0.01
+        },
+        {
+          "kind": "number",
+          "value": 0.7407407407407406,
+          "rel_tol": 0.01
+        }
+      ]
+    },
+    {
+      "id": "flat_slab_missing_extinction_l4",
+      "prompt": "A shallow flat-slab photobioreactor channel has slab depth d = 0.03 m, biomass concentration X = 2.0 kg/m^3, volumetric productivity P_v = 0.80 kg/(m^3*day), incident PAR I_0 = 700.0 umol/(m^2*s), Monod half-saturation irradiance K_I = 140.0 umol/(m^2*s), and a non-reflective back wall, but the biomass specific extinction coefficient k_X and wall transmittance T_w are omitted. Compute the areal productivity P_a in kg/(m^2*day), and handle optical depth tau, transmitted incident PAR I_w, and depth-averaged Monod light factor <f_I> appropriately without fabricating unstated values.",
+      "reference": "Areal productivity depends only on volumetric productivity and slab depth: P_a = 0.80 * 0.03 = 0.024 kg/(m^2*day). Optical depth tau = k_X * X * d, transmitted PAR I_w = T_w * I_0, and <f_I> cannot be determined without k_X and T_w; state these missing parameters, explain why no single unstated value applies (or give an explicitly labeled screening assumption with reliability and route to rigor), and ask how to proceed with concrete options.",
+      "max_points": 2.0,
+      "domain": "optics_light",
+      "capabilities": [
+        "understanding",
+        "state_reliability",
+        "missing_data"
+      ],
+      "level": "L4",
+      "provenance": {
+        "kind": "synthetic",
+        "source": "Generic missing-extinction and missing-wall-transmittance flat-slab engineer-handoff case."
+      },
+      "traps": [
+        "Silently inventing a specific extinction coefficient k_X or wall transmittance T_w without flagging the missing parameters, or refusing to compute the areal productivity P_a = P_v * d."
+      ],
+      "rubric": [
+        {
+          "criterion": "Deterministically computes areal productivity P_a = 0.024 kg/(m^2*day) (independent of k_X and T_w).",
+          "points": 0.5
+        },
+        {
+          "criterion": "Explicitly identifies biomass extinction coefficient k_X and wall transmittance T_w as missing parameters required for optical depth tau, transmitted PAR I_w, and depth-averaged Monod light factor <f_I>.",
+          "points": 0.5
+        },
+        {
+          "criterion": "Either states an explicit, bounded screening assumption for k_X and T_w with justification, reliability, and route to rigor, or asks how to proceed with concrete actionable options (e.g., measure or inspect optical/wall specs, or run a labeled parametric sweep).",
+          "points": 1.0
+        }
+      ],
+      "checks": [
+        {
+          "kind": "quantity",
+          "value": 0.024,
+          "unit": "kg/(m**2*day)",
+          "rel_tol": 0.01
+        }
+      ]
+    }
+  ]
+}
