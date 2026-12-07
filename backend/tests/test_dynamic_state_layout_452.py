@@ -26,7 +26,8 @@ def test_legacy_positions_and_inert_declaration(count, thermal_mode, carbon_mode
     for i in range(count):
         assert extended.unit(i, "inert") == 8 * i + 3
         assert extended.unit(i, "inert") not in extended.culture(i)[:3]
-    assert extended.length == layout.length + count
+    assert extended.boundary_culture() == tuple(8 * count + j for j in range(4))
+    assert extended.length == layout.length + count + 1
     assert len(set(extended.names)) == extended.length
 
 

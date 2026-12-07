@@ -391,7 +391,8 @@ def test_legacy_events_keep_behaviour_and_are_labelled_and_feed_changes_log_befo
     assert log["feed_change"]["after"]["flows_m3_s"]["Feed"] == pytest.approx(feed_2, rel=1e-12)
     assert "Harvest" in log["feed_change"]["after"]["flows_m3_s"]
     assert "event_phase" not in result.series  # legacy events keep a single row
-    assert result.manifest["balances"]["asserted"] is False and "campaign" not in result.manifest
+    # Spec 453: every successful run asserts its aggregate balance; legacy events still add no campaign block.
+    assert result.manifest["balances"]["asserted"] is True and "campaign" not in result.manifest
     # Legacy harvest is still a constant-volume (1 - f) scaling of the tank state.
     t = np.asarray(result.series["t_s"])
     i = int(np.flatnonzero(t == 21600.0)[0])
