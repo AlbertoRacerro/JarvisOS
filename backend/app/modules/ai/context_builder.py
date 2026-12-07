@@ -71,10 +71,6 @@ class ContextBlockError(ValueError):
     """A context block is malformed or not serializable."""
 
 
-class ContextBudgetError(ValueError):
-    """Context blocks exceed the allowed character budget."""
-
-
 def _serialize_blocks(blocks: list[dict]) -> str:
     return json.dumps(blocks, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 

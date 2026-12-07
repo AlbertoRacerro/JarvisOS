@@ -49,13 +49,6 @@ def _clean_detail(hint: str) -> str:
     return cleaned
 
 
-def _clean_reason(reason: str | None) -> str | None:
-    if not reason:
-        return None
-    cleaned = _clean_detail(reason)
-    return cleaned if cleaned else None
-
-
 def _resolve_stored_path(stored_path_value: object) -> Path | None:
     try:
         raw_path = Path(str(stored_path_value))

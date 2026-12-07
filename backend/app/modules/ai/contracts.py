@@ -209,23 +209,6 @@ class RoutingDecision(BaseModel):
     decision_reason: str = ""
 
 
-class GateDecision(BaseModel):
-    allowed: bool
-    gate_name: str
-    blocked_reason: str | None = None
-    privacy_class: AIPrivacyClass | None = None
-    estimated_usage: AIUsage | None = None
-    safe_metadata: dict[str, Any] = Field(default_factory=dict)
-
-
-class AuthorityDecision(BaseModel):
-    allowed: bool
-    requires_confirmation: bool = False
-    blocked_reason: str | None = None
-    risk_level: str = "low"
-    policy_notes: list[str] = Field(default_factory=list)
-
-
 class AIProviderAdapter(Protocol):
     provider_id: AIProviderId
 

@@ -73,11 +73,6 @@ class EditorCaseRead(BaseModel):
     created_at: str
 
 
-class EditorUnavailableRead(BaseModel):
-    code: str
-    message: str
-
-
 class CommandBase(BaseModel):
     kind: str
     expected_revision: str

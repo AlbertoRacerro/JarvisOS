@@ -152,16 +152,6 @@ def build_auto_router_input(
     }
 
 
-def build_auto_decision(
-    request: AITaskRunRequest,
-    *,
-    now: str | None = None,
-    classifier_func: ClassifyFunc | None = None,
-) -> tuple[dict, dict]:
-    bundle = build_auto_decision_bundle(request, now=now, classifier_func=classifier_func)
-    return bundle.router_input, bundle.decision
-
-
 def build_auto_decision_bundle(
     request: AITaskRunRequest,
     *,

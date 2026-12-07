@@ -32,12 +32,6 @@ def _doc(owner: str, kind: str, object_id: str, workspace_id: str,
     return IndexDocument(source_ref=ref, title=title, text=text)
 
 
-def _records(value: object) -> list[dict[str, object]]:
-    if not isinstance(value, list):
-        return []
-    return [item for item in value if isinstance(item, dict)]
-
-
 def canonical_owner_documents(owners: set[str] | None = None) -> Iterable[IndexDocument]:
     """Project the accepted owner records named by Second Brain capabilities 3 and 4."""
     from app.modules.ai.retrieval_index import _evidence_document, _model_document, _record_document

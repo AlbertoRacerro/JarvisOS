@@ -433,13 +433,6 @@ def iterate(initial: dict[str, dict[str, Any]], evaluate: Any, *,
                              on_history=on_history)
 
 
-def _flatten_state(state: dict[str, Any]) -> dict[str, Any]:
-    row = {name: state.get(name) for name in ("temperature_K", "pressure_Pa", "mass_flow_kg_s")}
-    row.update({"mass_fraction." + name: value for name, value in state.get("mass_fractions", {}).items()})
-    row.update({name: state.get("culture", {}).get(name) for name in CULTURE_FIELDS})
-    return row
-
-
 def separator(inlet: dict[str, Any], recovery_percent: float, factor: float) -> tuple[dict[str, Any], dict[str, Any]]:
     """Specified performance in carrier mass; culture remains mass-specific."""
     if not 0 < recovery_percent <= 100 or not 1 < factor <= 1000:
