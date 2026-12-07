@@ -30,8 +30,8 @@ Stop the Hermes answer loop from issuing dozens of fruitless tool calls with sli
 In scope:
 1. **`worker_shim.py` empty/failed result classification and per-tool no-progress tracking**:
    - Add a pure helper `is_empty_or_failed_tool_result(tool_res: Any) -> bool`:
-     - Returns `True` if `tool_res` is not a `dict`, or `tool_res.get("status")` is in `{"failed", "error", "unavailable", "blocked", "empty"}`, or `tool_res.get("error")` is truthy.
-     - When `payload = tool_res.get("result")` is a `dict`: returns `True` if `payload.get("status")` is in `{"failed", "error", "unavailable", "blocked", "empty"}`, or `payload.get("error")` is truthy, or any collection field in `("results", "items", "hits", "matches", "entries")` is present as an empty `list` (`[]`) without a positive `count` or non-empty sibling collection.
+     - Returns `True` if `tool_res` is not a `dict`, or `tool_res.get("status")` is in `{"failed", "refused", "cancelled", "deadline_exceeded", "error", "unavailable", "blocked", "empty"}`, or `tool_res.get("error")` is truthy. The broker's non-success `StructuredToolResult` statuses carry `error_code` and no result content; status is authoritative for this classification.
+     - When `payload = tool_res.get("result")` is a `dict`: returns `True` if `payload.get("status")` is in the same failure set, or `payload.get("error")` is truthy, or any collection field in `("results", "items", "hits", "matches", "entries")` is present as an empty `list` (`[]`) without a positive `count` or non-empty sibling collection.
      - Otherwise returns `False`.
    - Normalize tool names (strip leading `mcp__jarvis__` prefix) when comparing consecutive calls to the same tool.
    - Add `self.last_no_progress_tool: str | None = None` and `self.consecutive_empty_tool_calls: int = 0` to `Worker.__init__` and reset both in `Worker.run_turn`.
@@ -60,7 +60,7 @@ Out of scope (binding non-goals):
 
 ## Acceptance criteria
 
-1. 3 consecutive empty, unavailable, blocked, or failed results from the same tool with *different* arguments trip `is_stalled` (`tools == []`, `allowed_tools == []`, `metadata["reasoning_phase"] == "final"`, `metadata["stall_detected"] is True`, `metadata["stall_reason"] == "repeated_empty_or_failed_tool"`, `metadata["stalled_tool"]` set, `EMPTY_TOOL_STALL_NOTICE_MESSAGE` appended).
+1. 3 consecutive empty, unavailable, blocked, failed, refused, cancelled, or deadline-exceeded results from the same tool with *different* arguments trip `is_stalled` (`tools == []`, `allowed_tools == []`, `metadata["reasoning_phase"] == "final"`, `metadata["stall_detected"] is True`, `metadata["stall_reason"] == "repeated_empty_or_failed_tool"`, `metadata["stalled_tool"]` set, `EMPTY_TOOL_STALL_NOTICE_MESSAGE` appended).
 2. 2 consecutive empty/failed results followed by a successful non-empty result or a different tool resets the counter and does not stall.
 3. `jarvis_turn_plan` `read_plan` calls interleaved between empty tool calls do not reset the counter.
 4. `Worker.run_turn` resets `consecutive_empty_tool_calls` and `last_no_progress_tool` between turns.

@@ -272,7 +272,10 @@ def stored_result_text(tool_res: Any) -> str:
 
 def is_empty_or_failed_tool_result(tool_res: Any) -> bool:
     """Classify the raw broker result before its payload is compacted for context."""
-    failure_statuses = {"failed", "error", "unavailable", "blocked", "empty"}
+    failure_statuses = {
+        "failed", "refused", "cancelled", "deadline_exceeded",
+        "error", "unavailable", "blocked", "empty",
+    }
     if not isinstance(tool_res, dict):
         return True
     status = tool_res.get("status")

@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
@@ -14,7 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.modules.agents.hermes import supervisor, worker_shim
-from app.modules.ai.agent_contracts import AgentSessionRef
+from app.modules.ai.agent_contracts import AgentSessionRef, StructuredToolResult
 from app.modules.ai.execution import AiTaskOutcome
 
 SESSION = AgentSessionRef(
@@ -26,14 +27,21 @@ SESSION = AgentSessionRef(
 @pytest.mark.parametrize("result,expected", [
     (None, True),
     ({"status": "failed"}, True),
+    ({"status": "refused", "result": None, "error_code": "capability_denied"}, True),
+    ({"status": "cancelled", "result": None, "error_code": "cancelled"}, True),
+    ({"status": "deadline_exceeded", "result": None, "error_code": "timeout"}, True),
     ({"status": "succeeded", "error": "x"}, True),
     ({"status": "succeeded", "result": {"status": "unavailable"}}, True),
+    ({"status": "succeeded", "result": {"status": "refused", "error_code": "capability_denied"}}, True),
+    ({"status": "succeeded", "result": {"status": "cancelled", "error_code": "cancelled"}}, True),
+    ({"status": "succeeded", "result": {"status": "deadline_exceeded", "error_code": "timeout"}}, True),
     ({"status": "succeeded", "result": {"error": "x"}}, True),
     ({"status": "succeeded", "result": {"results": []}}, True),
     ({"status": "succeeded", "result": {"items": [], "hits": [1]}}, False),
     ({"status": "succeeded", "result": {"items": [], "count": 1}}, False),
     ({"status": "succeeded", "result": {"results": [{"title": "x"}]}}, False),
     ({"status": "succeeded", "result": {"notice": "done"}}, False),
+    ({"status": "succeeded", "result": {"status": "succeeded", "items": [1]}}, False),
 ])
 def test_result_classification(result: Any, expected: bool) -> None:
     assert worker_shim.is_empty_or_failed_tool_result(result) is expected
@@ -155,6 +163,63 @@ def test_distinct_empty_calls_force_final_relay(monkeypatch: pytest.MonkeyPatch,
         assert relay["metadata"]["stalled_tool"] == "jarvis_web_search"
         assert relay["metadata"]["consecutive_empty_tool_calls"] == 3
         assert relay["messages"][-1]["content"] == worker_shim.EMPTY_TOOL_STALL_NOTICE_MESSAGE
+    finally:
+        worker.server.shutdown()
+        worker.server.server_close()
+
+
+@pytest.mark.parametrize("outcomes", [
+    [("refused", "capability_denied")] * 3,
+    [("cancelled", "cancelled")] * 3,
+    [("deadline_exceeded", "timeout")] * 3,
+    [("refused", "capability_denied"), ("cancelled", "cancelled"), ("deadline_exceeded", "timeout")],
+])
+def test_distinct_broker_failures_force_tool_free_answer(
+    monkeypatch: pytest.MonkeyPatch, outcomes: list[tuple[str, str]],
+) -> None:
+    worker = _worker_without_socket(monkeypatch)
+    try:
+        worker.session = SESSION.model_dump(mode="json")
+        frames: list[dict[str, Any]] = []
+        next_outcome = iter(outcomes)
+
+        def send(frame: dict[str, Any]) -> None:
+            frames.append(frame)
+            with worker.pending_lock:
+                if frame["type"] == "tool_call":
+                    status, error_code = next(next_outcome)
+                    result = StructuredToolResult(
+                        call_id=frame["id"], capability_id="jarvis.web_search", status=status,
+                        error_code=error_code, completed_at=datetime.now(UTC),
+                    )
+                    worker.pending[frame["id"]].put({"tool_result": result.model_dump(mode="json")})
+                elif frame["type"] == "relay_request":
+                    assert frame["tools"] == frame["allowed_tools"] == []
+                    worker.pending[frame["id"]].put({
+                        "status": "success", "text": json.dumps({"answer": "No result is available."}),
+                        "finish_reason": "stop",
+                    })
+
+        worker.send = send  # type: ignore[method-assign]
+        for index, (status, error_code) in enumerate(outcomes):
+            response = _post(worker, "/jarvis/tool", {
+                "tool_name": "jarvis_web_search", "query": f"public query {index}",
+            })
+            assert response["status"] == status
+            assert response["error_code"] == error_code
+        assert len([frame for frame in frames if frame["type"] == "tool_call"]) == 3
+        assert worker.consecutive_repeat_calls == 0
+        assert worker.consecutive_empty_tool_calls == 3
+
+        answer = _post(worker, "/chat/completions", {
+            "messages": [{"role": "user", "content": "continue"}],
+            "tools": [{"type": "function", "function": {"name": "jarvis_web_search"}}],
+        })
+        relay = frames[-1]
+        assert relay["metadata"]["stall_reason"] == "repeated_empty_or_failed_tool"
+        assert relay["messages"][-1]["content"] == worker_shim.EMPTY_TOOL_STALL_NOTICE_MESSAGE
+        assert answer["choices"][0]["message"]["content"] == "No result is available."
+        assert "tool_calls" not in answer["choices"][0]["message"]
     finally:
         worker.server.shutdown()
         worker.server.server_close()
