@@ -48,6 +48,20 @@ def _validate_loopback_search_url(url: str) -> bool:
     return parsed.scheme == "http" and parsed.hostname == "127.0.0.1" and not parsed.username and not parsed.password
 
 
+def _engine_names(value: Any) -> list[str]:
+    """Names of unresponsive upstream engines; reason texts are deliberately not forwarded."""
+    if not isinstance(value, list):
+        return []
+    names: list[str] = []
+    for item in value:
+        name = item[0] if isinstance(item, list) and item else None
+        if isinstance(name, str) and 0 < len(name) <= 40 and all(ord(char) >= 32 and ord(char) != 127 for char in name):
+            names.append(name)
+        if len(names) == 10:
+            break
+    return names
+
+
 def execute_web_search(
     query: str,
     *,
@@ -77,7 +91,10 @@ def execute_web_search(
         if not isinstance(data, dict) or not isinstance(data.get("results"), list):
             return {"error": "search_proxy_invalid_response", "results": [], "count": 0}
         results = data["results"][:count]
-        return {"query": query, "results": results, "count": len(results)}
+        return {
+            "query": query, "results": results, "count": len(results),
+            "unresponsive_engines": _engine_names(data.get("unresponsive_engines")),
+        }
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
         return {"error": f"search_proxy_error:{type(exc).__name__}", "results": [], "count": 0}
     except (UnicodeDecodeError, json.JSONDecodeError):
