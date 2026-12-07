@@ -723,6 +723,25 @@ try {
     }
     if (sc.carbon_mode) await scenarioEditor.getByLabel("Carbon mode").selectOption(String(sc.carbon_mode));
 
+    const opticsGeometry = typeof sc.optics_geometry === "object" && sc.optics_geometry !== null
+      ? sc.optics_geometry[pbrTag]
+      : sc.optics_geometry;
+    if (opticsGeometry != null) {
+      await scenarioEditor.getByLabel(`Optics geometry of ${pbrTag}`).selectOption(String(opticsGeometry));
+    }
+    const backWallAlbedo = typeof sc.back_wall_albedo === "object" && sc.back_wall_albedo !== null
+      ? sc.back_wall_albedo[pbrTag]
+      : sc.back_wall_albedo;
+    if (backWallAlbedo != null) {
+      await scenarioEditor.getByLabel(`Back-wall albedo of ${pbrTag}`).fill(String(backWallAlbedo));
+    }
+    const wallTransmittance = typeof sc.wall_transmittance === "object" && sc.wall_transmittance !== null
+      ? sc.wall_transmittance[pbrTag]
+      : sc.wall_transmittance;
+    if (wallTransmittance != null) {
+      await scenarioEditor.getByLabel(`Wall transmittance of ${pbrTag}`).fill(String(wallTransmittance));
+    }
+
     const init = sc.initial ?? {};
     if (init.X != null) await scenarioEditor.getByLabel(`Initial X of ${pbrTag}`).fill(String(init.X));
     if (init.N != null) await scenarioEditor.getByLabel(`Initial N of ${pbrTag}`).fill(String(init.N));
