@@ -18,8 +18,9 @@ assigning into the base module.
 
 ## Removes or replaces
 
-- `fem_adapter_base.py::solve_static_analysis`, `::_deck_text`, `::_parse_mesh` and the stub `::_parse_reactions`
-  (no production or test caller; the live versions are in `fem_adapter.py` and `fem_pressure_integration.py`).
+- `fem_adapter_base.py::solve_static_analysis`, `::_deck_text`, `::_parse_mesh` (no production or test caller; the live versions are in `fem_adapter.py` and
+  `fem_pressure_integration.py`), and the base's own synthetic-only `::_parse_reactions`, which is overwritten at import
+  by the hardened native/synthetic parser in `fem_reactions.py` and so never runs.
 - The module-global hook assignment `_base._parse_reactions = _parse_reactions` in `fem_adapter.py`: the base imports
   `_parse_reactions` from `fem_reactions.py` directly.
 - Unused re-export aliases at the bottom and top of `fem_adapter.py` that nothing imports.
@@ -65,6 +66,7 @@ Out of scope (binding non-goals):
 2. `git grep -n "_base._parse_reactions =" backend/` returns nothing.
 3. The net diff deletes lines and adds none outside the import change.
 4. `backend/tests/bluecad/test_fem_adapter.py`, `test_pressure_mapping*.py`, `test_mesh_adapter.py`, `test_loop_*`,
+   `test_pressure_solver_mesh.py`, `test_fem_solver_mesh_format.py`, `test_fem_verification_real_tools.py`,
    `backend/tests/test_engineering_bench.py`, `test_engineering_evaluator_contracts.py` and
    `test_283_bench_agent_tools.py` pass; ruff and the mypy ratchet pass.
 
