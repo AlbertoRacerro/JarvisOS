@@ -243,6 +243,11 @@ STALL_NOTICE_MESSAGE = (
     "Repeated identical tool calls produced no new information. "
     f"Stop using tools now and give your final answer: {ANSWER_FORMAT_TEXT}."
 )
+EMPTY_TOOL_STALL_NOTICE_MESSAGE = (
+    "Repeated empty or failed results from the same tool produced no new information. "
+    "Stop calling tools now. Answer with stated assumptions or explain the missing data and concrete options. "
+    f"Use {ANSWER_FORMAT_TEXT}."
+)
 REPEATED_CALL_NOTICE = (
     "You already made this exact call. Its result was: {stored} Do not repeat it: change the input or answer."
 )
@@ -263,6 +268,32 @@ def stored_result_text(tool_res: Any) -> str:
     """The text a repeated identical call is answered with: the compacted result the first call returned."""
     value = tool_res.get("result") if isinstance(tool_res, dict) and tool_res.get("result") is not None else tool_res
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def is_empty_or_failed_tool_result(tool_res: Any) -> bool:
+    """Classify the raw broker result before its payload is compacted for context."""
+    failure_statuses = {
+        "failed", "refused", "cancelled", "deadline_exceeded",
+        "error", "unavailable", "blocked", "empty",
+    }
+    if not isinstance(tool_res, dict):
+        return True
+    status = tool_res.get("status")
+    if (isinstance(status, str) and status in failure_statuses) or tool_res.get("error"):
+        return True
+    payload = tool_res.get("result")
+    if not isinstance(payload, dict):
+        return False
+    payload_status = payload.get("status")
+    if (isinstance(payload_status, str) and payload_status in failure_statuses) or payload.get("error"):
+        return True
+    collections = ("results", "items", "hits", "matches", "entries")
+    if not any(payload.get(name) == [] for name in collections):
+        return False
+    count = payload.get("count")
+    if isinstance(count, (int, float)) and not isinstance(count, bool) and count > 0:
+        return False
+    return not any(isinstance(payload.get(name), list) and bool(payload[name]) for name in collections)
 
 
 def extract_capped_text(text: str) -> str:
@@ -732,6 +763,8 @@ class Worker:
         self.turn_research_count: int = 0
         self.research_budget: int | None = DEFAULT_RESEARCH_BUDGET
         self.consecutive_repeat_calls: int = 0
+        self.last_no_progress_tool: str | None = None
+        self.consecutive_empty_tool_calls: int = 0
         # Per turn, call key -> {"done": Event, "text": stored result}; the one owner of the repeated-call rule.
         self.tool_results: dict[str, dict[str, Any]] = {}
         self.tool_results_lock = threading.Lock()
@@ -782,6 +815,21 @@ class Worker:
             claim: dict[str, Any] = {"done": threading.Event(), "text": ""}
             self.tool_results[call_key] = claim
             return "run", claim
+
+    def record_tool_outcome(self, tool_name: str, tool_res: Any, *, is_read_plan: bool = False) -> None:
+        if is_read_plan:
+            return
+        norm_tool = tool_name.removeprefix("mcp__jarvis__")
+        with self.tool_results_lock:
+            if is_empty_or_failed_tool_result(tool_res):
+                if norm_tool == self.last_no_progress_tool:
+                    self.consecutive_empty_tool_calls += 1
+                else:
+                    self.last_no_progress_tool = norm_tool
+                    self.consecutive_empty_tool_calls = 1
+            else:
+                self.last_no_progress_tool = None
+                self.consecutive_empty_tool_calls = 0
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
         worker = self
@@ -845,6 +893,7 @@ class Worker:
                             return
 
                         stored = "The call returned no result."
+                        outcome_recorded = False
                         try:
                             request_id = uuid.uuid4().hex
                             tool_answer: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
@@ -859,6 +908,8 @@ class Worker:
                                 with worker.pending_lock:
                                     worker.pending.pop(request_id, None)
                             tool_res = result["tool_result"]
+                            worker.record_tool_outcome(tool_name, tool_res, is_read_plan=is_read_plan)
+                            outcome_recorded = True
                             if isinstance(tool_res, dict) and tool_res.get("result") is not None:
                                 raw_res_data = tool_res.get("result")
                                 if (
@@ -875,6 +926,10 @@ class Worker:
                             stored = stored_result_text(tool_res)
                             if claim is not None:
                                 claim["result"] = tool_res
+                        except Exception:
+                            if not outcome_recorded:
+                                worker.record_tool_outcome(tool_name, {"status": "failed"}, is_read_plan=is_read_plan)
+                            raise
                         finally:
                             if claim is not None:
                                 claim["text"] = stored
@@ -896,7 +951,9 @@ class Worker:
                     tools = body.get("tools")
                     metadata = dict(body.get("metadata") or {})
                     allowed_tools: list[str] | None
-                    is_stalled = getattr(worker, "consecutive_repeat_calls", 0) >= NO_PROGRESS_STALL_THRESHOLD
+                    is_repeat_stalled = getattr(worker, "consecutive_repeat_calls", 0) >= NO_PROGRESS_STALL_THRESHOLD
+                    is_empty_tool_stalled = getattr(worker, "consecutive_empty_tool_calls", 0) >= NO_PROGRESS_STALL_THRESHOLD
+                    is_stalled = is_repeat_stalled or is_empty_tool_stalled
                     is_runaway_capped = worker.turn_step_count >= worker.turn_cap
                     if is_runaway_capped or is_stalled:
                         tools = []
@@ -904,9 +961,17 @@ class Worker:
                         metadata["reasoning_phase"] = "final"
                         if is_stalled:
                             metadata["stall_detected"] = True
-                            metadata["consecutive_repeat_calls"] = worker.consecutive_repeat_calls
+                            if is_empty_tool_stalled:
+                                metadata["stall_reason"] = "repeated_empty_or_failed_tool"
+                                metadata["stalled_tool"] = worker.last_no_progress_tool
+                                metadata["consecutive_empty_tool_calls"] = worker.consecutive_empty_tool_calls
+                                notice = EMPTY_TOOL_STALL_NOTICE_MESSAGE
+                            else:
+                                metadata["stall_reason"] = "repeated_identical_call"
+                                metadata["consecutive_repeat_calls"] = worker.consecutive_repeat_calls
+                                notice = STALL_NOTICE_MESSAGE
                             if isinstance(messages, list):
-                                messages = [*messages, {"role": "user", "content": STALL_NOTICE_MESSAGE}]
+                                messages = [*messages, {"role": "user", "content": notice}]
                         if is_runaway_capped:
                             metadata["runaway_ceiling_hit"] = True
                     else:
@@ -1045,6 +1110,8 @@ class Worker:
             self.turn_step_count = 0
             self.turn_research_count = 0
             self.consecutive_repeat_calls = 0
+            self.last_no_progress_tool = None
+            self.consecutive_empty_tool_calls = 0
             self.active_turn_plan = None
             self.turn_cap = getattr(self, "turn_cap", DEFAULT_TURN_CAP)
             self.research_budget = getattr(self, "research_budget", DEFAULT_RESEARCH_BUDGET)
