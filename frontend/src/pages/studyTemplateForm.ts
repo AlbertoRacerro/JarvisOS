@@ -219,3 +219,6 @@ export function serverFieldErrors(text: string): Record<string, string> {
   }
   return out;
 }
+
+/** Only bounded server-provided template provenance is displayed. */
+export const sourceLabel = (source?: string): string => source === "user" ? "User" : source === "agent" ? "Agent action" : "Unknown";

@@ -323,3 +323,35 @@ def test_read_run_without_a_readable_contract_says_unavailable(monkeypatch, setu
     assert response.status_code == 200
     run = response.json()
     assert run["contract"] is None and run["contract_available"] is False and run["state"] == "finished"
+
+
+@pytest.mark.parametrize(("actor", "expected"), [
+    ("local-user", "user"), ("agent:local:private-id", "agent"),
+    ("agent:relay:private-id", "agent"), ("other:private-id", "unknown"),
+])
+def test_template_source_is_snapshotted_without_actor_identifiers(monkeypatch, setup, actor, expected) -> None:
+    from app.core.database import open_sqlite_connection
+
+    client, url, _ = setup
+    with open_sqlite_connection() as connection:
+        connection.execute("UPDATE design_component_study_templates SET updated_by = ?", (actor,))
+        connection.commit()
+    templates_url = url.replace("cfd-runs", "cfd-study-templates")
+    listed = client.get(templates_url).json()
+    assert listed[0]["source"] == expected and "private-id" not in json.dumps(listed)
+    monkeypatch.setattr(case_runs, "execute_pipe_case", lambda *args, **kwargs: _finished())
+    started = _start(client, url).json()
+    assert started["source"] == expected
+    run_url = f"{url}/{started['run_id']}"
+    done = _wait(client, run_url, {"finished"})
+    assert done["source"] == expected and "private-id" not in json.dumps(done)
+    with open_sqlite_connection() as connection:
+        connection.execute("UPDATE design_component_study_templates SET updated_by = 'changed'")
+        connection.commit()
+    assert client.get(run_url).json()["source"] == expected
+    paths = list(case_runs.build_paths().workspaces_dir.glob(f"*/design_cfd_runs/*/{started['run_id']}/run.json"))
+    assert len(paths) == 1
+    record = json.loads(paths[0].read_text())
+    assert record.pop("source") == expected and "private-id" not in json.dumps(record)
+    paths[0].write_text(json.dumps(record))
+    assert client.get(run_url).json()["source"] == "unknown"

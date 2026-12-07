@@ -164,7 +164,7 @@ export type PipeStudyContract = {
   wall_treatment: "resolved" | "low_re_resolved" | "wall_function"; mesh_level: number;
   solver: { max_iterations: number; residual_target: number; wall_time_limit_s: number };
 };
-export type StudyTemplate = { regime: string; template_digest: string; updated_at: string; contract: Record<string, unknown> };
+export type StudyTemplate = { regime: string; template_digest: string; updated_at: string; source: string; contract: Record<string, unknown> };
 export type CfdToolchainStatus = {
   binary_verified: boolean;
   tools: { tool_id: string; binary_verified: boolean; version_pin: string | null; reason: string | null }[];
@@ -202,7 +202,7 @@ export type CfdRun = {
   /** Server-derived reliability label of the run; absent on responses that predate it. */
   quality?: CfdRunQuality;
   /** Spec 455: the exact contract this run was started with, and its digests; only the single-run read serves the contract. */
-  contract?: PipeStudyContract | null; contract_available?: boolean; contract_digest?: string; template_digest?: string;
+  source?: string; contract?: PipeStudyContract | null; contract_available?: boolean; contract_digest?: string; template_digest?: string;
 };
 export type CfdRunQuality = {
   label: "usable" | "usable_with_warnings" | "unchecked" | "not_usable"; reasons: string[];

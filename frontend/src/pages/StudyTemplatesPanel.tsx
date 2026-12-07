@@ -7,6 +7,7 @@ import ReducedModelPublishPanel from "./ReducedModelPublishPanel";
 import NumericInput from "../components/ui/NumericInput";
 import { getComponentCfdToolchain, getComponentFluidDomain, getComponentStudyContractSchema, listComponentStudyTemplates, setComponentStudyTemplate,
   type CfdRun, type CfdToolchainStatus, type DesignComponent, type FluidDomain, type JsonSchema, type PipeStudyContract, type StudyTemplate } from "../api/designProject";
+import { sourceLabel } from "./studyTemplateForm";
 import { boundsText, buildStudyContract, fieldId, formFromStudyContract, initialStudyTemplateForm, inletChoices, isCoarseMesh, leafFields,
   normalizeStudyTemplateForm, serverFieldErrors, shortDigest, wallTreatmentsFor, type LeafField, type StudyTemplateFormState } from "./studyTemplateForm";
 
@@ -139,11 +140,11 @@ export default function StudyTemplatesPanel({ projectId, versionId, component, o
       <div><dt>Tube length</dt><dd>{domain ? `${Number(domain.length_m.toPrecision(4))} m` : <Empty title={domainWhy ?? undefined} />}</dd></div>
     </dl>
     <table className="design-project__table" aria-label="Saved study templates">
-      <thead><tr><th>Regime</th><th>Updated</th><th /></tr></thead>
-      <tbody>{templates === null ? <tr><td colSpan={3}>Loading…</td></tr>
-        : !templates.length ? <tr><td><Empty /></td><td><Empty /></td><td /></tr>
+      <thead><tr><th>Regime</th><th>Updated</th><th>Source</th><th /></tr></thead>
+      <tbody>{templates === null ? <tr><td colSpan={4}>Loading…</td></tr>
+        : !templates.length ? <tr><td><Empty /></td><td><Empty /></td><td><Empty /></td><td /></tr>
         : templates.map((item) => <tr key={item.regime} title={`Template ${shortDigest(item.template_digest)}`}>
-          <td>{regimeLabel(item.regime)}</td><td>{shortWhen(item.updated_at)}</td>
+          <td>{regimeLabel(item.regime)}</td><td>{shortWhen(item.updated_at)}</td><td>{sourceLabel(item.source)}</td>
           <td><button type="button" onClick={() => edit(item)}>Edit template</button></td>
         </tr>)}</tbody>
     </table>

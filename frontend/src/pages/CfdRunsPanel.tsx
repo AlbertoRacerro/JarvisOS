@@ -7,7 +7,7 @@ import { Empty } from "../components/design/DesignStatus";
 import { regimeLabel, runLabel } from "../components/design/designText";
 import NumericInput from "../components/ui/NumericInput";
 import { applyEvents, canRetry, canStop, emptyConsole, isActiveState, runStateText, type ConsoleState } from "./cfdRunConsole";
-import { shortDigest } from "./studyTemplateForm";
+import { shortDigest, sourceLabel } from "./studyTemplateForm";
 
 /** `onRunsChange` hears every runs list this panel reads, so the results comparison follows runs started or finished here. */
 type Props = { projectId: string; versionId: string; componentId: string; templates: StudyTemplate[]; onRunsChange?(runs: CfdRun[]): void };
@@ -149,7 +149,7 @@ function RunContract({ run }: { run: CfdRun | null }) {
     <summary>Settings used by this run</summary>
     <p className="draft-hint" title={`${run.template_digest ?? ""} ${run.contract_digest ?? ""}`}>
       Template {run.template_digest ? shortDigest(run.template_digest) : "n/a"} · contract {run.contract_digest ? shortDigest(run.contract_digest) : "n/a"} ·
-      started from the saved template; the run records no per-setting author</p>
+      template source: {sourceLabel(run.source)}; the run records no per-setting author</p>
     <dl className="design-project__fields">{settingRows(run.contract).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
   </details>;
 }

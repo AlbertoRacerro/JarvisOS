@@ -50,7 +50,7 @@ checking or repeating a run with one changed setting.
 - `backend/app/modules/bluecad/cfd_pipe/case_runs.py::read_run` (served by
   `backend/app/modules/workspaces/design_components.py::get_component_cfd_run`) returns the run record and quality; `::read_run_contract` reads the
   run's immutable `contract.json` and raises `cfd_run_contract_missing` (404) when absent. `run.json` records
-  `template_digest` but no actor.
+  `template_digest` and a bounded template source category for new runs.
 - `backend/app/modules/workspaces/design_components.py::record_study_template` stores one `updated_by` per template; the
   UI path writes `local-user`, agent proposals write their origin.
 
@@ -66,10 +66,10 @@ In scope:
 - `read_run` adds the run's exact `contract` (from `read_run_contract`) and its `template_digest`/contract digest; a run
   without a readable contract shows "contract unavailable" instead of failing the run view. The run console shows them
   next to the existing errors and log. A later template edit never changes what an old run shows.
-- The template list keeps showing the template's recorded `updated_by`.
+- The template list shows a bounded source category derived from the recorded `updated_by`. New runs snapshot that category at admission and show it with the settings; older runs show unknown. Agent identifiers and per-field authorship are not exposed.
 
 Out of scope (binding non-goals):
-- Per-run or per-field authorship (not recorded today; a later spec may add it to `run.json`).
+- Per-field authorship and exact agent or model identity.
 - New CFD geometries, solvers, physics or numerical defaults.
 - Failing a study on a CAD body it cannot handle (directive 8676 §3): the next spec in the insert-CFD chain.
 - Changing a historical run contract or rerunning automatically when a template changes.

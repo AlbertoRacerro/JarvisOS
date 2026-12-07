@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { boundsText, buildStudyContract, fieldId, fieldProblem, formFromStudyContract, initialStudyTemplateForm, inletChoices, isCoarseMesh,
-  leafFields, normalizeStudyTemplateForm, serverFieldErrors, shortDigest, wallTreatmentsFor } from "../src/pages/studyTemplateForm.ts";
+  leafFields, normalizeStudyTemplateForm, serverFieldErrors, shortDigest, sourceLabel, wallTreatmentsFor } from "../src/pages/studyTemplateForm.ts";
 
 const schema = JSON.parse(fs.readFileSync(new URL("./fixtures/pipe-study-contract-schema.json", import.meta.url), "utf8"));
 const fields = leafFields(schema);
@@ -150,3 +150,10 @@ const runs = fs.readFileSync(new URL("../src/pages/CfdRunsPanel.tsx", import.met
 assert.match(runs, /Contract unavailable/);
 assert.match(runs, /getComponentCfdRun\(/);
 console.log("216 study template form: ok");
+
+assert.equal(sourceLabel("user"), "User");
+assert.equal(sourceLabel("agent"), "Agent action");
+assert.equal(sourceLabel(undefined), "Unknown");
+assert.equal(sourceLabel("agent:local:opaque"), "Unknown");
+const templatePanel = fs.readFileSync(new URL("../src/pages/StudyTemplatesPanel.tsx", import.meta.url), "utf8");
+assert.match(templatePanel, /sourceLabel\(item.source\)/);

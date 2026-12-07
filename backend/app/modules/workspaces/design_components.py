@@ -136,6 +136,7 @@ class StudyTemplateRead(BaseModel):
     regime: str
     template_digest: str
     updated_at: str
+    source: str
     contract: dict
 
 
@@ -836,9 +837,19 @@ def _study_templates(connection, component_id: str) -> dict[str, str]:
         (component_id,)).fetchall()}
 
 
+def _template_source(actor: str | None) -> str:
+    if actor == "local-user":
+        return "user"
+    if actor and any(actor.startswith(prefix) and len(actor) > len(prefix)
+                     for prefix in ("agent:local:", "agent:relay:")):
+        return "agent"
+    return "unknown"
+
+
 def _template_read(row) -> StudyTemplateRead:
     return StudyTemplateRead(regime=row["regime"], template_digest=row["template_digest"],
-                             updated_at=row["updated_at"], contract=json.loads(row["contract_json"]))
+                             updated_at=row["updated_at"], source=_template_source(row["updated_by"]),
+                             contract=json.loads(row["contract_json"]))
 
 
 @router.get("/{component_id}/cfd-toolchain", response_model=CfdToolchainStatus)
@@ -990,7 +1001,7 @@ def start_component_cfd_run(project_id: str, version_id: str, component_id: str,
         _component(connection, project_id, version_id, component_id)
         workspace_id = _data_workspace_id(connection, project_id, version_id)
         row = connection.execute(
-            "SELECT contract_json, template_digest FROM design_component_study_templates "
+            "SELECT contract_json, template_digest, updated_by FROM design_component_study_templates "
             "WHERE component_id = ? AND regime = ?", (component_id, payload.regime)).fetchone()
     if row is None:
         raise HTTPException(409, detail=f"No saved {payload.regime} study template; record one before running.")
@@ -1000,7 +1011,7 @@ def start_component_cfd_run(project_id: str, version_id: str, component_id: str,
         raise HTTPException(409, detail="The saved study template is no longer a valid contract.") from error
     try:
         return case_runs.start_run(workspace_id, component_id, payload.regime, contract, row["template_digest"],
-                                   payload.retry_of, payload.processors)
+                                   payload.retry_of, payload.processors, source=_template_source(row["updated_by"]))
     except case_runs.CaseRunError as error:
         raise _run_failure(error) from error
 
