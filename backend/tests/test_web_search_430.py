@@ -18,13 +18,17 @@ from app.modules.consult import mcp_server, zone_c_guard
 
 
 class _Opener:
-    def __init__(self, results):
+    def __init__(self, results, unresponsive_engines=None):
         self.results = results
+        self.unresponsive_engines = unresponsive_engines
         self.requests = []
 
     def open(self, request, timeout):
         self.requests.append(request.full_url)
-        return BytesIO(json.dumps({"results": self.results}).encode())
+        body = {"results": self.results}
+        if self.unresponsive_engines is not None:
+            body["unresponsive_engines"] = self.unresponsive_engines
+        return BytesIO(json.dumps(body).encode())
 
 
 def _call():
@@ -255,3 +259,41 @@ def test_pinned_config_includes_jarvis_web_search_and_completion_promotes_it():
         "role": "assistant",
         "content": rejected_proposal,
     }
+
+
+def _search(monkeypatch, opener):
+    monkeypatch.setattr(mcp_server, "evaluate_search_guard", lambda *_a, **_kw: (True, "ok"))
+    monkeypatch.setattr(web_search_tool, "evaluate_zone_c_request", lambda *_a, **_kw: SimpleNamespace(allowed=True))
+    call, grant = _call()
+    return supervisor.dispatch_tool(call, live_grants={grant.grant_id: grant}, web_search_opener=opener).result
+
+
+def test_suspended_engines_with_no_results_are_unavailable(monkeypatch):
+    result = _search(monkeypatch, _Opener([], [["brave", "too many requests"], ["duckduckgo", "CAPTCHA"]]))
+    assert result["status"] == "unavailable"
+    assert result["engines_unavailable"] == ["brave", "duckduckgo"]
+    assert result["results"] == []
+    assert "Repeating the same search now will not help" in result["reason"]
+    # Upstream reason texts are never forwarded.
+    assert "too many requests" not in str(result) and "CAPTCHA" not in str(result)
+
+
+def test_unresponsive_engines_do_not_discard_results(monkeypatch):
+    result = _search(monkeypatch, _Opener(
+        [{"title": "Metre", "url": "https://www.bipm.org/en/measurement-units", "content": "Defined using light."}],
+        [["brave", "too many requests"]],
+    ))
+    assert result["status"] == "ok" and result["count"] == 1
+    assert "engines_unavailable" not in result
+
+
+@pytest.mark.parametrize("engines", [None, [], "brave", {"brave": "x"}, [["", "x"], [7, "x"], "brave", [], ["a\nb", "x"], ["x" * 41, "x"]]])
+def test_missing_or_malformed_unresponsive_engines_stay_empty(monkeypatch, engines):
+    result = _search(monkeypatch, _Opener([], engines))
+    assert result == {"status": "empty", "results": [], "count": 0}
+
+
+def test_unresponsive_engine_names_are_bounded():
+    raw = [[f"engine{i}", "suspended"] for i in range(15)]
+    out = mcp_server._engine_names(raw)
+    assert out == [f"engine{i}" for i in range(10)]

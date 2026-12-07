@@ -93,4 +93,20 @@ def dispatch_web_search_tool(
             "snippet": snippet,
             "retrieval_status": "search_result",
         })
+    if not raw_results:
+        engines = [
+            name for name in raw.get("unresponsive_engines") or []
+            if not packs.mentions_pack_term(name) and sanitize_text(name) == name
+            and not any(token and token in name for token in tokens)
+        ]
+        if engines:
+            return {
+                "status": "unavailable",
+                "reason": (
+                    "The public search engines are temporarily unavailable. Repeating the same search now will not "
+                    "help; continue with scholarly search, a known page, or a stated assumption."
+                ),
+                "engines_unavailable": engines,
+                "results": [],
+            }, default_error
     return {"status": "ok" if results else "empty", "results": results, "count": len(results)}, default_error
