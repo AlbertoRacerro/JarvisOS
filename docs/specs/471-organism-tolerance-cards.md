@@ -39,8 +39,8 @@ Un limite mancante appare come "manca", mai come "ok", e posso aggiungerlo e rie
 - `backend/app/modules/bio_models/service.py::verify_value` and `backend/app/modules/bio_models/service.py::review_value` move a value from `candidate` to `source_verified` (exact literature record comparison) and then to `expert_reviewed`.
 - `backend/app/modules/bio_models/service.py::duplicate_set` resets copied values to `candidate`.
 - `backend/app/modules/bio_models/service.py::resolve_growth_model` resolves an immutable card pin to the exact parameter-set revision and digest and returns its parameters; `backend/app/modules/bio_models/service.py::pbr_model_findings` reports candidate symbols as information.
-- `backend/app/modules/process_stack/dynamic_engine.py::_result_series` emits per-unit culture series including dissolved oxygen (`O2`) for `PhotobioreactorT1` units.
-- `backend/app/modules/process_stack/dynamic_engine.py::_manifest` records the pinned inputs of a dynamic run.
+- `backend/app/modules/process_stack/dynamic_engine.py::_result_series` emits per-unit culture series including dissolved oxygen (`O2`) for `PhotobioreactorT1` units in SI mass concentration.
+- `backend/app/modules/process_stack/dynamic_engine.py::_manifest` records each culture unit's pinned `card_revision`, and the card revision fixes its parameter-set revision through `backend/app/modules/bio_models/service.py::resolve_growth_model`.
 - `backend/app/modules/process_stack/results_view.py::missing` represents an absent value in the Process results view.
 - `backend/app/modules/process_stack/wall_oxygen.py::WallOxygenTransferEvaluator` takes `max_saturation_fraction` as a per-evaluation input, not from an organism record.
 - `backend/app/modules/photobioreactor/axial_oxygen.py::max_run_length` and `backend/app/modules/photobioreactor/centrifugal_pump_shear.py::passage_survival` need an oxygen limit or a per-passage damage input respectively and have no product caller.
@@ -51,9 +51,10 @@ Un limite mancante appare come "manca", mai come "ok", e posso aggiungerlo e rie
 In scope:
 
 - A small declared catalogue of tolerance symbols, separate from growth-form symbols, each with a canonical unit and
-  physical domain: dissolved oxygen upper limit (concentration, also enterable as % of air saturation only when the
-  conversion temperature and salinity are stated with it), wall shear stress limit (Pa), pH low and high, salinity low
-  and high. The catalogue is data in one place, so later tolerances (temperature survival, light) are added there.
+  physical domain: dissolved oxygen upper limit as a mass concentration (canonical kg/m³, the unit of the dynamic `O2`
+  series; any mass-concentration unit such as mg/L is accepted and converted), wall shear stress limit (Pa), pH low and
+  high, salinity low and high. Entry as % of air saturation or in molar units is not offered in this slice, because
+  its conversion needs temperature, salinity or molar mass that the entry would have to carry. The catalogue is data in one place, so later tolerances (temperature survival, light) are added there.
 - Each tolerance entry stores either a point value or a `low`/`high` range in the canonical unit, the source
   (`basis_ref` as today, or a free-text source when no literature record exists), the conditions of the measurement,
   species and strain, and a **reliability tier**: `measured`, `literature_full_text`, `read_from_graph`,
@@ -96,7 +97,7 @@ Out of scope (binding non-goals):
   as a tolerance and the reverse.
 - The verdict reads the tolerance from the exact parameter-set revision pinned by the run's card, never from the
   library head. Changing the library after a run does not change that run's verdict.
-- A missing tolerance, an unknown unit conversion (for example % saturation without temperature and salinity) or a
+- A missing tolerance, a unit that does not convert to the series unit or a
   missing oxygen series gives `tolerance missing` or `not evaluated` with the reason; never `within`.
 - The comparison is deterministic code. A model may propose an entry in chat only through the existing write paths and
   it lands as `candidate` with tier `assistant_estimate` unless the user changes it.
