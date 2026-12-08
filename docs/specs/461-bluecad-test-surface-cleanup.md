@@ -1,6 +1,6 @@
 # 461 — BLUECAD-TEST-SURFACE-CLEANUP-1
 
-Status: draft
+Status: ready
 Depends on: none
 
 ## Goal
@@ -22,7 +22,7 @@ The CAD/CFD senior review found two test-only structures in production paths. Re
 - `backend/app/modules/bluecad/fem_verification_runner.py::run_fem_verification_battery` is imported directly by the real-tool battery tests and does not depend on the façade.
 - `backend/app/modules/bluecad/fem_verification_parsers.py::parse_inp_mesh` is re-exported by the façade and can be imported directly by its tests.
 - `backend/app/modules/bluecad/fem_verification_analytics.py::beam_tip_displacement` is re-exported by the façade and can be imported directly by its tests.
-- `backend/app/modules/bluecad/fem_verification.py::FemVerificationError` is part of a re-export-only module. A repository search found imports only in `test_fem_verification.py`, `test_fem_verification_parser_real_inp.py` and `test_fem_verification_real_tools.py`; no production caller, documentation reference or frozen conformance test was found. External imports outside this repository were not checked.
+- `backend/app/modules/bluecad/fem_verification_common.py::FemVerificationError` is re-exported by `fem_verification.py`. A repository search found façade imports only in `test_fem_verification.py`, `test_fem_verification_parser_real_inp.py` and `test_fem_verification_real_tools.py`; no production caller, documentation reference or frozen conformance test was found. External imports outside this repository were not checked.
 
 ## Scope and constraints
 
@@ -39,10 +39,11 @@ The CAD/CFD senior review found two test-only structures in production paths. Re
 
 ## Required evidence
 
-- Focused offline BlueCAD loop and FEM verification tests, including `test_fem_verification.py`, `test_fem_verification_parser_real_inp.py` and `test_fem_verification_real_tools.py`; real-tool-marked tests may skip when the tool is absent, without changing their assertions or marks.
+- Focused offline BlueCAD loop and FEM verification tests, including `test_fem_verification.py`, `test_fem_verification_parser_real_inp.py`, `test_fem_verification_real_tools.py`, `test_fem_verification_battery.py` and `test_fem_verification_battery_real_tools.py`; real-tool-marked tests may skip when the tool is absent, without changing their assertions or marks.
 - Ruff, generated module index check and CI on the exact head; severe diff review before merge.
 - No browser walk is required because the UI and runtime paths are unchanged.
 
 ## Adversarial review response
 
 Call 1: the reviewer found no P0 and identified three P1 scope/claim issues and four P2 precision issues. Accepted: the numerical cleanup criterion was removed; the fake's six importers and concrete test-support destination are named; the façade's stated public purpose and the absence of repository consumers or documentation are recorded, with external use unverified; actual façade importers and required tests are named; the module generator command is explicit. The workbench harness note was removed as out of scope. I retain a separate low-risk cleanup because combining test-only removal with the CFD admission guard would widen that safety change and its browser proof. The final count is evidence, not a goal to game.
+Call 2: GO. No P0/P1 blocker remained. The owner modules for each façade name are already visible in its import blocks; the implementer should use those imports directly. Battery tests were added to the evidence list.
