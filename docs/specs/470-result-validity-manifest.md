@@ -1,6 +1,6 @@
 # 470 — Result validity manifest, CFD first slice
 
-Status: draft
+Status: ready
 Depends on: none
 
 ## Goal
@@ -92,4 +92,4 @@ The [OpenFOAM Wiki Hagen–Poiseuille tutorial](https://wiki.openfoam.com/Hagen_
 
 ## Definition of done
 
-Acceptance criteria and offline tests pass on the implementation head; the exact-head CI and UI browser evidence required by `AGENTS.md` pass; a severe diff review is addressed; the coordinator updates the registry and reports remaining families. This document stays `draft` until coordinator review.
+Acceptance criteria and offline tests pass on the implementation head; the exact-head CI and UI browser evidence required by `AGENTS.md` pass; a severe diff review is addressed; the coordinator updates the registry and reports remaining families. Coordinator review accepted this contract; implementation waits for the direction check.
