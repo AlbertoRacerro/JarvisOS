@@ -168,4 +168,4 @@ Fixed before any Jarvis insert result exists; changing a point or band after see
   `surfaceFeatureExtract` beside `blockMesh`, `checkMesh` and `simpleFoam`; `snappyHexMesh -help` runs under the
   package environment (checked 2026-12-08). They are added to the pinned registry, not called by path.
 
-Build stays blocked by Specs 460 and 462 and the maintainer's answer to the three lines above.
+This former ready contract is historical. The maintainer rejected an insert-specific study path; Spec 477 supersedes it with public validation cases across geometry families. The predeclared twisted-tape reference may be one such case, after its source and range are checked. The earlier adversarial review does not authorize implementation.
