@@ -5,32 +5,54 @@ Depends on: none
 
 ## Goal
 
-From any Jarvis conversation in a workspace, the assistant can propose writing roadmap items, dated reminders and
-project decisions, and can change the state of a stored decision. Each proposal is shown as a card with exactly what
-will be written; nothing is written until the operator presses Apply, and Undo removes it while the record is
-untouched. Decisions carry one of four states: in use, discarded with a reason, parked with a reopen condition, or
-superseded by another decision. The assistant can also read the open roadmap items, upcoming reminders and stored
-decisions with their states.
+From any Jarvis conversation in a workspace, the assistant can propose roadmap items, dated reminders and project
+decisions, and a change of state of a stored decision. Each proposal is a card listing every field that will be
+written; nothing is written until the operator presses Apply on that card, and Undo removes it while the record is
+untouched. A decision carries a ledger state separate from its approval: in use, discarded with a reason, parked
+with a reopen condition, or superseded by another decision. The assistant can read back open roadmap items, upcoming
+reminders and decisions with their ledger state, with explicit bounds.
 
 ## Why
 
-Directive L20261208075023-3247 §2.1 ("connect what exists" first): the Development module and the decision records
-exist, but the assistant can only read decisions and cannot write either. The conversation rules of spec 464 (rule 1
-"start from the stored project state", rule 11 recap with parked items and reopen conditions) need stored decisions to
-start from. This slice is the write half of family F7 (directive L20261208181949-6c4c §3); open points, hypotheses and
-the side panel are later slices.
+Directive L20261208075023-3247 §2.1 ("connect what exists" first): the Development module and the Project Knowledge
+decision owner exist, but the assistant can only read decisions and cannot write either. Spec 464 rules 1 and 11
+(start from stored state; recap with parked items and reopen conditions) need these records. This is the write half
+of family F7 (directive L20261208181949-6c4c §3); open points, hypotheses and the side panel are later slices.
 
 ## Removes or replaces
 
 Nothing removed. Spec 122 (JARVIS-DEVELOPMENT-ACTIONS-1, trigger-deferred until "the operator asks Jarvis to act on
-Roadmap") has its trigger met by directive 3247 §2.1; this slice replaces 122's roadmap part with a narrower contract
-(create and state change only, no scheduling or reconciliation proposals). The 122 STATUS row is rewritten to point
-here for that part.
+Roadmap") has its trigger met by directive 3247 §2.1; this slice replaces 122's create part with a narrower contract
+(create and Undo only; no scheduling, dependency or reconciliation proposals). The 122 STATUS row is rewritten to
+point here for that part.
+
+## Ownership decisions (answer to adversarial review call 1)
+
+- **Decisions are owned by Project Knowledge**, the authoritative project-basis owner
+  (`project_knowledge/apply.py` → `modeling/project_knowledge_owner.py`). Apply on a decision card creates a Project
+  Knowledge draft with the decision operations and approves it through the existing `approve_draft`, bound to the
+  draft revision token and impact-preview digest captured when the card was made; any change in between makes the
+  outcome `stale` and writes nothing. The Memory proposal path (`memory/service.py`) is not used: its statuses mean
+  "AI proposal accepted or rejected", not the ledger state of a decision.
+- **Ledger state is a separate field, not `status`.** Four nullable columns on `decisions`: `ledger_state`
+  (`working`, `discarded`, `parked`, `superseded`), `ledger_reason`, `reopen_condition`,
+  `superseded_by_decision_id`. `status` and `basis_lifecycle_state` keep their meaning for both owners; decisions
+  written by this path get `status = 'accepted'` so Memory Review does not list them as pending proposals. A
+  notes-only representation was rejected because reason and reopen condition must be read back and filtered, and the
+  recap (464 rule 11) lists parked items by condition. A generic ledger table for all F7 entries was rejected for this
+  slice: decisions already have an owner with impact preview and approval; open points and hypotheses get their own
+  owner when their slice is specified.
+- **Roadmap items and reminders are owned by Development.** A small `development` action path in
+  `workspace_actions` calls new in-transaction variants of `create_roadmap_item`, `create_calendar_allocation` and the
+  two deletes (same module, sharing one connection, events in the same transaction), and saves the outcome in that
+  transaction, as `_apply_versions` does.
+- **One owner per request.** A request is either `development` or `decisions`; mixed requests are refused at submit.
+  Atomicity is therefore inside one owner's transaction.
 
 ## What you will see
 
 - Nel pannello Jarvis, se scrivi per esempio "ricordami venerdì di ordinare i tubi" o "segna questa decisione", l'assistente mostra una scheda con esattamente cosa scriverà (titolo, data, stato e motivo) e i pulsanti Apply e Dismiss; prima di Apply non viene scritto niente.
-- Dopo Apply il promemoria compare in Development → Roadmap → Calendar alla data giusta, la voce nuova nella Roadmap, e la decisione in Memory → Review con il suo stato: in uso, scartata con il motivo, in attesa con la condizione per riaprirla, oppure sostituita.
+- Dopo Apply il promemoria compare in Development → Roadmap → Calendar alla data giusta, la voce nuova nella Roadmap, e la decisione in Memory → Project Basis con il suo stato: in uso, scartata con il motivo, in attesa con la condizione per riaprirla, oppure sostituita.
 - Undo sulla scheda toglie quello che è stato scritto se nel frattempo non l'hai modificato, e in una nuova conversazione l'assistente cita le decisioni e i promemoria salvati invece di richiederli.
 
 ## Code facts checked at `fd8bf4c3`
@@ -56,6 +78,17 @@ here for that part.
   same four-value set.
 - `backend/app/core/schema.py` table `decisions` has `status` without a CHECK constraint and no column for a state
   reason, a reopen condition or the superseding decision.
+- `backend/app/modules/project_knowledge/models.py::ProjectKnowledgeOperation` allows decision `create` with `status`
+  and decision `update` without it; `backend/app/modules/project_knowledge/service.py::approve_draft` approves a draft
+  in one `BEGIN IMMEDIATE` transaction, refusing a changed draft token (`draft_stale`) or preview digest
+  (`preview_stale`), and is idempotent by approval key.
+- `backend/app/modules/modeling/project_knowledge_owner.py::create_decision_in_transaction` writes `decisions` with
+  `status` (free text, `backend/app/modules/modeling/models.py::DecisionCreate` default `draft`) and
+  `basis_lifecycle_state` (`active`/`retired`).
+- `backend/app/modules/development/service.py::create_roadmap_item` and `create_calendar_allocation` each open and
+  commit their own connection.
+- `frontend/src/components/fusion/FinalOperatorReadSurface.tsx` renders Memory → Project Basis (`App.tsx` route
+  `memory-project-basis`); its Decisions rows show title and `status` only.
 - `frontend/src/components/ai/WorkspaceActionCards.tsx` renders any outcome's `changes` with Apply, Dismiss and Undo;
   it is mounted through `frontend/src/components/ai/useJarvisSidecar.tsx`.
 - `frontend/src/stages/ReviewStage.tsx` lists memory records with the filters `proposed`, `accepted`, `rejected`,
@@ -64,36 +97,40 @@ here for that part.
 ## Scope
 
 In scope:
-- A fifth action surface `records`, workspace-wide (not route-bound): every Hermes interaction in a workspace gets
-  `jarvis.records_read` and `jarvis.records_act` grants alongside the calculation grant. Tools `jarvis_records_read`
-  and `jarvis_records_act` join the `project_memory` disclosure area.
-- `jarvis_records_read` returns, bounded: open roadmap items (not Done or Cancelled), reminders from today on (at most
-  30 days ahead), and decisions with state, reason, reopen condition and superseding id. It returns a `base_revision`
-  digest over what it returned.
-- `jarvis_records_act`, up to 8 actions applied atomically, always confirm tier:
+- Two workspace-wide (not route-bound) surfaces in `ActionRequest`: `development` and `decisions`. Every Hermes
+  interaction in a workspace gets `jarvis.records_read` and `jarvis.records_act` grants alongside the calculation
+  grant; a Design route keeps its own surface grants as well. Tools `jarvis_records_read` and `jarvis_records_act`
+  join the `project_memory` disclosure area.
+- `jarvis_records_read` returns three lists, each with `total` and `truncated`: roadmap items not Done or Cancelled
+  (ordered by must_finish_before then created_at, at most 50); reminders from now to 30 days ahead (ordered by start,
+  at most 50); decisions with ledger state, reason, reopen condition and superseding id (ordered by updated_at
+  descending, at most 100). The tool text says a missing item may lie beyond the bound when `truncated` is true.
+- `jarvis_records_act`, up to 8 actions of one owner, always confirm tier:
   - `add_roadmap_item`: title, item_type, optional priority, description, cannot_start_before, must_finish_before,
     done_when, and optional `user_words` + `said_on` (the operator's own request and its date, written into notes as
     the record of a chat request, directive 3247 §1.6);
-  - `add_reminder`: title, date, optional local time, timezone, description, optional roadmap_item_id; written as a
-    calendar allocation of type `reminder` (all-day when no time is given);
-  - `record_decision`: title, decision_text, rationale, state (`working`, `discarded`, `parked`, `superseded`),
-    reason (required for discarded and superseded), reopen_condition (required for parked), superseded_by (required
-    for superseded: an existing decision id or the index of a `record_decision` in the same request);
-  - `set_decision_state`: decision id, expected updated_at, new state with the same reason/condition rules.
-- Decision states map onto stored status: working → `accepted`, discarded → `rejected`, superseded → `superseded`,
-  parked → new value `parked`. Apply writes the decision with origin `ai_proposed`, its `source_ai_job_id` from the
-  interaction, and `promoted_at` set, because the operator's Apply on the exact text is the promotion (AGENTS rule 7).
-- Additive migration: nullable `state_reason`, `reopen_condition` and `superseded_by_decision_id` on `decisions`;
-  `parked` added to `MemoryStatus` and to `_select_record_sql`.
-- Undo: deletes created roadmap items and reminders at revision 1, deletes created decisions whose `updated_at` is
-  unchanged, and restores the previous state fields of a changed decision when its `updated_at` is unchanged;
-  otherwise Undo is refused with a plain reason.
-- Frontend: card wording for the `records` surface; Review filter `parked` and the decision row showing reason,
-  reopen condition and superseding decision; regenerated contracts.
+  - `add_reminder`: title, date, optional local time, IANA timezone, description, optional roadmap_item_id (existing,
+    or the index of an `add_roadmap_item` in the same request). Without a time it is all-day (local midnight to next
+    local midnight); with a time it lasts 15 minutes. A non-existent or ambiguous local time (clock change) and a
+    reminder in the past are refused;
+  - `record_decision`: title, decision_text, rationale, ledger state, ledger_reason (required for discarded and
+    superseded), reopen_condition (required for parked), superseded_by (required for superseded: an existing decision
+    id, or the index of a `record_decision` in the same request);
+  - `set_decision_state`: decision id, expected updated_at, new ledger state with the same rules.
+- The card lists every field that will be persisted, untruncated, with resolved references, the resolved local
+  start/end of reminders, and before/after ledger state for `set_decision_state`; Apply is bound to the stored
+  request digest and records the interaction's `ai_jobs` id as source.
+- Additive migration for the four `decisions` columns; Project Knowledge decision create/update fields gain them.
+- Undo: deletes the roadmap items and reminders created by the action (reminders first) when each is still at
+  revision 1 and nothing else references the roadmap item; for decisions, creates and approves a reverting Project
+  Knowledge draft (retire created decisions, restore previous ledger fields) when their `updated_at` is unchanged.
+  Otherwise Undo is refused with a plain reason and nothing changes.
+- Frontend: card wording for both surfaces; the Project Basis Decisions rows show ledger state, reason, reopen
+  condition and superseding decision; regenerated contracts.
 
 Out of scope (binding non-goals):
-- Editing or deleting existing roadmap items or reminders other than through Undo; scheduling, dependencies, links.
-- Requirements, parameters, assumptions and the project-knowledge revision/reconcile path.
+- Editing roadmap items or reminders other than through Undo; scheduling, dependencies, links.
+- Requirements, parameters, assumptions; changes to the Memory proposal lifecycle.
 - Open points, hypotheses, per-point tables and the side panel (F7 later slices); notifications when a reminder is due.
 - Any immediate (non-confirm) tier, and any write without an Apply click.
 
@@ -103,9 +140,10 @@ Out of scope (binding non-goals):
   `bluecad_actions.py`)
 - `backend/app/modules/agents/hermes/broker_mcp.py`, `tool_disclosure.py`, `supervisor.py` (tool name → capability)
 - `backend/app/modules/ai/thread_service.py`
-- `backend/app/modules/memory/models.py`, `service.py`; `backend/app/core/schema.py`;
+- `backend/app/modules/development/service.py` (in-transaction variants), `backend/app/modules/project_knowledge/models.py`,
+  `backend/app/modules/modeling/project_knowledge_owner.py`, `modeling/models.py`; `backend/app/core/schema.py`;
   `backend/tests/test_migration_discipline.py`
-- `frontend/src/components/ai/workspaceActionPresentation.ts`, `frontend/src/stages/ReviewStage.tsx`,
+- `frontend/src/components/ai/workspaceActionPresentation.ts`, `frontend/src/components/fusion/FinalOperatorReadSurface.tsx`,
   `frontend/src/api/generated`, `frontend/tests/`
 - `docs/specs/STATUS.md` (rows 465 and 122)
 
@@ -125,29 +163,34 @@ Out of scope (binding non-goals):
 
 ## Acceptance criteria
 
-1. A `records` request with one action of each of the four kinds is stored as `proposed`; no roadmap, calendar or
-   decision row exists until `apply`, after which all exist and the outcome is `applied` with one change line each.
-2. A failing action (for example `superseded_by` naming a missing decision) makes `apply` write nothing.
-3. `record_decision` without `reason` for discarded/superseded or without `reopen_condition` for parked is refused at
-   submit with a plain reason.
-4. A parked decision reads back from `/memory/proposals` with status `parked`, its reopen condition and reason; the
-   Review stage filter `parked` lists it.
-5. Undo removes untouched created records and restores a changed decision's previous state; after an edit of the
-   record Undo is refused and nothing changes.
-6. Every Hermes interaction in a workspace, on any route, has `jarvis_records_read`/`jarvis_records_act` grants; a
-   Design route still has its surface grants.
-7. The migration is additive with a new `CURRENT_SCHEMA_MIGRATION_ID`; an existing data root opens and its decisions
-   read unchanged.
-8. An AI browser walk from a clean profile: a fake-provider conversation proposes a reminder and a parked decision,
-   the card shows the exact text, Apply, then the reminder appears in Development → Roadmap → Calendar and the
-   decision in Memory → Review under `parked`; evidence directory attached.
+1. A `development` request with an `add_roadmap_item` and an `add_reminder` referencing it is stored as `proposed`;
+   neither row exists until Apply, after which both exist and the outcome lists every persisted field.
+2. A `decisions` request with two `record_decision` (one superseding the other) and one `set_decision_state` on a
+   pre-existing decision writes nothing before Apply; after Apply a new Project Knowledge working revision holds all
+   three changes, and the two new decisions have `status = 'accepted'`.
+3. A failure injected after the first owner write of an Apply (both surfaces) leaves no row, event or applied outcome.
+4. A `set_decision_state` whose decision changed after the card was made, or a decision Apply whose draft token or
+   preview digest changed, ends `stale` with nothing written.
+5. Missing reason or reopen condition, a mixed-owner request, a past reminder, an ambiguous or non-existent local time
+   and secret-like text are each refused at submit with a plain reason.
+6. Undo removes untouched created records and restores a changed decision's ledger fields; after an edit of the
+   record, or with another reference to the roadmap item, Undo is refused and nothing changes.
+7. Every Hermes interaction in a workspace on a non-Design route has the records grants; a Design route has its
+   surface grants and the records grants.
+8. `jarvis_records_read` honours the bounds and order above and reports `total` and `truncated`.
+9. The migration is additive with a new `CURRENT_SCHEMA_MIGRATION_ID`; an existing data root opens and its decisions
+   read unchanged, with null ledger fields.
+10. An AI browser walk from a clean profile with a scripted fake provider: the card shows the exact fields of a
+    reminder and of a parked decision; after Apply the reminder appears in Development → Roadmap → Calendar and the
+    decision in Memory → Project Basis with its ledger state and reopen condition; a new conversation's
+    `jarvis_records_read` returns both; evidence directory attached.
 
 ## Required tests
 
-- Backend: submit/apply/dismiss/undo for each action kind, atomic failure, stale on changed `updated_at`, secret-like
-  refusal, past-date refusal, grant installation on a non-Design route, migration discipline digest update.
-- Frontend `.mjs`: card wording for `records`, Review `parked` filter and decision state fields.
-- The browser walk of criterion 8 with a scripted fake provider.
+- Backend: submit/apply/dismiss/undo per action kind and surface, injected failure after the first write, stale
+  paths, every refusal of criterion 5, grants on Design and non-Design routes, read bounds, migration digest update.
+- Frontend `.mjs`: card wording for both surfaces; Project Basis decision ledger fields.
+- The browser walk of criterion 10.
 
 ## Definition of done
 
