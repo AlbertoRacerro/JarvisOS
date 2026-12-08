@@ -78,8 +78,8 @@ closes a path that can report a smooth-tube result while the CAD view shows diff
 
 ## Readiness and direction
 
-Ready after the two-call adversarial review. Implementation waits for the direction-check answer and for dependency 455
-to merge. This spec does not authorize an insert CFD study; it repairs the present admission boundary first.
+Ready after the two-call adversarial review. Dependency 455 merged in PR #518. Implementation waits for the
+direction-check answer. This spec does not authorize an insert CFD study; it repairs the present admission boundary first.
 
 ## Adversarial review response
 
