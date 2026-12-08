@@ -37,4 +37,5 @@ assert.ok(canRetry("refused") && !isActiveState("refused"));
 
 const panel = fs.readFileSync(new URL("../src/pages/CfdRunsPanel.tsx", import.meta.url), "utf8");
 assert.match(panel, /qualifies_publication/);
+assert.match(panel, /sourceLabel\(run.source\)/);
 console.log("216 cfd run console ok");
