@@ -42,7 +42,9 @@ Un limite mancante appare come "manca", mai come "ok", e posso aggiungerlo e rie
 - `backend/app/modules/process_stack/dynamic_engine.py::_result_series` emits per-unit culture series including dissolved oxygen (`O2`) for `PhotobioreactorT1` units in SI mass concentration.
 - `backend/app/modules/process_stack/dynamic_engine.py::_manifest` records each culture unit's pinned `card_revision`, and the card revision fixes its parameter-set revision through `backend/app/modules/bio_models/service.py::resolve_growth_model`.
 - `backend/app/modules/bio_models/service.py::create_card` copies the set's revision and digest into the card; `backend/app/modules/bio_models/service.py::_get_set_revision` reads one exact set revision.
-- `backend/app/modules/process_stack/results_view.py::missing` represents an absent value in the Process results view.
+- `backend/app/modules/process_stack/dynamic_engine.py::prepare` resolves each culture unit's card into `unit["model"]` and builds the snapshot; its `snapshot_digest` excludes the `units` list, so card identity is carried by `card_refs` instead.
+- `backend/app/modules/process_stack/dynamic_jobs.py::start` runs `prepare` synchronously, writes the snapshot to the job input and records `identity.card_refs` (card id, revision, digest and parameter-set digest per unit); `backend/app/modules/process_stack/dynamic_jobs.py::read_manifest` is the dynamic results read path.
+- `backend/app/modules/bio_models/service.py::_decorate_staleness` and `backend/app/modules/bio_models/service.py::_reset_stale_values` walk only `values`.
 - `backend/app/modules/process_stack/wall_oxygen.py::WallOxygenTransferEvaluator` takes `max_saturation_fraction` as a per-evaluation input, not from an organism record.
 - `backend/app/modules/photobioreactor/axial_oxygen.py::max_run_length` and `backend/app/modules/photobioreactor/centrifugal_pump_shear.py::passage_survival` need an oxygen limit or a per-passage damage input respectively and have no product caller.
 - `frontend/src/components/process/BiologyModelLibrary.tsx` is the parameter-set editor; `frontend/src/components/dynamic/RunResultsView.tsx::RunResultsView` is the dynamic run results surface.
@@ -67,14 +69,21 @@ In scope:
   `values`, so growth resolution, its parameters and its candidate-symbol findings are unchanged. The key is part of the
   revision digest and follows the set's revision, duplicate and history rules; a set document without the key reads as
   having no tolerances (no migration: the sets are JSON revision files). Adding a tolerance creates a new set revision.
-- **Tolerance pin.** When a dynamic run starts, for each `PhotobioreactorT1` unit with a pinned card, the run manifest
-  records the card's parameter set id with its **current head** revision and digest as the unit's tolerance pin. This is
+- **Tolerance pin.** In `prepare`, once per run start, for each `PhotobioreactorT1` unit with a pinned card, the card's
+  parameter set id with its **current head** revision and digest is read and stored on the snapshot unit beside
+  `unit["model"]`. `dynamic_jobs.start` adds it to that unit's `identity.card_refs`, and `_manifest` only copies it
+  (`tolerance_set_id`, `tolerance_set_revision`, `tolerance_set_digest`). Like the card refs it stays outside
+  `snapshot_digest`. Reading the head never fails the run: if it cannot be read, the pin records the failure reason,
+  which later becomes `not evaluated`. A head without a `tolerances` key is the normal empty case. This is
   separate from the growth pin, which stays the card's own set revision. So a user who adds a tolerance and reruns gets a
   verdict without re-pinning the card, and an earlier run keeps the tolerances it was run with. The results show both
   revisions when they differ.
 - **Verdict**, derived on read by a small sibling module in `process_stack` from the stored `{tag}_O2` series and the
-  tolerance pin (read through the exact revision with its digest checked); no verdict is stored, so a library change
-  after the run cannot alter it. Rules:
+  tolerance pin, and returned on the dynamic results read path (`dynamic_jobs.read_manifest` and its route). The
+  tolerances come from the pinned revision's own document through `_get_set_revision` with its digest checked, never from
+  the decorated head; no verdict is stored, so a library change after the run cannot alter it.
+- Tolerance entries with a `basis_ref` get the same source-change handling as values: `_decorate_staleness` and
+  `_reset_stale_values` are extended to the `tolerances` key, so a changed source shows and resets them like values. Rules:
   - The series is taken in row order, including rows before and after an event at the same time. The maximum and its
     time come from all rows. The time above the limit is integrated over the piecewise-linear series between
     consecutive rows, with zero-length intervals contributing nothing; the fraction divides by the run duration.
@@ -105,7 +114,8 @@ Out of scope (binding non-goals):
 - `backend/app/modules/bio_models/service.py`, `backend/app/modules/bio_models/models.py`,
   `backend/app/modules/bio_models/routes.py`
 - `backend/app/modules/process_stack/dynamic_engine.py` (tolerance pin in the manifest only) and a new sibling
-  module in `backend/app/modules/process_stack/` for the verdict; `backend/app/modules/process_stack/results_view.py`
+  module in `backend/app/modules/process_stack/` for the verdict; `backend/app/modules/process_stack/dynamic_jobs.py`
+  and the dynamic results route
 - `frontend/src/api/bioModels.ts`, `frontend/src/components/process/BiologyModelLibrary.tsx`,
   `frontend/src/components/dynamic/RunResultsView.tsx`
 - `backend/tests/` tests for bio models and dynamic results; relevant `frontend/tests/*.mjs`
