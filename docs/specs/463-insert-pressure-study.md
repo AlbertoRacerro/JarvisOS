@@ -113,10 +113,29 @@ Out of scope (binding non-goals):
   run must fit the directed minutes-to-hour budget or the study is not accepted as coarse.
 - Frontend build and a browser walk with screenshots and per-run evidence. Exact-head CI and severe diff review.
 
-## Readiness questions
+## Reference and predeclared validation
 
-This is a planning checkpoint. Before `ready`, obtain the original published continuous-tape pressure data or formula,
-its valid Reynolds/twist/thickness range and stated uncertainty; choose reference points and an acceptance tolerance
-without looking at Jarvis results. Confirm the installed OpenFOAM version supports the selected meshing and solver
-commands through the pinned registry. Then run the two-call adversarial review and send the three direction lines for
-the maintainer's explicit answer. Implementation remains blocked by Specs 460 and 462 and that answer.
+Fixed before any Jarvis insert result exists; changing a point or band after seeing results voids the comparison.
+
+- **Continuous tape reference.** Manglik & Bergles, J. Heat Transfer 115 (1993) 890–896, isothermal turbulent
+  correlation for a tight-fitting full-length tape, Fanning form
+  `f = 0.0791 Re^-0.25 · (π/(π−4δ/d))^1.75 · ((π+2−2δ/d)/(π−4δ/d))^1.25 · (1 + 2.752/y^1.29)`, with `Re = ρUd/μ` on
+  the empty-tube diameter `d` and mean velocity, `δ` tape thickness and `y = H/d` (H = 180° twist length). Checked
+  against two independent secondary sources (an open-source chemical-engineering library implementation and a
+  published CFD validation that quotes the Darcy form `0.3164·…`, "relevant for Re > 10 000", expected error ±10 %).
+  Data in the turbulent paper reach Re ≈ 30 000; flow below about 10 000 is transitional for these tapes. The
+  original paper's tested `y` and `δ/d` ranges were not obtained: the implementer reads them from the paper and, if
+  the points below fall outside, moves `y` or `δ/d` into range before the first insert run and records why.
+- **Smooth reference.** The existing `probe_results.py` Blasius and smooth-Colebrook references, unchanged.
+- **Points.** Water at 20 °C (ρ 998.2 kg/m³, μ 1.002 mPa·s), `d` 50 mm, tape `δ/d` 0.04, `y` 4.0, Re 15 000 and
+  30 000 (U ≈ 0.30 and 0.60 m/s). The correlation gives 80.2 and 269.9 Pa/m for the tape and the smooth Blasius value
+  25.9 and 87.1 Pa/m (ratio 3.10); the run report recomputes these from the code, not from this table.
+- **Pass band.** A point passes when `|CFD − reference| / reference ≤ 10 % + U_mesh`, where `U_mesh` is the
+  fine-mesh discretisation uncertainty from the three-mesh check, and `U_mesh` itself is at most 5 %. A larger
+  deviation or a larger `U_mesh` is reported as a failed comparison, not retuned. The band is the correlation's stated
+  error, not a fit to Jarvis.
+- **Tools.** The installed conda-forge OpenFOAM v2412 ships `snappyHexMesh`, `surfaceCheck` and
+  `surfaceFeatureExtract` beside `blockMesh`, `checkMesh` and `simpleFoam`; `snappyHexMesh -help` runs under the
+  package environment (checked 2026-12-08). They are added to the pinned registry, not called by path.
+
+Build stays blocked by Specs 460 and 462 and the maintainer's answer to the three lines above.
