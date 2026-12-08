@@ -1,6 +1,6 @@
 # 462 — TWISTED-TAPE-TUBE-1
 
-Status: planned
+Status: ready
 Depends on: 460
 
 ## Goal
@@ -129,7 +129,7 @@ Out of scope (binding non-goals):
 
 ## Readiness and direction
 
-Planned. Ready after the two-call adversarial review. Build waits for the direction-check answer and for 460 to merge.
+Ready: two-call adversarial review done (call 2 GO). Build waits for the direction-check answer and for 460 to merge.
 
 ## Adversarial review response
 
@@ -139,3 +139,4 @@ defining continuity as s ≥ L (6); real control names, See-through toggle and C
 (8); Manglik–Bergles definitions (9); corrected code facts (10). Partly accepted (1): one part kind stays, because a
 separate insert needs a containment relation the model lacks; insert identity comes from its parameters, which the
 later CFD step turns into separate named surfaces.
+Call 2: GO, no remaining P0 or P1.
