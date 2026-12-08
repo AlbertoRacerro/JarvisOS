@@ -1,6 +1,6 @@
 # 467 — Background research jobs
 
-Status: draft
+Status: ready
 Depends on: none
 
 ## Goal
@@ -36,7 +36,7 @@ Quando compare l'avviso di completamento, lo apri per leggere il rapporto e le s
 
 In scope:
 - From the assistant conversation, explicitly submit a question to a workspace-scoped background research queue, with a durable link back to the originating conversation. A **Ricerche** control in the conversation opens a paginated, persistent workspace job list and the selected job; recent work also appears in Attività. The list remains reachable after acknowledgement or the Activity panel's 24-hour window.
-- Persist queued, running, completed and failed states, the question, result or safe error, and completion notice. Opening a notice reaches the job and its brief; acknowledge it without deleting the job. A failure remains visible with its reason.
+- Persist queued, running, completed, failed and interrupted states, the question, result or safe error, and completion notice. Opening a notice reaches the job and its brief; acknowledge it without deleting the job. A failure remains visible with its reason.
 - Produce a brief with sections: state of the art, energy, cost, maturity, who has tried it, open gap, and adjacent fields. Every substantive item identifies its source and evidence basis: full text, abstract only, or company claim. An unsupported or unavailable section explicitly says so; do not invent evidence or label an uninspected full text as read.
 - Persist an evidence record for each cited source: stable source identifier or URL, locator when available, what was actually retrieved (metadata/abstract, page, or PDF/full text), retrieval or extraction method, and any truncation or source error. The evidence label is assigned from the retrieval record, never from the model's claim. Public metadata search alone supports at most **abstract only**; **full text** requires a successfully read source body, and **company claim** names the source company and its retrieved claim page.
 - Reuse existing workspace literature search and, where allowed, public paper search and available source-reading/ingestion facilities. Preserve citations, source identifiers and locators where available; record source failures and coverage limits. Existing ingestion validation and acceptance rules remain its own, and research findings remain proposals.
