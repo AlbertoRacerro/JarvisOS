@@ -14,10 +14,7 @@ from app.core.bootstrap import initialize_storage
 from app.core.paths import build_paths
 from app.modules.bluecad.export import sha256_file
 from app.modules.bluecad.fem_adapter import solve_static_analysis
-from app.modules.bluecad.ledger import (
-    ScriptedFakeBluecadAdapter,
-    candidate_work_dir,
-)
+from app.modules.bluecad.ledger import candidate_work_dir
 from app.modules.bluecad.loop import create_bluecad_candidate
 from app.modules.bluecad.mesh_adapter import mesh_analysis_spec
 from app.modules.bluecad.models import (
@@ -35,6 +32,7 @@ from tests.bluecad.alpha_real_tools_support import (
     assert_full_chain,
     offline_bindings,
 )
+from tests.bluecad.scripted_adapter_support import ScriptedFakeBluecadAdapter
 
 FIXTURES = Path(__file__).parent / "fixtures"
 _DIAGNOSTIC_SUFFIXES = {

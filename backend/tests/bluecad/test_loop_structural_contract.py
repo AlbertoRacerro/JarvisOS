@@ -9,9 +9,9 @@ import pytest
 import app.modules.bluecad.loop as loop_module
 from app.core.database import open_sqlite_connection
 from app.modules.ai.execution import ProviderBinding
-from app.modules.bluecad.ledger import ScriptedFakeBluecadAdapter
 from app.modules.bluecad.loop import SimulationStageOutcome, create_bluecad_candidate
 from app.modules.bluecad.models import BluecadCandidateCreate, BluecadLoopConfig
+from tests.bluecad.scripted_adapter_support import ScriptedFakeBluecadAdapter
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

@@ -9,10 +9,10 @@ import pytest
 from pydantic import ValidationError
 
 from app.modules.ai.execution import ProviderBinding
-from app.modules.bluecad.ledger import ScriptedFakeBluecadAdapter
 from app.modules.bluecad.loop import create_bluecad_candidate
 from app.modules.bluecad.models import BluecadCandidateCreate, BluecadLoopConfig
 from app.modules.bluecad.registry import ToolRegistryError, resolve_tool
+from tests.bluecad.scripted_adapter_support import ScriptedFakeBluecadAdapter
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

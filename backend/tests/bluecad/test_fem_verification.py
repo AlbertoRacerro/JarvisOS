@@ -6,22 +6,24 @@ from pathlib import Path
 
 import pytest
 
-from app.modules.bluecad.fem_verification import (
-    FemVerificationError,
-    audit_segmented_pressure_surface,
+from app.modules.bluecad.fem_verification_analytics import (
     beam_tip_displacement,
-    comparison_record,
-    cylindrical_stress_components,
-    displacement_block,
     finite_width_hole_factor,
     finite_width_hole_reference,
     lame_open_end_bore_stresses,
+)
+from app.modules.bluecad.fem_verification_common import FemVerificationError, comparison_record, relative_error
+from app.modules.bluecad.fem_verification_fixtures import verify_fixture_index
+from app.modules.bluecad.fem_verification_parsers import (
+    displacement_block,
     parse_frd_blocks,
     parse_inp_mesh,
-    relative_error,
-    select_nodes_near,
     stress_block,
-    verify_fixture_index,
+)
+from app.modules.bluecad.fem_verification_sampling import (
+    audit_segmented_pressure_surface,
+    cylindrical_stress_components,
+    select_nodes_near,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "fem_verification"

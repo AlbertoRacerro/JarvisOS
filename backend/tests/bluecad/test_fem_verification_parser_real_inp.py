@@ -1,4 +1,4 @@
-from app.modules.bluecad.fem_verification import parse_inp_mesh
+from app.modules.bluecad.fem_verification_parsers import parse_inp_mesh
 
 
 def test_verification_inp_parser_ignores_gmsh_heading_payload() -> None:
