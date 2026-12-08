@@ -27,7 +27,7 @@ dynamic run) stay; this scan works on the draft before or between runs.
 
 ## What you will see
 
-In Process, accanto al pannello dei gradi di libertà, un riquadro "Vincoli" mostra per ogni fotobioreattore la lunghezza del tubo contro la lunghezza massima prima del limite di ossigeno, e la perdita di carico contro la prevalenza disponibile, con la lunghezza che quella prevalenza consente.
+In Process, accanto al pannello dei gradi di libertà, un riquadro "Vincoli" mostra per ogni unità di coltura a tubi la lunghezza del tubo contro la lunghezza massima prima del limite di ossigeno, e la perdita di carico contro la prevalenza disponibile, con la lunghezza che quella prevalenza consente.
 Il vincolo più stringente sta in cima, con il margine in percento; un dato mancante appare come "manca" con il nome del dato, mai come rispettato.
 Ogni numero dice da dove viene (bozza, scheda del modello biologico, ipotesi scritta da me) e il riquadro si aggiorna da solo a ogni modifica della bozza.
 
