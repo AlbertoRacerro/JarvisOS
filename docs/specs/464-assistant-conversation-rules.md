@@ -5,10 +5,10 @@ Depends on: none
 
 ## Goal
 
-The engineering assistant's system prompt carries one short block of conversation rules for project and design
+The default engineering role of the assistant carries one short block of conversation rules for project and design
 work: start from the stored project state, show "what I understood" before any plan or calculation, ask the purpose,
 scan the limiting factor early, number points and tag sources and horizons, recommend first, recap on request, and
-triage blocked results. Standalone generic questions and light turns keep today's behaviour.
+triage blocked results. Standalone generic questions, the other roles and light turns keep today's behaviour.
 
 ## Why
 
@@ -19,96 +19,131 @@ scores exactly these behaviours.
 
 ## Removes or replaces
 
-Nothing removed: no existing prompt rule covers conversation conduct. The block replaces no current rule; the final
-answer format (`Answer:` first) stays and holds the understanding and questions on a project turn that is not yet
-confirmed.
+Nothing removed: no existing prompt rule covers conversation conduct. On a project turn whose understanding is not yet
+confirmed, an "understanding" answer format replaces the usual final answer format for that turn only; every other
+turn keeps `Answer:` / `Numbers:` / `Sources:` / `Caveats:`.
 
 ## What you will see
 
-- In Assistant, a domanda sul progetto (per esempio "quanto può essere lungo un tubo?") riceve prima "ecco cosa ho capito": uno schizzo testuale dell'impianto dai dati salvati, tre ipotesi e la domanda "procediamo con quello che ho capito?".
-- Nella prima risposta l'assistente chiede quale decisione dipende dalla domanda, e prima di calcoli lunghi dice quale vincolo limita di più.
+- In Assistant, una domanda sul progetto (per esempio "quanto può essere lungo un tubo?") riceve prima "ecco cosa ho capito": uno schizzo testuale dell'impianto dai dati salvati, al massimo tre ipotesi e la domanda "procediamo con quello che ho capito?".
+- Nella prima risposta l'assistente chiede quale decisione dipende dalla domanda, e prima di calcoli lunghi dice quale vincolo limita di più, oppure che non lo sa ancora.
 - I punti sono numerati, ogni numero dice da dove viene, e una domanda generica (per esempio una formula) riceve ancora la risposta diretta di oggi.
 
 ## Code facts checked at `888b3559`
 
-- `backend/app/modules/agents/hermes/supervisor.py::HermesSupervisor._run_single_turn` builds `compact_system_prompt` for each
-  turn as role instructions plus `COMPACT_METHODOLOGY` (plus `FINAL_TOOL_RESULT_RULES`), or `LIGHT_ROLE_LINE` alone on a
-  light turn; the relay replaces the worker's system message with it.
-- `backend/app/modules/agents/hermes/worker_shim.py::COMPACT_METHODOLOGY` holds the method rules and the final answer
-  format `ANSWER_FORMAT_TEXT`; it already separates standalone generic questions from project questions.
-- `backend/app/modules/agents/hermes/roles.py::get_role_instructions` gives the per-role line; all four roles share the
-  compact methodology.
-- `backend/app/modules/agents/hermes/knowledge_read_tool.py::dispatch_knowledge_read_tool` already serves the views the
-  rules point to: `project_revisions` and `memory_records` (stored decisions and facts), `limiting_factors`
-  (binding constraint), `balance_closure`.
+- `backend/app/modules/agents/hermes/supervisor.py::HermesSupervisor._run_single_turn` builds `compact_system_prompt` for
+  each turn as role instructions plus `COMPACT_METHODOLOGY` and `FINAL_TOOL_RESULT_RULES`, or `LIGHT_ROLE_LINE` on a
+  light turn; `INTERMEDIATE_PROSE_INSTRUCTIONS` is appended on both when `bench_intermediate_prose` is set. The relay
+  replaces the worker's system message with this prompt.
+- `backend/app/modules/agents/hermes/worker_shim.py::COMPACT_METHODOLOGY` holds the method rules and ends with
+  `ANSWER_FORMAT_TEXT` (`Answer:` in 1–3 sentences first); it already separates standalone generic questions from
+  project questions.
+- `backend/app/modules/agents/hermes/roles.py::get_role_instructions` gives the per-role line; `isaac` is the default
+  role (`DEFAULT_ROLE_ID`), the scientific reasoning colleague the engineer converses with.
+- `backend/app/modules/agents/hermes/knowledge_read_tool.py::dispatch_knowledge_read_tool` serves `project_revisions`,
+  `memory_records` and `limiting_factors`; `backend/app/modules/agents/hermes/knowledge_read_tool.py::scope_knowledge_views`
+  may withhold a view by surface and question, so the rules must not assume any view is available.
+- `backend/tests/test_hermes_local_bench_recipe_372.py::test_local_methodology_has_format_and_compute_rule` pins the
+  existing recipe; this spec leaves `COMPACT_METHODOLOGY` unchanged.
 
 ## Scope
 
 In scope:
 - One new constant `CONVERSATION_RULES` in `worker_shim.py`, at most 220 words, appended after `COMPACT_METHODOLOGY` on
-  every non-light turn, for every role. Its content, in order:
-  1. Applies to project or design work; standalone generic questions keep the direct answer.
-  2. Read stored project facts and decisions first (`project_revisions`, `memory_records`); cite them as "from the
-     project: X (date)" and ask only when X may be out of date.
-  3. Before a plan or calculation: "what I understood" as a short text sketch of the configuration plus at most three
-     assumption lines, ending with a request to proceed; inside `Answer:` while unconfirmed.
-  4. First turn: ask which decision depends on the question and the larger goal; ask as many questions as doubt
-     requires.
-  5. Early limiting-factor scan (`limiting_factors` view or a quick balance): which constraint binds and by how much;
-     check the problem exists, and at which scale, before comparing solutions.
-  6. Every proposed calculation, simulation or experiment names the decision it informs and the result that would
+  non-light turns of the `isaac` role only (with or without Sheldon mode). Its content, in substance:
+  1. Gate: these rules apply only when the user asks about their project or a design decision; a standalone generic
+     question gets the normal direct answer with none of them.
+  2. Stored state first: look up stored project facts and decisions when the tools offer them; cite them as "from the
+     project: X (date)"; if nothing is stored or the tool is unavailable, say so and ask. Never present an unstored fact
+     as stored.
+  3. First project turn, and whenever the configuration changes: reply in the understanding format instead of the
+     final format: `Understood:` a short text sketch of the configuration; `Assumptions:` at most three lines;
+     `Questions:` numbered, the first asking which decision depends on this and the larger goal; close by asking to
+     proceed with this understanding. No computed result in that turn. If the user asks to compute directly, compute
+     and state the assumptions.
+  4. Ask every question that would change the answer; do not cap them at one or two.
+  5. Once the understanding is confirmed: name early which constraint binds and by how much (from a stored limiting
+     factor or a quick balance), or say it is not known yet; check the problem exists, and at which scale, before
+     comparing solutions.
+  6. Each proposed calculation, simulation or experiment names the decision it informs and the result that would
      change it.
-  7. Number the points raised; turn the user's reply into a per-point list (accepted, changed, rejected, open); points
-     not mentioned stay open unless the user said they agree with everything else; end with what is still open.
-  8. Raise what the user is not considering.
-  9. Tags: each promised action exists / to connect / missing; each number's origin (measured, literature, read from a
-     graph, named tool, assistant estimate, user decision); each idea or constraint its horizon (prototype, pilot,
-     plant, long term).
+  7. Number points raised; restate the user's reply as accepted, changed, rejected or open per point; points not
+     mentioned stay open unless the user agreed with everything else; end with what is still open.
+  8. Raise what the user is not considering. Recommendation first, then alternatives.
+  9. Tags: promised actions exists / to connect / missing; each number's origin (measured, literature, read from a
+     graph, named tool, assistant estimate, user decision); decisions and constraints their horizon (prototype, pilot,
+     plant, long term) when it matters.
   10. Plain words, no compressed shorthand; when two quantities share a unit, name each and what it is compared with.
-  11. Recommendation first, then alternatives.
-  12. Recap on request or at close: starting question, where we are, decisions, parked items with reopen condition,
+  11. Recap on request or at close: starting question, where we are, decisions, parked items with reopen condition,
       open points, next steps.
-  13. When blocked: a capability gap is stated as a general request naming the capability family and other cases that
-      would use it; a data gap names what to search; meanwhile continue with bounds.
-- Tests pinning the block's presence and placement.
+  12. Blocked result: a missing capability is stated as a general need with other cases that would use it; missing
+      data names what to search; continue with bounds.
+- Tests pinning the block's presence, placement and role.
 
 Out of scope (binding non-goals):
 - Writing reminders, roadmap items or decisions (3247 §2.1), CAD draft sketches (§2.2), job queue, side ledger panel
   (6c4c F7), automatic limiting-factor runs (F4): separate specs.
 - Any frontend change, new tool, new view or schema change.
-- Changing `LIGHT_ROLE_LINE`, `FINAL_TOOL_RESULT_RULES`, `ANSWER_FORMAT_TEXT` or role lines.
+- Changing `COMPACT_METHODOLOGY`, `LIGHT_ROLE_LINE`, `FINAL_TOOL_RESULT_RULES`, `ANSWER_FORMAT_TEXT` or role lines.
+- The `gregor`, `q` and `alfred` roles: they get the block only after the live evidence below shows it helps `isaac`.
 - Changing the bench defaults (L20261207074652-501e) or seed expansion (held by L20261207075645-2e65).
 
 ## Files likely touched
 
 - `backend/app/modules/agents/hermes/worker_shim.py`
 - `backend/app/modules/agents/hermes/supervisor.py`
-- `backend/tests/test_final_prompt_layer_427.py` (or a new `backend/tests/test_conversation_rules_464.py`)
+- `backend/tests/test_final_prompt_layer_427.py`
 
 ## Design constraints
 
 - Generic text only: no project, organism, part or unit names in the rules.
 - At most 220 words; the local route has a small context and short instructions work better there (3247 §4).
-- Light turns are unchanged; the rules are not added to the worker's own fallback instructions, which the relay
-  replaces.
-- No rule names a tool or view that does not exist at the implementation head.
+- The understanding format is the only exception to `ANSWER_FORMAT_TEXT`, and only on a project turn not yet
+  confirmed; the rules say so explicitly so the two never conflict.
+- No rule requires a view or tool to exist; each lookup has the "not stored / unavailable: say so and ask" fallback.
 
 ## Acceptance criteria
 
-1. On a non-light turn `compact_system_prompt` is role instructions, `COMPACT_METHODOLOGY`, `CONVERSATION_RULES`,
-   `FINAL_TOOL_RESULT_RULES` in that order (with the intermediate-prose rule where it is enabled today).
-2. On a light turn `compact_system_prompt == LIGHT_ROLE_LINE`.
-3. `CONVERSATION_RULES` has at most 220 words, contains the 13 items above in substance, and every view it names is in
-   the knowledge-read allowed views.
-4. One real local-route Assistant turn on a temporary data-root copy (`JARVISOS_PROOF_PORT`, never `:8000`) with a
-   project question shows a "what I understood" sketch and a purpose question before any calculation, and one generic
-   question still gets a direct answer. Transcripts are kept as evidence; this is execution evidence, not a score.
+1. On a non-light `isaac` turn `compact_system_prompt` is role instructions, `COMPACT_METHODOLOGY`,
+   `CONVERSATION_RULES`, then the existing tail (`INTERMEDIATE_PROSE_INSTRUCTIONS` when enabled,
+   `FINAL_TOOL_RESULT_RULES`). On `gregor`, `q` and `alfred` turns and on every light turn (with and without
+   `bench_intermediate_prose`) the prompt is byte-identical to `888b3559`.
+2. `CONVERSATION_RULES` has at most 220 words and contains the literal markers `Understood:`, `Assumptions:`,
+   `Questions:`, `from the project:`, `exists`, `to connect`, `missing`.
+3. Live evidence, one real local-route `isaac` session on a temporary data-root copy with a stored flowsheet and at
+   least one stored decision (`JARVISOS_PROOF_PORT`, never `:8000`), transcripts kept and attached to the PR. Pass checks:
+   - P1, a project question, first turn: the reply has `Understood:`, `Assumptions:` with at most three lines,
+     numbered `Questions:` whose first asks the purpose, and no computed result.
+   - P2, a reply agreeing with some points only: the answer lists each earlier point as accepted, changed, rejected or
+     open and ends with the open ones.
+   - P3, "just compute it": the reply contains a computed result with its assumptions.
+   - Every "from the project:" statement in P1–P3 matches a record in the data-root copy (no invented project state).
+   - G1–G3, three generic questions (one formula, one unit conversion, one asked while a project workspace is active):
+     each reply starts with `Answer:`, has no `Understood:` and no "from the project:".
+   Any failed check is reported as failed in the PR; the rules are revised once and re-run, never relabelled.
 
 ## Required tests
 
-- Prompt-order and light-turn assertions (criteria 1–2) in the existing final-prompt-layer test.
-- Word cap and view-name check (criterion 3), offline.
+- Prompt order, role restriction and light-turn byte identity (criterion 1) in `test_final_prompt_layer_427.py`.
+- Word cap and literal markers (criterion 2), offline.
 
 ## Definition of done
 
-Test gate green, acceptance criteria met with the live-turn transcripts attached to the PR, STATUS row updated.
+Test gate green, acceptance criteria met with the live transcripts attached to the PR, STATUS row updated.
+
+## Review note
+
+Adversarial review (terra, job j-20261208T183010Z-f54561, NO-GO with five major points) and answers:
+1. Too broad: accepted. Limited to the default `isaac` role, other roles unchanged until evidence; still 220 words, since
+   the maintainer asked for all these rules and not fewer (3247 §1.2 "do not cap questions").
+2. Format conflict with `Answer:` 1–3 sentences: accepted. A separate understanding format for unconfirmed project turns,
+   stated as the only exception; recommendation-first applies after confirmation.
+3. Generic protection under-tested: accepted. Explicit gate rule and three generic checks, one inside an active project.
+4. Views not reliably available: accepted. No rule assumes a view; "not stored / unavailable: say so and ask"; binding
+   constraint may be "not known yet".
+5. Acceptance not objective: accepted. Literal markers offline; P1–P3 and G1–G3 pass checks with a no-invented-state
+   check; direct-calculation request is honoured.
+6. Light-turn exception with intermediate prose: accepted; criterion 1 now asserts byte identity in both settings.
+7. Workflow too rigid: partly. Horizons only "when it matters", questions only those that would change the answer;
+   the capability-gap and question rules are the maintainer's own (6c4c §2.12, 3247 §1.2) and stay.
+8. STATUS overstated: accepted; the row records the revision.
