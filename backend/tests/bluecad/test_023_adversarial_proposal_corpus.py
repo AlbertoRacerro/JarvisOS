@@ -11,9 +11,9 @@ import app.modules.bluecad.loop as loop_module
 from app.core.bootstrap import initialize_storage
 from app.core.database import open_sqlite_connection
 from app.modules.ai.execution import ProviderBinding
-from app.modules.bluecad.ledger import ScriptedFakeBluecadAdapter
 from app.modules.bluecad.models import BluecadCandidateCreate, BluecadLoopConfig
 from app.modules.bluecad.spec import SpecValidationError
+from tests.bluecad.scripted_adapter_support import ScriptedFakeBluecadAdapter
 
 FIXTURES = Path(__file__).parent / "fixtures"
 CORPUS = json.loads((Path(__file__).parent / "corpus" / "adversarial_proposals.json").read_text(encoding="utf-8"))

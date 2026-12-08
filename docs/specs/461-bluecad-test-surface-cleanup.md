@@ -16,13 +16,13 @@ The CAD/CFD senior review found two test-only structures in production paths. Re
 - Remove `ScriptedFakeBluecadAdapter` from `ledger.py`; place the same offline fake in `backend/tests/bluecad/scripted_adapter_support.py` and change its test imports.
 - Delete the `fem_verification.py` re-export façade; tests import the owning verification modules directly.
 
-## Code facts checked at `9fcbca8f`
+## Code facts checked in the implementation diff from `3196529e`
 
-- `backend/app/modules/bluecad/ledger.py::ScriptedFakeBluecadAdapter` is imported by six BlueCAD test files; no production caller was found by a repository search across backend, frontend, scripts and e2e.
+- `backend/tests/bluecad/scripted_adapter_support.py::ScriptedFakeBluecadAdapter` is imported by six BlueCAD test files; no production caller was found by a repository search across backend, frontend, scripts and e2e.
 - `backend/app/modules/bluecad/fem_verification_runner.py::run_fem_verification_battery` is imported directly by the real-tool battery tests and does not depend on the façade.
-- `backend/app/modules/bluecad/fem_verification_parsers.py::parse_inp_mesh` is re-exported by the façade and can be imported directly by its tests.
-- `backend/app/modules/bluecad/fem_verification_analytics.py::beam_tip_displacement` is re-exported by the façade and can be imported directly by its tests.
-- `backend/app/modules/bluecad/fem_verification_common.py::FemVerificationError` is re-exported by `fem_verification.py`. A repository search found façade imports only in `test_fem_verification.py`, `test_fem_verification_parser_real_inp.py` and `test_fem_verification_real_tools.py`; no production caller, documentation reference or frozen conformance test was found. External imports outside this repository were not checked.
+- `backend/app/modules/bluecad/fem_verification_parsers.py::parse_inp_mesh` was re-exported by the deleted façade and is now imported directly by its tests.
+- `backend/app/modules/bluecad/fem_verification_analytics.py::beam_tip_displacement` was re-exported by the deleted façade and is now imported directly by its tests.
+- `backend/app/modules/bluecad/fem_verification_common.py::FemVerificationError` was re-exported by the deleted façade. A repository search found façade imports only in `test_fem_verification.py`, `test_fem_verification_parser_real_inp.py` and `test_fem_verification_real_tools.py`; no production caller, documentation reference or frozen conformance test was found. External imports outside this repository were not checked.
 
 ## Scope and constraints
 

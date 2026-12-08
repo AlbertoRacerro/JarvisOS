@@ -10,10 +10,8 @@ from typing import Any
 import pytest
 
 from app.modules.bluecad.fem_pressure_integration import _parse_mesh
-from app.modules.bluecad.fem_verification import (
-    audit_segmented_pressure_surface,
-    verify_fixture_index,
-)
+from app.modules.bluecad.fem_verification_fixtures import verify_fixture_index
+from app.modules.bluecad.fem_verification_sampling import audit_segmented_pressure_surface
 from app.modules.bluecad.mesh_adapter import mesh_analysis_spec
 from app.modules.bluecad.pressure_mapping import (
     map_pressure_surface,
