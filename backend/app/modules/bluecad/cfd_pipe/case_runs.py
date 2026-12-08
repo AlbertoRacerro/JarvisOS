@@ -245,7 +245,7 @@ def _perform(path: Path, run_id: str, contract: PipeStudyContract, stop: threadi
 
 
 def start_run(workspace_id: str, component_id: str, regime: str, contract: PipeStudyContract, template_digest: str,
-              retry_of: str | None = None, processors: int = 1) -> dict[str, Any]:
+              retry_of: str | None = None, processors: int = 1, source: str = "unknown") -> dict[str, Any]:
     """Queue one run; ``processors`` (MPI ranks) is an execution resource, never part of the contract digest."""
     if isinstance(processors, bool) or not isinstance(processors, int) or not 1 <= processors <= MAX_PROCESSORS:
         raise CaseRunError("cfd_processors_invalid", f"processors must be an integer from 1 to {MAX_PROCESSORS}", 422)
@@ -264,7 +264,8 @@ def start_run(workspace_id: str, component_id: str, regime: str, contract: PipeS
         path = _component_dir(workspace_id, component_id) / run_id
         path.mkdir(parents=True, exist_ok=False)
         record = {"run_id": run_id, "component_id": component_id, "regime": regime, "state": "queued",
-                  "template_digest": template_digest, "geometry_digest": contract.domain.geometry_digest,
+                  "template_digest": template_digest, "source": source if source in {"user", "agent"} else "unknown",
+                  "geometry_digest": contract.domain.geometry_digest,
                   "contract_digest": contract_digest(contract), "processors": processors, "queued_at": _now(), "retry_of": retry_of, "qualifies_publication": False,
                   "symmetry": SYMMETRY,
                   "authority": "evidence only; grants no study qualification or reduced-model publication"}
@@ -313,7 +314,14 @@ def _quality(workspace_id: str, component_id: str, record: dict[str, Any]) -> di
 def read_run(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
     path = _run_dir(workspace_id, component_id, run_id)
     record = _settled(path, _read(path))
-    return {**record, "live": record["state"] in ACTIVE_STATES, "quality": _quality(workspace_id, component_id, record)}
+    try:
+        typed = read_run_contract(workspace_id, component_id, run_id)
+    except CaseRunError:
+        typed = None  # an absent or unreadable contract never fails the run view
+    contract = typed.model_dump(mode="json") if typed else None
+    digests = {"contract_digest": contract_digest(typed)} if typed else {}
+    return {**record, **digests, "source": record.get("source") if record.get("source") in {"user", "agent"} else "unknown", "live": record["state"] in ACTIVE_STATES, "quality": _quality(workspace_id, component_id, record),
+            "contract": contract, "contract_available": contract is not None}
 
 
 def read_run_fields(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:

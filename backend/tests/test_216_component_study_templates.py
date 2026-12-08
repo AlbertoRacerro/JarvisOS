@@ -142,3 +142,58 @@ def test_regime_without_a_record_is_not_input_checked() -> None:
         _put(client, ctx, "geometry", candidate_id="tube-a")  # keep geometry; no template for turbulent_rans
         (status,) = client.get(ctx["path"]).json()
         assert status["status"] == "current"
+
+
+def test_schema_route_serves_bounds_and_units_and_leaves_digests_alone() -> None:
+    from app.modules.bluecad.cfd_pipe.contract import PipeStudyContract
+
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id, _ = _ready(client, "tpl-schema")
+        schema = client.get(f"{base}/{component_id}/cfd-study-contract-schema").json()
+        assert client.get(f"{base}/missing/cfd-study-contract-schema").status_code == 404
+        defs = schema["$defs"]
+        assert defs["Fluid"]["properties"]["density_kg_m3"]["unit"] == "kg/m³"
+        assert defs["Inlet"]["properties"]["flow_rate_m3_s"]["unit"] == "m³/s"
+        assert defs["SolverControls"]["properties"]["wall_time_limit_s"]["unit"] == "s"
+        assert schema["properties"]["outlet_pressure_pa"]["unit"] == "Pa"
+        assert schema["properties"]["mesh_level"]["minimum"] == -2 and schema["properties"]["mesh_level"]["maximum"] == 4
+
+        # every numeric leaf of the editable contract carries a unit, so the form can show one
+        def numeric_leaves(node, out):
+            for name, prop in node["properties"].items():
+                if name == "domain":  # derived from geometry, never edited
+                    continue
+                ref = prop.get("$ref") or next((o["$ref"] for o in prop.get("allOf", []) if "$ref" in o), None)
+                if ref:
+                    numeric_leaves(defs[ref.rsplit("/", 1)[1]], out)
+                elif prop.get("type") in {"number", "integer"} or any(
+                        o.get("type") in {"number", "integer"} for o in prop.get("anyOf", [])):
+                    out.append((name, prop))
+
+        leaves: list = []
+        numeric_leaves(schema, leaves)
+        assert len(leaves) == 11 and all("unit" in prop for _, prop in leaves)
+
+        # a saved advanced contract round-trips with the same values and digest
+        advanced = PipeStudyContract.model_validate({
+            **turbulent(1e4).model_dump(mode="json"), "outlet_pressure_pa": 250.0, "mesh_level": -1,
+            "fluid": {"name": "brine_1", "density_kg_m3": 1100.0, "dynamic_viscosity_pa_s": 1.5e-3},
+            "inlet": {"flow_rate_m3_s": 1e-3, "turbulence_intensity": 0.1, "mixing_length_over_d": 0.1},
+            "solver": {"max_iterations": 500, "residual_target": 1e-5, "wall_time_limit_s": 600}})
+        first = _set(client, base, project_id, component_id, advanced)
+        assert first.status_code == 200, first.text
+        (listed,) = client.get(f"{base}/{component_id}/cfd-study-templates").json()
+        again = PipeStudyContract.model_validate(listed["contract"])
+        assert again == advanced
+        assert _set(client, base, project_id, component_id, again).json()["template_digest"] == first.json()["template_digest"]
+
+
+def test_frontend_schema_fixture_matches_the_contract_schema() -> None:
+    """The form tests run on a copy of the served schema; this fails when the contract changes and the copy does not."""
+    from pathlib import Path
+
+    from app.modules.bluecad.cfd_pipe.contract import PipeStudyContract
+
+    fixture = Path(__file__).resolve().parents[2] / "frontend" / "tests" / "fixtures" / "pipe-study-contract-schema.json"
+    assert json.loads(fixture.read_text(encoding="utf-8")) == json.loads(json.dumps(PipeStudyContract.model_json_schema()))
