@@ -1,6 +1,6 @@
 # 468 — Overnight simulation report
 
-Status: draft
+Status: ready
 Depends on: none
 
 ## Goal
