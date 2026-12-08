@@ -1,7 +1,7 @@
 # 462 — TWISTED-TAPE-TUBE-1
 
-Status: ready
-Depends on: 460
+Status: cancelled — superseded by Spec 477 after the maintainer rejected an insert-specific product template.
+Depends on: none
 
 ## Goal
 

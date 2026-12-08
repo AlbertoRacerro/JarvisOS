@@ -1,7 +1,7 @@
 # 463 — INSERT-PRESSURE-STUDY-1
 
-Status: ready
-Depends on: 460, 462
+Status: cancelled — superseded by Spec 477 after the maintainer required generic CFD validation across geometry families.
+Depends on: none
 
 ## Goal
 
