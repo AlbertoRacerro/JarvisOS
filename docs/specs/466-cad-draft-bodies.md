@@ -1,6 +1,6 @@
 # 466 — CAD-DRAFT-BODIES-1
 
-Status: planned
+Status: ready
 Depends on: none
 
 ## Goal
@@ -30,11 +30,13 @@ are visual-only and attach to an existing design, so they cannot become the star
 AI brief-to-candidate loop (`loop.py`) runs its own provider call with its own budget; a Hermes turn already holds the
 spec, so a deterministic submission is the smaller path. No existing path becomes dead.
 
-## Answer to adversarial review call 1 (terra, NO-GO, 7 major and 6 minor points; all accepted)
+## Answer to adversarial review (terra call 1 NO-GO, 7 major and 6 minor points, all accepted; gate call 2 NO-GO on two points, both fixed)
 
 1. Placeholder to real part: new op `replace_part` (below), operator control and assistant op; the last part may be
    replaced, never deleted. Placeholder dimensions are length parameters for `set_part_param`.
-2. Refusal now names the two conversion points a candidate's GeometrySpec goes through before a solver.
+2. Refusal now names the two conversion points a candidate's GeometrySpec goes through before a solver. (Gate call 2:
+   the mesh/FEM point is the manifest read in `mesh_analysis_spec`, which carries kind and label; FEM needs a mesh
+   result, so no FEM path bypasses it. Connection-to-placeholder refusal is runtime-only.)
 3. Promotion and print hand-off refuse drafts and placeholders; STEP/STL/GLB files are still produced (the viewer
    needs the GLB) and their download is unchanged.
 4. Outside Design → CAD a draft is a proposal (confirm tier, Apply on the card); immediate with Undo only on the CAD
@@ -72,14 +74,17 @@ spec, so a deterministic submission is the smaller path. No existing path become
 - `backend/app/modules/workspace_actions/models.py::BluecadAction` is the discriminated union of BLUECAD ops;
   `backend/app/modules/agents/hermes/broker_mcp.py::_BLUECAD_ACT_TOOL` is its tool schema.
 - `backend/app/modules/ai/thread_service.py::_install_surface_grants` issues `jarvis.bluecad_read`/`_act` only on the
-  Design → CAD route; `bluecad_actions.py::_transform` refuses deleting the last part and knows length parameters
+  Design → CAD route; `backend/app/modules/workspace_actions/bluecad_actions.py::_transform` refuses deleting the last part and knows length parameters
   through `_LENGTH_PARAMS`.
 - `backend/app/modules/bluecad/routes.py::promote_candidate_endpoint` promotes any valid candidate to a decision;
   `backend/app/modules/bluecad/routes.py::open_bluecad_artifact_in_slicer` hands an artifact to the slicer.
 - `backend/app/modules/bluecad/cfd_pipe/domain.py::derive_fluid_domain` is where a candidate's GeometrySpec becomes CFD
-  input (called from `backend/app/modules/workspaces/design_components.py`); `backend/app/modules/bluecad/loop.py::_analysis_spec_with_geometry`
-  and `backend/app/modules/engineering/bench.py::_resolve_geometry_paths` are where a candidate's geometry becomes
-  mesh/FEM input. `mesh_analysis_spec` and `cfd_adapter.py` themselves never see a candidate.
+  input (called from `backend/app/modules/workspaces/design_components.py`). Mesh/FEM never see a candidate: both
+  callers (`backend/app/modules/bluecad/loop.py::_analysis_spec_with_geometry` and
+  `backend/app/modules/engineering/bench.py::_run_bluecad_mesh`) pass a STEP path and the build manifest, and
+  `backend/app/modules/bluecad/mesh_adapter.py::mesh_analysis_spec` always reads that manifest, whose per-part entry
+  (`backend/app/modules/bluecad/models.py::BuiltPart.manifest_entry`) carries the part `kind`. FEM
+  (`backend/app/modules/engineering/bench.py::_run_bluecad_fem`) runs only from an earlier mesh result.
 - `backend/app/modules/workspace_actions/service.py::find_local_duplicate` returns the earlier outcome of an identical
   request from the same local interaction.
 - `backend/app/modules/bluecad/feature_history.py::synthesize_feature_sequence_from_spec` returns no feature sequence
@@ -115,8 +120,8 @@ In scope:
 - **Use as starting point**: operator button on the selected valid draft revision; derives a child through the existing
   child path with the spec minus `draft` (origin `agent_action`, parent the selected revision; the draft stays as
   history). Repeating it on the same revision returns the existing child.
-- **Refusals with the placeholder labels listed**: `derive_fluid_domain` (CFD) and the two mesh/FEM geometry
-  resolution points named above refuse a spec with any `draft_body`, before any solver starts; promotion and slicer
+- **Refusals with the placeholder labels listed**: `derive_fluid_domain` (CFD) and `mesh_analysis_spec` (mesh, and
+  therefore FEM; the manifest entry of a `draft_body` gains its `label`) refuse a spec with any `draft_body`, before any solver starts; promotion and slicer
   hand-off refuse a candidate whose spec has `draft` or any `draft_body`.
 - **Failures**: invalid input is refused at submit and writes nothing. A build failure after Apply parks the new
   candidate (`agent_action_failed`, as the existing path) and the outcome is `refused` with the build message; nothing
@@ -133,8 +138,8 @@ Out of scope (binding non-goals):
 
 ## Files likely touched
 
-- `backend/app/modules/bluecad/spec.py`, `builders.py`, `models.py`, `routes.py`, `loop.py`,
-  `cfd_pipe/domain.py`; `backend/app/modules/engineering/bench.py`
+- `backend/app/modules/bluecad/spec.py`, `builders.py`, `models.py`, `routes.py`, `mesh_adapter.py`,
+  `cfd_pipe/domain.py`
 - `backend/app/modules/workspace_actions/models.py`, `bluecad_actions.py`, `service.py`
 - `backend/app/modules/agents/hermes/broker_mcp.py`, `tool_disclosure.py`; `backend/app/modules/ai/thread_service.py`
 - `schemas/bluecad_geometry_spec_v0_1.schema.json`
@@ -151,8 +156,9 @@ Out of scope (binding non-goals):
 ## Acceptance criteria
 
 1. Each `draft_body` shape validates, builds and exports with the stated orientation; missing, non-finite or
-   out-of-range dimensions, unknown shapes, a missing or overlong label, a label on another kind and a connection to a
-   placeholder are refused by both the JSON schema and the runtime validator with a path-specific message.
+   out-of-range dimensions, unknown shapes, a missing or overlong label and a label on another kind are refused by
+   both the JSON schema and the runtime validator; a connection to a placeholder is refused by the runtime validator;
+   each with a path-specific message.
 2. `create_draft` on the CAD route (local) creates a valid candidate whose spec has `draft` and a card listing every
    part with kind, label, main dimensions and source; Undo archives it. Off the CAD route it is a proposal until Apply.
 3. Invalid input, more than 60 parts, or a stored source that does not match its candidate part writes nothing; a
@@ -164,7 +170,7 @@ Out of scope (binding non-goals):
    it refuses a non-placeholder target and invalid params. `set_part_param` accepts placeholder dimensions in mm/cm/m.
 6. "Use as starting point" on a valid draft revision creates one child without `draft`; repeating it returns the same
    child; on a non-draft or non-valid candidate it is refused. An edited draft keeps the Draft mark.
-7. CFD (`derive_fluid_domain`), both mesh/FEM geometry resolution points, promotion and slicer hand-off refuse a
+7. CFD (`derive_fluid_domain`), mesh (`mesh_analysis_spec`, from both the candidate loop and the bench), promotion and slicer hand-off refuse a
    candidate with placeholders (and promotion/hand-off one with `draft`) listing the labels, before any solver or
    decision write; without them behaviour is unchanged.
 8. A browser walk from a clean profile at `/`, fake provider scripted with a draft whose parts copy a stored design plus
