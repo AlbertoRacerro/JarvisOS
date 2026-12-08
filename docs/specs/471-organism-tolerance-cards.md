@@ -81,9 +81,7 @@ In scope:
 - **Verdict**, derived on read by a small sibling module in `process_stack` from the stored `{tag}_O2` series and the
   tolerance pin, and returned on the dynamic results read path (`dynamic_jobs.read_manifest` and its route). The
   tolerances come from the pinned revision's own document through `_get_set_revision` with its digest checked, never from
-  the decorated head; no verdict is stored, so a library change after the run cannot alter it.
-- Tolerance entries with a `basis_ref` get the same source-change handling as values: `_decorate_staleness` and
-  `_reset_stale_values` are extended to the `tolerances` key, so a changed source shows and resets them like values. Rules:
+  the decorated head; no verdict is stored, so a library change after the run cannot alter it. Rules:
   - The series is taken in row order, including rows before and after an event at the same time. The maximum and its
     time come from all rows. The time above the limit is integrated over the piecewise-linear series between
     consecutive rows, with zero-length intervals contributing nothing; the fraction divides by the run duration.
@@ -91,11 +89,14 @@ In scope:
   - A point value is a range with `low` = `high`. Each end is compared: `within` when the maximum does not exceed
     either end, `exceeded` when it exceeds both, `range-dependent` when it exceeds `low` but not `high`. The payload
     reports maximum, time of maximum, and per end the limit and fraction of time above it, plus tier, source and
-    review state.
+    the stored review `state` of the pinned document; a live source-change flag, if shown, is a separate labelled field.
   - `tolerance missing`: the pinned set revision has no oxygen tolerance; the action text says to add it in the Biology
     library and rerun.
   - `not evaluated`, with the reason: no `O2` series, no pinned card, a run that predates tolerance pins, or a pinned
     set revision that cannot be read or fails its digest.
+- Tolerance entries with a `basis_ref` get the same source-change handling as values: `_decorate_staleness`,
+  `_reset_stale_values` and `_undecorated` are extended to the `tolerances` key, so a changed source shows and resets
+  them like values and the decoration never enters a committed document or its digest.
 - Show tolerance entries in the Biology library editor (add, edit, range or point, tier, source, conditions) and the
   per-unit oxygen verdict in the dynamic run results, next to the oxygen series, with the tier visible.
 
