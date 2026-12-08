@@ -1,7 +1,7 @@
 # 462 — TWISTED-TAPE-TUBE-1
 
-Status: ready
-Depends on: 460
+Status: cancelled — superseded by Spec 477 after the maintainer rejected an insert-specific product template.
+Depends on: none
 
 ## Goal
 
@@ -127,9 +127,9 @@ Out of scope (binding non-goals):
 - Frontend `.mjs` updates for the new labels and toggle; `npm run build`.
 - Browser walk; exact-head CI; severe diff review.
 
-## Readiness and direction
+## Disposition
 
-Ready: two-call adversarial review done (call 2 GO). Build waits for the direction-check answer and for 460 to merge.
+This former ready contract is historical. The maintainer rejected a product template for one insert type; Spec 477 supersedes it with user-authored geometry in a generic CFD chain. The earlier adversarial review does not authorize implementation.
 
 ## Adversarial review response
 
