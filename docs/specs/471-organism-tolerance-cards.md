@@ -1,6 +1,6 @@
 # 471 — Organism tolerance entries with range and reliability, first consumer dissolved oxygen
 
-Status: draft
+Status: ready
 Depends on: none
 
 ## Goal
@@ -41,6 +41,7 @@ Un limite mancante appare come "manca", mai come "ok", e posso aggiungerlo e rie
 - `backend/app/modules/bio_models/service.py::resolve_growth_model` resolves an immutable card pin to the exact parameter-set revision and digest and returns its parameters; `backend/app/modules/bio_models/service.py::pbr_model_findings` reports candidate symbols as information.
 - `backend/app/modules/process_stack/dynamic_engine.py::_result_series` emits per-unit culture series including dissolved oxygen (`O2`) for `PhotobioreactorT1` units in SI mass concentration.
 - `backend/app/modules/process_stack/dynamic_engine.py::_manifest` records each culture unit's pinned `card_revision`, and the card revision fixes its parameter-set revision through `backend/app/modules/bio_models/service.py::resolve_growth_model`.
+- `backend/app/modules/bio_models/service.py::create_card` copies the set's revision and digest into the card; `backend/app/modules/bio_models/service.py::_get_set_revision` reads one exact set revision.
 - `backend/app/modules/process_stack/results_view.py::missing` represents an absent value in the Process results view.
 - `backend/app/modules/process_stack/wall_oxygen.py::WallOxygenTransferEvaluator` takes `max_saturation_fraction` as a per-evaluation input, not from an organism record.
 - `backend/app/modules/photobioreactor/axial_oxygen.py::max_run_length` and `backend/app/modules/photobioreactor/centrifugal_pump_shear.py::passage_survival` need an oxygen limit or a per-passage damage input respectively and have no product caller.
@@ -59,15 +60,33 @@ In scope:
   (`basis_ref` as today, or a free-text source when no literature record exists), the conditions of the measurement,
   species and strain, and a **reliability tier**: `measured`, `literature_full_text`, `read_from_graph`,
   `abstract_only`, `company_claim`, `assistant_estimate`, `user_decided`. The tier is required and editable by the user.
-  The existing `candidate` → `source_verified` → `expert_reviewed` states apply unchanged; a `read_from_graph` or
-  `abstract_only` entry can be source-verified only against the record it cites.
-- Tolerance entries live in the existing revisioned parameter-set document and follow its revision, digest,
-  duplicate and history rules. Growth-model resolution ignores them; adding one creates a new set revision, so a card
-  pinned to an older revision keeps reading the older tolerances.
-- After a dynamic run, for each `PhotobioreactorT1` unit with a pinned card, compare its whole `O2` series with the
-  pinned set's oxygen tolerance and record the verdict in the run result: the maximum value and its time, the limit with
-  its tier and source, and the fraction of simulated time above the limit. With a range, evaluate both ends and report
-  `range-dependent` when they differ. With no tolerance, report `tolerance missing` with the action to add it.
+  The tier is independent of the review state. The existing `candidate` → `source_verified` → `expert_reviewed`
+  states apply with the existing rules: verification needs an exact literature `basis_ref` whatever the tier, so an
+  entry with only a free-text source stays `candidate` and verification is refused with that reason.
+- Tolerance entries live in the existing revisioned parameter-set document under their own key (`tolerances`), never in
+  `values`, so growth resolution, its parameters and its candidate-symbol findings are unchanged. The key is part of the
+  revision digest and follows the set's revision, duplicate and history rules; a set document without the key reads as
+  having no tolerances (no migration: the sets are JSON revision files). Adding a tolerance creates a new set revision.
+- **Tolerance pin.** When a dynamic run starts, for each `PhotobioreactorT1` unit with a pinned card, the run manifest
+  records the card's parameter set id with its **current head** revision and digest as the unit's tolerance pin. This is
+  separate from the growth pin, which stays the card's own set revision. So a user who adds a tolerance and reruns gets a
+  verdict without re-pinning the card, and an earlier run keeps the tolerances it was run with. The results show both
+  revisions when they differ.
+- **Verdict**, derived on read by a small sibling module in `process_stack` from the stored `{tag}_O2` series and the
+  tolerance pin (read through the exact revision with its digest checked); no verdict is stored, so a library change
+  after the run cannot alter it. Rules:
+  - The series is taken in row order, including rows before and after an event at the same time. The maximum and its
+    time come from all rows. The time above the limit is integrated over the piecewise-linear series between
+    consecutive rows, with zero-length intervals contributing nothing; the fraction divides by the run duration.
+  - A value is above the limit when strictly greater than it.
+  - A point value is a range with `low` = `high`. Each end is compared: `within` when the maximum does not exceed
+    either end, `exceeded` when it exceeds both, `range-dependent` when it exceeds `low` but not `high`. The payload
+    reports maximum, time of maximum, and per end the limit and fraction of time above it, plus tier, source and
+    review state.
+  - `tolerance missing`: the pinned set revision has no oxygen tolerance; the action text says to add it in the Biology
+    library and rerun.
+  - `not evaluated`, with the reason: no `O2` series, no pinned card, a run that predates tolerance pins, or a pinned
+    set revision that cannot be read or fails its digest.
 - Show tolerance entries in the Biology library editor (add, edit, range or point, tier, source, conditions) and the
   per-unit oxygen verdict in the dynamic run results, next to the oxygen series, with the tier visible.
 
@@ -85,7 +104,8 @@ Out of scope (binding non-goals):
 
 - `backend/app/modules/bio_models/service.py`, `backend/app/modules/bio_models/models.py`,
   `backend/app/modules/bio_models/routes.py`
-- `backend/app/modules/process_stack/dynamic_engine.py` or a small sibling module for the comparison
+- `backend/app/modules/process_stack/dynamic_engine.py` (tolerance pin in the manifest only) and a new sibling
+  module in `backend/app/modules/process_stack/` for the verdict; `backend/app/modules/process_stack/results_view.py`
 - `frontend/src/api/bioModels.ts`, `frontend/src/components/process/BiologyModelLibrary.tsx`,
   `frontend/src/components/dynamic/RunResultsView.tsx`
 - `backend/tests/` tests for bio models and dynamic results; relevant `frontend/tests/*.mjs`
@@ -95,12 +115,11 @@ Out of scope (binding non-goals):
 
 - Tolerance symbols never enter `resolve_growth_model` parameters or any growth form; a growth symbol cannot be stored
   as a tolerance and the reverse.
-- The verdict reads the tolerance from the exact parameter-set revision pinned by the run's card, never from the
-  library head. Changing the library after a run does not change that run's verdict.
-- A missing tolerance, a unit that does not convert to the series unit or a
-  missing oxygen series gives `tolerance missing` or `not evaluated` with the reason; never `within`.
-- The comparison is deterministic code. A model may propose an entry in chat only through the existing write paths and
-  it lands as `candidate` with tier `assistant_estimate` unless the user changes it.
+- The verdict reads the tolerance only from the run's tolerance pin, never from the library head at read time.
+- `tolerance missing` and `not evaluated` never render a pass label.
+- The comparison is deterministic code. Tolerance writes go through new set routes with the same
+  `expected_revision`/`expected_digest` conflict checks as value edits. Writing tolerances from chat is out of scope
+  here (assistant writes are spec 465's path).
 - Every field the comparison uses (limit, unit, tier, source, conditions) is visible and editable by the user in the
   Biology library; the run result shows the exact values used.
 - No organism-specific text, names or numbers in code, tests or fixtures; tests use generic names.
@@ -109,21 +128,25 @@ Out of scope (binding non-goals):
 
 1. A user can add, edit and remove a point or range tolerance entry for each catalogue symbol; invalid units, a low
    above high, a missing tier or a growth symbol used as a tolerance are refused with a clear message.
-2. Adding a tolerance creates a new set revision; a card pinned to an earlier revision resolves the same growth
-   parameters as before and a run using it reports the tolerances of that earlier revision.
+2. Adding a tolerance creates a new set revision; the card pinned to the earlier revision resolves exactly the same
+   growth parameters and findings as before. Adding an oxygen tolerance and rerunning, without touching the card, gives a
+   verdict; the earlier run still reports `tolerance missing`.
 3. A dynamic run with a pinned card and an oxygen tolerance reports, per culture unit, `within` or `exceeded` with the
    maximum oxygen, its time, the fraction of time above the limit, and the limit's tier and source.
-4. A range tolerance whose ends give different verdicts reports `range-dependent` with both comparisons.
-5. A run with no oxygen tolerance reports `tolerance missing` for each culture unit and shows no pass label.
+4. A range tolerance reports `within`, `exceeded` or `range-dependent` by the rules above, with both ends; a value equal
+   to the limit is not above it; equal-time event rows add no time above the limit.
+5. A run with no oxygen tolerance reports `tolerance missing` for each culture unit and shows no pass label; a run
+   created before this change, or with an unreadable pinned revision, reports `not evaluated` with its reason.
 6. Duplicating a set copies tolerance entries as `candidate`, as for other values.
 7. From a clean browser profile at `/`, visible controls lead to the Biology library tolerance editor and to the oxygen
    verdict of a finished dynamic run; the browser walk covers the three Italian lines above and records evidence.
 
 ## Required tests
 
-- Offline backend tests for tolerance validation, revisioning, duplication, pinning isolation from growth parameters,
-  and each verdict (`within`, `exceeded`, `range-dependent`, `tolerance missing`, `not evaluated`), using a synthetic
-  oxygen series and generic set names.
+- Offline backend tests for tolerance validation, revisioning, duplication, verification refusal without `basis_ref`,
+  growth resolution unchanged by tolerances, the tolerance pin across add-and-rerun, and one test per verdict rule
+  (point, range, equality at the limit, duplicate-time event rows, missing, each `not evaluated` reason), using
+  synthetic oxygen series and generic set names.
 - Frontend `.mjs` tests for the editor fields (tier, range or point, source) and the verdict labels, including that a
   missing tolerance never renders a pass label.
 - The `e2e/` browser walk for the changed surfaces, with its evidence directory, before maintainer review.
@@ -132,4 +155,5 @@ Out of scope (binding non-goals):
 
 Acceptance criteria and offline tests pass on the implementation head; exact-head CI and the browser walk pass; a
 severe diff review is addressed; the registry row is updated and the remaining parameter-card slices (materials,
-components, missing-card search, bounds from similar entries, shear/pH/salinity consumers) are reported.
+components, missing-card search, bounds from similar entries, shear/pH/salinity consumers, entry as % of air
+saturation) are reported.
