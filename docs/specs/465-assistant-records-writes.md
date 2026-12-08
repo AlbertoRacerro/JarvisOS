@@ -1,6 +1,6 @@
 # 465 — ASSISTANT-RECORDS-WRITES-1
 
-Status: planned
+Status: ready
 Depends on: none
 
 ## Goal
@@ -29,11 +29,15 @@ point here for that part.
 ## Ownership decisions (answer to adversarial review call 1)
 
 - **Decisions are owned by Project Knowledge**, the authoritative project-basis owner
-  (`project_knowledge/apply.py` → `modeling/project_knowledge_owner.py`). Apply on a decision card creates a Project
-  Knowledge draft with the decision operations and approves it through the existing `approve_draft`, bound to the
-  draft revision token and impact-preview digest captured when the card was made; any change in between makes the
-  outcome `stale` and writes nothing. The Memory proposal path (`memory/service.py`) is not used: its statuses mean
-  "AI proposal accepted or rejected", not the ledger state of a decision.
+  (`project_knowledge/apply.py` → `modeling/project_knowledge_owner.py`). Submit of a decision card creates an
+  unapproved Project Knowledge draft with the decision operations (a draft is itself a proposal and changes no
+  basis record) and stores its draft id, revision token and impact-preview digest in the outcome. Apply calls an
+  in-transaction variant of `approve_draft` (same module, extracted so the public function keeps its behaviour)
+  on the same connection that saves the applied outcome, with the action id as approval key; a changed draft token
+  or preview digest makes the outcome `stale` and writes nothing, and any failure rolls back both the approval and
+  the outcome. Dismiss leaves the draft unapproved and records it as dismissed in the outcome. The Memory proposal
+  path (`memory/service.py`) is not used: its statuses mean "AI proposal accepted or rejected", not the ledger state
+  of a decision.
 - **Ledger state is a separate field, not `status`.** Four nullable columns on `decisions`: `ledger_state`
   (`working`, `discarded`, `parked`, `superseded`), `ledger_reason`, `reopen_condition`,
   `superseded_by_decision_id`. `status` and `basis_lifecycle_state` keep their meaning for both owners; decisions
@@ -140,7 +144,7 @@ Out of scope (binding non-goals):
   `bluecad_actions.py`)
 - `backend/app/modules/agents/hermes/broker_mcp.py`, `tool_disclosure.py`, `supervisor.py` (tool name → capability)
 - `backend/app/modules/ai/thread_service.py`
-- `backend/app/modules/development/service.py` (in-transaction variants), `backend/app/modules/project_knowledge/models.py`,
+- `backend/app/modules/development/service.py` and `backend/app/modules/project_knowledge/service.py` (in-transaction variants), `backend/app/modules/project_knowledge/models.py`,
   `backend/app/modules/modeling/project_knowledge_owner.py`, `modeling/models.py`; `backend/app/core/schema.py`;
   `backend/tests/test_migration_discipline.py`
 - `frontend/src/components/ai/workspaceActionPresentation.ts`, `frontend/src/components/fusion/FinalOperatorReadSurface.tsx`,
@@ -168,7 +172,8 @@ Out of scope (binding non-goals):
 2. A `decisions` request with two `record_decision` (one superseding the other) and one `set_decision_state` on a
    pre-existing decision writes nothing before Apply; after Apply a new Project Knowledge working revision holds all
    three changes, and the two new decisions have `status = 'accepted'`.
-3. A failure injected after the first owner write of an Apply (both surfaces) leaves no row, event or applied outcome.
+3. A failure injected after the first owner write of an Apply (both surfaces; for decisions, after the approval and
+   before the outcome save) leaves no row, event, working revision or applied outcome.
 4. A `set_decision_state` whose decision changed after the card was made, or a decision Apply whose draft token or
    preview digest changed, ends `stale` with nothing written.
 5. Missing reason or reopen condition, a mixed-owner request, a past reminder, an ambiguous or non-existent local time
