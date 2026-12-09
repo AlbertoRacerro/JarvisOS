@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -63,7 +63,7 @@ def prepare_checked_mesh(
         ("openfoam_checkmesh", ["-case", str(case_dir), "-allGeometry", "-allTopology"], "checkMesh.log"),
     ):
         live = (lambda line, tool_id=tool_id: on_log(tool_id, line)) if on_log is not None else None
-        kwargs = {"on_stdout": live} if live is not None else {}
+        kwargs: dict[str, Any] = {"on_stdout": live} if live is not None else {}
         result = run_tool(tool_id, args, case_dir, timeout=120, registry_path=registry_path, cancel=cancel, **kwargs)
         (case_dir / log_name).write_text(result.stdout + result.stderr, encoding="utf-8")
         if result.returncode != 0:
