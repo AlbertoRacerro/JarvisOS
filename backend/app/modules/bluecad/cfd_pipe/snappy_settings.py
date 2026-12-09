@@ -11,6 +11,7 @@ patch names, the mapped bounds in metres and an already checked ``locationInMesh
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -75,8 +76,8 @@ SETTING_FIELDS: dict[str, SettingField] = {
     "minTetQuality": SettingField("meshQualityDict", 1e-15, "dimensionless", "real",
                                   "any; negative admits inverted tets", _any, lambda v: v < 0),
     "minArea": SettingField("meshQualityDict", -1.0, "m2", "real", "any; <= 0 disables", _any, lambda v: v <= 0),
-    "minTwist": SettingField("meshQualityDict", 0.02, "dimensionless", "real", "<= 1; below -1 disables",
-                             lambda v: v <= 1, lambda v: v < -1),
+    "minTwist": SettingField("meshQualityDict", 0.02, "dimensionless", "real", "<= 1; -1 or below disables",
+                             lambda v: v <= 1, lambda v: v <= -1),  # -1 admits every face, as for minTriangleTwist
     "minDeterminant": SettingField("meshQualityDict", 0.001, "dimensionless", "real", "> 0 to 1",
                                    lambda v: 0 < v <= 1),
     "minFaceWeight": SettingField("meshQualityDict", 0.05, "dimensionless", "real", "0 to 0.5; 0 disables",
@@ -90,6 +91,8 @@ SETTING_FIELDS: dict[str, SettingField] = {
 }
 _LENGTHS = {"int3": 3, "real3": 3, "int2": 2}
 PATCH_ROLES = ("inlet", "outlet", "enclosure_wall", "solid_wall")
+LABEL_MAX = 2**31 - 1  # OpenFOAM v2412 labels are 32-bit integers
+_WORD = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")  # the region mapping's patch-name rule
 
 
 class MeshSettingError(ValueError):
@@ -121,6 +124,9 @@ def _number(name: str, value: Any, integer: bool) -> int | float:
         if not finite:
             raise MeshSettingError("SETTING_NOT_FINITE", name, "must be finite", {"value": value})
         return float(value)
+    if value > LABEL_MAX:
+        raise MeshSettingError("SETTING_OUT_OF_DOMAIN", name, f"exceeds the OpenFOAM label maximum {LABEL_MAX}",
+                               {"value": value})
     return value
 
 
@@ -147,7 +153,7 @@ def admit_mesh_settings(values: Mapping[str, Any] | None, sources: Mapping[str, 
     """
     values = dict(values or {})
     sources = dict(sources or {})
-    unknown = sorted(set(values) - set(SETTING_FIELDS))
+    unknown = sorted((set(values) | set(sources)) - set(SETTING_FIELDS))
     if unknown:
         raise MeshSettingError("SETTING_UNKNOWN", unknown[0], "is not an editable mesh setting")
     admitted: dict[str, Any] = {}
@@ -168,11 +174,13 @@ def admit_mesh_settings(values: Mapping[str, Any] | None, sources: Mapping[str, 
 def background_vertices(bounds_min: tuple[float, float, float], bounds_max: tuple[float, float, float],
                         padding_fraction: float) -> tuple[tuple[float, float, float], ...]:
     """The single background hex: mapped bounds in metres grown by ``padding_fraction`` of the diagonal."""
-    if not all(math.isfinite(v) for v in (*bounds_min, *bounds_max)) or not all(
-        high > low for low, high in zip(bounds_min, bounds_max, strict=True)
-    ):
+    if len(bounds_min) != 3 or len(bounds_max) != 3 or not all(
+        isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) for v in (*bounds_min, *bounds_max)
+    ) or not all(high > low for low, high in zip(bounds_min, bounds_max, strict=True)):
         raise MeshSettingError("BOUNDS_INVALID", "vertices", "mapped bounds must be finite with nonzero extents")
     pad = padding_fraction * math.dist(bounds_min, bounds_max)
+    if not math.isfinite(pad):
+        raise MeshSettingError("BOUNDS_INVALID", "vertices", "mapped bounds are too large for a finite padding")
     lo = tuple(v - pad for v in bounds_min)
     hi = tuple(v + pad for v in bounds_max)
     return ((lo[0], lo[1], lo[2]), (hi[0], lo[1], lo[2]), (hi[0], hi[1], lo[2]), (lo[0], hi[1], lo[2]),
@@ -196,6 +204,9 @@ def mesh_dictionaries(admission: MeshSettingsAdmission, patches: Mapping[str, st
     if set(patches) != set(PATCH_ROLES):
         raise MeshSettingError("PATCHES_INVALID", "boundary", f"patches must name exactly {PATCH_ROLES}")
     names = [patches[role] for role in PATCH_ROLES]
+    if not all(isinstance(name, str) and _WORD.fullmatch(name) for name in names):
+        raise MeshSettingError("PATCHES_INVALID", "boundary", "patch names must be OpenFOAM words: a letter, "
+                               "then letters, digits or _", {"names": names})
     if len(set(names)) != len(names) or "background" in names:
         raise MeshSettingError("PATCHES_INVALID", "boundary", "patch names must be unique and not 'background'")
     if len(location_in_mesh) != 3 or not all(math.isfinite(v) for v in location_in_mesh):

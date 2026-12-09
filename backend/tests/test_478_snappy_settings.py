@@ -57,6 +57,8 @@ def test_set_value_needs_its_source_and_keeps_it() -> None:
         ("padding_fraction", 0.6, "SETTING_OUT_OF_DOMAIN"),
         ("addLayers", True, "SETTING_UNKNOWN"),
         ("relaxed", {}, "SETTING_UNKNOWN"),
+        ("blocks", [2**31, 1, 1], "SETTING_OUT_OF_DOMAIN"),
+        ("nSolveIter", 2**40, "SETTING_OUT_OF_DOMAIN"),
     ],
 )
 def test_values_outside_the_native_domain_or_deferred_keys_are_refused(name: str, value: object, code: str) -> None:
@@ -75,7 +77,7 @@ def test_no_application_maximum_on_resolution() -> None:
 
 @pytest.mark.parametrize(
     ("name", "value"),
-    [("maxNonOrtho", 180), ("maxBoundarySkewness", -1), ("minVol", -1e30), ("minTwist", -2),
+    [("minTwist", -1), ("maxNonOrtho", 180), ("maxBoundarySkewness", -1), ("minVol", -1e30), ("minTwist", -2),
      ("minFaceWeight", 0), ("minVolRatio", 0), ("maxConcave", 180), ("minTetQuality", -1e30)],
 )
 def test_native_disabling_values_are_admitted_and_listed(name: str, value: float) -> None:
@@ -134,3 +136,23 @@ def test_dictionaries_refuse_bad_patch_names_and_points() -> None:
         mesh_dictionaries(admission, {**PATCHES, "outlet": "background"}, *bounds, (0.5, 0.5, 0.5))
     with pytest.raises(MeshSettingError):
         mesh_dictionaries(admission, PATCHES, *bounds, (0.5, float("inf"), 0.5))
+    for bad in ("a b", "a(b)", ".*", "a*", '"x"', "..", "(", "1inlet", ""):
+        with pytest.raises(MeshSettingError) as error:
+            mesh_dictionaries(admission, {**PATCHES, "inlet": bad}, *bounds, (0.5, 0.5, 0.5))
+        assert error.value.code == "PATCHES_INVALID"
+
+
+def test_a_source_for_an_unknown_setting_is_refused() -> None:
+    with pytest.raises(MeshSettingError) as error:
+        admit_mesh_settings(None, {"relaxed": "user"})
+    assert error.value.code == "SETTING_UNKNOWN"
+
+
+@pytest.mark.parametrize(
+    ("low", "high"),
+    [((0.0, 0.0), (1.0, 1.0)), ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0, 1.0)), ((-1e308, -1e308, -1e308), (1e308, 1e308, 1e308))],
+)
+def test_bad_bounds_are_typed_refusals(low: tuple, high: tuple) -> None:
+    with pytest.raises(MeshSettingError) as error:
+        background_vertices(low, high, 0.02)
+    assert error.value.code == "BOUNDS_INVALID"
