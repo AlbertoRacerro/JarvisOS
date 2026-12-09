@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.database import initialize_database
+from app.core.database import initialize_database, open_sqlite_connection
 from app.main import app
 from app.modules.bluecad.cfd_pipe import case_runs
 from app.modules.bluecad.cfd_pipe.case_execution import PipeCaseExecution
@@ -150,6 +151,22 @@ def test_run_refuses_geometry_changed_after_template_was_saved(monkeypatch, setu
     response = _start(client, url)
     assert response.status_code == 409
     assert "Attached geometry changed" in response.json()["detail"]
+
+
+def test_run_refuses_unreadable_attached_geometry(setup) -> None:
+    client, url, _ = setup
+    with open_sqlite_connection() as connection:
+        row = connection.execute(
+            "SELECT a.stored_path FROM design_component_geometry g "
+            "JOIN bluecad_candidates c ON c.id = g.candidate_id "
+            "JOIN artifacts a ON a.id = c.spec_artifact_id WHERE g.component_id = ?",
+            (url.split("/")[-2],),
+        ).fetchone()
+    Path(row["stored_path"]).unlink()
+
+    response = _start(client, url)
+    assert response.status_code == 409
+    assert "no readable GeometrySpec" in response.json()["detail"]
 
 
 def test_interrupted_recovery_and_settling_do_not_invent_a_result(setup) -> None:

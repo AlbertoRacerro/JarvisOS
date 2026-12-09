@@ -810,6 +810,8 @@ def _current_fluid_domain(connection, workspace_id: str, component_id: str) -> t
         return None, f"attached geometry is not a single smooth tube bore: {error}"
     except ValueError as error:
         return None, f"attached GeometrySpec is invalid: {error}"
+    except OSError:
+        return None, "attached GeometrySpec cannot be read"
 
 
 def _current_geometry_digest(connection, workspace_id: str, component_id: str) -> tuple[str | None, str | None]:
