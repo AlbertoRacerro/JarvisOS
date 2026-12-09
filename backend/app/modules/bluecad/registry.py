@@ -329,14 +329,15 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
     if not Path("/proc/self/stat").exists() or not hasattr(os, "killpg"):
         raise ToolRegistryError("RUN_MONITOR_UNAVAILABLE", "Bounded tool runs need /proc and process groups")
 
-    def set_file_limit() -> None:
-        resource.setrlimit(resource.RLIMIT_FSIZE, (limits.disk_bytes, limits.disk_bytes))
-
     started = time.monotonic()
     process = subprocess.Popen(  # noqa: S603 - registry-pinned and hash-verified.
         command, cwd=Path(cwd), env=env, shell=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        start_new_session=True, preexec_fn=set_file_limit,  # noqa: PLW1509 - setrlimit only, before exec.
+        start_new_session=True,
     )
+    # Set from outside rather than with preexec_fn, which can deadlock in a threaded server;
+    # the polled directory size stays the primary disk check.
+    with contextlib.suppress(ProcessLookupError):
+        resource.prlimit(process.pid, resource.RLIMIT_FSIZE, (limits.disk_bytes, limits.disk_bytes))
     lock = threading.Lock()
     captured = {"stdout": bytearray(), "stderr": bytearray()}
     state: dict[str, Any] = {"output": 0, "limit": None, "callback_error": None}
@@ -401,7 +402,7 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
     stopped = cancelled or state["limit"] is not None or state["callback_error"] is not None
     survivors = _stop_session(process, limits.term_grace_seconds if stopped else 0.0)
     for reader in readers:
-        reader.join()
+        reader.join(timeout=5.0)  # a process that left the session can still hold the pipes
     if state["callback_error"] is not None:
         raise state["callback_error"]
     size = _tree_bytes(limits.disk_path)
@@ -414,9 +415,11 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
         "peak_memory_bytes": peak_memory,
         "peak_disk_bytes": peak_disk,
         "output_bytes": state["output"],
+        "output_open": any(reader.is_alive() for reader in readers),
     }
-    stdout = captured["stdout"].decode(errors="replace")
-    stderr = captured["stderr"].decode(errors="replace")
+    with lock:
+        stdout = captured["stdout"].decode(errors="replace")
+        stderr = captured["stderr"].decode(errors="replace")
     if cancelled:
         return ToolRunResult(130, stdout, stderr, code="CANCELLED", usage=usage, survivors=survivors)
     if limit is not None:

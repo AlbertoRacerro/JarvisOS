@@ -78,6 +78,7 @@ def test_normal_run_reports_usage_and_no_limit(tmp_path: Path) -> None:
     lines: list[str] = []
     result = run_tool("fake", [], tmp_path, 30, registry, limits=_limits(case), on_stdout=lines.append)
     assert (result.returncode, result.code, result.limit, result.survivors) == (0, None, None, ())
+    assert result.usage["output_open"] is False
     assert result.stdout == "done\n" and result.stderr == "err\n" and lines == ["done\n"]
     assert result.usage["peak_disk_bytes"] == 1000 and result.usage["output_bytes"] == len("done\nerr\n")
 
