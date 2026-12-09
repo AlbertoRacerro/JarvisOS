@@ -1,4 +1,4 @@
-# 469 — Process exposure history and bounded periodic events
+# 469 — Hydrodynamic culture damage along the Process loop, with periodic stress events
 
 Status: planned
 Depends on: none
@@ -11,106 +11,193 @@ dissipation rate or shear), with its parameters read from the organism parameter
 every unit that stresses the culture (pump, valve, sparger, membrane, nozzle, bends), along the loop and per passage,
 and it connects `backend/app/modules/photobioreactor/centrifugal_pump_shear.py`, which has no production caller today. A missing
 parameter gives the existing "this data is missing, I cannot calculate it" message, never an unavailable capability.
-Back to `planned` for a rewrite of goal, scope and acceptance.
 
 ## Goal
 
-A Process dynamic run can record time ordered, per-unit **prescribed** pressure-drop and wall-shear intervals using the existing schedule recurrence. For a `PhotobioreactorT1` with an explicitly specified culture-loop circulation and valid screening hydraulics, an added pressure drop changes the unit-local screening pressure drop and its screening pumping-power estimate over the interval; specified flow is held fixed. No actual Pump operating point or total plant pressure is inferred. The run shows those calculated diagnostics beside the prescribed events and says culture damage is unavailable without an accepted model. The first slice makes no claim that a tracked culture passage occurred during an interval.
+A Process dynamic run computes **hydrodynamic culture damage** along the loop, per unit and per passage, and feeds it
+into the culture balance as a loss. Each unit that stresses the culture gets a representative stress from the run's own
+hydraulics. The organism card turns that stress into a damaged fraction per passage, and the passage rate through the
+unit turns that fraction into a loss rate. Prescribed periodic intervals add to a unit's stress while they last: an
+extra pressure drop or wall shear, repeated with the existing schedule recurrence. A missing input gives the existing
+"manca, non posso calcolarlo" message naming that input. The capability itself is never "unavailable".
+
+## Model (coordinator decision 2026-12-09, from a literature check)
+
+A literature check found no published fitted law of microalgal death rate against shear or energy dissipation. Three
+published pieces exist:
+
+- the passage survival form `N_r/N_0 = (1 − φ)^n` (Michels et al. 2016, DOI 10.1007/s10811-015-0559-8), already
+  implemented as `passage_survival`;
+- a stress threshold below which viability does not change, and a plateau above it, which gives a sensitive fraction
+  (Michels et al. 2010, DOI 10.1007/s00449-010-0415-9; Michels et al. 2016);
+- the wall and impeller shear correlations already in `centrifugal_pump_shear.py`.
+
+This spec assembles them, and every result and manifest says it is an assembly of published pieces, not a published
+law:
+
+- Per unit `u` and per passage: `φ_u = f_s · p_zone,u · g(S_u)`. `g = 0` below `S_c` and `g = 1` above `S_sat`, linear
+  between them. `S_sat = S_c` gives a step, which is what the 2010 data show.
+- Loss rate added to the culture balance: `k_shear = f_s · Σ_u r_u · (−ln(1 − p_zone,u · g(S_u)))`, where `r_u` is the
+  volumetric flow through `u` divided by the culture volume of its loop. This rests on an assumption, recorded in the
+  manifest: sensitivity is a per-cell property that is not inherited at division. The sensitive share therefore stays
+  `f_s`, and the loss is first order in the whole culture.
+- Organism card parameters go through the existing card value mechanism, each with value, unit, source and validity
+  range:
+  - `stress_metric`: shear stress in Pa, or energy dissipation rate in W/kg;
+  - `S_c` and `S_sat`, in that metric;
+  - `f_s`.
+- Unit settings are editable and source-tagged on the unit:
+  - `p_zone`: the share of a passage that crosses the damaging zone. Default 1 for tubes and bends; no default
+    elsewhere.
+  - `zone_volume_m3`, where the stress is an average dissipation.
+  - An optional user stress value that replaces the computed one.
+- Stress per unit:
+  - **Tubes and bends:** Blasius wall shear at the solved velocity (`pipe_wall_shear`).
+  - **Pump:** impeller tip shear from speed and impeller diameter (`impeller_tip_shear`).
+  - **Valve, nozzle, membrane, sparger, and any unit with a pressure drop:** average dissipation
+    `ε = Δp · Q / (ρ · V_zone)`.
+  - When the card metric and the unit's natural measure differ, convert with the Kolmogorov shear rate
+    `τ = μ · sqrt(ε / ν)` and record the conversion.
+  - Outside a correlation's validity range the value is still computed. It carries an out-of-range warning (reuse the
+    `validity_range` pattern) and is never refused.
 
 ## Why
 
-Periodic operations can impose a temporary hydraulic load or shear condition on many kinds of Process unit. A per-unit timeline makes their declared timing and effects inspectable before any culture-damage inference. Reusing the existing bounded schedule and run artifacts keeps the capability aligned with Process dynamic runs.
+Culture damage in pumps, valves, spargers and bends is one of the questions the design loop must rank before anything
+is built. A run that computes damage from its own flows, with every parameter visible and sourced, lets variants be
+compared on it. A periodic operation (a valve cycle, a cleaning pass) is the same stress, applied for a while.
 
 ## Removes or replaces
 
-Replaces the implicit practice of reading a pressure or shear spike as a culture survival estimate, and replaces ad hoc notes about repeated passages with run-linked exposure records. It does not remove existing inventory actions, recurrence, or the pump-shear formula.
+It gives `passage_survival`, `pipe_wall_shear` and `impeller_tip_shear` their first production caller, so no second
+implementation of these equations is added. It replaces the earlier accepted contract of this spec, in which damage
+stayed unavailable. It does not remove the existing loss forms (`loss.first_order`, `loss.light_dark`); the shear loss
+adds to them.
 
 ## What you will see
 
-In Design → Dynamic aggiungerai a un’unità un intervallo ripetuto di caduta di pressione o taglio.
-Dopo il run vedrai gli intervalli prescritti e, quando il modello lo consente, la stima locale della potenza; il danno biologico resterà indisponibile.
-Potrai modificare i valori e rieseguire, conservando i risultati precedenti.
+In Design → Dynamic, dopo il run vedrai per ogni unità che stressa la coltura lo stress calcolato, la frazione
+danneggiata per passaggio e la perdita di coltura che ne risulta, lungo il loop e nel tempo.
+Se manca un dato, per esempio la soglia di stress della scheda organismo, vedrai "manca, non posso calcolarlo" con il
+nome del dato. Potrai inserirlo, aggiungere eventi periodici di caduta di pressione o di taglio, e rieseguire.
 
-## Code facts checked at `d4805cef18baa545aa4b1454924e38ec81f5da8d`
+## Code facts checked at `3ad54ee1e28a58eb85a66cd7a9e69bbe3753c88a`
 
-- `backend/app/modules/process_stack/dynamic_models.py::ScheduleEvent` has `every_s`, `count`, and `end_s`, bounded by `MAX_EVENTS`; its event types omit exposure.
-- `backend/app/modules/process_stack/dynamic_models.py::Action` contains draw, separate, refill, dose, and inoculate inventory actions, with no pressure, shear, or light action.
-- `backend/app/modules/process_stack/dynamic_engine.py::prepare` expands recurring schedule events, rejects over 1,000 expanded events, and orders them by time, declared order, and repeat index.
-- `backend/app/modules/process_stack/dynamic_engine.py::_flow_hydraulics` computes baseline pressure drop, pumping power, inlet flow and pass-rate only for supported `PhotobioreactorT1` units in dynamic runs; it warns when a pinned steady CFD model is not used.
-- `backend/app/modules/process_stack/pbr_unit.py::hydraulics` uses the PBR unit's flow geometry and `pump_efficiency` to calculate unit-local screening tube pressure drop and power, with refusal outside supported hydraulic conditions; its caveat says this is not outlet pressure. The separate `Pump` unit has its own pressure and efficiency settings in `draft_models.UNIT_REGISTRY`; `_flow_hydraulics` does not use them.
-- `backend/app/modules/studio/procedure.py::compile_procedure` compiles recurring steps into `Schedule` action events; its action contract has no exposure kind.
-- `backend/app/modules/process_stack/dynamic_state_layout.py::StateLayout` names per-unit culture, growth integral, optional thermal, and optional carbon states, but no exposure state.
-- `backend/app/modules/process_stack/dynamic_engine.py::_result_series` emits per-unit culture and temperature channels, optional absorbed-light channels, and event phase for inventory actions; it has no per-unit stress history.
-- `backend/app/modules/process_stack/dynamic_engine.py::_manifest` records pinned inputs, solver settings, and event logs; it does not identify a damage model for exposure events.
-- `backend/app/modules/photobioreactor/centrifugal_pump_shear.py::passage_survival` computes survival only when flow, volume, exposure time, and an explicit per-passage damage fraction are supplied. Process dynamic run code does not call it.
-- `backend/app/modules/process_stack/draft.py::dynamic_content` stores typed scenarios, schedules, and controllers in the revisioned draft document; `backend/app/modules/process_stack/draft.py::_validate_dynamic_refs` validates those references.
-- `backend/app/modules/process_stack/dynamic_jobs.py::_write_artifacts` writes numeric series and a manifest as run artifacts, with no dedicated exposure-history artifact or SQLite table.
-- `frontend/src/components/dynamic/ScheduleEditor.tsx::ScheduleEditor` exposes recurrence and the inventory action fields in the schedule timeline.
-- `frontend/src/components/dynamic/ScenarioEditor.tsx::ScenarioEditor` exposes participating culture units, schedule selection, solver settings, and current scenario fields.
-- `frontend/src/components/dynamic/RunResultsView.tsx::RunResultsView` is the run results surface; exposure history is not currently a result view.
+- `backend/app/modules/photobioreactor/centrifugal_pump_shear.py` has `pipe_wall_shear`, `impeller_tip_shear`,
+  `solve_operating_point` and `passage_survival`. `passage_survival` takes an explicit per-passage damage fraction. No
+  module under `backend/app` imports this file.
+- `backend/app/modules/bio_models/forms.py` has `loss_first_order` and `loss_light_dark`.
+  `backend/app/modules/bio_models/service.py` admits only `loss.first_order` and `loss.light_dark` as the card's loss
+  factor, and keeps per-symbol ranges in `_SYMBOL_RANGES`.
+- `backend/app/modules/process_stack/pbr_unit.py` resolves the card's loss form into loss parameters for the culture
+  balance.
+- `backend/app/modules/process_stack/dynamic_engine.py::_flow_hydraulics` computes, for each supported
+  `PhotobioreactorT1`, its inlet flow, velocity, pass rate and screening hydraulics. It considers no other unit.
+- `backend/app/modules/process_stack/dynamic_engine.py::prepare` expands recurring schedule events, limits them to
+  1,000, and orders them. `backend/app/modules/process_stack/dynamic_models.py::Action` has inventory actions only:
+  draw, separate, refill, dose and inoculate.
+- `backend/app/modules/process_stack/dynamic_engine.py::_result_series` emits per-unit culture and temperature
+  channels. `backend/app/modules/process_stack/dynamic_engine.py::_manifest` records pinned inputs, solver settings
+  and event logs. Neither has a stress or damage channel.
+- `frontend/src/components/dynamic/ScheduleEditor.tsx` and `frontend/src/components/dynamic/RunResultsView.tsx` are
+  the schedule and result surfaces.
 
 ## Scope
 
 In scope:
 
-- Add one typed event to Process schedules, targeted at a participating unit, with a start, finite duration, and optional existing `every_s` plus `count` or `end_s`. Its two declarations are **additional pressure drop across that unit** in Pa at the scenario's fixed flow, and **prescribed local wall shear stress** in Pa. Both are nonnegative and may be present together. These are imposed scenario inputs, not measured conditions or a claim that culture passed the unit.
-- Record each expanded occurrence with unit, kind, start/end, repeat index, declared order, magnitude, native unit, and setting source. Define deterministic ordering and overlap handling, including coincident intervals and events ending at the scenario boundary. Reject invalid duration, unit, magnitude, or expansion beyond existing limits before the worker starts.
-- Only for a `PhotobioreactorT1` in a specified culture loop with valid screening hydraulics, calculate the **unit-local screening tube pressure drop** as its baseline plus the prescribed added drop and the **screening pumping-power increment** as `solved PBR inlet flow × added_pressure_drop / PBR pump_efficiency`. The solved PBR inlet flow is the sum of incoming stream flows from the snapshot flow balance, and is the same flow used to derive that PBR's screening velocity in a specified loop. It can differ from the Pump outlet flow when the loop branches. The existing 1% warning compares this derived velocity against the PBR's user-declared velocity; retain that warning and do not treat it as a different pump-flow mismatch or change the power input. Hold solved flow fixed for this diagnostic. The PBR `pump_efficiency` is the input authority for this screening estimate; the separate Process `Pump` unit efficiency and pressure are not consumed, and no actual pump operating point, outlet pressure or total plant demand is claimed. For any other unit or invalid baseline, retain the prescribed event and mark diagnostics unavailable with a reason.
-- Show a per-unit chronological timeline of **scheduled occurrences**, prescribed pressure drop and shear, calculated PBR-local screening pressure drop/power where valid, and explicit unavailable culture damage. Do not label the timeline a passage history or equate recurrence count with culture passages. Existing flow/pass-rate estimates may be shown separately with their own model limits.
-- Expose the new event's native settings in the schedule UI: target, start, duration, added pressure drop, wall shear, units, recurrence interval/count/end, and setting source (`default`, `local model`, `chat`, or `user`). The owning scenario and unit controls remain the edit surface for existing flow, hydraulic, efficiency and solver settings; the result links to them and records the exact values used from the pinned input snapshot. A user can edit and rerun; the previous run stays readable.
+- The organism card gains the optional stress-damage parameters above, with source, unit and validity range, through
+  the existing value, edit and review flow. An empty value is allowed; a run that needs it says "manca".
+- A per-unit stress and damage evaluation in the dynamic engine, for every unit in the culture loop with a culture
+  flow through it: PBR tubes, Pump, Valve-like and Splitter/Mixer units with a declared pressure drop, and spargers
+  where the unit registry has gas flow and orifice data. It uses the existing shear functions and the passage form;
+  `k_shear` enters the culture balance next to the card loss form.
+- One typed schedule event on a unit: start, finite duration, optional `every_s` with `count` or `end_s`, an added
+  pressure drop in Pa and/or a prescribed wall shear in Pa. While it lasts it adds to that unit's stress input. It
+  stays a prescribed input; pressure drop is never relabelled as shear.
+- Result series and manifest, per unit:
+  - stress and its source (computed, user, or event);
+  - `g`, `φ`, passage rate and loss rate;
+  - the card parameters used, with their sources;
+  - conversions, out-of-range warnings and "manca" items.
+  The result view shows these per unit along the loop and over time, and states that the model is assembled.
+- Native settings exposed and editable: unit `p_zone`, `zone_volume_m3`, the stress override and the event fields;
+  card `stress_metric`, `S_c`, `S_sat` and `f_s`. Each is shown after a run with its source (default, local model,
+  chat or user). A user edits one and reruns; the previous run stays readable.
 
-Out of scope (binding non-goals):
+Out of scope:
 
-- No second scheduler, unbounded repetition, equipment commands, telemetry claim, new solver dependency, or project-specific component logic.
-- No automatic culture death, viability, yield penalty, pressure damage or shear threshold calculation. The per-passage damage fraction in `passage_survival` is an input, not a threshold model; no default zero damage or inferred fraction is allowed. A future accepted model may add a separately qualified estimate with explicit parameters and evidence.
-- No light-history model or actual culture-transport/pass-tracking in this slice. These require their own physical evidence and are not implied by scheduled intervals.
-- No conversion of pressure drop in Pa into wall shear stress in Pa. Equal units do not make those different physical quantities interchangeable.
-- No Studio procedure exposure authoring in the first slice: its current compiler accepts inventory actions only. Imported procedure schedules must continue to behave as before; broader Studio authoring needs its own contract and UI acceptance.
+- Stress from a CFD field (peak instead of average dissipation). It is the follow-on to the CFD chain (Plan 477);
+  this slice records the stress source so that a CFD value can replace it later.
+- Bubble rupture with a killing volume: no microalgal parameters exist. Gas-velocity first-order death for spargers
+  may be added later as a second card form.
+- Sublethal effects on growth, and light-history effects.
+- Studio procedure authoring of the new event.
 
 ## Files likely touched
 
-- `backend/app/modules/process_stack/dynamic_models.py`
-- `backend/app/modules/process_stack/dynamic_engine.py`
-- `backend/app/modules/process_stack/dynamic_jobs.py`
-- `frontend/src/components/dynamic/dynamicLogic.ts`
-- `frontend/src/components/dynamic/ScheduleEditor.tsx`
-- `frontend/src/components/dynamic/ScenarioEditor.tsx`
-- `frontend/src/components/dynamic/RunResultsView.tsx`
-- `frontend/tests/173-process-dynamic.mjs`
-- `backend/tests/test_process_dynamic_engine.py`
+- `backend/app/modules/bio_models/forms.py`, `backend/app/modules/bio_models/service.py`
+- `backend/app/modules/photobioreactor/centrifugal_pump_shear.py` (callers only; equations unchanged)
+- `backend/app/modules/process_stack/dynamic_models.py`, `backend/app/modules/process_stack/dynamic_engine.py`,
+  `backend/app/modules/process_stack/pbr_unit.py`
+- `frontend/src/components/dynamic/ScheduleEditor.tsx`, `frontend/src/components/dynamic/RunResultsView.tsx`,
+  the unit inspector for `p_zone` and the stress override, and the organism card editor
+- `backend/tests/test_process_dynamic_engine.py`, `frontend/tests/173-process-dynamic.mjs`
 
 ## Design constraints
 
-- The history keys by unit and scheduled occurrence, not by component type. It does not record individual culture passages. Do not equate event count with hydraulic circulation count.
-- A prescribed additional pressure drop is a temporary load at fixed flow; a prescribed wall-shear stress is a separate scenario input. Calculated PBR-local screening pressure drop/power, predicted local stress, and actual culture damage are different result fields with distinct availability reasons. Neither pressure drop nor pump head is renamed wall shear merely because all use Pa.
-- Existing time-triggered recurrence and `MAX_EVENTS` remain the authority for expansion. Do not create a parallel repeat engine or bypass scenario duration and output limits.
-- Use explicit null/unavailable and reason codes for unsupported calculations; never encode missing damage as zero or infer a safe outcome from missing data. Keep numeric series finite and define interval boundaries in the manifest if exposure history is stored outside numeric series.
-- Run evidence must include exact new event settings and their source tags, the pinned solved PBR inlet flow, its circulation constraint and PBR settings actually used by the screening calculation, solver and model version, input digests, event order, errors, and logs. Source tags describe who set a value; they do not imply scientific validation. This slice does not retrofit origin tags onto unrelated scenario fields.
-- Editable native settings in this slice are the declared added pressure drop and wall shear with their units, target, time and duration, and existing recurrence fields. Existing circulation setting and PBR geometry, fluid properties, PBR screening pump efficiency, output and solver inputs remain editable through their owning Process controls and are linked from the result. A biological damage fraction or threshold is unavailable because no accepted relation maps the declared stress and culture to it; no hidden AI-selectable value may fill that gap.
-- No schema migration is required unless implementation demonstrates a concrete query or retention need that run artifacts cannot meet. If a migration becomes necessary, follow `docs/MIGRATIONS.md` and the migration discipline gate.
-- New UI controls must be reachable from Process through visible controls, and their native values must remain editable after a run for rerun.
+- Missing data is never zero damage and never "ok". A missing card parameter, unit geometry or zone volume gives
+  "manca, non posso calcolarlo" for that unit, names the input, and the run continues. The culture balance for that
+  unit then omits the shear term, and the result says so.
+- A value outside a correlation's range is computed and warned, never refused (directive 71fc: in alpha everything
+  runs).
+- No hidden AI-selectable value: `p_zone`, the zone volume and the stress override are visible unit settings with
+  source tags.
+- The existing recurrence and its 1,000-event limit stay the authority for events. No second scheduler.
+- No schema migration unless the card values cannot hold the new symbols; if one is needed, follow
+  `docs/MIGRATIONS.md`.
 
 ## Acceptance criteria
 
-1. A user can save one prescribed event on any participating unit, repeat it with `every_s` and a finite `count` or `end_s`, start a run, and see each scheduled occurrence in a per-unit timeline with its exact time, duration, kind, unit, magnitude, source, and repeat identity. No passage count is inferred from that recurrence.
-2. Invalid target, unsupported units, nonfinite or invalid magnitude/duration, occurrence outside the scenario, and expanded schedules over 1,000 are refused before execution with specific errors. Existing inventory actions and Studio compiled schedules retain their behavior.
-3. Results distinguish prescribed added pressure drop and shear from calculated PBR-local baseline/total screening tube pressure drop and screening pumping power. For a supported PBR in a specified culture loop, the screening power increment matches `Q_PBR,in × Δp / η_PBR` at fixed flow and uses the PBR efficiency, never a separate Pump unit's settings. Unsupported cases, including no specified loop, absent solved PBR inlet flow or invalid baseline, show unavailable with a reason. The diagnostic makes no actual pump or plant-head claim. Damage remains unavailable, never zero by default, and pressure drop is never shown as wall shear.
-4. The visible editor and run results expose all new event settings and source tags, the exact pinned solved PBR inlet flow, circulation constraint and PBR inputs used in the diagnostic, errors and logs. Editing a setting and rerunning yields a new pinned run and timeline; the prior run remains readable.
-5. Multi-unit runs retain separate, deterministically ordered scheduled occurrences. Coincident and overlapping intervals have explicit semantics and do not duplicate or silently merge occurrences.
-6. The public DOE case below checks the power equation independently of the Process unit's validity domain; a separate integrated case uses a supported specified-loop PBR, its own efficiency and solved inlet flow, and independently calculated schedule times and screening power increment. Neither case claims to validate culture damage or wall shear.
-7. An AI browser walk from `/` reaches schedule editing, runs the public validation case, opens results, and verifies the three Italian lines above with evidence before maintainer review.
+1. With a card that has `stress_metric`, `S_c`, `S_sat` and `f_s`, a loop of PBR tubes and a Pump runs. Per unit it
+   shows the stress, `φ`, the passage rate and the loss rate, and the culture concentration reflects `k_shear`. The
+   numbers match a hand calculation from the same inputs.
+2. Removing `S_c` from the card still completes the run. Each stressing unit shows "manca, non posso calcolarlo: S_c";
+   damage is not zero and not ok.
+3. A Pump without impeller diameter or speed shows "manca" for its stress, unless a stress override is set. With the
+   override, `φ` and the loss use it and the source says user.
+4. A Valve with a pressure drop and zone volume gives `ε = Δp·Q/(ρ·V_zone)`. When the card metric is shear, the
+   recorded Kolmogorov conversion is applied.
+5. A periodic event raises that unit's stress, and hence `φ`, only during its intervals. Expansion, ordering and the
+   limit behave as for existing events, and inventory actions are unchanged.
+6. Every setting listed in scope is editable from visible controls and shown after the run with its source. Editing
+   one and rerunning gives a new run; the old one stays readable.
+7. The public validation cases below pass offline with expected values written before execution.
+8. An AI browser walk from `/` edits a card parameter and a unit `p_zone`, runs, and sees the per-unit damage and one
+   "manca" item, before maintainer review.
 
 ## Required tests
 
-- Offline model/engine tests for recurrence boundaries, order, limits, target and native-unit refusal, multi-unit histories, overlap semantics, and existing inventory-action regression.
-- Offline artifact/API tests for exact resolved settings and source tags, pinned run identity, unavailable reasons, and historical results after an edited rerun.
-- Frontend source-pattern tests for the new controls and result labels, plus one browser walk over the changed screens using a temporary data-root copy and proof port.
-- A pure calculation fixture from the public DOE case below and an integrated specified-loop PBR schedule fixture, including a branch where Pump outlet flow differs from PBR inlet flow, with explicit hand-worked timing and power expectations, plus an unsupported-unit fixture; a separate negative case must show a pressure event with no inferred wall shear or culture damage.
+- Offline unit tests for `g`, `φ` and `k_shear`, the stress source per unit type, the conversion, the out-of-range
+  warning, and each "manca" path.
+- An engine test for the loss entering the culture balance, and for the regression of existing loss forms and
+  inventory actions.
+- Event tests for interval boundaries, overlap and the recurrence limit.
+- Frontend source-pattern tests for the new controls and labels, and the browser walk.
 
 ## Public validation reference
 
-The U.S. Department of Energy's [Pumping Systems Tip Sheet #10](https://www.energy.gov/sites/prod/files/2014/05/f16/control_valves_pumping_ts10.pdf) states that pressure losses across valves and fittings add pumping energy in proportion to flow and head loss; its fluid-horsepower formula is `Q_gpm × H_ft × SG / 3960`. The DOE [*Improving Pumping System Performance* sourcebook, Tip Sheet #3 worked example](https://www1.eere.energy.gov/manufacturing/tech_assistance/pdfs/pump.pdf#page=112) supplies 15,000 gpm, 150 ft head, specific gravity 1.0 and 81% pump efficiency. Applying its equation to that head as an **additional** load at fixed flow gives `15000 × 150 / (3960 × 0.81) = 701.459 bhp` (about 523 kW using the source's rounded horsepower conversion). This adaptation validates only the arithmetic of added power at fixed flow; the DOE example itself compares pump efficiencies, and its values are not an operating point for the Process unit. The integrated fixture must use supported unit inputs and predeclare its expected values from the same equation before execution. No result from the implementation may supply an expected value.
+- **Stress, tubes:** Michels et al. 2016 report the wall shear in their 43.6 mm loop at 2.0 m³/h (0.57 Pa) and
+  3.6 m³/h (1.60 Pa), with ρ = 1024 kg/m³ and η = 1.8·10⁻³ Pa·s. The engine's tube stress must reproduce these within
+  the rounding of the paper.
+- **Passage form:** with `φ = 0.01` and 360 passages the same paper gives about 3 % survivors (`0.99^360 = 0.027`).
+  The run's survival over the matching passage count must agree.
+- **Threshold and plateau:** a card with `S_c = S_sat = 1.3 Pa` and `f_s = 0.4`, from the Michels 2010 plateau, must
+  give no loss for a tube below 1.3 Pa and a loss approaching 40 % of the culture at high passage count above it.
+  This checks the arithmetic of the assembly, not its biological truth; fitting to these numbers is not validation of
+  the model.
 
 ## Definition of done
 
-An earlier version was accepted after adversarial review. The maintainer changed its direction on 2026-12-09 (see top); it is planned again. Then the applicable test, CI, review, and browser-walk gates in `AGENTS.md` and `docs/PROCESS.md` apply.
+The applicable test, CI, review and browser-walk gates in `AGENTS.md` and `docs/PROCESS.md`. Readiness requires an
+adversarial review of this rewrite, with the code facts above re-checked.
