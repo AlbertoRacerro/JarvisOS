@@ -1,7 +1,16 @@
 # 466 — CAD-DRAFT-BODIES-1
 
-Status: ready
+Status: planned
 Depends on: none
+
+## Maintainer direction (2026-12-09)
+
+The maintainer accepted this spec with one change. By default the "what I understood" draft is an image in the
+chat: a quick 2D sketch, or, when 3D helps, a rendered view plus an STL file that opens in a CAD viewer. A draft design
+in Design → CAD is created only when the engineer asks for it. Rendering reuses an existing, quick open-source renderer;
+no new drawing application. The revision must make the chat image and STL the default outcome, keep the CAD draft as the
+on-request path, and pick the renderer after checking what the installed CAD stack already provides. Back to `planned`
+until that revision is reviewed.
 
 ## Goal
 

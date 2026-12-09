@@ -77,4 +77,4 @@ Verify before implementation:
 
 ## Definition of done
 
-Coordinator review, direction check and ready registry state precede implementation. Acceptance criteria, relevant tests, exact-head CI and browser walk pass before merge.
+Coordinator review and ready registry state precede implementation (maintainer accepted 2026-12-09). Acceptance criteria, relevant tests, exact-head CI and browser walk pass before merge.

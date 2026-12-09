@@ -1,7 +1,13 @@
 # 476 — Experiment plans: the measurement that decides, saved with its decision rule
 
-Status: ready
+Status: cancelled
 Depends on: none
+
+## Maintainer direction (2026-12-09)
+
+Cancelled. The maintainer does not need a saved experiment-plan record or deterministic reading of measurements against
+a predeclared rule; that happens in chat. The existing discriminating-measurement ranking stays as it is. The planning
+need is replaced by a generic blocker-coverage view inside the project design map (Spec 474), registered as Spec 479.
 
 ## Goal
 

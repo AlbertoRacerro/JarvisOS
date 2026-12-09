@@ -1,12 +1,12 @@
 # 478 — Generic CFD geometry and checked meshing: first slice
 
-Status: draft
+Status: ready
 Depends on: none
-Related plan: 477 (the pending direction check governs this slice)
+Related plan: 477 (accepted by the maintainer on 2026-12-09)
 
 ## Goal and boundary
 
-Enable a user to preserve an explicitly defined fluid enclosure and one fully enclosed internal solid from attached native CAD through a named, checked OpenFOAM mesh, inspect failures and edit settings to rerun. This first slice delivers serial `blockMesh` → `surfaceFeatureExtract` → `snappyHexMesh` → `checkMesh` for one explicitly mapped, connected, closed 3D fluid enclosure and one fully enclosed internal solid of any supported native CAD shape, with named inlet, outlet, wall and solid surfaces. The sequence is the directed surface meshing path: `blockMesh` supplies the background, `surfaceFeatureExtract` the explicit edges, `snappyHexMesh` the surface-conforming mesh, and `checkMesh` its mesh checks. This is one step toward the whole alpha chain, not fulfillment for every geometry. It delivers mesh evidence, not a generic flow solver or a claim that arbitrary CAD has been validated. Spec 477 and its existing direction question remain pending; this draft and its planned registry row grant no implementation authority.
+Enable a user to preserve an explicitly defined fluid enclosure and one fully enclosed internal solid from attached native CAD through a named, checked OpenFOAM mesh, inspect failures and edit settings to rerun. This first slice delivers serial `blockMesh` → `surfaceFeatureExtract` → `snappyHexMesh` → `checkMesh` for one explicitly mapped, connected, closed 3D fluid enclosure and one fully enclosed internal solid of any supported native CAD shape, with named inlet, outlet, wall and solid surfaces. The sequence is the directed surface meshing path: `blockMesh` supplies the background, `surfaceFeatureExtract` the explicit edges, `snappyHexMesh` the surface-conforming mesh, and `checkMesh` its mesh checks. This is one step toward the whole alpha chain, not fulfillment for every geometry. It delivers mesh evidence, not a generic flow solver or a claim that arbitrary CAD has been validated. The coordinator accepted it after two adversarial reviews, once the maintainer accepted Plan 477.
 
 ## Why and removes or replaces
 
@@ -18,9 +18,9 @@ A compound display export and a pipe-only fluid contract do not establish which 
 2. In Design → CFD modifichi le impostazioni della mesh, avvii il controllo e correggi eventuali errori.
 3. Nei risultati vedi mesh, impostazioni, log e geometria usata; una modifica successiva rende il risultato precedente non aggiornato.
 
-These lines describe this slice within the single pending direction question in 477; they are not a new question or permission to build.
+The closing browser walk checks these three lines.
 
-## Verified code facts at `1c4be7c2` (symbols re-resolved at `2f9591df`)
+## Code facts checked at `65c7ce81`
 
 - `backend/app/modules/bluecad/export.py::build_artifacts` assembles parts and writes a manifest; `backend/app/modules/bluecad/export.py::_export_shapes` exports a compound STEP and STL, while `backend/app/modules/bluecad/export.py::_manifest` records part metadata, scene bindings and artifact hashes. These facts do not establish CFD patch identities in the STL.
 - `backend/app/modules/bluecad/export.py::export_imported_step` exports a STEP shape as a single STL and other display artifacts; it does not establish fluid/solid roles.

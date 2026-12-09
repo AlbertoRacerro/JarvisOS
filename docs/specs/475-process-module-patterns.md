@@ -1,7 +1,13 @@
 # 475 — Process module patterns: named groups of units repeated N times
 
-Status: ready
+Status: planned
 Depends on: none
+
+## Maintainer direction (2026-12-09)
+
+The maintainer changed the operations: "Group into node" (select units, give the group a name) plus
+"Duplicate" with the same values, usable in series or in parallel. These replace "repeat in series" and "sync copies".
+Back to `planned` for a rewrite of the operations, scope and acceptance.
 
 ## Goal
 

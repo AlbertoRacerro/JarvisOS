@@ -1,7 +1,13 @@
 # 472 — Version screening matrix: technical checks first, cost only as tie-break
 
-Status: ready
+Status: planned
 Depends on: none
+
+## Maintainer direction (2026-12-09)
+
+The maintainer rejected acceptable limits and equivalence bands: they are not known in advance. The comparison
+shows the options with their numbers, ranked by the primary KPI (productivity), with cost next to it in its own column.
+This replaces "cost only as a tie-break". Back to `planned` for a rewrite of goal, scope and acceptance.
 
 ## Goal
 

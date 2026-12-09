@@ -1,7 +1,17 @@
 # 469 — Process exposure history and bounded periodic events
 
-Status: ready
+Status: planned
 Depends on: none
+
+## Maintainer direction (2026-12-09)
+
+The maintainer rejected the "culture damage unavailable" outcome. The alpha must compute cell damage: a
+published kinetic model of cell mortality as a function of the hydrodynamic stress of each exposure (for example energy
+dissipation rate or shear), with its parameters read from the organism parameter card with their source. It applies to
+every unit that stresses the culture (pump, valve, sparger, membrane, nozzle, bends), along the loop and per passage,
+and it connects `backend/app/modules/photobioreactor/centrifugal_pump_shear.py`, which has no production caller today. A missing
+parameter gives the existing "this data is missing, I cannot calculate it" message, never an unavailable capability.
+Back to `planned` for a rewrite of goal, scope and acceptance.
 
 ## Goal
 
@@ -103,4 +113,4 @@ The U.S. Department of Energy's [Pumping Systems Tip Sheet #10](https://www.ener
 
 ## Definition of done
 
-The coordinator accepted this contract after adversarial review. Implementation waits for the required direction response. Then the applicable test, CI, review, and browser-walk gates in `AGENTS.md` and `docs/PROCESS.md` apply.
+An earlier version was accepted after adversarial review. The maintainer changed its direction on 2026-12-09 (see top); it is planned again. Then the applicable test, CI, review, and browser-walk gates in `AGENTS.md` and `docs/PROCESS.md` apply.
