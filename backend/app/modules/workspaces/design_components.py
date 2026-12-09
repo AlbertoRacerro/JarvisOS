@@ -810,6 +810,8 @@ def _current_fluid_domain(connection, workspace_id: str, component_id: str) -> t
         return None, f"attached geometry is not a single smooth tube bore: {error}"
     except ValueError as error:
         return None, f"attached GeometrySpec is invalid: {error}"
+    except OSError:
+        return None, "attached GeometrySpec cannot be read"
 
 
 def _current_geometry_digest(connection, workspace_id: str, component_id: str) -> tuple[str | None, str | None]:
@@ -1003,12 +1005,18 @@ def start_component_cfd_run(project_id: str, version_id: str, component_id: str,
         row = connection.execute(
             "SELECT contract_json, template_digest, updated_by FROM design_component_study_templates "
             "WHERE component_id = ? AND regime = ?", (component_id, payload.regime)).fetchone()
-    if row is None:
-        raise HTTPException(409, detail=f"No saved {payload.regime} study template; record one before running.")
-    try:
-        contract = PipeStudyContract.model_validate_json(row["contract_json"])
-    except ValidationError as error:
-        raise HTTPException(409, detail="The saved study template is no longer a valid contract.") from error
+        if row is None:
+            raise HTTPException(409, detail=f"No saved {payload.regime} study template; record one before running.")
+        try:
+            contract = PipeStudyContract.model_validate_json(row["contract_json"])
+        except ValidationError as error:
+            raise HTTPException(409, detail="The saved study template is no longer a valid contract.") from error
+        domain, why = _current_fluid_domain(connection, workspace_id, component_id)
+        if domain is None:
+            raise HTTPException(409, detail=f"Component tube geometry is unknown ({why}); update the study template.")
+        if contract.domain != domain:
+            raise HTTPException(409, detail="Attached geometry changed since the study template was saved; "
+                                "update the study template before running.")
     try:
         return case_runs.start_run(workspace_id, component_id, payload.regime, contract, row["template_digest"],
                                    payload.retry_of, payload.processors, source=_template_source(row["updated_by"]))
