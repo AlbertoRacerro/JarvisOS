@@ -32,6 +32,9 @@ _STUBBORN_CHILD = (
     "subprocess.Popen([sys.executable, '-c', \"import os, signal, sys, time; "
     "signal.signal(signal.SIGTERM, signal.SIG_IGN); open(sys.argv[1], 'w').write(str(os.getpid())); "
     "time.sleep(120)\", sys.argv[1]])\n"
+    # The limit must fire only once the child ignores SIGTERM, or the escalation would pass vacuously.
+    "while not (os.path.exists(sys.argv[1]) and open(sys.argv[1]).read()):\n"
+    "    time.sleep(0.01)\n"
 )
 
 
@@ -74,22 +77,39 @@ def _wait_pid(pidfile: Path) -> int:
 def test_normal_run_reports_usage_and_no_limit(tmp_path: Path) -> None:
     case = tmp_path / "case"
     case.mkdir()
-    registry = _tool(tmp_path, "open('case/out', 'w').write('x' * 1000)\nprint('done')\nprint('err', file=sys.stderr)")
+    registry = _tool(tmp_path, "open('case/out', 'w').write('x' * 1000)\nprint('done')\nprint('err', file=sys.stderr)\nprint('last', end='')")
     lines: list[str] = []
     result = run_tool("fake", [], tmp_path, 30, registry, limits=_limits(case), on_stdout=lines.append)
     assert (result.returncode, result.code, result.limit, result.survivors) == (0, None, None, ())
     assert result.usage["output_open"] is False
-    assert result.stdout == "done\n" and result.stderr == "err\n" and lines == ["done\n"]
-    assert result.usage["peak_disk_bytes"] == 1000 and result.usage["output_bytes"] == len("done\nerr\n")
+    assert result.stdout == "done\nlast" and result.stderr == "err\n" and lines == ["done\n", "last"]
+    assert result.usage["peak_disk_bytes"] == 1000 and result.usage["output_bytes"] == len("done\nerr\nlast")
 
 
 def test_wall_limit_escalates_to_sigkill_and_leaves_no_descendant(tmp_path: Path) -> None:
     pidfile = tmp_path / "child.pid"
     registry = _tool(tmp_path, _STUBBORN_CHILD + "time.sleep(120)")
-    result = run_tool("fake", [str(pidfile)], tmp_path, 30, registry, limits=_limits(tmp_path, wall_seconds=1.0))
+    result = run_tool("fake", [str(pidfile)], tmp_path, 30, registry, limits=_limits(tmp_path, wall_seconds=3.0))
     assert (result.returncode, result.code, result.timed_out) == (124, "TIMEOUT", True)
-    assert result.limit["name"] == "wall_seconds" and result.limit["measured"] >= 1.0
+    assert result.limit["name"] == "wall_seconds" and result.limit["measured"] >= 3.0
     assert result.survivors == () and not _alive(_wait_pid(pidfile))
+
+
+def test_a_session_member_that_left_the_group_is_stopped(tmp_path: Path) -> None:
+    pidfile = tmp_path / "child.pid"
+    body = (
+        "import subprocess\n"
+        "subprocess.Popen([sys.executable, '-c', \"import os, sys, time; os.setpgid(0, 0); "
+        "open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(120)\", sys.argv[1]])\n"
+        "while not (os.path.exists(sys.argv[1]) and open(sys.argv[1]).read()):\n"
+        "    time.sleep(0.01)\n"
+        "time.sleep(120)"
+    )
+    registry = _tool(tmp_path, body)
+    started = time.monotonic()
+    result = run_tool("fake", [str(pidfile)], tmp_path, 30, registry, limits=_limits(tmp_path, wall_seconds=3.0))
+    assert result.code == "TIMEOUT" and result.survivors == () and not _alive(_wait_pid(pidfile))
+    assert result.usage["output_open"] is False and time.monotonic() - started < 10
 
 
 def test_timeout_argument_caps_the_wall_limit(tmp_path: Path) -> None:
@@ -145,7 +165,7 @@ def test_cancellation_stops_the_session(tmp_path: Path) -> None:
     pidfile = tmp_path / "child.pid"
     registry = _tool(tmp_path, _STUBBORN_CHILD + "time.sleep(120)")
     cancel = Event()
-    Timer(0.5, cancel.set).start()
+    Timer(1.5, cancel.set).start()
     result = run_tool("fake", [str(pidfile)], tmp_path, 30, registry, cancel=cancel, limits=_limits(tmp_path))
     assert (result.returncode, result.code, result.limit) == (130, "CANCELLED", None)
     assert result.survivors == () and not _alive(_wait_pid(pidfile))
@@ -172,6 +192,7 @@ def test_admission_defaults_sources_and_ceilings() -> None:
     ({"cell_limit": True}, {"cell_limit": "user"}, "LIMIT_NOT_INTEGER"),
     ({"cell_limit": 10.0}, {"cell_limit": "user"}, "LIMIT_NOT_INTEGER"),
     ({"wall_seconds": float("nan")}, {"wall_seconds": "user"}, "LIMIT_NOT_FINITE"),
+    ({"wall_seconds": 10**400}, {"wall_seconds": "user"}, "LIMIT_NOT_FINITE"),
     ({"wall_seconds": 9}, {"wall_seconds": "user"}, "LIMIT_OUT_OF_BOUNDS"),
     ({"output_bytes": 257 * MIB}, {"output_bytes": "user"}, "LIMIT_OUT_OF_BOUNDS"),
     ({"memory_bytes": 17 * GIB}, {"memory_bytes": "local_model"}, "LIMIT_ABOVE_HOST_CEILING"),

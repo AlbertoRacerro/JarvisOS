@@ -98,11 +98,18 @@ def host_ceilings(readings: HostReadings, admitted_memory_bytes: int = 0) -> dic
     }
 
 
+def _finite(value: int | float) -> bool:
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        return False
+
+
 def _checked(name: str, value: Any, spec: LimitField, ceiling: int | None) -> int | float:
     if spec.integer:
         if isinstance(value, bool) or not isinstance(value, int):
             raise MeshLimitError("LIMIT_NOT_INTEGER", name, f"must be an integer number of {spec.unit}", {"value": value})
-    elif isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+    elif isinstance(value, bool) or not isinstance(value, int | float) or not _finite(value):
         raise MeshLimitError("LIMIT_NOT_FINITE", name, f"must be a finite number of {spec.unit}", {"value": value})
     maximum = spec.maximum if spec.maximum is not None else ceiling
     if value < spec.minimum or (maximum is not None and value > maximum):

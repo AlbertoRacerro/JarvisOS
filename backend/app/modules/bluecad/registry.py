@@ -300,18 +300,26 @@ def _live(session: int) -> list[int]:
     return sorted(pid for pid, (state, _rss) in _session_processes(session).items() if state != "Z")
 
 
-def _stop_session(process: subprocess.Popen, grace: float) -> tuple[int, ...]:
-    """SIGTERM the session's group, SIGKILL after the grace period, then report any process left."""
+def _signal_session(process: subprocess.Popen, sig: int) -> None:
+    """Signal the tool's group and every other process of its session, which may have left the group."""
     with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(process.pid, signal.SIGTERM)
+        os.killpg(process.pid, sig)
+    for pid in _live(process.pid):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, sig)
+
+
+def _stop_session(process: subprocess.Popen, grace: float) -> tuple[int, ...]:
+    """SIGTERM the session, SIGKILL after the grace period, then report any process left."""
+    _signal_session(process, signal.SIGTERM)
     deadline = time.monotonic() + grace
     while time.monotonic() < deadline and (process.poll() is None or _live(process.pid)):
         time.sleep(0.05)
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(process.pid, signal.SIGKILL)
+    _signal_session(process, signal.SIGKILL)
     process.wait()
     deadline = time.monotonic() + 2.0
     while (left := _live(process.pid)) and time.monotonic() < deadline:
+        _signal_session(process, signal.SIGKILL)  # a process forked during the first sweep
         time.sleep(0.05)
     return tuple(left)
 
@@ -322,9 +330,11 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
     Memory is the resident total of every process in the session; disk is the size of
     ``limits.disk_path`` with ``RLIMIT_FSIZE`` as a per-file backstop; output is the byte
     total of stdout and stderr, whose capture stops at the limit. A case directory that
-    reached the disk limit counts as hit: the backstop stops a file exactly there and the
-    tool may then exit on its own write error. The first limit that fires, or a
-    cancellation, stops the whole session and is reported with its measurement.
+    reaches the disk limit counts as hit, while running and after: the backstop stops a
+    file exactly there and the tool may then exit on its own write error. The first limit
+    that fires, or a cancellation, stops the whole session and is reported with its
+    measurement. ``usage["output_open"]`` is true when a process that left the session
+    still held the output pipes after the stop.
     """
     if not Path("/proc/self/stat").exists() or not hasattr(os, "killpg"):
         raise ToolRegistryError("RUN_MONITOR_UNAVAILABLE", "Bounded tool runs need /proc and process groups")
@@ -343,8 +353,10 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
     state: dict[str, Any] = {"output": 0, "limit": None, "callback_error": None}
 
     def fire(name: str, value: float | int | None, measured: float | int | None) -> None:
-        if state["limit"] is None:
-            state["limit"] = {"name": name, "value": value, "measured": measured}
+        """Record the first stop reason only; a cancellation is recorded as ``cancelled``."""
+        with lock:
+            if state["limit"] is None:
+                state["limit"] = {"name": name, "value": value, "measured": measured}
 
     def drain(stream, key: str, callback: Callable[[str], None] | None) -> None:
         pending = b""
@@ -354,13 +366,16 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
                     room = max(0, limits.output_bytes - len(captured["stdout"]) - len(captured["stderr"]))
                     captured[key] += chunk[:room]
                     state["output"] += len(chunk)
-                    if state["output"] > limits.output_bytes:
-                        fire("output_bytes", limits.output_bytes, state["output"])
+                    total = state["output"]
+                if total > limits.output_bytes:
+                    fire("output_bytes", limits.output_bytes, total)
                 if callback is not None and state["callback_error"] is None:
                     pending += chunk[:room]
                     *lines, pending = pending.split(b"\n")
                     for line in lines:
                         callback(line.decode(errors="replace") + "\n")
+            if callback is not None and pending and state["callback_error"] is None:
+                callback(pending.decode(errors="replace"))
         except Exception as exc:  # a failing callback stops the run like the unbounded path
             state["callback_error"] = exc
         finally:
@@ -375,11 +390,10 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
         reader.start()
     peak_memory = peak_disk = 0
     next_memory = next_disk = started
-    cancelled = False
     while process.poll() is None and state["limit"] is None and state["callback_error"] is None:
         now = time.monotonic()
         if cancel is not None and cancel.is_set():
-            cancelled = True
+            fire("cancelled", None, None)
             break
         if now - started >= limits.wall_seconds:
             fire("wall_seconds", limits.wall_seconds, round(now - started, 3))
@@ -395,11 +409,11 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
             size = _tree_bytes(limits.disk_path)
             peak_disk = max(peak_disk, size)
             next_disk = now + limits.disk_poll_seconds
-            if size > limits.disk_bytes:
+            if size >= limits.disk_bytes:
                 fire("disk_bytes", limits.disk_bytes, size)
                 break
         time.sleep(0.02)
-    stopped = cancelled or state["limit"] is not None or state["callback_error"] is not None
+    stopped = state["limit"] is not None or state["callback_error"] is not None
     survivors = _stop_session(process, limits.term_grace_seconds if stopped else 0.0)
     for reader in readers:
         reader.join(timeout=5.0)  # a process that left the session can still hold the pipes
@@ -407,7 +421,7 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
         raise state["callback_error"]
     size = _tree_bytes(limits.disk_path)
     peak_disk = max(peak_disk, size)
-    if state["limit"] is None and not cancelled and (size >= limits.disk_bytes or process.returncode == -signal.SIGXFSZ):
+    if state["limit"] is None and (size >= limits.disk_bytes or process.returncode == -signal.SIGXFSZ):
         fire("disk_bytes", limits.disk_bytes, size)
     limit = state["limit"]
     usage = {
@@ -420,7 +434,7 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
     with lock:
         stdout = captured["stdout"].decode(errors="replace")
         stderr = captured["stderr"].decode(errors="replace")
-    if cancelled:
+    if limit is not None and limit["name"] == "cancelled":
         return ToolRunResult(130, stdout, stderr, code="CANCELLED", usage=usage, survivors=survivors)
     if limit is not None:
         wall = limit["name"] == "wall_seconds"
