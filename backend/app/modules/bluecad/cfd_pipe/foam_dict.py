@@ -20,6 +20,10 @@ class FoamDictError(ValueError):
     pass
 
 
+class Anonymous(dict):
+    """A list item written as an unnamed ``{ ... }`` block, as in snappy's ``features``."""
+
+
 def _token(value: str) -> str:
     if not _TOKEN.fullmatch(value) or value.count('"') % 2:
         raise FoamDictError(f"unsafe dictionary token: {value!r}")
@@ -52,7 +56,9 @@ def _emit(entries: dict[str, Any], indent: int) -> list[str]:
         elif isinstance(value, list):
             lines += [f"{pad}{key}", f"{pad}("]
             for item in value:
-                if isinstance(item, dict):
+                if isinstance(item, Anonymous):
+                    lines += [f"{pad}    {{", *_emit(item, indent + 2), f"{pad}    }}"]
+                elif isinstance(item, dict):
                     lines.extend(_emit(item, indent + 1))
                 else:
                     lines.append(f"{pad}    {fmt_scalar(item)}")
