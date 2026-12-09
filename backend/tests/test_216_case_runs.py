@@ -18,7 +18,7 @@ from app.modules.bluecad.cfd_pipe.contract import contract_digest
 from app.modules.bluecad.cfd_pipe.mesh_execution import MeshExecution
 from app.modules.bluecad.cfd_pipe.residuals import IterationResiduals
 from app.modules.bluecad.cfd_pipe.solver_execution import SolverExecution
-from tests.test_216_component_reduced_models import _ready
+from tests.test_216_component_reduced_models import _add_candidate, _attach, _ready, _tube
 from tests.test_216_component_study_templates import _set
 from tests.test_216_process_pin_from_design import water  # noqa: F401  (autouse fixture)
 from tests.test_216_reduced_model import turbulent
@@ -138,6 +138,18 @@ def test_route_refusals(monkeypatch, setup) -> None:
     assert client.get(f"{url}/{'a' * 32}/events").status_code == 404
     assert client.post(f"{url}/{'a' * 32}/stop").status_code == 404
     assert client.get(url.replace("/cfd-runs", "x/cfd-runs")).status_code == 404
+
+
+def test_run_refuses_geometry_changed_after_template_was_saved(monkeypatch, setup) -> None:
+    client, url, project_id = setup
+    base, component_id = url.rsplit("/", 2)[0], url.rsplit("/", 2)[1]
+    _add_candidate(project_id, "tube-b", _tube(2100.0))
+    _attach(client, base, project_id, component_id, "geometry", candidate_id="tube-b")
+    monkeypatch.setattr(case_runs, "start_run", lambda *_a, **_kw: pytest.fail("stale geometry launched"))
+
+    response = _start(client, url)
+    assert response.status_code == 409
+    assert "Attached geometry changed" in response.json()["detail"]
 
 
 def test_interrupted_recovery_and_settling_do_not_invent_a_result(setup) -> None:
