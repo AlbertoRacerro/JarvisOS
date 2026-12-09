@@ -1,6 +1,6 @@
 # 478 — Generic CFD geometry and checked meshing: first slice
 
-Status: ready
+Status: in_review
 Depends on: none
 Related plan: 477 (accepted by the maintainer on 2026-12-09)
 
