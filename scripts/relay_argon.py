@@ -447,7 +447,9 @@ def read_events(path: Path) -> tuple[list[dict[str, Any]], int]:
     events, bad = [], 0
     if not path.exists():
         return events, bad
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    # Records end at "\n" only; str.splitlines() also breaks at U+0085 and U+2028 inside raw string values.
+    text = path.read_text(encoding="utf-8", errors="replace")
+    for line in text.removesuffix("\n").split("\n") if text else []:
         try:
             item = json.loads(line)
             if not isinstance(item, dict):

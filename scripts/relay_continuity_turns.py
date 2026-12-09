@@ -842,7 +842,9 @@ def read_events(path: Path) -> tuple[list[dict[str, Any]], int]:
     events, bad = [], 0
     if not path.exists():
         return events, 0
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    # JSON Lines records end at "\n" only: str.splitlines() also breaks at U+0085, U+2028 and other characters that
+    # Claude Code writes raw inside string values (binary bytes in a fetched file), splitting one valid record in two.
+    lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
     for line in lines:
         if not line.strip():
             continue

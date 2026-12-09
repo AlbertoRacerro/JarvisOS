@@ -282,6 +282,21 @@ def test_real_turns_classify_from_raw_evidence(fixture: str, outcome: str, agent
     assert rc.gate(report) is None
 
 
+@pytest.mark.parametrize("fixture", ["claude_raw_nel_in_tool_result_a", "claude_raw_nel_in_tool_result_b"])
+def test_raw_line_separator_inside_a_record_is_not_unparseable(fixture: str) -> None:
+    # Two held turns (directive b707): a subagent's fetched binary file put a raw U+0085 inside one JSON string.
+    assert "\x85" in (FIXTURES / fixture / "output.jsonl").read_text(encoding="utf-8")
+    report = rc.classify_turn(FIXTURES / fixture, ref=T0)
+    assert (report.outcome, report.bad_lines, report.relay_status) == ("success", 0, "propose_done")
+    assert rc.gate(report) is None
+
+
+def test_native_reader_splits_records_on_newline_only(tmp_path: Path) -> None:
+    out = tmp_path / "output.jsonl"
+    out.write_text('{"a": "x\u0085y\u2028z"}\n\n{"b": 2}\n', encoding="utf-8")
+    assert rc.relay_argon.read_events(out) == ([{"a": "x\x85y\u2028z"}, {"b": 2}], 1)
+
+
 def test_relay_completed_status_never_means_success() -> None:
     for name in ("codex_usage_limit", "claude_eai_again", "claude_session_limit", "claude_spend_limit",
                  "claude_session_limit_bg_killed"):
@@ -2197,7 +2212,9 @@ def test_retried_delivery_counts_against_the_hourly_limit() -> None:
 def test_fixtures_carry_no_coordinator_narrative() -> None:
     placeholder = "<coordinator narrative removed from fixture>"
     for path in FIXTURES.glob("*/output.jsonl"):
-        for line in path.read_text().splitlines():
+        for line in path.read_text(encoding="utf-8").split("\n"):
+            if not line.strip():
+                continue
             event = json.loads(line)
             if event.get("type") == "result" and event.get("is_error") is False:
                 assert event.get("result") in (placeholder, ""), path
