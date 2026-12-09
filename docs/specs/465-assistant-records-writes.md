@@ -1,7 +1,15 @@
 # 465 — ASSISTANT-RECORDS-WRITES-1
 
-Status: ready
+Status: planned
 Depends on: none
+
+## Maintainer direction (2026-12-09)
+
+The maintainer accepted this spec with one change: there is no confirmation card. The assistant writes the
+roadmap item, reminder or decision directly, then shows exactly what it wrote, with Undo. The revision must replace the
+confirm tier, the Apply-before-write criteria and the non-goal "any immediate (non-confirm) tier" with an immediate,
+undoable write, and must state how a directly written decision stays a proposal in the project-knowledge approval
+sense (AGENTS.md rule 7) while its ledger state is visible at once. Back to `planned` until that revision is reviewed.
 
 ## Goal
 

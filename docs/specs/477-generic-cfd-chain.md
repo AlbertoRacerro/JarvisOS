@@ -17,13 +17,13 @@ The earlier geometry-admission proposal refused unsupported bodies, and Specs 46
 - The unmerged Spec 460 branch must be retired; its unsupported-geometry refusal conflicts with the new direction. Retain the useful stale-geometry observation as part of result coverage, without promoting an old study to the current geometry.
 - Reuse the smooth-pipe path and its historical run evidence. Extend its owners rather than creating a second CFD result store or a copy of OpenFOAM.
 
-## What the engineer will see (direction check)
+## What the engineer will see
 
 1. In Design → CAD, draw or attach a shape, including internal bodies; in Design → CFD, choose a mesh path and see whether the saved study still matches that geometry.
 2. In Design → CFD, edit the native settings for the chosen mesher, solver and post-processing tools, then run a checked public reference case before a new setup and the requested case in the same night.
 3. In Results, inspect the requested run beside its reference match, exact settings and sources, logs, limits and any physics or bodies not covered; pass qualified fields to dynamic Process only with that coverage attached.
 
-These three outcomes are the single direction question for the chain. The later browser walks must cover the visible controls of each delivered stage.
+The maintainer accepted this chain on 2026-12-09; no further direction question is asked for it or its stages. The later browser walks must cover the visible controls of each delivered stage.
 
 ## Code facts checked at `1c6e6f87`
 
@@ -59,4 +59,4 @@ The nineteen directed capabilities are grouped here, not reduced to one solver o
 
 ## Next planning gate
 
-After the single direction answer, inspect the CAD export and tool registry in depth and write the first implementable stage contract. Select and verify its public cases before marking it ready. Subsequent stage specs must name their dependent prior stage and their own browser and real-solver evidence. No implementation is authorized by this planned definition.
+Stage 1 is Spec 478 (geometry and checked meshing). Each next stage contract is written after inspecting the code it changes. Select and verify its public cases before marking it ready. Subsequent stage specs must name their dependent prior stage and their own browser and real-solver evidence. No implementation is authorized by this planned definition.

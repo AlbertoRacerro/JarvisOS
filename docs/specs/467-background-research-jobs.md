@@ -80,4 +80,4 @@ Verify against actual code before starting; report conflicts instead of guessing
 
 ## Definition of done
 
-Acceptance criteria and relevant offline tests pass; required migration and repository gates pass, and the UI browser walk supplies evidence. The coordinator completes review and direction check before implementation, and updates the registry as work progresses.
+Acceptance criteria and relevant offline tests pass; required migration and repository gates pass, and the UI browser walk supplies evidence. The coordinator completed review; the maintainer accepted it on 2026-12-09, and updates the registry as work progresses.

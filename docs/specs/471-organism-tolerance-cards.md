@@ -1,7 +1,16 @@
 # 471 — Organism tolerance entries with range and reliability, first consumer dissolved oxygen
 
-Status: ready
+Status: planned
 Depends on: none
+
+## Maintainer direction (2026-12-09)
+
+The maintainer replaced this organism-only contract with one generic capability: an optional lower and upper
+limit on any quantity of any unit, material, stream or card (for example material temperature, pressure, dissolved
+oxygen, shear, pH, salinity). Limits are empty by default; a result outside a set limit gives a warning. For organism
+cards, where limits are always expected, a missing limit gives a red "limit not entered: tolerance not checked"
+warning and the run still continues. It reuses the existing `bio_models` validity-range and out-of-range patterns; no
+parallel mechanism. Back to `planned` for a rewrite under that scope (the identity may be renamed in the rewrite).
 
 ## Goal
 

@@ -92,4 +92,4 @@ The [OpenFOAM Wiki Hagen–Poiseuille tutorial](https://wiki.openfoam.com/Hagen_
 
 ## Definition of done
 
-Acceptance criteria and offline tests pass on the implementation head; the exact-head CI and UI browser evidence required by `AGENTS.md` pass; a severe diff review is addressed; the coordinator updates the registry and reports remaining families. Coordinator review accepted this contract; implementation waits for the direction check.
+Acceptance criteria and offline tests pass on the implementation head; the exact-head CI and UI browser evidence required by `AGENTS.md` pass; a severe diff review is addressed; the coordinator updates the registry and reports remaining families. Coordinator review accepted this contract; the maintainer accepted it on 2026-12-09.
