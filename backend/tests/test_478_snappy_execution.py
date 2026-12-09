@@ -29,6 +29,11 @@ class FakeTools:
         self.faces, self.snappy_log, self.final, self.check = faces or FACES, snappy_log, final, check
         self.results, self.pins = results or {}, pins or {}
         self.calls: list[tuple[str, list[str], float]] = []
+        self.reading = {"status": "agrees", "reasons": []}
+
+    def read(self, region, polymesh, bands):
+        assert polymesh.name == "polyMesh" and polymesh.parent.name == "2"
+        return self.reading
 
     def resolve(self, tool_id, registry_path):
         return {"version_pin": self.pins.get(tool_id, "v2412")}
@@ -55,6 +60,7 @@ class FakeTools:
 def run(monkeypatch, tmp_path, tools: FakeTools, settings=None, limits=None):
     monkeypatch.setattr(snappy_execution, "resolve_tool", tools.resolve)
     monkeypatch.setattr(snappy_execution, "run_tool", tools.run)
+    monkeypatch.setattr(snappy_execution, "read_mesh_against_cad", tools.read)
     return snappy_execution.run_snappy_mesh(
         region(), settings or admit_mesh_settings(None, None), limits or admit_mesh_limits(None, None, HOST),
         tmp_path / "case")
@@ -73,7 +79,7 @@ def test_runs_the_five_tools_in_order_and_records_the_mesh(monkeypatch, tmp_path
     assert result.cells == 5000 and result.patch_faces == FACES
     assert set(result.polymesh_sha256) == set(snappy_execution.POLYMESH_FILES)
     assert result.coverage["disabled_checks"] == ["minArea", "minTriangleTwist", "minEdgeLength"]
-    assert result.coverage["independent_cad_reading"] == "not_run"
+    assert result.coverage["independent_cad_reading"] == {"status": "agrees", "reasons": []}
     assert {"system/snappyHexMeshDict", "system/meshQualityDict", "constant/triSurface/body_wall.stl"} <= set(result.files)
     assert result.location is not None and result.location["origin"] == "lattice"
     assert result.settings["sources"]["blocks"] == "default"
@@ -152,6 +158,14 @@ def test_a_failure_beside_a_flagged_check_still_refuses(monkeypatch, tmp_path: P
     assert result.failed_checks == ("Zero or negative cell volume detected.",)
     unlisted = f"Create mesh for time = 2\n    cells:            5000\n{CONCAVE}Failed 2 mesh checks.\n"
     assert run(monkeypatch, tmp_path / "b", FakeTools(check=unlisted)).reasons == ("checkMesh failed 2 checks",)
+
+
+def test_a_disagreeing_independent_reading_refuses(monkeypatch, tmp_path: Path) -> None:
+    tools = FakeTools()
+    tools.reading = {"status": "refused", "reasons": ["patch body_wall has no faces"]}
+    result = run(monkeypatch, tmp_path, tools)
+    assert result.reasons == ("independent reading: patch body_wall has no faces",)
+    assert result.coverage["independent_cad_reading"] == tools.reading
 
 
 def test_a_process_left_in_the_session_refuses(monkeypatch, tmp_path: Path) -> None:

@@ -4,9 +4,9 @@ The caller supplies a checked region, admitted settings and limits, and a fresh 
 directory. Every tool runs under the shared run limits with wall time counted from the
 first tool start. The snapped mesh is taken from time ``FINAL_TIME`` only after the
 spec's final mesh selection conditions hold, because ``checkMesh`` silently falls back to
-the nearest time. A ``meshed`` result is mesh evidence with its coverage; it is not yet
-admission to a solver: the independent reading of the mesh against the CAD is a later
-check and is listed as not run.
+the nearest time. A ``meshed`` result also needs the independent reading of the mesh
+against the CAD (``mesh_reading``) to agree; it is mesh evidence with its coverage, not a
+claim of physical validity.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict
 from app.modules.bluecad.cfd_pipe.foam_dict import render
 from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitAdmission, pre_launch_cell_refusals, run_limits
 from app.modules.bluecad.cfd_pipe.mesh_location import Point, enclosure_bounds_m, select_location
+from app.modules.bluecad.cfd_pipe.mesh_reading import read_mesh_against_cad
 from app.modules.bluecad.cfd_pipe.region_mapping import CheckedRegion, RegionMappingError
 from app.modules.bluecad.cfd_pipe.snappy_settings import (
     PATCH_ROLES,
@@ -119,7 +120,7 @@ def _is_number(name: str) -> bool:
 def run_snappy_mesh(
     region: CheckedRegion, settings: MeshSettingsAdmission, limits: MeshLimitAdmission, case_dir: Path, *,
     location_point: Point | None = None, registry_path: Path | None = None, cancel: Event | None = None,
-    on_log: Callable[[str, str], None] | None = None,
+    on_log: Callable[[str, str], None] | None = None, bands: dict[str, float] | None = None,
 ) -> SnappyMeshExecution:
     """Generate the case from the mapped region and run the five pinned tools under the run limits."""
     case_dir = Path(case_dir).resolve()
@@ -132,7 +133,7 @@ def run_snappy_mesh(
     coverage: dict[str, Any] = {
         "disabled_checks": list(settings.disabled_checks),
         "cell_limit": "checked before launch and on the final mesh; in flight only through memory, disk and wall",
-        "independent_cad_reading": "not_run",
+        "independent_cad_reading": "not_run",  # replaced by the reading record once checkMesh passes
     }
 
     def refused(*reasons: str, **extra: Any) -> SnappyMeshExecution:
@@ -210,12 +211,14 @@ def run_snappy_mesh(
             return refused(f"{log_name.removesuffix('.log')}: self-intersection not excluded", tools_run=tuple(ran),
                            tool_runs=tuple(runs))
     return _judge(case_dir, (case_dir / "checkMesh.log").read_text(encoding="utf-8"), patches, limits,
-                  refused, record, coverage, tuple(ran), tuple(runs))
+                  refused, record, coverage, tuple(ran), tuple(runs), lambda: read_mesh_against_cad(
+                      region, case_dir / str(FINAL_TIME) / "polyMesh", bands))
 
 
 def _judge(case_dir: Path, log: str, patches: dict[str, str], limits: MeshLimitAdmission,
            refused: Callable[..., SnappyMeshExecution], record: dict[str, Any], coverage: dict[str, Any],
-           ran: tuple[str, ...], runs: tuple[dict[str, Any], ...]) -> SnappyMeshExecution:
+           ran: tuple[str, ...], runs: tuple[dict[str, Any], ...],
+           read_against_cad: Callable[[], dict[str, Any]]) -> SnappyMeshExecution:
     polymesh = case_dir / str(FINAL_TIME) / "polyMesh"
     if f"Create mesh for time = {FINAL_TIME}" not in log:
         return refused(f"checkMesh did not read time {FINAL_TIME}", tools_run=ran, tool_runs=runs)
@@ -247,4 +250,8 @@ def _judge(case_dir: Path, log: str, patches: dict[str, str], limits: MeshLimitA
     reasons += [f"patch {name} has no faces" for name in patches.values() if faces.get(name, 0) == 0]
     if reasons:
         return refused(*reasons, **extra)
+    reading = read_against_cad()
+    coverage["independent_cad_reading"] = reading
+    if reading["status"] != "agrees":
+        return refused(*(f"independent reading: {reason}" for reason in reading["reasons"]), **extra)
     return SnappyMeshExecution(status="meshed", coverage=coverage, **record, **extra)
