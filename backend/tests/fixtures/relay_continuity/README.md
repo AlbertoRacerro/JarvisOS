@@ -13,3 +13,12 @@ Sanitized fixtures for offline relay continuity tests. Payload text, command arg
 - `codex_context_cumulative/`:
   - `state.json`: Real Codex turn state shape with measured `metadata.context_used_tokens: 2901816`.
   - `output.jsonl`: Codex CLI turn event shape (`thread.started`, `turn.started`, `item.completed`, `turn.completed`), showing cumulative `turn.completed` usage with exact measured event values `input_tokens: 2891987` and `output_tokens: 9829` (totaling 2,901,816 tokens) without per-call assistant usage.
+
+## Raw line separator inside a record
+
+- `claude_raw_nel_in_tool_result_a/`, `claude_raw_nel_in_tool_result_b/`: derived from two retained successful Claude
+  turns (`propose_done`, `terminal_reason: completed`) that were held as `output_unparseable`. In each, a `web-fetch`
+  subagent's `WebFetch` returned a binary file, and its `tool_result` string carried one raw U+0085 (NEL), which
+  `str.splitlines()` treats as a line break. The event chain (Agent call, subagent WebFetch call and result with
+  `parent_tool_use_id`, task notification, final result) and the final result's usage numbers are copied from the real
+  turns; tool ids, payload bytes and all text are synthetic. Both must classify as `success` with no bad lines.
