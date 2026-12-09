@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from app.modules.bluecad.cfd_pipe import mesh_reading
 from tests.test_478_mesh_location import region
@@ -75,3 +76,24 @@ def test_unreadable_mesh_files_refuse(tmp_path: Path) -> None:
         (tmp_path / "polyMesh" / name).write_text(name)
     result = mesh_reading.read_mesh_against_cad(region(), tmp_path / "polyMesh")
     assert result["status"] == "refused" and result["reasons"][0].startswith("mesh files unreadable")
+
+
+@pytest.mark.parametrize(("name", "old", "new", "message"), [
+    ("owner", "\n0\n0\n1", "\n0\n-1\n1", "negative owner or neighbour label"),
+    ("faces", "4(1 4 10 7)", "4(1 4 99 7)", "a face refers to a point that does not exist"),
+    ("boundary", "nFaces 1;\n        startFace 2;", "nFaces 1;\n        startFace 3;", "patch outlet starts at face 3"),
+])
+def test_corrupt_topology_refuses(tmp_path: Path, name: str, old: str, new: str, message: str) -> None:
+    two_cubes(tmp_path / "polyMesh", scale=0.5)
+    path = tmp_path / "polyMesh" / name
+    assert old in path.read_text()
+    path.write_text(path.read_text().replace(old, new, 1))
+    result = mesh_reading.read_mesh_against_cad(region(), tmp_path / "polyMesh")
+    assert result["status"] == "refused" and message in result["reasons"][0]
+
+
+def test_patch_names_outside_the_identifier_pattern_are_read(tmp_path: Path) -> None:
+    two_cubes(tmp_path / "polyMesh")
+    path = tmp_path / "polyMesh" / "boundary"
+    path.write_text(path.read_text().replace("    walls\n", "    side-walls.1\n"))
+    assert "side-walls.1" in mesh_reading.read_polymesh(tmp_path / "polyMesh")["patches"]

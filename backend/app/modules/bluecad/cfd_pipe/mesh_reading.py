@@ -3,8 +3,10 @@
 The mesh files are parsed here, not through OpenFOAM, and face areas, cell volumes and
 cell centres are computed with OpenFOAM's own decomposition: face triangles around the
 average point, cell pyramids around the mean face centre. Every cell centre is classified
-by the CAD kernel against the fluid (enclosure less solid) with the region tolerance; a
-centre on a boundary within that tolerance, or outside the fluid, refuses the mesh. The
+by the CAD kernel's solid classifier against the fluid (enclosure less solid) with the region
+tolerance; a centre it reports on a boundary or outside the fluid refuses the mesh. Its "on"
+state is a classifier tolerance, exact on planar faces but ray-dependent on curved faces
+within about one tolerance, so it is not a distance measurement. The
 fluid volume and the area of every mapped patch are compared with the CAD within declared
 bands, and the cells must form one face-connected region. Centre classification cannot
 prove that no cell crosses the solid; the result says so and claims nothing stronger.
@@ -26,7 +28,7 @@ DEFAULT_BANDS = {"volume_relative": 0.01, "area_relative": 0.02}
 LIMITATION = ("Cell centres are classified, not whole cells: a cell crossing the solid with its centre in the "
               "fluid is not detected.")
 _HEADER_END = re.compile(r"^\s*(\d+)\s*\n\s*\(", re.MULTILINE)
-_PATCH = re.compile(r"^\s*([A-Za-z][A-Za-z0-9_]*)\s*\{([^{}]*)\}", re.MULTILINE)
+_PATCH = re.compile(r"^\s*([^\s{}();\"]+)\s*\{([^{}]*)\}", re.MULTILINE)
 _ENTRY = re.compile(r"\b(nFaces|startFace)\s+(\d+)\s*;")
 
 
@@ -61,13 +63,37 @@ def read_polymesh(polymesh: Path) -> dict[str, Any]:
     faces = [[int(v) for v in item.split()] for item in re.findall(r"\d+\s*\(([^()]*)\)", body)]
     if len(faces) != count or any(len(face) < 3 for face in faces):
         raise MeshReadingError(f"faces: {len(faces)} readable faces, header says {count}")
+    boundary = re.sub(r"/\*.*?\*/|//[^\n]*", "", (polymesh / "boundary").read_text(encoding="utf-8"), flags=re.DOTALL)
     patches = {}
-    for name, entries in _PATCH.findall((polymesh / "boundary").read_text(encoding="utf-8")):
+    for name, entries in _PATCH.findall(boundary):
         values = dict(_ENTRY.findall(entries))
         if "nFaces" in values and "startFace" in values:
             patches[name] = (int(values["startFace"]), int(values["nFaces"]))
-    return {"points": points, "faces": faces, "owner": _labels(polymesh / "owner"),
+    mesh = {"points": points, "faces": faces, "owner": _labels(polymesh / "owner"),
             "neighbour": _labels(polymesh / "neighbour"), "patches": patches}
+    _check_topology(mesh)
+    return mesh
+
+
+def _check_topology(mesh: dict[str, Any]) -> None:
+    """Refuse labels out of range and boundary patches that do not tile the boundary faces in order."""
+    faces, owner, neighbour = mesh["faces"], mesh["owner"], mesh["neighbour"]
+    if len(owner) != len(faces) or len(neighbour) > len(faces):
+        raise MeshReadingError(f"{len(faces)} faces, {len(owner)} owners, {len(neighbour)} neighbours")
+    labels = np.fromiter((label for face in faces for label in face), dtype=np.int64)
+    if labels.min(initial=0) < 0 or labels.max(initial=0) >= len(mesh["points"]):
+        raise MeshReadingError("a face refers to a point that does not exist")
+    if (owner < 0).any() or (neighbour < 0).any():
+        raise MeshReadingError("negative owner or neighbour label")
+    if (neighbour <= owner[: len(neighbour)]).any():
+        raise MeshReadingError("an internal face has a neighbour not above its owner")
+    expected = len(neighbour)
+    for name, (start, count) in sorted(mesh["patches"].items(), key=lambda item: item[1]):
+        if start != expected:
+            raise MeshReadingError(f"patch {name} starts at face {start}, expected {expected}")
+        expected += count
+    if expected != len(faces):
+        raise MeshReadingError(f"boundary patches end at face {expected}, the mesh has {len(faces)} faces")
 
 
 def face_geometry(points: np.ndarray, faces: list[list[int]]) -> tuple[np.ndarray, np.ndarray]:
@@ -151,8 +177,9 @@ def read_mesh_against_cad(region: CheckedRegion, polymesh: Path,
     except (MeshReadingError, OSError, ValueError) as exc:
         reasons.append(f"mesh files unreadable: {exc}")
         return {**record, "status": "refused"}
-    face_centres, face_areas = face_geometry(mesh["points"], mesh["faces"])
-    centres, volumes = cell_geometry(mesh, face_centres, face_areas)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        face_centres, face_areas = face_geometry(mesh["points"], mesh["faces"])
+        centres, volumes = cell_geometry(mesh, face_centres, face_areas)
     if not (np.isfinite(centres).all() and np.isfinite(volumes).all() and np.isfinite(face_areas).all()):
         reasons.append("non-finite face area, cell volume or cell centre")
         return {**record, "status": "refused"}
@@ -162,8 +189,9 @@ def read_mesh_against_cad(region: CheckedRegion, polymesh: Path,
         reasons.append(f"{int((volumes <= 0).sum())} cells have no positive volume")
 
     fluid_volume = float(volumes.sum())
-    record["volume"] = {"mesh_m3": fluid_volume, "cad_m3": region.fluid_volume_m3,
-                        "relative_error": abs(fluid_volume - region.fluid_volume_m3) / region.fluid_volume_m3}
+    cad_volume = region.fluid_volume_m3
+    record["volume"] = {"mesh_m3": fluid_volume, "cad_m3": cad_volume,
+                        "relative_error": abs(fluid_volume - cad_volume) / cad_volume if cad_volume > 0 else math.inf}
     if not record["volume"]["relative_error"] <= bands["volume_relative"]:
         reasons.append(f"fluid volume differs from the CAD by {record['volume']['relative_error']:.3%}, "
                        f"above the band of {bands['volume_relative']:.3%}")
@@ -188,9 +216,6 @@ def read_mesh_against_cad(region: CheckedRegion, polymesh: Path,
     unmapped = {name: count for name, (_, count) in mesh["patches"].items() if name not in mapped and count}
     if unmapped:
         reasons.append(f"faces on unmapped patches: {unmapped}")
-    boundary_faces = len(mesh["faces"]) - len(mesh["neighbour"])
-    if sum(count for _, count in mesh["patches"].values()) != boundary_faces:
-        reasons.append("boundary patches do not cover every boundary face exactly once")
 
     record["regions"] = _components(cells, mesh["owner"], mesh["neighbour"])
     if record["regions"] != 1:
@@ -200,5 +225,5 @@ def read_mesh_against_cad(region: CheckedRegion, polymesh: Path,
         reasons.append(f"{record['centres']['outside']} cell centres are outside the fluid (inside the solid or "
                        "outside the enclosure)")
     if record["centres"]["on_boundary"]:
-        reasons.append(f"{record['centres']['on_boundary']} cell centres are within the tolerance of a boundary")
+        reasons.append(f"{record['centres']['on_boundary']} cell centres the classifier puts on a boundary at the tolerance")
     return {**record, "status": "refused" if reasons else "agrees"}
