@@ -82,10 +82,10 @@ def _face_signature(face: Any) -> str:
     bbox = face.bounding_box()
     payload = {
         "type": str(face.geom_type),
-        "area": round(float(face.area), 9),
-        "center": [round(float(v), 9) for v in face.center()],
-        "min": [round(float(v), 9) for v in bbox.min],
-        "max": [round(float(v), 9) for v in bbox.max],
+        "area": round(float(face.area), 9) + 0.0,
+        "center": [round(float(v), 9) + 0.0 for v in face.center()],
+        "min": [round(float(v), 9) + 0.0 for v in bbox.min],
+        "max": [round(float(v), 9) + 0.0 for v in bbox.max],
     }
     return hashlib.sha256(canonical_json(payload).encode()).hexdigest()[:20]
 
@@ -109,13 +109,19 @@ def face_catalogue(solid: NativeCadSolid) -> dict[str, Any]:
 def _validate_solid(solid: NativeCadSolid) -> None:
     try:
         valid = bool(solid.shape.is_valid)
-        manifold = bool(solid.shape.is_manifold)
+        from OCP.BRep import BRep_Tool
+        from OCP.BRepCheck import BRepCheck_Analyzer
+
+        analyzer_valid = bool(BRepCheck_Analyzer(solid.shape.wrapped).IsValid())
         count = len(solid.shape.solids())
-        shells = len(solid.shape.shells())
+        shell_list = solid.shape.shells()
+        shells = len(shell_list)
+        # is_manifold is False for valid closed solids with degenerate edges (sphere).
+        closed = shells == 1 and bool(BRep_Tool.IsClosed_s(shell_list[0].wrapped))
     except Exception as exc:
         raise RegionMappingError("kernel_unverified", [solid.part_id], "Kernel validity check unavailable") from exc
-    if not valid or not manifold or count != 1 or shells != 1:
-        raise RegionMappingError("invalid_solid", [solid.part_id], "Source must be one closed manifold solid")
+    if not valid or not analyzer_valid or not closed or count != 1 or shells != 1:
+        raise RegionMappingError("invalid_solid", [solid.part_id], "Source must be one valid solid with one closed shell")
     if not math.isfinite(float(solid.shape.volume)) or solid.shape.volume <= 0:
         raise RegionMappingError("invalid_solid", [solid.part_id], "Source has no positive finite volume")
 

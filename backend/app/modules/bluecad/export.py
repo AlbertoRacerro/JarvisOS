@@ -388,6 +388,17 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _signed_volume(records: list[tuple[bytes, str]]) -> float:
+    """Divergence-theorem volume of float32 STL triangles; positive when outward oriented."""
+    total = 0.0
+    for data, _identity in records:
+        unpacked = struct.unpack("<12fH", data)
+        p, q, r = (unpacked[3 + 3 * i:6 + 3 * i] for i in range(3))
+        total += (p[0] * (q[1] * r[2] - q[2] * r[1]) - p[1] * (q[0] * r[2] - q[2] * r[0])
+                  + p[2] * (q[0] * r[1] - q[1] * r[0])) / 6
+    return total
+
+
 def export_cfd_region(
     mapping: RegionMapping, enclosure: NativeCadSolid, solid: NativeCadSolid, out_dir: str | Path,
 ) -> dict[str, Any]:
@@ -397,6 +408,7 @@ def export_cfd_region(
     surface checks before accepting any triangulation for OpenFOAM.
     """
     checked = check_region(mapping, enclosure, solid)
+    linear_deflection_m = min(1e-3, checked.clearance_m / 4)
     files: dict[str, bytes] = {}
     entries: dict[str, Any] = {}
     source_triangles: dict[str, list[tuple[bytes, str]]] = {enclosure.part_id: [], solid.part_id: []}
@@ -408,11 +420,14 @@ def export_cfd_region(
         for identity in sorted(patch.faces):
             face = checked.faces[identity]
             try:
-                vertices, indices = face.tessellate(0.001 / factor, 0.1)
+                vertices, indices = face.tessellate(linear_deflection_m / factor, 0.1)
             except Exception as exc:
                 raise RegionMappingError("triangulation_unverified", [identity], "Face tessellation failed") from exc
             for indices3 in indices:
                 points = [tuple(float(value) * factor for value in vertices[index]) for index in indices3]
+                if len(set(points)) < 3:
+                    # Kernel pole fans repeat the pole vertex; such a triangle covers no area.
+                    continue
                 a = tuple(points[1][i] - points[0][i] for i in range(3))
                 b = tuple(points[2][i] - points[0][i] for i in range(3))
                 normal = (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
@@ -437,6 +452,7 @@ def export_cfd_region(
             "sha256": hashlib.sha256(content).hexdigest(),
         }
     topology: dict[str, Any] = {}
+    sources = {enclosure.part_id: enclosure, solid.part_id: solid}
     for source_id, triangle_records in source_triangles.items():
         incidence: Counter[tuple[tuple[float, ...], tuple[float, ...]]] = Counter()
         direction: Counter[tuple[tuple[float, ...], tuple[float, ...]]] = Counter()
@@ -461,6 +477,11 @@ def export_cfd_region(
             raise RegionMappingError("triangulation_unverified",
                                      sorted({identity for edge in bad for identity in owners[edge]}),
                                      "STL has open, non-manifold, or inconsistently oriented edges")
+        signed_volume = _signed_volume(triangle_records)
+        kernel_volume = float(sources[source_id].shape.volume) * metres_per_unit(sources[source_id].units) ** 3
+        if not signed_volume > 0 or abs(signed_volume - kernel_volume) > 0.01 * kernel_volume:
+            raise RegionMappingError("triangulation_unverified", [source_id],
+                                     "STL orientation or enclosed volume disagrees with the kernel solid")
         topology[source_id] = {"triangles": len(triangle_records), "edges_checked": len(incidence),
                                "closed_oriented": True, "self_intersection": "unverified"}
     manifest: dict[str, Any] = {
@@ -472,13 +493,17 @@ def export_cfd_region(
                            "source_sha256": hashlib.sha256(canonical_json({
                                "faces": sorted(key for key in checked.faces if key.startswith(item.part_id + ":face:")),
                                "volume_source_units3": float(item.shape.volume),
+                               "units": item.units,
+                               "metres_per_unit": metres_per_unit(item.units),
+                               "transform": item.transform,
                            }).encode()).hexdigest()}
             for item in (enclosure, solid)
         },
         "checks": {"kernel": checked.kernel_version, "triangulation_kernel": checked.kernel_version,
-                   "linear_deflection_m": 0.001, "angular_deflection_rad": 0.1, "tolerance_m": checked.tolerance_m,
+                   "linear_deflection_m": linear_deflection_m, "angular_deflection_rad": 0.1, "tolerance_m": checked.tolerance_m,
                    "clearance_m": checked.clearance_m, "fluid_volume_m3": checked.fluid_volume_m3,
-                   "enclosure_valid": True, "solid_valid": True, "single_connected_fluid": True},
+                   "enclosure_valid": True, "solid_valid": True, "single_connected_fluid": True,
+                   "enclosure_solid_triangle_intersection": "unverified"},
         "patches": entries,
         "triangulation_checks": topology,
     }

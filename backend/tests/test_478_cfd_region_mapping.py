@@ -1,6 +1,7 @@
 """Offline native CAD mapping and deterministic surface export calibration."""
 
 import math
+import struct
 from pathlib import Path
 
 import build123d as bd
@@ -174,3 +175,75 @@ def test_unresolved_face_identifies_bad_binding():
         check_region(bad, box, body)
     assert error.value.code == "wrong_or_unknown_face"
     assert error.value.identities == [unresolved]
+
+
+def test_sphere_enclosed_in_box_passes_and_exports(tmp_path: Path):
+    box = NativeCadSolid("enclosure", bd.Pos(500, 500, 500) * bd.Box(1000, 1000, 1000),
+                         "mm", translation(500, 500, 500))
+    ball = NativeCadSolid("body", bd.Pos(500, 500, 500) * bd.Sphere(100), "mm", translation(500, 500, 500))
+    contract = mapping(box, ball)
+    assert check_region(contract, box, ball).fluid_volume_m3 == pytest.approx(1 - 4 / 3 * math.pi * 1e-3, rel=1e-9)
+    manifest = export_cfd_region(contract, box, ball, tmp_path)
+    assert manifest["checks"]["enclosure_solid_triangle_intersection"] == "unverified"
+    assert manifest["checks"]["linear_deflection_m"] == min(1e-3, manifest["checks"]["clearance_m"] / 4)
+
+
+def test_face_identity_stable_across_negative_zero():
+    exact = NativeCadSolid("p", bd.Box(10, 10, 10), "mm", IDENTITY)
+    nudged = NativeCadSolid("p", bd.Pos(-1e-12, -1e-12, -1e-12) * bd.Box(10, 10, 10), "mm", IDENTITY)
+    assert sorted(face_catalogue(exact)) == sorted(face_catalogue(nudged))
+
+
+def test_inverted_triangles_have_negative_signed_volume():
+    from app.modules.bluecad.export import _signed_volume
+
+    def record(points):
+        return (struct.pack("<12fH", 0, 0, 0, *(v for p in points for v in p), 0), "f")
+
+    tetra = [((0, 0, 0), (0, 1, 0), (1, 0, 0)), ((0, 0, 0), (1, 0, 0), (0, 0, 1)),
+             ((0, 0, 0), (0, 0, 1), (0, 1, 0)), ((1, 0, 0), (0, 1, 0), (0, 0, 1))]
+    outward = _signed_volume([record(t) for t in tetra])
+    assert outward == pytest.approx(1 / 6)
+    assert _signed_volume([record(t[::-1]) for t in tetra]) == pytest.approx(-1 / 6)
+
+
+def test_inverted_export_is_refused(monkeypatch, tmp_path: Path):
+    box, body = geometry()
+    original = bd.Face.tessellate
+
+    def flipped(self, *args, **kwargs):
+        vertices, indices = original(self, *args, **kwargs)
+        return vertices, [(a, c, b) for a, b, c in indices]
+
+    monkeypatch.setattr(bd.Face, "tessellate", flipped)
+    with pytest.raises(RegionMappingError) as error:
+        export_cfd_region(mapping(box, body), box, body, tmp_path)
+    assert error.value.code == "triangulation_unverified"
+
+
+def test_degenerate_triangle_refused(monkeypatch, tmp_path: Path):
+    box, body = geometry()
+    monkeypatch.setattr(bd.Face, "tessellate", lambda self, *a, **k: ([(0, 0, 0), (1, 0, 0), (2, 0, 0)], [(0, 1, 2)]))
+    with pytest.raises(RegionMappingError) as error:
+        export_cfd_region(mapping(box, body), box, body, tmp_path)
+    assert error.value.code == "degenerate_triangle"
+
+
+def test_tessellation_failure_refused(monkeypatch, tmp_path: Path):
+    box, body = geometry()
+
+    def boom(self, *a, **k):
+        raise RuntimeError("no mesh")
+
+    monkeypatch.setattr(bd.Face, "tessellate", boom)
+    with pytest.raises(RegionMappingError) as error:
+        export_cfd_region(mapping(box, body), box, body, tmp_path)
+    assert error.value.code == "triangulation_unverified"
+
+
+def test_source_digest_binds_units_and_transform(tmp_path: Path):
+    box, body = geometry()
+    moved = NativeCadSolid(body.part_id, body.shape, body.units, translation(1, 2, 3))
+    first = export_cfd_region(mapping(box, body), box, body, tmp_path / "a")
+    second = export_cfd_region(mapping(box, moved), box, moved, tmp_path / "b")
+    assert first["source"]["body"]["source_sha256"] != second["source"]["body"]["source_sha256"]
