@@ -130,6 +130,37 @@ def test_failed_checks_and_cell_limit_refuse(monkeypatch, tmp_path: Path) -> Non
     assert result.failed_checks == ("Zero or negative cell volume detected.",)
 
 
+CONCAVE = " ***Concave cells (using face planes) found, number of cells: 931\n"
+
+
+def test_concave_cells_against_face_planes_are_flagged_not_refused(monkeypatch, tmp_path: Path) -> None:
+    check = f"Create mesh for time = 2\n    cells:            5000\n{CONCAVE}Failed 1 mesh checks.\n"
+    result = run(monkeypatch, tmp_path, FakeTools(check=check))
+    assert result.status == "meshed"
+    assert result.failed_checks == ()
+    assert result.flagged_checks == ("Concave cells (using face planes) found, number of cells: 931",)
+    assert result.coverage["flagged_not_refused"] == ["Concave cells (using face planes)"]
+    assert [run["tool"] for run in result.tool_runs][-1] == "openfoam_checkmesh"
+    assert all(len(run["log_sha256"]) == 64 for run in result.tool_runs)
+
+
+def test_a_failure_beside_a_flagged_check_still_refuses(monkeypatch, tmp_path: Path) -> None:
+    check = (f"Create mesh for time = 2\n    cells:            5000\n{CONCAVE}"
+             " ***Zero or negative cell volume detected.\nFailed 2 mesh checks.\n")
+    result = run(monkeypatch, tmp_path, FakeTools(check=check))
+    assert result.reasons == ("checkMesh failed 2 checks",)
+    assert result.failed_checks == ("Zero or negative cell volume detected.",)
+    unlisted = f"Create mesh for time = 2\n    cells:            5000\n{CONCAVE}Failed 2 mesh checks.\n"
+    assert run(monkeypatch, tmp_path / "b", FakeTools(check=unlisted)).reasons == ("checkMesh failed 2 checks",)
+
+
+def test_a_process_left_in_the_session_refuses(monkeypatch, tmp_path: Path) -> None:
+    left = ToolRunResult(0, "done", "", survivors=(4242,))
+    result = run(monkeypatch, tmp_path, FakeTools(results={"openfoam_blockmesh": left}))
+    assert result.reasons == ("openfoam_blockmesh: processes 4242 were left in its session",)
+    assert result.tool_runs[-1]["survivors"] == [4242]
+
+
 def test_checkmesh_reading_another_time_refuses(monkeypatch, tmp_path: Path) -> None:
     result = run(monkeypatch, tmp_path, FakeTools(check=OK_CHECK.replace("time = 2", "time = 1")))
     assert result.reasons == ("checkMesh did not read time 2",)

@@ -134,6 +134,8 @@ Fixed command arguments are `-case` with the generated isolated case for each to
 
 Only then run `checkMesh -time N`, and require its log to state `Create mesh for time = N`. Record the SHA-256 digest of the `N/polyMesh` files and the `checkMesh` cell and patch counts. Any failed condition refuses the mesh.
 
+`checkMesh` verdict, decided 2026-12-09 from real v2412 runs: every failed check refuses except `Concave cells (using face planes)`, an `-allGeometry` diagnostic that is not a `meshQualityDict` criterion. On a box with a centred cylinder and on a box with an off-centre sphere, at default settings, it was the only failed check (931 and 633 cells; 19,352 at surface level 3). No face exceeded `maxConcave`, and the same meshes passed `checkMesh` without `-allGeometry`. It is recorded as a flagged check with its count, listed in the result's coverage and shown to the user; it does not refuse the mesh. Each tool's exit, log digest, usage and any process left in its session are recorded; a process left in the session refuses the mesh.
+
 Proof, on 2026-12-09, by two registered jobs on isolated copies of the installed v2412 flange tutorial (`origin/master` `2ef90f7b`; tool binaries recorded by SHA-256; evidence retained outside the repository):
 
 - The no-`-overwrite` sequence wrote `constant` (3,840 cells), then times `1` and `2` (19,186 cells each). The snappy log reported `Writing mesh to time 1`, then `2`, then `Finished meshing without any errors`.

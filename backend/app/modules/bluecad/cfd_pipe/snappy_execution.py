@@ -43,6 +43,11 @@ _CELLS = re.compile(r"^\s*cells:\s+(\d+)\s*$", re.MULTILINE)
 _FAILED = re.compile(r"Failed (\d+) mesh checks")
 _FAILURE_LINE = re.compile(r"^\s*\*\*\*(.+?)\s*$", re.MULTILINE)
 _WRITING = re.compile(r"Writing mesh to time (\S+)")
+# -allGeometry diagnostics that are recorded, not refused. Concave cells measured against face
+# planes are the split hexes snapping leaves near any curved surface: on the v2412 calibration
+# cases every snapped mesh had them while no face exceeded maxConcave and checkMesh without
+# -allGeometry reported "Mesh OK.". They are not a meshQualityDict criterion snappy enforces.
+FLAGGED_CHECKS = ("Concave cells (using face planes)",)
 _PATCH = re.compile(r"^\s*([A-Za-z][A-Za-z0-9_]*)\s*\{[^{}]*?\bnFaces\s+(\d+)\s*;", re.MULTILINE)
 
 
@@ -61,6 +66,8 @@ class SnappyMeshExecution(BaseModel):
     cells: int | None = None
     patch_faces: dict[str, int] = {}
     failed_checks: tuple[str, ...] = ()
+    flagged_checks: tuple[str, ...] = ()
+    tool_runs: tuple[dict[str, Any], ...] = ()
     polymesh_sha256: dict[str, str] = {}
     coverage: dict[str, Any] = {}
 
@@ -172,15 +179,17 @@ def run_snappy_mesh(
     wall = float(limits.values["wall_seconds"])
     started: float | None = None
     ran: list[str] = []
+    runs: list[dict[str, Any]] = []
     for tool_id, args, log_name in steps:
         if tool_id == "openfoam_checkmesh":
             selection = final_mesh_refusals(case_dir, (case_dir / "snappyHexMesh.log").read_text(encoding="utf-8"))
             if selection:
-                return refused(*selection, tools_run=tuple(ran))
+                return refused(*selection, tools_run=tuple(ran), tool_runs=tuple(runs))
         started = time.monotonic() if started is None else started
         remaining = wall - (time.monotonic() - started)
         if remaining <= 0:
             return refused("wall_seconds: the run limit was reached between tools", tools_run=tuple(ran),
+                           tool_runs=tuple(runs),
                            limit={"name": "wall_seconds", "value": wall, "measured": round(time.monotonic() - started, 3)})
         live = (lambda line, tool_id=tool_id: on_log(tool_id, line)) if on_log is not None else None
         result = run_tool(tool_id, args, case_dir, remaining, registry_path, cancel=cancel, on_stdout=live,
@@ -188,35 +197,48 @@ def run_snappy_mesh(
         ran.append(tool_id)
         output = result.stdout + result.stderr
         (case_dir / log_name).write_text(output, encoding="utf-8")
+        runs.append({"tool": tool_id, "log": log_name, "log_sha256": _sha(output.encode("utf-8")),
+                     "returncode": result.returncode, "code": result.code, "usage": result.usage,
+                     "survivors": list(result.survivors)})
         if result.limit is not None or result.code is not None or result.returncode != 0:
             return refused(f"{tool_id}: {result.code or f'exit_{result.returncode}'}", tools_run=tuple(ran),
-                           limit=result.limit)
+                           tool_runs=tuple(runs), limit=result.limit)
+        if result.survivors:
+            return refused(f"{tool_id}: processes {', '.join(map(str, result.survivors))} were left in its session",
+                           tools_run=tuple(ran), tool_runs=tuple(runs))
         if tool_id == "openfoam_surfacecheck" and "Surface is not self-intersecting" not in output:
-            return refused(f"{log_name.removesuffix('.log')}: self-intersection not excluded", tools_run=tuple(ran))
+            return refused(f"{log_name.removesuffix('.log')}: self-intersection not excluded", tools_run=tuple(ran),
+                           tool_runs=tuple(runs))
     return _judge(case_dir, (case_dir / "checkMesh.log").read_text(encoding="utf-8"), patches, limits,
-                  refused, record, coverage, tuple(ran))
+                  refused, record, coverage, tuple(ran), tuple(runs))
 
 
 def _judge(case_dir: Path, log: str, patches: dict[str, str], limits: MeshLimitAdmission,
            refused: Callable[..., SnappyMeshExecution], record: dict[str, Any], coverage: dict[str, Any],
-           ran: tuple[str, ...]) -> SnappyMeshExecution:
+           ran: tuple[str, ...], runs: tuple[dict[str, Any], ...]) -> SnappyMeshExecution:
     polymesh = case_dir / str(FINAL_TIME) / "polyMesh"
     if f"Create mesh for time = {FINAL_TIME}" not in log:
-        return refused(f"checkMesh did not read time {FINAL_TIME}", tools_run=ran)
+        return refused(f"checkMesh did not read time {FINAL_TIME}", tools_run=ran, tool_runs=runs)
     cells, failed = _CELLS.search(log), _FAILED.search(log)
     if cells is None or ("Mesh OK." not in log and failed is None):
-        return refused("checkMesh output has no cell count or verdict", tools_run=ran)
+        return refused("checkMesh output has no cell count or verdict", tools_run=ran, tool_runs=runs)
+    lines = _FAILURE_LINE.findall(log) if "Mesh OK." not in log else []
+    flagged = tuple(line for line in lines if line.startswith(FLAGGED_CHECKS))
+    failing = tuple(line for line in lines if not line.startswith(FLAGGED_CHECKS))
     faces = {name: int(count) for name, count in _PATCH.findall((polymesh / "boundary").read_text(encoding="utf-8"))}
     extra: dict[str, Any] = {
         "cells": int(cells.group(1)),
         "patch_faces": faces,
-        "failed_checks": tuple(_FAILURE_LINE.findall(log)) if "Mesh OK." not in log else (),
+        "failed_checks": failing,
+        "flagged_checks": flagged,
         "polymesh_sha256": {name: _sha((polymesh / name).read_bytes()) for name in POLYMESH_FILES},
         "tools_run": ran,
+        "tool_runs": runs,
     }
     coverage["checkMesh"] = "-allGeometry -allTopology -meshQuality"
+    coverage["flagged_not_refused"] = list(FLAGGED_CHECKS)
     reasons = []
-    if "Mesh OK." not in log and failed is not None:
+    if "Mesh OK." not in log and failed is not None and (failing or int(failed.group(1)) != len(flagged)):
         reasons.append(f"checkMesh failed {failed.group(1)} checks")
     if extra["cells"] > limits.values["cell_limit"]:
         reasons.append(f"The mesh has {extra['cells']} cells, above the cell limit of {limits.values['cell_limit']}.")
