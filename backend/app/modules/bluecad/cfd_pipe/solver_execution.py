@@ -11,7 +11,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -85,8 +85,9 @@ def _parallel_step(case_dir: Path, tool_id: str, args: list[str], registry_path:
                    on_log: Callable[[str, str], None] | None, version: str) -> SolverExecution | None:
     """Run decomposePar or reconstructPar; a refusal when it did not finish cleanly, otherwise None."""
     live = (lambda line: on_log(tool_id, line)) if on_log is not None else None
+    kwargs: dict[str, Any] = {"on_stdout": live} if live is not None else {}
     result = run_tool(tool_id, args, case_dir, timeout=PARALLEL_STEP_TIMEOUT_S, registry_path=registry_path,
-                      cancel=cancel, **({"on_stdout": live} if live is not None else {}))
+                      cancel=cancel, **kwargs)
     (case_dir / f"{tool_id.removeprefix('openfoam_')}.log").write_text(result.stdout + result.stderr, encoding="utf-8")
     if result.returncode != 0:
         return SolverExecution(status="refused", reason=f"{tool_id}: {result.code or f'exit_{result.returncode}'}",
