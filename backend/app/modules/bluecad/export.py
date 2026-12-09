@@ -5,15 +5,26 @@ from __future__ import annotations
 import hashlib
 import json
 import locale
+import math
 import re
+import struct
 import uuid
 import zipfile
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from app.modules.bluecad.assembly import assemble_parts
+from app.modules.bluecad.cfd_pipe.region_mapping import (
+    NativeCadSolid,
+    RegionMapping,
+    RegionMappingError,
+    check_region,
+    mapped_native_sources,
+    metres_per_unit,
+)
 from app.modules.bluecad.models import BluecadError, BuiltPart
 from app.modules.bluecad.spec import canonical_json, canonicalize_geometry_spec
 
@@ -375,3 +386,113 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def export_cfd_region(
+    mapping: RegionMapping, enclosure: NativeCadSolid, solid: NativeCadSolid, out_dir: str | Path,
+) -> dict[str, Any]:
+    """Write reproducible named binary STL patches and a digest manifest.
+
+    This is geometry evidence only. A later mesh stage must run independent
+    surface checks before accepting any triangulation for OpenFOAM.
+    """
+    checked = check_region(mapping, enclosure, solid)
+    files: dict[str, bytes] = {}
+    entries: dict[str, Any] = {}
+    source_triangles: dict[str, list[tuple[bytes, str]]] = {enclosure.part_id: [], solid.part_id: []}
+    for role in ("inlet", "outlet", "enclosure_wall", "solid_wall"):
+        patch = getattr(mapping, role)
+        source = enclosure if role != "solid_wall" else solid
+        factor = metres_per_unit(source.units)
+        triangles: list[bytes] = []
+        for identity in sorted(patch.faces):
+            face = checked.faces[identity]
+            try:
+                vertices, indices = face.tessellate(0.001 / factor, 0.1)
+            except Exception as exc:
+                raise RegionMappingError("triangulation_unverified", [identity], "Face tessellation failed") from exc
+            for indices3 in indices:
+                points = [tuple(float(value) * factor for value in vertices[index]) for index in indices3]
+                a = tuple(points[1][i] - points[0][i] for i in range(3))
+                b = tuple(points[2][i] - points[0][i] for i in range(3))
+                normal = (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+                magnitude = math.sqrt(sum(value * value for value in normal))
+                if not math.isfinite(magnitude) or magnitude / 2 <= checked.tolerance_m**2:
+                    raise RegionMappingError("degenerate_triangle", [identity], "Triangle area at or below tolerance squared")
+                unit_normal = tuple(value / magnitude for value in normal)
+                data = struct.pack("<12fH", *unit_normal, *(value for point in points for value in point), 0)
+                triangles.append(data)
+                source_triangles[source.part_id].append((data, identity))
+        triangles.sort()
+        if not triangles:
+            raise RegionMappingError("triangulation_unverified", list(patch.faces), "Patch has no triangles")
+        name = f"{patch.name}.stl"
+        header = ("BLUECAD CFD " + patch.name).encode("ascii").ljust(80, b"\0")
+        content = header + struct.pack("<I", len(triangles)) + b"".join(triangles)
+        files[name] = content
+        entries[role] = {
+            "name": patch.name, "file": name, "source_part_id": source.part_id,
+            "source_faces": sorted(patch.faces), "triangles": len(triangles),
+            "kernel_face_area_m2": sum(float(checked.faces[identity].area) * factor**2 for identity in patch.faces),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        }
+    topology: dict[str, Any] = {}
+    for source_id, triangle_records in source_triangles.items():
+        incidence: Counter[tuple[tuple[float, ...], tuple[float, ...]]] = Counter()
+        direction: Counter[tuple[tuple[float, ...], tuple[float, ...]]] = Counter()
+        owners: dict[tuple[tuple[float, ...], tuple[float, ...]], set[str]] = {}
+        for data, identity in triangle_records:
+            unpacked = struct.unpack("<12fH", data)
+            vertices = [tuple(unpacked[3 + 3 * index:6 + 3 * index]) for index in range(3)]
+            a = tuple(vertices[1][i] - vertices[0][i] for i in range(3))
+            b = tuple(vertices[2][i] - vertices[0][i] for i in range(3))
+            cross = (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+            if math.sqrt(sum(value * value for value in cross)) / 2 <= checked.tolerance_m**2:
+                raise RegionMappingError("degenerate_triangle", [identity], "STL float32 triangle is degenerate")
+            for index in range(3):
+                edge = (vertices[index], vertices[(index + 1) % 3])
+                canonical = tuple(sorted(edge))
+                incidence[canonical] += 1
+                direction[edge] += 1
+                owners.setdefault(canonical, set()).add(identity)
+        bad = [edge for edge, count in incidence.items()
+               if count != 2 or direction[edge] != 1 or direction[(edge[1], edge[0])] != 1]
+        if bad:
+            raise RegionMappingError("triangulation_unverified",
+                                     sorted({identity for edge in bad for identity in owners[edge]}),
+                                     "STL has open, non-manifold, or inconsistently oriented edges")
+        topology[source_id] = {"triangles": len(triangle_records), "edges_checked": len(incidence),
+                               "closed_oriented": True, "self_intersection": "unverified"}
+    manifest: dict[str, Any] = {
+        "version": "bluecad_cfd_surface_manifest_v1",
+        "candidate_digest": mapping.candidate_digest,
+        "source": {
+            item.part_id: {"units": item.units, "metres_per_unit": metres_per_unit(item.units),
+                           "transform": item.transform, "units_provenance": item.units_provenance,
+                           "source_sha256": hashlib.sha256(canonical_json({
+                               "faces": sorted(key for key in checked.faces if key.startswith(item.part_id + ":face:")),
+                               "volume_source_units3": float(item.shape.volume),
+                           }).encode()).hexdigest()}
+            for item in (enclosure, solid)
+        },
+        "checks": {"kernel": checked.kernel_version, "triangulation_kernel": checked.kernel_version,
+                   "linear_deflection_m": 0.001, "angular_deflection_rad": 0.1, "tolerance_m": checked.tolerance_m,
+                   "clearance_m": checked.clearance_m, "fluid_volume_m3": checked.fluid_volume_m3,
+                   "enclosure_valid": True, "solid_valid": True, "single_connected_fluid": True},
+        "patches": entries,
+        "triangulation_checks": topology,
+    }
+    manifest["manifest_sha256"] = hashlib.sha256(canonical_json(manifest).encode()).hexdigest()
+    destination = Path(out_dir)
+    destination.mkdir(parents=True, exist_ok=True)
+    for name, content in sorted(files.items()):
+        (destination / name).write_bytes(content)
+    (destination / "cfd_surface_manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    return manifest
+
+
+def export_native_candidate_region(
+    mapping: RegionMapping, geometry_spec: dict[str, Any], out_dir: str | Path,
+) -> dict[str, Any]:
+    """Export only the mapped, unchanged native Design CAD candidate."""
+    return export_cfd_region(mapping, *mapped_native_sources(mapping, geometry_spec), out_dir)
