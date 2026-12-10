@@ -7,6 +7,7 @@ import json
 import pytest
 
 from app.modules.bluecad.cfd_pipe import case_runs
+from app.modules.bluecad.cfd_pipe.contract import contract_digest
 from app.modules.bluecad.cfd_pipe.run_quality import run_quality
 from tests.cfd_run_fixtures import run_dir, write_run
 from tests.test_216_reduced_model import turbulent
@@ -16,7 +17,8 @@ CONTRACT = turbulent(1e4)
 
 def _record(**fields):
     base = {"state": "finished", "mesh_status": "accepted", "residual_converged": True, "iterations": 400,
-            "measurement": {"status": "measured", "reason": None}}
+            "measurement": {"status": "measured", "reason": None}, "contract_digest": contract_digest(CONTRACT),
+            "geometry_digest": CONTRACT.domain.geometry_digest}
     return {**base, **fields}
 
 
@@ -38,7 +40,8 @@ def test_converged_measured_run_is_usable_with_the_mesh_independence_warning():
     assert quality["label"] == "usable_with_warnings"
     assert quality["reasons"] == ["no mesh-independence study recorded for this run; a published reduced model runs one"]
     assert [c["id"] for c in quality["checks"]] == ["run_state", "mesh_check", "residual_convergence", "measurement",
-                                                    "mesh_independence"]
+                                                    "mesh_independence", "coverage"]
+    assert quality["coverage"]["state"] == "known"
 
 
 @pytest.mark.parametrize("state", ["failed", "stopped", "interrupted"])
@@ -70,8 +73,11 @@ def test_unreadable_contract_still_gets_a_label_and_says_so():
     quality = run_quality(_record(residual_converged=False), None)
     assert quality["label"] == "not_usable"
     assert "contract is unreadable" in quality["reasons"][0]
-    assert "contract is unreadable" in " ".join(quality["reasons"])
-    assert run_quality(_record(), None)["label"] == "usable_with_warnings"
+    # Converged residuals never make an unreadable contract usable: physical coverage is unknown (spec 470).
+    converged = run_quality(_record(), None)
+    assert converged["label"] == "unchecked"
+    assert converged["coverage"]["state"] == "unknown"
+    assert _status(converged, "residual_convergence") == "pass" and _status(converged, "coverage") == "not_evaluated"
 
 
 def test_malformed_record_never_raises_and_reasons_are_short():
@@ -96,6 +102,8 @@ def test_reads_attach_quality_without_touching_run_json():
     assert single["quality"]["label"] == "not_usable" and "residual target" in single["quality"]["reasons"][0]
     assert listed[run_id]["quality"] == single["quality"]
     assert listed[unreadable]["quality"]["checks"][-1] == {
-        "id": "contract", "status": "not_evaluated", "detail": "the run contract is unreadable"}
+        "id": "coverage", "status": "not_evaluated",
+        "detail": "physical coverage unknown: the saved contract is not valid JSON"}
+    assert listed[unreadable]["quality"]["label"] == "unchecked"
     assert {rid: path.read_bytes() for rid, path in files.items()} == before
     assert "quality" not in json.loads(files[run_id].read_text(encoding="utf-8"))

@@ -41,6 +41,7 @@ from app.modules.bluecad.cfd_pipe.mesh_setup import admit_mesh_setup
 from app.modules.bluecad.cfd_pipe.probe_results import ProbeResultError, laminar_comparison, turbulent_comparison
 from app.modules.bluecad.cfd_pipe.region_mapping import RegionMappingError
 from app.modules.bluecad.cfd_pipe.residuals import IterationResiduals
+from app.modules.bluecad.cfd_pipe.run_coverage import contract_failure
 from app.modules.bluecad.cfd_pipe.run_quality import run_quality
 from app.modules.bluecad.cfd_pipe.snappy_execution import run_snappy_mesh
 from app.modules.bluecad.cfd_pipe.snappy_settings import MeshSettingError
@@ -404,8 +405,8 @@ def read_events(workspace_id: str, component_id: str, run_id: str, cursor: int =
 def _quality(workspace_id: str, component_id: str, record: dict[str, Any]) -> dict[str, Any]:
     try:
         contract: PipeStudyContract | None = read_run_contract(workspace_id, component_id, str(record.get("run_id")))
-    except CaseRunError:
-        contract = None
+    except CaseRunError as exc:
+        return run_quality(record, None, contract_failure(exc.__cause__))
     return run_quality(record, contract)
 
 
@@ -419,7 +420,8 @@ def read_run(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any
     except CaseRunError:
         typed = None  # an absent or unreadable contract never fails the run view
     contract = typed.model_dump(mode="json") if typed else None
-    digests = {"contract_digest": contract_digest(typed)} if typed else {}
+    # The digest stored with the run stays visible (spec 470): a recomputed one would hide a mismatch.
+    digests = {"contract_digest": record.get("contract_digest") or contract_digest(typed)} if typed else {}
     return {**record, **digests, "source": record.get("source") if record.get("source") in {"user", "agent"} else "unknown", "live": record["state"] in ACTIVE_STATES, "quality": _quality(workspace_id, component_id, record),
             "contract": contract, "contract_available": contract is not None}
 

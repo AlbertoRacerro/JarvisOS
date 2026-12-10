@@ -2,6 +2,10 @@
 
 Pure and deterministic: nothing is stored, and a malformed record yields ``not_evaluated`` or ``fail`` checks with a
 plain reason, never an exception. The label vocabulary is the shared evaluator ``Verdict``.
+
+Spec 470: the result also carries a ``coverage`` manifest (``run_coverage``): the narrow study the saved contract
+declares and what it does not cover. It is separate from numerical convergence, but a coverage that is unknown or out
+of range keeps the label from ever being ``usable`` or ``usable_with_warnings``, whatever the residuals did.
 """
 
 from __future__ import annotations
@@ -9,11 +13,12 @@ from __future__ import annotations
 from typing import Any
 
 from app.modules.bluecad.cfd_pipe.contract import PipeStudyContract
+from app.modules.bluecad.cfd_pipe.run_coverage import coverage_manifest
 from app.modules.engineering.evaluator_contracts import Verdict
 
 ACTIVE_STATES = {"queued", "running", "stopping"}
 REASON_LIMIT = 200
-REQUIRED = ("run_state", "mesh_check", "residual_convergence", "measurement")
+REQUIRED = ("run_state", "mesh_check", "residual_convergence", "measurement", "coverage")
 
 
 def _text(value: Any, fallback: str) -> str:
@@ -70,12 +75,23 @@ def _measurement(record: dict[str, Any]) -> dict[str, str]:
     return _check("measurement", "fail", f"not measured: {_text(reason, 'no reason recorded')}")
 
 
-def run_quality(record: dict[str, Any], contract: PipeStudyContract | None) -> dict[str, Any]:
+def _coverage_check(coverage: dict[str, Any]) -> dict[str, str]:
+    if coverage["state"] == "known":
+        return _check("coverage", "pass", "physical coverage: the saved contract declares a narrow smooth-tube study; "
+                      "other bodies and unmodelled effects are listed in the coverage manifest")
+    detail = f"physical coverage unknown: {coverage['reason']}"
+    out_of_range = any(entry["status"] == "out_of_range" for entry in coverage["entries"])
+    return _check("coverage", "fail" if out_of_range else "not_evaluated", detail)
+
+
+def run_quality(record: dict[str, Any], contract: PipeStudyContract | None,
+                contract_failure: dict[str, str] | None = None) -> dict[str, Any]:
+    """``contract_failure`` is ``run_coverage.contract_failure`` of the read error when ``contract`` is ``None``."""
+    coverage = coverage_manifest(record, contract, contract_failure)
     checks = [_run_state(record), _mesh_check(record), _residual(record, contract), _measurement(record),
               _check("mesh_independence", "not_evaluated",
-                     "no mesh-independence study recorded for this run; a published reduced model runs one")]
-    if contract is None:
-        checks.append(_check("contract", "not_evaluated", "the run contract is unreadable"))
+                     "no mesh-independence study recorded for this run; a published reduced model runs one"),
+              _coverage_check(coverage)]
     failed = [c for c in checks if c["status"] == "fail"]
     pending = [c for c in checks if c["status"] == "not_evaluated"]
     label: Verdict
@@ -87,4 +103,4 @@ def run_quality(record: dict[str, Any], contract: PipeStudyContract | None) -> d
         label = "usable_with_warnings"
     else:
         label = "usable"
-    return {"label": label, "reasons": [c["detail"] for c in failed + pending], "checks": checks}
+    return {"label": label, "reasons": [c["detail"] for c in failed + pending], "checks": checks, "coverage": coverage}
