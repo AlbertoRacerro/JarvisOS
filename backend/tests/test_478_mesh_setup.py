@@ -273,7 +273,8 @@ def test_mesh_run_admission_refusal_is_recorded_with_its_stage(monkeypatch) -> N
         _save(client, base, project_id, component_id)
         run_id = client.post(f"{base}/{component_id}/cfd-mesh-runs").json()["run_id"]
         record = _wait(client, f"{base}/{component_id}/cfd-mesh-runs/{run_id}", {"finished", "failed"})
-        assert record["refused_at"] == "admission" and "memory_limit_bytes" in record["message"]
+        assert record["state"] == "failed" and record["refused_at"] == "admission"
+        assert "memory_limit_bytes" in record["message"]
 
 
 def test_one_active_run_per_component_names_the_mesh_run_and_stop_ends_it(monkeypatch) -> None:

@@ -30,6 +30,7 @@ from app.modules.bluecad.cfd_pipe.region_mapping import (
     native_candidate_solids,
 )
 from app.modules.bluecad.cfd_pipe.snappy_settings import SETTING_FIELDS, MeshSettingError
+from app.modules.bluecad.spec import geometry_spec_id
 from app.modules.events.service import log_event, utc_now
 from app.modules.workspaces.design_components import (
     _active_version,
@@ -271,8 +272,8 @@ def _mesh_run_context(project_id: str, version_id: str, component_id: str) -> tu
     candidate = None
     if raw is not None:
         try:
-            candidate, _ = native_candidate_solids(raw)
-        except RegionMappingError:
+            candidate = geometry_spec_id(raw)  # the candidate digest, without rebuilding the CAD
+        except ValueError:
             candidate = None
     return workspace_id, {"setup_digest": row["setup_digest"] if row else None, "candidate_digest": candidate}
 

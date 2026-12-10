@@ -182,6 +182,8 @@ def run_snappy_mesh(
     ran: list[str] = []
     runs: list[dict[str, Any]] = []
     for tool_id, args, log_name in steps:
+        if cancel is not None and cancel.is_set():
+            return refused(f"stopped before {tool_id}", tools_run=tuple(ran), tool_runs=tuple(runs))
         if tool_id == "openfoam_checkmesh":
             selection = final_mesh_refusals(case_dir, (case_dir / "snappyHexMesh.log").read_text(encoding="utf-8"))
             if selection:
