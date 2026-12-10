@@ -117,6 +117,17 @@ def test_interpolation_after_static_text_does_not_match_a_sibling_route() -> Non
     assert not gm._path_matches(["cfd-runs", gm.HOLE], "/ai/consult/{consult_id}/answer", tail=True)
 
 
+def test_a_literal_starting_with_an_interpolated_segment_is_only_probable(tmp_path: Path) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "models.ts").write_text(
+        "export const activate = (id: string) => request(`/${encodeURIComponent(id)}/activate`);\n", encoding="utf-8")
+    [(_file, segments, resolved)] = gm.scan_path_literals(source, tmp_path)
+    assert (segments, resolved) == (["activate"], False)
+    assert not gm._path_matches(segments, "/requirements/{requirement_id}", tail=True)
+    assert gm._path_matches(segments, "/local/models/{model_id}/activate", tail=True)
+
+
 def test_files_are_classified_from_roots_with_their_chains(tree: Path) -> None:
     files = gm.build_map(tree, routes=ROUTES).files
     state = {rel.removeprefix("backend/app/modules/"): item["state"] for rel, item in files.items()}

@@ -1,3 +1,8 @@
 purpose = "Model specs, dossiers, assumptions, parameters (with lifecycle), requirements and decisions: the project's modeling records."
 status = "live"
 owner = "maintainer"
+
+[backend_only]
+"GET /model-specs/{model_spec_id}" = "pending maintainer decision (480)"
+"GET /requirements/{requirement_id}" = "pending maintainer decision (480)"
+"PATCH /requirements/{requirement_id}" = "pending maintainer decision (480)"

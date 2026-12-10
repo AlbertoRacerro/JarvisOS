@@ -16,8 +16,8 @@ when only its tail matches because the literal starts with an unresolved prefix)
 branches that reach one. A file is `wired` when an import chain reaches it from a route file with a UI caller or
 from an AI tool branch, `backend-only` when it is reached only from
 startup, `core`, scripts or routes without UI callers, and `orphan` when nothing reaches it. Precision is coarse
-by design: importing a file counts even when the imported function is never called, so `wired` can over-report;
-`orphan` must not. `python scripts/gen_modules.py --json` prints every route, tool and file with its chain.
+by design: importing a file counts even when the imported function is never called, and a route matches by path
+whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python scripts/gen_modules.py --json` prints every route, tool and file with its chain.
 
 | Path | Status | Purpose | Routes (UI / all) | AI capabilities | Files wired / backend-only / orphan | LOC |
 | --- | --- | --- | ---: | --- | ---: | ---: |
@@ -37,7 +37,7 @@ by design: importing a file counts even when the imported function is never call
 | `backend/app/modules/local_ai` | live | Local model runtime (llama.cpp, Ollama), advisory classification and the local-model selection and resource arbiter. | 4 / 5 | `decide` (+23 through imports) | 23 / 1 / 0 | 5400 |
 | `backend/app/modules/local_ai_eval` | in-development | Re-evaluation harnesses for local models (classification budget, fast intake, routing). Written for earlier model generations and to be improved; not reachable from the app. | 0 / 0 | — | 0 / 0 / 6 | 5500 |
 | `backend/app/modules/memory` | live | Proposal and promotion lifecycle for engineering records, literature records and search, and the Jarvis knowledge actions. | 18 / 20 | — (+24 through imports) | 16 / 0 / 0 | 4200 |
-| `backend/app/modules/modeling` | live | Model specs, dossiers, assumptions, parameters (with lifecycle), requirements and decisions: the project's modeling records. | 19 / 19 | — (+24 through imports) | 10 / 0 / 0 | 2000 |
+| `backend/app/modules/modeling` | live | Model specs, dossiers, assumptions, parameters (with lifecycle), requirements and decisions: the project's modeling records. | 16 / 19 | — (+24 through imports) | 10 / 0 / 0 | 2000 |
 | `backend/app/modules/photobioreactor` | live | Generic photobioreactor engineering models: culture kinetics, light, axial oxygen, airlift and centrifugal-pump shear, and the evaluator over them. | 0 / 0 | — (+15 through imports) | 4 / 0 / 2 | 1500 |
 | `backend/app/modules/process_kernel` | live | Semantic unit registry (Pint) and the error type shared by the calculation stack. | 0 / 0 | — (+15 through imports) | 4 / 0 / 0 | 300 |
 | `backend/app/modules/process_stack` | live | Process engineering on selected upstream owners (CoolProp, fluids/ht, SUNDIALS, DWSIM): process drafts and editor, steady-state and dynamic engines, deterministic mass/species/elemental/energy balance closure checks, residual analysis of run channels against measured values, ranking of the measurement that best separates competing runs, limiting-factor map over dynamic PBR runs, dimensionless groups and scale similarity of tubular units, culture and PBR units, results views. | 39 / 41 | — (+15 through imports) | 47 / 0 / 1 | 21700 |
@@ -49,7 +49,7 @@ by design: importing a file counts even when the imported function is never call
 | `backend/app/modules/studio` | live | Studio: engineer-authored models (source, units, equations, geometry, procedures), derived documentation and example workspaces. | 24 / 24 | — (+15 through imports) | 13 / 0 / 0 | 3300 |
 | `backend/app/modules/studio_runtime` | live | Isolated execution of explicitly submitted engineering Python (bubblewrap sandbox). | 1 / 2 | — (+16 through imports) | 4 / 0 / 0 | 600 |
 | `backend/app/modules/workspace_actions` | live | Typed, governed assistant actions over Process and BLUECAD owners, with apply and undo. | 4 / 4 | `bluecad_act`, `bluecad_read`, `process_act`, `process_read`, `studio_act`, `studio_read`, `versions_act`, `versions_read` (+7 through imports) | 5 / 0 / 0 | 2900 |
-| `backend/app/modules/workspaces` | live | Workspaces (create, archive, restore, rename), design versions (diff, Pareto ranking, scale similarity, evidence distance) and design components; seeds the default workspace. | 51 / 52 | — (+15 through imports) | 13 / 0 / 0 | 4600 |
+| `backend/app/modules/workspaces` | live | Workspaces (create, archive, restore, rename), design versions (diff, Pareto ranking, scale similarity, evidence distance) and design components; seeds the default workspace. | 50 / 52 | — (+15 through imports) | 13 / 0 / 0 | 4600 |
 
 ### Not wired: backend-only and orphan items
 
@@ -78,14 +78,18 @@ Each item is declared in its module's `[backend_only]` table; the reason is the 
 | `DELETE /development/roadmap/items/{item_id}/links/{link_id}` | none | pending maintainer decision (480) | — |
 | `POST /local-ai/runtime/llama-cpp/{action}` | none | pending maintainer decision (480) | — |
 | `GET /memory/jarvis/capabilities` | none | pending maintainer decision (480) | — |
+| `GET /model-specs/{model_spec_id}` | none | pending maintainer decision (480) | — |
 | `PUT /project-knowledge/drafts/{draft_id}` | none | pending maintainer decision (480) | — |
 | `POST /project-knowledge/scalars` | none | pending maintainer decision (480) | — |
 | `GET /project-knowledge/workspaces/{workspace_id}/drafts/{draft_id}` | none | pending maintainer decision (480) | — |
 | `GET /project-knowledge/workspaces/{workspace_id}/revisions/{revision_id}` | none | pending maintainer decision (480) | — |
 | `POST /project-knowledge/workspaces/{workspace_id}/runs/{run_id}/ingest-results` | none | pending maintainer decision (480) | — |
 | `GET /project-knowledge/workspaces/{workspace_id}/snapshots/{snapshot_id}` | none | pending maintainer decision (480) | — |
+| `GET /requirements/{requirement_id}` | backend-only (e2e) | pending maintainer decision (480) | `e2e/requirement_edit_walk.mjs` |
+| `PATCH /requirements/{requirement_id}` | backend-only (e2e) | pending maintainer decision (480) | `e2e/requirement_edit_walk.mjs` |
 | `POST /studio/runtime/runs` | none | pending maintainer decision (480) | — |
 | `GET /workspaces/{project_id}/design-versions/diff` | none | pending maintainer decision (480) | — |
+| `GET /workspaces/{workspace_id}` | none | pending maintainer decision (480) | — |
 | `GET /workspaces/{workspace_id}/bluecad/candidates/{candidate_id}/freecad-references/{reference_id}/model.3mf` | none | reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal | — |
 | `GET /workspaces/{workspace_id}/bluecad/candidates/{candidate_id}/freecad-references/{reference_id}/model.glb` | none | reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal | — |
 | `GET /workspaces/{workspace_id}/bluecad/candidates/{candidate_id}/freecad-references/{reference_id}/model.step` | none | reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal | — |

@@ -345,6 +345,8 @@ def scan_path_literals(directory: Path, root: Path, *, exclude: tuple[str, ...] 
                 segments.append(HOLE)  # a prefix such as "/system/theme/assets/" continues with a value
             if not any(part.replace(HOLE, "") for part in segments):
                 continue
+            if segments[0] == HOLE:
+                leading_ok = False  # `/${id}/activate` has no static anchor: its base comes from a caller-side helper
             if not leading_ok:
                 # Keep only the static tail after the unresolved leading interpolation.
                 first = next(i for i, part in enumerate(segments) if part.replace(HOLE, ""))
@@ -668,8 +670,8 @@ def render(root: Path = ROOT, map_: CapabilityMap | None = None) -> str:
         "branches that reach one. A file is `wired` when an import chain reaches it from a route file with a UI caller or",
         "from an AI tool branch, `backend-only` when it is reached only from",
         "startup, `core`, scripts or routes without UI callers, and `orphan` when nothing reaches it. Precision is coarse",
-        "by design: importing a file counts even when the imported function is never called, so `wired` can over-report;",
-        "`orphan` must not. `python scripts/gen_modules.py --json` prints every route, tool and file with its chain.",
+        "by design: importing a file counts even when the imported function is never called, and a route matches by path",
+        "whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python scripts/gen_modules.py --json` prints every route, tool and file with its chain.",
         "",
         "| Path | Status | Purpose | Routes (UI / all) | AI capabilities | Files wired / backend-only / orphan | LOC |",
         "| --- | --- | --- | ---: | --- | ---: | ---: |",
