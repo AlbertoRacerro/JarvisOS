@@ -1,4 +1,7 @@
 purpose = "Isolated execution of explicitly submitted engineering Python (bubblewrap sandbox)."
 status = "live"
-entrypoints = ["/studio/runtime", "runtime.py"]
 owner = "maintainer"
+
+# Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
+[backend_only]
+"POST /studio/runtime/runs" = "pending maintainer decision (480)"

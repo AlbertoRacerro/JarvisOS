@@ -1,4 +1,9 @@
 purpose = "Governed runs of sandboxed coding agents (Relay) and AI threads, under the same egress rules as other AI calls."
 status = "live"
-entrypoints = ["/ai/relay", "/ai/threads", "sandbox.py"]
 owner = "maintainer"
+
+# Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
+[backend_only]
+"GET /ai/relay/context-releases" = "pending maintainer decision (480)"
+"POST /ai/relay/context-releases" = "pending maintainer decision (480)"
+"POST /ai/relay/context-releases/{release_id}/revoke" = "pending maintainer decision (480)"

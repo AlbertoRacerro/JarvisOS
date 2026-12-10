@@ -1,4 +1,8 @@
 purpose = "Local model runtime (llama.cpp, Ollama), advisory classification and the local-model selection and resource arbiter."
 status = "live"
-entrypoints = ["/local-ai/runtime", "local_router.py"]
 owner = "maintainer"
+
+# Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
+[backend_only]
+"POST /local-ai/runtime/llama-cpp/{action}" = "pending maintainer decision (480)"
+"runtime/lifecycle.py" = "service started by backend/app/main.py at startup"

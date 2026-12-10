@@ -1,4 +1,10 @@
 purpose = "Deterministic techno-economic analysis (TEA): equipment CAPEX, subcategory OPEX, annualized depreciation/allowances, completeness tracking, and ranked cost hotspots."
 status = "live"
-entrypoints = ["/workspaces/{id}/economics", "service.py"]
 owner = "maintainer"
+
+# Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
+[backend_only]
+"GET /workspaces/{workspace_id}/economics" = "pending maintainer decision (480)"
+"POST /workspaces/{workspace_id}/economics/evaluate" = "pending maintainer decision (480)"
+"PUT /workspaces/{workspace_id}/economics" = "pending maintainer decision (480)"
+"routes.py" = "pending maintainer decision (480)"

@@ -1,4 +1,8 @@
 purpose = "Proposal and promotion lifecycle for engineering records, literature records and search, and the Jarvis knowledge actions."
 status = "live"
-entrypoints = ["/memory", "/workspaces/{id}/literature"]
 owner = "maintainer"
+
+# Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
+[backend_only]
+"GET /memory/jarvis/capabilities" = "pending maintainer decision (480)"
+"GET /workspaces/{workspace_id}/literature/sources/{source_id}/content" = "reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal"

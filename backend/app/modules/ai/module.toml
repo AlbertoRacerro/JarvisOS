@@ -1,4 +1,15 @@
 purpose = "The AI execution spine: task runner, provider routing and gateway, budget and token guard, sensitivity labels and egress control, context packs, retrieval index, thread records and the ai_jobs ledger."
 status = "live"
-entrypoints = ["/ai/settings", "/ai/sensitivity", "/ai/context", "/workspaces/{workspace_id}/memory", "execution.py"]
 owner = "maintainer"
+
+# Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
+[backend_only]
+"GET /ai/sensitivity/derivatives/{derivative_id}" = "pending maintainer decision (480)"
+"POST /ai/jarvis/context/preview" = "pending maintainer decision (480)"
+"POST /ai/provider-smoke/run" = "pending maintainer decision (480)"
+"POST /ai/sensitivity/context-preview" = "pending maintainer decision (480)"
+"POST /ai/sensitivity/derivatives/{derivative_id}/revalidate" = "pending maintainer decision (480)"
+"POST /ai/sensitivity/derivatives/{derivative_id}/revoke" = "pending maintainer decision (480)"
+"POST /ai/sensitivity/labels" = "called only from e2e/sensitivity_review_walk.mjs; pending maintainer decision (480)"
+"POST /ai/sensitivity/manual-context-preview" = "pending maintainer decision (480)"
+"POST /ai/supervisor/public-test" = "pending maintainer decision (480)"

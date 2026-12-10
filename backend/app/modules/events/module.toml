@@ -1,4 +1,7 @@
 purpose = "Audit event log with redaction of secret-bearing keys. models.py is unused."
 status = "live"
-entrypoints = ["service.py"]
 owner = "maintainer"
+
+# Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
+[backend_only]
+"models.py" = "pending maintainer decision (480)"

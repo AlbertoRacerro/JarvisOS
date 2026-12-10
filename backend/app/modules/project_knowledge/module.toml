@@ -1,4 +1,12 @@
 purpose = "Project basis: working revisions, drafts, validation, approvals and reconciliation of requirements, parameters and decisions. Live; to be rethought."
 status = "live"
-entrypoints = ["/project-knowledge", "service.py"]
 owner = "maintainer"
+
+# Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
+[backend_only]
+"GET /project-knowledge/workspaces/{workspace_id}/drafts/{draft_id}" = "pending maintainer decision (480)"
+"GET /project-knowledge/workspaces/{workspace_id}/revisions/{revision_id}" = "pending maintainer decision (480)"
+"GET /project-knowledge/workspaces/{workspace_id}/snapshots/{snapshot_id}" = "pending maintainer decision (480)"
+"POST /project-knowledge/scalars" = "pending maintainer decision (480)"
+"POST /project-knowledge/workspaces/{workspace_id}/runs/{run_id}/ingest-results" = "pending maintainer decision (480)"
+"PUT /project-knowledge/drafts/{draft_id}" = "pending maintainer decision (480)"
