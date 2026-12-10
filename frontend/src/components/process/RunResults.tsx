@@ -309,10 +309,12 @@ function FlowsheetProfilesSection({ profiles, onSelectTag }: Readonly<{ profiles
                   {" → "}
                   {seg.to_unit ? <button type="button" className="results-link" onClick={() => onSelectTag(seg.to_unit as string)}>{seg.to_unit}</button> : "product"}
                 </td>
-                <td title={seg.gas_buildup.reason ?? undefined}>{fmtVal(seg.gas_buildup)}</td>
-                <td title={seg.ph.reason ?? undefined}>{fmtVal(seg.ph)}</td>
-                <td title={seg.temperature.reason ?? undefined}>{fmtVal(seg.temperature)}</td>
-                <td title={seg.pressure.reason ?? undefined}>{fmtVal(seg.pressure)}</td>
+                {([seg.gas_buildup, seg.ph, seg.temperature, seg.pressure]).map((q, index) => (
+                  <td key={index} title={q.reason ?? undefined}>
+                    {fmtVal(q)}
+                    {q.value === null && q.reason && <small className="results-footnote"> ({q.reason})</small>}
+                  </td>
+                ))}
               </tr>
             ))}
           </tbody>

@@ -34,6 +34,7 @@ assert.ok(runResults.includes("<summary>Profili lungo il flowsheet</summary>"), 
 assert.ok(runResults.includes("Segmento {w.segment_index} del flowsheet"), "Worst-point Segmento N del flowsheet label present");
 assert.ok(runResults.includes("Segmento {seg.segment_index} del flowsheet"), "Row Segmento N del flowsheet label present");
 assert.ok(runResults.includes("non calcolato"), "Honest unavailable label present");
+assert.ok(/q\.value === null && q\.reason/.test(runResults), "a missing cell value shows its reason as visible text, not only as a tooltip");
 for (const heading of ["Segmento", "Corrente", "Da → A", "Gas / O2", "pH", "T", "P"]) {
   assert.ok(runResults.includes(`<th>${heading}</th>`), `Column header ${heading} present`);
 }
