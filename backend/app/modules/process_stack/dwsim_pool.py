@@ -5,8 +5,8 @@
 sessions, so no caller waits for another caller's call. The caller already checked the configured digest before it
 asked for a session; a changed ``(path, digest)`` stops the idle workers of the old one.
 
-Rules (spec 481): a worker is discarded after any protocol, process or timeout error, after a close that fails for a
-reason other than an unknown flowsheet, and after a session that used dynamics or scenario tools or ``make_current``,
+Rules (spec 481): a worker is discarded after any protocol, process or timeout error, after any failed close (the MCP
+answers an unknown or already closed flowsheet with ``{"closed": false}``, not an error), and after a session that used dynamics or scenario tools or ``make_current``,
 whose process-wide state closing a flowsheet may not clear. Only a worker found dead when checked out, or failing with
 a process error on the first call of a session, is replaced once. At the cap of live workers a session runs on an
 ephemeral process exactly as before. ``JARVISOS_DWSIM_IDLE_S=0`` turns pooling off.
@@ -63,6 +63,8 @@ class _Pool:
         self._lock = threading.Lock()
         self._idle: list[tuple[DwsimMcpClient, Key, float]] = []
         self._live = 0
+        self._generation = 0  # bumped by shutdown: a worker checked out before it is stopped at release
+        self._born: dict[int, int] = {}
         self._reaper: threading.Thread | None = None
 
     def _start(self, path: Path, digest: str) -> DwsimMcpClient:
@@ -95,22 +97,30 @@ class _Pool:
         for worker in stale:
             worker.__exit__(None, None, None)
         if warm is not None:
+            self._mark(warm)
             return warm, True, True
         try:
-            return self._start(path, digest), pooled, False
+            worker = self._start(path, digest)
         except BaseException:
             if pooled:
                 with self._lock:
                     self._live -= 1
             raise
+        if pooled:
+            self._mark(worker)
+        return worker, pooled, False
+
+    def _mark(self, worker: DwsimMcpClient) -> None:
+        with self._lock:
+            self._born[id(worker)] = self._generation
 
     def release(self, worker: DwsimMcpClient, path: Path, digest: str, *, pooled: bool, reuse: bool) -> None:
-        if pooled and reuse and _alive(worker) and _idle_s() > 0:
-            with self._lock:
+        with self._lock:
+            current = self._born.pop(id(worker), None) == self._generation
+            if pooled and reuse and current and _alive(worker) and _idle_s() > 0:
                 self._idle.append((worker, (str(path), digest), self.clock()))
-            return
-        if pooled:
-            with self._lock:
+                return
+            if pooled:
                 self._live -= 1
         worker.__exit__(None, None, None)
 
@@ -129,6 +139,7 @@ class _Pool:
         with self._lock:
             idle, self._idle = self._idle, []
             self._live -= len(idle)
+            self._generation += 1
         for worker, _, _ in idle:
             worker.__exit__(None, None, None)
 
@@ -189,9 +200,7 @@ class Session:
                 for flow in list(self._open):
                     try:
                         worker.call("dwsim_flowsheet_close", {"flowsheet_id": flow}, _CLOSE_TIMEOUT_S)
-                    except DwsimToolError:
-                        pass  # unknown or already closed: nothing is left open
-                    except Exception:  # noqa: BLE001 - any other close failure retires the worker
+                    except Exception:  # noqa: BLE001 - a flowsheet may be left open: retire the worker
                         self._reuse = False
                         break
         finally:

@@ -102,17 +102,13 @@ def test_flowsheets_are_closed_when_the_session_fails(pool: dwsim_pool._Pool) ->
     assert pool.counts() == (1, 1)
 
 
-def test_unknown_flowsheet_on_close_keeps_the_worker(pool: dwsim_pool._Pool) -> None:
+@pytest.mark.parametrize("error", [DwsimToolError("refused"), DwsimTimeout("hang")])
+def test_a_close_that_fails_retires_the_worker(pool: dwsim_pool._Pool, error: BaseException) -> None:
+    # The installed MCP answers an unknown or already closed flowsheet with {"closed": false}, so any failed close
+    # may have left a flowsheet open.
     with _session(pool) as client:
         client.call("dwsim_flowsheet_load", {"filepath": "case.dwxmz"}, 60)
-        FakeWorker.starts[0].fail["dwsim_flowsheet_close"] = DwsimToolError("unknown flowsheet")
-    assert pool.counts() == (1, 1)
-
-
-def test_a_close_that_fails_otherwise_retires_the_worker(pool: dwsim_pool._Pool) -> None:
-    with _session(pool) as client:
-        client.call("dwsim_flowsheet_load", {"filepath": "case.dwxmz"}, 60)
-        FakeWorker.starts[0].fail["dwsim_flowsheet_close"] = DwsimTimeout("hang")
+        FakeWorker.starts[0].fail["dwsim_flowsheet_close"] = error
     assert pool.counts() == (0, 0)
     assert FakeWorker.starts[0]._process is None
 
@@ -227,6 +223,16 @@ def test_shutdown_leaves_no_worker(pool: dwsim_pool._Pool) -> None:
     pool.shutdown()
     assert pool.counts() == (0, 0)
     assert all(worker._process is None for worker in FakeWorker.starts)
+
+
+def test_a_session_running_at_shutdown_stops_its_worker_at_release(pool: dwsim_pool._Pool) -> None:
+    with _session(pool):
+        pool.shutdown()
+    assert pool.counts() == (0, 0)
+    assert FakeWorker.starts[0]._process is None
+    with _session(pool):
+        pass
+    assert pool.counts() == (1, 1)  # pooling resumes for sessions started after shutdown
 
 
 def test_only_the_pool_builds_dwsim_clients() -> None:
