@@ -10,7 +10,7 @@ import re
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 from xml.etree import ElementTree
 
@@ -29,6 +29,7 @@ from app.modules.engineering.evaluator_contracts import (
 )
 from app.modules.engineering.evidence_contracts import validity_content_digest
 from app.modules.engineering.refs import EvaluationResultRef, Quantity, ValidityEnvelopeRef
+from app.modules.process_stack import dwsim_pool
 from app.modules.process_stack._common import EvaluationRefusal, magnitude
 from app.modules.process_stack.dwsim_mcp import (
     DwsimExecutableMismatch,
@@ -101,10 +102,9 @@ def _client() -> tuple[DwsimMcpClient, Path, str]:
     path, expected, reason = _configured_runtime()
     if reason or path is None:
         raise DwsimEvaluationError(reason or "DWSIM_MCP_UNAVAILABLE", "DWSIM runtime is unavailable", "not_available")
-    try:
-        client = DwsimMcpClient(path, expected)
-    except ValueError as exc:
-        raise DwsimEvaluationError("DWSIM_MCP_CONFIG_INVALID", "DWSIM runtime configuration is invalid", "not_available") from exc
+    # `_configured_runtime` has checked the digest; a pooled session has the client's shape and each
+    # `with client:` block checks out one warm worker (spec 481).
+    client = cast(DwsimMcpClient, dwsim_pool.session(path, expected))
     return client, path, _version(path)
 
 
@@ -362,7 +362,7 @@ class DwsimEvaluator:
             if request.backend_options.keys() - {"case_path", "dynamic", "duration_s", "max_wall_time_s"}:
                 raise EvaluationRefusal("unsupported_request", "option_unsupported", "unsupported DWSIM backend option")
             client, executable, version = _client()
-            executable_digest = _sha256(executable)
+            executable_digest = client.expected_sha256
             with client:
                 loaded = client.call("dwsim_flowsheet_load", {"filepath": str(case_path.resolve())}, 60)
                 flowsheet_id = loaded.get("flowsheet_id")

@@ -157,6 +157,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await recovery_task
         await lifecycle.shutdown()
         await asyncio.to_thread(get_llama_cpp_runtime_owner().stop)
+        from app.modules.process_stack import dwsim_pool
+
+        await asyncio.to_thread(dwsim_pool.shutdown)
 
 
 def _frontend_dist_path() -> Path:
