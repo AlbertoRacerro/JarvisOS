@@ -83,9 +83,8 @@ def contract_failure(cause: BaseException | None) -> dict[str, str]:
         where = ".".join(str(part) for part in first["loc"])
         message = str(first["msg"]).removeprefix("Value error, ")
         return {"basis": "range_violation", "detail": f"{where + ': ' if where else ''}{message}"}
-    first = errors[0] if errors else {"loc": (), "msg": "invalid"}
-    where = ".".join(str(part) for part in first["loc"])
-    message = str(first["msg"]).removeprefix("Value error, ")
+    where = ".".join(str(part) for part in errors[0]["loc"]) if errors else ""
+    message = str(errors[0]["msg"]).removeprefix("Value error, ") if errors else "invalid"
     return {"basis": "contract_invalid", "detail": f"the saved contract is internally inconsistent: "
                                                    f"{where + ': ' if where else ''}{message}"}
 
