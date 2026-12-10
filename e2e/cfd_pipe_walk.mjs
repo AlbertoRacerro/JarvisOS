@@ -87,7 +87,7 @@ try {
   const browser = await chromium.launch({ headless: true });
   summary.browser = `chromium ${browser.version()}`;
   for (const appearance of appearances) {
-    const record = { screenshots: [], console_errors: [], page_errors: [], steps: [], runs: {}, started_at: new Date().toISOString() };
+    const record = { screenshots: [], console_errors: [], page_errors: [], error_responses: [], steps: [], runs: {}, started_at: new Date().toISOString() };
     summary.appearances[appearance] = record;
     // Seed through the public Process draft owner: one Plant draft with a PBR unit carrying the 10 mm / 0.3 m tube.
     const project = await api("/workspaces", { method: "POST", body: JSON.stringify({ name: `216 CFD proof ${appearance}`, slug: `cfd-216-${appearance}-${Date.now()}` }) });
@@ -110,6 +110,7 @@ try {
     page.setDefaultTimeout(15_000);
     page.on("console", (message) => { if (message.type() === "error") record.console_errors.push(message.text()); });
     page.on("pageerror", (error) => record.page_errors.push(String(error)));
+    page.on("response", (response) => { if (response.status() >= 400) record.error_responses.push(`${response.status()} ${response.request().method()} ${response.url().replace(base, "")}`); });
     page.on("request", (request) => { if (!request.url().startsWith(base) && !request.url().startsWith("data:") && !request.url().startsWith("blob:")) record.foreign_requests = [...(record.foreign_requests ?? []), request.url()]; });
     const shot = async (name, locator) => {
       const file = join(evidence, `${appearance}-${String(record.screenshots.length + 1).padStart(2, "0")}-${name}.png`);
@@ -416,8 +417,13 @@ try {
     record.final_pin_in_process_draft = await api(`/workspaces/${project.id}/process/drafts/${created.draft_id}`).then((d) => JSON.stringify(d).match(/"hydraulics_model":\{[^}]*\}/)?.[0] ?? null).catch((e) => String(e));
     record.run_states = (await apiRuns()).map((r) => ({ run_id: r.run_id.slice(0, 8), state: r.state, re: r.measurement?.reynolds, mesh_level: r.measurement?.mesh_level, dp_per_l_pa_m: r.measurement?.pressure_gradient_pa_m }));
     record.finished_at = new Date().toISOString();
-    assert(record.console_errors.length === 0 && record.page_errors.length === 0 && !record.foreign_requests?.length,
-      `${appearance} browser errors or external requests: ${JSON.stringify({ console: record.console_errors, page: record.page_errors, foreign: record.foreign_requests })}`);
+    // Expected HTTP refusals only: the Design Mesh node (spec 478) reads the face catalogue, which refuses a single tube that is
+    // not a two-part candidate. Each logs one "Failed to load resource" console line; anything else fails the walk.
+    const allowed = (line) => /^409 GET .*\/cfd-mesh\/faces$/.test(line);
+    assert(record.page_errors.length === 0 && !record.foreign_requests?.length && record.error_responses.every(allowed),
+      `${appearance} page errors, external requests or unexpected HTTP errors: ${JSON.stringify({ page: record.page_errors, foreign: record.foreign_requests, http: record.error_responses })}`);
+    assert(record.console_errors.length === record.error_responses.length && record.console_errors.every((text) => text.startsWith("Failed to load resource")),
+      `${appearance} console errors beyond the expected refusals: ${JSON.stringify(record.console_errors)}`);
     await context.close();
   }
   await browser.close();
