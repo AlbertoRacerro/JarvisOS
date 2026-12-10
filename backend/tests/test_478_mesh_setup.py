@@ -144,6 +144,9 @@ def test_refusals_name_the_face_or_setting_and_record_nothing() -> None:
         outside = _put(client, base, project_id, component_id, {
             "mapping": mapping, "location": {"point": [5.0, 5.0, 5.0], "source": "user"}})
         assert outside.status_code == 422 and outside.json()["detail"]["code"].startswith("LOCATION")
+        reserved = _put(client, base, project_id, component_id, {
+            "mapping": {**mapping, "enclosure_wall": {**mapping["enclosure_wall"], "name": "background"}}})
+        assert reserved.status_code == 422 and reserved.json()["detail"]["code"] == "PATCHES_INVALID"
         stray = _put(client, base, project_id, component_id, {
             "mapping": mapping, "limits": {"sources": {"not_a_limit": "user"}}})
         assert stray.status_code == 422 and stray.json()["detail"]["code"] == "LIMIT_UNKNOWN"

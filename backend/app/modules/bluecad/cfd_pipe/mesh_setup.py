@@ -3,7 +3,8 @@
 A setup is the explicit region mapping, the native mesh settings, the run limits, an optional
 user ``locationInMesh`` point and the bands of the independent mesh reading, each value with its
 source. Saving and running admit it with this same function, so a setup that saves is a setup
-the run accepts up to launch, against the host readings of that moment.
+the run accepts up to launch, against the host readings of that moment, except for what only the
+run can check: the installed tool versions and the tessellation of the exported surfaces.
 """
 
 from __future__ import annotations
@@ -21,14 +22,16 @@ from app.modules.bluecad.cfd_pipe.mesh_limits import (
     admit_mesh_limits,
     pre_launch_cell_refusals,
 )
-from app.modules.bluecad.cfd_pipe.mesh_location import Point, select_location
+from app.modules.bluecad.cfd_pipe.mesh_location import Point, enclosure_bounds_m, select_location
 from app.modules.bluecad.cfd_pipe.mesh_reading import DEFAULT_BANDS
 from app.modules.bluecad.cfd_pipe.region_mapping import CheckedRegion, RegionMapping, check_native_candidate
 from app.modules.bluecad.cfd_pipe.snappy_settings import (
+    PATCH_ROLES,
     MeshSettingError,
     MeshSettingsAdmission,
     admit_mesh_settings,
     background_cells,
+    mesh_dictionaries,
 )
 
 BAND_DOMAIN = "greater than 0 and less than 1"  # a relative error band; 1 would admit any measurement
@@ -101,5 +104,7 @@ def admit_mesh_setup(setup: Mapping[str, Any], geometry_spec: dict[str, Any],
     bands_part = setup.get("bands") or {}
     bands, band_sources = admit_bands(bands_part.get("values"), bands_part.get("sources"))
     point, point_source = admit_location(setup.get("location"))
-    select_location(region, settings, point)
+    location = select_location(region, settings, point)
+    patches = {role: getattr(region.mapping, role).name for role in PATCH_ROLES}
+    mesh_dictionaries(settings, patches, *enclosure_bounds_m(region), location.point)
     return MeshSetupAdmission(region, settings, limits, point, point_source, bands, band_sources)
