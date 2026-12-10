@@ -169,8 +169,11 @@ solvers directly". The same chat is granted `jarvis_process_act`, `jarvis_blueca
 
 **Scope of this slice:**
 1. **One authority constant.** Define `CHAT_WRITE_AUTHORITY` once (at most 70 words) in `worker_shim.py` and use it
-   (a) inside `THREAD_AUTHORITY_INSTRUCTIONS` and (b) as the first sentences of `FINAL_TOOL_RESULT_RULES`, which every
-   non-light Hermes prompt already ends with. In substance:
+   (a) inside `THREAD_AUTHORITY_INSTRUCTIONS` and (b) immediately before `FINAL_TOOL_RESULT_RULES` at each of the three
+   sites that append it (`worker_shim.py::_build_agent`, the `run_turn` override, the supervisor's non-light
+   `compact_system_prompt`), so every non-light Hermes prompt carries it. `FINAL_TOOL_RESULT_RULES` itself is unchanged
+   and its 60-word cap (`test_final_prompt_layer_427.py`, `test_generic_isolation_l4_handoff_439.py`) stays. In
+   substance:
    - change project state only by calling an act tool; if you have none, you cannot change it; each call is recorded;
    - the result says applied, proposed (the user applies it, not you), refused or stale, and whether it can be
      undone; report that state and never claim a change the result did not report as applied;
@@ -204,12 +207,18 @@ solvers directly". The same chat is granted `jarvis_process_act`, `jarvis_blueca
      `updated_at`, and the `proposal_revision` the apply produced. Undo restores them only while `proposal_revision`
      is unchanged and the model is still `draft`, else `stale`.
    - Studio create branch: undo sets the spec `status="archived"` through `update_model_spec_in_transaction`, only while
-     `proposal_revision` is unchanged and the model is still `draft`, else `stale`. `list_models` and the Studio
-     library omit archived specs by default (`include_archived=True` for `demonstrator.py`'s name dedupe);
-     `guided_flow.py`'s Studio count excludes archived specs; `get` still returns them.
+     `proposal_revision` is unchanged and the model is still `draft`, else `stale`. "Archived" means "not offered for
+     new use; history and links kept":
+     - lists that offer specs for new use omit archived ones by default: `studio/service.py::list_models`,
+       `modeling/service.py::list_model_specs` and its route, `modeling/model_dossier_search.py`, the `model_spec`
+       listing in `flowsheet/service.py`; `demonstrator.py`'s name dedupe passes `include_archived=True`;
+     - `engineering/guided_flow.py`'s "a model spec exists" check ignores archived specs;
+     - `runner/service.py` refuses a new run of an archived spec;
+     - lookups by id keep resolving them: `get`, `model_dossier.py`, the `model_spec` id maps in
+       `project_knowledge/service.py` and `development/links.py`, and the flowsheet link lookup.
    - First KPI save: undo calls a new `kpi_preferences.clear(project_id, expected_result_revision)` that appends a
      revision with an empty objective list. An empty head means "no preferences": `current()` returns `None`; `save`
-     and `restore` treat an empty head as base `"none"`; `history` labels it "cleared". `_undo_versions` and the
+     and `restore` treat an empty head as base `"none"`; `history` labels it "cleared"; `restore` refuses a cleared revision as its target. `_undo_versions` and the
      `undo_available` expressions drop the base-`"none"` exclusion.
    An undo that came back `stale` is final; a new change is a new request.
 5. **Undo control.** `WorkspaceActionCards.tsx` shows the reason of a 409 from undo (`stale`, `undo_conflict`) next
