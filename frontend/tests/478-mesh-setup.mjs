@@ -1,7 +1,7 @@
 // Spec 478: the Mesh node maps faces explicitly and sends every typed native value with its source.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { draftFrom, parseValue, rolesFor, setupPayload, STALE_REASON_TEXT, swapParts } from "../src/pages/cfdMeshSetup.ts";
+import { draftFrom, parseValue, refusalText, rolesFor, setupPayload, STALE_REASON_TEXT, swapParts } from "../src/pages/cfdMeshSetup.ts";
 
 const faces = { candidate_digest: "sha256:c", solids: [
   { part_id: "body", units: "mm", faces: [{ id: "b1", type: "PLANE", area: 10, center: [0, 0, 0] }] },
@@ -52,6 +52,24 @@ const swapped = swapParts(edited, faces);
 assert.equal(swapped.enclosureId, "body"); assert.equal(swapped.roles.e1, "solid_wall");
 assert.ok(STALE_REASON_TEXT.geometry_changed);
 
+// a request-shape refusal (no face on a role) names each refused field instead of a bare "Refused"
+const shapeRefusal = Object.assign(new Error("Refused"), { detail: [
+  { loc: ["body", "mapping", "inlet", "faces"], msg: "Tuple should have at least 1 item after validation, not 0" },
+  { loc: ["body", "mapping", "outlet", "faces"], msg: "Tuple should have at least 1 item after validation, not 0" }] });
+assert.equal(refusalText(shapeRefusal, "x"), "mapping.inlet.faces: Tuple should have at least 1 item after validation, not 0; "
+  + "mapping.outlet.faces: Tuple should have at least 1 item after validation, not 0");
+assert.equal(refusalText(Object.assign(new Error("includedAngle: out of domain"), { detail: { field: "includedAngle" } }), "x"), "includedAngle: out of domain");
+assert.equal(refusalText("nope", "fallback"), "fallback");
+
+assert.ok(fs.readFileSync(new URL("../src/pages/CfdMeshPanel.tsx", import.meta.url), "utf8").includes("setSaveError(refusalText(cause"));
+const panelSource = fs.readFileSync(new URL("../src/pages/CfdMeshPanel.tsx", import.meta.url), "utf8");
+// the inspector breaks words anywhere; the mesh tables keep whole words and scroll sideways
+assert.ok(panelSource.includes('overflowX: "auto", overflowWrap: "normal"') && panelSource.split("<div style={TABLE_SCROLL}><table").length === 4);
+// the face type is the kernel's surface type without its enum prefix (GeomType.PLANE -> plane)
+assert.ok(panelSource.includes('readableProse(face.type.replace(/^GeomType\\./, ""))'));
+// Logs follows the events cursor page by page, not only the first page
+assert.ok(/for \(let cursor = 0; ;\)[\s\S]*getComponentCfdRunEvents\([^)]*cursor\)[\s\S]*cursor = page\.cursor;/.test(panelSource));
+assert.ok(panelSource.includes('event.line.replace(/\\r?\\n$/, "")'), "log lines keep no trailing newline");
 const panel = fs.readFileSync(new URL("../src/pages/CfdMeshPanel.tsx", import.meta.url), "utf8");
 for (const label of ["Face roles", "Mesh settings", "Run limits", "Mesh reading bands", "Inside point", "Save mesh setup", "Run mesh", "Mesh runs of the saved setup", "Mesh per CFD run"]) {
   assert.ok(panel.includes(label), label);

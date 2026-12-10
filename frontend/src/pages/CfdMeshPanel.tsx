@@ -7,7 +7,7 @@ import {
 import { Empty } from "../components/design/DesignStatus";
 import { readableProse, runLabel } from "../components/design/designText";
 import {
-  draftFrom, MESH_ROLES, ROLE_LABELS, rolesFor, setupPayload, STALE_REASON_TEXT, swapParts, valueText,
+  draftFrom, MESH_ROLES, refusalText, ROLE_LABELS, rolesFor, setupPayload, STALE_REASON_TEXT, swapParts, valueText,
   type DraftValue, type MeshDraft,
 } from "./cfdMeshSetup";
 
@@ -15,13 +15,15 @@ type Props = { projectId: string; versionId: string; component: DesignComponent;
 
 const errorText = (cause: unknown, fallback: string) => cause instanceof Error ? cause.message : fallback;
 const ACTIVE = new Set(["queued", "running", "stopping"]);
+// The inspector breaks words anywhere so controls fit; wide tables keep whole words and scroll sideways instead.
+const TABLE_SCROLL = { overflowX: "auto", overflowWrap: "normal" } as const;
 
 /** One row per native value: what the user typed (empty = default), its default, unit, domain and source. */
 function ValueRows({ label, fields, draft, onChange, extra }: {
   label: string; fields: Record<string, { default: unknown; unit: string; domain?: string; dictionary?: string; minimum?: number | null; maximum?: number | null }>;
   draft: Record<string, DraftValue>; onChange: (name: string, text: string) => void; extra?: (name: string) => ReactNode;
 }) {
-  return <table className="design-project__table" aria-label={label}>
+  return <div style={TABLE_SCROLL}><table className="design-project__table" aria-label={label}>
     <thead><tr><th>Setting</th><th>Value</th><th>Default</th><th>Unit</th><th>Allowed</th><th>Source</th>{extra ? <th>Host ceiling</th> : null}</tr></thead>
     <tbody>{Object.entries(fields).map(([name, field]) => <tr key={name}>
       <td title={field.dictionary}>{name}</td>
@@ -33,7 +35,7 @@ function ValueRows({ label, fields, draft, onChange, extra }: {
       <td>{draft[name]?.source ?? "default"}</td>
       {extra ? <td>{extra(name)}</td> : null}
     </tr>)}</tbody>
-  </table>;
+  </table></div>;
 }
 
 /** Spec 478: map the attached geometry's faces, edit every native mesh setting with its source, save, run and read mesh runs. */
@@ -97,7 +99,7 @@ export default function CfdMeshPanel({ projectId, versionId, component, onChange
       await onChanged?.();
       void loadMeshRuns();
     } catch (cause) {
-      setSaveError(errorText(cause, "The mesh setup was refused."));
+      setSaveError(refusalText(cause, "The mesh setup was refused."));
     } finally { setBusy(false); }
   };
   const run = async () => {
@@ -111,8 +113,16 @@ export default function CfdMeshPanel({ projectId, versionId, component, onChange
   };
   const showLogs = async (runId: string) => {
     try {
-      const page = await getComponentCfdRunEvents(projectId, versionId, componentId, runId, 0);
-      setLogs({ runId, lines: page.events.map((event) => event.kind === "log" ? `${event.stream}: ${event.line}` : `iteration ${event.iteration}`) });
+      // The route returns one page of events per read; follow the cursor until it is caught up so the whole log shows.
+      const lines: string[] = [];
+      for (let cursor = 0; ;) {
+        const page = await getComponentCfdRunEvents(projectId, versionId, componentId, runId, cursor);
+        if (!page.events.length) break;
+        // Tool lines arrive with their own newline; the log joins lines itself.
+        lines.push(...page.events.map((event) => event.kind === "log" ? `${event.stream}: ${event.line.replace(/\r?\n$/, "")}` : `iteration ${event.iteration}`));
+        cursor = page.cursor;
+      }
+      setLogs({ runId, lines });
     } catch (cause) { setRunError(errorText(cause, "The run log is unavailable.")); }
   };
 
@@ -132,16 +142,16 @@ export default function CfdMeshPanel({ projectId, versionId, component, onChange
             <input aria-label={`${ROLE_LABELS[role]} patch name`} value={draft.names[role]}
               onChange={(event) => setDraft({ ...draft, names: { ...draft.names, [role]: event.target.value } })} /></label>)}
         </fieldset>
-        <table className="design-project__table" aria-label="Face roles">
+        <div style={TABLE_SCROLL}><table className="design-project__table" aria-label="Face roles">
           <thead><tr><th>Face</th><th>Part</th><th>Type</th><th>Area</th><th>Centre</th><th>Role</th></tr></thead>
           <tbody>{faces.solids.flatMap((solid) => solid.faces.map((face) => <tr key={face.id}>
-            <td title={face.id}>{face.id.slice(0, 12)}</td><td>{solid.part_id}</td><td>{readableProse(face.type)}</td>
+            <td title={face.id}>{face.id.slice(0, 12)}</td><td>{solid.part_id}</td><td>{readableProse(face.type.replace(/^GeomType\./, ""))}</td>
             <td>{face.area.toPrecision(4)} {solid.units}²</td><td>{face.center.map((v) => v.toPrecision(4)).join(", ")} {solid.units}</td>
             <td><select aria-label={`Role of face ${face.id}`} value={draft.roles[face.id]} onChange={(event) => setRole(face.id, event.target.value as MeshRole)}>
               {rolesFor(solid.part_id, draft).map((role) => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}
             </select></td>
           </tr>))}</tbody>
-        </table>
+        </table></div>
         <ValueRows label="Mesh settings" fields={schema.settings} draft={draft.settings} onChange={edit("settings")} />
         <ValueRows label="Run limits" fields={schema.limits} draft={draft.limits} onChange={edit("limits")}
           extra={(name) => name in ceilings ? valueText(ceilings[name]) : <Empty />} />
@@ -159,7 +169,7 @@ export default function CfdMeshPanel({ projectId, versionId, component, onChange
       <h3>Mesh runs</h3>
       <p><button type="button" disabled={!saved || saved.stale || live} onClick={() => { void run(); }}>Run mesh</button></p>
       {runError ? <p role="alert" className="design-project__error">{runError}</p> : null}
-      <table className="design-project__table" aria-label="Mesh runs of the saved setup">
+      <div style={TABLE_SCROLL}><table className="design-project__table" aria-label="Mesh runs of the saved setup">
         <thead><tr><th>Run</th><th>State</th><th>Current</th><th>Cells</th><th>Reasons</th><th /></tr></thead>
         <tbody>{!meshRuns.length ? <tr><td colSpan={6}><Empty /></td></tr> : meshRuns.map((item) => <tr key={item.run_id} title={item.run_id}>
           <td>{item.queued_at}</td>
@@ -170,7 +180,7 @@ export default function CfdMeshPanel({ projectId, versionId, component, onChange
           <td>{ACTIVE.has(item.state) ? <button type="button" onClick={() => { void stop(item.run_id); }}>Stop</button> : null}
             <button type="button" onClick={() => { void showLogs(item.run_id); }}>Logs</button></td>
         </tr>)}</tbody>
-      </table>
+      </table></div>
       {logs ? <details open aria-label="Mesh run log"><summary>Log of {logs.runId.slice(0, 8)}</summary>
         <pre>{logs.lines.length ? logs.lines.join("\n") : "No log lines."}</pre></details> : null}
     </section>

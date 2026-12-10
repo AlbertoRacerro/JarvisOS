@@ -97,6 +97,18 @@ export function swapParts(draft: MeshDraft, faces: MeshFaces): MeshDraft {
   return next;
 }
 
+/** A refusal's text; a request-shape refusal (a list of field errors, e.g. a role without faces) names each refused field. */
+export function refusalText(cause: unknown, fallback: string): string {
+  const detail = cause && typeof cause === "object" && "detail" in cause ? (cause as { detail: unknown }).detail : null;
+  if (Array.isArray(detail) && detail.length) {
+    return detail.map((item: { loc?: unknown[]; msg?: string }) => {
+      const field = (item.loc ?? []).filter((part) => part !== "body").join(".");
+      return field ? `${field}: ${item.msg ?? "invalid"}` : item.msg ?? "invalid";
+    }).join("; ");
+  }
+  return cause instanceof Error ? cause.message : fallback;
+}
+
 export const STALE_REASON_TEXT: Record<string, string> = {
   setup_changed: "the mesh setup was saved again after this run",
   setup_missing: "no mesh setup is saved now",
