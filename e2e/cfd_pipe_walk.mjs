@@ -196,6 +196,13 @@ try {
       assert(template, `Run settings shows no template digest: ${text.slice(0, 300)}`);
       if (templateSeen.has(runId)) assert(templateSeen.get(runId) === template, `run ${runId.slice(0, 8)} template changed from ${templateSeen.get(runId)} to ${template}`);
       else templateSeen.set(runId, template);
+      // Spec 470: run detail lists the physical coverage manifest, apart from numerical convergence.
+      const coverage = page.locator("details[aria-label='Physical coverage']");
+      await coverage.waitFor();
+      const coverageText = await coverage.innerText();
+      assert(coverageText.includes("Physical coverage: narrow smooth-tube study") && coverageText.includes("wider component · unknown")
+        && coverageText.includes("heat transfer · skipped") && coverageText.includes("Numerical convergence is a separate check"),
+        `run ${runId.slice(0, 8)} coverage manifest incomplete: ${coverageText.slice(0, 400)}`);
       return { run_id: runId.slice(0, 8), mesh_level: Number(meshLevel), max_iterations: Number(maxIterations), template };
     };
 
@@ -311,6 +318,14 @@ try {
         await slice.getByRole("img", { name: /Pressure on the axial section/ }).waitFor({ timeout: 60_000 });
         await slice.getByText(/2D axial · t = .* cells/).waitFor();
         const pText = await slice.innerText();
+        // Spec 470: the result block carries its persistent physical-scope label next to the values.
+        const scope = page.locator(".design-project__result-scope").first();
+        await scope.waitFor({ state: "visible" });
+        const scopeText = (await scope.innerText()).trim();
+        assert(scopeText.startsWith("Scope: one straight smooth tube bore, single-phase steady incompressible laminar flow")
+          && scopeText.includes("not modelled: heat transfer") && scopeText.endsWith("rest of the component not covered"),
+          `result block scope label missing or wrong: ${scopeText}`);
+        await shot("fields-scope-label", page.locator(".design-project__result").first());
         assert(/Measured ΔP\/L\s+\S+ Pa\/m/.test(pText) && /Wall shear τ\s*w\s+\S+ Pa/.test(pText),
           `viewport lacks run measurements: ${pText.slice(0, 300)}`);
         await shot("fields-pressure"); await shot("fields-pressure-viewport", page.getByRole("region", { name: "Component viewport" }));
@@ -328,7 +343,8 @@ try {
         const badge = row.locator(".status-word");
         await badge.waitFor({ state: "visible" });
         assert((await badge.innerText()).trim().endsWith(converged ? "Ready" : "Failed"), "unexpected visible run quality badge");
-        assert(await badge.getAttribute("title") === (converged ? "Finished · converged · mesh independence not studied" : `Finished · ${run.quality.reasons[0] ?? "not reliable"}`),
+        assert(run.quality.coverage?.state === "known", `finished run coverage is not known: ${JSON.stringify(run.quality.coverage)}`);
+        assert(await badge.getAttribute("title") === (converged ? "Finished · converged · mesh independence not studied · scope: smooth tube bore only" : `Finished · ${run.quality.reasons[0] ?? "not reliable"} · scope: smooth tube bore only`),
           "run quality badge detail does not match API quality");
         return { run_id: ids["100/1"], slice_text: pText.slice(-260), dp_per_l_pa_m_from_api: run.measurement.pressure_gradient_pa_m };
       });
