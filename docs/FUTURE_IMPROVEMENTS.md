@@ -295,3 +295,11 @@ Each entry must contain:
 - **Disposition:** PARK / non-blocking until the maintainer uses per-project weights enough to show which defaults repeat across projects.
 - **Expected benefit:** a new project starts ranked by the user's usual weights, and every chat change, including the first, can be undone.
 - **Likely surface:** `backend/app/modules/workspaces/kpi_preferences.py`, `backend/app/modules/workspace_actions/service.py`, `frontend/src/components/design/VersionPareto.tsx`.
+
+### F42 — Mesh setup form undo, refusal text and evidence table polish — PARK
+
+- **Origin:** spec 478 (GENERIC-CFD-GEOMETRY-MESHING-1) second severe review of the Design Mesh node, 2026-12-10.
+- **Observation:** the Mesh node has no undo for unsaved form edits (leaving the node is the only way back to the saved setup); a server setting refusal repeats the field name (`…: includedAngle: … (includedAngle)`); refusal highlights on roles and faces stay until the next save attempt; the run-evidence tables do not scroll sideways in a narrow inspector; the run evidence shows user-set bands rather than the effective bands.
+- **Disposition:** PARK / non-blocking: all settings, sources, refusals and run evidence are shown and editable; these are usability refinements.
+- **Expected benefit:** quicker recovery from form mistakes and cleaner refusal and evidence reading.
+- **Likely surface:** `frontend/src/pages/CfdMeshPanel.tsx`, `frontend/src/pages/cfdMeshSetup.ts`, `backend/app/modules/workspaces/design_mesh.py`.
