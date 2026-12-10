@@ -470,10 +470,10 @@ def test_criterion_6_and_7_hermes_knowledge_read_and_migration(env) -> None:
     client = env["client"]
     project = env["project"]
 
-    assert CURRENT_SCHEMA_MIGRATION_ID == "0041_design_kpi_preferences"
+    assert CURRENT_SCHEMA_MIGRATION_ID >= "0041_design_kpi_preferences"  # later migrations may follow
     with open_sqlite_connection() as conn:
         recorded = conn.execute(
-            "SELECT 1 FROM schema_migrations WHERE migration_id = ?", (CURRENT_SCHEMA_MIGRATION_ID,)
+            "SELECT 1 FROM schema_migrations WHERE migration_id = ?", ("0041_design_kpi_preferences",)
         ).fetchone()
     assert recorded is not None
 
