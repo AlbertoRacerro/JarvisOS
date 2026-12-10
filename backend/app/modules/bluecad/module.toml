@@ -1,4 +1,21 @@
 purpose = "Physical design: typed GeometrySpec to build123d CAD with STEP/STL/GLB export, Gmsh meshing, OpenFOAM pipe CFD, validation and evidence. Static FEM with CalculiX (fem_*) is in development."
 status = "live"
-entrypoints = ["/workspaces/{id}/bluecad", "service.py", "cfd_pipe/", "freecad_bridge.py", "freecad_relay.py", "freecad_export.py", "freecad_references.py"]
 owner = "maintainer"
+
+# Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
+[backend_only]
+"GET /workspaces/{workspace_id}/bluecad/candidates/{candidate_id}/freecad-references/{reference_id}/model.3mf" = "reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal"
+"GET /workspaces/{workspace_id}/bluecad/candidates/{candidate_id}/freecad-references/{reference_id}/model.glb" = "reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal"
+"GET /workspaces/{workspace_id}/bluecad/candidates/{candidate_id}/freecad-references/{reference_id}/model.step" = "reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal"
+"GET /workspaces/{workspace_id}/bluecad/candidates/{candidate_id}/freecad-references/{reference_id}/model.stl" = "reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal"
+"GET /workspaces/{workspace_id}/bluecad/candidates/{candidate_id}/studio-references/{reference_id}/model.glb" = "reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal"
+"__main__.py" = "pending maintainer decision (480)"
+"cfd_pipe/solver_controls.py" = "pending maintainer decision (480)"
+"cli.py" = "pending maintainer decision (480)"
+"fem_verification_analytics.py" = "pending maintainer decision (480)"
+"fem_verification_battery.py" = "pending maintainer decision (480)"
+"fem_verification_common.py" = "pending maintainer decision (480)"
+"fem_verification_fixtures.py" = "pending maintainer decision (480)"
+"fem_verification_parsers.py" = "pending maintainer decision (480)"
+"fem_verification_runner.py" = "pending maintainer decision (480)"
+"fem_verification_sampling.py" = "pending maintainer decision (480)"

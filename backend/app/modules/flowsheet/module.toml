@@ -1,4 +1,11 @@
 purpose = "Record lineage graph: dependency, provenance and freshness between model specs, runs, artifacts, parameters, decisions, AI jobs and evidence. Not a process flowsheet; to be rethought."
 status = "live"
-entrypoints = ["/workspaces/{id}/flowsheet"]
 owner = "maintainer"
+
+# Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
+[backend_only]
+"GET /workspaces/{workspace_id}/flowsheet/graph" = "pending maintainer decision (480)"
+"GET /workspaces/{workspace_id}/flowsheet/nodes/{node_ref}" = "pending maintainer decision (480)"
+"GET /workspaces/{workspace_id}/flowsheet/nodes/{node_ref}/freshness" = "pending maintainer decision (480)"
+"GET /workspaces/{workspace_id}/flowsheet/nodes/{node_ref}/impact" = "pending maintainer decision (480)"
+"GET /workspaces/{workspace_id}/flowsheet/nodes/{node_ref}/levers" = "pending maintainer decision (480)"

@@ -1,4 +1,12 @@
 purpose = "Re-evaluation harnesses for local models (classification budget, fast intake, routing). Written for earlier model generations and to be improved; not reachable from the app."
 status = "in-development"
-entrypoints = ["classification_budget_probe.py", "fast_intake_probe.py", "routing_eval.py"]
 owner = "maintainer"
+
+# Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
+[backend_only]
+"__init__.py" = "pending maintainer decision (480)"
+"classification_budget_probe.py" = "pending maintainer decision (480)"
+"decision_routing.py" = "pending maintainer decision (480)"
+"deterministic_signals.py" = "pending maintainer decision (480)"
+"fast_intake_probe.py" = "pending maintainer decision (480)"
+"routing_eval.py" = "pending maintainer decision (480)"

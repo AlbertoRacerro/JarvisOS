@@ -1,4 +1,12 @@
 purpose = "Roadmap items and calendar allocations for the Development workspace."
 status = "live"
-entrypoints = ["/development/roadmap", "/development/calendar"]
 owner = "maintainer"
+
+# Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
+[backend_only]
+"DELETE /development/roadmap/items/{item_id}/dependencies/{depends_on_item_id}" = "pending maintainer decision (480)"
+"DELETE /development/roadmap/items/{item_id}/links/{link_id}" = "pending maintainer decision (480)"
+"GET /development/roadmap/items/{item_id}/dependencies" = "pending maintainer decision (480)"
+"GET /development/roadmap/items/{item_id}/links" = "pending maintainer decision (480)"
+"POST /development/roadmap/items/{item_id}/dependencies" = "pending maintainer decision (480)"
+"POST /development/roadmap/items/{item_id}/links" = "pending maintainer decision (480)"

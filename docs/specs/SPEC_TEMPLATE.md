@@ -30,6 +30,14 @@ resolves. `python scripts/code_index.py <path>` lists the symbols of a file or d
 
 - `<path>::<Symbol>` does ...
 
+## Capability map entries touched
+
+The `docs/MODULES.md` capability-map rows (backend module, route, AI capability or declared backend-only item) this
+spec adds or changes, and the state each should have after it (`wired`, or `backend-only` with its reason). Specs
+from 481 on fill this section; write "none" when no backend capability changes.
+
+- `<backend module or "METHOD /path">`: ...
+
 ## Scope
 
 In scope:

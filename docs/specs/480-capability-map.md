@@ -1,6 +1,6 @@
 # 480 — Capability map generated from the code
 
-Status: ready
+Status: merged
 Depends on: none
 
 ## Goal
