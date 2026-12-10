@@ -52,7 +52,7 @@ const PROJECT = "Annular duct mesh proof";
 const RUN_TIMEOUT_MS = 10 * 60_000;
 const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
 const dirty = spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).stdout.trim();
-const summary = { spec: "478", slice: "UI: Design Mesh node setup, refusals, runs, stop, logs, staleness", head, worktree_dirty: Boolean(dirty),
+const summary = { spec: "478", slice: "UI: Design Mesh node setup, client checks, server refusals, runs, stop, logs, run evidence, staleness", head, worktree_dirty: Boolean(dirty),
   browser: null, started_at: new Date().toISOString(), data_root: "fresh temporary JARVISOS_DATA_ROOT per appearance",
   toolchain_registry: "operator_registry.yaml (OpenFOAM v2412 surfaceCheck, blockMesh, surfaceFeatureExtract, snappyHexMesh, checkMesh)",
   geometry: { enclosure: { feature: "tube_run_1", ...ENCLOSURE }, body: { feature: "tube_run_2", ...BODY, placement_xyz_heading: BODY_PLACEMENT },
@@ -146,6 +146,17 @@ try {
       const sourceOf = async (table, name) => (await valueInput(table, name).locator("xpath=ancestor::tr[1]/td[6]").innerText()).trim();
       const saveButton = setup.getByRole("button", { name: "Save mesh setup", exact: true });
       const runButton = runsRegion.getByRole("button", { name: "Run mesh", exact: true });
+      // Run mesh is disabled with its reason both as the button title and as a visible status next to it.
+      const runBlockedBy = async (reason) => {
+        assert(await runButton.isDisabled(), `Run mesh is enabled; expected it blocked by: ${reason}`);
+        assert(await runButton.getAttribute("title") === reason, `Run mesh title: ${await runButton.getAttribute("title")}`);
+        await runsRegion.getByRole("status").filter({ hasText: reason }).waitFor();
+        return reason;
+      };
+      const runAllowed = async () => {
+        assert(await runButton.isEnabled() && await runButton.getAttribute("title") === null, "Run mesh is not enabled without a reason");
+      };
+      const problemTexts = () => setup.locator("p[role='status'].design-project__error").allInnerTexts();
       let ids = {};
       const compPath = () => `/workspaces/${ids.project}/design-versions/${ids.version}/components/${ids.component}`;
       const openDesign = async () => {
@@ -171,6 +182,8 @@ try {
         const labels = { outer_d_mm: "outer_d_mm", wall_t_mm: "wall_t_mm", length_mm: "length_mm" };
         for (const [key, value] of Object.entries(values)) await inspector.locator(`#feature-${feature}-${labels[key]}`).fill(value);
       };
+      // A face's short label: its part and the start of its hash (ids are `<part>:face:<hash>`).
+      const faceLabel = (id) => id.replace(/^(.+):face:([0-9a-f]{8})[0-9a-f]*$/, "$1:$2");
       const faceRow = (faceId) => faceTable.locator(`tr:has(td[title='${faceId}'])`);
       const roleSelect = (faceId) => setup.getByLabel(`Role of face ${faceId}`, { exact: true });
       const runRow = (runId) => runsTable.locator(`tr[title='${runId}']`);
@@ -261,11 +274,13 @@ try {
         assert(await faceTable.locator("tbody tr").count() === listed.length, "face table rows differ from the API faces");
         for (const face of listed) {
           const cells = (await faceRow(face.id).locator("td").allInnerTexts()).map((text) => text.trim());
+          assert(cells[0] === faceLabel(face.id) && cells[0] !== face.id, `${face.id} label ${cells[0]}`);
           assert(cells[1] === face.part, `${face.id} part ${cells[1]} != ${face.part}`);
           assert(cells[2].toLowerCase().includes(face.type.replace(/^GeomType\./, "").toLowerCase()), `${face.id} type ${cells[2]} != ${face.type}`);
           assert(cells[3] === `${face.area.toPrecision(4)} ${face.units}²`, `${face.id} area ${cells[3]}`);
           assert(cells[4] === `${face.center.map((v) => v.toPrecision(4)).join(", ")} ${face.units}`, `${face.id} centre ${cells[4]}`);
         }
+        assert(new Set(listed.map((face) => faceLabel(face.id))).size === listed.length, "two faces share a label in the face table");
         const planes = listed.filter((face) => face.part === "tube_run_1" && /PLANE/i.test(face.type)).sort((a, b) => a.center[0] - b.center[0]);
         assert(planes.length === 2 && planes[0].center[0] === 0 && planes[1].center[0] === 200, `enclosure end faces: ${JSON.stringify(planes)}`);
         caps.inlet = planes[0].id; caps.outlet = planes[1].id;
@@ -313,19 +328,26 @@ try {
 
       const putCount = () => record.write_requests.filter((item) => item.startsWith("PUT ") && item.endsWith("/cfd-mesh/setup")).length;
       const revisionNow = async () => (await get(`/workspaces/${ids.project}/design-versions/${ids.version}/components`)).find((c) => c.id === ids.component).revision;
-      await step("refusal_missing_inlet_and_outlet_records_nothing", async () => {
-        // The proposal leaves every enclosure face a wall: no inlet, no outlet. The server must refuse and say what is missing.
+      await step("client_block_missing_inlet_and_outlet_sends_nothing", async () => {
+        // The proposal leaves every enclosure face a wall: no inlet, no outlet. The form names both roles and keeps Save
+        // disabled, so nothing reaches the server (the server's own refusal is proven with an out-of-domain setting below).
         const before = putCount(); const revision = await revisionNow();
-        await saveButton.click();
-        const alert = setup.getByRole("alert");
-        await alert.waitFor();
-        const text = (await alert.innerText()).trim();
-        assert(putCount() === before + 1, "the save was not sent to the server");
-        assert(/inlet/i.test(text) && /outlet/i.test(text), `the refusal does not name the missing inlet and outlet: ${text}`);
-        assert(await get(`${compPath()}/cfd-mesh/setup`) === null, "a refused save recorded a setup");
-        assert(await revisionNow() === revision, "a refused save changed the component revision");
-        await view("refusal-missing-roles", alert);
-        return { alert: text };
+        const texts = (await problemTexts()).map((text) => text.trim());
+        const expected = ["Inlet has no faces: set at least one enclosure face to Inlet.", "Outlet has no faces: set at least one enclosure face to Outlet."];
+        assert(JSON.stringify(texts) === JSON.stringify(expected), `client problems: ${JSON.stringify(texts)}`);
+        assert(await saveButton.isDisabled(), "Save is enabled although Inlet and Outlet have no faces");
+        assert(await setup.getByLabel("Inlet patch name").getAttribute("aria-invalid") === "true"
+          && await setup.getByLabel("Outlet patch name").getAttribute("aria-invalid") === "true", "the roles without faces are not marked invalid");
+        assert(await setup.getByLabel("Enclosure wall patch name").getAttribute("aria-invalid") === null, "a role with faces is marked invalid");
+        await saveButton.click({ force: true });  // a disabled button: the click must not send anything
+        await delay(1000);
+        assert(putCount() === before, "a blocked save was sent to the server");
+        assert(!await setup.getByRole("alert").count(), "a blocked save shows a server alert");
+        assert(await get(`${compPath()}/cfd-mesh/setup`) === null, "a blocked save recorded a setup");
+        assert(await revisionNow() === revision, "a blocked save changed the component revision");
+        const reason = await runBlockedBy("Save a mesh setup first.");
+        await view("client-block-missing-roles", saveButton);
+        return { problems: texts, save_disabled: true, puts_sent: 0, run_mesh_reason: reason };
       });
 
       await step("roles_and_patch_names_assigned", async () => {
@@ -333,11 +355,19 @@ try {
         await roleSelect(caps.outlet).selectOption({ label: "Outlet" });
         await setup.getByLabel("Inlet patch name").fill("annulus_in");
         await setup.getByLabel("Body wall patch name").fill("sleeve");
+        // An invalid patch name is blocked in the form too, naming its role.
+        await setup.getByLabel("Outlet patch name").fill("2out");
+        const nameProblem = (await problemTexts()).map((text) => text.trim());
+        assert(JSON.stringify(nameProblem) === JSON.stringify(['Outlet patch name "2out" must start with a letter and use only letters, digits and _.']), `name problem: ${JSON.stringify(nameProblem)}`);
+        assert(await saveButton.isDisabled() && await setup.getByLabel("Outlet patch name").getAttribute("aria-invalid") === "true", "invalid patch name not blocked");
+        await view("client-block-invalid-patch-name", setup.getByLabel("Outlet patch name"));
+        await setup.getByLabel("Outlet patch name").fill("outlet");
+        assert(!(await problemTexts()).length && await saveButton.isEnabled(), "Save still blocked after the roles and names are valid");
         const roles = {};
         for (const solid of faces.solids) for (const face of solid.faces) roles[face.id] = await roleSelect(face.id).inputValue();
         assert(roles[caps.inlet] === "inlet" && roles[caps.outlet] === "outlet", "inlet/outlet not selected");
         assert(faces.solids.find((s) => s.part_id === "tube_run_2").faces.every((f) => roles[f.id] === "solid_wall"), "body faces are not the body wall");
-        return { roles };
+        return { roles, name_problem: nameProblem[0] };
       });
 
       await step("refusal_out_of_domain_setting_names_field", async () => {
@@ -348,12 +378,17 @@ try {
         await alert.getByText(/includedAngle/).waitFor();
         const text = (await alert.innerText()).trim();
         assert(putCount() === before + 1, "the save was not sent to the server");
+        const refused = record.error_responses.filter((line) => /^422 PUT .*\/cfd-mesh\/setup$/.test(line));
+        assert(refused.length === 1, `expected exactly one server 422 for the setup: ${JSON.stringify(record.error_responses)}`);
+        assert(/\(includedAngle\)$/.test(text), `the server refusal does not name the field: ${text}`);
+        assert(!(await problemTexts()).length, "the out-of-domain value was caught client-side, not by the server");
+        assert(!await alert.getByRole("button", { name: "Reload" }).count(), "a domain refusal offers Reload");
         assert(await get(`${compPath()}/cfd-mesh/setup`) === null, "a refused save recorded a setup");
         assert(await revisionNow() === revision, "a refused save changed the component revision");
         await view("refusal-included-angle", alert);
         await valueInput("Mesh settings", "includedAngle").fill("");
         assert(await sourceOf("Mesh settings", "includedAngle") === "default", "cleared setting is not back to default");
-        return { alert: text };
+        return { alert: text, http: refused[0] };
       });
 
       const EDITS = { setting: ["Mesh settings", "surfaceLevel", "3 3"], limit: ["Run limits", "wall_seconds", "900"], band: ["Mesh reading bands", "volume_relative", "0.02"] };
@@ -393,6 +428,7 @@ try {
         assert(saved.mapping.solid_wall.name === "sleeve" && saved.mapping.solid_wall.faces.length === 4, `body: ${JSON.stringify(saved.mapping.solid_wall)}`);
         assert(saved.mapping.enclosure_id === "tube_run_1" && saved.mapping.solid_id === "tube_run_2", "saved parts differ");
         assert(!("includedAngle" in saved.settings.values), "the refused includedAngle was recorded");
+        await runAllowed();
         await page.reload({ waitUntil: "networkidle" });
         if (!await tree.getByRole("treeitem", { name: /^Mesh\b/ }).isVisible().catch(() => false)) { await openDesign(); await openComponent(); }
         await openMesh();
@@ -443,7 +479,13 @@ try {
         await valueInput("Mesh settings", "surfaceLevel").fill("");
         await valueInput("Mesh settings", "blocks").fill("24 24 24");
         assert(await sourceOf("Mesh settings", "surfaceLevel") === "default" && await sourceOf("Mesh settings", "blocks") === "user", "sources after the edit");
+        // Unsaved edits: Run mesh would run the saved setup, so it is disabled with its reason until the edits are saved.
+        await setup.getByText(/^Saved .* by user\. Unsaved changes\.$/).waitFor();
+        const dirtyReason = await runBlockedBy("Unsaved changes: Run mesh runs the saved setup, so save or undo the edits first.");
+        await view("run-mesh-blocked-unsaved", runButton);
         await saveButton.click();
+        await setup.getByText(/^Saved .* by user\.$/).waitFor({ timeout: 120_000 });
+        await runAllowed();
         await page.waitForFunction(() => /Stale/.test(document.querySelector("table[aria-label='Mesh runs of the saved setup'] tbody")?.textContent ?? ""), null, { timeout: 30_000 });
         const stoppedCurrent = (await runRow(runIds.stopped).locator("td").nth(2).innerText()).trim();
         assert(stoppedCurrent === "Stale: the mesh setup was saved again after this run", `stopped run after re-save: ${stoppedCurrent}`);
@@ -462,13 +504,85 @@ try {
         const events = await allEvents(run.run_id);
         assert(events.length > 500 && log === expectedLog(events), `shown log (${log.split("\n").length} lines) differs from the ${events.length} API events`);
         assert(/^openfoam_checkmesh: /m.test(log) && /^openfoam_snappyhexmesh: /m.test(log), "log lacks snappyHexMesh and checkMesh lines");
-        const detail = await get(`${compPath()}/cfd-mesh-runs/${run.run_id}`);
         await view("run-finished-with-log", runsTable);
         const pre = page.locator("details[aria-label='Mesh run log'] pre");
         await pre.evaluate((element) => element.scrollIntoView({ block: "end" }));
         await shot("run-finished-log-end", page);
-        return { run_id: run.run_id, ui_state: state, log_lines: events.length, log_tail: log.split("\n").slice(-3), cells: api.mesh.cells, patch_faces: api.mesh.patch_faces, reasons: api.mesh.reasons,
-          flagged_checks: detail.mesh?.flagged_checks ?? null, tools_run: api.mesh.tools_run, location: api.mesh.location ?? null };
+        return { run_id: run.run_id, ui_state: state, run_mesh_reason_while_unsaved: dirtyReason, log_lines: events.length, log_tail: log.split("\n").slice(-3),
+          cells: api.mesh.cells, patch_faces: api.mesh.patch_faces, reasons: api.mesh.reasons, tools_run: api.mesh.tools_run, location: api.mesh.location ?? null };
+      });
+
+      await step("run_evidence_matches_the_run_record", async () => {
+        // Evidence shows the exact setup, sources, checks, tool versions/runs and files of the run, as GET /cfd-mesh-runs/{id} has them.
+        const runId = runIds.finished;
+        await runRow(runId).getByRole("button", { name: "Evidence", exact: true }).click();
+        assert(await runRow(runId).getByRole("button", { name: "Evidence", exact: true }).getAttribute("aria-pressed") === "true", "Evidence not pressed");
+        const box = page.locator("details[aria-label='Mesh run evidence']");
+        await box.locator("summary").first().getByText(`Evidence of run ${runId.slice(0, 8)}`).waitFor();
+        const detail = await get(`${compPath()}/cfd-mesh-runs/${runId}`);
+        assert(detail.setup && detail.mesh, `run detail lacks setup or mesh: ${Object.keys(detail)}`);
+        const summaryText = (await box.locator("summary").first().innerText()).trim();
+        const prose = (word) => word.replace(/_/g, " ");
+        assert(detail.state === "finished" && detail.mesh.status === "meshed"
+          && summaryText === `Evidence of run ${runId.slice(0, 8)} · ${prose(detail.state)} · ${prose(detail.mesh.status)}`, `evidence summary: ${summaryText}`);
+        const digests = await box.locator("p.draft-hint").first().getAttribute("title");
+        assert(digests === `${detail.setup_digest} ${detail.candidate_digest}`, `evidence digests ${digests}`);
+        const dl = async (label) => Object.fromEntries(await box.locator(`dl[aria-label='${label}'] > div`).evaluateAll((rows) =>
+          rows.map((row) => [row.querySelector("dt")?.textContent ?? "", row.querySelector("dd")?.textContent ?? ""])));
+        const labels = { inlet: "Inlet", outlet: "Outlet", enclosure_wall: "Enclosure wall", solid_wall: "Body wall" };
+        const patches = await dl("Patches this run used");
+        for (const [role, label] of Object.entries(labels)) {
+          const mapping = detail.setup.mapping[role];
+          assert(patches[label] === `${mapping.name} · ${mapping.faces.map(faceLabel).join(", ")}`, `${label} patch: ${patches[label]} vs ${JSON.stringify(mapping)}`);
+        }
+        assert(detail.setup.mapping.inlet.name === "annulus_in" && detail.setup.mapping.solid_wall.name === "sleeve", "run setup names differ from the saved names");
+        const table = async (label) => box.getByRole("table", { name: label }).locator("tbody tr").evaluateAll((rows) =>
+          rows.map((row) => [...row.querySelectorAll("td")].map((cell) => (cell.textContent ?? "").trim())));
+        const text = (value) => Array.isArray(value) ? value.join(" ") : String(value);
+        const sourced = { "Settings this run used": detail.mesh.settings ?? detail.setup.settings, "Limits this run used": detail.mesh.limits ?? detail.setup.limits,
+          "Bands this run used": detail.setup.bands };
+        const shownTables = {};
+        for (const [label, part] of Object.entries(sourced)) {
+          const rows = await table(label);
+          const expected = Object.keys(part.values).map((name) => [name, text(part.values[name]), part.sources[name] ?? "default"]);
+          assert(JSON.stringify(rows) === JSON.stringify(expected.length ? expected : [["All defaults"]]), `${label}: ${JSON.stringify(rows)} vs ${JSON.stringify(expected)}`);
+          shownTables[label] = rows;
+        }
+        const settingsRows = Object.fromEntries(shownTables["Settings this run used"].map(([name, value, source]) => [name, `${value} (${source})`]));
+        assert(settingsRows.blocks === "24 24 24 (user)" && (!("surfaceLevel" in settingsRows) || settingsRows.surfaceLevel.endsWith("(default)")), `run settings: ${JSON.stringify(settingsRows)}`);
+        assert(shownTables["Limits this run used"].some(([name, value, source]) => name === "wall_seconds" && value === "900" && source === "user"), "wall_seconds 900 (user) missing");
+        assert(shownTables["Bands this run used"].some(([name, value, source]) => name === "volume_relative" && value === "0.02" && source === "user"), "volume_relative 0.02 (user) missing");
+        const listed = (items) => items?.length ? items.join("; ") : "empty";
+        const failed = (await box.getByText(/^Failed checks:/).innerText()).replace(/^Failed checks:\s*/, "").trim();
+        const flagged = (await box.getByText(/^Flagged, not refused:/).innerText()).replace(/^Flagged, not refused:\s*/, "").trim();
+        assert(failed === listed(detail.mesh.failed_checks), `failed checks ${failed} vs ${JSON.stringify(detail.mesh.failed_checks)}`);
+        assert(flagged === listed(detail.mesh.flagged_checks), `flagged checks ${flagged} vs ${JSON.stringify(detail.mesh.flagged_checks)}`);
+        const patchFaces = await dl("Patch faces");
+        assert(JSON.stringify(Object.fromEntries(Object.entries(detail.mesh.patch_faces).map(([k, v]) => [k, String(v)]))) === JSON.stringify(patchFaces), `patch faces ${JSON.stringify(patchFaces)}`);
+        await view("run-evidence-setup", box.locator("summary").first());
+        // Tool versions and runs, and generated files, are folded: open them with their visible summaries.
+        const toolsFold = box.locator("details", { has: page.locator("summary", { hasText: /^Tool versions and runs/ }) });
+        const toolsSummary = (await toolsFold.locator("summary").innerText()).trim();
+        assert(toolsSummary === `Tool versions and runs · ${detail.mesh.tool_runs.length} tool runs`, `tools summary ${toolsSummary}`);
+        await toolsFold.locator("summary").click();
+        const versions = await dl("Tool versions");
+        assert(Object.keys(detail.mesh.tool_versions).length > 0 && JSON.stringify(versions) === JSON.stringify(detail.mesh.tool_versions), `tool versions ${JSON.stringify(versions)} vs ${JSON.stringify(detail.mesh.tool_versions)}`);
+        const toolRuns = await dl("Tool runs");
+        for (const [i, item] of detail.mesh.tool_runs.entries()) for (const [key, value] of Object.entries(item)) {
+          if (value === null || typeof value !== "object") assert(toolRuns[`[${i}].${key}`] === (value === null ? "none" : String(value)), `tool run ${i}.${key}: ${toolRuns[`[${i}].${key}`]} vs ${value}`);
+        }
+        await view("run-evidence-tools", toolsFold.locator("summary"));
+        const filesFold = box.locator("details", { has: page.locator("summary", { hasText: /^Generated files/ }) });
+        const files = detail.mesh.files ?? {};
+        assert((await filesFold.locator("summary").innerText()).trim() === `Generated files · ${Object.keys(files).length}` && Object.keys(files).length > 0, "generated files count");
+        await filesFold.locator("summary").click();
+        const shownFiles = await box.locator("dl[aria-label='Generated files'] > div").evaluateAll((rows) =>
+          rows.map((row) => [row.querySelector("dt")?.textContent ?? "", row.querySelector("dd")?.getAttribute("title") ?? "", row.querySelector("dd")?.textContent ?? ""]));
+        assert(JSON.stringify(shownFiles.map(([path, sha]) => [path, sha])) === JSON.stringify(Object.entries(files)), "generated files differ from the run record");
+        assert(shownFiles.every(([, sha, short]) => short === sha.replace(/^sha256:/, "").slice(0, 12)), "file digests are not the record's");
+        await view("run-evidence-files", filesFold.locator("summary"));
+        return { run_id: runId, summary: summaryText, patches, settings: shownTables, failed_checks: failed, flagged_checks: flagged,
+          tool_versions: versions, tool_runs: detail.mesh.tool_runs.length, files: Object.keys(files).length };
       });
 
       await step("geometry_change_marks_setup_and_runs_stale", async () => {
@@ -485,7 +599,13 @@ try {
         const alertText = (await alert.innerText()).trim();
         const saved = await get(`${compPath()}/cfd-mesh/setup`);
         assert(saved.stale && alertText.includes(saved.stale_reason), `stale alert ${alertText} vs API ${saved.stale_reason}`);
-        assert(await runButton.isDisabled(), "Run mesh is not disabled for a stale setup");
+        const staleReason = await runBlockedBy("The saved setup is stale; map the faces again and save.");
+        // Patch names do not depend on the geometry: the stale mapping's names stay in the form.
+        const names = {};
+        for (const label of ["Inlet", "Outlet", "Enclosure wall", "Body wall"]) names[label] = await setup.getByLabel(`${label} patch name`).inputValue();
+        assert(JSON.stringify(names) === JSON.stringify({ Inlet: saved.mapping.inlet.name, Outlet: saved.mapping.outlet.name,
+          "Enclosure wall": saved.mapping.enclosure_wall.name, "Body wall": saved.mapping.solid_wall.name }) && names.Inlet === "annulus_in" && names["Body wall"] === "sleeve",
+          `patch names after the geometry change: ${JSON.stringify(names)} vs ${JSON.stringify(saved.mapping)}`);
         const runs = await meshRuns();
         const finished = runs.find((item) => item.run_id === runIds.finished);
         assert(finished.stale && finished.stale_reasons.includes("geometry_changed"), `finished run staleness: ${JSON.stringify(finished.stale_reasons)}`);
@@ -493,8 +613,9 @@ try {
         assert(shown.startsWith("Stale:") && shown.includes("the attached geometry changed after this run"), `finished run shows ${shown}`);
         const stoppedShown = (await runRow(runIds.stopped).locator("td").nth(2).innerText()).trim();
         await view("stale-setup-alert", alert);
+        await view("stale-names-kept", setup.getByLabel("Inlet patch name"));
         await view("stale-runs-and-run-mesh-disabled", runsTable);
-        return { setup_stale_reason: saved.stale_reason, alert: alertText, run_mesh_disabled: true, finished_run: shown, stopped_run: stoppedShown,
+        return { setup_stale_reason: saved.stale_reason, alert: alertText, run_mesh_reason: staleReason, patch_names: names, finished_run: shown, stopped_run: stoppedShown,
           finished_api_reasons: finished.stale_reasons };
       });
 
@@ -502,11 +623,11 @@ try {
       record.finished_at = new Date().toISOString();
       assert(record.page_errors.length === 0 && record.foreign_requests.length === 0,
         `${appearance} page errors or external requests: ${JSON.stringify({ page: record.page_errors, foreign: record.foreign_requests })}`);
-      // Expected HTTP refusals only: the two refused mesh setup saves, and the CFD stage's tube fluid-domain read, which
+      // Expected HTTP refusals only: the one server-refused mesh setup save (the missing roles never leave the form), and the CFD stage's tube fluid-domain read, which
       // refuses a non-pipe component (spec 216 path, not this slice). Each logs one "Failed to load resource" console line.
       const allowed = (line) => /^422 PUT .*\/cfd-mesh\/setup$/.test(line) || /^409 GET .*\/fluid-domain$/.test(line);
       const refusedSaves = record.error_responses.filter((line) => line.startsWith("422 PUT")).length;
-      assert(refusedSaves === 2 && record.error_responses.every(allowed), `${appearance} unexpected HTTP errors: ${JSON.stringify(record.error_responses)}`);
+      assert(refusedSaves === 1 && record.error_responses.every(allowed), `${appearance} unexpected HTTP errors: ${JSON.stringify(record.error_responses)}`);
       assert(record.console_errors.length === record.error_responses.length && record.console_errors.every((text) => text.startsWith("Failed to load resource")),
         `${appearance} console errors beyond the expected refusals: ${JSON.stringify(record.console_errors)}`);
     } finally {
