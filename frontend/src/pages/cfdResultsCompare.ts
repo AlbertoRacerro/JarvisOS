@@ -2,7 +2,9 @@
 // Pure helpers so the selection rules are tested without rendering.
 import type { NodeBadge } from "../components/design/designNodeStatus";
 
-type RunLike = Readonly<{ run_id: string; state: string; queued_at: string; finished_at?: string; quality?: { label: string; reasons: readonly string[]; checks?: readonly { id: string; status: string }[] } }>;
+type CoverageLike = Readonly<{ state: string; reason: string | null; scope: { physics: { regime: string } } | null;
+  entries: readonly { category: string; label: string; status: string }[] }>;
+type RunLike = Readonly<{ run_id: string; state: string; queued_at: string; finished_at?: string; quality?: { label: string; reasons: readonly string[]; checks?: readonly { id: string; status: string }[]; coverage?: CoverageLike } }>;
 
 const ACTIVE = new Set(["queued", "running", "stopping"]);
 const FAILED = new Set(["failed", "refused", "interrupted"]);
@@ -18,14 +20,35 @@ export function notConverged(run: RunLike): boolean {
   return run.state === "finished" && Boolean(run.quality?.checks?.some((c) => c.id === "residual_convergence" && c.status === "fail"));
 }
 
+/**
+ * Spec 470: the persistent physical-scope label of a run's values, or `null` when the server sent no coverage.
+ * A known scope names the narrow study and what it leaves out; an unknown one says why it cannot be stated.
+ */
+export function coverageLabel(run: RunLike): string | null {
+  const coverage = run.quality?.coverage;
+  if (!coverage) return null;
+  if (coverage.state !== "known" || !coverage.scope) return `Coverage unknown: ${coverage.reason ?? "no reason recorded"}`;
+  const regime = coverage.scope.physics.regime === "laminar" ? "laminar" : "turbulent";
+  const skipped = coverage.entries.filter((entry) => entry.category === "unmodelled_physics" && entry.status === "skipped").map((entry) => entry.label);
+  return `Scope: one straight smooth tube bore, single-phase steady incompressible ${regime} flow`
+    + (skipped.length ? ` · not modelled: ${skipped.join(", ")}` : "") + " · rest of the component not covered";
+}
+
+/** Numerical convergence and physical coverage, as two separate statements. */
+function coverageWord(run: RunLike): string {
+  const coverage = run.quality?.coverage;
+  return !coverage ? "" : coverage.state === "known" ? " · scope: smooth tube bore only" : " · coverage unknown";
+}
+
 /** One status word per run; the raw state stays in the tooltip. */
 export function runBadge(run: RunLike): NodeBadge {
   if (run.state === "finished") {
     const quality = run.quality;
-    if (quality?.label === "not_usable") return { state: "failed", detail: `Finished · ${quality.reasons[0] ?? "not reliable"}` };
-    if (quality?.label === "usable_with_warnings") return { state: "ready", detail: "Finished · converged · mesh independence not studied" };
-    if (quality?.label === "usable") return { state: "ready", detail: "Finished · converged" };
-    return { state: "ready", detail: "Finished" };
+    const converged = quality?.checks?.some((c) => c.id === "residual_convergence" && c.status === "pass") ? " · converged" : "";
+    if (quality?.label === "not_usable") return { state: "failed", detail: `Finished · ${quality.reasons[0] ?? "not reliable"}${coverageWord(run)}` };
+    if (quality?.label === "usable_with_warnings") return { state: "ready", detail: `Finished · converged · mesh independence not studied${coverageWord(run)}` };
+    if (quality?.label === "usable") return { state: "ready", detail: `Finished · converged${coverageWord(run)}` };
+    return { state: "ready", detail: `Finished${quality?.coverage ? converged : ""}${coverageWord(run)}` };
   }
   if (ACTIVE.has(run.state)) return { state: "running", detail: run.state };
   if (FAILED.has(run.state)) return { state: "failed", detail: run.state };

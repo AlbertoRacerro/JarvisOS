@@ -62,11 +62,28 @@ assert.equal(compare.notConverged(residual("fail")), true, "a failed residual ch
 assert.equal(compare.notConverged(residual("pass")), false, "a converged but unmeasured run is not called unconverged");
 assert.equal(compare.notConverged({ ...residual("fail"), state: "failed" }), false, "only finished runs");
 
+// ---- Spec 470: physical coverage next to the values, separate from convergence ----
+const known = { state: "known", reason: null, basis: "verified", scope: { physics: { regime: "laminar" } },
+  entries: [{ category: "unmodelled_physics", label: "heat transfer", status: "skipped" }, { category: "solved_domain", label: "solved domain", status: "covered" }] };
+const covered = (label, coverage, checks = [{ id: "residual_convergence", status: "pass" }]) => ({ ...runs[0], quality: { label, reasons: [], checks, coverage } });
+assert.equal(compare.coverageLabel(covered("usable_with_warnings", known)),
+  "Scope: one straight smooth tube bore, single-phase steady incompressible laminar flow · not modelled: heat transfer · rest of the component not covered");
+assert.equal(compare.coverageLabel(covered("unchecked", { ...known, state: "unknown", scope: null, reason: "the saved contract is not valid JSON" })),
+  "Coverage unknown: the saved contract is not valid JSON");
+assert.equal(compare.coverageLabel(runs[0]), null, "no coverage sent, no invented label");
+assert.deepEqual(compare.runBadge(covered("usable_with_warnings", known)),
+  { state: "ready", detail: "Finished · converged · mesh independence not studied · scope: smooth tube bore only" });
+assert.deepEqual(compare.runBadge(covered("unchecked", { ...known, state: "unknown", scope: null, reason: "x" })),
+  { state: "ready", detail: "Finished · converged · coverage unknown" }, "converged residuals and unknown coverage are two statements");
+
 // ---- Wiring on the page ----
 const page = read("src/pages/DesignProject.tsx");
 const blocks = read("src/pages/CfdResultsCompare.tsx");
 const slice = read("src/pages/CfdFieldSlicePanel.tsx");
 assert.ok(blocks.includes("{notConverged(run) ? <p>Not converged: values are a last iterate</p>"), "a finished run that missed its residual target says its values are a last iterate");
+assert.ok(blocks.includes('{scope ? <p role="note" className="design-project__result-scope">{scope}</p> : null}'), "every compared block carries its scope label");
+assert.ok(blocks.includes("run={run} scope={scope} />") && read("src/pages/CfdField3dPanel.tsx").includes("{scope ? ` ${scope}.` : null}"), "the 3D probe readout repeats the scope");
+assert.ok(read("src/pages/CfdRunsPanel.tsx").includes('<details aria-label="Physical coverage" open>'), "run detail shows the full coverage manifest");
 assert.ok(page.includes("<CfdResultBlocks") && page.includes("<CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />"), "Results shows the blocks and the picker");
 assert.ok(page.includes('node: stage === "CFD" ? "Results" : "Parameters"'), "selecting a component on CFD opens Results");
 assert.ok(/<summary>Study templates<\/summary>\s*<StudyTemplatesPanel/.test(page), "study templates are folded under the comparison");

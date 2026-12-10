@@ -87,7 +87,7 @@ try {
   const browser = await chromium.launch({ headless: true });
   summary.browser = `chromium ${browser.version()}`;
   for (const appearance of appearances) {
-    const record = { screenshots: [], console_errors: [], page_errors: [], steps: [], runs: {}, started_at: new Date().toISOString() };
+    const record = { screenshots: [], console_errors: [], page_errors: [], error_responses: [], steps: [], runs: {}, started_at: new Date().toISOString() };
     summary.appearances[appearance] = record;
     // Seed through the public Process draft owner: one Plant draft with a PBR unit carrying the 10 mm / 0.3 m tube.
     const project = await api("/workspaces", { method: "POST", body: JSON.stringify({ name: `216 CFD proof ${appearance}`, slug: `cfd-216-${appearance}-${Date.now()}` }) });
@@ -110,6 +110,7 @@ try {
     page.setDefaultTimeout(15_000);
     page.on("console", (message) => { if (message.type() === "error") record.console_errors.push(message.text()); });
     page.on("pageerror", (error) => record.page_errors.push(String(error)));
+    page.on("response", (response) => { if (response.status() >= 400) record.error_responses.push(`${response.status()} ${response.request().method()} ${response.url().replace(base, "")}`); });
     page.on("request", (request) => { if (!request.url().startsWith(base) && !request.url().startsWith("data:") && !request.url().startsWith("blob:")) record.foreign_requests = [...(record.foreign_requests ?? []), request.url()]; });
     const shot = async (name, locator) => {
       const file = join(evidence, `${appearance}-${String(record.screenshots.length + 1).padStart(2, "0")}-${name}.png`);
@@ -196,6 +197,13 @@ try {
       assert(template, `Run settings shows no template digest: ${text.slice(0, 300)}`);
       if (templateSeen.has(runId)) assert(templateSeen.get(runId) === template, `run ${runId.slice(0, 8)} template changed from ${templateSeen.get(runId)} to ${template}`);
       else templateSeen.set(runId, template);
+      // Spec 470: run detail lists the physical coverage manifest, apart from numerical convergence.
+      const coverage = page.locator("details[aria-label='Physical coverage']");
+      await coverage.waitFor();
+      const coverageText = await coverage.innerText();
+      assert(coverageText.includes("Physical coverage: narrow smooth-tube study") && coverageText.includes("wider component · unknown")
+        && coverageText.includes("heat transfer · skipped") && coverageText.includes("Numerical convergence is a separate check"),
+        `run ${runId.slice(0, 8)} coverage manifest incomplete: ${coverageText.slice(0, 400)}`);
       return { run_id: runId.slice(0, 8), mesh_level: Number(meshLevel), max_iterations: Number(maxIterations), template };
     };
 
@@ -311,6 +319,14 @@ try {
         await slice.getByRole("img", { name: /Pressure on the axial section/ }).waitFor({ timeout: 60_000 });
         await slice.getByText(/2D axial · t = .* cells/).waitFor();
         const pText = await slice.innerText();
+        // Spec 470: the result block carries its persistent physical-scope label next to the values.
+        const scope = page.locator(".design-project__result-scope").first();
+        await scope.waitFor({ state: "visible" });
+        const scopeText = (await scope.innerText()).trim();
+        assert(scopeText.startsWith("Scope: one straight smooth tube bore, single-phase steady incompressible laminar flow")
+          && scopeText.includes("not modelled: heat transfer") && scopeText.endsWith("rest of the component not covered"),
+          `result block scope label missing or wrong: ${scopeText}`);
+        await shot("fields-scope-label", page.locator(".design-project__result").first());
         assert(/Measured ΔP\/L\s+\S+ Pa\/m/.test(pText) && /Wall shear τ\s*w\s+\S+ Pa/.test(pText),
           `viewport lacks run measurements: ${pText.slice(0, 300)}`);
         await shot("fields-pressure"); await shot("fields-pressure-viewport", page.getByRole("region", { name: "Component viewport" }));
@@ -328,7 +344,8 @@ try {
         const badge = row.locator(".status-word");
         await badge.waitFor({ state: "visible" });
         assert((await badge.innerText()).trim().endsWith(converged ? "Ready" : "Failed"), "unexpected visible run quality badge");
-        assert(await badge.getAttribute("title") === (converged ? "Finished · converged · mesh independence not studied" : `Finished · ${run.quality.reasons[0] ?? "not reliable"}`),
+        assert(run.quality.coverage?.state === "known", `finished run coverage is not known: ${JSON.stringify(run.quality.coverage)}`);
+        assert(await badge.getAttribute("title") === (converged ? "Finished · converged · mesh independence not studied · scope: smooth tube bore only" : `Finished · ${run.quality.reasons[0] ?? "not reliable"} · scope: smooth tube bore only`),
           "run quality badge detail does not match API quality");
         return { run_id: ids["100/1"], slice_text: pText.slice(-260), dp_per_l_pa_m_from_api: run.measurement.pressure_gradient_pa_m };
       });
@@ -400,8 +417,13 @@ try {
     record.final_pin_in_process_draft = await api(`/workspaces/${project.id}/process/drafts/${created.draft_id}`).then((d) => JSON.stringify(d).match(/"hydraulics_model":\{[^}]*\}/)?.[0] ?? null).catch((e) => String(e));
     record.run_states = (await apiRuns()).map((r) => ({ run_id: r.run_id.slice(0, 8), state: r.state, re: r.measurement?.reynolds, mesh_level: r.measurement?.mesh_level, dp_per_l_pa_m: r.measurement?.pressure_gradient_pa_m }));
     record.finished_at = new Date().toISOString();
-    assert(record.console_errors.length === 0 && record.page_errors.length === 0 && !record.foreign_requests?.length,
-      `${appearance} browser errors or external requests: ${JSON.stringify({ console: record.console_errors, page: record.page_errors, foreign: record.foreign_requests })}`);
+    // Expected HTTP refusals only: the Design Mesh node (spec 478) reads the face catalogue, which refuses a single tube that is
+    // not a two-part candidate. Each logs one "Failed to load resource" console line; anything else fails the walk.
+    const allowed = (line) => /^409 GET .*\/cfd-mesh\/faces$/.test(line);
+    assert(record.page_errors.length === 0 && !record.foreign_requests?.length && record.error_responses.every(allowed),
+      `${appearance} page errors, external requests or unexpected HTTP errors: ${JSON.stringify({ page: record.page_errors, foreign: record.foreign_requests, http: record.error_responses })}`);
+    assert(record.console_errors.length === record.error_responses.length && record.console_errors.every((text) => text.startsWith("Failed to load resource")),
+      `${appearance} console errors beyond the expected refusals: ${JSON.stringify(record.console_errors)}`);
     await context.close();
   }
   await browser.close();

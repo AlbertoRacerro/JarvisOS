@@ -1,6 +1,6 @@
 # 470 — Result validity manifest, CFD first slice
 
-Status: ready
+Status: merged
 Depends on: none
 
 ## Goal

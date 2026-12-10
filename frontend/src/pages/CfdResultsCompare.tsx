@@ -7,7 +7,7 @@ import type { NodeBadge } from "../components/design/designNodeStatus";
 import { regimeLabel, runLabel, shortWhen } from "../components/design/designText";
 import CfdFieldSlicePanel from "./CfdFieldSlicePanel";
 import CfdField3dPanel from "./CfdField3dPanel";
-import { comparedRuns, newestFirst, notConverged, runBadge, toggleCompared } from "./cfdResultsCompare";
+import { comparedRuns, coverageLabel, newestFirst, notConverged, runBadge, toggleCompared } from "./cfdResultsCompare";
 
 /** `null` while the runs are read; `unavailable` when the read failed. */
 export type CfdRunsRead = CfdRun[] | null | "unavailable";
@@ -55,13 +55,14 @@ export function CfdResultBlocks({ projectId, versionId, componentId, runs, chose
     </div>;
   }
   return <div className="design-project__results">
-    {shown.map((run, index) => { const status = runBadge(run); return <article key={run.run_id} className="design-project__result" aria-label={runLabel(run)}>
+    {shown.map((run, index) => { const status = runBadge(run); const scope = coverageLabel(run); return <article key={run.run_id} className="design-project__result" aria-label={runLabel(run)}>
       <div className="design-project__result-head">
         <h3 title={run.run_id}>{study(run)}</h3><span>{inputs(run)}</span><DesignStatus state={status.state} title={status.detail} />
       </div>
+      {scope ? <p role="note" className="design-project__result-scope">{scope}</p> : null}
       {notConverged(run) ? <p>Not converged: values are a last iterate</p> : null}
       <CfdFieldSlicePanel projectId={projectId} versionId={versionId} componentId={componentId} run={run} primary={index === 0} onFieldState={index === 0 ? onFieldState : undefined} />
-      {run.state === "finished" ? <CfdField3dPanel projectId={projectId} versionId={versionId} componentId={componentId} run={run} /> : null}
+      {run.state === "finished" ? <CfdField3dPanel projectId={projectId} versionId={versionId} componentId={componentId} run={run} scope={scope} /> : null}
     </article>; })}
   </div>;
 }

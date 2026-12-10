@@ -6,13 +6,14 @@ import { getComponentCfdRunFields3d, type CfdField3d, type CfdRun } from "../api
 import { colorFor, legendGradient } from "./cfdFieldSlice";
 import { radialStretch, reflectedSample, transforms, validField3d } from "./cfdField3d";
 
-type Props = { projectId: string; versionId: string; componentId: string; run: CfdRun };
+/** `scope` is the run's physical-scope label (spec 470); every probe readout repeats it. */
+type Props = { projectId: string; versionId: string; componentId: string; run: CfdRun; scope?: string | null };
 type Field = "p" | "Umag";
 type Probe = ReturnType<typeof reflectedSample> & { surface: string; units: string; field: Field; sourceIndex: number };
 const fmt = (value: number) => value.toPrecision(4);
 
 /** Solver surfaces in the case frame. A reflected copy is a view of the computed source, never a solver result. */
-export default function CfdField3dPanel({ projectId, versionId, componentId, run }: Props) {
+export default function CfdField3dPanel({ projectId, versionId, componentId, run, scope = null }: Props) {
   const [payload, setPayload] = useState<CfdField3d | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [field, setField] = useState<Field>("p");
@@ -142,6 +143,7 @@ export default function CfdField3dPanel({ projectId, versionId, componentId, run
         U = ({probe.U.map(fmt).join(", ")}) m/s at ({probe.position.map(fmt).join(", ")}) m.
         {probe.planes.length ? ` Reconstructed via ${probe.planes.join(" then ")}; computed source point ${probe.sourceIndex + 1} at (${probe.source.map(fmt).join(", ")}) m.`
           : ` Computed vertex ${probe.sourceIndex + 1}.`}
+        {scope ? ` ${scope}.` : null}
       </> : ready ? "Click a surface to probe its nearest vertex." : "Preparing 3D field…"}</p>
       </figcaption></figure> : null}
   </section>;

@@ -207,6 +207,17 @@ export type CfdRun = {
 export type CfdRunQuality = {
   label: "usable" | "usable_with_warnings" | "unchecked" | "not_usable"; reasons: string[];
   checks: { id: string; status: "pass" | "fail" | "not_evaluated"; detail: string }[];
+  /** Spec 470: what the run's saved contract covers physically; separate from numerical convergence. */
+  coverage?: CfdRunCoverage;
+};
+export type CfdCoverageEntry = {
+  id: string; category: string; label: string; state: "known" | "unknown";
+  status: "covered" | "skipped" | "missing" | "out_of_range" | "none"; detail: string; source: string; affected_outputs: string[];
+};
+export type CfdRunCoverage = {
+  state: "known" | "unknown"; reason: string | null; basis: string;
+  scope: { domain: { kind: string; inner_diameter_m: number; length_m: number }; physics: { regime: string } } | null;
+  entries: CfdCoverageEntry[];
 };
 export type CfdRunMeasurement =
   | { status: "measured"; reason?: null; regime?: string; pressure_gradient_pa_m: number | null; wall_shear_pa?: number | null;
