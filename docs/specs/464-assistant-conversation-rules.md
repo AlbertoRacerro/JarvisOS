@@ -122,6 +122,70 @@ Out of scope (binding non-goals):
      each reply starts with `Answer:`, has no `Understood:` and no "from the project:".
    Any failed check is reported as failed in the PR; the rules are revised once and re-run, never relabelled.
 
+## Amendment: chat authority (directive 533c, Lane A item 3)
+
+Added 2026-12-10, checked at `3966ff92`. It is the second slice of this spec, after the conversation rules above.
+
+**Problem.** `backend/app/modules/ai/context_builder.py::THREAD_AUTHORITY_INSTRUCTIONS` tells the model that "chat
+cannot execute solvers, edit process models, or change project state" and "cannot mutate files, databases, or run
+solvers directly". The same chat is granted `jarvis_process_act`, `jarvis_bluecad_act`, `jarvis_studio_act`,
+`jarvis_versions_act` (`agents/hermes/broker_mcp.py`, served by `workspace_actions/service.py::submit`) and
+`jarvis_python`. So the prompt contradicts the tools.
+
+**Rule decided by the maintainer:**
+- Chat changes project state only through the act tools.
+- Every change is recorded and undoable.
+- Chat never touches files or databases directly.
+
+**Code facts (checked):**
+- Every act tool call becomes a stored `ActionOutcome` (`workspace_actions/models.py`) with a state (`applied`,
+  `proposed`, `refused`, `stale`, `dismissed`, `undone`) and `undo_available`.
+- `workspace_actions/service.py::undo` reverts an applied outcome only when `undo_available` is true.
+- Two applied paths set `undo_available = False`:
+  - the study-template apply (`_apply_study_template`, summary "no undo for study templates");
+  - the Studio proposal apply (`studio.apply_proposal` in `service.py`).
+- `bluecad_actions.py` returns a `proposed` outcome for relay-origin requests (tier `confirm`) and an undoable
+  `applied` one otherwise.
+- `jarvis_python` is described as a calculation tool.
+
+**Not checked:** whether the Hermes route carries `THREAD_AUTHORITY_INSTRUCTIONS` at all. The supervisor replaces the
+worker's system message with `compact_system_prompt`, and the only `worker_shim.py` mirror of that text is
+`PRESENTATION_INSTRUCTIONS` (the formula sentence). The implementer traces both chat routes first and states the result
+in the PR.
+
+**Scope of this slice:**
+1. Rewrite the write-authority sentences of `THREAD_AUTHORITY_INSTRUCTIONS` and keep the read-only-tools part. In
+   substance, the new text says:
+   - you may change project state only by calling the act tools;
+   - each call is recorded, and its result says whether it was applied, proposed for the user to apply, refused or
+     stale, and whether it can be undone;
+   - report exactly that state, and never claim a change the tool did not report as applied;
+   - never write files or databases by any other path, including `jarvis_python`, which is for calculations;
+   - solvers run only through the act tools that start them.
+
+   If the Hermes route does not receive this text, the same sentences go into the prompt that route does receive, as one
+   shared constant, so the two routes cannot drift.
+2. Close the two undo gaps so that every applied change is undoable:
+   - A study-template apply records the component revision it replaced. Undo restores that revision through the Design
+     component's existing expected-revision write, and refuses as `stale` when the component has changed since.
+   - A Studio proposal apply is undone by the Studio owner's existing retire or archive path for the created model spec.
+     If no such path exists, the implementer adds the smallest owner-side retire that hides the spec from new use and
+     keeps its history.
+
+   Neither undo deletes history.
+
+**Out of scope:** new act tools; changes to which tools chat is granted; frontend changes beyond the existing Undo
+control, which already shows when `undo_available` is true.
+
+**Acceptance (slice 2):**
+- A1. Offline: the authority text names the act tools as the only write path and contains no sentence saying chat
+  cannot change project state. On every chat route the model receives it (test per route).
+- A2. Offline: after applying a study template, undo restores the earlier component revision; it refuses as `stale`
+  after a later edit. After applying a Studio proposal, undo retires the created spec. No applied path in
+  `workspace_actions` sets `undo_available = False`, except an outcome already undone (test enumerating the paths).
+- A3. Live, on a temporary data-root copy and `JARVISOS_PROOF_PORT`: one chat turn that applies a change through an act
+  tool and then undoes it from the visible Undo control. The transcript and the screenshots are attached.
+
 ## Required tests
 
 - Prompt order, role restriction and light-turn byte identity (criterion 1) in `test_final_prompt_layer_427.py`.
