@@ -135,6 +135,8 @@
 .design-project__table { width: 100%; border-collapse: collapse; margin: .5rem 0; font-variant-numeric: tabular-nums; }
 .design-project__table :is(th, td) { padding: .25rem .4rem; border-bottom: 1px solid var(--color-border-default); text-align: left; }
 .design-project__table th { font-weight: 600; color: var(--color-text-secondary); }
+/* Spec 478: face rows a mesh setup refusal names. */
+.design-project__table tr.is-refused { background: var(--color-status-danger-bg); }
 .design-project__viewport-empty { display: grid; place-items: center; gap: .4rem; min-height: 18rem; border: 1px dashed var(--color-border-default); border-radius: .6rem; background: var(--color-bg-surface-raised); }
 /* Spec 230: Inspector controls never overflow the column. */
 .design-project__inspector { min-width: 0; overflow-wrap: anywhere; }

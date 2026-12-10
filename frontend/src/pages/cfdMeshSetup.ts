@@ -1,5 +1,5 @@
 // Spec 478: the Mesh node's editable setup. Pure helpers so the form maps one-to-one to the saved setup.
-import type { MeshFaces, MeshRole, MeshSchema, MeshSetup, Sourced } from "../api/designProject";
+import type { CfdRunEvent, CfdRunEvents, MeshFaces, MeshRole, MeshRun, MeshSchema, MeshSetup, Sourced } from "../api/designProject";
 
 export const MESH_ROLES: readonly MeshRole[] = ["inlet", "outlet", "enclosure_wall", "solid_wall"];
 export const ROLE_LABELS: Record<MeshRole, string> = {
@@ -38,7 +38,8 @@ export function draftFrom(faces: MeshFaces, schema: MeshSchema, saved: MeshSetup
     for (const face of solid.faces) roles[face.id] = solid.part_id === solidId ? "solid_wall" : "enclosure_wall";
   }
   if (usable) for (const role of MESH_ROLES) for (const id of usable.mapping[role].faces) roles[id] = role;
-  const names = Object.fromEntries(MESH_ROLES.map((role) => [role, usable?.mapping[role].name
+  // Names do not depend on the geometry, so a stale mapping still keeps them.
+  const names = Object.fromEntries(MESH_ROLES.map((role) => [role, saved?.mapping[role]?.name
     ?? { inlet: "inlet", outlet: "outlet", enclosure_wall: "walls", solid_wall: "body" }[role]])) as Record<MeshRole, string>;
   return {
     enclosureId, solidId, roles, names,
@@ -71,7 +72,7 @@ const sourcedPayload = (draft: Record<string, DraftValue>, kind: (name: string) 
 export function setupPayload(draft: MeshDraft, faces: MeshFaces, schema: MeshSchema) {
   const role = (target: MeshRole) => ({
     name: draft.names[target].trim(),
-    faces: Object.entries(draft.roles).filter(([, value]) => value === target).map(([id]) => id),
+    faces: Object.entries(draft.roles).filter(([, value]) => value === target).map(([id]) => id).sort(),
   });
   const point = draft.location.text.trim();
   return {
@@ -103,3 +104,91 @@ export const STALE_REASON_TEXT: Record<string, string> = {
   geometry_changed: "the attached geometry changed after this run",
   geometry_unreadable: "the attached geometry cannot be read now",
 };
+
+/** The short face id the face table shows; refusals use the same one. */
+export const faceLabel = (id: string) => id.slice(0, 12);
+
+export const PATCH_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+/** What the server would refuse before parsing the body: a role without faces or a patch name OpenFOAM cannot use. */
+export function draftProblems(draft: MeshDraft): { role: MeshRole; text: string }[] {
+  const problems: { role: MeshRole; text: string }[] = [];
+  for (const role of MESH_ROLES) {
+    const name = draft.names[role].trim();
+    if (!PATCH_NAME.test(name)) problems.push({ role, text: `${ROLE_LABELS[role]} patch name ${name ? `"${name}" ` : ""}must start with a letter and use only letters, digits and _.` });
+    if (!Object.values(draft.roles).includes(role)) problems.push({ role, text: role === "solid_wall"
+      ? `${ROLE_LABELS[role]} has no faces: the body needs at least one face.`
+      : `${ROLE_LABELS[role]} has no faces: set at least one enclosure face to ${ROLE_LABELS[role]}.` });
+  }
+  return problems;
+}
+
+/** A refusal's text as the server wrote it, plus the role, setting and faces it names so the form can mark them. */
+export type Refusal = { text: string; code?: string; field?: string; faces: string[]; roles: MeshRole[] };
+export function refusalOf(cause: unknown, fallback: string): Refusal {
+  const detail = cause && typeof cause === "object" && "detail" in cause ? (cause as { detail: unknown }).detail : undefined;
+  if (Array.isArray(detail)) {  // FastAPI request validation: [{loc: ["body", "mapping", "inlet", "faces"], msg}]
+    const roles: MeshRole[] = [];
+    const lines = detail.map((item: { loc?: unknown[]; msg?: string }) => {
+      const loc = (item?.loc ?? []).filter((part) => part !== "body").map(String);
+      const role = loc[0] === "mapping" ? MESH_ROLES.find((name) => name === loc[1]) : undefined;
+      if (role && !roles.includes(role)) roles.push(role);
+      const where = role ? `${ROLE_LABELS[role]} ${loc.slice(2).join(" ") || "patch"}` : loc.join(".");
+      return `${where ? `${where}: ` : ""}${item?.msg ?? "invalid"}`;
+    });
+    return { text: lines.join("; ") || fallback, faces: [], roles };
+  }
+  if (detail && typeof detail === "object") {
+    const item = detail as { code?: string; message?: string; field?: string | null; identities?: string[] };
+    const faces = item.identities ?? [];
+    const where = item.field ? ` (${item.field})` : faces.length ? ` (${faces.map(faceLabel).join(", ")})` : "";
+    return { text: `${item.message ?? item.code ?? fallback}${where}`, code: item.code, field: item.field ?? undefined, faces, roles: [] };
+  }
+  if (typeof detail === "string") return { text: detail, faces: [], roles: [] };
+  return { text: cause instanceof Error ? cause.message : fallback, faces: [], roles: [] };
+}
+
+const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
+  : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, canonical(item)]))
+  : value;
+/** Whether saving the draft would send something other than what the saved setup holds. */
+export function draftDiffers(draft: MeshDraft, savedDraft: MeshDraft, faces: MeshFaces, schema: MeshSchema): boolean {
+  const body = (value: MeshDraft) => JSON.stringify(canonical(setupPayload(value, faces, schema)));
+  return body(draft) !== body(savedDraft);
+}
+
+/** Why Run mesh is unavailable, or null when it runs the saved setup. */
+export function runBlocked(saved: MeshSetup | null, dirty: boolean, live: boolean): string | null {
+  if (!saved) return "Save a mesh setup first.";
+  if (saved.stale) return "The saved setup is stale; map the faces again and save.";
+  if (dirty) return "Unsaved changes: Run mesh runs the saved setup, so save or undo the edits first.";
+  if (live) return "A mesh run is already running.";
+  return null;
+}
+
+export const eventLine = (event: CfdRunEvent) => event.kind === "log" ? `${event.stream}: ${event.line}` : `iteration ${event.iteration}`;
+/** Read every event after the cursor, page by page, until a page comes back empty. */
+export async function readEvents(read: (cursor: number) => Promise<CfdRunEvents>, cursor: number, maxPages = 60) {
+  const lines: string[] = [];
+  for (let page = 0; page < maxPages; page += 1) {
+    const result = await read(cursor);
+    if (!result.events.length) return { lines, cursor, live: result.live, complete: true };
+    lines.push(...result.events.map(eventLine)); cursor = result.cursor;
+  }
+  return { lines, cursor, live: true, complete: false };
+}
+/** The notice a log needs when the run stopped recording events. */
+export const logNotice = (run: Pick<MeshRun, "events_truncated"> | undefined) => run?.events_truncated
+  ? "The run wrote more output than the event log keeps, so this log ends early; each tool's full log is in the case directory (listed under Tool runs)." : null;
+
+/** Nested evidence as [key, text] rows: objects flatten to dotted keys, lists of plain values join. */
+export function flatRows(value: unknown, prefix = ""): [string, string][] {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const rows = Object.entries(value).flatMap(([key, item]) => flatRows(item, prefix ? `${prefix}.${key}` : key));
+    return rows.length || !prefix ? rows : [[prefix, "none"]];
+  }
+  if (Array.isArray(value) && value.some((item) => item && typeof item === "object")) {
+    return value.flatMap((item, index) => flatRows(item, `${prefix}[${index}]`));
+  }
+  return [[prefix, value === null || value === undefined ? "none" : Array.isArray(value) ? (value.length ? value.join(", ") : "none") : String(value)]];
+}

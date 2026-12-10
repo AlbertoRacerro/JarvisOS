@@ -256,7 +256,7 @@ export const stopComponentCfdRun = (projectId: string, versionId: string, compon
 /** Spec 478: the Mesh node's setup and mesh runs; refusals keep the field or faces they name. */
 export type MeshRole = "inlet" | "outlet" | "enclosure_wall" | "solid_wall";
 export type MeshFace = { id: string; type: string; area: number; center: number[] };
-export type MeshFaces = { candidate_digest: string; solids: { part_id: string; units: string; faces: MeshFace[] }[] };
+export type MeshFaces = { candidate_digest: string; solids: { part_id: string; units: string; units_provenance?: string; faces: MeshFace[] }[] };
 export type MeshSettingField = { dictionary: string; default: unknown; unit: string; kind: string; domain: string };
 export type MeshLimitField = { default: number | null; minimum: number | null; maximum: number | null; unit: string; integer: boolean };
 export type MeshSchema = {
@@ -271,20 +271,15 @@ export type MeshSetup = {
   settings: Sourced & { disabled_checks?: string[] }; limits: Sourced & { warnings?: string[] }; bands: Sourced;
   location: { point: number[] | null; source: string };
   candidate_digest: string; setup_digest: string; updated_at: string; source: string; stale: boolean; stale_reason: string | null;
-  effective?: { settings: Record<string, unknown>; limits: Record<string, unknown>; bands: Record<string, number> };
+  effective?: { settings: Record<string, unknown>; limits: Record<string, unknown>; host_ceilings?: Record<string, unknown>; bands: Record<string, number> };
+  region?: { fluid_volume_m3: number; clearance_m: number; tolerance_m: number; kernel_version: string };
 };
 
-/** A refusal's readable text, with the field or faces it names. */
-export function meshRefusalText(detail: unknown): string {
-  if (typeof detail === "string") return detail;
-  if (!detail || typeof detail !== "object") return "The mesh setup was refused.";
-  const item = detail as { code?: string; message?: string; field?: string; identities?: string[] };
-  const where = item.field ? ` (${item.field})` : item.identities?.length ? ` (faces: ${item.identities.join(", ")})` : "";
-  return `${item.message ?? item.code ?? "Refused"}${where}`;
-}
-
+/** A refusal keeps the server's detail as sent: `{code, message, field | identities}` or FastAPI's list of `{loc, msg}`. */
 export class MeshRefusal extends Error {
-  constructor(readonly detail: unknown, status: number) { super(meshRefusalText(detail) || `Request failed with ${status}`); this.name = "MeshRefusal"; }
+  constructor(readonly detail: unknown, readonly status: number) {
+    super(typeof detail === "string" ? detail : `Request failed with ${status}`); this.name = "MeshRefusal";
+  }
 }
 async function meshRequest<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, { method, headers: body === undefined ? undefined : { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -304,12 +299,22 @@ export const setComponentMeshSetup = (projectId: string, versionId: string, comp
 export type MeshRun = {
   run_id: string; kind: "mesh"; state: CfdRunState; live: boolean; queued_at: string; started_at?: string; finished_at?: string;
   message?: string; refused_at?: string; source: string; setup_digest: string; candidate_digest: string;
-  stale: boolean; stale_reasons: string[]; events_truncated?: boolean;
+  stale: boolean; stale_reasons: string[]; events?: number; events_truncated?: boolean;
   mesh?: { status: string; reasons: string[]; cells?: number | null; patch_faces?: Record<string, number>; tools_run?: string[];
-    coverage?: Record<string, unknown>; location?: { point: number[]; origin: string } | null };
+    settings?: Sourced & { disabled_checks?: string[] }; limits?: Sourced & { ceilings?: Record<string, unknown>; warnings?: string[] };
+    limit?: Record<string, unknown> | null; tool_versions?: Record<string, string>; files?: Record<string, string>;
+    failed_checks?: string[]; flagged_checks?: string[]; tool_runs?: Record<string, unknown>[];
+    coverage?: Record<string, unknown>; location?: Record<string, unknown> | null };
+};
+/** One mesh run with the exact setup it was started from (`setup.json` as pinned; null when unreadable). */
+export type MeshRunDetail = MeshRun & {
+  setup: { mapping: MeshSetup["mapping"]; settings: MeshSetup["settings"]; limits: MeshSetup["limits"]; bands: Sourced;
+    location: MeshSetup["location"] } | null;
 };
 export const listComponentMeshRuns = (projectId: string, versionId: string, componentId: string) =>
   meshRequest<MeshRun[]>(`${componentPath(projectId, versionId, componentId)}/cfd-mesh-runs`);
+export const getComponentMeshRun = (projectId: string, versionId: string, componentId: string, runId: string) =>
+  meshRequest<MeshRunDetail>(`${componentPath(projectId, versionId, componentId)}/cfd-mesh-runs/${encodeURIComponent(runId)}`);
 export const startComponentMeshRun = (projectId: string, versionId: string, componentId: string) =>
   meshRequest<MeshRun>(`${componentPath(projectId, versionId, componentId)}/cfd-mesh-runs`, "POST");
 
