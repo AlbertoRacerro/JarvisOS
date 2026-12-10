@@ -166,7 +166,7 @@ export function runBlocked(saved: MeshSetup | null, dirty: boolean, live: boolea
   return null;
 }
 
-export const eventLine = (event: CfdRunEvent) => event.kind === "log" ? `${event.stream}: ${event.line}` : `iteration ${event.iteration}`;
+export const eventLine = (event: CfdRunEvent) => event.kind === "log" ? `${event.stream}: ${event.line.replace(/\r?\n$/, "")}` : `iteration ${event.iteration}`;
 /** Read every event after the cursor, page by page, until a page comes back empty. */
 export async function readEvents(read: (cursor: number) => Promise<CfdRunEvents>, cursor: number, maxPages = 60) {
   const lines: string[] = [];

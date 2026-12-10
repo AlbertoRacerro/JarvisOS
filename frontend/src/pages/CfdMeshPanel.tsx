@@ -17,6 +17,8 @@ type Props = { projectId: string; versionId: string; component: DesignComponent;
 
 const errorText = (cause: unknown, fallback: string) => refusalOf(cause, fallback).text;
 const ACTIVE = new Set(["queued", "running", "stopping"]);
+// The inspector breaks words anywhere so controls fit; wide tables keep whole words and scroll sideways instead.
+const TABLE_SCROLL = { overflowX: "auto", overflowWrap: "normal" } as const;
 const RELOAD_CODES = new Set(["revision_changed", "source_mismatch"]);
 
 /** One row per native value: what the user typed (empty = default), its default, unit, domain and source. */
@@ -24,7 +26,7 @@ function ValueRows({ label, fields, draft, onChange, extra }: {
   label: string; fields: Record<string, { default: unknown; unit: string; domain?: string; dictionary?: string; minimum?: number | null; maximum?: number | null }>;
   draft: Record<string, DraftValue>; onChange: (name: string, text: string) => void; extra?: (name: string) => ReactNode;
 }) {
-  return <table className="design-project__table" aria-label={label}>
+  return <div style={TABLE_SCROLL}><table className="design-project__table" aria-label={label}>
     <thead><tr><th>Setting</th><th>Value</th><th>Default</th><th>Unit</th><th>Allowed</th><th>Source</th>{extra ? <th>Host ceiling</th> : null}</tr></thead>
     <tbody>{Object.entries(fields).map(([name, field]) => <tr key={name}>
       <td title={field.dictionary}>{name}</td>
@@ -36,7 +38,7 @@ function ValueRows({ label, fields, draft, onChange, extra }: {
       <td>{draft[name]?.source ?? "default"}</td>
       {extra ? <td>{extra(name)}</td> : null}
     </tr>)}</tbody>
-  </table>;
+  </table></div>;
 }
 
 /** Flattened evidence as a definition list; an empty record says so. */
@@ -266,17 +268,17 @@ export default function CfdMeshPanel({ projectId, versionId, component, onChange
             <input aria-label={`${ROLE_LABELS[role]} patch name`} value={draft.names[role]} aria-invalid={invalidRoles.has(role) || undefined}
               onChange={(event) => setDraft({ ...draft, names: { ...draft.names, [role]: event.target.value } })} /></label>)}
         </fieldset>
-        <table className="design-project__table" aria-label="Face roles">
+        <div style={TABLE_SCROLL}><table className="design-project__table" aria-label="Face roles">
           <thead><tr><th>Face</th><th>Part</th><th>Type</th><th>Area</th><th>Centre</th><th>Role</th></tr></thead>
           <tbody>{faces.solids.flatMap((solid) => solid.faces.map((face) => <tr key={face.id}
             className={refusedFaces.has(face.id) ? "is-refused" : undefined} aria-invalid={refusedFaces.has(face.id) || undefined}>
-            <td title={face.id}>{faceLabel(face.id)}</td><td>{solid.part_id}</td><td>{readableProse(face.type)}</td>
+            <td title={face.id}>{faceLabel(face.id)}</td><td>{solid.part_id}</td><td>{readableProse(face.type.replace(/^GeomType\./, ""))}</td>
             <td>{face.area.toPrecision(4)} {solid.units}²</td><td>{face.center.map((v) => v.toPrecision(4)).join(", ")} {solid.units}</td>
             <td><select aria-label={`Role of face ${face.id}`} value={draft.roles[face.id]} onChange={(event) => setRole(face.id, event.target.value as MeshRole)}>
               {rolesFor(solid.part_id, draft).map((role) => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}
             </select></td>
           </tr>))}</tbody>
-        </table>
+        </table></div>
         <ValueRows label="Mesh settings" fields={schema.settings} draft={draft.settings} onChange={edit("settings")} />
         <ValueRows label="Run limits" fields={schema.limits} draft={draft.limits} onChange={edit("limits")}
           extra={(name) => name in ceilings ? valueText(ceilings[name]) : <Empty />} />
@@ -308,7 +310,7 @@ export default function CfdMeshPanel({ projectId, versionId, component, onChange
         {blocked ? <span role="status"> {blocked}</span> : null}</p>
       {runError ? <p role="alert" className="design-project__error">{runError}</p> : null}
       {listError ? <p role="alert" className="design-project__error">{listError}</p> : null}
-      <table className="design-project__table" aria-label="Mesh runs of the saved setup">
+      <div style={TABLE_SCROLL}><table className="design-project__table" aria-label="Mesh runs of the saved setup">
         <thead><tr><th>Run</th><th>State</th><th>Current</th><th>Cells</th><th>Reasons</th><th /></tr></thead>
         <tbody>{!meshRuns.length ? <tr><td colSpan={6}><Empty /></td></tr> : meshRuns.map((item) => <tr key={item.run_id} title={item.run_id}>
           <td>{item.queued_at}</td>
@@ -320,7 +322,7 @@ export default function CfdMeshPanel({ projectId, versionId, component, onChange
             <button type="button" aria-pressed={selectedRunId === item.run_id} onClick={() => setSelectedRunId(item.run_id)}>Evidence</button>
             <button type="button" onClick={() => showLogs(item.run_id)}>Logs</button></td>
         </tr>)}</tbody>
-      </table>
+      </table></div>
       {runDetail && runDetail.run_id === selectedRunId ? <MeshRunEvidence run={runDetail} /> : null}
       {logs ? <details open aria-label="Mesh run log"><summary>Log of {logs.runId.slice(0, 8)}{logLive ? " · refreshing while the run is active" : ""}</summary>
         {notice ? <p role="status">{notice}</p> : null}
