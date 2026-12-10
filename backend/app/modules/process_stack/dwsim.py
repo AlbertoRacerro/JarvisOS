@@ -35,6 +35,7 @@ from app.modules.process_stack.dwsim_mcp import (
     DwsimMcpClient,
     DwsimMcpError,
 )
+from app.modules.process_stack.timing import span
 
 EVALUATOR_ID = "dwsim.flowsheet"
 _MASS_RESIDUAL_TOLERANCE_KG_S = 1e-6
@@ -66,7 +67,8 @@ def _configured_runtime() -> tuple[Path | None, str, str | None]:
         return path, expected, "DWSIM_MCP_EXECUTABLE_UNAVAILABLE"
     if not re.fullmatch(r"[0-9a-f]{64}", expected):
         return path, expected, "DWSIM_MCP_DIGEST_UNCONFIGURED"
-    digest = _sha256(path)
+    with span("digest"):
+        digest = _sha256(path)
     if digest != expected:
         return path, expected, "DWSIM_MCP_DIGEST_MISMATCH"
     return path, expected, None

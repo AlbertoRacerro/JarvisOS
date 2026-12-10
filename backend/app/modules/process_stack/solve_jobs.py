@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.paths import build_paths
-from app.modules.process_stack import draft, mixed, tear_solver
+from app.modules.process_stack import draft, mixed, tear_solver, timing
 
 MAX_ACTIVE_GLOBAL = 2
 MAX_EVENTS = 2000
@@ -146,15 +146,17 @@ class _Observer:
 def _perform(prepared: draft.PreparedRun, path: Path, stop: threading.Event) -> None:
     observer = _Observer(path, stop)
     run_id = prepared.run["run_id"]
-    try:
-        result = draft.perform(prepared, observer=observer)["run"]
-        final = {"state": "finished", "status": result.get("status"),
-                 "reason": (result.get("mixed_solve") or {}).get("reason")}
-    except Exception as exc:  # noqa: BLE001 - an unexpected failure ends the job truthfully
-        final = {"state": "failed", "status": "runtime_failed", "message": draft.plain_text(str(exc)) or type(exc).__name__}
+    with timing.recording() as spans:
+        try:
+            result = draft.perform(prepared, observer=observer)["run"]
+            final = {"state": "finished", "status": result.get("status"),
+                     "reason": (result.get("mixed_solve") or {}).get("reason")}
+        except Exception as exc:  # noqa: BLE001 - an unexpected failure ends the job truthfully
+            final = {"state": "failed", "status": "runtime_failed", "message": draft.plain_text(str(exc)) or type(exc).__name__}
     with _lock:
         record = _read_solve(path)
-        record.update(final, finished_at=_now(), events=observer.count, events_truncated=observer.truncated)
+        record.update(final, finished_at=_now(), events=observer.count, events_truncated=observer.truncated,
+                      timing=timing.as_record(spans))
         _write(path / "solve.json", record)
         _active.pop(run_id, None)
 

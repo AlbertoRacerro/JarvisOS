@@ -44,6 +44,7 @@ from app.modules.modeling.routes import router as modeling_router
 from app.modules.process_stack.draft_routes import router as process_draft_router
 from app.modules.process_stack.dynamic_routes import router as process_dynamic_router
 from app.modules.process_stack.editor_routes import router as dwsim_editor_router
+from app.modules.process_stack.timing import ProcessTimingMiddleware
 from app.modules.project_knowledge.routes import router as project_knowledge_router
 from app.modules.project_search.routes import router as project_search_router
 from app.modules.relay_gateway.routes import router as relay_gateway_router
@@ -188,6 +189,7 @@ def create_app() -> FastAPI:
         allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["*"],
     )
+    app.add_middleware(ProcessTimingMiddleware, allow_origins=settings.cors_origins)
 
     app.include_router(health_router)
     app.include_router(system_router)
