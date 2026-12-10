@@ -132,7 +132,7 @@ def admit_mesh_limits(
     """
     values = dict(values or {})
     sources = dict(sources or {})
-    unknown = sorted(set(values) - set(LIMIT_FIELDS))
+    unknown = sorted((set(values) | set(sources)) - set(LIMIT_FIELDS))
     if unknown:
         raise MeshLimitError("LIMIT_UNKNOWN", unknown[0], "is not a mesh run limit")
     ceilings = host_ceilings(readings, admitted_memory_bytes)

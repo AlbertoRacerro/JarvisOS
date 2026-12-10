@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core.database import initialize_database, open_sqlite_connection
 from app.main import app
+from app.modules.bluecad.cfd_pipe.mesh_limits import GIB, HostReadings
+from app.modules.workspaces import design_mesh
 from tests.test_216_component_reduced_models import _add_candidate, _attach, _project
 
 SPEC = {"spec_version": "bluecad_geometry_spec_v0_1", "parts": [
@@ -15,6 +18,15 @@ SPEC = {"spec_version": "bluecad_geometry_spec_v0_1", "parts": [
     {"part_id": "body", "kind": "harvest_module", "params": {"outer_d": 200, "height": 500, "wall_t": 10, "port_d": 50},
      "frame": {"origin": [250, 0, 0], "direction": [1, 0, 0]}},
 ]}
+
+
+HOST = HostReadings(64 * GIB, 400 * GIB, 500 * GIB, "2026-01-01T00:00:00+00:00", "test meminfo", "test disk")
+
+
+@pytest.fixture(autouse=True)
+def host(monkeypatch):
+    """Offline tests inject the host memory and disk readings that set the ceilings (spec 478)."""
+    monkeypatch.setattr(design_mesh, "read_host", lambda _root: HOST)
 
 
 def _changed() -> dict:
@@ -59,14 +71,17 @@ def test_faces_schema_and_saved_setup_with_sources_then_stale_after_geometry_cha
         schema = client.get(f"{base}/{component_id}/cfd-mesh/schema").json()
         assert schema["settings"]["surfaceLevel"]["default"] == [2, 2]
         assert schema["settings"]["maxNonOrtho"]["domain"].endswith("180 disables")
-        assert schema["limits"]["cell_limit"]["maximum"] == 50_000_000 and "memory_bytes" in schema["host_ceilings"]
+        assert schema["limits"]["cell_limit"]["maximum"] == 50_000_000
+        assert schema["host_ceilings"]["memory_bytes"] == 32 * GIB
+        assert schema["bands"]["volume_relative"]["default"] == 0.01 and schema["locationInMesh"]["default"] is None
 
         revision = client.get(base).json()[0]["revision"]
         saved = _put(client, base, project_id, component_id, {
             "mapping": _mapping(faces),
             "settings": {"values": {"surfaceLevel": [3, 3], "maxNonOrtho": 180}, "sources": {
                 "surfaceLevel": "user", "maxNonOrtho": "chat"}},
-            "limits": {"values": {"wall_seconds": 600}, "sources": {"wall_seconds": "user"}}})
+            "limits": {"values": {"wall_seconds": 600}, "sources": {"wall_seconds": "user"}},
+            "bands": {"values": {"area_relative": 0.05}, "sources": {"area_relative": "user"}}})
         assert saved.status_code == 200, saved.text
         setup = saved.json()
         assert setup["stale"] is False and setup["source"] == "user"
@@ -77,6 +92,9 @@ def test_faces_schema_and_saved_setup_with_sources_then_stale_after_geometry_cha
         assert setup["effective"]["settings"]["surfaceLevel"] == [3, 3]
         assert setup["effective"]["limits"]["wall_seconds"] == 600.0
         assert setup["region"]["fluid_volume_m3"] > 0
+        assert setup["bands"]["sources"] == {"volume_relative": "default", "area_relative": "user"}
+        assert setup["effective"]["bands"] == {"volume_relative": 0.01, "area_relative": 0.05}
+        assert setup["location"] == {"point": None, "source": "default"}
         assert client.get(base).json()[0]["revision"] == revision + 1
         read = client.get(f"{base}/{component_id}/cfd-mesh/setup").json()
         assert read["setup_digest"] == setup["setup_digest"] and read["stale"] is False
@@ -111,10 +129,37 @@ def test_refusals_name_the_face_or_setting_and_record_nothing() -> None:
         unsourced = _put(client, base, project_id, component_id, {
             "mapping": mapping, "limits": {"values": {"cell_limit": 1000}}})
         assert unsourced.status_code == 422 and unsourced.json()["detail"]["code"] == "LIMIT_SOURCE_INVALID"
+        budget = _put(client, base, project_id, component_id, {
+            "mapping": mapping, "limits": {"values": {"cell_limit": 1000}, "sources": {"cell_limit": "user"}}})
+        assert budget.status_code == 422 and budget.json()["detail"]["code"] == "LIMIT_PRE_LAUNCH"
+        assert "above the cell limit of 1000" in budget.json()["detail"]["message"]
+        band = _put(client, base, project_id, component_id, {
+            "mapping": mapping, "bands": {"values": {"volume_relative": 1}, "sources": {"volume_relative": "user"}}})
+        assert band.status_code == 422 and band.json()["detail"]["field"] == "bands.volume_relative"
+        outside = _put(client, base, project_id, component_id, {
+            "mapping": mapping, "location": {"point": [5.0, 5.0, 5.0], "source": "user"}})
+        assert outside.status_code == 422 and outside.json()["detail"]["code"].startswith("LOCATION")
+        stray = _put(client, base, project_id, component_id, {
+            "mapping": mapping, "limits": {"sources": {"not_a_limit": "user"}}})
+        assert stray.status_code == 422 and stray.json()["detail"]["code"] == "LIMIT_UNKNOWN"
         old = client.put(f"{base}/{component_id}/cfd-mesh/setup", json={
             "mapping": mapping, "expected_revision": 0, "expected_active_version_id": project_id})
-        assert old.status_code == 409
+        assert old.status_code == 409 and old.json()["detail"]["code"] == "revision_changed"
         assert client.get(f"{base}/{component_id}/cfd-mesh/setup").json() is None
         _, base2, bare = _project(client, "mesh-setup-bare")
         assert client.get(f"{base2}/{bare}/cfd-mesh/faces").status_code == 409
         assert client.get(f"{base}/missing/cfd-mesh/faces").status_code == 404
+
+
+def test_unreadable_host_refuses_the_save_without_a_server_error(monkeypatch) -> None:
+    initialize_database()
+
+    def unreadable(_root):
+        raise OSError("no such filesystem")
+
+    with TestClient(app) as client:
+        project_id, base, component_id = _ready(client, "mesh-setup-host")
+        faces = client.get(f"{base}/{component_id}/cfd-mesh/faces").json()
+        monkeypatch.setattr(design_mesh, "read_host", unreadable)
+        response = _put(client, base, project_id, component_id, {"mapping": _mapping(faces)})
+        assert response.status_code == 409 and response.json()["detail"]["code"] == "HOST_READING_UNAVAILABLE"

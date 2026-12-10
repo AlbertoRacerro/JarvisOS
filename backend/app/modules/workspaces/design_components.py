@@ -804,11 +804,14 @@ def _attached_geometry_spec(connection, workspace_id: str, component_id: str) ->
     if not artifact or not Path(artifact["stored_path"]).is_file():
         return None, "attached geometry has no readable GeometrySpec"
     try:
-        return json.loads(Path(artifact["stored_path"]).read_text(encoding="utf-8")), None
+        raw = json.loads(Path(artifact["stored_path"]).read_text(encoding="utf-8"))
     except ValueError as error:
         return None, f"attached GeometrySpec is invalid: {error}"
     except OSError:
         return None, "attached GeometrySpec cannot be read"
+    if not isinstance(raw, dict):
+        return None, "attached GeometrySpec is invalid: it is not a JSON object"
+    return raw, None
 
 
 def _current_fluid_domain(connection, workspace_id: str, component_id: str) -> tuple[FluidDomain | None, str | None]:

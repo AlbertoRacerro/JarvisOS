@@ -17,22 +17,16 @@ from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
 from app.core.database import open_sqlite_connection
-from app.modules.bluecad.cfd_pipe.mesh_limits import (
-    LIMIT_FIELDS,
-    SOURCES,
-    MeshLimitError,
-    admit_mesh_limits,
-    host_ceilings,
-    read_host,
-)
+from app.modules.bluecad.cfd_pipe.mesh_limits import LIMIT_FIELDS, SOURCES, MeshLimitError, host_ceilings, read_host
+from app.modules.bluecad.cfd_pipe.mesh_reading import DEFAULT_BANDS
+from app.modules.bluecad.cfd_pipe.mesh_setup import BAND_DOMAIN, admit_mesh_setup
 from app.modules.bluecad.cfd_pipe.region_mapping import (
     RegionMapping,
     RegionMappingError,
-    check_native_candidate,
     face_catalogue,
     native_candidate_solids,
 )
-from app.modules.bluecad.cfd_pipe.snappy_settings import SETTING_FIELDS, MeshSettingError, admit_mesh_settings
+from app.modules.bluecad.cfd_pipe.snappy_settings import SETTING_FIELDS, MeshSettingError
 from app.modules.events.service import log_event, utc_now
 from app.modules.workspaces.design_components import (
     _active_version,
@@ -59,11 +53,14 @@ class MeshSetupSet(BaseModel):
     mapping: RegionMapping
     settings: SourcedValues = Field(default_factory=SourcedValues)
     limits: SourcedValues = Field(default_factory=SourcedValues)
+    bands: SourcedValues = Field(default_factory=SourcedValues)
+    location: dict[str, Any] = Field(default_factory=dict)  # {"point": [x, y, z] in m, "source": ...}; empty = automatic
     expected_revision: int
     expected_active_version_id: str
 
 
 def _refusal(status: int, error: RegionMappingError | MeshSettingError | MeshLimitError) -> HTTPException:
+    detail: dict[str, Any]
     if isinstance(error, RegionMappingError):
         detail = {"code": error.code, "identities": error.identities, "message": str(error)}
     else:
@@ -113,12 +110,16 @@ def component_mesh_schema(project_id: str, version_id: str, component_id: str) -
         ceilings = host_ceilings(read_host(get_settings().data_root))
     except (MeshLimitError, OSError) as error:
         ceilings = {"unavailable": str(error)}
-    return {"settings": settings, "limits": limits, "sources": sorted(SOURCES), "host_ceilings": ceilings}
+    bands = {name: {"default": value, "unit": "relative error", "domain": BAND_DOMAIN}
+             for name, value in DEFAULT_BANDS.items()}
+    location = {"default": None, "unit": "m", "kind": "real3",
+                "domain": "a point in the fluid, clear of every surface by the finest cell size; empty = automatic"}
+    return {"settings": settings, "limits": limits, "bands": bands, "locationInMesh": location,
+            "sources": sorted(SOURCES), "host_ceilings": ceilings}
 
 
-def _setup_digest(mapping: dict, settings: dict, limits: dict) -> str:
-    payload = json.dumps({"mapping": mapping, "settings": settings, "limits": limits},
-                         sort_keys=True, separators=(",", ":"), allow_nan=False)
+def _setup_digest(setup: dict) -> str:
+    payload = json.dumps(setup, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -129,7 +130,9 @@ def _setup_read(row, current_digest: str | None, why: str | None) -> dict:
         stale, reason = True, "the attached geometry changed since this mapping was saved"
     else:
         stale, reason = False, None
-    return {"mapping": json.loads(row["mapping_json"]), "settings": json.loads(row["settings_json"]),
+    settings = json.loads(row["settings_json"])
+    return {"mapping": json.loads(row["mapping_json"]), "settings": settings["native"],
+            "bands": settings["bands"], "location": settings["location"],
             "limits": json.loads(row["limits_json"]), "candidate_digest": row["candidate_digest"],
             "setup_digest": row["setup_digest"], "updated_at": row["updated_at"],
             "source": _template_source(row["updated_by"]), "stale": stale, "stale_reason": reason}
@@ -157,29 +160,39 @@ def get_component_mesh_setup(project_id: str, version_id: str, component_id: str
 
 def record_mesh_setup(project_id: str, version_id: str, component_id: str, payload: MeshSetupSet, *,
                       actor: str) -> dict:
-    """The one typed write of a component mesh setup; refuses anything a mesh run would refuse at admission."""
+    """The one typed write of a component mesh setup; refuses what the mesh run would refuse before launch."""
     with open_sqlite_connection() as connection:
         _component(connection, project_id, version_id, component_id)
         raw = _current_spec(connection, project_id, version_id, component_id)
     try:
-        region = check_native_candidate(payload.mapping, raw)
-        settings = admit_mesh_settings(payload.settings.values, payload.settings.sources)
-        limits = admit_mesh_limits(payload.limits.values, payload.limits.sources, read_host(get_settings().data_root))
+        readings = read_host(get_settings().data_root)
+    except (MeshLimitError, OSError) as error:
+        raise HTTPException(409, detail={"code": "HOST_READING_UNAVAILABLE", "message": str(error)}) from error
+    try:
+        admitted = admit_mesh_setup(payload.model_dump(mode="json"), raw, readings)
     except (RegionMappingError, MeshSettingError, MeshLimitError) as error:
         raise _refusal(422, error) from error
+    settings, limits, region = admitted.settings, admitted.limits, admitted.region
     mapping = payload.mapping.model_dump(mode="json")
-    stored_settings = {"values": payload.settings.values, "sources": settings.sources,
-                       "disabled_checks": list(settings.disabled_checks)}
+    stored_settings = {
+        "native": {"values": payload.settings.values, "sources": settings.sources,
+                   "disabled_checks": list(settings.disabled_checks)},
+        "bands": {"values": payload.bands.values, "sources": admitted.band_sources},
+        "location": {"point": list(admitted.location_point) if admitted.location_point else None,
+                     "source": admitted.location_source},
+    }
     stored_limits = {"values": payload.limits.values, "sources": limits.sources, "warnings": list(limits.warnings)}
-    digest = _setup_digest(mapping, stored_settings, stored_limits)
+    digest = _setup_digest({"mapping": mapping, "settings": stored_settings, "limits": stored_limits})
     with open_sqlite_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         _active_version(connection, project_id, version_id, payload.expected_active_version_id)
         current = _component(connection, project_id, version_id, component_id)
         if current["revision"] != payload.expected_revision:
-            raise HTTPException(409, detail="Component changed; reload before saving the mesh setup.")
+            raise HTTPException(409, detail={"code": "revision_changed",
+                                             "message": "Component changed; reload before saving the mesh setup."})
         if _current_spec(connection, project_id, version_id, component_id) != raw:
-            raise HTTPException(409, detail="Attached geometry changed while the mapping was checked; reload.")
+            raise HTTPException(409, detail={"code": "source_mismatch", "message":
+                                             "Attached geometry changed while the mapping was checked; reload."})
         now = utc_now()
         connection.execute(
             "INSERT INTO design_component_mesh_setups (component_id, mapping_json, settings_json, limits_json, "
@@ -204,7 +217,8 @@ def record_mesh_setup(project_id: str, version_id: str, component_id: str, paylo
     result = _setup_read(row, payload.mapping.candidate_digest, None)
     result["region"] = {"fluid_volume_m3": region.fluid_volume_m3, "clearance_m": region.clearance_m,
                         "tolerance_m": region.tolerance_m, "kernel_version": region.kernel_version}
-    result["effective"] = {"settings": settings.values, "limits": limits.values, "host_ceilings": limits.ceilings}
+    result["effective"] = {"settings": settings.values, "limits": limits.values, "host_ceilings": limits.ceilings,
+                           "bands": admitted.bands}
     return result
 
 
