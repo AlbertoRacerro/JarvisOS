@@ -39,7 +39,7 @@ peer and injectable clock, walk-only items marked, `JARVISOS_DWSIM_IDLE_S=0` rol
   hashes plus one process start.
 - `backend/app/modules/process_stack/editor.py::execute` runs two `with client:` blocks per edit: one to load, apply,
   save and verify, one more for the projection; `backend/app/modules/process_stack/editor.py::restore` does the same.
-  `editor.py::create_case`, `import_case` and `projection` open one each.
+  `backend/app/modules/process_stack/editor.py::create_case`, `import_case` and `projection` open one each.
 - `backend/app/modules/process_stack/draft.py::perform` opens one block per draft run;
   `backend/app/modules/process_stack/dwsim.py::DwsimEvaluator.evaluate` opens one and hashes the executable a third
   time (`_sha256(executable)`). `backend/app/modules/process_stack/dynamic_downstream.py` builds its own client through
