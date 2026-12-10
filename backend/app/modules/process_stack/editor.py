@@ -52,6 +52,7 @@ from app.modules.process_stack.editor_models import (
     StateRestore,
     StateSave,
 )
+from app.modules.process_stack.timing import timed
 from app.modules.workspaces.service import get_workspace
 
 _guard = threading.Lock()
@@ -180,6 +181,7 @@ def _case_file(directory: Path, seq: int, digest: str) -> Path:
     return found[0]
 
 
+@timed("revision_write")
 def _write_revision(
     directory: Path,
     source: Path,
@@ -233,6 +235,7 @@ def _write_revision(
     return record
 
 
+@timed("case_load")
 def _load(client: DwsimMcpClient, case: Path) -> str:
     result = client.call("dwsim_flowsheet_load", {"filepath": str(case)}, 60)
     if not isinstance(result.get("flowsheet_id"), str):
@@ -240,6 +243,7 @@ def _load(client: DwsimMcpClient, case: Path) -> str:
     return result["flowsheet_id"]
 
 
+@timed("save")
 def _save(client: DwsimMcpClient, flow: str, path: Path) -> Path:
     client.call(
         "dwsim_flowsheet_save", {"flowsheet_id": flow, "filepath": str(path), "compressed": path.suffix == ".dwxmz"}, 60
@@ -754,6 +758,7 @@ def _native_metadata(path: Path) -> dict[str, dict[str, Any]]:
         return {}
 
 
+@timed("projection")
 def _projection(
     workspace_id: str, case_id: str, path: Path, record: dict[str, Any], client: DwsimMcpClient
 ) -> EditorProjectionRead:

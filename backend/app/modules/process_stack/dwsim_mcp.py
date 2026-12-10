@@ -11,6 +11,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from app.modules.process_stack.timing import call_span_name, span
+
 _PROTOCOL_VERSION = "2024-11-05"
 _DEFAULT_TIMEOUT_S = 10.0
 
@@ -58,6 +60,10 @@ class DwsimMcpClient:
 
     def __enter__(self) -> DwsimMcpClient:
         self._verify_executable()
+        with span("start"):
+            return self._start()
+
+    def _start(self) -> DwsimMcpClient:
         try:
             self._process = subprocess.Popen(
                 [str(self.executable)],
@@ -90,12 +96,14 @@ class DwsimMcpClient:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
-        self._stop()
+        with span("stop"):
+            self._stop()
 
     def call(self, name: str, arguments: dict[str, Any], timeout_s: float) -> Any:
         if not isinstance(name, str) or not name or not isinstance(arguments, dict):
             raise ValueError("tool name and arguments are invalid")
-        result = self._request("tools/call", {"name": name, "arguments": arguments}, timeout_s)
+        with span(call_span_name(name)):
+            result = self._request("tools/call", {"name": name, "arguments": arguments}, timeout_s)
         if not isinstance(result, dict):
             raise DwsimProtocolError("DWSIM MCP tool response is malformed")
         if result.get("isError") is True:
@@ -122,6 +130,10 @@ class DwsimMcpClient:
         return parsed
 
     def _verify_executable(self) -> None:
+        with span("digest"):
+            self._check_digest()
+
+    def _check_digest(self) -> None:
         digest = hashlib.sha256()
         try:
             with self.executable.open("rb") as executable_file:

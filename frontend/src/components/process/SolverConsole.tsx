@@ -165,6 +165,9 @@ export function SolverConsole({ solve, events, onStop, streamName = (tag) => tag
         {latest?.events?.length ? <div><dt>Events</dt><dd>{latest.events.join(", ").replace(/_/g, " ")}</dd></div> : null}
       </dl>
       {internal && <p className="results-footnote">n/a: DWSIM converges this run internally.</p>}
+      {solve?.timing && Object.keys(solve.timing).length > 0 && (
+        <p className="draft-hint">Timing: {Object.entries(solve.timing).map(([name, seconds]) => `${name.replace(/_/g, " ")} ${seconds.toFixed(2)} s`).join(" · ")}</p>
+      )}
       {solve?.events_truncated && <p className="draft-hint">Iteration log full; the run record keeps the full history.</p>}
       {solve?.retry_of && <SettingsDiff rows={solve.retry_settings_diff ?? []} caption={`Retry of run ${solve.retry_of.slice(0, 8)}`} />}
     </section>

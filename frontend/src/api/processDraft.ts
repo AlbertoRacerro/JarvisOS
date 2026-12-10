@@ -566,6 +566,7 @@ export type SolveStatus = {
   started_at: string; finished_at?: string; stop_requested_at?: string; status?: string; reason?: string | null;
   message?: string; iterations_observable: boolean; solver?: Record<string, unknown> | null;
   retry_of?: string; retry_settings_diff?: SettingsDiffRow[]; events_truncated?: boolean;
+  timing?: Record<string, number>;
   events: SolveEvent[]; cursor: number; stop?: "requested" | "noop";
 };
 export type ComparisonSide = {

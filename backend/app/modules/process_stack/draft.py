@@ -73,6 +73,7 @@ from app.modules.process_stack.draft_models import (
     spec_for,
 )
 from app.modules.process_stack.editor import _lock
+from app.modules.process_stack.timing import timed
 from app.modules.workspaces.service import get_workspace
 
 _COMPOSITION_TOL = 1e-6
@@ -1078,6 +1079,7 @@ def current_digest(workspace_id: str, draft_id: str) -> str:
     return content_digest(record["document"])
 
 
+@timed("revision_write")
 def _write_revision(directory: Path, document: dict[str, Any], *, parent: str | None, actor: str,
                     ops: list[dict[str, Any]], provenance: dict[str, Any] | None = None) -> dict[str, Any]:
     head = _read_json(directory / "head.json", "draft_not_found", "missing") if (directory / "head.json").exists() \
