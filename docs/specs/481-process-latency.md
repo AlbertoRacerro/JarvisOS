@@ -1,6 +1,6 @@
 # 481 — Process latency: measure each segment, then a warm DWSIM worker if the numbers say so
 
-Status: draft
+Status: ready
 Depends on: none
 
 ## Goal
@@ -19,7 +19,15 @@ code facts), but nothing measures it, so a fix now would be a guess.
 ## Removes or replaces
 
 Nothing in slice 1. Slice 2 replaces the per-block process start in `editor.py`, `draft.py` and `dwsim.py` with the
-warm worker (also in `dynamic_downstream.py`) and deletes the duplicate digest computation; no second client is kept.
+checkout pool (also in `dynamic_downstream.py`) and deletes the third executable hash in `DwsimEvaluator.evaluate`
+(it uses the digest already checked at acquire); no second client is kept.
+
+## Review
+
+Sonnet adversarial review (NO-GO, 11 findings) answered by revision: keyless checkout pool instead of per-case
+workers with locks, discard on any protocol error, state rule for dynamics and scenario tools, retry only when dead at
+acquire, acquire in `perform`, digest checked at every acquire, timing of asynchronous solves in the run record, fake
+peer and injectable clock, walk-only items marked, `JARVISOS_DWSIM_IDLE_S=0` rollback switch.
 
 ## Code facts checked at `72cd4df2`
 
@@ -60,22 +68,54 @@ In scope (slice 1, measurement):
   create a case, add and edit a unit, run a steady solve and one dynamic run of a draft, and for each action record
   click → response (from `PerformanceResourceTiming` and `Server-Timing`) → next paint of the changed element. It writes
   a JSON and a short table to the evidence directory.
+- Draft solves started through `solve_jobs` return before the work runs on the executor thread, so they carry no
+  header: their spans are written into the run record (`solve.json`, a `timing` object of span name to seconds) and
+  shown in the run details. The recorder crosses `run_in_threadpool` through the copied context variable and is
+  started explicitly inside the executor task. Synchronous routes (editor actions, `draft.execute`) carry the header.
 - The PR states the measured table (median of 3 repeats per action) and the decision for slice 2 with its reason.
 
 In scope (slice 2, only if the measured start+initialize+digest share of an edit is at least 30 %):
-- A warm worker per case (draft runs keyed by draft), reached through one context manager that replaces every
-  `_client()` use listed in the code facts:
-  - one DWSIM process; executable digest checked once at start and on restart, against the configured digest (a
-    changed path or digest stops the worker);
-  - calls on one worker serialized by a lock;
-  - every flowsheet id returned by `dwsim_flowsheet_load` or `dwsim_flowsheet_create` in a session is closed
-    (`dwsim_flowsheet_close`) when the session ends, also on error; a failed close discards the worker; the next
-    session loads the case from its revision file again, so no flowsheet state leaks between calls or cases;
-  - a dead process (process error, timeout, closed pipe) is discarded and started once more for the same call; a
-    second failure returns today's error;
-  - idle shutdown (the clock starts when a session ends, so a long solve or dynamic run is never stopped by it), at
-    most 4 live workers (least recently used stopped first), all stopped at backend shutdown.
-- The same walk rerun; the PR compares before and after.
+- A keyless checkout pool in a new `backend/app/modules/process_stack/dwsim_pool.py`, reached through one context
+  manager `session()` that replaces every client construction site: `editor.py` `create_case`, `import_case`,
+  `projection`, `restore` (both sessions) and `execute` (both sessions); `dwsim.py::DwsimEvaluator.evaluate`;
+  `draft.py::perform`; `dynamic_downstream.py` (the sample and its retry, one `session()` each). An architecture test
+  fails if any module other than `dwsim_pool` builds `DwsimMcpClient`.
+  - Pool identity is `(executable path, configured digest)`. Every `session()` acquire runs today's
+    `_configured_runtime` check (it costs about 1 ms and keeps today's `DWSIM_MCP_DIGEST_MISMATCH` refusal); a
+    changed identity stops all idle workers of the old one.
+  - `session()` takes an idle worker or starts one, and returns it on exit. A worker serves one session at a time.
+    When the cap of live workers (`JARVISOS_DWSIM_POOL_MAX`, default 4) is reached, `session()` uses an ephemeral,
+    non-pooled client exactly as today; it never waits for another caller's call. Only idle workers are evicted.
+  - Draft runs acquire in `perform`, on the solve executor thread, never in `prepare`: `PreparedRun` carries the
+    runtime digest and version only, so a queued or refused run holds no worker.
+  - The caller gets a facade with the client's `call` only; its `__enter__`/`__exit__` are no-ops, so a leftover
+    `with client:` cannot stop a pooled worker. `mixed_runtime._ClosingClient` and `dynamic_downstream` keep working
+    through it (tested).
+  - A worker is a new `DwsimMcpClient` per process (the client is not re-enterable).
+  - Discard rule: the worker is stopped and not returned after any `DwsimProtocolError`, `DwsimTimeout`,
+    `DwsimProcessError` or any exception other than a clean `DwsimToolError`, so a stale response can never answer a
+    later request.
+  - State rule: the facade records every flowsheet id returned by `dwsim_flowsheet_load` or `dwsim_flowsheet_create`
+    and every id the caller closed; at session end it closes the rest. A close answered "unknown or already closed" is
+    fine; any other close failure discards the worker. A session that called any `dwsim_dynamics_*` or
+    `dwsim_scenario_*` tool, or passed `make_current`, discards its worker instead of returning it, because whether
+    closing a flowsheet clears that process-wide state in the external binary is not known. Each next session loads
+    the case from its revision file, as today.
+  - Retry rule: a worker found dead at acquire, or failing with `DwsimProcessError` on the first call of a session, is
+    replaced once. Never retried: a `DwsimTimeout`, or any failure after a state-changing call; those fail the
+    session with today's error.
+  - Idle stop: a daemon reaper thread with an injectable clock stops workers idle longer than `JARVISOS_DWSIM_IDLE_S`
+    (default 300; the clock starts when a session ends, so a long run is never stopped by it). `JARVISOS_DWSIM_IDLE_S=0`
+    turns pooling off (every session ephemeral, today's behaviour) as the rollback switch.
+  - `main.py` `lifecycle.shutdown()` stops the pool. The PR states, from a real check, whether the DWSIM MCP exits on
+    stdin EOF after a backend crash; if not, the pool writes its worker PIDs under the data root and stops leftovers
+    at the next start.
+  - `session()` does not change any per-call timeout.
+  - `editor.execute` keeps its second, separate session for the projection (the fresh-load proof stays); merging them
+    is a later decision on measured numbers.
+- The same walk rerun on the installed DWSIM; the PR compares before and after, shows resident memory of a worker over
+  20 sessions, and proves no state leak: dynamics run on case A, then a session on case B sees no runs, states or
+  current schedule of A.
 
 Out of scope (binding non-goals):
 - Rust, a DWSIM rewrite, or translating a numeric kernel (directive: only after measurement, with the current solver
@@ -89,9 +129,10 @@ Out of scope (binding non-goals):
 - `backend/app/modules/process_stack/dwsim.py`
 - `backend/app/modules/process_stack/editor.py`, `editor_routes.py`
 - `backend/app/modules/process_stack/draft.py`, `dynamic_downstream.py`
-- `backend/app/main.py` (middleware registration) or the process router
+- `backend/app/modules/process_stack/dwsim_pool.py` (new, slice 2), `mixed_runtime.py`
+- `backend/app/main.py` (middleware registration, pool shutdown) or the process router
 - `e2e/process_latency_walk.mjs` (new)
-- `backend/tests/test_process_timing.py` (new)
+- `backend/tests/test_process_timing.py`, `backend/tests/test_dwsim_pool.py` (new)
 
 ## Design constraints
 
@@ -104,19 +145,29 @@ Out of scope (binding non-goals):
 
 1. An editor edit through the API returns a `Server-Timing` header listing digest, start, each tool call, save,
    revision write and projection spans; their names are from the fixed list and the header holds no path or id.
-2. A draft run returns the same for its block.
-3. The walk passes on the installed DWSIM and writes the per-action table (click → response → paint, median of 3).
+2. A synchronous draft validate returns the same header; an asynchronous draft solve stores the same spans in its run
+   record and the run details show them.
+3. The walk passes on the installed DWSIM and writes the per-action table (click → response → paint, median of 3)
+   (walk evidence, not a gate test).
 4. The PR body holds that table and the slice 2 decision with its reason.
-5. Slice 2 (if taken): one process start per case across consecutive edits (asserted with the fake peer), digest
-   computed once per process, a crashed worker restarts, an idle worker stops, flowsheets opened in a session are
-   closed at its end (also on error), at most the cap of workers are alive, shutdown leaves no DWSIM process, and the
-   walk shows the change.
+5. Slice 2 (if taken), offline: consecutive edits start one process (fake start log); the digest check runs at every
+   acquire and a changed digest refuses as today and stops idle workers; a worker that dies at acquire or on the first
+   call is replaced once, a timeout is not retried; any protocol error discards the worker (injected id mismatch);
+   flowsheets opened in a session are closed at its end, also on error, and ids the caller already closed are skipped;
+   a session that used dynamics, scenario or `make_current` tools does not return its worker; at the cap a new
+   session runs ephemeral without waiting; the reaper stops an idle worker (injectable clock); `IDLE_S=0` gives no
+   pooling; shutdown leaves no worker; no module outside `dwsim_pool` builds `DwsimMcpClient`.
+6. Slice 2, walk evidence on the installed DWSIM: start+initialize paid once across consecutive edits, before/after
+   table, worker memory over 20 sessions, and the no-leak check of case A dynamics against case B.
 
 ## Required tests
 
-- Fake-peer tests for the recorder and header (span names, no identifiers, header absent on non-process routes).
-- Slice 2: fake-peer tests for single start, digest once, crash restart, idle stop, close at session end and on error,
-  worker cap, shutdown.
+- Fake-peer tests for the recorder and header (span names, no identifiers, header absent on non-process routes) and
+  for the spans stored in an asynchronous solve record.
+- Slice 2: a new fake MCP peer that appends one line to a log file per process start, hands out unique flowsheet ids,
+  logs closes, and has modes `die_after_n_calls`, `bad_id`, `close_fails` and `hang`; tests for every offline item of
+  acceptance criterion 5. Offline, "no state leak" is proven only as "close was called and dynamics sessions discard";
+  the real leak check is the walk.
 
 ## Definition of done
 
