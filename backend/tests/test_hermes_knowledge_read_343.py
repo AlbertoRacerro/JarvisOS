@@ -259,6 +259,7 @@ def test_knowledge_read_tool_registered_in_allowlists_and_broker() -> None:
         "parameter_elasticity",
         "flowsheet_profiles",
         "balance_closure",
+        "limiting_scan",
         "engineering_heuristics",
         "site_delta",
     }

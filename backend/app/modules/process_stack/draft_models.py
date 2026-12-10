@@ -730,6 +730,41 @@ class DeleteScenario(_Op):
     id: str = Field(pattern=ID_PATTERN)
 
 
+@dataclass(frozen=True)
+class ScanSettingSpec:
+    label: str
+    si_unit: str
+    units: tuple[str, ...]
+
+
+# Spec 473: the typed assumptions of the limiting-factor scan. None has a default; values keep the unit they were typed in.
+SCAN_SETTINGS: dict[str, ScanSettingSpec] = {
+    "inlet_oxygen_fraction": ScanSettingSpec("Inlet oxygen, fraction of saturation", "dimensionless",
+                                             ("dimensionless",)),
+    "oxygen_limit_fraction": ScanSettingSpec("Oxygen limit, fraction of saturation", "dimensionless",
+                                             ("dimensionless",)),
+    "peak_volumetric_productivity": ScanSettingSpec(
+        "Daytime peak volumetric productivity", "kg/(m**3*s)",
+        ("kg/(m3*d)", "kg/(m**3*h)", "g/(L*d)", "g/(L*h)")),
+    "available_head": ScanSettingSpec("Available pump head", "Pa", ("Pa", "kPa", "bar", "psi")),
+}
+
+
+class ScanQuantity(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    value: float = Field(allow_inf_nan=False)
+    unit: str = Field(min_length=1, max_length=16)
+
+
+class SetScanSettings(_Op):
+    """Set or clear (None) scan settings for one unit, or draft-wide when ``unit`` is omitted (spec 473)."""
+
+    op: Literal["set_scan_settings"]
+    unit: str | None = Field(default=None, pattern=ID_PATTERN)
+    values: dict[str, ScanQuantity | None] = Field(min_length=1, max_length=len(SCAN_SETTINGS))
+
+
 class SetSolver(_Op):
     """Recycle/tear solver settings for Jarvis-converged tears (spec 183); None restores the defaults."""
 
@@ -738,7 +773,7 @@ class SetSolver(_Op):
 
 
 DraftOp = Annotated[
-    AddUnit | UpdateStudioUnit | AddStream | Delete | Move | Rename | Connect | Disconnect | SetRoute | SetOrientation | SetStreamSpec | SetStreamCulture | SetUnitParams | SetUnitModel | SetUnitHydraulics | SetReactions | SetReactorReaction | SetThermo | SetSchedule | DeleteSchedule | SetController | DeleteController | SetScenario | DeleteScenario | SetSolver,
+    AddUnit | UpdateStudioUnit | AddStream | Delete | Move | Rename | Connect | Disconnect | SetRoute | SetOrientation | SetStreamSpec | SetStreamCulture | SetUnitParams | SetUnitModel | SetUnitHydraulics | SetReactions | SetReactorReaction | SetThermo | SetSchedule | DeleteSchedule | SetController | DeleteController | SetScenario | DeleteScenario | SetSolver | SetScanSettings,
     Field(discriminator="op"),
 ]
 

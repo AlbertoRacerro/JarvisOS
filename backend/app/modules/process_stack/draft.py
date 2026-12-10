@@ -36,6 +36,7 @@ from app.modules.process_stack.draft_models import (
     PBR_T2_SPECS,
     PROPERTY_PACKAGES,
     QUANTITY_UNITS,
+    SCAN_SETTINGS,
     STREAM_SPECS,
     STUDIO_UNIT,
     UNIT_REGISTRY,
@@ -58,6 +59,7 @@ from app.modules.process_stack.draft_models import (
     SetReactions,
     SetReactorReaction,
     SetRoute,
+    SetScanSettings,
     SetScenario,
     SetSchedule,
     SetSolver,
@@ -436,6 +438,7 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
                 for end in ("source", "target"):
                     if stream["kind"] == "stream" and (stream.get(end) or {}).get("unit") == op.id:
                         stream[end] = None
+            _drop_scan_scope(document, op.id)
     elif isinstance(op, Move):
         item = _object(document, op.id)
         item["x"], item["y"] = op.x, op.y
@@ -715,8 +718,78 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
             except ValueError as exc:
                 raise DraftError("solver_settings_invalid", str(exc), field="solver") from exc
             document["solver"] = copy.deepcopy(op.solver)
+    elif isinstance(op, SetScanSettings):
+        _set_scan_settings(document, op)
     else:  # pragma: no cover - the discriminated union is closed
         raise DraftError("op_unsupported", "Unsupported draft operation")
+
+
+def scan_setting_si(setting: str, quantity: dict[str, Any]) -> float:
+    """SI magnitude of one stored scan setting, through the same Pint owner as unit parameters."""
+    spec = SCAN_SETTINGS[setting]
+    if quantity["unit"] not in spec.units:
+        raise DraftError("unit_unsupported", f"{setting}: unit {quantity['unit']!r} is not offered; use one of "
+                         f"{list(spec.units)}", field=setting)
+    try:
+        value = quantity["value"] if quantity["unit"] == spec.si_unit else magnitude(
+            Quantity(value=quantity["value"], unit=quantity["unit"]), spec.si_unit)
+    except EvaluationRefusal as exc:
+        raise DraftError("quantity_invalid", f"{setting}: {quantity['unit']} is not a valid unit here",
+                         field=setting) from exc
+    if not math.isfinite(value):
+        raise DraftError("quantity_invalid", f"{setting}: value is not finite", field=setting)
+    return value
+
+
+def _drop_scan_scope(document: dict[str, Any], unit_id: str | None) -> None:
+    scan = document.get("scan_settings")
+    if scan is None:
+        return
+    if unit_id is None:
+        scan.pop("draft", None)
+    else:
+        scan.get("units", {}).pop(unit_id, None)
+    for part in ("draft", "units"):
+        if not scan.get(part):
+            scan.pop(part, None)
+    if not scan:
+        del document["scan_settings"]
+
+
+def _set_scan_settings(document: dict[str, Any], op: SetScanSettings) -> None:
+    if op.unit is not None:
+        _object(document, op.unit, "unit")
+    unknown = sorted(set(op.values) - set(SCAN_SETTINGS))
+    if unknown:
+        raise DraftError("scan_setting_unsupported", f"Unknown scan setting {unknown[0]!r}; use one of "
+                         f"{list(SCAN_SETTINGS)}", field=unknown[0])
+    existing = document.get("scan_settings") or {}
+    scope = copy.deepcopy(existing.get("draft", {}) if op.unit is None else existing.get("units", {}).get(op.unit, {}))
+    for key, quantity in op.values.items():
+        if quantity is None:
+            scope.pop(key, None)
+            continue
+        stored = {"value": quantity.value, "unit": quantity.unit}
+        si = scan_setting_si(key, stored)
+        fraction = SCAN_SETTINGS[key].si_unit == "dimensionless"
+        if (fraction and si < 0.0) or (not fraction and si <= 0.0):
+            raise DraftError("scan_setting_out_of_range", f"{SCAN_SETTINGS[key].label} must be "
+                             f"{'not negative' if fraction else 'positive'}", field=key)
+        scope[key] = stored
+    if "inlet_oxygen_fraction" in scope and "oxygen_limit_fraction" in scope and (
+            scan_setting_si("oxygen_limit_fraction", scope["oxygen_limit_fraction"])
+            <= scan_setting_si("inlet_oxygen_fraction", scope["inlet_oxygen_fraction"])):
+        raise DraftError("scan_setting_out_of_range", "The oxygen limit fraction must exceed the inlet fraction",
+                         field="oxygen_limit_fraction")
+    # Never leave an empty object behind: an emptied scope, or the whole key, is removed.
+    if scope:
+        scan = document.setdefault("scan_settings", {})
+        if op.unit is None:
+            scan["draft"] = scope
+        else:
+            scan.setdefault("units", {})[op.unit] = scope
+    else:
+        _drop_scan_scope(document, op.unit)
 
 
 def _validate_dynamic_refs(document: dict[str, Any], kind: str, value: dict[str, Any]) -> None:
