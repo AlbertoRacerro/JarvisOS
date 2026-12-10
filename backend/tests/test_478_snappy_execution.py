@@ -1,6 +1,7 @@
 """Bounded generic mesh run with fake pinned tools (spec 478); real-tool proof is separate."""
 
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -189,3 +190,22 @@ def test_preflight_and_pins_refuse_before_writing(monkeypatch, tmp_path: Path) -
     result = run(monkeypatch, tmp_path, FakeTools(pins={"openfoam_snappyhexmesh": "v2506"}))
     assert result.reasons == ("mesh tools have different OpenFOAM version pins",)
     assert not (tmp_path / "case").exists()
+
+
+def test_a_stop_between_tools_launches_no_further_tool(monkeypatch, tmp_path: Path) -> None:
+    cancel = Event()
+    tools = FakeTools()
+    original = tools.run
+
+    def run_then_stop(tool_id, *args, **kwargs):
+        result = original(tool_id, *args, **kwargs)
+        if tool_id == "openfoam_blockmesh":
+            cancel.set()
+        return result
+
+    monkeypatch.setattr(snappy_execution, "resolve_tool", tools.resolve)
+    monkeypatch.setattr(snappy_execution, "run_tool", run_then_stop)
+    result = snappy_execution.run_snappy_mesh(region(), admit_mesh_settings(None, None),
+                                              admit_mesh_limits(None, None, HOST), tmp_path / "case", cancel=cancel)
+    assert result.status == "refused" and result.reasons == ("stopped before openfoam_surfacefeatureextract",)
+    assert [call[0] for call in tools.calls][-1] == "openfoam_blockmesh"

@@ -7,6 +7,10 @@ cancel event and end their process safely, and a stopped run is never reported a
 while this process runs the case; a record that claims to run but is not owned by this process was cut off by a
 restart and is reported ``interrupted``. A retry is a new versioned run linked by ``retry_of``.
 
+A mesh run (``kind`` "mesh", spec 478) shares this store, lock, events, stop and restart handling: it runs
+``run_snappy_mesh`` from a saved Design mesh setup pinned into the run directory as ``setup.json`` with the
+attached GeometrySpec as ``geometry_spec.json``. Records without ``kind`` are pipe runs; each list shows one kind.
+
 A finished run also records a server-measured ``measurement`` (developed-section pressure gradient read from the
 run's own probe files, or ``unmeasured`` with a plain reason) and keeps its exact ``contract.json``. A run record
 grants no study qualification and no reduced-model publication authority (``qualifies_publication`` is always
@@ -15,6 +19,7 @@ false); publication is gated elsewhere, from these server records only.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -31,9 +36,14 @@ from app.modules.bluecad.cfd_pipe.case_execution import execute_pipe_case
 from app.modules.bluecad.cfd_pipe.casegen import MAX_PROCESSORS, SYMMETRY, manifest_digest
 from app.modules.bluecad.cfd_pipe.contract import PipeStudyContract, contract_digest
 from app.modules.bluecad.cfd_pipe.field_export import read_field_slice, read_field_surfaces_3d
+from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitError, read_host
+from app.modules.bluecad.cfd_pipe.mesh_setup import admit_mesh_setup
 from app.modules.bluecad.cfd_pipe.probe_results import ProbeResultError, laminar_comparison, turbulent_comparison
+from app.modules.bluecad.cfd_pipe.region_mapping import RegionMappingError
 from app.modules.bluecad.cfd_pipe.residuals import IterationResiduals
 from app.modules.bluecad.cfd_pipe.run_quality import run_quality
+from app.modules.bluecad.cfd_pipe.snappy_execution import run_snappy_mesh
+from app.modules.bluecad.cfd_pipe.snappy_settings import MeshSettingError
 
 MAX_ACTIVE_GLOBAL = 1
 MAX_EVENTS = 20000
@@ -144,7 +154,7 @@ class _Events:
             self.size += len(line)
 
     def log(self, stream: str, line: str) -> None:
-        self.emit("log", stream=stream[:20], line=line[:MAX_LINE_CHARS])
+        self.emit("log", stream=stream[:40], line=line[:MAX_LINE_CHARS])  # longest tool id is 30
 
     def residual(self, row: IterationResiduals) -> None:
         # A non-finite residual (a diverging solver prints nan) is not valid JSON: report null, invent no number.
@@ -244,6 +254,98 @@ def _perform(path: Path, run_id: str, contract: PipeStudyContract, stop: threadi
         _active.pop(run_id, None)
 
 
+def _admit_start(workspace_id: str, component_id: str) -> None:
+    """One active run of any kind per component, and the global capacity; call under ``_lock``."""
+    for record in _records(workspace_id, component_id):
+        if record["state"] in ACTIVE_STATES:
+            what = "mesh run" if record.get("kind") == "mesh" else "CFD case"
+            raise CaseRunError("cfd_run_active", f"A {what} of this component is already running "
+                               f"({record['run_id']}); stop it or wait for it to end", 409)
+    if len(_active) >= MAX_ACTIVE_GLOBAL:
+        raise CaseRunError("cfd_run_capacity", "Too many CFD cases are running; try again shortly", 429)
+
+
+def _perform_mesh(path: Path, run_id: str, setup: dict[str, Any], geometry_spec: dict[str, Any],
+                  stop: threading.Event) -> None:
+    events = _Events(path)
+    try:
+        with _lock:
+            record = _read(path)
+            if stop.is_set():
+                final: dict[str, Any] = {"state": "stopped", "message": "Stopped before the mesh run started."}
+            else:
+                _write(path / "run.json", {**record, "state": "running", "started_at": _now()})
+                final = {}
+        if not final:
+            try:
+                admitted = admit_mesh_setup(setup, geometry_spec, read_host(build_paths().data_root))
+            except (RegionMappingError, MeshSettingError, MeshLimitError, OSError) as exc:
+                final = {"state": "stopped" if stop.is_set() else "failed", "message": _plain(str(exc)),
+                         "refused_at": "admission"}
+            else:
+                if stop.is_set():
+                    raise RuntimeError("Stopped before the mesh tools started.")
+                (path / "case").mkdir()
+                execution = run_snappy_mesh(admitted.region, admitted.settings, admitted.limits, path / "case",
+                                            location_point=admitted.location_point, cancel=stop,
+                                            on_log=events.log, bands=admitted.bands)
+                state = "stopped" if stop.is_set() else "finished" if execution.status == "meshed" else "failed"
+                final = {"state": state, "mesh": _finite(execution.model_dump(mode="json"))}
+    except Exception as exc:  # noqa: BLE001 - an unexpected failure ends the run truthfully, without a traceback
+        final = {"state": "stopped" if stop.is_set() else "failed",
+                 "message": _plain(str(exc)) or type(exc).__name__}
+    with _lock:
+        record = _read(path)
+        _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
+                                   "events_truncated": events.truncated})
+        _active.pop(run_id, None)
+
+
+def start_mesh_run(workspace_id: str, component_id: str, setup: dict[str, Any], setup_digest: str,
+                   candidate_digest: str, geometry_spec: dict[str, Any], source: str = "unknown") -> dict[str, Any]:
+    """Queue one mesh run of a saved setup; the caller has checked the setup against the current attachment."""
+    with _lock:
+        _admit_start(workspace_id, component_id)
+        run_id = uuid4().hex
+        path = _component_dir(workspace_id, component_id) / run_id
+        path.mkdir(parents=True, exist_ok=False)
+        record = {"run_id": run_id, "component_id": component_id, "kind": "mesh", "state": "queued",
+                  "setup_digest": setup_digest, "candidate_digest": candidate_digest,
+                  "setup_file_digest": _json_digest(setup),
+                  "source": source if source in {"user", "agent"} else "unknown", "queued_at": _now(),
+                  "authority": "mesh evidence only; not a validated flow result and no Process field"}
+        _write(path / "setup.json", setup)
+        _write(path / "geometry_spec.json", geometry_spec)
+        _write(path / "run.json", record)
+        (path / "events.jsonl").touch()
+        stop = threading.Event()
+        _active[run_id] = stop
+        try:
+            _executor.submit(_perform_mesh, path, run_id, setup, geometry_spec, stop)
+        except RuntimeError:
+            _active.pop(run_id, None)
+            raise
+    return {**record, "live": True}
+
+
+def _json_digest(value: Any) -> str:
+    """Digest of ``setup.json`` as pinned, so a historical run's setup can be checked without reshaping it."""
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
+
+
+def read_mesh_run(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
+    path = _run_dir(workspace_id, component_id, run_id)
+    record = _settled(path, _read(path))
+    if record.get("kind") != "mesh":
+        raise CaseRunError("cfd_run_not_found", "Mesh run was not found", 404)
+    try:
+        setup = json.loads((path / "setup.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        setup = None
+    return {**record, "live": record["state"] in ACTIVE_STATES, "setup": setup}
+
+
 def start_run(workspace_id: str, component_id: str, regime: str, contract: PipeStudyContract, template_digest: str,
               retry_of: str | None = None, processors: int = 1, source: str = "unknown") -> dict[str, Any]:
     """Queue one run; ``processors`` (MPI ranks) is an execution resource, never part of the contract digest."""
@@ -255,11 +357,7 @@ def start_run(workspace_id: str, component_id: str, regime: str, contract: PipeS
             raise CaseRunError("cfd_retry_parent_invalid", "retry_of must name an earlier run of this component "
                                "and regime", 422)
     with _lock:
-        for record in list_runs(workspace_id, component_id):
-            if record["state"] in ACTIVE_STATES:
-                raise CaseRunError("cfd_run_active", "A CFD case of this component is already running", 409)
-        if len(_active) >= MAX_ACTIVE_GLOBAL:
-            raise CaseRunError("cfd_run_capacity", "Too many CFD cases are running; try again shortly", 429)
+        _admit_start(workspace_id, component_id)
         run_id = uuid4().hex
         path = _component_dir(workspace_id, component_id) / run_id
         path.mkdir(parents=True, exist_ok=False)
@@ -314,6 +412,8 @@ def _quality(workspace_id: str, component_id: str, record: dict[str, Any]) -> di
 def read_run(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
     path = _run_dir(workspace_id, component_id, run_id)
     record = _settled(path, _read(path))
+    if record.get("kind", "pipe") != "pipe":
+        raise CaseRunError("cfd_run_not_found", "CFD run was not found", 404)
     try:
         typed = read_run_contract(workspace_id, component_id, run_id)
     except CaseRunError:
@@ -375,7 +475,7 @@ def request_stop(workspace_id: str, component_id: str, run_id: str) -> dict[str,
     return {**record, "live": record["state"] in ACTIVE_STATES, "stop": "noop"}
 
 
-def list_runs(workspace_id: str, component_id: str, limit: int = 20) -> list[dict[str, Any]]:
+def _records(workspace_id: str, component_id: str) -> list[dict[str, Any]]:
     root = _component_dir(workspace_id, component_id)
     rows = []
     for path in root.glob("*/run.json") if root.exists() else []:
@@ -383,6 +483,15 @@ def list_runs(workspace_id: str, component_id: str, limit: int = 20) -> list[dic
             rows.append(_settled(path.parent, _read(path.parent)))
         except CaseRunError:
             continue
-    rows = sorted(rows, key=lambda row: row.get("queued_at") or "", reverse=True)[:limit]
+    return sorted(rows, key=lambda row: row.get("queued_at") or "", reverse=True)
+
+
+def list_runs(workspace_id: str, component_id: str, limit: int = 20) -> list[dict[str, Any]]:
+    rows = [row for row in _records(workspace_id, component_id) if row.get("kind", "pipe") == "pipe"][:limit]
     return [{**row, "live": row["state"] in ACTIVE_STATES, "quality": _quality(workspace_id, component_id, row)}
             for row in rows]
+
+
+def list_mesh_runs(workspace_id: str, component_id: str, limit: int = 20) -> list[dict[str, Any]]:
+    rows = [row for row in _records(workspace_id, component_id) if row.get("kind") == "mesh"][:limit]
+    return [{**row, "live": row["state"] in ACTIVE_STATES} for row in rows]

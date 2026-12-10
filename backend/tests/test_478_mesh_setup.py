@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.core.database import initialize_database, open_sqlite_connection
 from app.main import app
-from app.modules.bluecad.cfd_pipe.mesh_limits import GIB, HostReadings
+from app.modules.bluecad.cfd_pipe import case_runs
+from app.modules.bluecad.cfd_pipe.mesh_limits import GIB, HostReadings, MeshLimitError
+from app.modules.bluecad.cfd_pipe.snappy_execution import SnappyMeshExecution
 from app.modules.workspaces import design_mesh
 from tests.test_216_component_reduced_models import _add_candidate, _attach, _project
 
@@ -27,6 +32,7 @@ HOST = HostReadings(64 * GIB, 400 * GIB, 500 * GIB, "2026-01-01T00:00:00+00:00",
 def host(monkeypatch):
     """Offline tests inject the host memory and disk readings that set the ceilings (spec 478)."""
     monkeypatch.setattr(design_mesh, "read_host", lambda _root: HOST)
+    monkeypatch.setattr(case_runs, "read_host", lambda _root: HOST)
 
 
 def _changed() -> dict:
@@ -166,3 +172,130 @@ def test_unreadable_host_refuses_the_save_without_a_server_error(monkeypatch) ->
         monkeypatch.setattr(design_mesh, "read_host", unreadable)
         response = _put(client, base, project_id, component_id, {"mapping": _mapping(faces)})
         assert response.status_code == 409 and response.json()["detail"]["code"] == "HOST_READING_UNAVAILABLE"
+
+
+def _save(client: TestClient, base: str, project_id: str, component_id: str) -> dict:
+    faces = client.get(f"{base}/{component_id}/cfd-mesh/faces").json()
+    saved = _put(client, base, project_id, component_id, {
+        "mapping": _mapping(faces), "settings": {"values": {"surfaceLevel": [3, 3]}, "sources": {"surfaceLevel": "user"}}})
+    assert saved.status_code == 200, saved.text
+    return saved.json()
+
+
+def _wait(client: TestClient, url: str, states: set[str]) -> dict:
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        record = client.get(url).json()
+        if record["state"] in states:
+            return record
+        time.sleep(0.02)
+    raise AssertionError(f"run never reached {states}: {record}")
+
+
+def test_mesh_run_pins_the_saved_setup_and_records_the_execution(monkeypatch) -> None:
+    initialize_database()
+    calls: list = []
+
+    def fake_mesh(region, settings, limits, case_dir: Path, *, location_point, cancel, on_log, bands):
+        calls.append((region.mapping.candidate_digest, settings.values["surfaceLevel"], settings.sources["surfaceLevel"],
+                      location_point, bands))
+        assert case_dir.is_dir() and not cancel.is_set()
+        on_log("openfoam_snappyhexmesh", "Writing mesh to time 2")
+        return SnappyMeshExecution(status="meshed", settings={"values": {}}, limits={"values": {}}, cells=1234)
+
+    monkeypatch.setattr(case_runs, "run_snappy_mesh", fake_mesh)
+    with TestClient(app) as client:
+        project_id, base, component_id = _ready(client, "mesh-run-ok")
+        setup = _save(client, base, project_id, component_id)
+        started = client.post(f"{base}/{component_id}/cfd-mesh-runs")
+        assert started.status_code == 202, started.text
+        run_id = started.json()["run_id"]
+        record = _wait(client, f"{base}/{component_id}/cfd-mesh-runs/{run_id}", {"finished", "failed"})
+        assert record["state"] == "finished" and record["mesh"]["cells"] == 1234, record
+        assert record["setup_digest"] == setup["setup_digest"] and record["source"] == "user"
+        assert record["setup"]["settings"]["values"]["surfaceLevel"] == [3, 3]
+        assert calls == [(setup["candidate_digest"], (3, 3), "user", None, {"volume_relative": 0.01, "area_relative": 0.02})]
+        events = client.get(f"{base}/{component_id}/cfd-runs/{run_id}/events").json()["events"]
+        assert events[0]["stream"] == "openfoam_snappyhexmesh"
+        assert [row["run_id"] for row in client.get(f"{base}/{component_id}/cfd-mesh-runs").json()] == [run_id]
+        assert client.get(f"{base}/{component_id}/cfd-runs").json() == []  # pipe runs list one kind only
+        assert client.get(f"{base}/{component_id}/cfd-runs/{run_id}").status_code == 404
+
+
+def test_mesh_run_refused_without_setup_or_when_geometry_changed_and_failure_is_recorded(monkeypatch) -> None:
+    initialize_database()
+    monkeypatch.setattr(case_runs, "run_snappy_mesh", lambda *args, **kwargs: SnappyMeshExecution(
+        status="refused", reasons=("checkMesh: failed",), settings={"values": {}}, limits={"values": {}}))
+    with TestClient(app) as client:
+        project_id, base, component_id = _ready(client, "mesh-run-refused")
+        assert client.post(f"{base}/{component_id}/cfd-mesh-runs").status_code == 409
+        _save(client, base, project_id, component_id)
+        run_id = client.post(f"{base}/{component_id}/cfd-mesh-runs").json()["run_id"]
+        record = _wait(client, f"{base}/{component_id}/cfd-mesh-runs/{run_id}", {"finished", "failed"})
+        assert record["state"] == "failed" and record["mesh"]["reasons"] == ["checkMesh: failed"]
+        _add_candidate(project_id, "native-b", _changed())
+        _attach(client, base, project_id, component_id, "geometry", candidate_id="native-b")
+        stale = client.post(f"{base}/{component_id}/cfd-mesh-runs")
+        assert stale.status_code == 409 and stale.json()["detail"]["code"] == "mesh_setup_stale"
+        runs = client.get(f"{base}/{component_id}/cfd-mesh-runs").json()
+        assert len(runs) == 1 and runs[0]["stale"] and runs[0]["stale_reasons"] == ["geometry_changed"]
+        assert client.get(f"{base}/{component_id}/cfd-mesh-runs/{run_id}").json()["stale_reasons"] == [
+            "geometry_changed"]
+
+
+def test_mesh_run_pins_a_checkable_setup_and_is_stale_after_a_new_save(monkeypatch) -> None:
+    initialize_database()
+    monkeypatch.setattr(case_runs, "run_snappy_mesh", lambda *args, **kwargs: SnappyMeshExecution(
+        status="meshed", settings={"values": {}}, limits={"values": {}}, cells=10))
+    with TestClient(app) as client:
+        project_id, base, component_id = _ready(client, "mesh-run-pinned")
+        missing = client.post(f"{base}/{component_id}/cfd-mesh-runs")
+        assert missing.status_code == 409 and missing.json()["detail"]["code"] == "mesh_setup_missing"
+        _save(client, base, project_id, component_id)
+        run_id = client.post(f"{base}/{component_id}/cfd-mesh-runs").json()["run_id"]
+        record = _wait(client, f"{base}/{component_id}/cfd-mesh-runs/{run_id}", {"finished", "failed"})
+        assert record["stale"] is False and record["stale_reasons"] == []
+        assert record["setup_file_digest"] == case_runs._json_digest(record["setup"])
+        faces = client.get(f"{base}/{component_id}/cfd-mesh/faces").json()
+        assert _put(client, base, project_id, component_id, {"mapping": _mapping(faces)}).status_code == 200
+        assert client.get(f"{base}/{component_id}/cfd-mesh-runs/{run_id}").json()["stale_reasons"] == ["setup_changed"]
+
+
+def test_mesh_run_admission_refusal_is_recorded_with_its_stage(monkeypatch) -> None:
+    initialize_database()
+
+    def refuse(*_args):
+        raise MeshLimitError("LIMIT_ABOVE_CEILING", "memory_limit_bytes", "is above the host ceiling")
+
+    monkeypatch.setattr(case_runs, "admit_mesh_setup", refuse)
+    with TestClient(app) as client:
+        project_id, base, component_id = _ready(client, "mesh-run-admission")
+        _save(client, base, project_id, component_id)
+        run_id = client.post(f"{base}/{component_id}/cfd-mesh-runs").json()["run_id"]
+        record = _wait(client, f"{base}/{component_id}/cfd-mesh-runs/{run_id}", {"finished", "failed"})
+        assert record["state"] == "failed" and record["refused_at"] == "admission"
+        assert "memory_limit_bytes" in record["message"]
+
+
+def test_one_active_run_per_component_names_the_mesh_run_and_stop_ends_it(monkeypatch) -> None:
+    initialize_database()
+    entered = threading.Event()
+
+    def slow_mesh(*_args, cancel, **_kwargs):
+        entered.set()
+        assert cancel.wait(10)
+        return SnappyMeshExecution(status="refused", reasons=("cancelled",), settings={"values": {}},
+                                   limits={"values": {}})
+
+    monkeypatch.setattr(case_runs, "run_snappy_mesh", slow_mesh)
+    with TestClient(app) as client:
+        project_id, base, component_id = _ready(client, "mesh-run-stop")
+        _save(client, base, project_id, component_id)
+        run_id = client.post(f"{base}/{component_id}/cfd-mesh-runs").json()["run_id"]
+        assert entered.wait(10)
+        again = client.post(f"{base}/{component_id}/cfd-mesh-runs")
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "cfd_run_active"
+        assert "mesh run" in again.json()["detail"]["message"] and run_id in again.json()["detail"]["message"]
+        assert client.post(f"{base}/{component_id}/cfd-runs/{run_id}/stop").status_code < 300
+        record = _wait(client, f"{base}/{component_id}/cfd-mesh-runs/{run_id}", {"stopped", "finished", "failed"})
+        assert record["state"] == "stopped"
