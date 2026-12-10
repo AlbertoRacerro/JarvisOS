@@ -14,12 +14,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import uuid4
 from xml.etree import ElementTree
 
 from app.core.paths import build_paths
 from app.modules.engineering.refs import Quantity
+from app.modules.process_stack import dwsim_pool
 from app.modules.process_stack._common import EvaluationRefusal, magnitude
 from app.modules.process_stack.dwsim import _configured_runtime, _connector_records, _mass_balance, _version
 from app.modules.process_stack.dwsim_mcp import DwsimMcpClient, DwsimMcpError
@@ -158,7 +159,8 @@ def _runtime() -> tuple[Path, str, str]:
 
 def _client() -> tuple[DwsimMcpClient, str, str]:
     path, digest, version = _runtime()
-    return DwsimMcpClient(path, digest), digest, version
+    # A pooled session has the client's shape; each `with client:` block checks out one warm worker (spec 481).
+    return cast(DwsimMcpClient, dwsim_pool.session(path, digest)), digest, version
 
 
 def _head(directory: Path) -> dict[str, Any]:

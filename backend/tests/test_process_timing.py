@@ -140,11 +140,13 @@ def test_editor_edit_returns_server_timing_without_identifiers(api: Any) -> None
         json={"kind": "move", "expected_revision": case["revision"], "object": "Unit1", "x": 20, "y": 30},
     )
     assert edit.status_code == 200, edit.text
-    for response in (created, edit):
+    # The create starts a worker; the edit reuses it warm, so it pays no start (spec 481 slice 2).
+    for response, paid in ((created, {"start"}), (edit, set())):
         header = response.headers["server-timing"]
         names = set(_spans(header))
         assert names <= timing.SPAN_NAMES
-        assert {"digest", "start", "stop", "save", "revision_write", "total"} <= names
+        assert {"digest", "save", "revision_write", "total"} | paid <= names
+        assert "stop" not in names
         assert any(name.startswith("call_dwsim_") for name in names)
         assert not re.search(r"[/\\]|Secret|Unit1|flow-1|" + re.escape(case["case_id"]), header)
         assert response.headers["timing-allow-origin"]

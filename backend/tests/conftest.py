@@ -91,6 +91,10 @@ def isolated_data_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Itera
         yield
     finally:
         get_settings.cache_clear()
+        # Warm DWSIM workers (spec 481) belong to one test's fake peer and data root.
+        from app.modules.process_stack import dwsim_pool
+
+        dwsim_pool.shutdown()
 
 
 @pytest.fixture(autouse=True)
