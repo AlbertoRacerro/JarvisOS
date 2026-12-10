@@ -240,38 +240,63 @@ def start_component_mesh_run(project_id: str, version_id: str, component_id: str
         row = connection.execute(
             "SELECT * FROM design_component_mesh_setups WHERE component_id = ?", (component_id,)).fetchone()
         if row is None:
-            raise HTTPException(409, detail="No saved mesh setup; map the geometry and save the setup first.")
+            raise HTTPException(409, detail={"code": "mesh_setup_missing", "message":
+                                             "No saved mesh setup; map the geometry and save the setup first."})
         raw = _current_spec(connection, project_id, version_id, component_id)
     try:
         current, _ = native_candidate_solids(raw)
     except RegionMappingError as error:
         raise _refusal(409, error) from error
     if current != row["candidate_digest"]:
-        raise HTTPException(409, detail="Attached geometry changed since the mesh setup was saved; "
-                            "update the mapping before running.")
+        raise HTTPException(409, detail={"code": "mesh_setup_stale", "message":
+                                         "Attached geometry changed since the mesh setup was saved; "
+                                         "update the mapping before running."})
     saved = _setup_read(row, current, None)
     setup = {key: saved[key] for key in ("mapping", "settings", "limits", "bands", "location")}
     try:
         return case_runs.start_mesh_run(workspace_id, component_id, setup, row["setup_digest"],
                                         row["candidate_digest"], raw, source=_template_source(row["updated_by"]))
     except case_runs.CaseRunError as error:
-        raise HTTPException(error.status, detail=error.message) from error
+        raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
+
+
+def _mesh_run_context(project_id: str, version_id: str, component_id: str) -> tuple[str, dict]:
+    """The data workspace and what a mesh run must match to be current: the saved setup and the attachment."""
+    with open_sqlite_connection() as connection:
+        _component(connection, project_id, version_id, component_id)
+        workspace_id = _data_workspace_id(connection, project_id, version_id)
+        row = connection.execute("SELECT setup_digest FROM design_component_mesh_setups WHERE component_id = ?",
+                                 (component_id,)).fetchone()
+        raw, _ = _attached_geometry_spec(connection, workspace_id, component_id)
+    candidate = None
+    if raw is not None:
+        try:
+            candidate, _ = native_candidate_solids(raw)
+        except RegionMappingError:
+            candidate = None
+    return workspace_id, {"setup_digest": row["setup_digest"] if row else None, "candidate_digest": candidate}
+
+
+def _with_staleness(record: dict, current: dict) -> dict:
+    """Mark a run stale when the saved setup or the attached geometry no longer matches what it ran on."""
+    reasons = []
+    if current["setup_digest"] != record.get("setup_digest"):
+        reasons.append("setup_changed" if current["setup_digest"] else "setup_missing")
+    if current["candidate_digest"] != record.get("candidate_digest"):
+        reasons.append("geometry_changed" if current["candidate_digest"] else "geometry_unreadable")
+    return {**record, "stale": bool(reasons), "stale_reasons": reasons}
 
 
 @router.get("/{component_id}/cfd-mesh-runs")
 def list_component_mesh_runs(project_id: str, version_id: str, component_id: str) -> list[dict]:
-    with open_sqlite_connection() as connection:
-        _component(connection, project_id, version_id, component_id)
-        workspace_id = _data_workspace_id(connection, project_id, version_id)
-    return case_runs.list_mesh_runs(workspace_id, component_id)
+    workspace_id, current = _mesh_run_context(project_id, version_id, component_id)
+    return [_with_staleness(record, current) for record in case_runs.list_mesh_runs(workspace_id, component_id)]
 
 
 @router.get("/{component_id}/cfd-mesh-runs/{run_id}")
 def get_component_mesh_run(project_id: str, version_id: str, component_id: str, run_id: str) -> dict:
-    with open_sqlite_connection() as connection:
-        _component(connection, project_id, version_id, component_id)
-        workspace_id = _data_workspace_id(connection, project_id, version_id)
+    workspace_id, current = _mesh_run_context(project_id, version_id, component_id)
     try:
-        return case_runs.read_mesh_run(workspace_id, component_id, run_id)
+        return _with_staleness(case_runs.read_mesh_run(workspace_id, component_id, run_id), current)
     except case_runs.CaseRunError as error:
-        raise HTTPException(error.status, detail=error.message) from error
+        raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error

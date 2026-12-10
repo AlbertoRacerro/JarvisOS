@@ -19,6 +19,7 @@ false); publication is gated elsewhere, from these server records only.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -257,7 +258,9 @@ def _admit_start(workspace_id: str, component_id: str) -> None:
     """One active run of any kind per component, and the global capacity; call under ``_lock``."""
     for record in _records(workspace_id, component_id):
         if record["state"] in ACTIVE_STATES:
-            raise CaseRunError("cfd_run_active", "A CFD case of this component is already running", 409)
+            what = "mesh run" if record.get("kind") == "mesh" else "CFD case"
+            raise CaseRunError("cfd_run_active", f"A {what} of this component is already running "
+                               f"({record['run_id']}); stop it or wait for it to end", 409)
     if len(_active) >= MAX_ACTIVE_GLOBAL:
         raise CaseRunError("cfd_run_capacity", "Too many CFD cases are running; try again shortly", 429)
 
@@ -277,8 +280,11 @@ def _perform_mesh(path: Path, run_id: str, setup: dict[str, Any], geometry_spec:
             try:
                 admitted = admit_mesh_setup(setup, geometry_spec, read_host(build_paths().data_root))
             except (RegionMappingError, MeshSettingError, MeshLimitError, OSError) as exc:
-                final = {"state": "failed", "message": _plain(str(exc)), "refused_at": "admission"}
+                final = {"state": "stopped" if stop.is_set() else "failed", "message": _plain(str(exc)),
+                         "refused_at": "admission"}
             else:
+                if stop.is_set():
+                    raise RuntimeError("Stopped before the mesh tools started.")
                 (path / "case").mkdir()
                 execution = run_snappy_mesh(admitted.region, admitted.settings, admitted.limits, path / "case",
                                             location_point=admitted.location_point, cancel=stop,
@@ -305,6 +311,7 @@ def start_mesh_run(workspace_id: str, component_id: str, setup: dict[str, Any], 
         path.mkdir(parents=True, exist_ok=False)
         record = {"run_id": run_id, "component_id": component_id, "kind": "mesh", "state": "queued",
                   "setup_digest": setup_digest, "candidate_digest": candidate_digest,
+                  "setup_file_digest": _json_digest(setup),
                   "source": source if source in {"user", "agent"} else "unknown", "queued_at": _now(),
                   "authority": "mesh evidence only; not a validated flow result and no Process field"}
         _write(path / "setup.json", setup)
@@ -319,6 +326,12 @@ def start_mesh_run(workspace_id: str, component_id: str, setup: dict[str, Any], 
             _active.pop(run_id, None)
             raise
     return {**record, "live": True}
+
+
+def _json_digest(value: Any) -> str:
+    """Digest of ``setup.json`` as pinned, so a historical run's setup can be checked without reshaping it."""
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
 
 
 def read_mesh_run(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
