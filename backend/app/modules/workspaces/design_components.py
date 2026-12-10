@@ -789,8 +789,8 @@ def deepen_component_geometry(
     ))
 
 
-def _current_fluid_domain(connection, workspace_id: str, component_id: str) -> tuple[FluidDomain | None, str | None]:
-    """Fluid domain of the attached candidate and, when it cannot be derived, why."""
+def _attached_geometry_spec(connection, workspace_id: str, component_id: str) -> tuple[dict | None, str | None]:
+    """Raw GeometrySpec of the attached candidate and, when it cannot be read, why."""
     attached = connection.execute(
         "SELECT candidate_id FROM design_component_geometry WHERE component_id = ?", (component_id,)
     ).fetchone()
@@ -804,14 +804,24 @@ def _current_fluid_domain(connection, workspace_id: str, component_id: str) -> t
     if not artifact or not Path(artifact["stored_path"]).is_file():
         return None, "attached geometry has no readable GeometrySpec"
     try:
-        spec = canonicalize_geometry_spec(json.loads(Path(artifact["stored_path"]).read_text(encoding="utf-8")))
-        return derive_fluid_domain(spec), None
-    except FluidDomainError as error:
-        return None, f"attached geometry is not a single smooth tube bore: {error}"
+        return json.loads(Path(artifact["stored_path"]).read_text(encoding="utf-8")), None
     except ValueError as error:
         return None, f"attached GeometrySpec is invalid: {error}"
     except OSError:
         return None, "attached GeometrySpec cannot be read"
+
+
+def _current_fluid_domain(connection, workspace_id: str, component_id: str) -> tuple[FluidDomain | None, str | None]:
+    """Fluid domain of the attached candidate and, when it cannot be derived, why."""
+    raw, why = _attached_geometry_spec(connection, workspace_id, component_id)
+    if raw is None:
+        return None, why
+    try:
+        return derive_fluid_domain(canonicalize_geometry_spec(raw)), None
+    except FluidDomainError as error:
+        return None, f"attached geometry is not a single smooth tube bore: {error}"
+    except ValueError as error:
+        return None, f"attached GeometrySpec is invalid: {error}"
 
 
 def _current_geometry_digest(connection, workspace_id: str, component_id: str) -> tuple[str | None, str | None]:

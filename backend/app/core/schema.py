@@ -42,8 +42,10 @@ SCHEMA_CONSULT_FEEDBACK_MIGRATION_ID = "0040_consult_feedback"
 SCHEMA_CONSULT_FEEDBACK_MIGRATION_NAME = "Consult maintainer accept and reject feedback ledger"
 SCHEMA_DESIGN_KPI_PREFERENCES_MIGRATION_ID = "0041_design_kpi_preferences"
 SCHEMA_DESIGN_KPI_PREFERENCES_MIGRATION_NAME = "Design project KPI preferences and revision history"
-CURRENT_SCHEMA_MIGRATION_ID = SCHEMA_DESIGN_KPI_PREFERENCES_MIGRATION_ID
-CURRENT_SCHEMA_MIGRATION_NAME = SCHEMA_DESIGN_KPI_PREFERENCES_MIGRATION_NAME
+SCHEMA_DESIGN_MESH_SETUPS_MIGRATION_ID = "0042_design_component_mesh_setups"
+SCHEMA_DESIGN_MESH_SETUPS_MIGRATION_NAME = "Design component CFD region mapping and mesh settings"
+CURRENT_SCHEMA_MIGRATION_ID = SCHEMA_DESIGN_MESH_SETUPS_MIGRATION_ID
+CURRENT_SCHEMA_MIGRATION_NAME = SCHEMA_DESIGN_MESH_SETUPS_MIGRATION_NAME
 
 SCHEMA_MIGRATION_RECORDS = [
     {
@@ -134,6 +136,11 @@ SCHEMA_MIGRATION_RECORDS = [
     {
         "migration_id": SCHEMA_DESIGN_KPI_PREFERENCES_MIGRATION_ID,
         "name": SCHEMA_DESIGN_KPI_PREFERENCES_MIGRATION_NAME,
+        "checksum": None,
+    },
+    {
+        "migration_id": SCHEMA_DESIGN_MESH_SETUPS_MIGRATION_ID,
+        "name": SCHEMA_DESIGN_MESH_SETUPS_MIGRATION_NAME,
         "checksum": None,
     },
 ]
@@ -246,6 +253,19 @@ SCHEMA_STATEMENTS = [
         updated_at TEXT NOT NULL,
         updated_by TEXT NOT NULL,
         PRIMARY KEY (component_id, regime),
+        FOREIGN KEY (component_id) REFERENCES design_components(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS design_component_mesh_setups (
+        component_id TEXT PRIMARY KEY,
+        mapping_json TEXT NOT NULL,
+        settings_json TEXT NOT NULL,
+        limits_json TEXT NOT NULL,
+        candidate_digest TEXT NOT NULL,
+        setup_digest TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
         FOREIGN KEY (component_id) REFERENCES design_components(id)
     )
     """,
