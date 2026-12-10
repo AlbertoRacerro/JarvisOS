@@ -105,8 +105,12 @@ export const STALE_REASON_TEXT: Record<string, string> = {
   geometry_unreadable: "the attached geometry cannot be read now",
 };
 
-/** The short face id the face table shows; refusals use the same one. */
-export const faceLabel = (id: string) => id.slice(0, 12);
+/** The short face id the face table shows; refusals and run evidence use the same one. Ids are `<part>:face:<hash>`, so a
+ * plain prefix would read the same for every face of a part: keep the part and the start of the hash. */
+export const faceLabel = (id: string) => {
+  const match = /^(.+):face:([0-9a-f]+)$/.exec(id);
+  return match ? `${match[1]}:${match[2].slice(0, 8)}` : id.slice(0, 12);
+};
 
 export const PATCH_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
 

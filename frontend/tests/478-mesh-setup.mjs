@@ -81,6 +81,9 @@ assert.deepEqual(listRefusal.roles, ["inlet", "outlet"]);
 const faceRefusal = refusalOf({ detail: { code: "missing_assignment", identities: ["abcdef0123456789", "e2"], message: "Every source face needs a patch" } }, "Refused");
 assert.equal(faceRefusal.text, `Every source face needs a patch (${faceLabel("abcdef0123456789")}, e2)`);
 assert.equal(faceLabel("abcdef0123456789"), "abcdef012345");
+// faces of one part stay distinguishable: the label keeps the part and the start of the hash, not a shared prefix
+assert.equal(faceLabel("tube_run_1:face:30d8308021d69dd3e762"), "tube_run_1:30d83080");
+assert.notEqual(faceLabel("tube_run_1:face:30d8308021d69dd3e762"), faceLabel("tube_run_1:face:353b9aef320277852a12"));
 assert.deepEqual(faceRefusal.faces, ["abcdef0123456789", "e2"]);
 assert.equal(refusalOf({ detail: { code: "SETTING_OUT_OF_RANGE", field: "includedAngle", message: "must be 0 to 180" } }, "x").text, "must be 0 to 180 (includedAngle)");
 assert.equal(refusalOf({ detail: { code: "revision_changed", message: "Component changed; reload." } }, "x").code, "revision_changed");
