@@ -141,15 +141,32 @@ const settingRows = (contract: PipeStudyContract): [string, string][] => {
   return rows;
 };
 
+/** Spec 470: the full physical coverage manifest of the run, separate from its numerical convergence. */
+function RunCoverage({ run }: { run: CfdRun }) {
+  const coverage = run.quality?.coverage;
+  if (!coverage) return null;
+  return <details aria-label="Physical coverage" open>
+    <summary>{coverage.state === "known" ? "Physical coverage: narrow smooth-tube study" : `Physical coverage unknown: ${coverage.reason ?? "no reason recorded"}`}</summary>
+    <p className="draft-hint">Numerical convergence is a separate check; a converged run still covers only what is listed here.</p>
+    <dl className="design-project__fields">{coverage.entries.map((entry) => <div key={entry.id} title={entry.source}>
+      <dt>{entry.label} · {entry.state === "known" ? entry.status.replace(/_/g, " ") : "unknown"}</dt>
+      <dd>{entry.detail}{entry.affected_outputs.length ? ` (affects: ${entry.affected_outputs.join(", ").replace(/_/g, " ")})` : ""}</dd>
+    </div>)}</dl>
+  </details>;
+}
+
 /** Spec 455: the exact saved contract this run used, with its digests; a run without a readable contract says so. */
 function RunContract({ run }: { run: CfdRun | null }) {
   if (!run) return null;
-  if (!run.contract) return <p className="draft-hint" role="status">Contract unavailable: this run has no readable saved contract.</p>;
-  return <details aria-label="Run settings" open>
+  if (!run.contract) return <>
+    <p className="draft-hint" role="status">Contract unavailable: this run has no readable saved contract.</p>
+    <RunCoverage run={run} />
+  </>;
+  return <><RunCoverage run={run} /><details aria-label="Run settings" open>
     <summary>Settings used by this run</summary>
     <p className="draft-hint" title={`${run.template_digest ?? ""} ${run.contract_digest ?? ""}`}>
       Template {run.template_digest ? shortDigest(run.template_digest) : "n/a"} · contract {run.contract_digest ? shortDigest(run.contract_digest) : "n/a"} ·
       template source: {sourceLabel(run.source)}; the run records no per-setting author</p>
     <dl className="design-project__fields">{settingRows(run.contract).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
-  </details>;
+  </details></>;
 }
