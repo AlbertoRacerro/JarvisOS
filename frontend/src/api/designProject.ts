@@ -253,6 +253,71 @@ export const getComponentCfdRunEvents = (projectId: string, versionId: string, c
 export const stopComponentCfdRun = (projectId: string, versionId: string, componentId: string, runId: string) =>
   request<CfdRun>(`${componentPath(projectId, versionId, componentId)}/cfd-runs/${encodeURIComponent(runId)}/stop`, "POST");
 
+/** Spec 478: the Mesh node's setup and mesh runs; refusals keep the field or faces they name. */
+export type MeshRole = "inlet" | "outlet" | "enclosure_wall" | "solid_wall";
+export type MeshFace = { id: string; type: string; area: number; center: number[] };
+export type MeshFaces = { candidate_digest: string; solids: { part_id: string; units: string; units_provenance?: string; faces: MeshFace[] }[] };
+export type MeshSettingField = { dictionary: string; default: unknown; unit: string; kind: string; domain: string };
+export type MeshLimitField = { default: number | null; minimum: number | null; maximum: number | null; unit: string; integer: boolean };
+export type MeshSchema = {
+  settings: Record<string, MeshSettingField>; limits: Record<string, MeshLimitField>;
+  bands: Record<string, { default: number; unit: string; domain: string }>;
+  locationInMesh: { unit: string; domain: string }; sources: string[];
+  host_ceilings: Record<string, number | string>;
+};
+export type Sourced = { values: Record<string, unknown>; sources: Record<string, string> };
+export type MeshSetup = {
+  mapping: { candidate_digest: string; enclosure_id: string; solid_id: string } & Record<MeshRole, { name: string; faces: string[] }>;
+  settings: Sourced & { disabled_checks?: string[] }; limits: Sourced & { warnings?: string[] }; bands: Sourced;
+  location: { point: number[] | null; source: string };
+  candidate_digest: string; setup_digest: string; updated_at: string; source: string; stale: boolean; stale_reason: string | null;
+  effective?: { settings: Record<string, unknown>; limits: Record<string, unknown>; host_ceilings?: Record<string, unknown>; bands: Record<string, number> };
+  region?: { fluid_volume_m3: number; clearance_m: number; tolerance_m: number; kernel_version: string };
+};
+
+/** A refusal keeps the server's detail as sent: `{code, message, field | identities}` or FastAPI's list of `{loc, msg}`. */
+export class MeshRefusal extends Error {
+  constructor(readonly detail: unknown, readonly status: number) {
+    super(typeof detail === "string" ? detail : `Request failed with ${status}`); this.name = "MeshRefusal";
+  }
+}
+async function meshRequest<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const response = await fetch(`${API_BASE_URL}${path}`, { method, headers: body === undefined ? undefined : { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (!response.ok) throw new MeshRefusal(((await response.json().catch(() => null)) as { detail?: unknown } | null)?.detail, response.status);
+  return response.json() as Promise<T>;
+}
+export const getComponentMeshFaces = (projectId: string, versionId: string, componentId: string) =>
+  meshRequest<MeshFaces>(`${componentPath(projectId, versionId, componentId)}/cfd-mesh/faces`);
+export const getComponentMeshSchema = (projectId: string, versionId: string, componentId: string) =>
+  meshRequest<MeshSchema>(`${componentPath(projectId, versionId, componentId)}/cfd-mesh/schema`);
+export const getComponentMeshSetup = (projectId: string, versionId: string, componentId: string) =>
+  meshRequest<MeshSetup | null>(`${componentPath(projectId, versionId, componentId)}/cfd-mesh/setup`);
+export const setComponentMeshSetup = (projectId: string, versionId: string, component: DesignComponent, payload: object) =>
+  meshRequest<MeshSetup>(`${componentPath(projectId, versionId, component.id)}/cfd-mesh/setup`, "PUT", {
+    ...payload, expected_revision: component.revision, expected_active_version_id: versionId
+  });
+export type MeshRun = {
+  run_id: string; kind: "mesh"; state: CfdRunState; live: boolean; queued_at: string; started_at?: string; finished_at?: string;
+  message?: string; refused_at?: string; source: string; setup_digest: string; candidate_digest: string;
+  stale: boolean; stale_reasons: string[]; events?: number; events_truncated?: boolean;
+  mesh?: { status: string; reasons: string[]; cells?: number | null; patch_faces?: Record<string, number>; tools_run?: string[];
+    settings?: Sourced & { disabled_checks?: string[] }; limits?: Sourced & { ceilings?: Record<string, unknown>; warnings?: string[] };
+    limit?: Record<string, unknown> | null; tool_versions?: Record<string, string>; files?: Record<string, string>;
+    failed_checks?: string[]; flagged_checks?: string[]; tool_runs?: Record<string, unknown>[];
+    coverage?: Record<string, unknown>; location?: Record<string, unknown> | null };
+};
+/** One mesh run with the exact setup it was started from (`setup.json` as pinned; null when unreadable). */
+export type MeshRunDetail = MeshRun & {
+  setup: { mapping: MeshSetup["mapping"]; settings: MeshSetup["settings"]; limits: MeshSetup["limits"]; bands: Sourced;
+    location: MeshSetup["location"] } | null;
+};
+export const listComponentMeshRuns = (projectId: string, versionId: string, componentId: string) =>
+  meshRequest<MeshRun[]>(`${componentPath(projectId, versionId, componentId)}/cfd-mesh-runs`);
+export const getComponentMeshRun = (projectId: string, versionId: string, componentId: string, runId: string) =>
+  meshRequest<MeshRunDetail>(`${componentPath(projectId, versionId, componentId)}/cfd-mesh-runs/${encodeURIComponent(runId)}`);
+export const startComponentMeshRun = (projectId: string, versionId: string, componentId: string) =>
+  meshRequest<MeshRun>(`${componentPath(projectId, versionId, componentId)}/cfd-mesh-runs`, "POST");
+
 export type ReducedModelRegime = "laminar" | "turbulent_rans";
 /** Exactly the backend ReducedModelPublication body: run ids only, never measured values (spec 216 contract 7). */
 export type ReducedModelPublication = {
