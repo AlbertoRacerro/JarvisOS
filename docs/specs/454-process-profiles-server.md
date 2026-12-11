@@ -1,6 +1,6 @@
 # 454 — PROCESS-PROFILES-SERVER-1
 
-Status: in_review
+Status: merged
 Depends on: none
 
 ## Goal
