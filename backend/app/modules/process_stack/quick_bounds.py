@@ -41,8 +41,8 @@ class _Inputs:
 
     def param(self, key: str, label: str, unit: str) -> None:
         raw = ((self.unit.get("params") or {}).get(key) or {}).get("si")
-        ok = isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw))
-        self._add(key, label, float(raw) if ok else None, unit, "draft", None)
+        value = float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
+        self._add(key, label, value if value is not None and math.isfinite(value) else None, unit, "draft", None)
 
     def setting(self, key: str) -> None:
         spec = SCAN_SETTINGS[key]
