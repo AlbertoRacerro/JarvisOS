@@ -540,6 +540,50 @@ export type DofReport = {
 
 export const getDraftDof = (workspaceId: string, draftId: string) =>
   request<DofReport>(`${draftPath(workspaceId, draftId)}/dof`);
+// Spec 473: quick-bounds limiting-factor scan of a draft revision.
+export type ScanVerdict = "ok" | "exceeded" | "missing";
+export type ScanInputSource = "draft" | "model_card" | "assumption";
+export type ScanSettingKey =
+  | "inlet_oxygen_fraction"
+  | "oxygen_limit_fraction"
+  | "peak_volumetric_productivity"
+  | "available_head";
+export type ScanInput = {
+  name: string;
+  label: string;
+  value: number | null;
+  unit: string;
+  source: ScanInputSource;
+  ref?: { scope?: "unit" | "draft"; entered?: { value: number; unit: string }; card_id?: string; card_revision?: string };
+};
+export type ScanCheck = {
+  check: string;
+  unit_id: string;
+  unit_tag: string;
+  quantity: string;
+  value: number | null;
+  limit: number | null;
+  unit: string;
+  utilisation: number | null;
+  margin: number | null;
+  verdict: ScanVerdict;
+  inputs: ScanInput[];
+  derived: Record<string, unknown> & { allowed_length?: number; allowed_length_unit?: string };
+  reason: { code: string; message: string; missing: string[] } | null;
+  binding: boolean;
+};
+export type ScanStoredSetting = { value: number; unit: string };
+export type LimitingScan = {
+  workspace_id: string;
+  draft_id: string;
+  revision: string;
+  checks: ScanCheck[];
+  binding: { check: string; unit_id: string } | null;
+  settings: { draft?: Partial<Record<ScanSettingKey, ScanStoredSetting>>; units?: Record<string, Partial<Record<ScanSettingKey, ScanStoredSetting>>> };
+};
+
+export const getDraftLimitingScan = (workspaceId: string, draftId: string) =>
+  request<LimitingScan>(`${draftPath(workspaceId, draftId)}/limiting-scan`);
 export const patchDraft = (workspaceId: string, draftId: string, expectedRevision: string, ops: DraftOp[]) =>
   post<DraftProjection>(`${draftPath(workspaceId, draftId)}/patch`, { expected_revision: expectedRevision, ops });
 export const listDraftRevisions = (workspaceId: string, draftId: string) =>
