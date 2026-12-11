@@ -1,0 +1,108 @@
+/* Spec 473: limiting-factor scan ("Vincoli") panel. */
+.scan-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-default, #30363d);
+  border-radius: 6px;
+  background: var(--color-bg-surface, #161b22);
+  font-size: 12px;
+}
+
+.scan-panel h3,
+.scan-panel h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.scan-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.scan-check {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border-default, #30363d);
+  border-radius: 4px;
+}
+
+.scan-check--binding {
+  border-color: var(--color-accent, #d29922);
+}
+
+.scan-check__header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.scan-chip {
+  padding: 0 6px;
+  border: 1px solid var(--color-border-default, #30363d);
+  border-radius: 8px;
+  font-size: 11px;
+  color: var(--color-text-muted, #8b949e);
+}
+
+.scan-chip--binding {
+  color: var(--color-accent, #d29922);
+}
+
+.scan-verdict--ok { color: #2da44e; }
+.scan-verdict--exceeded { color: #d93025; }
+.scan-verdict--missing { color: #d29922; }
+
+.scan-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--color-border-default, #30363d);
+  overflow: hidden;
+}
+
+.scan-bar__fill {
+  height: 100%;
+  background: #2da44e;
+}
+
+.scan-bar__fill--exceeded { background: #d93025; }
+
+.scan-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--color-text-muted, #8b949e);
+}
+
+.scan-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.scan-setting {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.scan-setting label {
+  min-width: 220px;
+}
+
+.scan-setting input[role="spinbutton"] {
+  width: 90px;
+}

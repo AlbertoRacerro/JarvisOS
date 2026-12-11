@@ -1,6 +1,6 @@
 # 473 — Process limiting-factor scan: quick bounds on every draft revision
 
-Status: ready
+Status: in_review
 Depends on: none
 
 ## Goal
@@ -79,7 +79,7 @@ In scope:
 - **Scan settings** are a new optional top-level draft key `scan_settings`, set by a new typed patch op added to the draft
   op union, holding per-unit (by unit id) or draft-wide `inlet_oxygen_fraction`, `oxygen_limit_fraction`,
   `peak_volumetric_productivity` and `available_head`, each a finite number with its unit; a per-unit value wins over
-  the draft-wide one. Validation: fractions in [0, 1] with limit above inlet, productivity and head positive, unit
+  the draft-wide one. Validation: fractions not negative (a limit above saturation is allowed) with the effective limit above the effective inlet for every affected unit, productivity and head positive, unit
   from the allowed list, unit ids must exist. None has a default. The op never writes an empty object and removes the
   key when the last setting is cleared; `empty_document`, the content projection defaults and `COMPILER_VERSION` are
   unchanged, so an existing draft keeps its digest. A settings edit creates a new revision but does not change process

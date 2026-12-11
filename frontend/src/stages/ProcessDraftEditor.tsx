@@ -22,6 +22,7 @@ import { RunComparisonPanel, SettingsDiff, SolverConsole } from "../components/p
 import { ObjectResults, OutcomeDetails, ResultsWorkspace, RunStateIndicator, runState } from "../components/process/RunResults";
 import { resultsLayout, streamLabel } from "../components/process/resultsLayout";
 import { DofPanel } from "../components/process/DofPanel";
+import { LimitingScanPanel } from "../components/process/LimitingScanPanel";
 import { useFlowsheetViewport, ZOOM_MAX, ZOOM_MIN } from "../components/process/useFlowsheetViewport";
 import { ContextMenu, MenuButton, useContextMenu } from "../components/ui/ContextMenu";
 import type { ContextMenuItem } from "../components/ui/ContextMenu";
@@ -245,6 +246,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
 }>) {
   const [biologyOpen, setBiologyOpen] = useState(false);
   const [dofOpen, setDofOpen] = useState(false);
+  const [scanOpen, setScanOpen] = useState(false);
   const [registry, setRegistry] = useState<DraftRegistry | null>(null);
   const [drafts, setDrafts] = useState<DraftSummary[]>([]);
   const [draft, setDraft] = useState<DraftProjection | null>(null);
@@ -1758,12 +1760,28 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           >
             Degrees of freedom
           </button>
+          <button
+            type="button"
+            className="draft-dof-toggle"
+            aria-expanded={scanOpen}
+            onClick={() => setScanOpen((open) => !open)}
+          >
+            Vincoli
+          </button>
         </div>
         {dofOpen && (
           <DofPanel
             workspaceId={workspaceId}
             draftId={draft.draft_id}
             revision={draft.revision}
+          />
+        )}
+        {scanOpen && (
+          <LimitingScanPanel
+            workspaceId={workspaceId}
+            draftId={draft.draft_id}
+            revision={draft.revision}
+            onApply={apply}
           />
         )}
         {/* One Solver panel: the settings the next Run uses, the live console and the last outcome. Run opens it

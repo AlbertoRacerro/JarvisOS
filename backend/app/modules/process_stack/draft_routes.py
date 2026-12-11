@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 
-from app.modules.process_stack import balance_closure, dof_report, draft, solve_jobs
+from app.modules.process_stack import balance_closure, dof_report, draft, quick_bounds, solve_jobs
 from app.modules.process_stack.draft_models import (
     CreateDraft,
     PatchRequest,
@@ -61,6 +61,14 @@ def get(workspace_id: str, draft_id: str) -> dict[str, Any]:
 def dof(workspace_id: str, draft_id: str) -> dict[str, Any]:
     try:
         return dof_report.dof_report(workspace_id, draft_id)
+    except draft.DraftError as exc:
+        raise _error(exc) from exc
+
+
+@router.get("/{draft_id}/limiting-scan")
+def limiting_scan(workspace_id: str, draft_id: str) -> dict[str, Any]:
+    try:
+        return quick_bounds.limiting_scan(workspace_id, draft_id)
     except draft.DraftError as exc:
         raise _error(exc) from exc
 

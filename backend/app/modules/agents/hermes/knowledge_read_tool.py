@@ -40,7 +40,14 @@ from app.modules.flowsheet.freshness import (
     preview_change_impact_from_connection,
 )
 from app.modules.flowsheet.service import FlowsheetError
-from app.modules.process_stack import balance_closure, draft, dynamic_jobs, limiting_factors, segment_profiles
+from app.modules.process_stack import (
+    balance_closure,
+    draft,
+    dynamic_jobs,
+    limiting_factors,
+    quick_bounds,
+    segment_profiles,
+)
 from app.modules.workspaces import kpi_preferences
 from app.modules.workspaces.evidence_distance import evidence_distance_for_version
 from app.modules.workspaces.version_diff import diff_design_versions
@@ -74,6 +81,7 @@ _ALLOWED_VIEWS_ORDER: tuple[str, ...] = (
     "parameter_elasticity",
     "flowsheet_profiles",
     "balance_closure",
+    "limiting_scan",
     "engineering_heuristics",
     "site_delta",
 )
@@ -97,6 +105,7 @@ _VIEW_GROUPS: dict[str, tuple[str, ...]] = {
         "calc_runs",
         "flowsheet_profiles",
         "balance_closure",
+        "limiting_scan",
         "site_delta",
         "limiting_factors",
         "economics_summary",
@@ -183,6 +192,7 @@ _VIEW_ALLOWED_KEYS = {
     "parameter_elasticity": {"view", "workspace_id", "node_ref", "query", "limit"},
     "flowsheet_profiles": {"view", "workspace_id", "draft_id", "job_id"},
     "balance_closure": {"view", "workspace_id", "draft_id", "job_id"},
+    "limiting_scan": {"view", "workspace_id", "draft_id"},
     "engineering_heuristics": {"view", "workspace_id", "query", "limit"},
     "site_delta": {"view", "workspace_id", "draft_id", "query"},
 }
@@ -213,6 +223,7 @@ _VIEW_REQUIRED_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "runtime_estimate": ("solver_kind",),
     "flowsheet_profiles": ("draft_id", "job_id"),
     "balance_closure": ("draft_id", "job_id"),
+    "limiting_scan": ("draft_id",),
 }
 _VIEW_REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
     view: _VIEW_REQUIRED_ARGUMENTS.get(view, ())
@@ -284,6 +295,7 @@ _VIEW_EXAMPLES: dict[str, str] = {
     "parameter_elasticity": '{"view":"parameter_elasticity"}',
     "flowsheet_profiles": '{"view":"flowsheet_profiles","draft_id":"<id>","job_id":"<id>"}',
     "balance_closure": '{"view":"balance_closure","draft_id":"<id>","job_id":"<id>"}',
+    "limiting_scan": '{"view":"limiting_scan","draft_id":"<id>"}',
     "engineering_heuristics": '{"view":"engineering_heuristics","query":"<text>"}',
     "site_delta": '{"view":"site_delta"}',
 }
@@ -375,6 +387,10 @@ def knowledge_argument_problem(
                 key = next(key for key in ("base_version_id", "target_version_id")
                            if not isinstance(arguments.get(key), str) or not arguments[key].strip())
                 problem = f"`{key}` must be a non-empty string"
+            elif view == "limiting_scan" and (
+                not isinstance(arguments.get("draft_id"), str) or not arguments["draft_id"].strip()
+            ):
+                problem = "`draft_id` must be a non-empty string"
             elif view in {"limiting_factors", "flowsheet_profiles", "balance_closure"} and any(
                 not isinstance(arguments.get(key), str) or not arguments[key].strip()
                 for key in ("draft_id", "job_id")
@@ -1648,6 +1664,13 @@ def dispatch_knowledge_read_tool(
         fp_draft_id = d_arg.strip()
         fp_run_id = j_arg.strip()
 
+    scan_draft_id: str | None = None
+    if view == "limiting_scan":
+        d_arg = raw_args.get("draft_id")
+        if not isinstance(d_arg, str) or not d_arg.strip():
+            return None, "invalid_arguments"
+        scan_draft_id = d_arg.strip()
+
     runtime_solver_kind: str | None = None
     runtime_physics_key: str | None = None
     runtime_target_size: float | None = None
@@ -1951,6 +1974,16 @@ def dispatch_knowledge_read_tool(
             result["draft_id"] = fp_draft_id
             result["job_id"] = fp_run_id
             result["truncated"] = False
+        elif view == "limiting_scan":
+            assert scan_draft_id is not None
+            try:
+                result = quick_bounds.limiting_scan(target_workspace, scan_draft_id)
+            except draft.DraftError as exc:
+                if exc.status == 404:
+                    return None, "not_found"
+                return None, default_error
+            result["view"] = "limiting_scan"
+            result["truncated"] = False
         elif view == "site_delta":
             site_draft_id = _optional_str(raw_args.get("draft_id"))
             raw_query = _optional_str(raw_args.get("query"))
@@ -2108,7 +2141,7 @@ def dispatch_knowledge_read_tool(
     if view in {"table_counts", "economics_summary", "kpi_preferences", "version_diff", "version_pareto", "version_robustness",
                 "version_similarity", "evidence_distance", "fmea_checklist", "regulation_impact",
                 "limiting_factors", "runtime_estimate", "parameter_elasticity", "flowsheet_profiles",
-                "balance_closure", "site_delta"}:
+                "balance_closure", "limiting_scan", "site_delta"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -2301,7 +2334,7 @@ def dispatch_knowledge_read_tool(
                     workspace_id=target_workspace,
                 )
         elif view in {"kpi_preferences", "fmea_checklist", "regulation_impact", "parameter_elasticity",
-                      "flowsheet_profiles", "balance_closure", "site_delta"}:
+                      "flowsheet_profiles", "balance_closure", "limiting_scan", "site_delta"}:
             allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
             if not allowed:
                 log_cloud_boundary_event(
