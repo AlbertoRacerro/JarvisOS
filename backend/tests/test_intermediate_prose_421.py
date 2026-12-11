@@ -20,6 +20,7 @@ from app.modules.agents.hermes.supervisor import (
 )
 from app.modules.agents.hermes.worker_shim import (
     COMPACT_METHODOLOGY,
+    CONVERSATION_RULES,
     FINAL_TOOL_RESULT_RULES,
     compact_history,
     compact_tool_payload,
@@ -109,8 +110,9 @@ def test_off_prompt_parity_and_on_all_roles(monkeypatch: pytest.MonkeyPatch) -> 
         monkeypatch.setattr(supervisor, "_await", lambda _id, **_kw: {"status": "failed"})
         supervisor.bench_intermediate_prose = False
         supervisor.turn(original_user)
+        rules = f"\n\n{CONVERSATION_RULES}" if role == "isaac" else ""
         assert supervisor.compact_system_prompt == (
-            f"{get_role_instructions(role)}\n\n{COMPACT_METHODOLOGY}\n\n{FINAL_TOOL_RESULT_RULES}")
+            f"{get_role_instructions(role)}\n\n{COMPACT_METHODOLOGY}{rules}\n\n{FINAL_TOOL_RESULT_RULES}")
         supervisor.bench_intermediate_prose = True
         supervisor.turn(original_user)
         assert supervisor.compact_system_prompt.startswith(f"{get_role_instructions(role)}\n\n{COMPACT_METHODOLOGY}")

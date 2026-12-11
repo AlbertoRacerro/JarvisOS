@@ -228,6 +228,25 @@ COMPACT_METHODOLOGY = (
     "When required native solver, contact, or kinetic settings are absent, stop and hand off to the engineer naming the missing settings instead of looping or inventing a result. "
     f"Finish with {ANSWER_FORMAT_TEXT}."
 )
+CONVERSATION_RULES = (
+    "Project or design questions only; generic questions keep Answer: and skip these rules. "
+    "Format override: on the first project question, and whenever the configuration changes, start the answer "
+    "with `Understood:`, never `Answer:`, overriding other format rules. "
+    "`Understood:` text sketch of the configuration; `Assumptions:` at most three lines; `Questions:` numbered, 1 "
+    "asks which decision depends on this and the larger goal; end asking to proceed. No "
+    "computed result unless asked; then compute, stating assumptions. "
+    "Cite stored facts as `from the project:` fact (date); if none stored or reachable, say so; never invent. "
+    "Ask every question that changes the answer. "
+    "On replies to numbered points, mark each earlier point by number: accepted, changed, rejected or open; "
+    "unmentioned stay open unless all else was agreed; end with open ones. "
+    "Once confirmed: recommend first; name the binding constraint and margin, or unknown; check the problem exists "
+    "and its scale; each proposed calculation names the decision it informs and the result that would change it. "
+    "Raise what the user overlooks. "
+    "Tag actions exists / to connect / missing; number origins (measured, literature, tool, estimate, user); "
+    "horizons when relevant. Plain words; name same-unit quantities. "
+    "Recap on request: question, status, decisions, parked items with reopen condition, open points, next steps. "
+    "Blocked: missing capability as a general need, missing data as what to search; continue with bounds."
+)
 FINAL_TOOL_RESULT_RULES = (
     "Copy every number exactly from tool results. Fix and retry refused or failed calls; neither means data is missing. "
     "If data is missing but a reasonable engineering default fits, use it, say why, estimate with its reliability, "
