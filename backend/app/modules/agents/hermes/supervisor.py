@@ -44,6 +44,7 @@ from app.modules.agents.hermes.worker_shim import (
     _PLAN_HEADER,
     ANSWER_FORMAT_TEXT,
     COMPACT_METHODOLOGY,
+    CONVERSATION_RULES,
     DEFAULT_LOCAL_OUTPUT_CAP,
     FINAL_TOOL_RESULT_RULES,
     PRESENTATION_INSTRUCTIONS,
@@ -2267,11 +2268,14 @@ class HermesSupervisor:
         prompt = _assemble_turn_prompt(prompt, context_blocks or [], include_rules=False)
         with self.evidence_lock:
             self.turn_evidence_ledger = extract_prompt_numeric_evidence(prompt)
-        from app.modules.agents.hermes.roles import get_role_instructions
+        from app.modules.agents.hermes.roles import DEFAULT_ROLE_ID, get_role, get_role_instructions
 
         role_instructions = get_role_instructions(self.session.profile_id, sheldon_mode=sheldon_mode)
         self.compact_system_prompt = (LIGHT_ROLE_LINE if self.turn_light
                                       else f"{role_instructions}\n\n{COMPACT_METHODOLOGY}")
+        # get_role maps a missing or "default" profile_id to the default role, so do the same here.
+        if not self.turn_light and get_role(self.session.profile_id) is get_role(DEFAULT_ROLE_ID):
+            self.compact_system_prompt += "\n\n" + CONVERSATION_RULES
         if self.bench_intermediate_prose:
             self.compact_system_prompt += "\n\n" + INTERMEDIATE_PROSE_INSTRUCTIONS
         if not self.turn_light:

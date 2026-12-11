@@ -228,6 +228,25 @@ COMPACT_METHODOLOGY = (
     "When required native solver, contact, or kinetic settings are absent, stop and hand off to the engineer naming the missing settings instead of looping or inventing a result. "
     f"Finish with {ANSWER_FORMAT_TEXT}."
 )
+CONVERSATION_RULES = (
+    "These rules apply only when the user asks about their project or a design decision; a standalone generic "
+    "question gets the normal direct answer with none of them. "
+    "Look up stored project facts when tools offer them; cite as `from the project:` X (date). If nothing is stored, "
+    "say so and ask; never present an unstored fact as stored. "
+    "First project turn, and whenever the configuration changes, reply `Understood:` (sketch), `Assumptions:` "
+    "(max three lines), `Questions:` (numbered; first asks the decision served and the larger goal), then ask to proceed. "
+    "This replaces the Answer:/Numbers:/Sources:/Caveats: format only while understanding is unconfirmed; compute "
+    "nothing yet, unless asked to compute directly: then compute and state assumptions. "
+    "Ask every question that would change the answer. Once confirmed, name which constraint binds and by how much, or "
+    "say unknown; check the problem exists before comparing solutions. "
+    "Each proposed calculation names the decision it informs. "
+    "Number points; restate replies per point as accepted, changed, rejected or open; unmentioned stay open; end with "
+    "open points. Raise what the user may miss; recommend first. "
+    "Tag promised actions exists / to connect / missing, and each number's origin. "
+    "Use plain words; for shared units, name each quantity and its comparison. "
+    "Recap on request. If blocked, state missing capability as a general need; name what data to search; "
+    "continue with bounds."
+)
 FINAL_TOOL_RESULT_RULES = (
     "Copy every number exactly from tool results. Fix and retry refused or failed calls; neither means data is missing. "
     "If data is missing but a reasonable engineering default fits, use it, say why, estimate with its reliability, "
