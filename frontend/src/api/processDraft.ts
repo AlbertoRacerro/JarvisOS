@@ -227,6 +227,7 @@ export type ResultsView = {
   kpis: Kpi[];
   studio_units?: Record<string, StudioRunProvenance>;
   balance_closure?: BalanceClosureReport;
+  profiles: FlowsheetSegmentProfiles;
 };
 export type DraftProjection = {
   workspace_id: string;
@@ -646,15 +647,13 @@ export type FlowsheetSegmentProfiles = {
   has_recycle: boolean;
   segments: FlowsheetProfileSegment[];
   worst_points: {
-    gas_buildup: WorstPointSummary;
+    gas_buildup: WorstPointSummary & { by_basis?: Record<string, WorstPointSummary> };
     ph: WorstPointSummary;
     temperature: WorstPointSummary;
     pressure: WorstPointSummary;
   };
   summary_lines: string[];
 };
-export const getRunProfiles = (workspaceId: string, draftId: string, runId: string) =>
-  request<FlowsheetSegmentProfiles>(`${draftPath(workspaceId, draftId)}/runs/${encodeURIComponent(runId)}/profiles`);
 export const listProposals = (workspaceId: string, draftId: string) =>
   request<Proposal[]>(`${draftPath(workspaceId, draftId)}/proposals`);
 export const approveProposal = (workspaceId: string, draftId: string, proposalId: string, acceptedChanges?: number[]) =>

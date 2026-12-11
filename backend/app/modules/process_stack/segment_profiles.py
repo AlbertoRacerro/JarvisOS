@@ -230,11 +230,16 @@ def _route_desc(seg: dict[str, Any]) -> str:
     return f"{seg['stream_tag']}, {src} -> {dst}"
 
 
+def _mixed_unit_reason(key: str, segs: list[dict[str, Any]]) -> str:
+    units = sorted({s[key]["unit"] or "none" for s in segs})
+    return f"{key} values use different units ({', '.join(units)}), so no single worst point is compared"
+
+
 def _build_worst_points(segments: list[dict[str, Any]], results_label: str) -> dict[str, dict[str, Any]]:
     not_solved_suffix = " (run not solved)" if results_label == "not_solved" else ""
     worst: dict[str, dict[str, Any]] = {}
 
-    # 1. gas_buildup (maximum)
+    # 1. gas_buildup (maximum), one worst point per basis: dissolved O2 and vapor fraction are different quantities.
     gas_segs = [s for s in segments if s["gas_buildup"]["status"] == "available"]
     if not gas_segs:
         worst["gas_buildup"] = {
@@ -243,22 +248,42 @@ def _build_worst_points(segments: list[dict[str, Any]], results_label: str) -> d
             "reason": f"gas build-up (dissolved O2 or vapor fraction) was not computed on any segment{not_solved_suffix}",
         }
     else:
-        top = max(gas_segs, key=lambda s: (s["gas_buildup"]["value"], -s["segment_index"]))
-        g = top["gas_buildup"]
-        unit_suffix = f" {g['unit']}" if g["unit"] else ""
+        by_basis: dict[str, dict[str, Any]] = {}
+        for basis in sorted({s["gas_buildup"]["basis"] for s in gas_segs}):
+            basis_segs = [s for s in gas_segs if s["gas_buildup"]["basis"] == basis]
+            units = sorted({s["gas_buildup"]["unit"] for s in basis_segs})
+            if len(units) > 1:
+                by_basis[basis] = {
+                    "status": "unavailable",
+                    "criterion": "maximum",
+                    "basis": basis,
+                    "reason": f"{basis} values use different units ({', '.join(u or 'none' for u in units)})",
+                }
+                continue
+            top = max(basis_segs, key=lambda s: (s["gas_buildup"]["value"], -s["segment_index"]))
+            g = top["gas_buildup"]
+            unit_suffix = f" {g['unit']}" if g["unit"] else ""
+            by_basis[basis] = {
+                "status": "available",
+                "criterion": "maximum",
+                "basis": basis,
+                "segment_index": top["segment_index"],
+                "segment_label": top["segment_label"],
+                "stream_tag": top["stream_tag"],
+                "from_unit": top["from_unit"],
+                "to_unit": top["to_unit"],
+                "value": g["value"],
+                "unit": g["unit"],
+                "summary": f"Highest {basis} at {top['segment_label']} ({_route_desc(top)}): {g['value']:g}{unit_suffix}",
+            }
         worst["gas_buildup"] = {
-            "status": "available",
+            "status": "available" if any(w["status"] == "available" for w in by_basis.values()) else "unavailable",
             "criterion": "maximum",
-            "basis": g["basis"],
-            "segment_index": top["segment_index"],
-            "segment_label": top["segment_label"],
-            "stream_tag": top["stream_tag"],
-            "from_unit": top["from_unit"],
-            "to_unit": top["to_unit"],
-            "value": g["value"],
-            "unit": g["unit"],
-            "summary": f"Highest gas_buildup at {top['segment_label']} ({_route_desc(top)}): {g['value']:g}{unit_suffix}",
+            "by_basis": by_basis,
+            "summary": "; ".join(w.get("summary") or f"{k}: unavailable ({w['reason']})" for k, w in by_basis.items()),
         }
+        if worst["gas_buildup"]["status"] == "unavailable":
+            worst["gas_buildup"]["reason"] = worst["gas_buildup"].pop("summary")
 
     # 2. ph (max deviation from 7.0)
     ph_segs = [s for s in segments if s["ph"]["status"] == "available"]
@@ -300,6 +325,12 @@ def _build_worst_points(segments: list[dict[str, Any]], results_label: str) -> d
             "criterion": "maximum",
             "reason": f"temperature was not computed on any segment{not_solved_suffix}",
         }
+    elif len({s["temperature"]["unit"] for s in temp_segs}) > 1:
+        worst["temperature"] = {
+            "status": "unavailable",
+            "criterion": "maximum",
+            "reason": _mixed_unit_reason("temperature", temp_segs),
+        }
     else:
         top = max(temp_segs, key=lambda s: (s["temperature"]["value"], -s["segment_index"]))
         t_vals = [s["temperature"]["value"] for s in temp_segs]
@@ -327,6 +358,12 @@ def _build_worst_points(segments: list[dict[str, Any]], results_label: str) -> d
             "status": "unavailable",
             "criterion": "minimum",
             "reason": f"pressure was not computed on any segment{not_solved_suffix}",
+        }
+    elif len({s["pressure"]["unit"] for s in pres_segs}) > 1:
+        worst["pressure"] = {
+            "status": "unavailable",
+            "criterion": "minimum",
+            "reason": _mixed_unit_reason("pressure", pres_segs),
         }
     else:
         top = min(pres_segs, key=lambda s: (s["pressure"]["value"], s["segment_index"]))

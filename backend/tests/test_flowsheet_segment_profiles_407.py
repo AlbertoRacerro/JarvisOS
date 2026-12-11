@@ -143,10 +143,11 @@ def test_serial_flowsheet_ordering_and_worst_points() -> None:
 
     wp = profile["worst_points"]
     assert wp["gas_buildup"]["status"] == "available"
-    assert wp["gas_buildup"]["basis"] == "dissolved_o2"
-    assert wp["gas_buildup"]["segment_index"] == 3
-    assert wp["gas_buildup"]["segment_label"] == "segment 3 of the flowsheet"
-    assert wp["gas_buildup"]["stream_tag"] == "S3"
+    assert list(wp["gas_buildup"]["by_basis"]) == ["dissolved_o2"]
+    gas = wp["gas_buildup"]["by_basis"]["dissolved_o2"]
+    assert gas["segment_index"] == 3
+    assert gas["segment_label"] == "segment 3 of the flowsheet"
+    assert gas["stream_tag"] == "S3"
     assert "segment 3 of the flowsheet" in wp["gas_buildup"]["summary"]
 
     assert wp["ph"]["status"] == "available"
@@ -213,7 +214,7 @@ def test_recycle_unit_and_closed_loop_terminate_deterministically() -> None:
     assert len(set(tags)) == 6
     assert [s["segment_index"] for s in prof["segments"]] == [1, 2, 3, 4, 5, 6]
     # Fallback to vapor_fraction when dissolved_o2 is absent
-    assert prof["worst_points"]["gas_buildup"]["basis"] == "vapor_fraction"
+    assert list(prof["worst_points"]["gas_buildup"]["by_basis"]) == ["vapor_fraction"]
 
     # Case 2: Closed loop with NO external feed and NO Recycle unit
     loop_objects = [
@@ -287,10 +288,10 @@ def test_missing_ph_o2_and_not_solved_report_unavailable() -> None:
         assert prof_unsolved["worst_points"][key]["reason"]
 
 
-def test_http_profiles_route_and_hermes_flowsheet_profiles_view(
+def test_results_profiles_and_hermes_flowsheet_profiles_view(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """AC4: HTTP route and Hermes jarvis_knowledge_read(view='flowsheet_profiles') match without schema expansion."""
+    """AC4: results response and Hermes jarvis_knowledge_read(view='flowsheet_profiles') match without schema expansion."""
     data_root = tmp_path / "jarvis_data"
     data_root.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("JARVISOS_DATA_ROOT", str(data_root))
@@ -336,20 +337,21 @@ def test_http_profiles_route_and_hermes_flowsheet_profiles_view(
 
     client = TestClient(app)
     resp = client.get(
-        f"/workspaces/{workspace_id}/process/drafts/{state['draft_id']}/runs/{run_id}/profiles"
+        f"/workspaces/{workspace_id}/process/drafts/{state['draft_id']}/runs/{run_id}/results"
     )
     assert resp.status_code == 200, resp.text
-    http_body = resp.json()
+    http_body = resp.json()["profiles"]
     assert http_body["segment_count"] == 2
     assert http_body["worst_points"]["temperature"]["segment_label"] == "segment 2 of the flowsheet"
     assert http_body["worst_points"]["pressure"]["segment_label"] == "segment 2 of the flowsheet"
-    assert http_body["worst_points"]["gas_buildup"]["segment_label"] == "segment 2 of the flowsheet"
+    gas_vf = http_body["worst_points"]["gas_buildup"]["by_basis"]["vapor_fraction"]
+    assert gas_vf["segment_label"] == "segment 2 of the flowsheet"
     assert http_body["worst_points"]["ph"]["status"] == "unavailable"
 
-    # 404 on unknown run
+    # The separate profiles route is gone
     assert (
         client.get(
-            f"/workspaces/{workspace_id}/process/drafts/{state['draft_id']}/runs/{'0' * 32}/profiles"
+            f"/workspaces/{workspace_id}/process/drafts/{state['draft_id']}/runs/{run_id}/profiles"
         ).status_code
         == 404
     )
@@ -393,3 +395,99 @@ def test_http_profiles_route_and_hermes_flowsheet_profiles_view(
     assert res["segment_count"] == http_body["segment_count"]
     assert res["worst_points"] == http_body["worst_points"]
     assert res["segments"] == http_body["segments"]
+
+
+def test_worst_points_group_by_basis_and_unit() -> None:
+    """454: O2 and vapor fraction never share a worst point; T/P with mixed units are unavailable with a reason."""
+    doc = _serial_document()
+    base = {"run_id": "1" * 32, "action": "run", "status": "completed", "draft_revision": REV, "units": {}}
+
+    # S1/S2 carry dissolved O2; S3/S4 only vapor fraction. The vapor fraction 0.9 is numerically below O2 values.
+    mixed = {
+        **base,
+        "streams": {
+            "S1": _stream_result(293.15, 200000.0, vapor=0.1),
+            "S2": _stream_result(298.15, 180000.0, vapor=0.2),
+            "S3": _stream_result(308.15, 150000.0, vapor=0.9),
+            "S4": _stream_result(301.15, 120000.0, vapor=0.3),
+        },
+        "culture": {"S1": _culture(o2=8.0), "S2": _culture(o2=18.0)},
+    }
+    by_basis = segment_profiles.build_segment_profiles(mixed, doc)["worst_points"]["gas_buildup"]["by_basis"]
+    assert set(by_basis) == {"dissolved_o2", "vapor_fraction"}
+    assert by_basis["dissolved_o2"]["stream_tag"] == "S2" and by_basis["dissolved_o2"]["value"] == pytest.approx(18.0)
+    assert by_basis["dissolved_o2"]["unit"] == "mg/L"
+    assert by_basis["vapor_fraction"]["stream_tag"] == "S3" and by_basis["vapor_fraction"]["value"] == pytest.approx(0.9)
+
+    # Mixed units for T and P: the stream results carry their own unit, so build the profile from segments directly.
+    def seg(idx: int, t_unit: str, p_unit: str) -> dict[str, Any]:
+        q = lambda v, u: {"value": v, "unit": u, "status": "available", "reason": None}  # noqa: E731
+        return {
+            "segment_index": idx, "segment_label": f"segment {idx} of the flowsheet", "stream_tag": f"S{idx}",
+            "from_unit": None, "to_unit": None,
+            "gas_buildup": {"value": None, "unit": None, "basis": "unavailable", "status": "unavailable", "reason": "x"},
+            "ph": {"value": None, "unit": None, "status": "unavailable", "reason": "x"},
+            "temperature": q(300.0 + idx, t_unit), "pressure": q(100000.0 + idx, p_unit),
+        }
+
+    worst = segment_profiles._build_worst_points([seg(1, "K", "Pa"), seg(2, "degC", "bar")], "current")
+    for key in ("temperature", "pressure"):
+        assert worst[key]["status"] == "unavailable"
+        assert "different units" in worst[key]["reason"]
+    same = segment_profiles._build_worst_points([seg(1, "K", "Pa"), seg(2, "K", "Pa")], "current")
+    assert same["temperature"]["status"] == "available" and same["pressure"]["status"] == "available"
+
+
+def test_results_response_profiles_belong_to_their_own_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """454: two runs on one draft never mix profiles; unsolved run carries the backend reason."""
+    data_root = tmp_path / "jarvis_data"
+    data_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", str(data_root))
+    initialize_database()
+    workspace_id = new_workspace()
+    state = draft.create_draft(workspace_id, "two runs")
+    state = draft.patch(
+        workspace_id,
+        state["draft_id"],
+        state["revision"],
+        [
+            SetThermo(op="set_thermo", compounds=["Water"], property_package="NRTL"),
+            AddUnit(op="add_unit", id="u1", type="Heater", tag="H-1", x=100, y=0),
+            AddStream(op="add_stream", id="s1", tag="S1", x=0, y=0),
+            AddStream(op="add_stream", id="s2", tag="S2", x=200, y=0),
+            Connect(op="connect", stream="s1", end="target", unit="u1", port=0),
+            Connect(op="connect", stream="s2", end="source", unit="u1", port=0),
+        ],
+    )
+    directory = draft.draft_dir(workspace_id, state["draft_id"])
+
+    def run(run_id: str, t1: float, t2: float) -> dict[str, Any]:
+        return {
+            "run_id": run_id, "action": "run", "status": "completed", "draft_revision": state["revision"],
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "streams": {"S1": _stream_result(t1, 150000.0), "S2": _stream_result(t2, 130000.0)},
+            "units": {"H-1": {"calculated": True, "reported": {}}}, "culture": {},
+        }
+
+    draft.record_run(directory, run("a" * 32, 293.15, 323.15))
+    draft.record_run(directory, run("b" * 32, 350.15, 300.15))
+    draft.record_run(directory, {
+        "run_id": "c" * 32, "action": "validate", "status": "validated", "draft_revision": state["revision"],
+        "started_at": "2026-01-01T00:00:00+00:00", "streams": {}, "units": {},
+    })
+
+    a = draft.run_results(workspace_id, state["draft_id"], "a" * 32)
+    b = draft.run_results(workspace_id, state["draft_id"], "b" * 32)
+    assert a["profiles"]["run_id"] == a["run_id"] == "a" * 32
+    assert b["profiles"]["run_id"] == b["run_id"] == "b" * 32
+    assert a["profiles"]["worst_points"]["temperature"]["stream_tag"] == "S2"
+    assert b["profiles"]["worst_points"]["temperature"]["stream_tag"] == "S1"
+    assert a["profiles"]["worst_points"]["temperature"]["value"] != b["profiles"]["worst_points"]["temperature"]["value"]
+
+    unsolved = draft.run_results(workspace_id, state["draft_id"], "c" * 32)["profiles"]
+    assert unsolved["results_label"] == "not_solved"
+    for key in ("gas_buildup", "ph", "temperature", "pressure"):
+        assert unsolved["worst_points"][key]["status"] == "unavailable"
+        assert "not solved" in unsolved["worst_points"][key]["reason"]
