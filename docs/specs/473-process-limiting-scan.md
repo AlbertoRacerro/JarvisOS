@@ -1,6 +1,6 @@
 # 473 — Process limiting-factor scan: quick bounds on every draft revision
 
-Status: ready
+Status: in_review
 Depends on: none
 
 ## Goal
