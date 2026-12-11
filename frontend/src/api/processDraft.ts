@@ -453,6 +453,12 @@ export type RevisionSummary = {
   ops: string[];
 };
 export type DraftOp = Record<string, unknown> & { op: string };
+// Spec 473: set (value + unit) or clear (null) scan settings for one unit, or draft-wide without `unit`.
+export type SetScanSettingsOp = {
+  op: "set_scan_settings";
+  unit?: string;
+  values: Partial<Record<ScanSettingKey, { value: number; unit: string } | null>>;
+};
 
 export class DraftApiError extends Error {
   constructor(
