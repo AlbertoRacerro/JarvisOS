@@ -756,6 +756,25 @@ def _drop_scan_scope(document: dict[str, Any], unit_id: str | None) -> None:
         del document["scan_settings"]
 
 
+def _check_oxygen_fractions(existing: dict[str, Any], unit: str | None, scope: dict[str, Any],
+                            document: dict[str, Any]) -> None:
+    """The effective limit fraction must exceed the effective inlet fraction for every unit the edit can affect."""
+    draft_scope = scope if unit is None else existing.get("draft", {})
+    unit_scopes = existing.get("units", {})
+    if unit is None:
+        targets = [unit_scopes.get(item_id, {}) for item_id, item in document.get("objects", {}).items()
+                   if item.get("kind") == "unit"] or [{}]
+    else:
+        targets = [scope]
+    for unit_scope in targets:
+        inlet = unit_scope.get("inlet_oxygen_fraction") or draft_scope.get("inlet_oxygen_fraction")
+        limit = unit_scope.get("oxygen_limit_fraction") or draft_scope.get("oxygen_limit_fraction")
+        if inlet and limit and (scan_setting_si("oxygen_limit_fraction", limit)
+                                <= scan_setting_si("inlet_oxygen_fraction", inlet)):
+            raise DraftError("scan_setting_out_of_range", "The oxygen limit fraction must exceed the inlet fraction",
+                             field="oxygen_limit_fraction")
+
+
 def _set_scan_settings(document: dict[str, Any], op: SetScanSettings) -> None:
     if op.unit is not None:
         _object(document, op.unit, "unit")
@@ -776,11 +795,7 @@ def _set_scan_settings(document: dict[str, Any], op: SetScanSettings) -> None:
             raise DraftError("scan_setting_out_of_range", f"{SCAN_SETTINGS[key].label} must be "
                              f"{'not negative' if fraction else 'positive'}", field=key)
         scope[key] = stored
-    if "inlet_oxygen_fraction" in scope and "oxygen_limit_fraction" in scope and (
-            scan_setting_si("oxygen_limit_fraction", scope["oxygen_limit_fraction"])
-            <= scan_setting_si("inlet_oxygen_fraction", scope["inlet_oxygen_fraction"])):
-        raise DraftError("scan_setting_out_of_range", "The oxygen limit fraction must exceed the inlet fraction",
-                         field="oxygen_limit_fraction")
+    _check_oxygen_fractions(existing, op.unit, scope, document)
     # Never leave an empty object behind: an emptied scope, or the whole key, is removed.
     if scope:
         scan = document.setdefault("scan_settings", {})
@@ -1128,6 +1143,8 @@ def _digest(document: dict[str, Any]) -> str:
 
 def _content_projection(document: dict[str, Any]) -> dict[str, Any]:
     value = copy.deepcopy(document)
+    # Scan settings are assumptions of the read-only limiting scan (spec 473); they never make a run stale.
+    value.pop("scan_settings", None)
     for key in ("schedules", "controllers", "scenarios"):
         value.setdefault(key, {})
     for item in value.get("objects", {}).values():

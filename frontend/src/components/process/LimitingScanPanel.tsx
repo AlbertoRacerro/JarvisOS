@@ -183,7 +183,8 @@ export function LimitingScanPanel({ workspaceId, draftId, revision, onApply }: R
                       aria-label="Utilizzo"
                       aria-valuemin={0}
                       aria-valuemax={100}
-                      aria-valuenow={Math.round(check.utilisation * 100)}
+                      aria-valuenow={Math.min(100, Math.round(check.utilisation * 100))}
+                      aria-valuetext={`${Math.round(check.utilisation * 100)}%`}
                     >
                       <div
                         className={`scan-bar__fill${check.verdict === "exceeded" ? " scan-bar__fill--exceeded" : ""}`}

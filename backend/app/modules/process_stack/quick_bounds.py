@@ -61,8 +61,11 @@ class _Inputs:
 def _result(check: str, unit: dict[str, Any], quantity: str, unit_label: str, inputs: _Inputs,
             value: float | None = None, limit: float | None = None, derived: dict[str, Any] | None = None,
             reason: dict[str, Any] | None = None) -> dict[str, Any]:
-    computed = value is not None and limit is not None and reason is None
-    utilisation = value / limit if computed and limit else None
+    if reason is None and not (value is not None and limit is not None and math.isfinite(value)
+                               and math.isfinite(limit) and value >= 0.0 and limit > 0.0):
+        reason = {"code": "value_out_of_range", "message": f"{quantity}: value {value} or limit {limit} is not a "
+                  "finite non-negative value over a positive limit.", "missing": []}
+    utilisation = value / limit if reason is None else None  # type: ignore[operator]
     return {
         "check": check, "unit_id": unit["id"], "unit_tag": unit["tag"], "quantity": quantity, "value": value,
         "limit": limit, "unit": unit_label, "utilisation": utilisation,
@@ -99,6 +102,8 @@ def _oxygen_length(document: dict[str, Any], unit: dict[str, Any], workspace_id:
             model = pbr_unit._resolve(workspace_id, dict(pin))
         except pbr_unit.PbrFailure as exc:
             card_error = exc
+        except (KeyError, TypeError, ValueError) as exc:
+            card_error = pbr_unit.PbrFailure("MODEL_PIN_INVALID", f"The pinned model card could not be read: {exc}")
     if model is None:
         x._add("model_card", "Pinned biology model card (oxygen yield Y_O2)", None, "kg/kg", "model_card", None)
     else:
@@ -142,6 +147,8 @@ def _loop_head(document: dict[str, Any], unit: dict[str, Any], workspace_id: str
         hydro = pbr_unit.hydraulics(params, pin=unit.get("hydraulics_model") or None, workspace_id=workspace_id)
     except pbr_unit.PbrFailure as exc:
         return _missing("loop_head", unit, quantity, "Pa", x, exc.code, str(exc))
+    except (KeyError, TypeError, ValueError) as exc:
+        return _missing("loop_head", unit, quantity, "Pa", x, "HYDRAULICS_FAILED", f"Screening hydraulics failed: {exc}")
     derived: dict[str, Any] = {"regime": hydro.get("regime"), "reynolds_number": hydro.get("reynolds_number")}
     if hydro.get("cfd") is not None:
         derived["cfd"] = hydro["cfd"]

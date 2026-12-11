@@ -236,6 +236,26 @@ def test_scan_settings_refusals(unit: str | None, values: dict[str, Any], code: 
     assert excinfo.value.code == code
 
 
+def test_oxygen_fraction_order_is_checked_across_scopes() -> None:
+    document = draft.apply_ops(draft.empty_document("v"), pbr_ops())
+    document = draft.apply_ops(document, [_settings_op(oxygen_limit_fraction=(0.5, "dimensionless"))])
+    with pytest.raises(draft.DraftError) as excinfo:
+        draft.apply_ops(document, [_settings_op("pbr", inlet_oxygen_fraction=(0.9, "dimensionless"))])
+    assert excinfo.value.code == "scan_setting_out_of_range"
+    document = draft.apply_ops(document, [_settings_op("pbr", inlet_oxygen_fraction=(0.2, "dimensionless"))])
+    with pytest.raises(draft.DraftError) as excinfo:
+        draft.apply_ops(document, [_settings_op(oxygen_limit_fraction=(0.1, "dimensionless"))])
+    assert excinfo.value.code == "scan_setting_out_of_range"
+
+
+def test_non_positive_limit_or_negative_value_is_missing_not_ok() -> None:
+    unit = {"id": "u", "tag": "U-1"}
+    inputs = quick_bounds._Inputs(unit, {}, {}, [], [])
+    for value, limit in ((-1.0, 10.0), (1.0, 0.0), (float("nan"), 1.0)):
+        result = quick_bounds._result("c", unit, "q", "m", inputs, value=value, limit=limit)
+        assert result["verdict"] == "missing" and result["reason"]["code"] == "value_out_of_range"
+
+
 def test_scan_settings_wire_validation_refuses_non_finite_and_unknown_fields() -> None:
     with pytest.raises(ValueError):
         ScanQuantity(value=math.inf, unit="bar")
@@ -260,6 +280,8 @@ def test_settings_keep_digest_runs_current_and_clearing_removes_the_key() -> Non
                 result_fingerprint(document, dwsim_version="v", mcp_sha256="m"))
 
     assert fingerprints(with_settings) == fingerprints(base)
+    # the layout-free content digest (dynamic run currency, compare digests) ignores scan settings too
+    assert draft.content_digest(with_settings) == content
     cleared = draft.apply_ops(with_settings, [
         _settings_op("pbr", available_head=None),
         _settings_op(**{key: None for key in SETTINGS})])
