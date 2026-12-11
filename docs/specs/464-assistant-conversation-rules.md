@@ -122,6 +122,128 @@ Out of scope (binding non-goals):
      each reply starts with `Answer:`, has no `Understood:` and no "from the project:".
    Any failed check is reported as failed in the PR; the rules are revised once and re-run, never relabelled.
 
+## Amendment: chat authority (directive 533c, Lane A item 3)
+
+Added 2026-12-10, checked at `cdda61a3`. Revised twice after adversarial reviews (round 1: template and Studio undo,
+first KPI save, acceptance; round 2: KPI clear, routes, transaction, Studio columns). It is the second slice of this
+spec. **Risk: High** (an additive migration, undo of user data, prompt authority on every chat route).
+
+**Problem.** `backend/app/modules/ai/context_builder.py::THREAD_AUTHORITY_INSTRUCTIONS` tells the model that chat
+"cannot execute solvers, edit process models, or change project state" and "cannot mutate files, databases, or run
+solvers directly". The same chat is granted `jarvis_process_act`, `jarvis_bluecad_act`, `jarvis_studio_act`,
+`jarvis_versions_act` (`agents/hermes/broker_mcp.py`; dispatched by `supervisor.py::_workspace_action_tool` into
+`workspace_actions/service.py::submit`) and `jarvis_python`.
+
+**Rule decided by the maintainer:**
+- Chat changes project state only through the act tools.
+- Every change is recorded and undoable.
+- Chat never touches files or databases directly.
+
+**Code facts (checked):**
+- Every act call becomes a stored `ActionOutcome` (`workspace_actions/models.py`) with a state (`applied`, `proposed`,
+  `refused`, `stale`, `dismissed`, `undone`) and `undo_available`. `service.py::undo` reverts only when
+  `undo_available` is true, after claiming the row (`state='undoing'`) and restoring the claim on failure.
+- Study-template and Studio actions are always `proposed` (tier `confirm`); the user applies them through
+  `service.py::apply`, which claims the row (`applying`), calls the owner, then saves the outcome in a separate commit.
+- Three applied paths that change owner state leave `undo_available` false:
+  - study template (`_apply_study_template`): `design_components.py::record_study_template` upserts
+    `design_component_study_templates` on `(component_id, regime)` and bumps the component revision, in its own
+    connection. Reduced-model obsolescence is computed at read time from template digests, not stored.
+  - Studio proposal (`studio/service.py::apply_proposal`, own connection): the create branch makes a model spec and a
+    draft; the update branch overwrites `studio_drafts.contract_json`, `source`, `source_sha256`, `contract_sha256`,
+    `assumption_notes`, `test_report_json` (nulled when the source changed), `updated_at`, and the spec title and
+    question. `list_models` has no status filter.
+  - first KPI-weights save (`_submit_versions`, `_apply_versions`: `undo_available = changed_rev and actual_base !=
+    "none"`; `_undo_versions` rejects base `"none"`). `kpi_preferences.save`, `restore` and `history` read
+    `design_kpi_preferences` rows directly.
+  A no-op KPI save (same digest) is stored `applied` with `undo_available` false; that is correct.
+- Prompt routes:
+  - non-Hermes thread: `context_builder.py::assemble_prompt` appends `THREAD_AUTHORITY_INSTRUCTIONS`.
+  - Hermes, every role, non-light turn: the instructions end with `FINAL_TOOL_RESULT_RULES` on all three builds
+    (`worker_shim.py::_build_agent`, the per-turn override in `run_turn`, and the supervisor's per-turn
+    `compact_system_prompt` for `local:` routes). No Hermes prompt carries write-authority text today.
+  - light turns (`LIGHT_ROLE_LINE`) on a local route get no tools and no `FINAL_TOOL_RESULT_RULES`.
+- Tests pinning current text: `test_jarvis_capability_envelope_344.py` ("cannot mutate files, databases, or run
+  solvers directly"), `test_hermes_runtime.py` (`PRESENTATION_INSTRUCTIONS in THREAD_AUTHORITY_INSTRUCTIONS`),
+  `test_intermediate_prose_421.py` (rebuilds the compact prompt).
+
+**Scope of this slice:**
+1. **One authority constant.** Define `CHAT_WRITE_AUTHORITY` once (at most 70 words) in `worker_shim.py` and use it
+   (a) inside `THREAD_AUTHORITY_INSTRUCTIONS` and (b) immediately before `FINAL_TOOL_RESULT_RULES` at each of the three
+   sites that append it (`worker_shim.py::_build_agent`, the `run_turn` override, the supervisor's non-light
+   `compact_system_prompt`), so every non-light Hermes prompt carries it. `FINAL_TOOL_RESULT_RULES` itself is unchanged
+   and its 60-word cap (`test_final_prompt_layer_427.py`, `test_generic_isolation_l4_handoff_439.py`) stays. In
+   substance:
+   - change project state only by calling an act tool; if you have none, you cannot change it; each call is recorded;
+   - the result says applied, proposed (the user applies it, not you), refused or stale, and whether it can be
+     undone; report that state and never claim a change the result did not report as applied;
+   - never write files or databases by any other path; `jarvis_python` is for calculations;
+   - solvers run only through the act tools that start them.
+
+   In `THREAD_AUTHORITY_INSTRUCTIONS` remove "Chat cannot execute solvers, edit process models, or change project
+   state.", "Write and execution authority stays human-governed: chat cannot mutate files, databases, or run solvers
+   directly." and "The user performs those actions through the relevant JarvisOS engineering UI and explicitly
+   reviews/promotes proposals."; change "Never claim to have run or changed anything;" to "Never claim to have run or
+   changed anything a tool result did not report;". Keep the read-only-tools text and the `PRESENTATION_INSTRUCTIONS`
+   coupling.
+
+   Light turns are exempt: they have no tools, so the rule has nothing to govern, and criterion 1's light-turn byte
+   identity stands. For non-light prompts this supersedes criterion 1's byte identity for exactly this constant. The
+   local compact prompt stays within its word budget. The three pinning tests above are updated.
+2. **Undo snapshots.** Additive migration: a nullable `undo_snapshot_json` column on `workspace_actions` (new
+   `CURRENT_SCHEMA_MIGRATION_ID`, digest in `test_migration_discipline.py`); `_store` and `_save_outcome` write it. It
+   is never returned in an API response or in the generated frontend contracts.
+3. **One transaction per apply.** `record_study_template` and `apply_proposal` gain an optional `connection`
+   parameter (the pattern of `kpi_preferences.save`). `apply` then reads the prior state, calls the owner, and saves
+   the outcome with its snapshot in one transaction after the claim; a failure rolls all three back and restores the
+   claim.
+4. **Close the three gaps**, each with a stale check and no deleted history:
+   - Study template: snapshot = prior contract for that regime, or `null`, plus the revision the apply produced. Undo
+     calls a new `design_components.restore_study_template(project, version, component, regime, prior_contract |
+     None, expected_revision)`: it rewrites the prior contract or removes that regime's row, bumps the revision and
+     records a history event. Another revision gives `stale`. Because obsolescence is read-time, reduced models
+     current before the apply are current again after the undo (test).
+   - Studio update branch: snapshot = the prior draft columns listed above plus the spec title, question and
+     `updated_at`, and the `proposal_revision` the apply produced. Undo restores them only while `proposal_revision`
+     is unchanged and the model is still `draft`, else `stale`.
+   - Studio create branch: undo sets the spec `status="archived"` through `update_model_spec_in_transaction`, only while
+     `proposal_revision` is unchanged and the model is still `draft`, else `stale`. "Archived" means "not offered for
+     new use; history and links kept":
+     - lists that offer specs for new use omit archived ones by default: `studio/service.py::list_models`,
+       `modeling/service.py::list_model_specs` and its route, `modeling/model_dossier_search.py`, the `model_spec`
+       listing in `flowsheet/service.py`; `demonstrator.py`'s name dedupe passes `include_archived=True`;
+     - `engineering/guided_flow.py`'s "a model spec exists" check ignores archived specs;
+     - `runner/service.py` refuses a new run of an archived spec;
+     - lookups by id keep resolving them: `get`, `model_dossier.py`, the `model_spec` id maps in
+       `project_knowledge/service.py` and `development/links.py`, and the flowsheet link lookup.
+   - First KPI save: undo calls a new `kpi_preferences.clear(project_id, expected_result_revision)` that appends a
+     revision with an empty objective list. An empty head means "no preferences": `current()` returns `None`; `save`
+     and `restore` treat an empty head as base `"none"`; `history` labels it "cleared"; `restore` refuses a cleared revision as its target. `_undo_versions` and the
+     `undo_available` expressions drop the base-`"none"` exclusion.
+   An undo that came back `stale` is final; a new change is a new request.
+5. **Undo control.** `WorkspaceActionCards.tsx` shows the reason of a 409 from undo (`stale`, `undo_conflict`) next
+   to the card instead of failing silently.
+
+**Out of scope:** new act tools; which tools chat is granted; `jarvis_python` sandbox internals (Spec 371); role Q's
+"edit workspace artifacts" wording (the coding role's own tools).
+
+**Acceptance (slice 2):**
+- A1. Offline, one test per route (non-Hermes thread; Hermes `_build_agent`, `run_turn` and `local:` compact prompt,
+  non-light): the system text contains `CHAT_WRITE_AUTHORITY` verbatim and none of "cannot execute solvers", "cannot
+  mutate files", "change project state." preceded by "cannot", "performs those actions through". The light prompt is
+  byte-identical to `888b3559`. The compact-prompt budget test passes.
+- A2. Offline, per path (template with and without a prior contract, Studio create, Studio update, first KPI save):
+  apply then undo restores the owner rows byte-for-byte (template contract or absence; Studio draft columns, title,
+  question, `proposal_revision`; KPI `current()` is `None`); an edit between apply and undo gives `stale` and changes
+  nothing; a failure inside apply leaves no owner change and no snapshot; a KPI save after the clear succeeds. An
+  enumeration test fails if any path stores an `applied` outcome that changed owner state with `undo_available` false.
+- A3. Offline: the tool result returned by `supervisor.py::_workspace_action_tool` contains the outcome `state` and
+  `undo_available`.
+- A4. Live browser walk on a temporary data-root copy and `JARVISOS_PROOF_PORT`: chat proposes a study template, the
+  user clicks Apply, then Undo, and the template view shows the prior contract; chat proposes a Studio update, Apply,
+  Undo, and the draft shows the prior source; an Undo after a manual edit shows the stale reason on the card.
+  Transcript and screenshots attached.
+
 ## Required tests
 
 - Prompt order, role restriction and light-turn byte identity (criterion 1) in `test_final_prompt_layer_427.py`.
