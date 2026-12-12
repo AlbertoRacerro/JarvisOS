@@ -43,8 +43,8 @@ door that the later MCP tools and the measurement suite call.
 - External programs resolve through `backend/app/modules/bluecad/registry.py::resolve_tool`;
   `backend/app/modules/bluecad/registry.py::resolve_registry_path` takes an explicit path, then the environment
   variable, then the repository default.
-- `backend/app/modules/bluecad/cli.py::main` is the existing headless pattern: argparse subcommands, output
-  folder, exit code from the verdict.
+- The historical BLUECAD CLI (removed under directive a9d3 Q6) used the headless pattern: argparse subcommands,
+  output folder, exit code from the verdict.
 
 ## Scope
 
