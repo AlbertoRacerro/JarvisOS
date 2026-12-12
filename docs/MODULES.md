@@ -24,14 +24,14 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/agents` | live | Hermes agent responder: isolated local agent process, session pool, governed broker and MCP bridge. Agent output is advisory. | 0 / 1 | `browser_page_read`, `calc_run`, `consult`, `consult_read`, `dev_read`, `knowledge_read`, `paper_pdf_read`, `paper_search`, `patent_read`, `repo_read`, `turn_plan`, `web_search` (+12 through imports) | 22 / 2 / 0 | 13700 |
 | `backend/app/modules/ai` | live | The AI execution spine: task runner, provider routing and gateway, budget and token guard, sensitivity labels and egress control, context packs, retrieval index, thread records and the ai_jobs ledger. | 30 / 39 | `retrieval_query` (+23 through imports) | 89 / 0 / 0 | 33800 |
 | `backend/app/modules/bio_models` | live | Revisioned biological parameter sets, version-pinned growth model forms with their presentation cards, and the cylindrical Beer-Lambert light kernel. | 12 / 12 | — (+15 through imports) | 6 / 0 / 0 | 1500 |
-| `backend/app/modules/bluecad` | live | Physical design: typed GeometrySpec to build123d CAD with STEP/STL/GLB export, Gmsh meshing, OpenFOAM pipe CFD, validation and evidence. Static FEM with CalculiX (fem_*) is in development. | 25 / 30 | — (+24 through imports) | 64 / 0 / 10 | 20000 |
+| `backend/app/modules/bluecad` | live | Physical design: typed GeometrySpec to build123d CAD with STEP/STL/GLB export, Gmsh meshing, OpenFOAM pipe CFD, validation and evidence. Static FEM with CalculiX (fem_*) is in development. | 25 / 30 | — (+24 through imports) | 64 / 0 / 8 | 20000 |
 | `backend/app/modules/coding` | live | Coding workspace backend: repository and CI truth read from GitHub, the development pipeline state, relay monitor, provider quota, benchmark failure register and governed coding actions. | 22 / 22 | — (+7 through imports) | 11 / 0 / 0 | 7100 |
 | `backend/app/modules/consult` | in-development | Expert consult (spec 380): maintainer-owned zone and mode config, the digest-approved pack brief, the deterministic zone-A gate over the text the local executor writes, and the append-only attempt ledger with ask/auto approval. | 9 / 9 | — (+10 through imports) | 14 / 0 / 0 | 4600 |
 | `backend/app/modules/development` | live | Roadmap items and calendar allocations for the Development workspace. | 10 / 16 | — (+5 through imports) | 6 / 0 / 0 | 1100 |
 | `backend/app/modules/economics` | live | Deterministic techno-economic analysis (TEA): equipment CAPEX, subcategory OPEX, annualized depreciation/allowances, completeness tracking, and ranked cost hotspots. | 0 / 3 | — (+15 through imports) | 3 / 1 / 0 | 600 |
 | `backend/app/modules/engineering` | live | Shared engineering contracts: evaluator and evidence contracts, multi-fidelity selection, deterministic inner-loop studies, process-to-CAD handoff and operator projections. | 24 / 24 | `bench_read`, `bench_run` (+13 through imports) | 21 / 0 / 1 | 8300 |
 | `backend/app/modules/environment` | live | Immutable workspace environment profiles (site, weather and irradiance series): import, offline generators and provenance. | 11 / 11 | — (+15 through imports) | 3 / 0 / 0 | 1800 |
-| `backend/app/modules/events` | live | Audit event log with redaction of secret-bearing keys. models.py is unused. | 0 / 0 | — (+24 through imports) | 2 / 0 / 1 | 100 |
+| `backend/app/modules/events` | live | Audit event log with redaction of secret-bearing keys. | 0 / 0 | — (+24 through imports) | 2 / 0 / 0 | 100 |
 | `backend/app/modules/files` | live | Artifact records and a small artifact registry. | 0 / 0 | — (+15 through imports) | 4 / 0 / 0 | <100 |
 | `backend/app/modules/flowsheet` | live | Record lineage graph: dependency, provenance and freshness between model specs, runs, artifacts, parameters, decisions, AI jobs and evidence. Not a process flowsheet; to be rethought. | 1 / 6 | — (+24 through imports) | 4 / 0 / 0 | 2100 |
 | `backend/app/modules/local_ai` | live | Local model runtime (llama.cpp, Ollama), advisory classification and the local-model selection and resource arbiter. | 4 / 5 | `decide` (+23 through imports) | 23 / 1 / 0 | 5400 |
@@ -108,9 +108,7 @@ Each item is declared in its module's `[backend_only]` table; the reason is the 
 | `GET /workspaces/{workspace_id}/process/drafts/{draft_id}/runs/{run_id}/balance-closure` | none | pending maintainer decision (480) | — |
 | `backend/app/modules/agents/hermes/routes.py` | backend-only | pending maintainer decision (480) | `route:GET /agents/hermes/status` → `backend/app/modules/agents/hermes/routes.py` |
 | `backend/app/modules/agents/hermes/session_pool.py` | backend-only | service started by backend/app/main.py at startup | `startup:backend/app/main.py` → `backend/app/main.py` → `backend/app/modules/agents/hermes/session_pool.py` |
-| `backend/app/modules/bluecad/__main__.py` | orphan | pending maintainer decision (480) | — |
 | `backend/app/modules/bluecad/cfd_pipe/solver_controls.py` | orphan | pending maintainer decision (480) | — |
-| `backend/app/modules/bluecad/cli.py` | orphan | pending maintainer decision (480) | — |
 | `backend/app/modules/bluecad/fem_verification_analytics.py` | orphan | pending maintainer decision (480) | — |
 | `backend/app/modules/bluecad/fem_verification_battery.py` | orphan | pending maintainer decision (480) | — |
 | `backend/app/modules/bluecad/fem_verification_common.py` | orphan | pending maintainer decision (480) | — |
@@ -120,7 +118,6 @@ Each item is declared in its module's `[backend_only]` table; the reason is the 
 | `backend/app/modules/bluecad/fem_verification_sampling.py` | orphan | pending maintainer decision (480) | — |
 | `backend/app/modules/economics/routes.py` | backend-only | pending maintainer decision (480) | `route:GET /workspaces/{workspace_id}/economics` → `backend/app/modules/economics/routes.py` |
 | `backend/app/modules/engineering/process_basics.py` | orphan | pending maintainer decision (480) | — |
-| `backend/app/modules/events/models.py` | orphan | pending maintainer decision (480) | — |
 | `backend/app/modules/local_ai/runtime/lifecycle.py` | backend-only | service started by backend/app/main.py at startup | `startup:backend/app/main.py` → `backend/app/main.py` → `backend/app/modules/local_ai/runtime/lifecycle.py` |
 | `backend/app/modules/local_ai_eval/__init__.py` | orphan | pending maintainer decision (480) | — |
 | `backend/app/modules/local_ai_eval/classification_budget_probe.py` | orphan | pending maintainer decision (480) | — |
