@@ -753,11 +753,13 @@ def _store(
     request: ActionRequest,
     origin: ActionOrigin,
     connection: sqlite3.Connection | None = None,
+    *,
+    undo_snapshot: dict[str, Any] | None = None,
 ) -> ActionOutcome:
     now = outcome.updated_at
     sql = """INSERT INTO workspace_actions
-            (id,workspace_id,surface,state,tier,origin_json,thread_id,interaction_id,relay_run_id,request_json,request_digest,outcome_json,created_at,updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+            (id,workspace_id,surface,state,tier,origin_json,thread_id,interaction_id,relay_run_id,request_json,request_digest,outcome_json,undo_snapshot_json,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
     params = (
         outcome.action_id,
         outcome.workspace_id,
@@ -771,6 +773,7 @@ def _store(
         _canonical(request.model_dump(mode="json")),
         outcome.request_digest,
         outcome.model_dump_json(),
+        _canonical(undo_snapshot) if undo_snapshot is not None else None,
         outcome.created_at,
         now,
     )
@@ -1124,13 +1127,18 @@ def _submit_versions(workspace_id: str, request: ActionRequest, origin: ActionOr
             )
             changed_rev = (current_pref is None) or (saved.revision != current_pref.revision)
             outcome.result_revision = str(saved.revision)
-            outcome.undo_available = changed_rev and (actual_base != "none")
+            outcome.undo_available = changed_rev
             outcome.summary = (
                 f"Pesi KPI aggiornati (rev {saved.revision}): {saved.change_summary}"
                 if changed_rev
                 else f"Pesi KPI invariati (rev {saved.revision})"
             )
-            _store(outcome, request, origin, connection=connection)
+            snapshot = (
+                {"kind": "kpi_preferences", "base_revision": actual_base, "result_revision": str(saved.revision)}
+                if changed_rev
+                else None
+            )
+            _store(outcome, request, origin, connection=connection, undo_snapshot=snapshot)
             connection.commit()
             return outcome
         except kpi_preferences.KpiPreferenceStaleError as exc:
@@ -1211,13 +1219,18 @@ def _apply_versions(workspace_id: str, outcome: ActionOutcome, request: ActionRe
             changed_rev = (current_pref is None) or (saved.revision != current_pref.revision)
             outcome.state = "applied"
             outcome.result_revision = str(saved.revision)
-            outcome.undo_available = changed_rev and (actual_base != "none")
+            outcome.undo_available = changed_rev
             outcome.summary = (
                 f"Pesi KPI aggiornati (rev {saved.revision}): {saved.change_summary}"
                 if changed_rev
                 else f"Pesi KPI invariati (rev {saved.revision})"
             )
-            _save_outcome(outcome, connection=connection)
+            snapshot = (
+                {"kind": "kpi_preferences", "base_revision": actual_base, "result_revision": str(saved.revision)}
+                if changed_rev
+                else None
+            )
+            _save_outcome(outcome, connection=connection, undo_snapshot=snapshot)
             connection.commit()
             return outcome
         except ActionError:
@@ -1494,51 +1507,240 @@ def _study_template_proposal(workspace_id: str, request: ActionRequest, origin: 
 
 
 def _apply_study_template(workspace_id: str, outcome: ActionOutcome, request: ActionRequest,
-                          origin: ActionOrigin) -> None:
-    """Re-resolve, compare with the proposal, then call the shared typed write (the GUI route's function)."""
+                          origin: ActionOrigin) -> ActionOutcome:
+    """Re-resolve, compare with the proposal, snapshot prior contract, then apply in one transaction."""
     from fastapi import HTTPException
 
     from app.modules.workspaces.design_components import record_study_template
 
     action = request.actions[0]
     assert isinstance(action, SetCfdStudyTemplate)
+    fallback_reason: tuple[Literal["stale", "refused"], str, str] | None = None
 
-    def stale(reason: str) -> None:
-        outcome.state, outcome.reason_code, outcome.reason = "stale", "stale", reason
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='applying' WHERE id=? AND workspace_id=? AND state='proposed'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
+            found = _find_draft(workspace_id, draft_id=outcome.draft_id)
+            if not found:
+                connection.rollback()
+                fallback_reason = ("stale", "stale", "The Process draft could not be resolved; ask again.")
+            else:
+                try:
+                    _, contract, provenance = _study_template_state(workspace_id, found[0], found[1]["document"], action)
+                except ValueError as exc:
+                    connection.rollback()
+                    fallback_reason = ("stale", "stale", f"The component or its tube geometry changed since this proposal: {exc}")
+                else:
+                    fingerprint = next(
+                        (_FINGERPRINT_RE.match(line.after or "") for line in outcome.changes
+                         if line.label.endswith(" Design component")),
+                        None,
+                    )
+                    if fingerprint is None:
+                        connection.rollback()
+                        fallback_reason = ("stale", "stale", "The proposal carries no component fingerprint; ask again.")
+                    elif (int(fingerprint.group(1)) != provenance["component_revision"]
+                          or fingerprint.group(2) != provenance["contract_digest"][:23]):
+                        connection.rollback()
+                        fallback_reason = (
+                            "stale",
+                            "stale",
+                            "The Design component or its tube geometry changed after this proposal; ask again.",
+                        )
+                    else:
+                        prior_row = connection.execute(
+                            "SELECT contract_json, updated_at, updated_by FROM design_component_study_templates "
+                            "WHERE component_id = ? AND regime = ?",
+                            (provenance["design_component_id"], action.regime),
+                        ).fetchone()
+                        try:
+                            record_study_template(
+                                provenance["design_project_id"],
+                                provenance["design_version_id"],
+                                provenance["design_component_id"],
+                                contract,
+                                expected_revision=provenance["component_revision"],
+                                expected_active_version_id=provenance["active_version_id"],
+                                actor=_actor(origin),
+                                connection=connection,
+                            )
+                        except HTTPException as exc:
+                            connection.rollback()
+                            fallback_reason = (
+                                "stale" if exc.status_code == 409 else "refused",
+                                "stale" if exc.status_code == 409 else "apply_failed",
+                                str(exc.detail)[:500],
+                            )
+                        else:
+                            recorded_revision = provenance["component_revision"] + 1
+                            undo_snapshot = {
+                                "kind": "study_template",
+                                "project_id": provenance["design_project_id"],
+                                "version_id": provenance["design_version_id"],
+                                "component_id": provenance["design_component_id"],
+                                "active_version_id": provenance["active_version_id"],
+                                "regime": action.regime,
+                                "prior_contract": (
+                                    json.loads(prior_row["contract_json"]) if prior_row is not None else None
+                                ),
+                                "prior_updated_by": prior_row["updated_by"] if prior_row is not None else None,
+                                "prior_updated_at": prior_row["updated_at"] if prior_row is not None else None,
+                                "expected_revision": recorded_revision,
+                            }
+                            outcome.state = "applied"
+                            outcome.result_revision = str(recorded_revision)
+                            outcome.undo_available = True
+                            _save_outcome(outcome, connection=connection, undo_snapshot=undo_snapshot)
+                            connection.commit()
+                            return outcome
+        except ActionError:
+            raise
+        except Exception:
+            connection.rollback()
+            raise
 
-    try:
-        found = _find_draft(workspace_id, draft_id=outcome.draft_id)
-        if not found:
-            stale("The Process draft could not be resolved; ask again.")
-            return
+    assert fallback_reason is not None
+    outcome.state, outcome.reason_code, outcome.reason = fallback_reason
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         try:
-            _, contract, provenance = _study_template_state(workspace_id, found[0], found[1]["document"], action)
-        except ValueError as exc:
-            stale(f"The component or its tube geometry changed since this proposal: {exc}")
-            return
-        fingerprint = next((_FINGERPRINT_RE.match(line.after or "") for line in outcome.changes
-                            if line.label.endswith(" Design component")), None)
-        if fingerprint is None:
-            stale("The proposal carries no component fingerprint; ask again.")
-            return
-        if (int(fingerprint.group(1)) != provenance["component_revision"]
-                or fingerprint.group(2) != provenance["contract_digest"][:23]):
-            stale("The Design component or its tube geometry changed after this proposal; ask again.")
-            return
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='applying' WHERE id=? AND workspace_id=? AND state='proposed'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
+            _save_outcome(outcome, connection=connection)
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+    return outcome
+
+
+def _apply_studio(workspace_id: str, outcome: ActionOutcome, request: ActionRequest,
+                  origin: ActionOrigin) -> ActionOutcome:
+    from app.modules.studio import service as studio
+
+    action = request.actions[0]
+    assert isinstance(action, StudioDraftAction)
+    fallback_reason: tuple[Literal["stale", "refused"], str, str] | None = None
+
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         try:
-            record_study_template(
-                provenance["design_project_id"], provenance["design_version_id"], provenance["design_component_id"],
-                contract, expected_revision=provenance["component_revision"],
-                expected_active_version_id=provenance["active_version_id"], actor=_actor(origin))
-        except HTTPException as exc:
-            outcome.state = "stale" if exc.status_code == 409 else "refused"
-            outcome.reason_code = "stale" if exc.status_code == 409 else "apply_failed"
-            outcome.reason = str(exc.detail)[:500]
-            return
-        outcome.state, outcome.undo_available = "applied", False
-        outcome.summary = outcome.summary + " (recorded in the Design component history; no undo for study templates)"
-    except Exception as exc:  # never leave the claim stuck in 'applying'
-        outcome.state, outcome.reason_code, outcome.reason = "refused", "apply_failed", str(exc)[:500]
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='applying' WHERE id=? AND workspace_id=? AND state='proposed'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
+            prior_snapshot: dict[str, Any] | None = None
+            if request.draft_id is not None:
+                prior_row = connection.execute(
+                    """SELECT d.contract_json, d.source, d.source_sha256, d.contract_sha256,
+                              d.assumption_notes, d.test_report_json, d.updated_at,
+                              m.title, m.engineering_question, m.updated_at AS spec_updated_at
+                       FROM studio_drafts d
+                       JOIN model_specs m ON m.id = d.model_spec_id
+                       WHERE d.workspace_id = ? AND d.model_spec_id = ?""",
+                    (workspace_id, request.draft_id),
+                ).fetchone()
+                if prior_row is not None:
+                    prior_snapshot = {
+                        "kind": "studio_update",
+                        "model_spec_id": request.draft_id,
+                        "contract_json": prior_row["contract_json"],
+                        "source": prior_row["source"],
+                        "source_sha256": prior_row["source_sha256"],
+                        "contract_sha256": prior_row["contract_sha256"],
+                        "assumption_notes": prior_row["assumption_notes"],
+                        "test_report_json": prior_row["test_report_json"],
+                        "updated_at": prior_row["updated_at"],
+                        "title": prior_row["title"],
+                        "engineering_question": prior_row["engineering_question"],
+                        "spec_updated_at": prior_row["spec_updated_at"],
+                    }
+            result = studio.apply_proposal(
+                workspace_id,
+                model_spec_id=request.draft_id,
+                base_revision=request.base_revision,
+                category=action.category,
+                name=action.name,
+                engineering_question=action.engineering_question,
+                contract=action.contract,
+                source=action.source,
+                assumptions=action.assumptions,
+                actor=_actor(origin),
+                request_digest=outcome.request_digest,
+                connection=connection,
+            )
+            result_rev = studio.proposal_revision(result)
+            if prior_snapshot is None:
+                undo_snapshot: dict[str, Any] = {
+                    "kind": "studio_create",
+                    "model_spec_id": result["id"],
+                    "proposal_revision": result_rev,
+                }
+            else:
+                post_spec = connection.execute(
+                    "SELECT updated_at FROM model_specs WHERE id = ? AND workspace_id = ?",
+                    (result["id"], workspace_id),
+                ).fetchone()
+                undo_snapshot = {
+                    **prior_snapshot,
+                    "proposal_revision": result_rev,
+                    "post_spec_updated_at": post_spec["updated_at"] if post_spec is not None else None,
+                }
+            outcome.state, outcome.draft_id = "applied", result["id"]
+            outcome.result_revision = result_rev
+            outcome.undo_available = True
+            _save_outcome(outcome, connection=connection, undo_snapshot=undo_snapshot)
+            connection.commit()
+            return outcome
+        except ActionError:
+            raise
+        except studio.StudioError as exc:
+            connection.rollback()
+            fallback_reason = ("stale" if exc.code == "studio_proposal_stale" else "refused", exc.code, exc.message)
+        except (ValidationError, ValueError):
+            connection.rollback()
+            fallback_reason = (
+                "refused",
+                "studio_proposal_invalid",
+                "Studio proposal did not pass owner validation.",
+            )
+        except Exception:
+            connection.rollback()
+            raise
+
+    assert fallback_reason is not None
+    outcome.state, outcome.reason_code, outcome.reason = fallback_reason
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='applying' WHERE id=? AND workspace_id=? AND state='proposed'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
+            _save_outcome(outcome, connection=connection)
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+    return outcome
 
 
 def find_local_duplicate(workspace_id: str, interaction_id: str, request: ActionRequest) -> ActionOutcome | None:
@@ -1949,6 +2151,11 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
     request = ActionRequest.model_validate_json(row["request_json"])
     if outcome.surface == "versions":
         return _apply_versions(workspace_id, outcome, request)
+    origin = ActionOrigin.model_validate_json(row["origin_json"])
+    if outcome.surface == "studio":
+        return _apply_studio(workspace_id, outcome, request, origin)
+    if outcome.surface == "process" and request.actions[0].op == "set_cfd_study_template":
+        return _apply_study_template(workspace_id, outcome, request, origin)
     # Claim the proposal before any owner mutation. The outcome JSON remains proposed
     # during execution; the durable state column prevents another request from racing.
     with open_sqlite_connection() as connection:
@@ -1959,31 +2166,6 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
         connection.commit()
     if not claimed:
         raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
-    origin = ActionOrigin.model_validate_json(row["origin_json"])
-    if outcome.surface == "studio":
-        from app.modules.studio import service as studio
-
-        action = request.actions[0]
-        assert isinstance(action, StudioDraftAction)
-        try:
-            result = studio.apply_proposal(
-                workspace_id, model_spec_id=request.draft_id, base_revision=request.base_revision,
-                category=action.category, name=action.name, engineering_question=action.engineering_question,
-                contract=action.contract, source=action.source, assumptions=action.assumptions,
-                actor=_actor(origin), request_digest=outcome.request_digest)
-            outcome.state, outcome.draft_id = "applied", result["id"]
-            outcome.result_revision = studio.proposal_revision(result)
-            outcome.undo_available = False
-        except studio.StudioError as exc:
-            outcome.state = "stale" if exc.code == "studio_proposal_stale" else "refused"
-            outcome.reason_code, outcome.reason = exc.code, exc.message
-        except (ValidationError, ValueError):
-            outcome.state, outcome.reason_code, outcome.reason = (
-                "refused", "studio_proposal_invalid", "Studio proposal did not pass owner validation.")
-        except Exception as exc:  # never leave the claim stuck in 'applying'
-            outcome.state, outcome.reason_code, outcome.reason = "refused", "apply_failed", str(exc)[:500]
-        _save_outcome(outcome)
-        return outcome
     if outcome.surface == "bluecad":
         try:
             candidate = get_candidate(workspace_id, request.base_revision)
@@ -2001,10 +2183,6 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
             outcome.state, outcome.undo_available = "applied", True
         except Exception as exc:
             outcome.state, outcome.reason_code, outcome.reason = "refused", "build_failed", str(exc)
-        _save_outcome(outcome)
-        return outcome
-    if request.actions[0].op == "set_cfd_study_template":
-        _apply_study_template(workspace_id, outcome, request, origin)
         _save_outcome(outcome)
         return outcome
     found = _find_draft(workspace_id, revision=request.base_revision, draft_id=request.draft_id)
@@ -2072,10 +2250,10 @@ def dismiss(workspace_id: str, action_id: str) -> ActionOutcome:
 def _undo_versions(workspace_id: str, outcome: ActionOutcome) -> ActionOutcome:
     from app.modules.workspaces import kpi_preferences
 
-    if not outcome.result_revision or outcome.base_revision == "none":
+    if not outcome.result_revision:
         raise ActionError("undo_unavailable", "Action revision details are unavailable.", 409)
     try:
-        target_rev = int(outcome.base_revision)
+        target_rev = None if outcome.base_revision == "none" else int(outcome.base_revision)
         expected_rev = int(outcome.result_revision)
     except ValueError as exc:
         raise ActionError("undo_unavailable", "Action revision details are unavailable.", 409) from exc
@@ -2097,14 +2275,23 @@ def _undo_versions(workspace_id: str, outcome: ActionOutcome) -> ActionOutcome:
                     str(head.revision) if head is not None else "none",
                     str(expected_rev),
                 )
-            restored = kpi_preferences.restore(
-                project_id,
-                target_rev,
-                origin="chat",
-                action_id=outcome.action_id,
-                expected_result_revision=expected_rev,
-                connection=connection,
-            )
+            if target_rev is None:
+                restored = kpi_preferences.clear(
+                    project_id,
+                    expected_rev,
+                    origin="chat",
+                    action_id=outcome.action_id,
+                    connection=connection,
+                )
+            else:
+                restored = kpi_preferences.restore(
+                    project_id,
+                    target_rev,
+                    origin="chat",
+                    action_id=outcome.action_id,
+                    expected_result_revision=expected_rev,
+                    connection=connection,
+                )
             outcome.state = "undone"
             outcome.undo_available = False
             outcome.result_revision = str(restored.revision)
@@ -2115,7 +2302,132 @@ def _undo_versions(workspace_id: str, outcome: ActionOutcome) -> ActionOutcome:
             raise
         except kpi_preferences.KpiPreferenceStaleError as exc:
             connection.rollback()
+            _finalize_stale_undo(outcome, str(exc))
             raise ActionError("stale", str(exc), 409) from exc
+        except sqlite3.Error:
+            connection.rollback()
+            raise
+        except Exception as exc:
+            connection.rollback()
+            raise ActionError("undo_failed", str(exc)[:500], 409) from exc
+
+
+def _undo_study_template(workspace_id: str, outcome: ActionOutcome, row: sqlite3.Row) -> ActionOutcome:
+    from fastapi import HTTPException
+
+    from app.modules.workspaces.design_components import restore_study_template
+
+    raw_snapshot = row["undo_snapshot_json"]
+    if not raw_snapshot:
+        raise ActionError("undo_unavailable", "Study template undo snapshot is unavailable.", 409)
+    snapshot = json.loads(raw_snapshot)
+    if snapshot.get("kind") != "study_template":
+        raise ActionError("undo_unavailable", "Study template undo snapshot is invalid.", 409)
+    origin = ActionOrigin.model_validate_json(row["origin_json"])
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='undoing' WHERE id=? AND workspace_id=? AND state='applied'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("undo_unavailable", "This action is already being undone.", 409)
+            try:
+                restore_study_template(
+                    snapshot["project_id"],
+                    snapshot["version_id"],
+                    snapshot["component_id"],
+                    snapshot["regime"],
+                    snapshot["prior_contract"],
+                    snapshot["expected_revision"],
+                    expected_active_version_id=snapshot.get("active_version_id"),
+                    actor=_actor(origin),
+                    contract_updated_by=snapshot.get("prior_updated_by"),
+                    contract_updated_at=snapshot.get("prior_updated_at"),
+                    connection=connection,
+                )
+            except HTTPException as exc:
+                connection.rollback()
+                code = "stale" if exc.status_code == 409 else "undo_failed"
+                if code == "stale":
+                    _finalize_stale_undo(outcome, str(exc.detail))
+                raise ActionError(code, str(exc.detail), 409) from exc
+            outcome.state = "undone"
+            outcome.undo_available = False
+            outcome.result_revision = str(snapshot["expected_revision"] + 1)
+            _save_outcome(outcome, connection=connection)
+            connection.commit()
+            return outcome
+        except ActionError:
+            raise
+        except sqlite3.Error:
+            connection.rollback()
+            raise
+        except Exception as exc:
+            connection.rollback()
+            raise ActionError("undo_failed", str(exc)[:500], 409) from exc
+
+
+def _undo_studio(workspace_id: str, outcome: ActionOutcome, row: sqlite3.Row) -> ActionOutcome:
+    from app.modules.modeling.project_knowledge_owner import ProjectKnowledgeOwnerError
+    from app.modules.studio import service as studio
+
+    raw_snapshot = row["undo_snapshot_json"]
+    if not raw_snapshot:
+        raise ActionError("undo_unavailable", "Studio undo snapshot is unavailable.", 409)
+    snapshot = json.loads(raw_snapshot)
+    kind = snapshot.get("kind")
+    if kind not in {"studio_create", "studio_update"}:
+        raise ActionError("undo_unavailable", "Studio undo snapshot is invalid.", 409)
+    origin = ActionOrigin.model_validate_json(row["origin_json"])
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='undoing' WHERE id=? AND workspace_id=? AND state='applied'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("undo_unavailable", "This action is already being undone.", 409)
+            if kind == "studio_create":
+                restored = studio.archive_created_draft(
+                    workspace_id,
+                    snapshot["model_spec_id"],
+                    snapshot,
+                    actor=_actor(origin),
+                    connection=connection,
+                )
+            else:
+                restored = studio.restore_draft_snapshot(
+                    workspace_id,
+                    snapshot["model_spec_id"],
+                    snapshot,
+                    actor=_actor(origin),
+                    connection=connection,
+                )
+            outcome.state = "undone"
+            outcome.undo_available = False
+            outcome.result_revision = studio.proposal_revision(restored)
+            _save_outcome(outcome, connection=connection)
+            connection.commit()
+            return outcome
+        except ActionError:
+            raise
+        except studio.StudioError as exc:
+            connection.rollback()
+            code = "stale" if exc.code == "studio_proposal_stale" else "undo_conflict"
+            if code == "stale":
+                _finalize_stale_undo(outcome, exc.message)
+            raise ActionError(code, exc.message, 409) from exc
+        except ProjectKnowledgeOwnerError as exc:
+            connection.rollback()
+            code = "stale" if exc.code == "owner_stale" else "undo_conflict"
+            if code == "stale":
+                _finalize_stale_undo(outcome, exc.message)
+            raise ActionError(code, exc.message, 409) from exc
         except sqlite3.Error:
             connection.rollback()
             raise
@@ -2131,6 +2443,11 @@ def undo(workspace_id: str, action_id: str) -> ActionOutcome:
         raise ActionError("undo_unavailable", "This action has no available undo.", 409)
     if outcome.surface == "versions":
         return _undo_versions(workspace_id, outcome)
+    if outcome.surface == "studio":
+        return _undo_studio(workspace_id, outcome, row)
+    request = ActionRequest.model_validate_json(row["request_json"])
+    if outcome.surface == "process" and request.actions[0].op == "set_cfd_study_template":
+        return _undo_study_template(workspace_id, outcome, row)
     with open_sqlite_connection() as connection:
         claimed = connection.execute(
             "UPDATE workspace_actions SET state='undoing' WHERE id=? AND workspace_id=? AND state='applied'",
@@ -2185,10 +2502,44 @@ def get(workspace_id: str, action_id: str) -> ActionOutcome:
     return ActionOutcome.model_validate_json(_row(workspace_id, action_id)["outcome_json"])
 
 
-def _save_outcome(outcome: ActionOutcome, connection: sqlite3.Connection | None = None) -> None:
+def _finalize_stale_undo(outcome: ActionOutcome, reason: str) -> None:
+    """Persist stale undo finality: action stays applied with undo_available=False."""
+    outcome.state = "applied"
+    outcome.undo_available = False
+    outcome.reason_code = "stale"
+    outcome.reason = reason[:500]
+    _save_outcome(outcome)
+
+
+def _save_outcome(
+    outcome: ActionOutcome,
+    connection: sqlite3.Connection | None = None,
+    *,
+    undo_snapshot: dict[str, Any] | None = None,
+) -> None:
     outcome.updated_at = _now()
-    sql = "UPDATE workspace_actions SET state=?,outcome_json=?,updated_at=? WHERE id=? AND workspace_id=?"
-    params = (outcome.state, outcome.model_dump_json(), outcome.updated_at, outcome.action_id, outcome.workspace_id)
+    if undo_snapshot is not None:
+        sql = (
+            "UPDATE workspace_actions SET state=?,outcome_json=?,undo_snapshot_json=?,updated_at=? "
+            "WHERE id=? AND workspace_id=?"
+        )
+        params: tuple[Any, ...] = (
+            outcome.state,
+            outcome.model_dump_json(),
+            _canonical(undo_snapshot),
+            outcome.updated_at,
+            outcome.action_id,
+            outcome.workspace_id,
+        )
+    else:
+        sql = "UPDATE workspace_actions SET state=?,outcome_json=?,updated_at=? WHERE id=? AND workspace_id=?"
+        params = (
+            outcome.state,
+            outcome.model_dump_json(),
+            outcome.updated_at,
+            outcome.action_id,
+            outcome.workspace_id,
+        )
     if connection is not None:
         connection.execute(sql, params)
         return

@@ -56,18 +56,22 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!response.ok) {
     let message = `Workspace action request failed (${response.status})`;
+    let code: string | null = null;
     try {
       const body = await response.json() as { detail?: unknown };
       if (typeof body.detail === "string") message = body.detail;
-      else if (body.detail && typeof body.detail === "object" && "message" in body.detail && typeof body.detail.message === "string") message = body.detail.message;
+      else if (body.detail && typeof body.detail === "object") {
+        if ("code" in body.detail && typeof body.detail.code === "string") code = body.detail.code;
+        if ("message" in body.detail && typeof body.detail.message === "string") message = body.detail.message;
+      }
     } catch { /* Use the status message when the server has no structured detail. */ }
-    throw new WorkspaceActionRequestError(response.status, message);
+    throw new WorkspaceActionRequestError(response.status, message, code);
   }
   return response.json() as Promise<T>;
 }
 
 export class WorkspaceActionRequestError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code: string | null = null) {
     super(message);
     this.name = "WorkspaceActionRequestError";
   }

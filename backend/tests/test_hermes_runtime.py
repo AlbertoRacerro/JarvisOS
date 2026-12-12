@@ -995,6 +995,7 @@ def test_hermes_agent_gets_the_thread_formula_instruction(monkeypatch) -> None:
     from app.modules.ai.context_builder import THREAD_AUTHORITY_INSTRUCTIONS
 
     assert worker_shim.PRESENTATION_INSTRUCTIONS in THREAD_AUTHORITY_INSTRUCTIONS
+    assert worker_shim.CHAT_WRITE_AUTHORITY in THREAD_AUTHORITY_INSTRUCTIONS
     captured: dict[str, Any] = {}
 
     class FakeAgent:
@@ -1013,7 +1014,7 @@ def test_hermes_agent_gets_the_thread_formula_instruction(monkeypatch) -> None:
     shim.session = {"hermes_session_id": "h1"}
     shim._build_agent()
     assert captured["ephemeral_system_prompt"] == (
-        f"{worker_shim.PRESENTATION_INSTRUCTIONS}\n\n{FINAL_TOOL_RESULT_RULES}")
+        f"{worker_shim.PRESENTATION_INSTRUCTIONS}\n\n{worker_shim.CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}")
     assert captured["enabled_toolsets"] == ["mcp-jarvis", "memory", "session_search"]
 
 

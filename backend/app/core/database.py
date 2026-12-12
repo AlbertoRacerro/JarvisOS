@@ -107,6 +107,7 @@ from app.core.token_flow_schema import (
 )
 from app.core.workspace_actions_schema import (
     WORKSPACE_ACTIONS_MIGRATION_RECORD,
+    WORKSPACE_ACTIONS_MIGRATION_STATEMENTS,
     WORKSPACE_ACTIONS_SCHEMA_STATEMENTS,
 )
 from app.modules.events.service import utc_now
@@ -246,6 +247,7 @@ def initialize_database() -> DatabaseInfo:
             *PROJECT_KNOWLEDGE_MIGRATION_STATEMENTS,
             *RELAY_GATEWAY_MIGRATION_STATEMENTS,
             *LITERATURE_SCHEMA_MIGRATION_STATEMENTS,
+            *WORKSPACE_ACTIONS_MIGRATION_STATEMENTS,
         ]:
             try:
                 connection.execute(statement)

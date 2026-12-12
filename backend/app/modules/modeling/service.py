@@ -239,13 +239,15 @@ def create_model_spec(workspace_id: str, payload: ModelSpecCreate) -> ModelSpecR
     return row_to_model(row, ModelSpecRead)
 
 
-def list_model_specs(workspace_id: str) -> list[ModelSpecRead]:
+def list_model_specs(workspace_id: str, *, include_archived: bool = False) -> list[ModelSpecRead]:
     with open_sqlite_connection() as connection:
         _require_workspace(connection, workspace_id)
-        rows = connection.execute(
-            "SELECT * FROM model_specs WHERE workspace_id = ? ORDER BY created_at DESC",
-            (workspace_id,),
-        ).fetchall()
+        sql = (
+            "SELECT * FROM model_specs WHERE workspace_id = ? ORDER BY created_at DESC"
+            if include_archived
+            else "SELECT * FROM model_specs WHERE workspace_id = ? AND status != 'archived' ORDER BY created_at DESC"
+        )
+        rows = connection.execute(sql, (workspace_id,)).fetchall()
     return rows_to_models(rows, ModelSpecRead)
 
 

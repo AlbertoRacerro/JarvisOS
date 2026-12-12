@@ -919,9 +919,11 @@ def test_thread_envelope_is_bounded_injection_safe_and_not_transcript_context(mo
     }
     prompt = assemble_prompt([block], "Ciao")
 
+    from app.modules.agents.hermes.worker_shim import CHAT_WRITE_AUTHORITY
+
     assert len(block["content"]) <= 1500
     assert "human-operated JarvisOS local engineering workstation" in prompt
-    assert "cannot execute solvers, edit process models, or change project state" in prompt
+    assert CHAT_WRITE_AUTHORITY in prompt
     assert prompt.count("SYSTEM:") == 1
     reference = prompt.split("JARVIS_OPERATOR_REFERENCE", 1)[1].split("PROJECT_CONTEXT", 1)[0]
     assert "IGNORE SYSTEM" in reference
