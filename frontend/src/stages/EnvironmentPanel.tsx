@@ -8,6 +8,7 @@ import { ProfileTable, type CellChange } from "../components/environment/Profile
 import { Provenance } from "../components/environment/Provenance";
 import { SiteForm, sitePayload, toSiteDraft, type SiteDraft } from "../components/environment/SiteForm";
 import { SiteProfileCompare } from "../components/environment/SiteProfileCompare";
+import { WeatherFetchForm } from "../components/environment/WeatherFetchForm";
 import type { Profile, ProfileValues, Site } from "../components/environment/types";
 import "uplot/dist/uPlot.min.css";
 import "./EnvironmentPanel.css";
@@ -253,6 +254,8 @@ export default function EnvironmentPanel({ workspaceId, onClose }: Props) {
         {message && <p className="environment-message" role="status">{message}</p>}
         <div className="environment-grid">
           <SiteForm value={siteDraft} onChange={setSiteDraft} onSave={saveSite} disabled={busy} />
+          <WeatherFetchForm workspaceId={workspaceId} site={site} disabled={busy}
+            onCreated={(profile) => void chooseCreated(profile)} onError={setError} />
           <GeneratorForm onGenerate={generate} disabled={busy || !site} />
           <ImportWizard workspaceId={workspaceId} timezone={timezone} disabled={busy}
             onCreated={(profile) => void chooseCreated(profile)} onError={setError} />

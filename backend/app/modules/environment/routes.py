@@ -20,6 +20,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.core.paths import build_paths
 from app.modules.environment import profiles as svc
+from app.modules.environment import weather_fetch
 from app.modules.environment.site_compare import SiteProfileCompareRequest, compare_site_profiles
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/environment", tags=["environment"])
@@ -455,4 +456,29 @@ def compare_profiles(workspace_id: str, payload: SiteProfileCompareRequest):
             draft_id=payload.draft_id,
         )
     except ValueError as e:
+        raise _error(e) from e
+
+
+@router.get("/fetch-sources")
+def list_fetch_sources(workspace_id: str):
+    try:
+        svc.require_workspace(workspace_id)
+        return weather_fetch.list_fetch_sources()
+    except ValueError as e:
+        raise _error(e) from e
+
+
+@router.post("/fetch")
+def fetch_weather(workspace_id: str, payload: dict):
+    try:
+        return weather_fetch.fetch_weather_profile(
+            workspace_id,
+            source=str(payload.get("source") or ""),
+            start_date=str(payload.get("start_date") or ""),
+            end_date=str(payload.get("end_date") or ""),
+            latitude=payload.get("latitude"),
+            longitude=payload.get("longitude"),
+            name=payload.get("name"),
+        )
+    except (ValueError, KeyError, TypeError) as e:
         raise _error(e) from e

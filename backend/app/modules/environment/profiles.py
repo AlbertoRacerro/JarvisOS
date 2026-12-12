@@ -891,3 +891,20 @@ def _enforce_csv_shape(path: Path) -> None:
                 raise EnvironmentProfileError(f"CSV line {physical_line}, column 1: row cap is {MAX_POINTS}.")
     except UnicodeDecodeError as error:
         raise EnvironmentProfileError(_csv_decode_location(path, error)) from error
+
+
+def delete_profile(wid: str, digest: str) -> None:
+    """Remove an environment profile blob and its artifact row (used by action undo)."""
+    require_workspace(wid)
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise EnvironmentProfileError("Invalid profile digest.")
+    hex_digest = digest[7:]
+    path = build_paths().environment_profiles_dir(wid) / (hex_digest + ".json")
+    with open_sqlite_connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "DELETE FROM artifacts WHERE workspace_id=? AND artifact_type='environment_profile' AND sha256=?",
+            (wid, hex_digest),
+        )
+        db.commit()
+    path.unlink(missing_ok=True)

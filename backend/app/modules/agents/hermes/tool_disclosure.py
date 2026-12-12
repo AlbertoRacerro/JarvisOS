@@ -35,7 +35,13 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
     },
     "process": {
         "description": "Process flowsheet drafts, unit operations, and Studio drafts.",
-        "tools": ("jarvis_process_read", "jarvis_process_act", "jarvis_studio_read", "jarvis_studio_act"),
+        "tools": (
+            "jarvis_process_read",
+            "jarvis_process_act",
+            "jarvis_studio_read",
+            "jarvis_studio_act",
+            "jarvis_environment_fetch",
+        ),
     },
     "costs_versions": {
         "description": "Design KPI preferences, versions, and bounded decision advice.",

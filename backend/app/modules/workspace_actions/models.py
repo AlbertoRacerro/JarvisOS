@@ -23,7 +23,7 @@ from app.modules.bluecad.cfd_pipe.contract import (
 
 _STRICT = ConfigDict(extra="forbid", allow_inf_nan=False)
 Tag = Annotated[str, Field(min_length=1, max_length=64)]
-Surface = Literal["process", "bluecad", "studio", "versions"]
+Surface = Literal["process", "bluecad", "studio", "versions", "environment"]
 
 
 # ---------------------------------------------------------------- surface context
@@ -250,6 +250,19 @@ class SetKpiPreferences(BaseModel):
     note: str | None = Field(default=None, max_length=200)
 
 
+class FetchEnvironmentProfile(BaseModel):
+    """Fetch a real public weather or ocean time series into an immutable environment profile."""
+
+    model_config = _STRICT
+    op: Literal["environment.fetch_profile"]
+    source: Literal["pvgis_hourly", "nasa_power_hourly", "noaa_oisst", "wavewatch3"]
+    start_date: str = Field(min_length=10, max_length=10)
+    end_date: str = Field(min_length=10, max_length=10)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    name: str | None = Field(default=None, max_length=200)
+
+
 # ---------------------------------------------------------------- requests and outcomes
 class ActionRequest(BaseModel):
     """One atomic request: all actions apply together at ``base_revision`` or none do."""
@@ -258,7 +271,7 @@ class ActionRequest(BaseModel):
     surface: Surface
     base_revision: str = Field(min_length=1, max_length=128)  # draft revision or candidate id
     draft_id: str | None = Field(default=None, max_length=64)  # disambiguates identical revision hashes
-    actions: list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences] = Field(min_length=1, max_length=8)
+    actions: list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences | FetchEnvironmentProfile] = Field(min_length=1, max_length=8)
     rationale: str | None = Field(default=None, max_length=600)
 
     @model_validator(mode="after")
@@ -277,11 +290,15 @@ class ActionRequest(BaseModel):
             if len(self.actions) != 1 or not isinstance(self.actions[0], SetKpiPreferences):
                 raise ValueError("A Versions request contains exactly one set_kpi_preferences action.")
             return self
+        if self.surface == "environment":
+            if len(self.actions) != 1 or not isinstance(self.actions[0], FetchEnvironmentProfile):
+                raise ValueError("An Environment request contains exactly one environment.fetch_profile action.")
+            return self
         if any(action.op == "set_cfd_study_template" for action in self.actions) and (
                 self.surface != "process" or len(self.actions) != 1):
             raise ValueError("set_cfd_study_template must be the only action in a Process request.")
         expected_bluecad = self.surface == "bluecad"
-        if any((action.op in bluecad_ops) != expected_bluecad or action.op in {"studio_draft", "set_kpi_preferences"}
+        if any((action.op in bluecad_ops) != expected_bluecad or action.op in {"studio_draft", "set_kpi_preferences", "environment.fetch_profile"}
                for action in self.actions):
             raise ValueError(f"All actions must match the {self.surface} surface.")
         return self

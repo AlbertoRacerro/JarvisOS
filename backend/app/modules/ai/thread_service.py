@@ -995,6 +995,13 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         issued_at=now, expires_at=now + lifetime,
     )
     calc_line = f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}."
+    env_fetch_grant_id = str(uuid4())
+    worker.live_grants[env_fetch_grant_id] = CapabilityGrantRef(
+        grant_id=env_fetch_grant_id, capability_id="jarvis.environment_fetch", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        issued_at=now, expires_at=now + lifetime,
+    )
+    calc_line = f"{calc_line} mcp__jarvis__jarvis_environment_fetch grant_id={env_fetch_grant_id}."
     if brief.surface not in {"process", "bluecad", "studio", "versions"}:
         return calc_line
     prefix = brief.surface
@@ -1692,6 +1699,7 @@ _TOOL_ACTIVITY = {
     "jarvis_studio_act": "Preparing Studio proposal…",
     "jarvis_versions_read": "Reading KPI preferences…",
     "jarvis_versions_act": "Updating KPI preferences…",
+    "jarvis_environment_fetch": "Fetching weather data…",
     "jarvis_retrieval_query": "Searching knowledge…",
     "jarvis_context_preview": "Searching knowledge…",
     "jarvis_decide": "Deciding route…",
