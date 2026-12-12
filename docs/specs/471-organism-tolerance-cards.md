@@ -1,179 +1,115 @@
-# 471 — Organism tolerance entries with range and reliability, first consumer dissolved oxygen
+# 471 — QUANTITY-LIMITS-1: Generic quantity limits on units, streams and parameter cards
 
 Status: planned
 Depends on: none
 
-## Maintainer direction (2026-12-09)
-
-The maintainer replaced this organism-only contract with one generic capability: an optional lower and upper
-limit on any quantity of any unit, material, stream or card (for example material temperature, pressure, dissolved
-oxygen, shear, pH, salinity). Limits are empty by default; a result outside a set limit gives a warning. For organism
-cards, where limits are always expected, a missing limit gives a red "limit not entered: tolerance not checked"
-warning and the run still continues. It reuses the existing `bio_models` validity-range and out-of-range patterns; no
-parallel mechanism. Back to `planned` for a rewrite under that scope (the identity may be renamed in the rewrite).
-
 ## Goal
 
-A biological parameter set in the Biology model library can hold **tolerance entries** for the organism (upper
-dissolved-oxygen limit, wall shear stress limit, pH range, salinity range), each as a single value or a low–high
-range with its source, a reliability tier and the conditions under which it was measured. A dynamic Process run whose
-culture unit pins a model card compares that unit's dissolved-oxygen series with the pinned set's oxygen tolerance and
-reports `within`, `exceeded`, `range-dependent` (the verdict differs between the low and high end of the range) or
-`tolerance missing`. A missing tolerance is never shown as a pass. This is the first slice of a generic parameter-card
-family; materials, components and the search request triggered by a missing card are follow-on work.
+Provide one generic quantity-limit capability across Process units, streams, and biological parameter cards: an optional lower and/or upper limit (`min`, `max`, `inclusive_min`, `inclusive_max`, `unit`, optional `source` and `conditions`) reusing the existing `bio_models` `validity_range` and out-of-range patterns with no new SQLite table. Limits are empty by default and warn (without failing the run) whenever a computed steady or dynamic result falls outside a set limit. For organism parameter cards, where four core tolerances (`dissolved_oxygen`, `wall_shear_stress`, `ph`, `salinity`) are always expected, any missing limit emits a red warning ("limit not entered: tolerance not checked" / Italian "limite non inserito: tolleranza non verificata") while the run still continues, and never renders a pass label.
 
 ## Why
 
-Organism tolerances decide many design questions (how long a tube can be before oxygen accumulates too far, how much
-shear a pump or insert may impose, which pH and salinity a dosing strategy must hold). Today the library holds only the
-growth-form symbols, so a tolerance either lives in a user's head or is typed into each calculation separately, with
-no source or reliability. Connecting one tolerance to an existing run output proves the path end to end without a new
-store, and the result family it uses (per-unit dissolved oxygen in every dynamic run) is already present.
+Maintainer direction `L20261209133919-d5e0` (2026-12-09) replaced an organism-only tolerance spec with one generic quantity-limit capability applicable to any unit, material, stream, or card (e.g. material temperature, pressure, dissolved O2, shear, pH, salinity), and directive `L20261210100849-533c` Lane A item 6 schedules `471 → 469 → 475` as the prerequisite for shear exposure (469) and the C1–C9 redo (Lane A item 7).
 
 ## Removes or replaces
 
-Replaces the practice of supplying an oxygen or shear limit by hand per calculation without a recorded source; the
-existing per-evaluation inputs (for example the wall oxygen card's `max_saturation_fraction`) stay as they are in this
-slice. Nothing is deleted.
+Replaces the earlier organism-only tolerance draft in this file. Nothing in live code is deleted; no parallel limit store is added.
 
 ## What you will see
 
-In Process → Biologia, nel set di parametri dell'organismo aggiungo i limiti di tolleranza (ossigeno disciolto, taglio, pH, salinità) come valore o intervallo, con fonte e affidabilità.
-Dopo un run dinamico vedo per ogni unità di coltura se l'ossigeno disciolto resta entro il limite, lo supera, dipende dall'estremo dell'intervallo, oppure se il limite manca.
-Un limite mancante appare come "manca", mai come "ok", e posso aggiungerlo e rieseguire.
+- In Design → Process → Biologia, nel set di parametri dell'organismo imposto limiti opzionali (minimo e/o massimo, unità, fonte, condizioni) per ossigeno disciolto, sforzo di taglio, pH, salinità e qualsiasi altra grandezza. Se uno dei quattro limiti attesi dell'organismo manca, compare l'avviso rosso "limite non inserito: tolleranza non verificata".
+- Nell'inspector di qualsiasi unità o corrente di Process posso aggiungere, modificare o rimuovere limiti opzionali (vuoti di default, ad esempio temperatura massima o pressione massima), e anche l'assistente può impostarli e annullarli tramite `jarvis_process_act`.
+- Dopo un run stazionario o dinamico, i risultati mostrano per ogni limite lo stato (`entro i limiti`, `fuori limite` con valore osservato e tempo/frazione fuori limite, `non valutato` con motivo, oppure l'avviso rosso per i limiti organismo mancanti), senza bloccare il run.
 
-## Code facts checked at `6ae2e544`
+## Code facts checked at `9dc3f921`
 
-- `backend/app/modules/bio_models/service.py::edit_set_value` accepts only symbols declared by a growth form (`_SYMBOL_UNITS` and indexed nutrient symbols) and stores one canonical point value with unit, `basis_ref`, species, strain, conditions and `validity_range`; it has no range value and no reliability tier.
-- `backend/app/modules/bio_models/service.py::verify_value` and `backend/app/modules/bio_models/service.py::review_value` move a value from `candidate` to `source_verified` (exact literature record comparison) and then to `expert_reviewed`.
-- `backend/app/modules/bio_models/service.py::duplicate_set` resets copied values to `candidate`.
-- `backend/app/modules/bio_models/service.py::resolve_growth_model` resolves an immutable card pin to the exact parameter-set revision and digest and returns its parameters; `backend/app/modules/bio_models/service.py::pbr_model_findings` reports candidate symbols as information.
-- `backend/app/modules/process_stack/dynamic_engine.py::_result_series` emits per-unit culture series including dissolved oxygen (`O2`) for `PhotobioreactorT1` units in SI mass concentration.
-- `backend/app/modules/process_stack/dynamic_engine.py::_manifest` records each culture unit's pinned `card_revision`, and the card revision fixes its parameter-set revision through `backend/app/modules/bio_models/service.py::resolve_growth_model`.
-- `backend/app/modules/bio_models/service.py::create_card` copies the set's revision and digest into the card; `backend/app/modules/bio_models/service.py::_get_set_revision` reads one exact set revision.
-- `backend/app/modules/process_stack/dynamic_engine.py::prepare` resolves each culture unit's card into `unit["model"]` and builds the snapshot; its `snapshot_digest` excludes the `units` list, so card identity is carried by `card_refs` instead.
-- `backend/app/modules/process_stack/dynamic_jobs.py::start` runs `prepare` synchronously, writes the snapshot to the job input and records `identity.card_refs` (card id, revision, digest and parameter-set digest per unit); `backend/app/modules/process_stack/dynamic_jobs.py::read_manifest` is the dynamic results read path.
-- `backend/app/modules/bio_models/service.py::_decorate_staleness` and `backend/app/modules/bio_models/service.py::_reset_stale_values` walk only `values`.
-- `backend/app/modules/process_stack/wall_oxygen.py::WallOxygenTransferEvaluator` takes `max_saturation_fraction` as a per-evaluation input, not from an organism record.
-- `backend/app/modules/photobioreactor/axial_oxygen.py::max_run_length` and `backend/app/modules/photobioreactor/centrifugal_pump_shear.py::passage_survival` need an oxygen limit or a per-passage damage input respectively and have no product caller.
-- `frontend/src/components/process/BiologyModelLibrary.tsx` is the parameter-set editor; `frontend/src/components/dynamic/RunResultsView.tsx::RunResultsView` is the dynamic run results surface.
+- `backend/app/modules/bio_models/service.py::edit_set_value` already validates `validity_range` dicts with keys `{"min", "max", "inclusive_min", "inclusive_max"}` and enforces `min <= max` and Pint dimensional compatibility via `unit_registry()`.
+- `backend/app/modules/bio_models/service.py::_commit` revisions parameter sets with `expected_revision` / `expected_digest` conflict checks and SHA-256 content digests; `duplicate_set` clones a set into a new draft revision; `create_card` pins `parameter_set_id`, `parameter_set_revision`, and `parameter_set_digest`.
+- `backend/app/modules/bio_models/routes.py::router` mounts all biological library endpoints under `/workspaces/{workspace_id}/bio-models`.
+- `backend/app/modules/process_stack/draft_models.py` defines typed `PatchDraft` operations (`set_unit_params`, `set_stream_spec`, `set_scan_settings`, etc.) and `backend/app/modules/process_stack/draft.py::result_findings` collects post-run warning findings for steady Process solves.
+- `backend/app/modules/process_stack/dynamic_engine.py::_result_series` emits per-unit dynamic series (`O2`, `T`, `pH`, `S`, etc.) and `_manifest` records pinned card revisions; `backend/app/modules/process_stack/dynamic_jobs.py` loads dynamic run results for `dynamic_routes.py`.
+- `backend/app/modules/workspace_actions/models.py` and `backend/app/modules/workspace_actions/service.py` execute undoable `jarvis_process_act` operations against Process drafts; `backend/app/modules/agents/hermes/knowledge_read_tool.py` reads bio-model sets for the assistant.
+- `frontend/src/components/process/BiologyModelLibrary.tsx`, `frontend/src/components/process/` unit/stream inspectors, and `frontend/src/components/dynamic/RunResultsView.tsx` own the Biology library, Process inspector, and dynamic results UI.
+
+## Capability map entries touched
+
+- `backend/app/modules/bio_models`: `wired` (adds `PUT /sets/{set_id}/limits/{quantity}` and `DELETE /sets/{set_id}/limits/{quantity}`, consumed by `BiologyModelLibrary.tsx` and read by `jarvis_knowledge_read`).
+- `backend/app/modules/process_stack` (`quantity_limits.py`, `draft.py`, `dynamic_engine.py`, `dynamic_jobs.py`): `wired` (generic `set_quantity_limits` patch op and deterministic limit evaluation, consumed by Process inspector, steady/dynamic results UI, and `jarvis_process_act` / `jarvis_process_read`).
 
 ## Scope
 
 In scope:
-
-- A small declared catalogue of tolerance symbols, separate from growth-form symbols, each with a canonical unit and
-  physical domain: dissolved oxygen upper limit as a mass concentration (canonical kg/m³, the unit of the dynamic `O2`
-  series; any mass-concentration unit such as mg/L is accepted and converted), wall shear stress limit (Pa), pH low and
-  high, salinity low and high. Entry as % of air saturation or in molar units is not offered in this slice, because
-  its conversion needs temperature, salinity or molar mass that the entry would have to carry. The catalogue is data in one place, so later tolerances (temperature survival, light) are added there.
-- Each tolerance entry stores either a point value or a `low`/`high` range in the canonical unit, the source
-  (`basis_ref` as today, or a free-text source when no literature record exists), the conditions of the measurement,
-  species and strain, and a **reliability tier**: `measured`, `literature_full_text`, `read_from_graph`,
-  `abstract_only`, `company_claim`, `assistant_estimate`, `user_decided`. The tier is required and editable by the user.
-  The tier is independent of the review state. The existing `candidate` → `source_verified` → `expert_reviewed`
-  states apply with the existing rules: verification needs an exact literature `basis_ref` whatever the tier, so an
-  entry with only a free-text source stays `candidate` and verification is refused with that reason.
-- Tolerance entries live in the existing revisioned parameter-set document under their own key (`tolerances`), never in
-  `values`, so growth resolution, its parameters and its candidate-symbol findings are unchanged. The key is part of the
-  revision digest and follows the set's revision, duplicate and history rules; a set document without the key reads as
-  having no tolerances (no migration: the sets are JSON revision files). Adding a tolerance creates a new set revision.
-- **Tolerance pin.** In `prepare`, once per run start, for each `PhotobioreactorT1` unit with a pinned card, the card's
-  parameter set id with its **current head** revision and digest is read and stored on the snapshot unit beside
-  `unit["model"]`. `dynamic_jobs.start` adds it to that unit's `identity.card_refs`, and `_manifest` only copies it
-  (`tolerance_set_id`, `tolerance_set_revision`, `tolerance_set_digest`). Like the card refs it stays outside
-  `snapshot_digest`. Reading the head never fails the run: if it cannot be read, the pin records the failure reason,
-  which later becomes `not evaluated`. A head without a `tolerances` key is the normal empty case. This is
-  separate from the growth pin, which stays the card's own set revision. So a user who adds a tolerance and reruns gets a
-  verdict without re-pinning the card, and an earlier run keeps the tolerances it was run with. The results show both
-  revisions when they differ.
-- **Verdict**, derived on read by a small sibling module in `process_stack` from the stored `{tag}_O2` series and the
-  tolerance pin, and returned on the dynamic results read path (`dynamic_jobs.read_manifest` and its route). The
-  tolerances come from the pinned revision's own document through `_get_set_revision` with its digest checked, never from
-  the decorated head; no verdict is stored, so a library change after the run cannot alter it. Rules:
-  - The series is taken in row order, including rows before and after an event at the same time. The maximum and its
-    time come from all rows. The time above the limit is integrated over the piecewise-linear series between
-    consecutive rows, with zero-length intervals contributing nothing; the fraction divides by the run duration.
-  - A value is above the limit when strictly greater than it.
-  - A point value is a range with `low` = `high`. Each end is compared: `within` when the maximum does not exceed
-    either end, `exceeded` when it exceeds both, `range-dependent` when it exceeds `low` but not `high`. The payload
-    reports maximum, time of maximum, and per end the limit and fraction of time above it, plus tier, source and
-    the stored review `state` of the pinned document; a live source-change flag, if shown, is a separate labelled field.
-  - `tolerance missing`: the pinned set revision has no oxygen tolerance; the action text says to add it in the Biology
-    library and rerun.
-  - `not evaluated`, with the reason: no `O2` series, no pinned card, a run that predates tolerance pins, or a pinned
-    set revision that cannot be read or fails its digest.
-- Tolerance entries with a `basis_ref` get the same source-change handling as values: `_decorate_staleness`,
-  `_reset_stale_values` and `_undecorated` are extended to the `tolerances` key, so a changed source shows and resets
-  them like values and the decoration never enters a committed document or its digest.
-- Show tolerance entries in the Biology library editor (add, edit, range or point, tier, source, conditions) and the
-  per-unit oxygen verdict in the dynamic run results, next to the oxygen series, with the tier visible.
+1. **Shared `QuantityLimit` model & pure evaluator** in `backend/app/modules/process_stack/quantity_limits.py` (imported by `bio_models`, `draft.py`, `dynamic_engine.py`, and `dynamic_jobs.py` — one single definition, no parallel mechanism):
+   - Fields: `min: float | None = None`, `max: float | None = None`, `inclusive_min: bool = True`, `inclusive_max: bool = True`, `unit: str`, `canonical_min: float | None`, `canonical_max: float | None`, `canonical_unit: str`, `source: str | None = None`, `basis_ref: dict[str, Any] | None = None`, `conditions: str = ""`.
+   - Validation: at least one of `min` or `max` must be finite (no `NaN`/`Inf`); if both are set, `min <= max` (if `min == max`, both `inclusive_min` and `inclusive_max` must be `True`); `unit` must be a valid Pint unit compatible with the quantity's canonical dimension when the quantity is in the known catalogue (`temperature` -> `K`, `pressure` -> `Pa`, `mass_flow` -> `kg/s`, `vapor_fraction` -> `1`, `dissolved_oxygen` -> `kg/m^3`, `wall_shear_stress` -> `Pa`, `ph` -> `1`, `salinity` -> `g/kg`). Custom quantity keys are allowed with any valid Pint unit (converted to SI base units for canonical storage).
+   - Pure evaluation function `evaluate_quantity_limit(quantity, limit, values, *, times_s=None) -> dict[str, Any]`:
+     - Scalar (`times_s is None`) or time series (`times_s` monotonic seconds).
+     - Verdicts: `within`, `exceeded`, `missing` (organism expected limits only), `not_evaluated` (quantity absent from run outputs or legacy run without limit pin).
+     - Exact boundary semantics: equality at an inclusive bound is `within`; equality at an exclusive bound is `exceeded`.
+     - For dynamic time series: computes `observed_min`, `observed_max`, `peak_time_s` (time of worst violation), and time-weighted `fraction_outside` (duplicate-time event rows with `dt == 0` contribute 0 duration).
+2. **Biological parameter-set limits (`bio_models`)**:
+   - Parameter-set JSON documents gain optional `quantity_limits: dict[str, dict[str, Any]]` (default `{}`).
+   - New routes in `backend/app/modules/bio_models/routes.py`:
+     - `PUT /workspaces/{workspace_id}/bio-models/sets/{set_id}/limits/{quantity}` (requires `expected_revision` and `expected_digest`; validates via `quantity_limits`; commits a new parameter-set revision).
+     - `DELETE /workspaces/{workspace_id}/bio-models/sets/{set_id}/limits/{quantity}` (requires `expected_revision` and `expected_digest`; removes the limit and commits a new revision).
+   - `duplicate_set` copies `quantity_limits` alongside `values`.
+   - `resolve_growth_model` does NOT mix `quantity_limits` into growth-form parameter symbols, and exposes `quantity_limits` separately from the pinned set revision.
+   - Expected organism quantities constant `EXPECTED_ORGANISM_LIMITS = ("dissolved_oxygen", "wall_shear_stress", "ph", "salinity")`: any missing expected limit on an organism card produces a red warning (`code="ORGANISM_LIMIT_MISSING"`, `severity="warning"`, `ui_tone="danger"`, message `"limit not entered: tolerance not checked"`).
+3. **Process draft unit & stream limits (`process_stack/draft.py` + `workspace_actions`)**:
+   - Any unit or stream object in a Process draft may store optional `limits: dict[str, dict[str, Any]]` (default `{}`).
+   - New `PatchDraft` operation `set_quantity_limits` (`{op: "set_quantity_limits", object_id: str, limits: dict[str, QuantityLimitInput | None]}`): sets or removes (`None`) limits on any unit or stream, validated via `quantity_limits`.
+   - Steady Process evaluation: `draft.result_findings` evaluates all unit/stream `limits` against solved steady quantities (`temperature_k`, `pressure_pa`, `mass_flow_kg_s`, `vapor_fraction`, plus culture/PBR outputs when present) and appends `QUANTITY_LIMIT_EXCEEDED` warning findings (never blocking solve success) and exposes structured `limit_checks` on the solve projection.
+   - Dynamic Process evaluation: `dynamic_engine.py` pins both each culture unit's `card_limits_pin` (from the pinned parameter-set revision, never head) and draft object `limits` in the run manifest; `dynamic_jobs.py` / dynamic results route returns `limit_checks` per unit (evaluating `O2` -> `dissolved_oxygen`, `T` -> `temperature`, `pH` -> `ph`, `S` -> `salinity`, etc., plus `ORGANISM_LIMIT_MISSING` red warnings for any missing expected organism limit, and `not_evaluated` for legacy runs lacking `card_limits_pin` or quantities not computed by the run).
+4. **AI tool wiring (`workspace_actions` + Hermes)**:
+   - Add `set_quantity_limits` to `ProcessAction` in `backend/app/modules/workspace_actions/models.py` and handle it in `backend/app/modules/workspace_actions/service.py` (routed through `jarvis_process_act`, recorded as an `ActionOutcome`, undoable via existing Process draft revision undo).
+   - `jarvis_process_read` exposes `limits` on units/streams and `limit_checks` on solve results; `jarvis_knowledge_read` exposes `quantity_limits` on bio-model parameter sets.
+5. **Frontend UI**:
+   - `BiologyModelLibrary.tsx`: "Quantity limits" section per parameter set showing the 4 expected organism quantities (with red `"limite non inserito: tolleranza non verificata"` badge when unset) plus add/edit/delete controls for any quantity limit (`min`, `max`, `unit`, `source`, `conditions`).
+   - Process unit/stream inspector: optional "Limits" section allowing add/edit/delete of limits via `set_quantity_limits`.
+   - Steady Process results / findings and `RunResultsView.tsx`: render `limit_checks` with clear badges (`Within`, `Exceeded`, red `Limite non inserito: tolleranza non verificata`, `Not evaluated`), observed min/max, peak time, fraction outside, and source/conditions.
 
 Out of scope (binding non-goals):
-
-- Material and component cards, and any shear, pH or salinity comparison against run outputs (the entries are stored and
-  shown, but no consumer is added for them in this slice).
-- Starting a search job when a tolerance is missing (depends on spec 467) and computing bounds from similar entries.
-- Any culture damage, viability or growth penalty derived from a tolerance; changing growth kinetics or the solver.
-- Default tolerance values, or seeding values for any organism. The core ships no organism data.
-- Using a tolerance in steady Process results, CFD, Studies or the axial oxygen length calculation.
-- A new store, table or migration.
+- Any database schema migration or new SQLite table.
+- Seeding default limit values for any organism, material, or unit (limits are empty by default; core ships no organism data).
+- Modifying growth kinetics, solver convergence, or blocking a run when a limit is exceeded or missing.
+- Cell damage / mortality kinetics from shear exposure (Spec 469, which consumes `wall_shear_stress` limits from this spec).
+- Background literature search when a limit is missing (Spec 467).
 
 ## Files likely touched
 
-- `backend/app/modules/bio_models/service.py`, `backend/app/modules/bio_models/models.py`,
-  `backend/app/modules/bio_models/routes.py`
-- `backend/app/modules/process_stack/dynamic_engine.py` (tolerance pin in the manifest only) and a new sibling
-  module in `backend/app/modules/process_stack/` for the verdict; `backend/app/modules/process_stack/dynamic_jobs.py`
-  and the dynamic results route
-- `frontend/src/api/bioModels.ts`, `frontend/src/components/process/BiologyModelLibrary.tsx`,
-  `frontend/src/components/dynamic/RunResultsView.tsx`
-- `backend/tests/` tests for bio models and dynamic results; relevant `frontend/tests/*.mjs`
-- `frontend/src/api/generated` regenerated only through `scripts/generate_frontend_contracts.py`
+- `backend/app/modules/process_stack/quantity_limits.py` (new)
+- `backend/app/modules/bio_models/models.py`, `backend/app/modules/bio_models/service.py`, `backend/app/modules/bio_models/routes.py`
+- `backend/app/modules/process_stack/draft_models.py`, `backend/app/modules/process_stack/draft.py`, `backend/app/modules/process_stack/dynamic_engine.py`, `backend/app/modules/process_stack/dynamic_jobs.py`
+- `backend/app/modules/workspace_actions/models.py`, `backend/app/modules/workspace_actions/service.py`
+- `backend/app/modules/agents/hermes/knowledge_read_tool.py`
+- `frontend/src/api/bioModels.ts`, `frontend/src/api/generated` (regenerated via script)
+- `frontend/src/components/process/BiologyModelLibrary.tsx`, unit/stream inspector component(s), `frontend/src/components/dynamic/RunResultsView.tsx`
+- `backend/tests/test_quantity_limits_471.py` (new)
+- `frontend/tests/471-quantity-limits.mjs` (new, added to `frontend/package.json`)
+- `e2e/quantity_limits_walk.mjs` (new)
 
 ## Design constraints
 
-- Tolerance symbols never enter `resolve_growth_model` parameters or any growth form; a growth symbol cannot be stored
-  as a tolerance and the reverse.
-- The verdict reads the tolerance only from the run's tolerance pin, never from the library head at read time.
-- `tolerance missing` and `not evaluated` never render a pass label.
-- The comparison is deterministic code. Tolerance writes go through new set routes with the same
-  `expected_revision`/`expected_digest` conflict checks as value edits. Writing tolerances from chat is out of scope
-  here (assistant writes are spec 465's path).
-- Every field the comparison uses (limit, unit, tier, source, conditions) is visible and editable by the user in the
-  Biology library; the run result shows the exact values used.
-- No organism-specific text, names or numbers in code, tests or fixtures; tests use generic names.
+- **Single mechanism**: `quantity_limits.py` is the single validator and evaluator shared by `bio_models`, steady `draft.py`, and dynamic `dynamic_engine.py`/`dynamic_jobs.py`.
+- **Immutable run pin**: dynamic run limit evaluation reads only the run manifest's pinned `card_limits_pin` and `object_limits_pin`, never the live library or draft head at read time.
+- **Honest verdicts**: `missing` and `not_evaluated` never render a pass/OK label; an organism card without a set limit always surfaces the red `"limite non inserito: tolleranza non verificata"` warning while letting the run finish.
+- **No private content**: all tests, fixtures, and examples use generic names and synthetic numbers.
 
 ## Acceptance criteria
 
-1. A user can add, edit and remove a point or range tolerance entry for each catalogue symbol; invalid units, a low
-   above high, a missing tier or a growth symbol used as a tolerance are refused with a clear message.
-2. Adding a tolerance creates a new set revision; the card pinned to the earlier revision resolves exactly the same
-   growth parameters and findings as before. Adding an oxygen tolerance and rerunning, without touching the card, gives a
-   verdict; the earlier run still reports `tolerance missing`.
-3. A dynamic run with a pinned card and an oxygen tolerance reports, per culture unit, `within` or `exceeded` with the
-   maximum oxygen, its time, the fraction of time above the limit, and the limit's tier and source.
-4. A range tolerance reports `within`, `exceeded` or `range-dependent` by the rules above, with both ends; a value equal
-   to the limit is not above it; equal-time event rows add no time above the limit.
-5. A run with no oxygen tolerance reports `tolerance missing` for each culture unit and shows no pass label; a run
-   created before this change, or with an unreadable pinned revision, reports `not evaluated` with its reason.
-6. Duplicating a set copies tolerance entries as `candidate`, as for other values.
-7. From a clean browser profile at `/`, visible controls lead to the Biology library tolerance editor and to the oxygen
-   verdict of a finished dynamic run; the browser walk covers the three Italian lines above and records evidence.
+1. Setting, editing, and removing optional `min`/`max` limits works on biological parameter sets (`PUT`/`DELETE /bio-models/sets/{id}/limits/{quantity}`) and on any Process unit or stream (`set_quantity_limits` patch op and `jarvis_process_act` with working undo); invalid units, `min > max`, non-finite bounds, or neither bound set are refused with clear 400/422 errors.
+2. Limits are empty by default: a steady or dynamic run on units/streams with no limits set emits zero `QUANTITY_LIMIT_EXCEEDED` warnings.
+3. A steady Process solve with a unit or stream limit (e.g. stream `temperature` max or `pressure` max) reports `within` when inside bounds and emits a `QUANTITY_LIMIT_EXCEEDED` warning (while the solve still succeeds) when outside bounds.
+4. A dynamic Process run with a pinned organism card evaluates `dissolved_oxygen` against `O2` (and `ph`/`salinity` when present) using only the pinned set revision: adding a limit and rerunning yields a verdict on the new run while the earlier run retains its original pinned verdict; equality at an inclusive bound is `within`, duplicate-time event rows add 0 outside duration, and any missing expected organism limit emits the red `ORGANISM_LIMIT_MISSING` warning without blocking the run.
+5. Legacy dynamic runs without `card_limits_pin`, or limits on quantities not computed by the run, report `not_evaluated` with an explicit reason and never show a pass label.
+6. `scripts/gen_modules.py` reports zero new orphans and `scripts/generate_frontend_contracts.py --check` passes.
+7. Clean-profile AI browser walk (`e2e/quantity_limits_walk.mjs`) from `/` via visible controls edits a Biology parameter-set limit, sets a Process unit/stream limit, runs, and verifies both the exceeded/within verdict and the red missing-limit warning with zero page errors and zero HTTP 5xx.
 
 ## Required tests
 
-- Offline backend tests for tolerance validation, revisioning, duplication, verification refusal without `basis_ref`,
-  growth resolution unchanged by tolerances, the tolerance pin across add-and-rerun, and one test per verdict rule
-  (point, range, equality at the limit, duplicate-time event rows, missing, each `not evaluated` reason), using
-  synthetic oxygen series and generic set names.
-- Frontend `.mjs` tests for the editor fields (tier, range or point, source) and the verdict labels, including that a
-  missing tolerance never renders a pass label.
-- The `e2e/` browser walk for the changed surfaces, with its evidence directory, before maintainer review.
+- `backend/tests/test_quantity_limits_471.py`: unit + route + AI-tool tests covering `QuantityLimit` validation (Pint units, `min <= max`, exclusive/inclusive bounds, non-finite rejection), bio-model limit CRUD + revisioning + duplication + growth-model isolation, steady Process unit/stream limit warnings, dynamic Process `O2` series evaluation (`within`, `exceeded`, equality, duplicate timestamps, `missing` red warning, `not_evaluated` legacy pin), and `jarvis_process_act` `set_quantity_limits` + undo.
+- `frontend/tests/471-quantity-limits.mjs`: static assertions for Biology limit editor, Process inspector limits section, and red missing-limit warning label.
 
 ## Definition of done
 
-Acceptance criteria and offline tests pass on the implementation head; exact-head CI and the browser walk pass; a
-severe diff review is addressed; the registry row is updated and the remaining parameter-card slices (materials,
-components, missing-card search, bounds from similar entries, shear/pH/salinity consumers, entry as % of air
-saturation) are reported.
+Test gate green (`ruff`, `pytest`, `npm run build`, `generate_frontend_contracts.py --check`, `gen_modules.py`, `check_typecheck_ratchet.py`), browser walk evidence attached, severe diff review GO, STATUS row updated.
