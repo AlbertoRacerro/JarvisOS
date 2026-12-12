@@ -1,116 +1,110 @@
-# 469 — Process exposure history and bounded periodic events
+# 469 — SHEAR-EXPOSURE-1: Geometry-agnostic shear exposure and per-passage cell damage
 
 Status: planned
-Depends on: none
-
-## Maintainer direction (2026-12-09)
-
-The maintainer rejected the "culture damage unavailable" outcome. The alpha must compute cell damage: a
-published kinetic model of cell mortality as a function of the hydrodynamic stress of each exposure (for example energy
-dissipation rate or shear), with its parameters read from the organism parameter card with their source. It applies to
-every unit that stresses the culture (pump, valve, sparger, membrane, nozzle, bends), along the loop and per passage,
-and it connects `backend/app/modules/photobioreactor/centrifugal_pump_shear.py`, which has no production caller today. A missing
-parameter gives the existing "this data is missing, I cannot calculate it" message, never an unavailable capability.
-Back to `planned` for a rewrite of goal, scope and acceptance.
+Depends on: 471
 
 ## Goal
 
-A Process dynamic run can record time ordered, per-unit **prescribed** pressure-drop and wall-shear intervals using the existing schedule recurrence. For a `PhotobioreactorT1` with an explicitly specified culture-loop circulation and valid screening hydraulics, an added pressure drop changes the unit-local screening pressure drop and its screening pumping-power estimate over the interval; specified flow is held fixed. No actual Pump operating point or total plant pressure is inferred. The run shows those calculated diagnostics beside the prescribed events and says culture damage is unavailable without an accepted model. The first slice makes no claim that a tracked culture passage occurred during an interval.
+Provide one generic shear-exposure and per-passage cell-damage capability in Process that works for any geometry (pipes, bends, valves, spargers, membranes, nozzles, pumps, and tubes with inserts): it consumes shear/dissipation metrics from OpenFOAM CFD (or, for smooth pipes and bare centrifugal impellers only, screening correlations from `backend/app/modules/photobioreactor/centrifugal_pump_shear.py` that refuse outside their validity domain and point to CFD), computes per-passage survival `N_r / N_0 = (1 - phi)^n` using thresholds and damage parameters read from the pinned organism parameter set (never assumed), applies damage only to cells that return to the culture (harvest paths do not penalise culture viability), and wires the capability to Process units, steady/dynamic results UI, and AI tools (`jarvis_process_act` / `jarvis_process_read`).
 
 ## Why
 
-Periodic operations can impose a temporary hydraulic load or shear condition on many kinds of Process unit. A per-unit timeline makes their declared timing and effects inspectable before any culture-damage inference. Reusing the existing bounded schedule and run artifacts keeps the capability aligned with Process dynamic runs.
+Maintainer direction `L20261209133919-d5e0` rejected an "unavailable culture damage" outcome and required connecting `centrifugal_pump_shear.py` to live Process runs with organism-card parameters and honest missing-data refusals. Maintainer directive `L20261210152929-a9d3` Q2 further specified that shear exposure must be geometry-agnostic (accepting CFD wall-shear / dissipation fields, future 477 stage-4 trajectory exposure, and MRF impeller CFD; keeping Blasius / Wichterle–Chisti only as validity-guarded screening/cross-checks that refuse on tubes with inserts) and must only penalise cells that return to the culture. Directive `L20261210100849-533c` Lane A item 6 schedules `471 → 469 → 475`.
 
 ## Removes or replaces
 
-Replaces the implicit practice of reading a pressure or shear spike as a culture survival estimate, and replaces ad hoc notes about repeated passages with run-linked exposure records. It does not remove existing inventory actions, recurrence, or the pump-shear formula.
+Replaces the earlier prescribed-schedule-only draft in this file that left culture damage unavailable. Wires the orphaned `backend/app/modules/photobioreactor/centrifugal_pump_shear.py` into live Process production code (no parallel shear-damage module).
 
 ## What you will see
 
-In Design → Dynamic aggiungerai a un’unità un intervallo ripetuto di caduta di pressione o taglio.
-Dopo il run vedrai gli intervalli prescritti e, quando il modello lo consente, la stima locale della potenza; il danno biologico resterà indisponibile.
-Potrai modificare i valori e rieseguire, conservando i risultati precedenti.
+- In Design → Process posso aggiungere un'unità di esposizione al taglio (`ShearExposure`) o configurare la sorgente di taglio su un'unità di processo (campo CFD da OpenFOAM, oppure correlazione di screening per tubo liscio / girante centrifuga con rifiuto esplicito quando la geometria ha inserti o è fuori validità).
+- Posso indicare se il flusso in uscita torna in coltura (`Ritorna in coltura`, attivo di default) oppure va a raccolta/scarico (dove il taglio viene mostrato ma non penalizza la vitalità della coltura).
+- Dopo un run stazionario o dinamico vedo sforzo di taglio (con provenienza CFD o screening), numero di passaggi `n`, frazione vitale `(1 - phi)^n` e frazione inattivata, insieme al controllo del limite `wall_shear_stress` dalla scheda organismo (Spec 471). Se la soglia o il parametro `phi` manca nella scheda organismo, Jarvis mostra esplicitamente "questo dato manca, non posso calcolarlo" senza inventare zero.
+- Anche l'assistente può leggere e configurare le impostazioni di esposizione al taglio tramite `jarvis_process_read` e `jarvis_process_act` (con annulla).
 
-## Code facts checked at `d4805cef18baa545aa4b1454924e38ec81f5da8d`
+## Code facts checked at `e7cf1643`
 
-- `backend/app/modules/process_stack/dynamic_models.py::ScheduleEvent` has `every_s`, `count`, and `end_s`, bounded by `MAX_EVENTS`; its event types omit exposure.
-- `backend/app/modules/process_stack/dynamic_models.py::Action` contains draw, separate, refill, dose, and inoculate inventory actions, with no pressure, shear, or light action.
-- `backend/app/modules/process_stack/dynamic_engine.py::prepare` expands recurring schedule events, rejects over 1,000 expanded events, and orders them by time, declared order, and repeat index.
-- `backend/app/modules/process_stack/dynamic_engine.py::_flow_hydraulics` computes baseline pressure drop, pumping power, inlet flow and pass-rate only for supported `PhotobioreactorT1` units in dynamic runs; it warns when a pinned steady CFD model is not used.
-- `backend/app/modules/process_stack/pbr_unit.py::hydraulics` uses the PBR unit's flow geometry and `pump_efficiency` to calculate unit-local screening tube pressure drop and power, with refusal outside supported hydraulic conditions; its caveat says this is not outlet pressure. The separate `Pump` unit has its own pressure and efficiency settings in `draft_models.UNIT_REGISTRY`; `_flow_hydraulics` does not use them.
-- `backend/app/modules/studio/procedure.py::compile_procedure` compiles recurring steps into `Schedule` action events; its action contract has no exposure kind.
-- `backend/app/modules/process_stack/dynamic_state_layout.py::StateLayout` names per-unit culture, growth integral, optional thermal, and optional carbon states, but no exposure state.
-- `backend/app/modules/process_stack/dynamic_engine.py::_result_series` emits per-unit culture and temperature channels, optional absorbed-light channels, and event phase for inventory actions; it has no per-unit stress history.
-- `backend/app/modules/process_stack/dynamic_engine.py::_manifest` records pinned inputs, solver settings, and event logs; it does not identify a damage model for exposure events.
-- `backend/app/modules/photobioreactor/centrifugal_pump_shear.py::passage_survival` computes survival only when flow, volume, exposure time, and an explicit per-passage damage fraction are supplied. Process dynamic run code does not call it.
-- `backend/app/modules/process_stack/draft.py::dynamic_content` stores typed scenarios, schedules, and controllers in the revisioned draft document; `backend/app/modules/process_stack/draft.py::_validate_dynamic_refs` validates those references.
-- `backend/app/modules/process_stack/dynamic_jobs.py::_write_artifacts` writes numeric series and a manifest as run artifacts, with no dedicated exposure-history artifact or SQLite table.
-- `frontend/src/components/dynamic/ScheduleEditor.tsx::ScheduleEditor` exposes recurrence and the inventory action fields in the schedule timeline.
-- `frontend/src/components/dynamic/ScenarioEditor.tsx::ScenarioEditor` exposes participating culture units, schedule selection, solver settings, and current scenario fields.
-- `frontend/src/components/dynamic/RunResultsView.tsx::RunResultsView` is the run results surface; exposure history is not currently a result view.
+- `backend/app/modules/photobioreactor/centrifugal_pump_shear.py` implements pure functions `pipe_wall_shear` (Blasius, `2.5e3 <= Re <= 1.0e5`), `impeller_tip_shear` (Wichterle–Chisti, `Re_L >= 100`), `evaluate_affinity_point`, `solve_operating_point`, and `passage_survival` (`N_r / N_0 = (1 - phi)^n`, `n = (Q / V) * t`), with typed `PumpShearRefused` errors; currently has zero production callers.
+- `backend/app/modules/bluecad/cfd_pipe/case_runs.py` and `studio_publication.py` already compute and publish `wall_shear_pa` / `wall_shear_stress` (`Pa`) for completed CFD pipe runs; `casegen.py` configures `k`/`epsilon` or `k`/`omega` turbulence fields.
+- `backend/app/modules/process_stack/draft_models.py::UNIT_REGISTRY` registers Process units (including `Pump` and `PhotobioreactorT1`) with typed `ParamSpec` entries and owner tags (`"dwsim"` or `"jarvis_bio"`).
+- `backend/app/modules/process_stack/results_view.py::build` assembles steady solve results (`units`, `streams`, `findings`, `kpis`, `balance_closure`, and Spec 471 `limit_checks`).
+- `backend/app/modules/process_stack/dynamic_engine.py::_manifest` and `dynamic_routes.py` expose pinned dynamic run outputs and Spec 471 `limit-checks`.
+- `backend/app/modules/workspace_actions/{models,service}.py` and `backend/app/modules/agents/hermes/broker_mcp.py` route undoable `jarvis_process_act` edits to Process drafts.
+
+## Capability map entries touched
+
+- `backend/app/modules/photobioreactor/centrifugal_pump_shear.py`: `orphan` → `wired` (invoked by `process_stack/shear_exposure.py` for validity-guarded screening and per-passage survival).
+- `backend/app/modules/process_stack` (`shear_exposure.py`, `draft_models.py`, `draft.py`, `results_view.py`, `dynamic_engine.py`, `dynamic_jobs.py`, `dynamic_routes.py`): `wired` (adds `ShearExposure` Process unit and shear-damage evaluation, consumed by Process UI and `jarvis_process_act` / `jarvis_process_read`).
 
 ## Scope
 
 In scope:
-
-- Add one typed event to Process schedules, targeted at a participating unit, with a start, finite duration, and optional existing `every_s` plus `count` or `end_s`. Its two declarations are **additional pressure drop across that unit** in Pa at the scenario's fixed flow, and **prescribed local wall shear stress** in Pa. Both are nonnegative and may be present together. These are imposed scenario inputs, not measured conditions or a claim that culture passed the unit.
-- Record each expanded occurrence with unit, kind, start/end, repeat index, declared order, magnitude, native unit, and setting source. Define deterministic ordering and overlap handling, including coincident intervals and events ending at the scenario boundary. Reject invalid duration, unit, magnitude, or expansion beyond existing limits before the worker starts.
-- Only for a `PhotobioreactorT1` in a specified culture loop with valid screening hydraulics, calculate the **unit-local screening tube pressure drop** as its baseline plus the prescribed added drop and the **screening pumping-power increment** as `solved PBR inlet flow × added_pressure_drop / PBR pump_efficiency`. The solved PBR inlet flow is the sum of incoming stream flows from the snapshot flow balance, and is the same flow used to derive that PBR's screening velocity in a specified loop. It can differ from the Pump outlet flow when the loop branches. The existing 1% warning compares this derived velocity against the PBR's user-declared velocity; retain that warning and do not treat it as a different pump-flow mismatch or change the power input. Hold solved flow fixed for this diagnostic. The PBR `pump_efficiency` is the input authority for this screening estimate; the separate Process `Pump` unit efficiency and pressure are not consumed, and no actual pump operating point, outlet pressure or total plant demand is claimed. For any other unit or invalid baseline, retain the prescribed event and mark diagnostics unavailable with a reason.
-- Show a per-unit chronological timeline of **scheduled occurrences**, prescribed pressure drop and shear, calculated PBR-local screening pressure drop/power where valid, and explicit unavailable culture damage. Do not label the timeline a passage history or equate recurrence count with culture passages. Existing flow/pass-rate estimates may be shown separately with their own model limits.
-- Expose the new event's native settings in the schedule UI: target, start, duration, added pressure drop, wall shear, units, recurrence interval/count/end, and setting source (`default`, `local model`, `chat`, or `user`). The owning scenario and unit controls remain the edit surface for existing flow, hydraulic, efficiency and solver settings; the result links to them and records the exact values used from the pinned input snapshot. A user can edit and rerun; the previous run stays readable.
+1. **Geometry-agnostic shear-exposure evaluator (`backend/app/modules/process_stack/shear_exposure.py`)**:
+   - Supports explicit shear source modes with full provenance (`source_kind`: `"cfd_field" | "cfd_trajectory" | "cfd_mrf_impeller" | "screening_smooth_pipe" | "screening_bare_impeller"`):
+     - **`cfd_field`**: consumes a pinned OpenFOAM CFD run digest/artifact (wall shear stress `tau_w_pa`, optional volume strain-rate / dissipation-rate quantiles `epsilon_p95_m2_s3`, `tau_max_pa`) from `bluecad/cfd_pipe` (and future Spec 477 stage 2/3/4 runs).
+     - **`cfd_trajectory`** and **`cfd_mrf_impeller`**: accepts structured CFD exposure-history / MRF impeller shear summary payloads with provenance digest (ready for Spec 477 stage 4 trajectories and MRF pump runs without schema changes).
+     - **`screening_smooth_pipe`** and **`screening_bare_impeller`**: delegates to `centrifugal_pump_shear.pipe_wall_shear` and `centrifugal_pump_shear.impeller_tip_shear` / `solve_operating_point` **only** when `geometry_family == "smooth_circular_pipe"` (or `"bare_centrifugal_impeller"`). Refuses with `SHEAR_CORRELATION_OUTSIDE_VALIDITY` (pointing to the CFD path) whenever `has_inserts=True`, `geometry_family` is non-smooth/complex, or Reynolds/speed bounds are violated.
+   - **Per-passage cell damage model** (reusing `centrifugal_pump_shear.passage_survival`):
+     - Reads the organism's `wall_shear_stress` threshold from the pinned parameter set's `quantity_limits` (Spec 471) and per-passage damage probability `phi` (`shear_damage_fraction_per_passage`, `[0, 1]`) + provenance from the pinned parameter set.
+     - If either the `wall_shear_stress` limit or `phi` is missing from the pinned organism parameter set, returns `status="missing_data"` with explicit message `"this data is missing, I cannot calculate it"` (Italian `"questo dato manca, non posso calcolarlo"`), naming the missing parameter(s) — never defaulting `phi = 0` or rendering a pass label.
+     - Computes `n = (Q / V) * t`, `surviving_fraction = (1 - phi)^n`, `inactivated_fraction = 1 - surviving_fraction`, and evaluates `tau_pa` against Spec 471 `evaluate_quantity_limit("wall_shear_stress", ...)`.
+   - **Culture-return rule**:
+     - Every shear-exposure unit carries `returns_to_culture: bool = True`.
+     - When `returns_to_culture=False` (harvest / side-stream discharge path), shear stress is still computed and displayed for inspection, while `culture_viability_penalty_applied = False` and culture survival/design score is not penalised.
+2. **Process unit & draft integration (`process_stack`)**:
+   - Register `ShearExposure` in `draft_models.py::UNIT_REGISTRY` (`owner="jarvis_bio"`, pass-through flowsheet unit with native settings: `source_kind`, `geometry_family`, `has_inserts`, `cfd_run_id`, `returns_to_culture`, `pipe_diameter_m`, `pipe_length_m`, `impeller_diameter_m`, `impeller_rpm`, `fluid_density_kg_m3`, `fluid_viscosity_pa_s`, `culture_volume_m3`, `exposure_hours`, plus optional `model` card pin).
+   - Steady evaluation (`results_view.py::build`): evaluates every `ShearExposure` unit from its solved inlet flow `Q` and pinned organism card, returning structured `"shear_exposure": dict[str, ShearExposureResultRead]` and appending `SHEAR_CORRELATION_OUTSIDE_VALIDITY` / `SHEAR_DATA_MISSING` / `QUANTITY_LIMIT_EXCEEDED` findings as appropriate without crashing the solve.
+   - Dynamic evaluation (`dynamic_engine.py`, `dynamic_jobs.py`, `dynamic_routes.py`): pins `shear_exposure_pin` in `_manifest`, evaluates per-unit shear exposure over the scenario duration `t = end_s - start_s`, feeds `wall_shear_stress` into Spec 471 `limit-checks` (upgrading `wall_shear_stress` from `not_evaluated` to `within`/`exceeded` whenever a `ShearExposure` unit or pinned CFD shear is active), and exposes `GET /workspaces/{workspace_id}/process/drafts/{draft_id}/dynamic/runs/{job_id}/shear-exposure`.
+3. **AI tool wiring (`workspace_actions` + Hermes)**:
+   - `ShearExposure` works natively with existing `set_unit_params` / `add_unit` / `set_unit_model` actions in `jarvis_process_act` (undoable via Process draft revision undo) and is surfaced in `jarvis_process_read` (both unit config and steady/dynamic `shear_exposure` results).
+4. **Frontend UI**:
+   - Process draft palette & inspector (`ProcessDraftEditor.tsx` / dedicated `ShearExposureInspector.tsx`): add/edit `ShearExposure` unit with all native settings visible and editable (`source_kind`, `geometry_family`, `has_inserts`, CFD run picker, `returns_to_culture` toggle, screening parameters, organism card pin) and setting provenance.
+   - Steady results panel & `RunResultsView.tsx`: display shear stress (Pa) with source provenance (CFD vs screening), refusal banner when correlation is outside validity (with link to CFD/Mesh), passages `n`, `surviving_fraction`, `inactivated_fraction`, harvest-path non-penalty badge when `returns_to_culture=False`, and explicit `"questo dato manca, non posso calcolarlo"` when organism parameters are missing.
 
 Out of scope (binding non-goals):
-
-- No second scheduler, unbounded repetition, equipment commands, telemetry claim, new solver dependency, or project-specific component logic.
-- No automatic culture death, viability, yield penalty, pressure damage or shear threshold calculation. The per-passage damage fraction in `passage_survival` is an input, not a threshold model; no default zero damage or inferred fraction is allowed. A future accepted model may add a separately qualified estimate with explicit parameters and evidence.
-- No light-history model or actual culture-transport/pass-tracking in this slice. These require their own physical evidence and are not implied by scheduled intervals.
-- No conversion of pressure drop in Pa into wall shear stress in Pa. Equal units do not make those different physical quantities interchangeable.
-- No Studio procedure exposure authoring in the first slice: its current compiler accepts inventory actions only. Imported procedure schedules must continue to behave as before; broader Studio authoring needs its own contract and UI acceptance.
+- Any database schema migration or new SQLite table.
+- Seeding organism-specific shear thresholds or `phi` values in the public repository.
+- Implementing MRF moving-reference-frame OpenFOAM meshing or Lagrangian particle tracking itself (Spec 477 stages 3–4; this spec defines the clean consumer contract for their outputs).
+- Modifying DWSIM steady solver convergence or failing a run when shear data is missing.
 
 ## Files likely touched
 
-- `backend/app/modules/process_stack/dynamic_models.py`
-- `backend/app/modules/process_stack/dynamic_engine.py`
-- `backend/app/modules/process_stack/dynamic_jobs.py`
-- `frontend/src/components/dynamic/dynamicLogic.ts`
-- `frontend/src/components/dynamic/ScheduleEditor.tsx`
-- `frontend/src/components/dynamic/ScenarioEditor.tsx`
-- `frontend/src/components/dynamic/RunResultsView.tsx`
-- `frontend/tests/173-process-dynamic.mjs`
-- `backend/tests/test_process_dynamic_engine.py`
+- `backend/app/modules/process_stack/shear_exposure.py` (new)
+- `backend/app/modules/photobioreactor/centrifugal_pump_shear.py` (minor helper exports if needed; retains all existing pure equations)
+- `backend/app/modules/process_stack/draft_models.py`, `backend/app/modules/process_stack/draft.py`, `backend/app/modules/process_stack/results_view.py`, `backend/app/modules/process_stack/dynamic_engine.py`, `backend/app/modules/process_stack/dynamic_jobs.py`, `backend/app/modules/process_stack/dynamic_routes.py`
+- `frontend/src/api/generated` (regenerated)
+- `frontend/src/stages/ProcessDraftEditor.tsx`, `frontend/src/components/process/ShearExposureInspector.tsx` (new), `frontend/src/components/dynamic/RunResultsView.tsx`
+- `backend/tests/test_shear_exposure_469.py` (new)
+- `frontend/tests/469-shear-exposure.mjs` (new, registered in `frontend/package.json`)
+- `e2e/shear_exposure_walk.mjs` (new)
 
 ## Design constraints
 
-- The history keys by unit and scheduled occurrence, not by component type. It does not record individual culture passages. Do not equate event count with hydraulic circulation count.
-- A prescribed additional pressure drop is a temporary load at fixed flow; a prescribed wall-shear stress is a separate scenario input. Calculated PBR-local screening pressure drop/power, predicted local stress, and actual culture damage are different result fields with distinct availability reasons. Neither pressure drop nor pump head is renamed wall shear merely because all use Pa.
-- Existing time-triggered recurrence and `MAX_EVENTS` remain the authority for expansion. Do not create a parallel repeat engine or bypass scenario duration and output limits.
-- Use explicit null/unavailable and reason codes for unsupported calculations; never encode missing damage as zero or infer a safe outcome from missing data. Keep numeric series finite and define interval boundaries in the manifest if exposure history is stored outside numeric series.
-- Run evidence must include exact new event settings and their source tags, the pinned solved PBR inlet flow, its circulation constraint and PBR settings actually used by the screening calculation, solver and model version, input digests, event order, errors, and logs. Source tags describe who set a value; they do not imply scientific validation. This slice does not retrofit origin tags onto unrelated scenario fields.
-- Editable native settings in this slice are the declared added pressure drop and wall shear with their units, target, time and duration, and existing recurrence fields. Existing circulation setting and PBR geometry, fluid properties, PBR screening pump efficiency, output and solver inputs remain editable through their owning Process controls and are linked from the result. A biological damage fraction or threshold is unavailable because no accepted relation maps the declared stress and culture to it; no hidden AI-selectable value may fill that gap.
-- No schema migration is required unless implementation demonstrates a concrete query or retention need that run artifacts cannot meet. If a migration becomes necessary, follow `docs/MIGRATIONS.md` and the migration discipline gate.
-- New UI controls must be reachable from Process through visible controls, and their native values must remain editable after a run for rerun.
+- **No hidden settings**: every native setting of `ShearExposure` is visible and editable in the UI and via `jarvis_process_act` with its source recorded.
+- **Validity honesty**: screening correlations (`Blasius`, `Wichterle–Chisti`) MUST refuse on non-smooth/insert geometries (`has_inserts=True`) and point to CFD; never silently apply a smooth-pipe formula to a baffled tube.
+- **No fabricated damage**: missing organism `wall_shear_stress` threshold or `phi` returns `missing_data`, never `0%` damage or a pass badge.
+- **Harvest-path principle**: `returns_to_culture=False` computes and displays shear without penalising culture survival.
+- **Single limit evaluator**: `wall_shear_stress` limit checking delegates to Spec 471 `quantity_limits.evaluate_quantity_limit`.
 
 ## Acceptance criteria
 
-1. A user can save one prescribed event on any participating unit, repeat it with `every_s` and a finite `count` or `end_s`, start a run, and see each scheduled occurrence in a per-unit timeline with its exact time, duration, kind, unit, magnitude, source, and repeat identity. No passage count is inferred from that recurrence.
-2. Invalid target, unsupported units, nonfinite or invalid magnitude/duration, occurrence outside the scenario, and expanded schedules over 1,000 are refused before execution with specific errors. Existing inventory actions and Studio compiled schedules retain their behavior.
-3. Results distinguish prescribed added pressure drop and shear from calculated PBR-local baseline/total screening tube pressure drop and screening pumping power. For a supported PBR in a specified culture loop, the screening power increment matches `Q_PBR,in × Δp / η_PBR` at fixed flow and uses the PBR efficiency, never a separate Pump unit's settings. Unsupported cases, including no specified loop, absent solved PBR inlet flow or invalid baseline, show unavailable with a reason. The diagnostic makes no actual pump or plant-head claim. Damage remains unavailable, never zero by default, and pressure drop is never shown as wall shear.
-4. The visible editor and run results expose all new event settings and source tags, the exact pinned solved PBR inlet flow, circulation constraint and PBR inputs used in the diagnostic, errors and logs. Editing a setting and rerunning yields a new pinned run and timeline; the prior run remains readable.
-5. Multi-unit runs retain separate, deterministically ordered scheduled occurrences. Coincident and overlapping intervals have explicit semantics and do not duplicate or silently merge occurrences.
-6. The public DOE case below checks the power equation independently of the Process unit's validity domain; a separate integrated case uses a supported specified-loop PBR, its own efficiency and solved inlet flow, and independently calculated schedule times and screening power increment. Neither case claims to validate culture damage or wall shear.
-7. An AI browser walk from `/` reaches schedule editing, runs the public validation case, opens results, and verifies the three Italian lines above with evidence before maintainer review.
+1. A `ShearExposure` unit can be added and configured in a Process draft (via UI and `jarvis_process_act` with working undo) with CFD field input or screening correlation input and `returns_to_culture` toggle.
+2. Screening mode (`screening_smooth_pipe` / `screening_bare_impeller`) reproduces the S04 (Michels et al. 2016) Blasius, Wichterle–Chisti, and `(1 - phi)^n` reference values from `centrifugal_pump_shear.py`, and refuses with `SHEAR_CORRELATION_OUTSIDE_VALIDITY` pointing to CFD when `has_inserts=True` or outside Reynolds bounds.
+3. CFD field mode (`cfd_field`) consumes a completed `bluecad/cfd_pipe` run's `wall_shear_pa` with provenance digest, computes `passage_survival`, and evaluates `wall_shear_stress` via Spec 471 `quantity_limits` (both steady `results_view` and dynamic `GET /dynamic/runs/{job_id}/shear-exposure` + `limit-checks`).
+4. Missing organism `wall_shear_stress` threshold or `phi` on the pinned parameter set returns `status="missing_data"` with explicit missing-data message and never renders a pass label or zero damage.
+5. Setting `returns_to_culture=False` (harvest path) computes and reports shear stress while setting `culture_viability_penalty_applied=False` and not penalising culture survival.
+6. `scripts/gen_modules.py` reports `centrifugal_pump_shear.py` as wired (zero new orphans) and `scripts/generate_frontend_contracts.py --check` passes.
+7. Clean-profile AI browser walk (`e2e/shear_exposure_walk.mjs`) from `/` via visible controls adds a `ShearExposure` unit, verifies the insert-refusal message, switches to a valid source, runs, and verifies survival/shear output and missing-data honesty with zero page errors and zero HTTP 5xx.
 
 ## Required tests
 
-- Offline model/engine tests for recurrence boundaries, order, limits, target and native-unit refusal, multi-unit histories, overlap semantics, and existing inventory-action regression.
-- Offline artifact/API tests for exact resolved settings and source tags, pinned run identity, unavailable reasons, and historical results after an edited rerun.
-- Frontend source-pattern tests for the new controls and result labels, plus one browser walk over the changed screens using a temporary data-root copy and proof port.
-- A pure calculation fixture from the public DOE case below and an integrated specified-loop PBR schedule fixture, including a branch where Pump outlet flow differs from PBR inlet flow, with explicit hand-worked timing and power expectations, plus an unsupported-unit fixture; a separate negative case must show a pressure event with no inferred wall shear or culture damage.
+- `backend/tests/test_shear_exposure_469.py`: S04 Michels et al. 2016 numerical parity (`pipe_wall_shear`, `impeller_tip_shear`, `passage_survival`), `has_inserts=True` refusal pointing to CFD, `cfd_field` provenance ingestion, missing organism parameter `missing_data` refusal, `returns_to_culture=False` non-penalty, steady & dynamic route outputs, and `jarvis_process_act` + undo.
+- `frontend/tests/469-shear-exposure.mjs`: static assertions for `ShearExposureInspector`, insert refusal banner, `returns_to_culture` toggle, and missing-data copy.
 
 ## Public validation reference
 
-The U.S. Department of Energy's [Pumping Systems Tip Sheet #10](https://www.energy.gov/sites/prod/files/2014/05/f16/control_valves_pumping_ts10.pdf) states that pressure losses across valves and fittings add pumping energy in proportion to flow and head loss; its fluid-horsepower formula is `Q_gpm × H_ft × SG / 3960`. The DOE [*Improving Pumping System Performance* sourcebook, Tip Sheet #3 worked example](https://www1.eere.energy.gov/manufacturing/tech_assistance/pdfs/pump.pdf#page=112) supplies 15,000 gpm, 150 ft head, specific gravity 1.0 and 81% pump efficiency. Applying its equation to that head as an **additional** load at fixed flow gives `15000 × 150 / (3960 × 0.81) = 701.459 bhp` (about 523 kW using the source's rounded horsepower conversion). This adaptation validates only the arithmetic of added power at fixed flow; the DOE example itself compares pump efficiencies, and its values are not an operating point for the Process unit. The integrated fixture must use supported unit inputs and predeclare its expected values from the same equation before execution. No result from the implementation may supply an expected value.
+Michels, M. H. A., van der Goot, A. J., Vermuë, M. H., & Wijffels, R. H. (2016), *Cultivation of shear stress sensitive and tolerant microalgal species in a tubular photobioreactor equipped with a centrifugal pump*, J. Appl. Phycol. 28:53–62 (DOI: `10.1007/s10811-015-0559-8`), pp. 56, 59–60 (Blasius wall shear `C_f = 0.0791 Re^-1/4`, Wichterle–Chisti impeller tip shear `tau_imp = 6.30 eta N Re_L^0.5`, and passage survival `N_r / N_0 = (1 - phi)^n`).
 
 ## Definition of done
 
-An earlier version was accepted after adversarial review. The maintainer changed its direction on 2026-12-09 (see top); it is planned again. Then the applicable test, CI, review, and browser-walk gates in `AGENTS.md` and `docs/PROCESS.md` apply.
+Test gate green (`ruff`, `pytest`, `npm run build`, `generate_frontend_contracts.py --check`, `gen_modules.py`, `check_typecheck_ratchet.py`), browser walk evidence attached, severe diff review GO, STATUS row updated.
