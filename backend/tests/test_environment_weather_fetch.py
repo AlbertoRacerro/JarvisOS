@@ -404,3 +404,109 @@ def test_jarvis_environment_fetch_tool_and_undo(monkeypatch: pytest.MonkeyPatch)
     applied = actions_service.apply(wid, proposed.action_id)
     assert applied.state == "applied"
     assert len(profiles.list_profiles(wid)) == 1
+
+
+def test_environment_undo_refuses_when_referenced_by_derived_or_dynamic() -> None:
+    wid = _workspace()
+    _site(wid)
+    fixture = {
+        "outputs": {
+            "hourly": [
+                {"time": "20230601:0000", "Gb(i)": 100.0, "Gd(i)": 50.0, "Gr(i)": 0.0, "H_sun": 30.0, "T2m": 20.0, "WS10m": 2.0}
+            ]
+        }
+    }
+    now = datetime.now(UTC)
+    call = StructuredToolCall(
+        call_id="call-env-ref",
+        capability_id="jarvis.environment_fetch",
+        grant_id="grant-env-ref",
+        arguments={"source": "pvgis_hourly", "start_date": "2023-06-01", "end_date": "2023-06-01"},
+        correlation_id="corr-env-ref",
+        requested_at=now,
+        deadline_at=now + timedelta(seconds=30),
+        session_ref=AgentSessionRef(
+            jarvis_thread_id="thread-env-ref",
+            hermes_session_id="hermes-env-ref",
+            profile_id="isaac",
+            workspace_id=wid,
+            generation=1,
+            upstream_revision="rev-1",
+        ),
+    )
+    result, err = _environment_fetch_tool(
+        call, wid, "", interaction_id="int-env-ref",
+        fetcher=lambda _u: json.dumps(fixture).encode("utf-8"),
+    )
+    assert err == "" and result is not None
+    digest = result["digest"]
+
+    # Derive PAR profile referencing the fetched profile: undo must refuse and keep profile intact.
+    derived = profiles.derive_par(wid, digest, 2.0)
+    with pytest.raises(actions_service.ActionError) as exc_info:
+        actions_service.undo(wid, result["action_id"])
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.code == "undo_failed"
+    assert any(p["digest"] == digest for p in profiles.list_profiles(wid))
+
+    # Remove the derived profile, then add a dynamic run referencing the digest: undo must still refuse.
+    profiles.delete_profile(wid, derived["digest"])
+    from app.core.paths import build_paths
+    job_dir = build_paths().data_root / "process_dynamic" / wid / "run-ref-1"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "job.json").write_text(json.dumps({"identity": {"profile_refs": [{"digest": digest}]}}), encoding="utf-8")
+    with pytest.raises(actions_service.ActionError) as exc_info2:
+        actions_service.undo(wid, result["action_id"])
+    assert exc_info2.value.status_code == 409
+    assert exc_info2.value.code == "undo_failed"
+    assert any(p["digest"] == digest for p in profiles.list_profiles(wid))
+
+
+def test_environment_secret_refusal_redacts_stored_request() -> None:
+    wid = _workspace()
+    _site(wid)
+    secret = "sk-ant-api03-SECRETTOKEN1234567890ABCDEF"
+    req = ActionRequest(
+        surface="environment",
+        base_revision="fetch",
+        rationale=f"use key {secret}",
+        actions=[
+            FetchEnvironmentProfile(
+                op="environment.fetch_profile",
+                source="pvgis_hourly",
+                start_date="2023-06-01",
+                end_date="2023-06-01",
+                name=f"profile-{secret}",
+            )
+        ],
+    )
+    outcome = actions_service.submit(
+        wid, req, ActionOrigin(kind="local", thread_id="t-sec", interaction_id="int-sec", model="local-agent")
+    )
+    assert outcome.state == "refused"
+    assert outcome.reason_code == "secret_detected"
+    with open_sqlite_connection() as db:
+        row = db.execute("SELECT request_json FROM workspace_actions WHERE id=?", (outcome.action_id,)).fetchone()
+    assert row is not None
+    assert secret not in str(row["request_json"])
+
+
+def test_surface_grants_mint_environment_fetch_on_process_only() -> None:
+    from types import SimpleNamespace
+
+    from app.modules.ai.thread_service import _install_surface_grants
+    from app.modules.workspace_actions.models import SurfaceBrief, SurfaceRef
+
+    wid = _workspace()
+    w_none = SimpleNamespace(live_grants={}, step_deadline_seconds=240, turn_cap=10)
+    brief_none = SurfaceBrief(surface="none", route_id="none", workspace_id=wid, base_revision="r1",
+                              draft_id=None, summary="s", selected=[], text="t", digest="sha256:" + "0" * 64)
+    _install_surface_grants(w_none, wid, "t-1", SurfaceRef(route_id="none"), brief_none)
+    assert {g.capability_id for g in w_none.live_grants.values()} == {"jarvis.calc_run"}
+
+    w_proc = SimpleNamespace(live_grants={}, step_deadline_seconds=240, turn_cap=10)
+    brief_proc = SurfaceBrief(surface="process", route_id="design-process", workspace_id=wid, base_revision="r1",
+                              draft_id="d-1", summary="s", selected=[], text="t", digest="sha256:" + "0" * 64)
+    text = _install_surface_grants(w_proc, wid, "t-2", SurfaceRef(route_id="design-process"), brief_proc)
+    assert "jarvis.environment_fetch" in {g.capability_id for g in w_proc.live_grants.values()}
+    assert "mcp__jarvis__jarvis_environment_fetch" in text

@@ -893,11 +893,51 @@ def _enforce_csv_shape(path: Path) -> None:
         raise EnvironmentProfileError(_csv_decode_location(path, error)) from error
 
 
+def _profile_reference_error(wid: str, digest: str) -> str | None:
+    """Return a refusal reason if any derived profile or dynamic run references ``digest``."""
+    root = build_paths().environment_profiles_dir(wid)
+    hex_digest = digest[7:]
+    if root.is_dir():
+        for other in root.glob("*.json"):
+            if other.stem == hex_digest:
+                continue
+            try:
+                doc = json.loads(other.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            prov = doc.get("provenance") if isinstance(doc.get("provenance"), dict) else {}
+            if doc.get("parent_digest") == digest or prov.get("source_digest") == digest:
+                other_name = str(doc.get("name") or other.stem)
+                return f"Profile is referenced by derived profile '{other_name}'."
+    dyn_root = build_paths().data_root / "process_dynamic" / wid
+    if dyn_root.is_dir():
+        for job_path in dyn_root.glob("*/job.json"):
+            try:
+                text = job_path.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if digest in text:
+                return f"Profile is referenced by dynamic run '{job_path.parent.name}'."
+            manifest_path = job_path.parent / "manifest.json"
+            if manifest_path.is_file():
+                try:
+                    if digest in manifest_path.read_text(encoding="utf-8"):
+                        return f"Profile is referenced by dynamic run '{job_path.parent.name}'."
+                except OSError:
+                    continue
+    return None
+
+
 def delete_profile(wid: str, digest: str) -> None:
-    """Remove an environment profile blob and its artifact row (used by action undo)."""
+    """Remove an unreferenced environment profile blob and its artifact row (used by action undo)."""
     require_workspace(wid)
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise EnvironmentProfileError("Invalid profile digest.")
+    ref_error = _profile_reference_error(wid, digest)
+    if ref_error is not None:
+        raise EnvironmentProfileError(ref_error)
     hex_digest = digest[7:]
     path = build_paths().environment_profiles_dir(wid) / (hex_digest + ".json")
     with open_sqlite_connection() as db:

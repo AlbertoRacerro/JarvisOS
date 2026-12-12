@@ -12,15 +12,37 @@ type Props = {
   onError: (message: string) => void;
 };
 
+function defaultDatesForSource(sourceId: string): { start: string; end: string } {
+  if (sourceId === "pvgis_hourly") {
+    return { start: "2023-06-01", end: "2023-06-07" };
+  }
+  const now = new Date();
+  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 8));
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 14));
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  return { start: fmt(start), end: fmt(end) };
+}
+
 export function WeatherFetchForm({ workspaceId, site, disabled, onCreated, onError }: Props) {
   const [sources, setSources] = useState<FetchSource[]>([]);
   const [source, setSource] = useState("pvgis_hourly");
-  const [startDate, setStartDate] = useState("2023-06-01");
-  const [endDate, setEndDate] = useState("2023-06-07");
+  const initialDates = defaultDatesForSource("pvgis_hourly");
+  const [startDate, setStartDate] = useState(initialDates.start);
+  const [endDate, setEndDate] = useState(initialDates.end);
+  const [datesTouched, setDatesTouched] = useState(false);
   const [latitude, setLatitude] = useState("");
   const [longitude, setLongitude] = useState("");
   const [name, setName] = useState("");
   const [fetching, setFetching] = useState(false);
+
+  const handleSourceChange = (nextSource: string) => {
+    setSource(nextSource);
+    if (!datesTouched) {
+      const next = defaultDatesForSource(nextSource);
+      setStartDate(next.start);
+      setEndDate(next.end);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -78,7 +100,7 @@ export function WeatherFetchForm({ workspaceId, site, disabled, onCreated, onErr
       <h3>Fetch real weather</h3>
       <label>
         Source
-        <select value={source} onChange={(event) => setSource(event.target.value)} disabled={disabled || fetching}>
+        <select value={source} onChange={(event) => handleSourceChange(event.target.value)} disabled={disabled || fetching}>
           {sources.length ? (
             sources.map((item) => (
               <option key={item.id} value={item.id}>{item.label}</option>
@@ -129,7 +151,7 @@ export function WeatherFetchForm({ workspaceId, site, disabled, onCreated, onErr
           <input
             type="date"
             value={startDate}
-            onChange={(event) => setStartDate(event.target.value)}
+            onChange={(event) => { setDatesTouched(true); setStartDate(event.target.value); }}
             disabled={disabled || fetching}
           />
         </label>
@@ -138,7 +160,7 @@ export function WeatherFetchForm({ workspaceId, site, disabled, onCreated, onErr
           <input
             type="date"
             value={endDate}
-            onChange={(event) => setEndDate(event.target.value)}
+            onChange={(event) => { setDatesTouched(true); setEndDate(event.target.value); }}
             disabled={disabled || fetching}
           />
         </label>

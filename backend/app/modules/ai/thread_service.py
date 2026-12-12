@@ -995,17 +995,12 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         issued_at=now, expires_at=now + lifetime,
     )
     calc_line = f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}."
-    env_fetch_grant_id = str(uuid4())
-    worker.live_grants[env_fetch_grant_id] = CapabilityGrantRef(
-        grant_id=env_fetch_grant_id, capability_id="jarvis.environment_fetch", issuer="jarvis_policy",
-        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
-        issued_at=now, expires_at=now + lifetime,
-    )
-    calc_line = f"{calc_line} mcp__jarvis__jarvis_environment_fetch grant_id={env_fetch_grant_id}."
     if brief.surface not in {"process", "bluecad", "studio", "versions"}:
         return calc_line
     prefix = brief.surface
     capability_ids = [f"jarvis.{prefix}_read", f"jarvis.{prefix}_act"]
+    if brief.surface == "process":
+        capability_ids.append("jarvis.environment_fetch")
     if brief.surface == "bluecad":
         capability_ids.extend(["jarvis.bench_read", "jarvis.bench_run"])
     grant_ids: dict[str, str] = {}
@@ -1035,6 +1030,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
     lines = [f"Current surface: {brief.summary}",
              f"{read_name} grant_id={grant_ids[capability_ids[0]]};",
              f"{act_name} grant_id={grant_ids[capability_ids[1]]}."]
+    if brief.surface == "process":
+        lines.append(f"mcp__jarvis__jarvis_environment_fetch grant_id={grant_ids['jarvis.environment_fetch']}.")
     if brief.surface == "bluecad":
         bench_read_name = "mcp__jarvis__jarvis_bench_read"
         bench_run_name = "mcp__jarvis__jarvis_bench_run"

@@ -1337,14 +1337,30 @@ def _environment_fetch_tool(
 
     try:
         args = dict(call.arguments or {})
-        action = FetchEnvironmentProfile(
-            op="environment.fetch_profile",
-            source=args.get("source"),
-            start_date=args.get("start_date"),
-            end_date=args.get("end_date"),
-            latitude=args.get("latitude"),
-            longitude=args.get("longitude"),
-            name=args.get("name"),
+        raw_source = args.get("source")
+        raw_start = args.get("start_date")
+        raw_end = args.get("end_date")
+        raw_lat = args.get("latitude")
+        raw_lon = args.get("longitude")
+        raw_name = args.get("name")
+        if not isinstance(raw_source, str) or not isinstance(raw_start, str) or not isinstance(raw_end, str):
+            raise ValueError("source, start_date, and end_date must be strings.")
+        if raw_lat is not None and (isinstance(raw_lat, bool) or not isinstance(raw_lat, (int, float))):
+            raise ValueError("latitude must be a number.")
+        if raw_lon is not None and (isinstance(raw_lon, bool) or not isinstance(raw_lon, (int, float))):
+            raise ValueError("longitude must be a number.")
+        if raw_name is not None and not isinstance(raw_name, str):
+            raise ValueError("name must be a string.")
+        action = FetchEnvironmentProfile.model_validate(
+            {
+                "op": "environment.fetch_profile",
+                "source": raw_source,
+                "start_date": raw_start,
+                "end_date": raw_end,
+                "latitude": float(raw_lat) if raw_lat is not None else None,
+                "longitude": float(raw_lon) if raw_lon is not None else None,
+                "name": raw_name,
+            }
         )
         request = ActionRequest(
             surface="environment",

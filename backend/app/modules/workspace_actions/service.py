@@ -1253,10 +1253,33 @@ def _apply_versions(workspace_id: str, outcome: ActionOutcome, request: ActionRe
     return outcome
 
 
+def _redact_environment_request(request: ActionRequest, action: FetchEnvironmentProfile) -> ActionRequest:
+    return request.model_copy(
+        update={
+            "base_revision": "[redacted]",
+            "draft_id": None,
+            "rationale": None,
+            "actions": [
+                action.model_copy(
+                    update={
+                        "source": "[redacted]" if _secret_like(action.source) else action.source,
+                        "start_date": "[redacted]" if _secret_like(action.start_date) else action.start_date,
+                        "end_date": "[redacted]" if _secret_like(action.end_date) else action.end_date,
+                        "name": "[redacted]" if action.name else None,
+                    }
+                )
+            ],
+        }
+    )
+
+
 def _safe_refusal_request(request: ActionRequest) -> ActionRequest:
     if request.surface == "versions" and request.actions and isinstance(request.actions[0], SetKpiPreferences):
         if _versions_has_sensitive_content(request, request.actions[0]):
             return _redact_versions_request(request, request.actions[0])
+    if request.surface == "environment" and request.actions and isinstance(request.actions[0], FetchEnvironmentProfile):
+        if _secret_like(_canonical(request.actions[0].model_dump(mode="json")), request.rationale):
+            return _redact_environment_request(request, request.actions[0])
     return request
 
 
@@ -1273,10 +1296,11 @@ def _submit_environment(
     action = request.actions[0]
     assert isinstance(action, FetchEnvironmentProfile)
     if _secret_like(_canonical(action.model_dump(mode="json")), request.rationale):
+        stored = _safe_refusal_request(request)
         return _store(
             _outcome(
                 workspace_id,
-                request,
+                stored,
                 origin,
                 "refused",
                 "none",
@@ -1284,7 +1308,7 @@ def _submit_environment(
                 reason="Secret-like content cannot be stored in an environment profile.",
                 reason_code="secret_detected",
             ),
-            request,
+            stored,
             origin,
         )
     if origin.kind == "relay":
