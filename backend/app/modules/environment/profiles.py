@@ -907,10 +907,19 @@ def _profile_reference_error(wid: str, digest: str) -> str | None:
                 continue
             if not isinstance(doc, dict):
                 continue
-            prov = doc.get("provenance") if isinstance(doc.get("provenance"), dict) else {}
+            raw_prov = doc.get("provenance")
+            prov = raw_prov if isinstance(raw_prov, dict) else {}
             if doc.get("parent_digest") == digest or prov.get("source_digest") == digest:
                 other_name = str(doc.get("name") or other.stem)
                 return f"Profile is referenced by derived profile '{other_name}'."
+    drafts_root = build_paths().workspaces_dir / wid / "process" / "drafts"
+    if drafts_root.is_dir():
+        for draft_path in drafts_root.glob("*/draft.json"):
+            try:
+                if digest in draft_path.read_text(encoding="utf-8"):
+                    return f"Profile is referenced by process draft '{draft_path.parent.name}'."
+            except OSError:
+                continue
     dyn_root = build_paths().data_root / "process_dynamic" / wid
     if dyn_root.is_dir():
         for job_path in dyn_root.glob("*/job.json"):

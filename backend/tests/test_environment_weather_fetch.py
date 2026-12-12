@@ -449,9 +449,23 @@ def test_environment_undo_refuses_when_referenced_by_derived_or_dynamic() -> Non
     assert exc_info.value.code == "undo_failed"
     assert any(p["digest"] == digest for p in profiles.list_profiles(wid))
 
-    # Remove the derived profile, then add a dynamic run referencing the digest: undo must still refuse.
+    # Remove the derived profile, then bind the profile to a saved Process draft scenario: undo must still refuse.
     profiles.delete_profile(wid, derived["digest"])
     from app.core.paths import build_paths
+    draft_dir = build_paths().workspaces_dir / wid / "process" / "drafts" / "draft-ref-1"
+    draft_dir.mkdir(parents=True, exist_ok=True)
+    (draft_dir / "draft.json").write_text(
+        json.dumps({"scenarios": {"s1": {"profiles": [{"profile_id": digest, "digest": digest}]}}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(actions_service.ActionError) as exc_info_draft:
+        actions_service.undo(wid, result["action_id"])
+    assert exc_info_draft.value.status_code == 409
+    assert exc_info_draft.value.code == "undo_failed"
+    assert any(p["digest"] == digest for p in profiles.list_profiles(wid))
+
+    # Remove the draft reference, then add a dynamic run referencing the digest: undo must still refuse.
+    (draft_dir / "draft.json").unlink()
     job_dir = build_paths().data_root / "process_dynamic" / wid / "run-ref-1"
     job_dir.mkdir(parents=True, exist_ok=True)
     (job_dir / "job.json").write_text(json.dumps({"identity": {"profile_refs": [{"digest": digest}]}}), encoding="utf-8")
