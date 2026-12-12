@@ -2138,15 +2138,7 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
             outcome.state, outcome.reason_code, outcome.reason = "refused", "apply_failed", str(exc)[:500]
         _save_outcome(outcome)
         return outcome
-    if outcome.surface == "environment":
-        from app.modules.environment import profiles as env_profiles
-
-        try:
-            env_profiles.delete_profile(workspace_id, outcome.result_revision or "")
-        except Exception as exc:
-            _save_outcome(outcome)
-            raise ActionError("undo_failed", str(exc)[:500], 409) from exc
-    elif outcome.surface == "bluecad":
+    if outcome.surface == "bluecad":
         try:
             candidate = get_candidate(workspace_id, request.base_revision)
             if candidate is None or candidate.status != "valid":

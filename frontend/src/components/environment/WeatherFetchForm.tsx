@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { errorMessage, fetchWeatherProfile, listFetchSources } from "./api";
 import type { FetchSource, Profile, Site } from "./types";
+import NumericInput from "../ui/NumericInput";
 
 type Props = {
   workspaceId: string;
@@ -101,23 +102,23 @@ export function WeatherFetchForm({ workspaceId, site, disabled, onCreated, onErr
       <div className="environment-form-row">
         <label>
           Latitude (°)
-          <input
-            type="number"
-            step="any"
+          <NumericInput
+            min={-90}
+            max={90}
             value={latitude}
             placeholder={site ? String(site.latitude) : "e.g. 43.3"}
-            onChange={(event) => setLatitude(event.target.value)}
+            onValueChange={setLatitude}
             disabled={disabled || fetching}
           />
         </label>
         <label>
           Longitude (°)
-          <input
-            type="number"
-            step="any"
+          <NumericInput
+            min={-180}
+            max={180}
             value={longitude}
             placeholder={site ? String(site.longitude) : "e.g. 5.3"}
-            onChange={(event) => setLongitude(event.target.value)}
+            onValueChange={setLongitude}
             disabled={disabled || fetching}
           />
         </label>
