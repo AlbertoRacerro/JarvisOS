@@ -51,6 +51,10 @@ try {
 
   data = await mkdtemp(join(tmpdir(), 'jarvisos-464-a4-'));
   if (process.argv[3]) {
+    // Spec 377: refuse a source data root inside or containing the private vault before reading it.
+    if (spawnSync('python3', [resolve(root, 'scripts/vault_guard.py'), 'check', resolve(process.argv[3])], { stdio: 'inherit' }).status !== 0) {
+      throw Error('source data root refused by the vault guard');
+    }
     await cp(resolve(process.argv[3]), data, { recursive: true });
   }
   await mkdir(join(data, 'host'), { recursive: true });
@@ -154,6 +158,9 @@ with TestClient(app) as client:
             "VALUES ('inter-studio-464', 'thread-walk-464', 'req-2', 'sha256:2', 2, 'Propose Studio draft update to v2.', 'Proposed the Studio draft update to Pressure Model v2.', 0, ?, 'captured', '2026-01-01T10:00:05+00:00', '2026-01-01T10:00:06+00:00')",
             (f2,),
         )
+        conn.execute(
+            "UPDATE artifacts SET sha256 = '0000000000000000000000000000000000000000000000000000000000000000' WHERE sha256 IS NULL"
+        )
         conn.commit()
 
     tpl_prop = wa_submit(project_id, ActionRequest.model_validate({
@@ -230,8 +237,14 @@ print(json.dumps({
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
 
+  summary.server_errors = [];
   page.on('pageerror', error => summary.page_errors.push(String(error)));
   page.on('request', request => summary.requests.push(`${request.method()} ${new URL(request.url()).pathname}`));
+  page.on('response', response => {
+    if (response.status() >= 500) {
+      summary.server_errors.push(`${response.status()} ${response.request().method()} ${new URL(response.url()).pathname}`);
+    }
+  });
   await context.route('**/*', route => (new URL(route.request().url()).origin === base ? route.continue() : route.abort()));
 
   const shot = async name => {
@@ -410,6 +423,7 @@ wa_submit(project_id, ActionRequest.model_validate({
   summary.checks.push(`stale Undo displayed inline alert ("${alertText}"), hid Undo button (final), and preserved manual edit`);
 
   assert(summary.page_errors.length === 0, `page errors: ${summary.page_errors.join('; ')}`);
+  assert(summary.server_errors.length === 0, `server 5xx errors: ${summary.server_errors.join('; ')}`);
 } catch (error) {
   failure = error;
   summary.failure = String(error.stack ?? error);

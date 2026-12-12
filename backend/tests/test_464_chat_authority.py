@@ -356,6 +356,7 @@ def test_a2_study_template_undo_with_and_without_prior_contract_and_obsolescence
         assert stored4.state == "applied" and stored4.undo_available is False and stored4.reason_code == "stale"
         retry4 = client.post(f"/workspaces/{project}/actions/{app4.action_id}/undo")
         assert retry4.status_code == 409
+        assert retry4.json()["detail"]["code"] == "undo_unavailable"
         assert _tpl_row(component)["template_digest"] == before_stale_digest
 
         # 4. Transaction rollback: failure inside apply leaves no owner change and no snapshot
@@ -485,7 +486,9 @@ def test_a2_studio_update_undo_stale_and_atomicity(tmp_path: Path, monkeypatch: 
         assert exc_info.value.code == "stale"
         stored_upd2 = workspace_actions_service.get("main", app_upd2.action_id)
         assert stored_upd2.state == "applied" and stored_upd2.undo_available is False and stored_upd2.reason_code == "stale"
-        assert client.post(f"/workspaces/main/actions/{app_upd2.action_id}/undo").status_code == 409
+        retry_upd2 = client.post(f"/workspaces/main/actions/{app_upd2.action_id}/undo")
+        assert retry_upd2.status_code == 409
+        assert retry_upd2.json()["detail"]["code"] == "undo_unavailable"
         assert "# manual" in studio_service.get("main", model_id)["source"]
 
         # Transaction rollback on apply failure
@@ -562,6 +565,9 @@ def test_a2_studio_create_undo_archives_and_all_archived_callers_behave(
         assert exc_info.value.code == "stale"
         stored_stale = workspace_actions_service.get("main", app_stale.action_id)
         assert stored_stale.state == "applied" and stored_stale.undo_available is False and stored_stale.reason_code == "stale"
+        retry_stale = client.post(f"/workspaces/main/actions/{app_stale.action_id}/undo")
+        assert retry_stale.status_code == 409
+        assert retry_stale.json()["detail"]["code"] == "undo_unavailable"
 
         # Undo ArchiveMe cleanly
         undone = undo("main", app1.action_id)

@@ -1355,7 +1355,7 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
                                    "Do not submit it again; answer the operator now.",
                         "reason": previous.reason, "changes": [], "result_revision": previous.result_revision,
                         "child_candidate_id": previous.child_candidate_id,
-                        "undo_available": previous.undo_available}, error
+                        "undo_available": getattr(previous, "undo_available", False)}, error
         outcome = service.submit(workspace_id, request, ActionOrigin(
             kind="local", thread_id=ref.jarvis_thread_id if ref else "unknown",
             interaction_id=interaction_id, model="local-agent"))
@@ -1370,7 +1370,7 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
                 "changes": [item.model_dump(mode="json") for item in outcome.changes],
                 "result_revision": outcome.result_revision,
                 "child_candidate_id": outcome.child_candidate_id,
-                "undo_available": outcome.undo_available}, error
+                "undo_available": getattr(outcome, "undo_available", False)}, error
     except (KeyError, TypeError, ValueError, service.ActionError, NotImplementedError):
         return None, "invalid_or_unavailable_action"
 

@@ -218,7 +218,8 @@ def test_dispatch_submits_typed_action_to_workspace_executor(monkeypatch) -> Non
     assert result.result == {"state": "proposed", "applied": False,
                              "summary": "Proposed (NOT applied yet): Move PFR. The operator must click Apply on the card.",
                              "reason": None,
-                             "changes": [], "result_revision": None, "child_candidate_id": None}
+                             "changes": [], "result_revision": None, "child_candidate_id": None,
+                             "undo_available": False}
     assert captured["workspace_id"] == SESSION.workspace_id
     assert captured["request"].surface == "process"
     assert captured["origin"].interaction_id == "interaction-166"

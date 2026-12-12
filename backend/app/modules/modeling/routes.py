@@ -83,7 +83,7 @@ def create_model_spec_endpoint(workspace_id: str, payload: ModelSpecCreate) -> M
 @router.get("/workspaces/{workspace_id}/model-specs", response_model=list[ModelSpecRead])
 def list_model_specs_endpoint(workspace_id: str, include_archived: bool = False) -> list[ModelSpecRead]:
     try:
-        return list_model_specs(workspace_id, include_archived=include_archived)
+        return list_model_specs(workspace_id, include_archived=True) if include_archived else list_model_specs(workspace_id)
     except ValueError as exc:
         raise _domain_error(exc) from exc
 
