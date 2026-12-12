@@ -226,12 +226,17 @@ def evaluate_step(
         ).fetchone()
 
         spec_row = connection.execute(
-            "SELECT 1 FROM model_specs WHERE workspace_id = ? LIMIT 1",
+            "SELECT 1 FROM model_specs WHERE workspace_id = ? AND status != 'archived' LIMIT 1",
             (workspace_id,),
         ).fetchone()
 
         draft_row = connection.execute(
-            "SELECT 1 FROM studio_drafts WHERE workspace_id = ? LIMIT 1",
+            """
+            SELECT 1 FROM studio_drafts d
+            JOIN model_specs m ON m.id = d.model_spec_id
+            WHERE d.workspace_id = ? AND m.status != 'archived'
+            LIMIT 1
+            """,
             (workspace_id,),
         ).fetchone()
 

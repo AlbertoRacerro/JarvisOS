@@ -19,9 +19,21 @@ function studioProposal(action: ActionOutcome) {
 
 export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUndo, technicalDetails, technicalInfo }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
   const run = async (id: string, fn: (actionId: string) => Promise<void>) => {
     setBusyId(id);
-    try { await fn(id); } finally { setBusyId(null); }
+    setCardErrors((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    try { await fn(id); }
+    catch (caught) {
+      const message = caught instanceof Error ? caught.message : "Workspace action could not be updated.";
+      setCardErrors((current) => ({ ...current, [id]: message }));
+    }
+    finally { setBusyId(null); }
   };
   if (!actions.length && !technicalDetails && !technicalInfo) return null;
   const details = [
@@ -32,12 +44,15 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
   return <div className="jarvis-action-list">
     {actions.map((action) => {
       const presentation = actionStatePresentation(action.state);
+      const cardReason = (action.state === "refused" || action.state === "stale") && action.reason
+        ? action.reason
+        : cardErrors[action.action_id] ?? null;
       return <section className={`jarvis-action-card jarvis-action-card--${presentation.tone}`} key={action.action_id} aria-label={`${presentation.label} workspace action`}>
         <header><strong>{presentation.label}</strong><span>{actionOriginLabel(action.origin)}</span></header>
         <p>{actionSummaryText(action)}</p>
         {studioProposal(action)}
         {action.surface !== "studio" && action.changes.length > 0 && <ul>{action.changes.map((change, index) => <li key={`${change.label}-${index}`}><strong>{change.label}</strong>: {change.before ? `${change.before} → ` : ""}{change.after ?? "—"}</li>)}</ul>}
-        {(action.state === "refused" || action.state === "stale") && action.reason && <p className="jarvis-action-card__reason">{action.reason}</p>}
+        {cardReason && <p className="jarvis-action-card__reason" role="alert">{cardReason}</p>}
         {action.state === "proposed" && <div className="jarvis-action-card__buttons"><button type="button" className="jarvis-primary-button" disabled={busyId === action.action_id} aria-label={`Apply ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onApply)}>Apply</button><button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Dismiss ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onDismiss)}>Dismiss</button></div>}
         {action.state === "applied" && action.undo_available && <button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Undo ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onUndo)}>Undo</button>}
         {action.state === "applied" && action.result_revision && <small>Revision {action.result_revision.split(":", 1)[0]}</small>}

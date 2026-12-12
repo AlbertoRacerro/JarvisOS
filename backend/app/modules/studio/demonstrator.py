@@ -351,7 +351,7 @@ def ensure_example() -> dict[str, Any]:
                 description="AI-prepared Studio demonstrator: pipe hydraulics, flanged spool geometry, harvest "
                             "settler unit and harvest-cycle procedure. Scientifically unqualified."))
         wid = workspace.id
-        existing = {model["name"] for model in service.list_models(wid)}
+        existing = {model["name"] for model in service.list_models(wid, include_archived=True)}
         added: list[str] = []
         if PIPE_NAME not in existing:
             model = service.create(wid, StudioCreate.model_validate(PIPE))

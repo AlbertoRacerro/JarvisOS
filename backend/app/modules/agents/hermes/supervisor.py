@@ -43,6 +43,7 @@ from app.modules.agents.hermes.tool_disclosure import (
 from app.modules.agents.hermes.worker_shim import (
     _PLAN_HEADER,
     ANSWER_FORMAT_TEXT,
+    CHAT_WRITE_AUTHORITY,
     COMPACT_METHODOLOGY,
     DEFAULT_LOCAL_OUTPUT_CAP,
     FINAL_TOOL_RESULT_RULES,
@@ -1451,7 +1452,8 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
                         "summary": f"Already submitted in this turn ({previous.state}): {previous.summary}. "
                                    "Do not submit it again; answer the operator now.",
                         "reason": previous.reason, "changes": [], "result_revision": previous.result_revision,
-                        "child_candidate_id": previous.child_candidate_id}, error
+                        "child_candidate_id": previous.child_candidate_id,
+                        "undo_available": getattr(previous, "undo_available", False)}, error
         outcome = service.submit(workspace_id, request, ActionOrigin(
             kind="local", thread_id=ref.jarvis_thread_id if ref else "unknown",
             interaction_id=interaction_id, model="local-agent"))
@@ -1465,7 +1467,8 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
         return {"state": outcome.state, "applied": applied, "summary": summary, "reason": outcome.reason,
                 "changes": [item.model_dump(mode="json") for item in outcome.changes],
                 "result_revision": outcome.result_revision,
-                "child_candidate_id": outcome.child_candidate_id}, error
+                "child_candidate_id": outcome.child_candidate_id,
+                "undo_available": getattr(outcome, "undo_available", False)}, error
     except (KeyError, TypeError, ValueError, service.ActionError, NotImplementedError):
         return None, "invalid_or_unavailable_action"
 
@@ -1573,7 +1576,10 @@ class HermesSupervisor:
         self.step_overhead: int = DEFAULT_STEP_OVERHEAD
         self.turn_cap: int = DEFAULT_TURN_CAP
         self.step_deadline_seconds: int = 240
-        self.compact_system_prompt: str = f"{PRESENTATION_INSTRUCTIONS}\n\n{COMPACT_METHODOLOGY}\n\n{FINAL_TOOL_RESULT_RULES}"
+        self.compact_system_prompt: str = (
+            f"{PRESENTATION_INSTRUCTIONS}\n\n{COMPACT_METHODOLOGY}\n\n"
+            f"{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}"
+        )
         self.bench_intermediate_prose = bench_intermediate_prose_enabled()
         self.bench_preserve_context = bench_preserve_context_enabled()
         self.turn_evidence_ledger: list[Any] = []
@@ -2373,7 +2379,7 @@ class HermesSupervisor:
         if self.bench_intermediate_prose:
             self.compact_system_prompt += "\n\n" + INTERMEDIATE_PROSE_INSTRUCTIONS
         if not self.turn_light:
-            self.compact_system_prompt += "\n\n" + FINAL_TOOL_RESULT_RULES
+            self.compact_system_prompt += "\n\n" + CHAT_WRITE_AUTHORITY + "\n\n" + FINAL_TOOL_RESULT_RULES
         request_id = str(uuid4())
         turn_frame: dict[str, Any] = {
             "type": "turn", "id": request_id, "prompt": prompt,

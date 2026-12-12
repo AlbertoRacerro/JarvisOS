@@ -19,6 +19,7 @@ from app.modules.agents.hermes.supervisor import (
     compact_system_message,
 )
 from app.modules.agents.hermes.worker_shim import (
+    CHAT_WRITE_AUTHORITY,
     COMPACT_METHODOLOGY,
     FINAL_TOOL_RESULT_RULES,
     compact_history,
@@ -88,7 +89,8 @@ def _relay(monkeypatch: pytest.MonkeyPatch, enabled: bool, messages: list[dict[s
     supervisor.bench_preserve_context = True
     if enabled:
         supervisor.compact_system_prompt = (f"{module.PRESENTATION_INSTRUCTIONS}\n\n{COMPACT_METHODOLOGY}\n\n"
-                                            f"{INTERMEDIATE_PROSE_INSTRUCTIONS}\n\n{FINAL_TOOL_RESULT_RULES}")
+                                            f"{INTERMEDIATE_PROSE_INSTRUCTIONS}\n\n"
+                                            f"{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}")
     monkeypatch.setattr(module, "bench_input_capacity", lambda _route, _output: (14000, 16000, 2000))
     supervisor.session = SESSION
     sent: list[dict[str, Any]] = []
@@ -110,15 +112,19 @@ def test_off_prompt_parity_and_on_all_roles(monkeypatch: pytest.MonkeyPatch) -> 
         supervisor.bench_intermediate_prose = False
         supervisor.turn(original_user)
         assert supervisor.compact_system_prompt == (
-            f"{get_role_instructions(role)}\n\n{COMPACT_METHODOLOGY}\n\n{FINAL_TOOL_RESULT_RULES}")
+            f"{get_role_instructions(role)}\n\n{COMPACT_METHODOLOGY}\n\n"
+            f"{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}")
         supervisor.bench_intermediate_prose = True
         supervisor.turn(original_user)
         assert supervisor.compact_system_prompt.startswith(f"{get_role_instructions(role)}\n\n{COMPACT_METHODOLOGY}")
-        assert supervisor.compact_system_prompt.endswith(FINAL_TOOL_RESULT_RULES)
+        assert supervisor.compact_system_prompt.endswith(f"{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}")
         assert INTERMEDIATE_PROSE_INSTRUCTIONS in supervisor.compact_system_prompt
     off_sent, off_calls, _ = _relay(monkeypatch, False, messages)
     expected_messages = compact_system_message(
-        messages, f"{module.PRESENTATION_INSTRUCTIONS}\n\n{COMPACT_METHODOLOGY}\n\n{FINAL_TOOL_RESULT_RULES}")
+        messages,
+        f"{module.PRESENTATION_INSTRUCTIONS}\n\n{COMPACT_METHODOLOGY}\n\n"
+        f"{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}",
+    )
     assert off_sent[-1]["status"] == "success"
     assert json.loads(off_calls[0]["user_prompt"]) == expected_messages
     sent, calls, _db = _relay(monkeypatch, True, messages)
@@ -128,8 +134,8 @@ def test_off_prompt_parity_and_on_all_roles(monkeypatch: pytest.MonkeyPatch) -> 
     on_prompt = json.loads(calls[0]["user_prompt"])
     off_prompt = json.loads(off_calls[0]["user_prompt"])
     assert on_prompt[1:] == off_prompt[1:]
-    expected_on_system = off_prompt[0]["content"].removesuffix("\n\n" + FINAL_TOOL_RESULT_RULES)
-    expected_on_system += "\n\n" + INTERMEDIATE_PROSE_INSTRUCTIONS + "\n\n" + FINAL_TOOL_RESULT_RULES
+    expected_on_system = off_prompt[0]["content"].removesuffix(f"\n\n{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}")
+    expected_on_system += f"\n\n{INTERMEDIATE_PROSE_INSTRUCTIONS}\n\n{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}"
     assert on_prompt[0]["content"] == expected_on_system
     measured = json.loads(_db.execute("SELECT payload FROM events WHERE event_type='hermes.step_measurement'").fetchone()[0])
     assert measured["reasoning_tokens"] == 5 and measured["visible_output_tokens"] == 15

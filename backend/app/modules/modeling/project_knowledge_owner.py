@@ -52,18 +52,20 @@ def _cas_update(
     workspace_id: str,
     expected_updated_at: str,
     updates: dict[str, object],
+    restore_updated_at: str | None = None,
 ) -> sqlite3.Row:
     row = _row(connection, table, workspace_id, record_id)
     if str(row["updated_at"]) != expected_updated_at:
         raise ProjectKnowledgeOwnerError("owner_stale", "Canonical owner changed since it was reviewed.")
     changed = {key: value for key, value in updates.items() if key in row.keys() and row[key] != value}
-    if not changed:
+    if not changed and (restore_updated_at is None or str(row["updated_at"]) == restore_updated_at):
         return row
-    now = utc_now()
+    next_updated_at = restore_updated_at if restore_updated_at is not None else utc_now()
     assignments = ", ".join(f"{key} = ?" for key in changed)
+    set_clause = f"{assignments}, updated_at = ?" if assignments else "updated_at = ?"
     cursor = connection.execute(
-        f"UPDATE {table} SET {assignments}, updated_at = ? WHERE id = ? AND workspace_id = ? AND updated_at = ?",
-        (*changed.values(), now, record_id, workspace_id, expected_updated_at),
+        f"UPDATE {table} SET {set_clause} WHERE id = ? AND workspace_id = ? AND updated_at = ?",
+        (*changed.values(), next_updated_at, record_id, workspace_id, expected_updated_at),
     )
     if cursor.rowcount != 1:
         raise ProjectKnowledgeOwnerError("owner_stale", "Canonical owner changed before commit.")
@@ -364,6 +366,8 @@ def update_model_spec_in_transaction(
     connection: sqlite3.Connection,
     model_spec_id: str,
     payload: ModelSpecProjectUpdate,
+    *,
+    restore_updated_at: str | None = None,
 ) -> sqlite3.Row:
     updates = payload.model_dump(exclude_unset=True, exclude={"workspace_id", "expected_updated_at"})
     return _cas_update(
@@ -375,4 +379,5 @@ def update_model_spec_in_transaction(
         workspace_id=payload.workspace_id,
         expected_updated_at=payload.expected_updated_at,
         updates=updates,
+        restore_updated_at=restore_updated_at,
     )

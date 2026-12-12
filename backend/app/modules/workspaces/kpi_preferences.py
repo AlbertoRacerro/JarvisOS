@@ -186,6 +186,8 @@ def describe_change(
 ) -> str:
     """Compute a deterministic one-line summary of changes between two KPI preference sets."""
     curr_list = [o.model_dump() if isinstance(o, BaseModel) else dict(o) for o in current_objs]
+    if not curr_list:
+        return "cleared"
     if previous is None:
         parts = [
             f"added {o['kpi']} ({_sense_label(o['sense'])}"
@@ -280,7 +282,7 @@ def current(project_id: str, *, connection: sqlite3.Connection | None = None) ->
             "SELECT * FROM design_kpi_preferences WHERE project_id = ? ORDER BY revision DESC LIMIT 2",
             (resolved,),
         ).fetchall()
-    if not rows:
+    if not rows or not json.loads(rows[0]["objectives_json"]):
         return None
     return _row_to_revision(rows[0], rows[1] if len(rows) > 1 else None)
 
@@ -335,11 +337,12 @@ def save(
                 (resolved,),
             ).fetchall()
             latest = rows[0] if rows else None
+            latest_is_empty = latest is None or not json.loads(latest["objectives_json"])
             if expected_base_revision is not None:
-                actual_base = str(latest["revision"]) if latest is not None else "none"
+                actual_base = "none" if latest is None or latest_is_empty else str(latest["revision"])
                 if actual_base != expected_base_revision:
                     raise KpiPreferenceStaleError(actual_base, expected_base_revision)
-            if latest is not None and latest["digest"] == digest:
+            if latest is not None and not latest_is_empty and latest["digest"] == digest:
                 if owns_conn:
                     conn.rollback()
                 return _row_to_revision(latest, rows[1] if len(rows) > 1 else None)
@@ -396,6 +399,8 @@ def restore(
             ).fetchone()
             if target is None:
                 raise DesignProjectNotFoundError(f"KPI preference revision {revision} not found.")
+            if not json.loads(target["objectives_json"]):
+                raise InvalidKpiPreferencesError("cleared_revision", "Cannot restore a cleared KPI preferences revision.")
             latest = conn.execute(
                 "SELECT * FROM design_kpi_preferences WHERE project_id = ? ORDER BY revision DESC LIMIT 1",
                 (resolved,),
@@ -423,6 +428,60 @@ def restore(
                     action_id,
                     now,
                 ),
+            )
+            inserted = conn.execute(
+                "SELECT * FROM design_kpi_preferences WHERE project_id = ? AND revision = ?",
+                (resolved, next_rev),
+            ).fetchone()
+            if owns_conn:
+                conn.commit()
+            assert inserted is not None
+            return _row_to_revision(inserted, latest)
+        except Exception:
+            if owns_conn:
+                conn.rollback()
+            raise
+
+
+def clear(
+    project_id: str,
+    expected_result_revision: int,
+    origin: Literal["user", "chat"] = "chat",
+    note: str | None = None,
+    action_id: str | None = None,
+    *,
+    connection: sqlite3.Connection | None = None,
+) -> KpiPreferenceRevision:
+    """Append an empty KPI preferences revision to clear the active head."""
+    if origin not in {"user", "chat"}:
+        raise InvalidKpiPreferencesError("invalid_origin", "Origin must be 'user' or 'chat'.")
+    validated_note = validate_note(note)
+    encoded = canonical_json([])
+    digest = objectives_digest([])
+
+    owns_conn = connection is None
+    with _connection_ctx(connection, read_only=False) as conn:
+        if owns_conn:
+            conn.execute("BEGIN IMMEDIATE")
+        try:
+            resolved = resolve_design_project_id(conn, project_id)
+            latest = conn.execute(
+                "SELECT * FROM design_kpi_preferences WHERE project_id = ? ORDER BY revision DESC LIMIT 1",
+                (resolved,),
+            ).fetchone()
+            if latest is None or not json.loads(latest["objectives_json"]):
+                raise KpiPreferenceStaleError("none", str(expected_result_revision))
+            if int(latest["revision"]) != expected_result_revision:
+                raise KpiPreferenceStaleError(str(latest["revision"]), str(expected_result_revision))
+            next_rev = int(latest["revision"]) + 1
+            now = utc_now()
+            conn.execute(
+                """
+                INSERT INTO design_kpi_preferences
+                    (id, project_id, revision, objectives_json, digest, origin, note, restored_from_revision, action_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                """,
+                (str(uuid4()), resolved, next_rev, encoded, digest, origin, validated_note, action_id, now),
             )
             inserted = conn.execute(
                 "SELECT * FROM design_kpi_preferences WHERE project_id = ? AND revision = ?",

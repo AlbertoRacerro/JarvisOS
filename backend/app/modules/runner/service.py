@@ -103,6 +103,8 @@ def create_model_implementation(workspace_id: str, payload: ModelImplementationC
         ).fetchone()
         if model_spec is None:
             raise RunnerSafetyError("runner_model_spec_not_found", "Model spec not found.")
+        if model_spec["status"] == "archived":
+            raise RunnerSafetyError("runner_model_spec_archived", "Model spec is archived.")
 
     target_dir = model_implementation_root(workspace_id) / model_version_id
     target_dir.mkdir(parents=True, exist_ok=False)
@@ -266,6 +268,8 @@ def create_runner_job(workspace_id: str, payload: RunnerJobCreate) -> RunnerJobC
     with open_sqlite_connection() as connection:
         _require_workspace(connection, workspace_id)
         model_version = _load_model_version_with_artifact(connection, workspace_id, payload.model_version_id)
+        if model_version["model_spec_status"] == "archived":
+            raise RunnerSafetyError("runner_model_spec_archived", "Model spec is archived.")
         implementation_kind = model_version["implementation_kind"]
         if implementation_kind == IMPLEMENTATION_KIND:
             input_payload, parameter_payload = validate_batch_growth_input(payload.input_set)
@@ -383,6 +387,19 @@ def run_runner_job(runner_job_id: str) -> RunnerJobRunResponse:
     script_path = validate_script_path(workspace_id, job["script_path"])
     implementation_kind = job["implementation_kind"]
     simulation_run = get_simulation_run_detail(workspace_id, simulation_run_id)
+    if simulation_run.model_version_id:
+        with open_sqlite_connection(read_only=True) as connection:
+            spec_row = connection.execute(
+                """
+                SELECT ms.status
+                FROM model_versions mv
+                JOIN model_specs ms ON ms.id = mv.model_spec_id
+                WHERE mv.id = ? AND mv.workspace_id = ?
+                """,
+                (simulation_run.model_version_id, workspace_id),
+            ).fetchone()
+        if spec_row is not None and spec_row["status"] == "archived":
+            raise RunnerSafetyError("runner_model_spec_archived", "Model spec is archived.")
     try:
         if implementation_kind not in STUDIO_IMPLEMENTATION_KINDS:
             preflight_script_policy(
@@ -1161,9 +1178,10 @@ def _load_runner_job(connection, runner_job_id: str):
 def _load_model_version_with_artifact(connection, workspace_id: str, model_version_id: str):
     row = connection.execute(
         """
-        SELECT mv.*, a.sha256 AS script_sha256, a.stored_path AS script_path
+        SELECT mv.*, a.sha256 AS script_sha256, a.stored_path AS script_path, ms.status AS model_spec_status
         FROM model_versions mv
         JOIN artifacts a ON a.id = mv.implementation_artifact_id
+        JOIN model_specs ms ON ms.id = mv.model_spec_id
         WHERE mv.id = ? AND mv.workspace_id = ?
         """,
         (model_version_id, workspace_id),
