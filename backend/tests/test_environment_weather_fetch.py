@@ -449,14 +449,32 @@ def test_environment_undo_refuses_when_referenced_by_derived_or_dynamic() -> Non
     assert exc_info.value.code == "undo_failed"
     assert any(p["digest"] == digest for p in profiles.list_profiles(wid))
 
-    # Remove the derived profile, then bind the profile to a saved Process draft scenario: undo must still refuse.
+    # Remove the derived profile, then bind the profile to a real saved Process draft scenario: undo must still refuse.
     profiles.delete_profile(wid, derived["digest"])
     from app.core.paths import build_paths
-    draft_dir = build_paths().workspaces_dir / wid / "process" / "drafts" / "draft-ref-1"
-    draft_dir.mkdir(parents=True, exist_ok=True)
-    (draft_dir / "draft.json").write_text(
-        json.dumps({"scenarios": {"s1": {"profiles": [{"profile_id": digest, "digest": digest}]}}}),
-        encoding="utf-8",
+    from app.modules.process_stack import draft as process_draft
+    from app.modules.process_stack.draft_models import AddUnit, DeleteScenario, SetScenario
+
+    draft_state = process_draft.create_draft(wid, "Weather Ref Draft")
+    draft_state = process_draft.patch(
+        wid,
+        draft_state["draft_id"],
+        draft_state["revision"],
+        [
+            AddUnit(op="add_unit", id="pbr", type="PhotobioreactorT1", tag="PBR1", x=0.0, y=0.0),
+            SetScenario(
+                op="set_scenario",
+                id="s1",
+                value={
+                    "units": ["PBR1"],
+                    "profiles": [{"profile_id": digest, "digest": digest}],
+                    "start_utc": "2023-06-01T00:00:00Z",
+                    "end_utc": "2023-06-01T01:00:00Z",
+                    "output_cadence_s": 3600,
+                    "temperature_source": "unit_mean",
+                },
+            ),
+        ],
     )
     with pytest.raises(actions_service.ActionError) as exc_info_draft:
         actions_service.undo(wid, result["action_id"])
@@ -464,8 +482,13 @@ def test_environment_undo_refuses_when_referenced_by_derived_or_dynamic() -> Non
     assert exc_info_draft.value.code == "undo_failed"
     assert any(p["digest"] == digest for p in profiles.list_profiles(wid))
 
-    # Remove the draft reference, then add a dynamic run referencing the digest: undo must still refuse.
-    (draft_dir / "draft.json").unlink()
+    # Remove the draft scenario reference, then add a dynamic run referencing the digest: undo must still refuse.
+    process_draft.patch(
+        wid,
+        draft_state["draft_id"],
+        draft_state["revision"],
+        [DeleteScenario(op="delete_scenario", id="s1")],
+    )
     job_dir = build_paths().data_root / "process_dynamic" / wid / "run-ref-1"
     job_dir.mkdir(parents=True, exist_ok=True)
     (job_dir / "job.json").write_text(json.dumps({"identity": {"profile_refs": [{"digest": digest}]}}), encoding="utf-8")

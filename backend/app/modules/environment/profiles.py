@@ -914,10 +914,23 @@ def _profile_reference_error(wid: str, digest: str) -> str | None:
                 return f"Profile is referenced by derived profile '{other_name}'."
     drafts_root = build_paths().workspaces_dir / wid / "process" / "drafts"
     if drafts_root.is_dir():
-        for draft_path in drafts_root.glob("*/draft.json"):
+        for draft_dir in drafts_root.iterdir():
+            head_path = draft_dir / "head.json"
+            if not head_path.is_file():
+                continue
             try:
-                if digest in draft_path.read_text(encoding="utf-8"):
-                    return f"Profile is referenced by process draft '{draft_path.parent.name}'."
+                head = json.loads(head_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(head, dict) or not isinstance(head.get("seq"), int):
+                continue
+            rev_path = draft_dir / "revisions" / f"{head['seq']}.json"
+            if not rev_path.is_file():
+                continue
+            try:
+                if digest in rev_path.read_text(encoding="utf-8"):
+                    draft_name = str(head.get("name") or draft_dir.name)
+                    return f"Profile is referenced by process draft '{draft_name}'."
             except OSError:
                 continue
     dyn_root = build_paths().data_root / "process_dynamic" / wid
