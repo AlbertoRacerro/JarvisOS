@@ -302,7 +302,7 @@ def _select_node_row(
 
 def _load_workspace_rows(connection: sqlite3.Connection, workspace_id: str) -> dict[str, list[dict[str, Any]]]:
     queries = {
-        "model_spec": "SELECT id, title, status, created_at FROM model_specs WHERE workspace_id = ?",
+        "model_spec": "SELECT id, title, status, created_at FROM model_specs WHERE workspace_id = ? AND status != 'archived'",
         "model_version": (
             "SELECT id, model_spec_id, implementation_artifact_id, version_label, status, "
             "implementation_kind, created_at FROM model_versions WHERE workspace_id = ?"

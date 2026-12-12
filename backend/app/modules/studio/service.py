@@ -3,6 +3,8 @@
 import ast
 import hashlib
 import json
+import sqlite3
+from contextlib import contextmanager
 from math import isfinite
 from pathlib import Path
 from uuid import uuid4
@@ -78,54 +80,201 @@ def validate_proposed_source(category: str, name: str, question: str, contract: 
     return normalized
 
 
+@contextmanager
+def _connection_ctx(connection: sqlite3.Connection | None):
+    if connection is not None:
+        yield connection
+        return
+    with open_sqlite_connection() as own_connection:
+        yield own_connection
+
+
 def apply_proposal(workspace_id: str, *, model_spec_id: str | None, base_revision: str,
                    category: str, name: str, engineering_question: str, contract: dict,
-                   source: str, assumptions: str, actor: str, request_digest: str) -> dict:
+                   source: str, assumptions: str, actor: str, request_digest: str,
+                   connection: sqlite3.Connection | None = None) -> dict:
     """One explicit, transactional Studio draft mutation; never runs model code."""
     normalized = validate_proposed_source(category, name, engineering_question, contract, source)
     contract_json, source_sha = _json(normalized), _sha(source)
     contract_sha, now = _sha(contract_json), utc_now()
-    with open_sqlite_connection() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        _require_workspace(connection, workspace_id)
-        if model_spec_id is None:
-            if base_revision != "new":
-                raise StudioError("studio_proposal_stale", "Create proposal is stale.", status=409)
-            model_spec_id = create_model_spec_in_transaction(
-                connection, workspace_id,
-                ModelSpecCreate(title=name, engineering_question=engineering_question,
-                                assumptions_summary=assumptions or None),
-                actor=actor, event_payload={"action_request_digest": request_digest})["id"]
-            connection.execute("""INSERT INTO studio_drafts
-                (model_spec_id,workspace_id,contract_json,source,source_sha256,contract_sha256,
-                 assumption_notes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)""",
-                (model_spec_id, workspace_id, contract_json, source, source_sha, contract_sha,
-                 assumptions, now, now))
-        else:
+    owns_conn = connection is None
+    with _connection_ctx(connection) as conn:
+        if owns_conn:
+            conn.execute("BEGIN IMMEDIATE")
+        try:
+            _require_workspace(conn, workspace_id)
+            if model_spec_id is None:
+                if base_revision != "new":
+                    raise StudioError("studio_proposal_stale", "Create proposal is stale.", status=409)
+                model_spec_id = create_model_spec_in_transaction(
+                    conn, workspace_id,
+                    ModelSpecCreate(title=name, engineering_question=engineering_question,
+                                    assumptions_summary=assumptions or None),
+                    actor=actor, event_payload={"action_request_digest": request_digest})["id"]
+                conn.execute("""INSERT INTO studio_drafts
+                    (model_spec_id,workspace_id,contract_json,source,source_sha256,contract_sha256,
+                     assumption_notes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (model_spec_id, workspace_id, contract_json, source, source_sha, contract_sha,
+                     assumptions, now, now))
+            else:
+                try:
+                    row = _draft_row(conn, workspace_id, model_spec_id)
+                except StudioError as exc:
+                    raise StudioError("studio_proposal_stale", "Selected draft is unavailable.", status=409) from exc
+                current = _read(conn, workspace_id, model_spec_id)
+                if (row["model_status"] != "draft" or proposal_revision(current) != base_revision
+                        or _category(json.loads(row["contract_json"])) != category):
+                    raise StudioError("studio_proposal_stale", "Selected draft changed; request a fresh proposal.", status=409)
+                spec_row = conn.execute("SELECT updated_at FROM model_specs WHERE id=? AND workspace_id=?",
+                                        (model_spec_id, workspace_id)).fetchone()
+                update_model_spec_in_transaction(conn, model_spec_id, ModelSpecProjectUpdate(
+                    workspace_id=workspace_id, expected_updated_at=spec_row["updated_at"], title=name,
+                    engineering_question=engineering_question))
+                changed = source_sha != row["source_sha256"] or contract_sha != row["contract_sha256"]
+                conn.execute("""UPDATE studio_drafts SET contract_json=?,source=?,source_sha256=?,
+                    contract_sha256=?,assumption_notes=?,test_report_json=?,updated_at=?
+                    WHERE model_spec_id=? AND workspace_id=?""",
+                    (contract_json, source, source_sha, contract_sha, assumptions,
+                     None if changed else row["test_report_json"], now, model_spec_id, workspace_id))
+                log_event(conn, event_type="StudioDraftUpdated", actor=actor, target_type="ModelSpec",
+                          target_id=model_spec_id, workspace_id=workspace_id,
+                          payload={"action_request_digest": request_digest})
+            if owns_conn:
+                conn.commit()
+            return _read(conn, workspace_id, model_spec_id)
+        except Exception:
+            if owns_conn:
+                conn.rollback()
+            raise
+
+
+def restore_draft_snapshot(
+    workspace_id: str,
+    model_spec_id: str,
+    snapshot: dict,
+    *,
+    actor: str,
+    connection: sqlite3.Connection | None = None,
+) -> dict:
+    """Restore a Studio draft and spec to a prior snapshot only while revision and draft status match."""
+    owns_conn = connection is None
+    with _connection_ctx(connection) as conn:
+        if owns_conn:
+            conn.execute("BEGIN IMMEDIATE")
+        try:
             try:
-                row = _draft_row(connection, workspace_id, model_spec_id)
+                row = _draft_row(conn, workspace_id, model_spec_id)
             except StudioError as exc:
                 raise StudioError("studio_proposal_stale", "Selected draft is unavailable.", status=409) from exc
-            current = _read(connection, workspace_id, model_spec_id)
-            if (row["model_status"] != "draft" or proposal_revision(current) != base_revision
-                    or _category(json.loads(row["contract_json"])) != category):
-                raise StudioError("studio_proposal_stale", "Selected draft changed; request a fresh proposal.", status=409)
-            spec_row = connection.execute("SELECT updated_at FROM model_specs WHERE id=? AND workspace_id=?",
-                                          (model_spec_id, workspace_id)).fetchone()
-            update_model_spec_in_transaction(connection, model_spec_id, ModelSpecProjectUpdate(
-                workspace_id=workspace_id, expected_updated_at=spec_row["updated_at"], title=name,
-                engineering_question=engineering_question))
-            changed = source_sha != row["source_sha256"] or contract_sha != row["contract_sha256"]
-            connection.execute("""UPDATE studio_drafts SET contract_json=?,source=?,source_sha256=?,
-                contract_sha256=?,assumption_notes=?,test_report_json=?,updated_at=?
-                WHERE model_spec_id=? AND workspace_id=?""",
-                (contract_json, source, source_sha, contract_sha, assumptions,
-                 None if changed else row["test_report_json"], now, model_spec_id, workspace_id))
-            log_event(connection, event_type="StudioDraftUpdated", actor=actor, target_type="ModelSpec",
-                      target_id=model_spec_id, workspace_id=workspace_id,
-                      payload={"action_request_digest": request_digest})
-        connection.commit()
-        return _read(connection, workspace_id, model_spec_id)
+            current = _read(conn, workspace_id, model_spec_id)
+            if row["model_status"] != "draft" or proposal_revision(current) != snapshot["proposal_revision"]:
+                raise StudioError("studio_proposal_stale", "Draft changed after this action; undo is no longer safe.", status=409)
+            spec_row = conn.execute(
+                "SELECT updated_at FROM model_specs WHERE id=? AND workspace_id=?",
+                (model_spec_id, workspace_id),
+            ).fetchone()
+            if spec_row is None or (
+                snapshot.get("post_spec_updated_at") is not None
+                and spec_row["updated_at"] != snapshot["post_spec_updated_at"]
+            ):
+                raise StudioError("studio_proposal_stale", "Model spec changed after this action; undo is no longer safe.", status=409)
+            update_model_spec_in_transaction(
+                conn,
+                model_spec_id,
+                ModelSpecProjectUpdate(
+                    workspace_id=workspace_id,
+                    expected_updated_at=spec_row["updated_at"],
+                    title=snapshot["title"],
+                    engineering_question=snapshot["engineering_question"],
+                ),
+                restore_updated_at=snapshot["spec_updated_at"],
+            )
+            conn.execute(
+                """UPDATE studio_drafts SET contract_json=?,source=?,source_sha256=?,
+                   contract_sha256=?,assumption_notes=?,test_report_json=?,updated_at=?
+                   WHERE model_spec_id=? AND workspace_id=?""",
+                (
+                    snapshot["contract_json"],
+                    snapshot["source"],
+                    snapshot["source_sha256"],
+                    snapshot["contract_sha256"],
+                    snapshot["assumption_notes"],
+                    snapshot["test_report_json"],
+                    snapshot["updated_at"],
+                    model_spec_id,
+                    workspace_id,
+                ),
+            )
+            log_event(
+                conn,
+                event_type="StudioDraftRestored",
+                actor=actor,
+                target_type="ModelSpec",
+                target_id=model_spec_id,
+                workspace_id=workspace_id,
+                payload={"restored_from_revision": snapshot["proposal_revision"]},
+            )
+            if owns_conn:
+                conn.commit()
+            return _read(conn, workspace_id, model_spec_id)
+        except Exception:
+            if owns_conn:
+                conn.rollback()
+            raise
+
+
+def archive_created_draft(
+    workspace_id: str,
+    model_spec_id: str,
+    snapshot: dict,
+    *,
+    actor: str,
+    connection: sqlite3.Connection | None = None,
+) -> dict:
+    """Archive a Studio-created draft only while revision and draft status match."""
+    owns_conn = connection is None
+    with _connection_ctx(connection) as conn:
+        if owns_conn:
+            conn.execute("BEGIN IMMEDIATE")
+        try:
+            try:
+                row = _draft_row(conn, workspace_id, model_spec_id)
+            except StudioError as exc:
+                raise StudioError("studio_proposal_stale", "Selected draft is unavailable.", status=409) from exc
+            current = _read(conn, workspace_id, model_spec_id)
+            if row["model_status"] != "draft" or proposal_revision(current) != snapshot["proposal_revision"]:
+                raise StudioError("studio_proposal_stale", "Draft changed after this action; undo is no longer safe.", status=409)
+            spec_row = conn.execute(
+                "SELECT updated_at FROM model_specs WHERE id=? AND workspace_id=?",
+                (model_spec_id, workspace_id),
+            ).fetchone()
+            if spec_row is None:
+                raise StudioError("studio_proposal_stale", "Model spec is unavailable.", status=409)
+            update_model_spec_in_transaction(
+                conn,
+                model_spec_id,
+                ModelSpecProjectUpdate(
+                    workspace_id=workspace_id,
+                    expected_updated_at=spec_row["updated_at"],
+                    status="archived",
+                ),
+            )
+            log_event(
+                conn,
+                event_type="StudioDraftArchived",
+                actor=actor,
+                target_type="ModelSpec",
+                target_id=model_spec_id,
+                workspace_id=workspace_id,
+                payload={"archived_revision": snapshot["proposal_revision"]},
+            )
+            if owns_conn:
+                conn.commit()
+            return _read(conn, workspace_id, model_spec_id)
+        except Exception:
+            if owns_conn:
+                conn.rollback()
+            raise
 
 
 def _json(value: object) -> str:
@@ -282,11 +431,16 @@ def get(workspace_id: str, model_spec_id: str) -> dict:
         return _read(connection, workspace_id, model_spec_id)
 
 
-def list_models(workspace_id: str) -> list[dict]:
+def list_models(workspace_id: str, *, include_archived: bool = False) -> list[dict]:
     with open_sqlite_connection() as connection:
         _require_workspace(connection, workspace_id)
-        ids = [row["model_spec_id"] for row in connection.execute(
-            "SELECT model_spec_id FROM studio_drafts WHERE workspace_id = ? ORDER BY updated_at DESC", (workspace_id,))]
+        sql = (
+            "SELECT model_spec_id FROM studio_drafts WHERE workspace_id = ? ORDER BY updated_at DESC"
+            if include_archived
+            else "SELECT d.model_spec_id FROM studio_drafts d JOIN model_specs m ON m.id = d.model_spec_id "
+                 "WHERE d.workspace_id = ? AND m.status != 'archived' ORDER BY d.updated_at DESC"
+        )
+        ids = [row["model_spec_id"] for row in connection.execute(sql, (workspace_id,))]
         return [_read(connection, workspace_id, model_id) for model_id in ids]
 
 

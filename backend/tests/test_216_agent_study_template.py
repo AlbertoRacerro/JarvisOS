@@ -59,7 +59,7 @@ def test_proposal_writes_nothing_and_apply_records_the_template_as_the_agent() -
         assert "Re " in (line.after or "") and "mesh level 1" in (line.after or "") and "kOmegaSST" in (line.after or "")
         assert _rows(ctx) == [] and _events() == [] and _revision(client, ctx) == revision
         applied = apply(ctx["project_id"], proposal.action_id)
-        assert applied.state == "applied" and applied.undo_available is False, applied.reason
+        assert applied.state == "applied" and applied.undo_available is True, applied.reason
         (row,) = _rows(ctx)
         assert row["updated_by"] == "agent:local:thread-216/interaction-216" and row["regime"] == "turbulent_rans"
         assert _revision(client, ctx) == revision + 1

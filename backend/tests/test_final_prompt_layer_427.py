@@ -13,6 +13,7 @@ from app.modules.agents.hermes import supervisor as supervisor_module
 from app.modules.agents.hermes.roles import get_role_instructions
 from app.modules.agents.hermes.supervisor import LIGHT_ROLE_LINE, HermesSupervisor
 from app.modules.agents.hermes.worker_shim import (
+    CHAT_WRITE_AUTHORITY,
     COMPACT_METHODOLOGY,
     FINAL_TOOL_RESULT_RULES,
     PRESENTATION_INSTRUCTIONS,
@@ -46,11 +47,12 @@ def test_local_full_turn_ends_with_rules_but_light_turn_does_not(monkeypatch: py
     monkeypatch.setattr(supervisor, "_await", lambda _request_id, **_kwargs: {"status": "failed"})
     try:
         supervisor.turn("Question")
-        assert supervisor.compact_system_prompt.endswith(FINAL_TOOL_RESULT_RULES)
+        assert supervisor.compact_system_prompt.endswith(f"{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}")
         assert supervisor.compact_system_prompt.startswith(f"{get_role_instructions('isaac')}\n\n")
 
         supervisor.turn("Question", light=True)
         assert supervisor.compact_system_prompt == LIGHT_ROLE_LINE
+        assert CHAT_WRITE_AUTHORITY not in supervisor.compact_system_prompt
         assert FINAL_TOOL_RESULT_RULES not in supervisor.compact_system_prompt
     finally:
         db.close()
@@ -89,7 +91,7 @@ def test_cloud_agent_prompt_ends_with_rules_for_default_and_role(
     worker._build_agent()
 
     base = PRESENTATION_INSTRUCTIONS if role_id is None else get_role_instructions(role_id)
-    assert captured["ephemeral_system_prompt"] == f"{base}\n\n{FINAL_TOOL_RESULT_RULES}"
+    assert captured["ephemeral_system_prompt"] == f"{base}\n\n{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}"
 
 
 def test_methodology_keeps_doi_url_rule_but_delegates_numbers() -> None:

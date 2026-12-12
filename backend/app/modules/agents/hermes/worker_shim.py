@@ -228,6 +228,13 @@ COMPACT_METHODOLOGY = (
     "When required native solver, contact, or kinetic settings are absent, stop and hand off to the engineer naming the missing settings instead of looping or inventing a result. "
     f"Finish with {ANSWER_FORMAT_TEXT}."
 )
+CHAT_WRITE_AUTHORITY = (
+    "Change project state only by calling an act tool; if you have none, you cannot change it; each call is recorded. "
+    "The result says applied, proposed (the user applies it, not you), refused or stale, and if undoable; "
+    "report that state and never claim a change not reported as applied. "
+    "Never write files or databases otherwise; jarvis_python is for calculations. "
+    "Solvers run only through act tools."
+)
 FINAL_TOOL_RESULT_RULES = (
     "Copy every number exactly from tool results. Fix and retry refused or failed calls; neither means data is missing. "
     "If data is missing but a reasonable engineering default fits, use it, say why, estimate with its reliability, "
@@ -1079,7 +1086,7 @@ class Worker:
             role = get_role(role_id)
             toolsets = list(role.toolsets)
             instructions = get_role_instructions(role_id)
-        instructions = f"{instructions}\n\n{FINAL_TOOL_RESULT_RULES}"
+        instructions = f"{instructions}\n\n{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}"
 
         registered = register_mcp_servers(pinned_config(self.base_url, self.token)["mcp_servers"])
         if not {"mcp__jarvis__jarvis_context_preview", "mcp__jarvis__jarvis_retrieval_query"} <= set(registered):
@@ -1127,7 +1134,10 @@ class Worker:
                 self.agent.clear_interrupt()
             role_id = (self.session or {}).get("profile_id", "isaac")
             from app.modules.agents.hermes.roles import get_role_instructions
-            instructions = f"{get_role_instructions(role_id, sheldon_mode=sheldon_mode)}\n\n{FINAL_TOOL_RESULT_RULES}"
+            instructions = (
+                f"{get_role_instructions(role_id, sheldon_mode=sheldon_mode)}\n\n"
+                f"{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}"
+            )
             if hasattr(self.agent, "ephemeral_system_prompt"):
                 self.agent.ephemeral_system_prompt = instructions
             result = self.agent.run_conversation(

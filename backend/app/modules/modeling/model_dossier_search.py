@@ -37,6 +37,7 @@ def search_model_dossier_index(workspace_id: str, query: str) -> list[ModelDossi
               ON mv.model_spec_id = ms.id
              AND mv.workspace_id = ms.workspace_id
             WHERE ms.workspace_id = ?
+              AND ms.status != 'archived'
               AND (
                 JARVIS_MATCH(ms.title) < 99
                 OR JARVIS_MATCH(ms.engineering_question) < 99
