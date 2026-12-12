@@ -2302,6 +2302,7 @@ def _undo_versions(workspace_id: str, outcome: ActionOutcome) -> ActionOutcome:
             raise
         except kpi_preferences.KpiPreferenceStaleError as exc:
             connection.rollback()
+            _finalize_stale_undo(outcome, str(exc))
             raise ActionError("stale", str(exc), 409) from exc
         except sqlite3.Error:
             connection.rollback()
@@ -2350,6 +2351,8 @@ def _undo_study_template(workspace_id: str, outcome: ActionOutcome, row: sqlite3
             except HTTPException as exc:
                 connection.rollback()
                 code = "stale" if exc.status_code == 409 else "undo_failed"
+                if code == "stale":
+                    _finalize_stale_undo(outcome, str(exc.detail))
                 raise ActionError(code, str(exc.detail), 409) from exc
             outcome.state = "undone"
             outcome.undo_available = False
@@ -2416,10 +2419,14 @@ def _undo_studio(workspace_id: str, outcome: ActionOutcome, row: sqlite3.Row) ->
         except studio.StudioError as exc:
             connection.rollback()
             code = "stale" if exc.code == "studio_proposal_stale" else "undo_conflict"
+            if code == "stale":
+                _finalize_stale_undo(outcome, exc.message)
             raise ActionError(code, exc.message, 409) from exc
         except ProjectKnowledgeOwnerError as exc:
             connection.rollback()
             code = "stale" if exc.code == "owner_stale" else "undo_conflict"
+            if code == "stale":
+                _finalize_stale_undo(outcome, exc.message)
             raise ActionError(code, exc.message, 409) from exc
         except sqlite3.Error:
             connection.rollback()
@@ -2493,6 +2500,15 @@ def _row(workspace_id: str, action_id: str):
 
 def get(workspace_id: str, action_id: str) -> ActionOutcome:
     return ActionOutcome.model_validate_json(_row(workspace_id, action_id)["outcome_json"])
+
+
+def _finalize_stale_undo(outcome: ActionOutcome, reason: str) -> None:
+    """Persist stale undo finality: action stays applied with undo_available=False."""
+    outcome.state = "applied"
+    outcome.undo_available = False
+    outcome.reason_code = "stale"
+    outcome.reason = reason[:500]
+    _save_outcome(outcome)
 
 
 def _save_outcome(
