@@ -28,6 +28,7 @@ from app.modules.process_stack.draft_models import (
     Disconnect,
     DraftOp,
     DraftQuantity,
+    GroupPort,
     KineticReaction,
     Move,
     Rename,
@@ -42,12 +43,15 @@ from app.modules.process_stack.draft_models import (
     spec_for,
 )
 from app.modules.process_stack.draft_models import Connect as DraftConnect
+from app.modules.process_stack.draft_models import DuplicateGroup as DraftDuplicateGroup
+from app.modules.process_stack.draft_models import GroupUnits as DraftGroupUnits
 from app.modules.process_stack.draft_models import (
     SetUnitHydraulics as DraftSetUnitHydraulics,
 )
 from app.modules.process_stack.draft_models import (
     SetUnitModel as DraftSetUnitModel,
 )
+from app.modules.process_stack.draft_models import UngroupUnits as DraftUngroupUnits
 from app.modules.workspace_actions.models import (
     ActionOrigin,
     ActionOutcome,
@@ -308,6 +312,12 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
                 for name, value in sorted(selected_stream["culture"].items())
             )
             selected_info.append(f"Selected feed culture values: {fields}.")
+        if document.get("groups"):
+            group_parts = [
+                f"{grp['name']} ({len(grp['members'])} units, {'collapsed' if grp.get('collapsed') else 'expanded'})"
+                for grp in document["groups"].values()
+            ]
+            selected_info.append(f"Groups: {'; '.join(group_parts)}.")
         selected_context = ("\n".join(selected_info) + "\n") if selected_info else ""
         pbr_units = [item for item in objects if item["kind"] == "unit"
                      and spec_for(item).culture_rule == "pbr"]
@@ -379,7 +389,10 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             f'{{"op":"mirror","target":"{unit_tag}","axis":"horizontal"}}; '
             f'{{"op":"move","target":"{unit_tag}","dx":20,"dy":0}}; '
             f'{{"op":"rename","target":"{unit_tag}","new_tag":"{next_unit_tag}"}}; '
-            f'{{"op":"delete","target":"{unit_tag}"}}. '
+            f'{{"op":"delete","target":"{unit_tag}"}}; '
+            f'{{"op":"group_units","name":"Train","members":["{unit_tag}"],"entry_unit":"{unit_tag}","exit_unit":"{unit_tag}"}}; '
+            '{"op":"ungroup_units","group":"Train"}; '
+            '{"op":"duplicate_group","target":"Train","mode":"parallel","copies":2}. '
             f'Example: {{"op":"set_value","target":"{unit_tag}","property":"concentration_factor",'
             '"value":{"value":20,"unit":"dimensionless"}}. '
             "A Photobioreactor (T1) needs a pinned model card (set_unit_model, confirm tier); the agent never edits or "
@@ -401,7 +414,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             pbr_rows=pbr_rows, reaction_rows=reaction_rows, run_summary=run_summary,
             selected_context=selected_context, limit_summary=limit_summary, tail=tail)
         bounded_text = text
-        actions = ["set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete", "set_quantity_limits"]
+        actions = ["set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete", "group_units", "ungroup_units", "duplicate_group", "set_quantity_limits"]
         limits = [f"One typed reaction per reactor; {kinetics_explanation()}", "DWSIM Run is operator-only"]
         payload = {
             "surface": "process",
@@ -2315,6 +2328,59 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
             changes.append(
                 ChangeLine(label=f"{target['tag']} — delete {target['type']}", before="present", after="deleted")
             )
+        elif action.op == "group_units":
+            member_ids = [_target(document, tag, "unit")["id"] for tag in action.members]
+            entry_id = _target(document, action.entry_unit, "unit")["id"]
+            exit_id = _target(document, action.exit_unit, "unit")["id"]
+            ops.append(
+                DraftGroupUnits(
+                    op="group_units",
+                    name=action.name,
+                    members=member_ids,
+                    entry=GroupPort(unit=entry_id, port=action.entry_port, kind=action.entry_kind),
+                    exit=GroupPort(unit=exit_id, port=action.exit_port, kind=action.exit_kind),
+                    collapsed=action.collapsed,
+                )
+            )
+            changes.append(ChangeLine(label=f"Group {action.name}", after=f"{len(member_ids)} units"))
+        elif action.op == "ungroup_units":
+            groups = document.get("groups") or {}
+            match = next(
+                ((gid, grp) for gid, grp in groups.items() if gid == action.group or grp["name"] == action.group),
+                None,
+            )
+            if match is None:
+                raise ValueError(f"Group {action.group!r} was not found.")
+            gid, grp = match
+            ops.append(DraftUngroupUnits(op="ungroup_units", group_id=gid))
+            changes.append(ChangeLine(label=f"Group {grp['name']}", before="grouped", after="ungrouped"))
+        elif action.op == "duplicate_group":
+            groups = document.get("groups") or {}
+            match = next(
+                ((gid, grp) for gid, grp in groups.items() if gid == action.target or grp["name"] == action.target),
+                None,
+            )
+            if match is not None:
+                gid, _grp = match
+                ops.append(
+                    DraftDuplicateGroup(
+                        op="duplicate_group",
+                        source_group_id=gid,
+                        mode=action.mode,
+                        copies=action.copies,
+                    )
+                )
+            else:
+                target = _target(document, action.target, "unit")
+                ops.append(
+                    DraftDuplicateGroup(
+                        op="duplicate_group",
+                        source_unit_id=target["id"],
+                        mode=action.mode,
+                        copies=action.copies,
+                    )
+                )
+            changes.append(ChangeLine(label=f"Duplicate {action.target}", after=f"{action.copies}x {action.mode}"))
     for stream_id, culture in culture_updates.items():
         if "biomass" not in culture or "salinity" not in culture:
             raise ValueError("Creating or keeping a culture section requires biomass and salinity in the same action request.")
