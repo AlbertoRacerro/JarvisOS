@@ -38,6 +38,7 @@ import { libraryLabel } from "../components/design/libraryLabel";
 import DesignOpticsPanel from "./DesignOpticsPanel";
 import DesignDynamicPanel from "./DesignDynamicPanel";
 import DesignMotionPanel from "./DesignMotionPanel";
+import DesignEconomicsPanel from "./DesignEconomicsPanel";
 import { listBenchRuns, type BenchRunRow } from "../api/benchRuns";
 import { buildVariantStageSummary, isTubularUnit } from "../components/design/physicsHandoff";
 import DesignSplitter, { clampDesignWidth, type DesignPanelBounds } from "../components/design/DesignSplitter";
@@ -57,7 +58,7 @@ function readWidths(): { left: number; right: number } {
 }
 const STAGE_TARGET: Record<Stage, DesignTargetId> = {
   Plant: "design.stage.plant", Dynamic: "design.stage.dynamic", CAD: "design.stage.cad", "Motion/Mechanics": "design.stage.mechanics",
-  CFD: "design.stage.cfd", Optics: "design.stage.optics", "Reduced model": "design.stage.reduced-model"
+  CFD: "design.stage.cfd", Optics: "design.stage.optics", "Reduced model": "design.stage.reduced-model", Costi: "design.stage.costs"
 };
 const ATTACH_MODEL: DesignTargetId = "design.node.attach-model";
 const EnvironmentPanel = lazy(() => import("../stages/EnvironmentPanel"));
@@ -405,6 +406,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const opticsMode = stage === "Optics";
   const dynamicMode = stage === "Dynamic";
   const motionMode = stage === "Motion/Mechanics";
+  const costsMode = stage === "Costi";
   // The older surfaces read the app workspace, which is this project's first version's data context.
   const firstVersion = active?.id === projectId;
   const c1Example = workspaces.find((item) => item.slug === C1_EXAMPLE_SLUG);
@@ -447,6 +449,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     : stage === "Dynamic" ? "Dynamic works with this version's Process drafts. Choose a draft in this stage to inspect its dynamic setup."
     : stage === "Optics" ? "Optics shows available Process-unit optics inputs and runs for this version. Check the panel below for availability."
     : stage === "Motion/Mechanics" ? "Motion/Mechanics evaluates wave-induced motion and quasi-static mooring tension for the floating structure."
+    : stage === "Costi" ? "Costi edits this version's CAPEX, OPEX and economic assumptions, runs dry-run TEA previews, and shows cost hotspots and missing items."
     : !currentComponent ? stage === "CAD" ? "Select a component in the model tree, or open a unit from Plant, to inspect or attach geometry."
       : stage === "CFD" ? "Select a component in the model tree, or open a unit from Plant, to inspect its CFD runs. Selection does not imply a result exists."
       : "Select a component in the model tree, or open a unit from Plant, to inspect its reduced models."
@@ -557,6 +560,8 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     </div> : motionMode ? <div className="design-project__body design-project__body--plant">
       {leftPane}
       {active ? <DesignMotionPanel workspaceId={active.data_workspace_id} selectedComponent={selected} /> : <p>Loading the active version…</p>}
+    </div> : costsMode ? <div className="design-project__body design-project__body--plant">
+      {active ? <DesignEconomicsPanel key={active.id} workspaceId={active.data_workspace_id} components={components} /> : <p>Loading the active version…</p>}
     </div> : plantMode ? <div className="design-project__body design-project__body--plant">
       <section className="design-project__panel design-project__main" aria-label="Plant" {...designTarget("design.panel.plant")}>
         <h2>Plant</h2>
