@@ -50,3 +50,21 @@ class CardCreate(BioModelRequest):
 
 class EvaluationInput(BioModelRequest):
     operating_point: dict[str, Any]
+
+
+class RevisionPinAction(BioModelRequest):
+    expected_revision: str = Field(min_length=1)
+    expected_digest: str = Field(min_length=64, max_length=64)
+
+
+class QuantityLimitSetPayload(BioModelRequest):
+    expected_revision: str = Field(min_length=1)
+    expected_digest: str = Field(min_length=64, max_length=64)
+    min: float | None = None
+    max: float | None = None
+    inclusive_min: bool = True
+    inclusive_max: bool = True
+    unit: str = Field(min_length=1, max_length=128)
+    source: str | None = Field(default=None, max_length=500)
+    basis_ref: dict[str, Any] | None = None
+    conditions: str = Field(default="", max_length=1000)

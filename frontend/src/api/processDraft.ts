@@ -12,6 +12,9 @@ export type DraftQuantity = { value: number; unit: string; source?: QuantitySour
 export type StoredQuantity = DraftQuantity & { si: number };
 export type Endpoint = { unit: string; port: number };
 export type RoutePoint = { x: number; y: number };
+import type { LimitCheckRead, QuantityLimit } from "./bioModels";
+export type { LimitCheckRead, QuantityLimit };
+
 export type OptionValue = string | number | boolean;
 export type DraftObject = {
   id: string;
@@ -43,6 +46,7 @@ export type DraftObject = {
   };
   // Layout-only orthogonal route waypoints; never materialized, never stale results.
   route?: RoutePoint[];
+  limits?: Record<string, QuantityLimit>;
   flip_x?: boolean;
   flip_y?: boolean;
   // Spec 190: a placed StudioUnit pins a published version (`model` holds StudioPin) and embeds the verified contract.
@@ -227,6 +231,7 @@ export type ResultsView = {
   kpis: Kpi[];
   studio_units?: Record<string, StudioRunProvenance>;
   balance_closure?: BalanceClosureReport;
+  limit_checks?: LimitCheckRead[];
   profiles: FlowsheetSegmentProfiles;
 };
 export type DraftProjection = {

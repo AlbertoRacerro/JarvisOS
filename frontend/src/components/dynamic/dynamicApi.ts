@@ -1,5 +1,5 @@
 import { StudioApiError, request } from "../../api/studio";
-import { DraftApiError } from "../../api/processDraft";
+import { DraftApiError, type LimitCheckRead } from "../../api/processDraft";
 import { listProcedureLinks, listProcedureRuns, type ProcedureLink } from "../../api/studioProcedure";
 import { collectSeries, type ChannelNoise, type DiscriminateResult, type DynRun, type HypothesisRun, type LinkInfo, type Manifest, type MeasuredRow, type ResidualResult, type SeriesData, type SeriesFetch } from "./dynamicLogic";
 
@@ -78,6 +78,13 @@ export const getLimitingFactors = (ws: string, draftId: string, jobId: string, m
   const params = new URLSearchParams({ max_points: String(maxPoints) });
   return request<LimitingFactorResult>(`${base(ws, draftId)}/runs/${encodeURIComponent(jobId)}/limiting-factors?${params}`);
 };
+export type DynamicLimitChecksResult = {
+  job_id: string;
+  checks: LimitCheckRead[];
+  summary: { within: number; exceeded: number; missing: number; not_evaluated: number };
+};
+export const getDynamicLimitChecks = (ws: string, draftId: string, jobId: string) =>
+  request<DynamicLimitChecksResult>(`${base(ws, draftId)}/runs/${encodeURIComponent(jobId)}/limit-checks`);
 export const seriesFetcher = (ws: string, draftId: string, jobId: string): SeriesFetch => (query) => getDynamicSeries(ws, draftId, jobId, query);
 export const exportRunRows = (ws: string, draftId: string, jobId: string, channels: string[]) => collectSeries(seriesFetcher(ws, draftId, jobId), channels);
 export const listEnvProfiles = (ws: string) => request<EnvProfile[]>(`/workspaces/${encodeURIComponent(ws)}/environment/profiles`);

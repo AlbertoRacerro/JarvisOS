@@ -17,6 +17,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .quantity_limits import QuantityLimitInput
+
 COMPILER_VERSION = "162.1"
 MAX_OBJECTS = 60
 ID_PATTERN = r"^[a-z][a-z0-9_-]{0,39}$"
@@ -815,8 +817,16 @@ class DuplicateGroup(_Op):
     copies: int
 
 
+class SetQuantityLimits(_Op):
+    """Set or remove optional quantity limits on a unit or stream (spec 471)."""
+
+    op: Literal["set_quantity_limits"]
+    object_id: str = Field(pattern=ID_PATTERN)
+    limits: dict[str, QuantityLimitInput | None] = Field(min_length=1, max_length=32)
+
+
 DraftOp = Annotated[
-    AddUnit | UpdateStudioUnit | AddStream | Delete | Move | Rename | Connect | Disconnect | SetRoute | SetOrientation | SetStreamSpec | SetStreamCulture | SetUnitParams | SetUnitModel | SetUnitHydraulics | SetReactions | SetReactorReaction | SetThermo | SetSchedule | DeleteSchedule | SetController | DeleteController | SetScenario | DeleteScenario | SetSolver | SetScanSettings | GroupUnits | UngroupUnits | ToggleGroupCollapsed | DuplicateGroup,
+    AddUnit | UpdateStudioUnit | AddStream | Delete | Move | Rename | Connect | Disconnect | SetRoute | SetOrientation | SetStreamSpec | SetStreamCulture | SetUnitParams | SetUnitModel | SetUnitHydraulics | SetReactions | SetReactorReaction | SetThermo | SetSchedule | DeleteSchedule | SetController | DeleteController | SetScenario | DeleteScenario | SetSolver | SetScanSettings | GroupUnits | UngroupUnits | ToggleGroupCollapsed | DuplicateGroup | SetQuantityLimits,
     Field(discriminator="op"),
 ]
 
