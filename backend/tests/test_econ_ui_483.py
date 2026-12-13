@@ -123,7 +123,8 @@ def test_assistant_write_provenance_undo_and_user_put_clears_undo(
         surface="none", route_id="none", workspace_id=project_id,
         summary="none", text="none", digest="sha256:" + "0" * 64,
     )
-    _install_surface_grants(worker, project_id, "thread-undo", SurfaceRef(route_id="none"), brief)
+    _install_surface_grants(worker, project_id, "thread-undo", SurfaceRef(route_id="none"), brief,
+                            question="check costs and CAPEX")
     act_grant = next(g for g in worker.live_grants.values() if g.capability_id == "jarvis.economics_act")
 
     # 1. Assistant write starting from empty (no model.json) -> undo deletes model.json
@@ -279,7 +280,8 @@ def test_hermes_economics_read_and_act_all_ops_against_active_version(
         surface="none", route_id="none", workspace_id=project_id,
         summary="none", text="none", digest="sha256:" + "0" * 64,
     )
-    _install_surface_grants(worker, project_id, "thread-ops", SurfaceRef(route_id="none"), brief)
+    _install_surface_grants(worker, project_id, "thread-ops", SurfaceRef(route_id="none"), brief,
+                            question="check costs and CAPEX")
     read_grant = next(g for g in worker.live_grants.values() if g.capability_id == "jarvis.economics_read")
     act_grant = next(g for g in worker.live_grants.values() if g.capability_id == "jarvis.economics_act")
 
@@ -436,9 +438,15 @@ def test_surface_grants_and_turn_tools_economics_precedence() -> None:
             text="t",
             digest="sha256:" + "0" * 64,
         )
-        _install_surface_grants(worker, "ws-1", "t-1", SurfaceRef(route_id=brief.route_id), brief)
+        _install_surface_grants(worker, "ws-1", "t-1", SurfaceRef(route_id=brief.route_id), brief,
+                                question="check costs and CAPEX")
         caps = {g.capability_id for g in worker.live_grants.values()}
         assert {"jarvis.calc_run", "jarvis.economics_read", "jarvis.economics_act"} <= caps
+
+        if surface == "none":
+            worker.live_grants.clear()
+            _install_surface_grants(worker, "ws-1", "t-1", SurfaceRef(route_id=brief.route_id), brief, question="")
+            assert {g.capability_id for g in worker.live_grants.values()} == {"jarvis.calc_run"}
 
         for prompt in (
             "What is the CAPEX and OPEX?",

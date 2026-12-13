@@ -670,7 +670,7 @@ def _run_work_turn(
     grant_text = _install_hermes_retrieval_grant(worker, payload, workspace_id, thread_id,
                                                  compact=True) or ""
     surface_text = _install_surface_grants(worker, workspace_id, thread_id,
-                                           payload.surface_context, surface_brief, compact=True)
+                                           payload.surface_context, surface_brief, compact=True, question=prompt)
     grant_text = "\n".join(part for part in (grant_text, surface_text) if part)
     # Spec 344 review: jarvis:agent-grant first, then jarvis:system-envelope, then the rest
     # so HermesSupervisor.turn's 16-block slicing and 12,000 char prompt cap never drop grant IDs.
@@ -979,8 +979,22 @@ def _install_hermes_retrieval_grant(
     return text
 
 
+_ECONOMICS_KEYWORDS = frozenset({
+    "cost", "costs", "costo", "costi", "capex", "opex", "tea", "economics", "economico",
+    "budget", "hotspot", "hotspots", "depreciation", "ammortamento", "price", "prices", "prezzo", "prezzi",
+})
+
+
+def _has_economics_keywords(question: Any) -> bool:
+    if not isinstance(question, str):
+        return False
+    words = set(re.findall(r"[a-z]+", question.lower()))
+    return bool(words & _ECONOMICS_KEYWORDS)
+
+
 def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_id: str,
-                            surface_ref: Any, brief: Any, *, compact: bool = False) -> str:
+                            surface_ref: Any, brief: Any, *, compact: bool = False,
+                            question: str = "") -> str:
     """Issue the calculation grant plus the tools matching this interaction's owner-derived surface."""
     from datetime import UTC, datetime
 
@@ -994,23 +1008,30 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
         issued_at=now, expires_at=now + lifetime,
     )
-    econ_read_grant_id = str(uuid4())
-    worker.live_grants[econ_read_grant_id] = CapabilityGrantRef(
-        grant_id=econ_read_grant_id, capability_id="jarvis.economics_read", issuer="jarvis_policy",
-        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
-        issued_at=now, expires_at=now + lifetime,
+    calc_line = f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}."
+    include_economics = (
+        _has_economics_keywords(question)
+        or getattr(brief, "surface", None) == "economics"
+        or getattr(surface_ref, "route_id", None) in {"design-costs", "design-economics"}
     )
-    econ_act_grant_id = str(uuid4())
-    worker.live_grants[econ_act_grant_id] = CapabilityGrantRef(
-        grant_id=econ_act_grant_id, capability_id="jarvis.economics_act", issuer="jarvis_policy",
-        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
-        issued_at=now, expires_at=now + lifetime,
-    )
-    calc_line = (
-        f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}. "
-        f"mcp__jarvis__jarvis_economics_read grant_id={econ_read_grant_id}; "
-        f"mcp__jarvis__jarvis_economics_act grant_id={econ_act_grant_id}."
-    )
+    if include_economics:
+        econ_read_grant_id = str(uuid4())
+        worker.live_grants[econ_read_grant_id] = CapabilityGrantRef(
+            grant_id=econ_read_grant_id, capability_id="jarvis.economics_read", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        econ_act_grant_id = str(uuid4())
+        worker.live_grants[econ_act_grant_id] = CapabilityGrantRef(
+            grant_id=econ_act_grant_id, capability_id="jarvis.economics_act", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        calc_line = (
+            f"{calc_line} "
+            f"mcp__jarvis__jarvis_economics_read grant_id={econ_read_grant_id}; "
+            f"mcp__jarvis__jarvis_economics_act grant_id={econ_act_grant_id}."
+        )
     if brief.surface not in {"process", "bluecad", "studio", "versions"}:
         return calc_line
     prefix = brief.surface
@@ -1165,10 +1186,7 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
     prefix = "mcp__jarvis__jarvis_"
     names = ["python"]
     words = set(re.findall(r"[a-z]+", question.lower()))
-    economics = bool(words & {
-        "cost", "costs", "costo", "costi", "capex", "opex", "tea", "economics", "economico",
-        "budget", "hotspot", "hotspots", "depreciation", "ammortamento", "price", "prices", "prezzo", "prezzi",
-    })
+    economics = _has_economics_keywords(question)
     local_scope = words & {"local", "saved", "project", "workspace", "our", "my"}
     record_terms = words & {
         "record", "records", "entry", "entries", "document", "documents",
