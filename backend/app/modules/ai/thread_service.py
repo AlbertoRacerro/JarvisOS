@@ -952,7 +952,8 @@ def _install_hermes_retrieval_grant(
         "blocker", "blockers", "blocco", "blocchi",
         "coverage", "copertura", "measurement", "measurements", "misura", "misure",
     }
-    prompt_text = payload.prompt if isinstance(payload.prompt, str) else ""
+    raw_prompt = getattr(payload, "prompt", None)
+    prompt_text = raw_prompt if isinstance(raw_prompt, str) else ""
     has_blocker_kw = bool(set(re.findall(r"[a-z]+", prompt_text.lower())) & blocker_words)
     blocker_grant_clause = ""
     if has_blocker_kw:
