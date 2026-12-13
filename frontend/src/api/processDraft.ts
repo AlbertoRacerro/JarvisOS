@@ -241,6 +241,8 @@ export type DraftProjection = {
   solver?: Record<string, unknown> | null;
   /** Spec 173: stored typed scenarios, schedules and controllers; absent when the draft has none. Editing goes through patchDraft ops only. */
   dynamic?: { scenarios: Record<string, Record<string, unknown>>; schedules: Record<string, Record<string, unknown>>; controllers: Record<string, Record<string, unknown>> };
+  /** Spec 475: named unit groups; absent when the draft has none. */
+  groups?: Record<string, DraftGroup>;
   objects: DraftObject[];
   reactions?: Record<string, DraftReaction>;
   kinetics_scripts?: Record<string, KineticsScript>;
@@ -458,6 +460,33 @@ export type SetScanSettingsOp = {
   op: "set_scan_settings";
   unit?: string;
   values: Partial<Record<ScanSettingKey, { value: number; unit: string } | null>>;
+};
+// Spec 475: group into node and duplicate in series or parallel.
+export type GroupPort = { unit: string; port: number; kind: "material" | "energy" };
+export type DraftGroup = {
+  id: string;
+  name: string;
+  members: string[];
+  entry: GroupPort;
+  exit: GroupPort;
+  collapsed: boolean;
+};
+export type GroupUnitsOp = {
+  op: "group_units";
+  name: string;
+  members: string[];
+  entry: GroupPort;
+  exit: GroupPort;
+  collapsed?: boolean;
+};
+export type UngroupUnitsOp = { op: "ungroup_units"; group_id: string };
+export type ToggleGroupCollapsedOp = { op: "toggle_group_collapsed"; group_id: string; collapsed: boolean };
+export type DuplicateGroupOp = {
+  op: "duplicate_group";
+  source_group_id?: string | null;
+  source_unit_id?: string | null;
+  mode: "series" | "parallel";
+  copies: number;
 };
 
 export class DraftApiError extends Error {

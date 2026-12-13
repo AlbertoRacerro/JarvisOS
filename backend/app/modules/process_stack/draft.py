@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from app.core.paths import build_paths
 from app.modules.engineering.refs import Quantity
 from app.modules.process_stack import culture as culture_engine
+from app.modules.process_stack import groups as group_ops
 from app.modules.process_stack import kinetics, pbr_validation, studio_unit
 from app.modules.process_stack._common import EvaluationRefusal, magnitude
 from app.modules.process_stack.draft_models import (
@@ -50,6 +51,8 @@ from app.modules.process_stack.draft_models import (
     DeleteSchedule,
     Disconnect,
     DraftQuantity,
+    DuplicateGroup,
+    GroupUnits,
     Move,
     ParamSpec,
     ProposalRequest,
@@ -69,6 +72,8 @@ from app.modules.process_stack.draft_models import (
     SetUnitHydraulics,
     SetUnitModel,
     SetUnitParams,
+    ToggleGroupCollapsed,
+    UngroupUnits,
     UnitSpec,
     UpdateStudioUnit,
     pbr_temperature_invalid,
@@ -439,6 +444,7 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
                     if stream["kind"] == "stream" and (stream.get(end) or {}).get("unit") == op.id:
                         stream[end] = None
             _drop_scan_scope(document, op.id)
+            group_ops.cleanup_groups_on_unit_delete(document, op.id)
     elif isinstance(op, Move):
         item = _object(document, op.id)
         item["x"], item["y"] = op.x, op.y
@@ -463,6 +469,7 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
         if occupant is not None and occupant["id"] != op.stream:
             raise DraftError("port_occupied", f"{unit['tag']} {ports[op.port]} is already connected to "
                              f"{occupant['tag']}", field="port")
+        group_ops.check_connect_boundary(document, stream, op.end, op.unit, op.port)
         stream[op.end] = {"unit": op.unit, "port": op.port}
         if op.end == "source":
             # A stream with a source is computed by DWSIM; a feed specification would not be materialized.
@@ -720,6 +727,14 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
             document["solver"] = copy.deepcopy(op.solver)
     elif isinstance(op, SetScanSettings):
         _set_scan_settings(document, op)
+    elif isinstance(op, GroupUnits):
+        group_ops.group_units(document, op)
+    elif isinstance(op, UngroupUnits):
+        group_ops.ungroup_units(document, op)
+    elif isinstance(op, ToggleGroupCollapsed):
+        group_ops.toggle_group_collapsed(document, op)
+    elif isinstance(op, DuplicateGroup):
+        group_ops.duplicate_group(document, op)
     else:  # pragma: no cover - the discriminated union is closed
         raise DraftError("op_unsupported", "Unsupported draft operation")
 
@@ -1143,8 +1158,9 @@ def _digest(document: dict[str, Any]) -> str:
 
 def _content_projection(document: dict[str, Any]) -> dict[str, Any]:
     value = copy.deepcopy(document)
-    # Scan settings are assumptions of the read-only limiting scan (spec 473); they never make a run stale.
+    # Scan settings and visual group records never make a converged run stale (specs 473, 475).
     value.pop("scan_settings", None)
+    value.pop("groups", None)
     for key in ("schedules", "controllers", "scenarios"):
         value.setdefault(key, {})
     for item in value.get("objects", {}).values():
@@ -1399,7 +1415,10 @@ def _attempt(run: dict[str, Any] | None) -> dict[str, Any] | None:
             "outcome": _outcome(run)}
 
 
-LAYOUT_OPS = frozenset({"move", "set_route", "set_orientation"})
+LAYOUT_OPS = frozenset({
+    "move", "set_route", "set_orientation",
+    "group_units", "ungroup_units", "toggle_group_collapsed",
+})
 _PATH_TEXT = re.compile(r"(?<![\w.])(?:[A-Za-z]:\\|/)[^\s'\"]*[/\\][^\s'\"]*")
 
 
@@ -1609,6 +1628,7 @@ def projection(workspace_id: str, draft_id: str) -> dict[str, Any]:
                       or proposal["state"] == "stale"],
         **({"pbr_feed_basis": feed_basis} if feed_basis else {}),
         **({"solver": copy.deepcopy(document["solver"])} if document.get("solver") is not None else {}),
+        **({"groups": copy.deepcopy(document["groups"])} if document.get("groups") else {}),
         **({"dynamic": dynamic} if (dynamic := dynamic_content(document)) else {}),
     }
 
@@ -1829,8 +1849,28 @@ def agent_view(workspace_id: str, draft_id: str | None) -> dict[str, Any]:
             solved_doc = load_revision(draft_dir(workspace_id, view["draft_id"]), solved_run["draft_revision"])["document"]
         except DraftError:
             solved_doc = None
+    id_to_tag = {item["id"]: item["tag"] for item in view["objects"]}
+    groups_summary = {
+        gid: {
+            "id": gid,
+            "name": grp["name"],
+            "members": [id_to_tag.get(uid, uid) for uid in grp["members"]],
+            "entry": {
+                "unit": id_to_tag.get(grp["entry"]["unit"], grp["entry"]["unit"]),
+                "port": grp["entry"]["port"],
+                "kind": grp["entry"]["kind"],
+            },
+            "exit": {
+                "unit": id_to_tag.get(grp["exit"]["unit"], grp["exit"]["unit"]),
+                "port": grp["exit"]["port"],
+                "kind": grp["exit"]["kind"],
+            },
+            "collapsed": bool(grp.get("collapsed", False)),
+        }
+        for gid, grp in (view.get("groups") or {}).items()
+    }
     return {"draft_id": view["draft_id"], "revision": view["revision"], "compounds": view["compounds"],
-            "property_package": view["property_package"], "objects": objects,
+            "property_package": view["property_package"], "objects": objects, "groups": groups_summary,
             "guidance": ("blockers stop Run; warnings mean DWSIM can run but the result may lack physical "
                          "meaning; dwsim lists what DWSIM itself reported on the last attempt"),
             "blockers": blockers[:20], "warnings": warnings[:20],

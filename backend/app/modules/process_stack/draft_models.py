@@ -772,8 +772,51 @@ class SetSolver(_Op):
     solver: dict[str, Any] | None
 
 
+class GroupPort(BaseModel):
+    model_config = {"extra": "forbid"}
+    unit: str = Field(pattern=ID_PATTERN)
+    port: int = Field(ge=0, le=7)
+    kind: Literal["material", "energy"] = "material"
+
+
+class GroupUnits(_Op):
+    """Group a disjoint set of units into a named node (spec 475)."""
+
+    op: Literal["group_units"]
+    name: str = Field(min_length=1, max_length=60)
+    members: list[str] = Field(min_length=1, max_length=12)
+    entry: GroupPort
+    exit: GroupPort
+    collapsed: bool = False
+
+
+class UngroupUnits(_Op):
+    """Remove a group record while leaving all member units and streams intact (spec 475)."""
+
+    op: Literal["ungroup_units"]
+    group_id: str = Field(pattern=ID_PATTERN)
+
+
+class ToggleGroupCollapsed(_Op):
+    """Update the visual collapsed flag of a group (spec 475)."""
+
+    op: Literal["toggle_group_collapsed"]
+    group_id: str = Field(pattern=ID_PATTERN)
+    collapsed: bool
+
+
+class DuplicateGroup(_Op):
+    """Duplicate a group or single-port unit in series or parallel (spec 475)."""
+
+    op: Literal["duplicate_group"]
+    source_group_id: str | None = Field(default=None, pattern=ID_PATTERN)
+    source_unit_id: str | None = Field(default=None, pattern=ID_PATTERN)
+    mode: Literal["series", "parallel"]
+    copies: int
+
+
 DraftOp = Annotated[
-    AddUnit | UpdateStudioUnit | AddStream | Delete | Move | Rename | Connect | Disconnect | SetRoute | SetOrientation | SetStreamSpec | SetStreamCulture | SetUnitParams | SetUnitModel | SetUnitHydraulics | SetReactions | SetReactorReaction | SetThermo | SetSchedule | DeleteSchedule | SetController | DeleteController | SetScenario | DeleteScenario | SetSolver | SetScanSettings,
+    AddUnit | UpdateStudioUnit | AddStream | Delete | Move | Rename | Connect | Disconnect | SetRoute | SetOrientation | SetStreamSpec | SetStreamCulture | SetUnitParams | SetUnitModel | SetUnitHydraulics | SetReactions | SetReactorReaction | SetThermo | SetSchedule | DeleteSchedule | SetController | DeleteController | SetScenario | DeleteScenario | SetSolver | SetScanSettings | GroupUnits | UngroupUnits | ToggleGroupCollapsed | DuplicateGroup,
     Field(discriminator="op"),
 ]
 
