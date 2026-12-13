@@ -24,7 +24,7 @@ export type SurfaceBrief = {
   digest: string;
 };
 
-export type ActionOrigin = { kind: "local" | "relay"; thread_id: string; interaction_id?: string | null; relay_run_id?: string | null; model?: string | null };
+export type ActionOrigin = { kind: "local" | "relay"; thread_id: string; interaction_id?: string | null; relay_run_id?: string | null; model?: string | null; ai_job_id?: string | null };
 export type ChangeLine = { label: string; before: string | null; after: string | null };
 export type CadSketchPartSummary = {
   part_id: string;
@@ -46,7 +46,7 @@ export type CadSketchOutcome = {
 export type ActionOutcome = {
   action_id: string;
   workspace_id: string;
-  surface: "process" | "bluecad" | "studio" | "versions";
+  surface: "process" | "bluecad" | "studio" | "versions" | "environment" | "development" | "decisions";
   state: "applied" | "proposed" | "refused" | "stale" | "dismissed" | "undone";
   tier: "immediate" | "confirm" | "none";
   summary: string;

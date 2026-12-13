@@ -202,9 +202,16 @@ export type Decision = {
   decision_text: string;
   rationale?: string | null;
   status: string;
+  origin?: "user" | "assistant";
+  source_ai_job_id?: string | null;
+  basis_lifecycle_state?: "active" | "retired";
   case_verdict_id?: string | null;
   horizon?: "prototype" | "pilot" | "plant" | "long_term" | null;
   scope_note?: string | null;
+  ledger_state?: "working" | "discarded" | "parked" | "superseded" | null;
+  ledger_reason?: string | null;
+  reopen_condition?: string | null;
+  superseded_by_decision_id?: string | null;
 };
 
 export function initializeSystem(): Promise<unknown> {

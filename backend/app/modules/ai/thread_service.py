@@ -1000,6 +1000,10 @@ _ECONOMICS_KEYWORDS = frozenset({
     "cost", "costs", "costo", "costi", "capex", "opex", "tea", "economics", "economico",
     "budget", "hotspot", "hotspots", "depreciation", "ammortamento", "price", "prices", "prezzo", "prezzi",
 })
+_RECORDS_KEYWORDS = frozenset({
+    "roadmap", "reminder", "reminders", "promemoria", "ricordami", "calendar", "calendario",
+    "decision", "decisions", "decisione", "decisioni", "parked", "discarded", "superseded",
+})
 
 
 def _has_economics_keywords(question: Any) -> bool:
@@ -1025,7 +1029,6 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
         issued_at=now, expires_at=now + lifetime,
     )
-    calc_line = f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}."
     cad_draft_grant_id = str(uuid4())
     worker.live_grants[cad_draft_grant_id] = CapabilityGrantRef(
         grant_id=cad_draft_grant_id,
@@ -1036,10 +1039,24 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         issued_at=now,
         expires_at=now + lifetime,
     )
+    records_read_grant_id = str(uuid4())
+    worker.live_grants[records_read_grant_id] = CapabilityGrantRef(
+        grant_id=records_read_grant_id, capability_id="jarvis.records_read", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        issued_at=now, expires_at=now + lifetime,
+    )
+    records_act_grant_id = str(uuid4())
+    worker.live_grants[records_act_grant_id] = CapabilityGrantRef(
+        grant_id=records_act_grant_id, capability_id="jarvis.records_act", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        issued_at=now, expires_at=now + lifetime,
+    )
     calc_line = (
-        f"{calc_line} "
+        f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}. "
         f"mcp__jarvis__jarvis_cad_draft_read grant_id={cad_draft_grant_id}; "
-        f"mcp__jarvis__jarvis_cad_draft grant_id={cad_draft_grant_id}."
+        f"mcp__jarvis__jarvis_cad_draft grant_id={cad_draft_grant_id}; "
+        f"mcp__jarvis__jarvis_records_read grant_id={records_read_grant_id}; "
+        f"mcp__jarvis__jarvis_records_act grant_id={records_act_grant_id}."
     )
     include_economics = (
         _has_economics_keywords(question)
@@ -1218,15 +1235,19 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
     prefix = "mcp__jarvis__jarvis_"
     names = ["python"]
     words = set(re.findall(r"[a-z]+", question.lower()))
+    explicit_retrieval = bool(
+        re.search(r"\bsecond[ -]brain\b", question.lower())
+        or words & {"retrieval", "retrieve", "memory", "memories"}
+    )
+    records_match = not explicit_retrieval and bool(words & _RECORDS_KEYWORDS)
     economics = _has_economics_keywords(question)
     local_scope = words & {"local", "saved", "project", "workspace", "our", "my"}
     record_terms = words & {
         "record", "records", "entry", "entries", "document", "documents",
         "literature", "paper", "papers", "study", "studies", "decision", "decisions",
     }
-    retrieval = not economics and bool(
-        re.search(r"\bsecond[ -]brain\b", question.lower())
-        or words & {"retrieval", "retrieve", "memory", "memories"}
+    retrieval = not economics and not records_match and bool(
+        explicit_retrieval
         or (words & {"project", "workspace"} and words & {"record", "records", "document", "documents"})
         or (local_scope and record_terms)
     )
@@ -1235,6 +1256,8 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
     # A search result needs its page reader in the same model-visible turn.
     names.extend(["web_search", "browser_page_read"])
     specialized: list[str] = []
+    if records_match:
+        specialized.extend(["records_read", "records_act"])
     if economics:
         specialized.extend(["economics_read", "economics_act"])
     if words & {"patent", "patents", "prior", "claims", "invention"}:
@@ -1245,7 +1268,10 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
         specialized.extend(["paper_search", "paper_pdf_read"])
     if words & {"blocker", "blockers", "blocco", "blocchi", "coverage", "copertura", "measurement", "measurements", "misura", "misure"}:
         specialized.append("blocker_coverage_act")
-    if retrieval:
+    if records_match:
+        names.extend(specialized)
+        names.extend(["knowledge_read", "turn_plan"])
+    elif retrieval:
         names.extend(["retrieval_query", "knowledge_read"])
     elif specialized:
         names.extend(specialized)
@@ -1774,6 +1800,8 @@ _TOOL_ACTIVITY = {
     "jarvis_versions_act": "Updating KPI preferences…",
     "jarvis_economics_read": "Reading economics model…",
     "jarvis_economics_act": "Updating economics model…",
+    "jarvis_records_read": "Reading roadmap, reminders & decisions…",
+    "jarvis_records_act": "Writing record…",
     "jarvis_blocker_coverage_act": "Updating blocker coverage…",
     "jarvis_environment_fetch": "Fetching weather data…",
     "jarvis_retrieval_query": "Searching knowledge…",

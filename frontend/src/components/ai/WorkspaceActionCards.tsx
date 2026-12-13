@@ -138,8 +138,16 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
       const cardReason = (action.state === "refused" || action.state === "stale") && action.reason
         ? action.reason
         : cardErrors[action.action_id] ?? null;
+      const assistantWritten = (action.surface === "development" || action.surface === "decisions")
+        && action.tier === "immediate"
+        && action.state !== "refused"
+        && action.state !== "stale";
       return <section className={`jarvis-action-card jarvis-action-card--${presentation.tone}`} key={action.action_id} aria-label={`${presentation.label} workspace action`}>
-        <header><strong>{presentation.label}</strong><span>{actionOriginLabel(action.origin)}</span></header>
+        <header>
+          <strong>{presentation.label}</strong>
+          {assistantWritten && <span className="jarvis-assistant-badge">scritto dall&apos;assistente</span>}
+          <span>{actionOriginLabel(action.origin)}</span>
+        </header>
         <p>{actionSummaryText(action)}</p>
         {studioProposal(action)}
         {action.sketch && <CadSketchCard action={action} />}

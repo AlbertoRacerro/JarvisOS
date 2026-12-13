@@ -462,6 +462,9 @@ _ECONOMICS_READ_TOOL = {
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
             "include_components": {"type": "boolean"},
+            "op": {"type": "string", "enum": ["get", "compare_versions"]},
+            "base_version_id": {"type": "string"},
+            "target_version_id": {"type": "string"},
         },
         "required": ["grant_id"],
         "additionalProperties": False,
@@ -484,12 +487,14 @@ _ECONOMICS_ACT_TOOL = {
                     "upsert_opex_item",
                     "remove_opex_item",
                     "replace_model",
+                    "set_production_drivers",
                 ],
             },
             "assumptions": {"type": "object"},
             "item": {"type": "object"},
             "item_id": {"type": "string", "maxLength": 128},
             "model": {"type": "object"},
+            "production_drivers": {"type": "object"},
         },
         "required": ["grant_id", "op"],
         "additionalProperties": False,
@@ -810,10 +815,128 @@ _BLOCKER_COVERAGE_ACT_TOOL = {
         "additionalProperties": False,
     },
 }
+_RECORDS_READ_TOOL = {
+    "name": "jarvis_records_read",
+    "description": "Read open roadmap items, upcoming reminders (next 30 days), and active project decisions with ledger state.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"grant_id": {"type": "string", "maxLength": 128}},
+        "required": ["grant_id"],
+        "additionalProperties": False,
+    },
+}
+_RECORDS_ACT_TOOL = {
+    "name": "jarvis_records_act",
+    "description": (
+        "Write roadmap items, dated reminders, or project decisions immediately with Undo. "
+        "Submit one owner per call: development (add_roadmap_item, add_reminder) or decisions (record_decision, set_decision_state)."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "actions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "add_roadmap_item"},
+                                "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                                "item_type": {
+                                    "type": "string",
+                                    "enum": [
+                                        "Task",
+                                        "Work package",
+                                        "Milestone",
+                                        "Investigation",
+                                        "Validation",
+                                        "Decision",
+                                        "Procurement",
+                                        "Manufacturing",
+                                        "Meeting/Review",
+                                    ],
+                                },
+                                "priority": {
+                                    "type": "string",
+                                    "enum": ["Critical", "High", "Normal", "Opportunity"],
+                                },
+                                "description": {"type": "string", "maxLength": 2000},
+                                "cannot_start_before": {"type": "string", "maxLength": 32},
+                                "must_finish_before": {"type": "string", "maxLength": 32},
+                                "done_when": {"type": "string", "maxLength": 1000},
+                                "user_words": {"type": "string", "maxLength": 1000},
+                                "said_on": {"type": "string", "maxLength": 32},
+                            },
+                            "required": ["op", "title", "item_type"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "add_reminder"},
+                                "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                                "date": {"type": "string", "maxLength": 32},
+                                "time": {"type": "string", "maxLength": 16},
+                                "timezone": {"type": "string", "maxLength": 64},
+                                "description": {"type": "string", "maxLength": 2000},
+                                "roadmap_item_id": {"type": ["string", "integer"]},
+                            },
+                            "required": ["op", "title", "date", "timezone"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "record_decision"},
+                                "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                                "decision_text": {"type": "string", "minLength": 1, "maxLength": 4000},
+                                "rationale": {"type": "string", "maxLength": 4000},
+                                "ledger_state": {
+                                    "type": "string",
+                                    "enum": ["working", "discarded", "parked", "superseded"],
+                                },
+                                "ledger_reason": {"type": "string", "maxLength": 1000},
+                                "reopen_condition": {"type": "string", "maxLength": 1000},
+                                "superseded_by": {"type": ["string", "integer"]},
+                            },
+                            "required": ["op", "title", "decision_text", "ledger_state"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "set_decision_state"},
+                                "decision_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                                "expected_updated_at": {"type": "string", "minLength": 1, "maxLength": 64},
+                                "ledger_state": {
+                                    "type": "string",
+                                    "enum": ["working", "discarded", "parked", "superseded"],
+                                },
+                                "ledger_reason": {"type": "string", "maxLength": 1000},
+                                "reopen_condition": {"type": "string", "maxLength": 1000},
+                                "superseded_by": {"type": ["string", "integer"]},
+                            },
+                            "required": ["op", "decision_id", "expected_updated_at", "ledger_state"],
+                            "additionalProperties": False,
+                        },
+                    ]
+                },
+            },
+            "rationale": {"type": "string", "maxLength": 600},
+        },
+        "required": ["grant_id", "actions"],
+        "additionalProperties": False,
+    },
+}
 _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOOL, _KNOWLEDGE_READ_TOOL,
           _PROCESS_READ_TOOL, _PROCESS_ACT_TOOL,
           _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _CAD_DRAFT_READ_TOOL, _CAD_DRAFT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
           _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL, _ECONOMICS_READ_TOOL, _ECONOMICS_ACT_TOOL,
+          _RECORDS_READ_TOOL, _RECORDS_ACT_TOOL,
           _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
