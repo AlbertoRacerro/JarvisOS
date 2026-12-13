@@ -211,6 +211,28 @@ def retire_requirement_in_transaction(
     return result
 
 
+def _assert_active_superseding_decision(
+    connection: sqlite3.Connection,
+    workspace_id: str,
+    decision_id: str,
+    superseding_id: str,
+) -> None:
+    if superseding_id == decision_id:
+        raise ProjectKnowledgeOwnerError(
+            "decision_superseded_by_invalid",
+            "A decision cannot supersede itself.",
+        )
+    row = connection.execute(
+        "SELECT id, basis_lifecycle_state FROM decisions WHERE id = ? AND workspace_id = ?",
+        (superseding_id, workspace_id),
+    ).fetchone()
+    if row is None or str(row["basis_lifecycle_state"]) != "active":
+        raise ProjectKnowledgeOwnerError(
+            "decision_superseded_by_invalid",
+            "superseded_by_decision_id must name an active decision of this workspace.",
+        )
+
+
 def create_decision_in_transaction(
     connection: sqlite3.Connection,
     workspace_id: str,
@@ -229,14 +251,19 @@ def create_decision_in_transaction(
                 "case_verdict_id must name an accepted case verdict of this workspace.",
             )
     record_id = record_id or str(uuid4())
+    if payload.superseded_by_decision_id is not None:
+        _assert_active_superseding_decision(
+            connection, workspace_id, record_id, payload.superseded_by_decision_id
+        )
     now = utc_now()
     connection.execute(
         """
         INSERT INTO decisions (
             id, workspace_id, title, decision_text, rationale, status, linked_run_id,
-            created_at, updated_at, notes, basis_lifecycle_state, case_verdict_id,
-            horizon, scope_note
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            origin, source_ai_job_id, created_at, updated_at, notes, basis_lifecycle_state,
+            case_verdict_id, horizon, scope_note, ledger_state, ledger_reason,
+            reopen_condition, superseded_by_decision_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             record_id,
@@ -246,6 +273,8 @@ def create_decision_in_transaction(
             payload.rationale,
             payload.status,
             payload.linked_run_id,
+            payload.origin,
+            payload.source_ai_job_id,
             now,
             now,
             payload.notes,
@@ -253,16 +282,25 @@ def create_decision_in_transaction(
             payload.case_verdict_id,
             payload.horizon,
             payload.scope_note,
+            payload.ledger_state,
+            payload.ledger_reason,
+            payload.reopen_condition,
+            payload.superseded_by_decision_id,
         ),
     )
     log_event(
         connection,
         event_type="DecisionCreated",
-        actor="local-user",
+        actor="assistant" if payload.origin == "assistant" else "local-user",
         target_type="Decision",
         target_id=record_id,
         workspace_id=workspace_id,
-        payload={"title": payload.title, "status": payload.status},
+        payload={
+            "title": payload.title,
+            "status": payload.status,
+            "origin": payload.origin,
+            **({"ledger_state": payload.ledger_state} if payload.ledger_state is not None else {}),
+        },
     )
     return _row(connection, "decisions", workspace_id, record_id)
 
@@ -271,9 +309,18 @@ def update_decision_in_transaction(
     connection: sqlite3.Connection,
     decision_id: str,
     payload: DecisionProjectUpdate,
+    *,
+    restore_updated_at: str | None = None,
 ) -> sqlite3.Row:
     current = _row(connection, "decisions", payload.workspace_id, decision_id)
     updates = payload.model_dump(exclude_unset=True, exclude={"workspace_id", "expected_updated_at"})
+    if updates.get("superseded_by_decision_id") is not None:
+        _assert_active_superseding_decision(
+            connection,
+            payload.workspace_id,
+            decision_id,
+            str(updates["superseded_by_decision_id"]),
+        )
     candidate = {field: current[field] for field in DecisionCreate.model_fields}
     candidate.update(updates)
     try:
@@ -292,6 +339,7 @@ def update_decision_in_transaction(
         workspace_id=payload.workspace_id,
         expected_updated_at=payload.expected_updated_at,
         updates=updates,
+        restore_updated_at=restore_updated_at,
     )
 
 

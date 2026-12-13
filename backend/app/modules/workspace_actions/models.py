@@ -20,11 +20,13 @@ from app.modules.bluecad.cfd_pipe.contract import (
     TurbulenceModel,
     WallTreatment,
 )
+from app.modules.development.models import RoadmapItemType, RoadmapPriority
+from app.modules.modeling.models import DecisionLedgerState
 from app.modules.process_stack.quantity_limits import QuantityLimitInput
 
 _STRICT = ConfigDict(extra="forbid", allow_inf_nan=False)
 Tag = Annotated[str, Field(min_length=1, max_length=64)]
-Surface = Literal["process", "bluecad", "studio", "versions", "environment"]
+Surface = Literal["process", "bluecad", "studio", "versions", "environment", "development", "decisions"]
 
 
 # ---------------------------------------------------------------- surface context
@@ -307,6 +309,68 @@ class FetchEnvironmentProfile(BaseModel):
     name: str | None = Field(default=None, max_length=200)
 
 
+class AddRoadmapItemAction(BaseModel):
+    """Create a Development roadmap item immediately as assistant."""
+
+    model_config = _STRICT
+    op: Literal["add_roadmap_item"]
+    title: str = Field(min_length=1, max_length=200)
+    item_type: RoadmapItemType
+    priority: RoadmapPriority = "Normal"
+    description: str | None = Field(default=None, max_length=2000)
+    cannot_start_before: str | None = Field(default=None, max_length=32)
+    must_finish_before: str | None = Field(default=None, max_length=32)
+    done_when: str | None = Field(default=None, max_length=1000)
+    user_words: str | None = Field(default=None, max_length=1000)
+    said_on: str | None = Field(default=None, max_length=32)
+
+
+class AddReminderAction(BaseModel):
+    """Create a dated Development calendar reminder immediately as assistant."""
+
+    model_config = _STRICT
+    op: Literal["add_reminder"]
+    title: str = Field(min_length=1, max_length=200)
+    date: str = Field(min_length=1, max_length=32)
+    time: str | None = Field(default=None, max_length=16)
+    timezone: str = Field(default="UTC", min_length=1, max_length=64)
+    description: str | None = Field(default=None, max_length=2000)
+    roadmap_item_id: str | int | None = None
+
+
+DevelopmentRecordAction = Annotated[AddRoadmapItemAction | AddReminderAction, Field(discriminator="op")]
+
+
+class RecordDecisionAction(BaseModel):
+    """Create an accepted Project Knowledge decision immediately as assistant."""
+
+    model_config = _STRICT
+    op: Literal["record_decision"]
+    title: str = Field(min_length=1, max_length=200)
+    decision_text: str = Field(min_length=1, max_length=4000)
+    rationale: str | None = Field(default=None, max_length=4000)
+    ledger_state: DecisionLedgerState = "working"
+    ledger_reason: str | None = Field(default=None, max_length=1000)
+    reopen_condition: str | None = Field(default=None, max_length=1000)
+    superseded_by: str | int | None = None
+
+
+class SetDecisionStateAction(BaseModel):
+    """Transition an active decision's ledger state with CAS on updated_at."""
+
+    model_config = _STRICT
+    op: Literal["set_decision_state"]
+    decision_id: str = Field(min_length=1, max_length=128)
+    expected_updated_at: str = Field(min_length=1, max_length=64)
+    ledger_state: DecisionLedgerState
+    ledger_reason: str | None = Field(default=None, max_length=1000)
+    reopen_condition: str | None = Field(default=None, max_length=1000)
+    superseded_by: str | int | None = None
+
+
+DecisionRecordAction = Annotated[RecordDecisionAction | SetDecisionStateAction, Field(discriminator="op")]
+
+
 # ---------------------------------------------------------------- requests and outcomes
 class ActionRequest(BaseModel):
     """One atomic request: all actions apply together at ``base_revision`` or none do."""
@@ -315,12 +379,22 @@ class ActionRequest(BaseModel):
     surface: Surface
     base_revision: str = Field(min_length=1, max_length=128)  # draft revision or candidate id
     draft_id: str | None = Field(default=None, max_length=64)  # disambiguates identical revision hashes
-    actions: list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences | FetchEnvironmentProfile] = Field(min_length=1, max_length=8)
+    actions: list[
+        ProcessAction
+        | BluecadAction
+        | StudioDraftAction
+        | SetKpiPreferences
+        | FetchEnvironmentProfile
+        | DevelopmentRecordAction
+        | DecisionRecordAction
+    ] = Field(min_length=1, max_length=8)
     rationale: str | None = Field(default=None, max_length=600)
 
     @model_validator(mode="after")
     def actions_match_surface(self) -> ActionRequest:
         bluecad_ops = {"duplicate_part", "set_part_param", "move_part", "delete_part"}
+        development_ops = {"add_roadmap_item", "add_reminder"}
+        decisions_ops = {"record_decision", "set_decision_state"}
         if self.surface == "studio":
             if len(self.actions) != 1 or not isinstance(self.actions[0], StudioDraftAction):
                 raise ValueError("A Studio proposal contains exactly one studio_draft action.")
@@ -338,12 +412,23 @@ class ActionRequest(BaseModel):
             if len(self.actions) != 1 or not isinstance(self.actions[0], FetchEnvironmentProfile):
                 raise ValueError("An Environment request contains exactly one environment.fetch_profile action.")
             return self
+        if self.surface == "development":
+            if any(action.op not in development_ops for action in self.actions):
+                raise ValueError("All actions must match the development surface.")
+            return self
+        if self.surface == "decisions":
+            if any(action.op not in decisions_ops for action in self.actions):
+                raise ValueError("All actions must match the decisions surface.")
+            return self
         if any(action.op == "set_cfd_study_template" for action in self.actions) and (
                 self.surface != "process" or len(self.actions) != 1):
             raise ValueError("set_cfd_study_template must be the only action in a Process request.")
         expected_bluecad = self.surface == "bluecad"
-        if any((action.op in bluecad_ops) != expected_bluecad or action.op in {"studio_draft", "set_kpi_preferences", "environment.fetch_profile"}
-               for action in self.actions):
+        if any(
+            (action.op in bluecad_ops) != expected_bluecad
+            or action.op in ({"studio_draft", "set_kpi_preferences", "environment.fetch_profile"} | development_ops | decisions_ops)
+            for action in self.actions
+        ):
             raise ValueError(f"All actions must match the {self.surface} surface.")
         return self
 
@@ -355,6 +440,7 @@ class ActionOrigin(BaseModel):
     interaction_id: str | None = None
     relay_run_id: str | None = None
     model: str | None = None  # human model name for provenance display
+    ai_job_id: str | None = None
 
 
 class ChangeLine(BaseModel):

@@ -211,7 +211,7 @@ def _write_steady_run(
 def test_ac1_migration_0045_and_crud_validation() -> None:
     info = initialize_database()
     assert info.schema_current.migration_id == CURRENT_SCHEMA_MIGRATION_ID
-    assert info.schema_current.migration_id == "0045_blocker_coverage_map"
+    assert info.schema_current.migration_id >= "0045_blocker_coverage_map"
 
     with open_sqlite_connection() as conn:
         tables = {
@@ -887,8 +887,13 @@ def test_legacy_0044_to_0045_upgrade_preserves_existing_rows() -> None:
         conn.commit()
 
     info = initialize_database()
-    assert info.schema_current.migration_id == "0045_blocker_coverage_map"
+    assert info.schema_current.migration_id >= "0045_blocker_coverage_map"
     with open_sqlite_connection() as conn:
+        applied = {
+            r[0]
+            for r in conn.execute("SELECT migration_id FROM schema_migrations WHERE status = 'applied'").fetchall()
+        }
+        assert "0045_blocker_coverage_map" in applied
         tables = {
             r[0]
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()

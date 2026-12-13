@@ -77,58 +77,66 @@ def _calendar_payload(row: sqlite3.Row) -> dict[str, object]:
     return value
 
 
-def create_roadmap_item(payload: RoadmapItemCreate) -> dict[str, object]:
+def create_roadmap_item_in_transaction(
+    connection: sqlite3.Connection,
+    payload: RoadmapItemCreate,
+) -> dict[str, object]:
     _validate_window(payload.window_start_date, payload.window_end_date)
     _validate_done(payload.status, payload.done_when, payload.done_when_satisfied)
     now = utc_now()
     item_id = str(uuid4())
+    _workspace_exists(connection, payload.workspace_id)
+    connection.execute(
+        """
+        INSERT INTO roadmap_items (
+            id, workspace_id, title, description, item_type, status, priority,
+            window_start_date, window_end_date, domain, owner, effort_estimate,
+            tags_json, notes, cannot_start_before, must_finish_before, done_when,
+            done_when_satisfied, created_by, created_at, updated_at, revision
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        """,
+        (
+            item_id,
+            payload.workspace_id,
+            payload.title.strip(),
+            payload.description,
+            payload.item_type,
+            payload.status,
+            payload.priority,
+            payload.window_start_date.isoformat() if payload.window_start_date else None,
+            payload.window_end_date.isoformat() if payload.window_end_date else None,
+            payload.domain,
+            payload.owner,
+            payload.effort_estimate,
+            json.dumps(payload.tags),
+            payload.notes,
+            payload.cannot_start_before.isoformat() if payload.cannot_start_before else None,
+            payload.must_finish_before.isoformat() if payload.must_finish_before else None,
+            payload.done_when,
+            None if payload.done_when_satisfied is None else int(payload.done_when_satisfied),
+            payload.created_by,
+            now,
+            now,
+        ),
+    )
+    log_event(
+        connection,
+        event_type="development.roadmap.created",
+        actor=payload.created_by,
+        target_type="roadmap_item",
+        target_id=item_id,
+        workspace_id=payload.workspace_id,
+        payload={"revision": 1, "status": payload.status},
+    )
+    row = _roadmap_row(connection, payload.workspace_id, item_id)
+    return _roadmap_payload(row)
+
+
+def create_roadmap_item(payload: RoadmapItemCreate) -> dict[str, object]:
     with open_sqlite_connection() as connection:
-        _workspace_exists(connection, payload.workspace_id)
-        connection.execute(
-            """
-            INSERT INTO roadmap_items (
-                id, workspace_id, title, description, item_type, status, priority,
-                window_start_date, window_end_date, domain, owner, effort_estimate,
-                tags_json, notes, cannot_start_before, must_finish_before, done_when,
-                done_when_satisfied, created_by, created_at, updated_at, revision
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-            """,
-            (
-                item_id,
-                payload.workspace_id,
-                payload.title.strip(),
-                payload.description,
-                payload.item_type,
-                payload.status,
-                payload.priority,
-                payload.window_start_date.isoformat() if payload.window_start_date else None,
-                payload.window_end_date.isoformat() if payload.window_end_date else None,
-                payload.domain,
-                payload.owner,
-                payload.effort_estimate,
-                json.dumps(payload.tags),
-                payload.notes,
-                payload.cannot_start_before.isoformat() if payload.cannot_start_before else None,
-                payload.must_finish_before.isoformat() if payload.must_finish_before else None,
-                payload.done_when,
-                None if payload.done_when_satisfied is None else int(payload.done_when_satisfied),
-                payload.created_by,
-                now,
-                now,
-            ),
-        )
-        log_event(
-            connection,
-            event_type="development.roadmap.created",
-            actor=payload.created_by,
-            target_type="roadmap_item",
-            target_id=item_id,
-            workspace_id=payload.workspace_id,
-            payload={"revision": 1, "status": payload.status},
-        )
-        row = _roadmap_row(connection, payload.workspace_id, item_id)
+        result = create_roadmap_item_in_transaction(connection, payload)
         connection.commit()
-        return _roadmap_payload(row)
+        return result
 
 
 def list_roadmap_items(workspace_id: str) -> list[dict[str, object]]:
@@ -298,47 +306,63 @@ def remove_dependency(workspace_id: str, item_id: str, depends_on_item_id: str, 
         connection.commit()
 
 
+def delete_roadmap_item_in_transaction(
+    connection: sqlite3.Connection,
+    workspace_id: str,
+    item_id: str,
+    expected_revision: int,
+    actor: str,
+) -> None:
+    _workspace_exists(connection, workspace_id)
+    current = _roadmap_row(connection, workspace_id, item_id)
+    if int(current["revision"]) != expected_revision:
+        raise DevelopmentError("roadmap_item_stale", "Roadmap item revision is stale.")
+    blocker = connection.execute(
+        """
+        SELECT 1 FROM roadmap_dependencies
+        WHERE workspace_id = ? AND (item_id = ? OR depends_on_item_id = ?)
+        UNION ALL
+        SELECT 1 FROM calendar_allocations
+        WHERE workspace_id = ? AND roadmap_item_id = ?
+        UNION ALL
+        SELECT 1 FROM roadmap_object_links
+        WHERE workspace_id = ? AND item_id = ?
+        LIMIT 1
+        """,
+        (workspace_id, item_id, item_id, workspace_id, item_id, workspace_id, item_id),
+    ).fetchone()
+    if blocker is not None:
+        raise DevelopmentError(
+            "roadmap_item_delete_blocked",
+            "Roadmap item still has dependency, Calendar, or object link references that must be resolved explicitly.",
+        )
+    result = connection.execute(
+        "DELETE FROM roadmap_items WHERE workspace_id = ? AND id = ? AND revision = ?",
+        (workspace_id, item_id, expected_revision),
+    )
+    if result.rowcount != 1:
+        raise DevelopmentError("roadmap_item_stale", "Roadmap item revision is stale.")
+    log_event(
+        connection,
+        event_type="development.roadmap.deleted",
+        actor=actor,
+        target_type="roadmap_item",
+        target_id=item_id,
+        workspace_id=workspace_id,
+        payload={"revision": expected_revision},
+    )
+
+
 def delete_roadmap_item(workspace_id: str, item_id: str, expected_revision: int, actor: str) -> None:
     with open_sqlite_connection() as connection:
-        _workspace_exists(connection, workspace_id)
-        current = _roadmap_row(connection, workspace_id, item_id)
-        if int(current["revision"]) != expected_revision:
-            raise DevelopmentError("roadmap_item_stale", "Roadmap item revision is stale.")
-        blocker = connection.execute(
-            """
-            SELECT 1 FROM roadmap_dependencies
-            WHERE workspace_id = ? AND (item_id = ? OR depends_on_item_id = ?)
-            UNION ALL
-            SELECT 1 FROM calendar_allocations
-            WHERE workspace_id = ? AND roadmap_item_id = ?
-            LIMIT 1
-            """,
-            (workspace_id, item_id, item_id, workspace_id, item_id),
-        ).fetchone()
-        if blocker is not None:
-            raise DevelopmentError(
-                "roadmap_item_delete_blocked",
-                "Roadmap item still has dependency or Calendar references that must be resolved explicitly.",
-            )
-        result = connection.execute(
-            "DELETE FROM roadmap_items WHERE workspace_id = ? AND id = ? AND revision = ?",
-            (workspace_id, item_id, expected_revision),
-        )
-        if result.rowcount != 1:
-            raise DevelopmentError("roadmap_item_stale", "Roadmap item revision is stale.")
-        log_event(
-            connection,
-            event_type="development.roadmap.deleted",
-            actor=actor,
-            target_type="roadmap_item",
-            target_id=item_id,
-            workspace_id=workspace_id,
-            payload={"revision": expected_revision},
-        )
+        delete_roadmap_item_in_transaction(connection, workspace_id, item_id, expected_revision, actor)
         connection.commit()
 
 
-def create_calendar_allocation(payload: CalendarAllocationCreate) -> dict[str, object]:
+def create_calendar_allocation_in_transaction(
+    connection: sqlite3.Connection,
+    payload: CalendarAllocationCreate,
+) -> dict[str, object]:
     try:
         start, end = resolve_interval(
             payload.start_local,
@@ -351,38 +375,43 @@ def create_calendar_allocation(payload: CalendarAllocationCreate) -> dict[str, o
         raise DevelopmentError(exc.code, exc.message) from exc
     allocation_id = str(uuid4())
     now = utc_now()
+    _workspace_exists(connection, payload.workspace_id)
+    if payload.roadmap_item_id is not None:
+        _roadmap_row(connection, payload.workspace_id, payload.roadmap_item_id)
+    connection.execute(
+        """
+        INSERT INTO calendar_allocations (
+            id, workspace_id, roadmap_item_id, title, event_type, start_instant, end_instant,
+            timezone, all_day, deadline, description, priority, domain, location, meeting_link,
+            reminder_json, tags_json, created_by, created_at, updated_at, revision
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        """,
+        (
+            allocation_id, payload.workspace_id, payload.roadmap_item_id, payload.title.strip(), payload.event_type,
+            start.instant_utc.isoformat(), end.instant_utc.isoformat(), payload.timezone, int(payload.all_day),
+            int(payload.deadline), payload.description, payload.priority, payload.domain, payload.location,
+            payload.meeting_link, None if payload.reminder is None else json.dumps(payload.reminder),
+            json.dumps(payload.tags), payload.created_by, now, now,
+        ),
+    )
+    log_event(
+        connection,
+        event_type="development.calendar.created",
+        actor=payload.created_by,
+        target_type="calendar_allocation",
+        target_id=allocation_id,
+        workspace_id=payload.workspace_id,
+        payload={"revision": 1, "roadmap_item_id": payload.roadmap_item_id, "timezone": payload.timezone},
+    )
+    row = _calendar_row(connection, payload.workspace_id, allocation_id)
+    return _calendar_payload(row)
+
+
+def create_calendar_allocation(payload: CalendarAllocationCreate) -> dict[str, object]:
     with open_sqlite_connection() as connection:
-        _workspace_exists(connection, payload.workspace_id)
-        if payload.roadmap_item_id is not None:
-            _roadmap_row(connection, payload.workspace_id, payload.roadmap_item_id)
-        connection.execute(
-            """
-            INSERT INTO calendar_allocations (
-                id, workspace_id, roadmap_item_id, title, event_type, start_instant, end_instant,
-                timezone, all_day, deadline, description, priority, domain, location, meeting_link,
-                reminder_json, tags_json, created_by, created_at, updated_at, revision
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-            """,
-            (
-                allocation_id, payload.workspace_id, payload.roadmap_item_id, payload.title.strip(), payload.event_type,
-                start.instant_utc.isoformat(), end.instant_utc.isoformat(), payload.timezone, int(payload.all_day),
-                int(payload.deadline), payload.description, payload.priority, payload.domain, payload.location,
-                payload.meeting_link, None if payload.reminder is None else json.dumps(payload.reminder),
-                json.dumps(payload.tags), payload.created_by, now, now,
-            ),
-        )
-        log_event(
-            connection,
-            event_type="development.calendar.created",
-            actor=payload.created_by,
-            target_type="calendar_allocation",
-            target_id=allocation_id,
-            workspace_id=payload.workspace_id,
-            payload={"revision": 1, "roadmap_item_id": payload.roadmap_item_id, "timezone": payload.timezone},
-        )
-        row = _calendar_row(connection, payload.workspace_id, allocation_id)
+        result = create_calendar_allocation_in_transaction(connection, payload)
         connection.commit()
-        return _calendar_payload(row)
+        return result
 
 
 def list_calendar_allocations(workspace_id: str) -> list[dict[str, object]]:
@@ -487,25 +516,35 @@ def update_calendar_allocation(allocation_id: str, payload: CalendarAllocationUp
         return _calendar_payload(row)
 
 
+def delete_calendar_allocation_in_transaction(
+    connection: sqlite3.Connection,
+    workspace_id: str,
+    allocation_id: str,
+    expected_revision: int,
+    actor: str,
+) -> None:
+    _workspace_exists(connection, workspace_id)
+    current = _calendar_row(connection, workspace_id, allocation_id)
+    if int(current["revision"]) != expected_revision:
+        raise DevelopmentError("calendar_allocation_stale", "Calendar allocation revision is stale.")
+    result = connection.execute(
+        "DELETE FROM calendar_allocations WHERE workspace_id = ? AND id = ? AND revision = ?",
+        (workspace_id, allocation_id, expected_revision),
+    )
+    if result.rowcount != 1:
+        raise DevelopmentError("calendar_allocation_stale", "Calendar allocation revision is stale.")
+    log_event(
+        connection,
+        event_type="development.calendar.deleted",
+        actor=actor,
+        target_type="calendar_allocation",
+        target_id=allocation_id,
+        workspace_id=workspace_id,
+        payload={"revision": expected_revision},
+    )
+
+
 def delete_calendar_allocation(workspace_id: str, allocation_id: str, expected_revision: int, actor: str) -> None:
     with open_sqlite_connection() as connection:
-        _workspace_exists(connection, workspace_id)
-        current = _calendar_row(connection, workspace_id, allocation_id)
-        if int(current["revision"]) != expected_revision:
-            raise DevelopmentError("calendar_allocation_stale", "Calendar allocation revision is stale.")
-        result = connection.execute(
-            "DELETE FROM calendar_allocations WHERE workspace_id = ? AND id = ? AND revision = ?",
-            (workspace_id, allocation_id, expected_revision),
-        )
-        if result.rowcount != 1:
-            raise DevelopmentError("calendar_allocation_stale", "Calendar allocation revision is stale.")
-        log_event(
-            connection,
-            event_type="development.calendar.deleted",
-            actor=actor,
-            target_type="calendar_allocation",
-            target_id=allocation_id,
-            workspace_id=workspace_id,
-            payload={"revision": expected_revision},
-        )
+        delete_calendar_allocation_in_transaction(connection, workspace_id, allocation_id, expected_revision, actor)
         connection.commit()
