@@ -49,8 +49,8 @@ Removes `"GET /workspaces/{project_id}/design-versions/diff" = "pending maintain
 - `backend/app/modules/workspaces/version_diff.py` defines `DesignVersionDiff` and `diff_design_versions(connection, project_id, base_version_id, target_version_id)`.
 - `backend/app/modules/workspaces/module.toml` currently lists `"GET /workspaces/{project_id}/design-versions/diff" = "pending maintainer decision (480)"` under `[backend_only]`.
 - `backend/app/modules/bluecad/candidate_build.py` registers `bluecad_manifest` (`manifest.json`) in `bluecad_attempts.manifest_artifact_id`, and `backend/app/modules/bluecad/export.py` writes `manifest["assembly"]["total_volume_mm3"]`. `design_component_geometry` maps `component_id` → `candidate_id` (which on forked versions points to the parent's `bluecad_candidates.workspace_id`, exposed as `geometry_workspace_id` in `design_components.py`). `bluecad/evidence_verdict.py::_resolve_stored_path` confines artifact reads to `build_paths().data_root`.
-- `backend/app/modules/economics/models.py` and `service.py` (extended by Spec 483) define `EconomicsAssumptions`, `CapexItem`, `OpexItem`, `CapexItemBreakdown`, `MissingCostItem`, `EconomicsModelInput`, `EconomicsEvaluation`, `WorkspaceEconomicsResponse`, `evaluate_economics` (pure, no DB/disk I/O), `get_workspace_economics_response(connection, workspace_id)`, `save_workspace_economics`, and `resolve_economics_workspace_id`. `routes.py` defines the `get_workspace_economics` route handler.
-- `backend/app/modules/agents/hermes/broker_mcp.py` (Spec 483) defines `jarvis_economics_read` and `jarvis_economics_act`.
+- `backend/app/modules/economics/models.py` and `service.py` (extended by Spec 483) define `EconomicsAssumptions`, `CapexItem`, `OpexItem`, `CapexItemBreakdown`, `MissingCostItem`, `EconomicsModelInput`, `EconomicsEvaluation`, `WorkspaceEconomicsResponse`, `evaluate_economics` (pure, no DB/disk I/O), `get_workspace_economics_response(connection, workspace_id)`, `save_workspace_economics`, `save_assistant_workspace_economics`, and `resolve_economics_workspace_id`. `routes.py` defines the `get_workspace_economics` route handler.
+- `backend/app/modules/agents/hermes/broker_mcp.py` (Spec 483) registers `jarvis_economics_read` and `jarvis_economics_act`, and `backend/app/modules/agents/hermes/economics_tool.py` implements `dispatch_economics_read_tool` and `dispatch_economics_act_tool` (calling `save_assistant_workspace_economics`).
 - `frontend/src/api/designProject.ts` defines `DesignVersion`, `listDesignVersions`, `createDesignVersion`, and `activateDesignVersion`.
 - `frontend/src/pages/DesignProject.tsx` renders the Design version selector dropdown and mounts `DesignEconomicsPanel` for the `"Costi"` stage (Spec 483).
 
@@ -128,7 +128,9 @@ All new fields in `EconomicsModelInput` are optional with backward-compatible de
   - Count economics changes in `has_changes` and `summary` when base and target differ.
 - Clear `"GET /workspaces/{project_id}/design-versions/diff"` from `[backend_only]` in `backend/app/modules/workspaces/module.toml`.
 
-### 4. Hermes AI tool updates (`backend/app/modules/agents/hermes/broker_mcp.py`)
+### 4. Hermes AI tool updates (`backend/app/modules/agents/hermes/broker_mcp.py` & `economics_tool.py`)
+
+- Update tool schemas in `broker_mcp.py` and dispatch in `economics_tool.py` (`dispatch_economics_read_tool`, `dispatch_economics_act_tool` calling `save_assistant_workspace_economics`):
 
 - Extend `jarvis_economics_read` (no new top-level tool; stays within 7-tool budget):
   - Support `op="get"` (default, returns full evaluation including volume quotes, raw-material floor, drivers, €/kg, and sensitivities) and `op="compare_versions"` (takes `base_version_id` and `target_version_id`, resolves `project_id` from `design_project_versions WHERE data_workspace_id = ?` when `workspace_id` is a version's `data_workspace_id` or uses `workspace_id` directly when it is already a project ID, calls `diff_design_versions(connection, project_id, base_version_id, target_version_id)`, and returns the deterministic `economics` diff).
