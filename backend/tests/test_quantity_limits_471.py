@@ -18,8 +18,7 @@ from app.main import app
 from app.modules.agents.hermes.knowledge_read_tool import dispatch_knowledge_read_tool
 from app.modules.bio_models import service as bio_service
 from app.modules.process_stack import draft as draft_service
-from app.modules.process_stack import dynamic_jobs
-from app.modules.process_stack import results_view
+from app.modules.process_stack import dynamic_jobs, results_view
 from app.modules.process_stack.draft_models import AddStream, AddUnit, SetQuantityLimits, SetUnitModel, UnitModelPin
 from app.modules.process_stack.quantity_limits import (
     EXPECTED_ORGANISM_LIMITS,
