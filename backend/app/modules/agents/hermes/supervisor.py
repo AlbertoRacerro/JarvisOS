@@ -1550,8 +1550,8 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
         return None, "invalid_or_unavailable_action"
 
 
-def _cad_draft_tool(call: Any, workspace_id: str, error: str | None, interaction_id: str | None,
-                    constraints: dict[str, str | int | float | bool] | None) -> tuple[dict[str, Any] | None, str | None]:
+def _cad_draft_tool(call: Any, workspace_id: str, error: str, interaction_id: str | None,
+                    constraints: dict[str, str | int | float | bool] | None) -> tuple[dict[str, Any] | None, str]:
     if call.tool_name in {"jarvis_cad_draft_read", "mcp__jarvis__jarvis_cad_draft_read"}:
         from app.modules.bluecad.ledger import list_candidates
         from app.modules.workspace_actions.bluecad_actions import _base_spec
