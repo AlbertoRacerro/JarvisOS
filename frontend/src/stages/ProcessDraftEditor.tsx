@@ -1651,6 +1651,9 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               ? "Running mixed solve (DWSIM + Jarvis)…" : "Running…"
             : "Run"}
         </button>
+        <span className="overnight-sleep-warning" role="note" data-testid="host-sleep-warning">
+          Se il computer entra in sospensione o il backend si arresta, il solve si interrompe senza ripresa automatica (Attività → Rapporti).
+        </span>
         <button type="button" className="draft-console-link" aria-controls="process-solver-console" aria-expanded={consoleFloating}
           onClick={() => { setConsoleFloating(true); window.requestAnimationFrame(() => showSolverConsole(true)); }}>
           {solve?.state === "running" || solve?.state === "stopping" ? "Live solver console" : "Solver console"}

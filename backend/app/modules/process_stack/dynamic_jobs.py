@@ -242,6 +242,9 @@ def start(workspace_id: str, draft_id: str, scenario_id: str) -> dict[str, Any]:
                   "created_at": _now(), "snapshot_digest": getattr(snapshot, "digest", None),
                   "identity": identity}
         _atomic_json(directory / "job.json", record)
+        from app.modules.coding.simulation_reports import register_run
+
+        register_run(workspace_id, "process_dynamic", job_id, draft_id, queued_at=record["created_at"])
         _cancel_events[job_id] = threading.Event()
         _futures[job_id] = _executor.submit(_run_job, workspace_id, job_id, getattr(snapshot, "digest", ""))
     return {"job_id": job_id, "status": "queued"}
