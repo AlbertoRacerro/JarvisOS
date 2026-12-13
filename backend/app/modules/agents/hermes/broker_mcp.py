@@ -294,7 +294,7 @@ _BLUECAD_READ_TOOL = {
 }
 _BLUECAD_ACT_TOOL = {
     "name": "jarvis_bluecad_act",
-    "description": "Propose typed BLUECAD edits: duplicate_part, set_part_param, move_part, or delete_part.",
+    "description": "Propose typed BLUECAD edits: duplicate_part, set_part_param, move_part, delete_part, or replace_part.",
     "inputSchema": {"type": "object", "properties": {
         "grant_id": {"type": "string", "maxLength": 128},
         "base_revision": {"type": "string", "maxLength": 64},
@@ -310,10 +310,49 @@ _BLUECAD_ACT_TOOL = {
              "dx": {"type": "number"}, "dy": {"type": "number"}, "dz": {"type": "number"},
              "unit": {"enum": ["mm", "m", "cm"]}}, "required": ["op", "part"], "additionalProperties": False},
             {"type": "object", "properties": {"op": {"const": "delete_part"}, "part": {"type": "string"}},
-             "required": ["op", "part"], "additionalProperties": False}
+             "required": ["op", "part"], "additionalProperties": False},
+            {"type": "object", "properties": {"op": {"const": "replace_part"}, "part": {"type": "string"},
+             "kind": {"type": "string"}, "params": {"type": "object"}},
+             "required": ["op", "part", "kind", "params"], "additionalProperties": False}
         ]}},
         "rationale": {"type": "string", "maxLength": 600}},
         "required": ["grant_id", "base_revision", "actions"], "additionalProperties": False},
+}
+_CAD_DRAFT_READ_TOOL = {
+    "name": "jarvis_cad_draft_read",
+    "description": "Read the five newest valid CAD candidates in the workspace with their parts (kind, params, frame, label).",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"grant_id": {"type": "string", "maxLength": 128}},
+        "required": ["grant_id"],
+        "additionalProperties": False,
+    },
+}
+_CAD_DRAFT_TOOL = {
+    "name": "jarvis_cad_draft",
+    "description": (
+        "Render a CAD chat sketch (default op='render_sketch') or create an on-request CAD draft in Design -> CAD (op='create_draft'). "
+        "Read stored designs first with jarvis_cad_draft_read, copy stored parts with source.stored, use typed parts where available and draft_body otherwise, "
+        "default to render_sketch (mode='2d' for flat/layout sketches, mode='3d' with STL when 3D helps), "
+        "use create_draft only when the engineer asks to save a draft in Design -> CAD, and ask 'procediamo con quello che ho capito?'."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "base_revision": {"const": "new"},
+            "op": {"enum": ["render_sketch", "create_draft"]},
+            "name": {"type": "string", "minLength": 1, "maxLength": 120},
+            "draft_note": {"type": "string", "minLength": 1, "maxLength": 400},
+            "mode": {"enum": ["2d", "3d"]},
+            "view": {"enum": ["top", "front", "side"]},
+            "parts": {"type": "array", "minItems": 1, "maxItems": 60, "items": {"type": "object"}},
+            "connections": {"type": "array", "maxItems": 120, "items": {"type": "object"}},
+            "rationale": {"type": "string", "maxLength": 600},
+        },
+        "required": ["grant_id", "op", "name", "draft_note", "parts"],
+        "additionalProperties": False,
+    },
 }
 _STUDIO_READ_TOOL = {
     "name": "jarvis_studio_read", "description": "Read the selected Studio draft or new-model context.",
@@ -773,7 +812,7 @@ _BLOCKER_COVERAGE_ACT_TOOL = {
 }
 _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOOL, _KNOWLEDGE_READ_TOOL,
           _PROCESS_READ_TOOL, _PROCESS_ACT_TOOL,
-          _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
+          _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _CAD_DRAFT_READ_TOOL, _CAD_DRAFT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
           _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL, _ECONOMICS_READ_TOOL, _ECONOMICS_ACT_TOOL,
           _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,

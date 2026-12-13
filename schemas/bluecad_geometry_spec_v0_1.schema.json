@@ -8,7 +8,8 @@
     "name": {"type": "string", "minLength": 1},
     "parts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/part"}},
     "connections": {"type": "array", "items": {"$ref": "#/$defs/connection"}, "default": []},
-    "declared": {"$ref": "#/$defs/declared"}
+    "declared": {"$ref": "#/$defs/declared"},
+    "draft": {"$ref": "#/$defs/draftMeta"}
   },
   "required": ["spec_version", "parts"],
   "type": "object",
@@ -51,7 +52,8 @@
         {"properties": {"part_id": {"type": "string", "minLength": 1}, "kind": {"const": "capped_manifold"}, "params": {"$ref": "#/$defs/cappedManifoldParams"}, "frame": {"$ref": "#/$defs/frame"}}, "required": ["part_id", "kind", "params"], "type": "object"},
         {"properties": {"part_id": {"type": "string", "minLength": 1}, "kind": {"const": "float"}, "params": {"$ref": "#/$defs/floatParams"}, "frame": {"$ref": "#/$defs/frame"}}, "required": ["part_id", "kind", "params"], "type": "object"},
         {"properties": {"part_id": {"type": "string", "minLength": 1}, "kind": {"const": "anchor_mount"}, "params": {"$ref": "#/$defs/anchorMountParams"}, "frame": {"$ref": "#/$defs/frame"}}, "required": ["part_id", "kind", "params"], "type": "object"},
-        {"properties": {"part_id": {"type": "string", "minLength": 1}, "kind": {"const": "harvest_module"}, "params": {"$ref": "#/$defs/harvestModuleParams"}, "frame": {"$ref": "#/$defs/frame"}}, "required": ["part_id", "kind", "params"], "type": "object"}
+        {"properties": {"part_id": {"type": "string", "minLength": 1}, "kind": {"const": "harvest_module"}, "params": {"$ref": "#/$defs/harvestModuleParams"}, "frame": {"$ref": "#/$defs/frame"}}, "required": ["part_id", "kind", "params"], "type": "object"},
+        {"properties": {"part_id": {"type": "string", "minLength": 1}, "kind": {"const": "draft_body"}, "label": {"$ref": "#/$defs/draftBodyLabel"}, "params": {"$ref": "#/$defs/draftBodyParams"}, "frame": {"$ref": "#/$defs/frame"}}, "required": ["part_id", "kind", "label", "params"], "type": "object"}
       ]
     },
     "connection": {
@@ -112,6 +114,59 @@
       "properties": {"outer_d": {"$ref": "#/$defs/positiveNumber"}, "height": {"$ref": "#/$defs/positiveNumber"}, "wall_t": {"$ref": "#/$defs/positiveNumber"}, "port_d": {"$ref": "#/$defs/positiveNumber"}},
       "required": ["outer_d", "height", "wall_t", "port_d"],
       "type": "object"
+    },
+    "draftMeta": {
+      "additionalProperties": false,
+      "properties": {
+        "note": {"type": "string", "minLength": 1, "maxLength": 400}
+      },
+      "required": ["note"],
+      "type": "object"
+    },
+    "draftBodyLabel": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60,
+      "pattern": "^[^\\x00-\\x1f\\x7f]*\\S[^\\x00-\\x1f\\x7f]*$"
+    },
+    "draftBodyDim": {
+      "type": "number",
+      "minimum": 0.1,
+      "maximum": 100000
+    },
+    "draftBodyParams": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "shape": {"const": "box"},
+            "size_x": {"$ref": "#/$defs/draftBodyDim"},
+            "size_y": {"$ref": "#/$defs/draftBodyDim"},
+            "size_z": {"$ref": "#/$defs/draftBodyDim"}
+          },
+          "required": ["shape", "size_x", "size_y", "size_z"],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "shape": {"const": "cylinder"},
+            "diameter": {"$ref": "#/$defs/draftBodyDim"},
+            "length": {"$ref": "#/$defs/draftBodyDim"}
+          },
+          "required": ["shape", "diameter", "length"],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "shape": {"const": "sphere"},
+            "diameter": {"$ref": "#/$defs/draftBodyDim"}
+          },
+          "required": ["shape", "diameter"],
+          "type": "object"
+        }
+      ]
     }
   }
 }

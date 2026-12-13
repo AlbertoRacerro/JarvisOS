@@ -1026,6 +1026,21 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         issued_at=now, expires_at=now + lifetime,
     )
     calc_line = f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}."
+    cad_draft_grant_id = str(uuid4())
+    worker.live_grants[cad_draft_grant_id] = CapabilityGrantRef(
+        grant_id=cad_draft_grant_id,
+        capability_id="jarvis.bluecad_draft",
+        issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        constraints={"surface": str(getattr(brief, "surface", "none"))},
+        issued_at=now,
+        expires_at=now + lifetime,
+    )
+    calc_line = (
+        f"{calc_line} "
+        f"mcp__jarvis__jarvis_cad_draft_read grant_id={cad_draft_grant_id}; "
+        f"mcp__jarvis__jarvis_cad_draft grant_id={cad_draft_grant_id}."
+    )
     include_economics = (
         _has_economics_keywords(question)
         or getattr(brief, "surface", None) == "economics"
@@ -1751,6 +1766,8 @@ _TOOL_ACTIVITY = {
     "jarvis_process_act": "Applying change…",
     "jarvis_bluecad_read": "Reading model…",
     "jarvis_bluecad_act": "Preparing proposal…",
+    "jarvis_cad_draft_read": "Reading CAD designs…",
+    "jarvis_cad_draft": "Rendering CAD sketch…",
     "jarvis_studio_read": "Reading Studio draft…",
     "jarvis_studio_act": "Preparing Studio proposal…",
     "jarvis_versions_read": "Reading KPI preferences…",

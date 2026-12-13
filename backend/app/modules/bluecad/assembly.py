@@ -7,7 +7,7 @@ from collections import defaultdict, deque
 from typing import Any
 
 from app.modules.bluecad.builders import build_part
-from app.modules.bluecad.models import BluecadError, BuiltPart, PortFrame
+from app.modules.bluecad.models import BluecadError, BuiltPart, PortFrame, RotationSpec
 
 REL_TOL = 1e-6
 ABS_TOL = 1e-6
@@ -17,7 +17,7 @@ def assemble_parts(spec: dict[str, Any]) -> dict[str, BuiltPart]:
     local_parts = {part.part_id: part for part in (build_part(item) for item in spec["parts"])}
     connections = spec.get("connections", [])
     graph = _connection_graph(connections)
-    placements: dict[str, tuple[float, tuple[float, float, float]]] = {}
+    placements: dict[str, tuple[RotationSpec, tuple[float, float, float]]] = {}
     for part in spec["parts"]:
         part_id = part["part_id"]
         if part_id in placements:
@@ -58,13 +58,34 @@ def _connection_graph(connections: list[dict[str, str]]) -> dict[str, list[tuple
     return graph
 
 
-def _frame_placement(frame: dict[str, Any] | None) -> tuple[float, tuple[float, float, float]]:
+def _frame_placement(frame: dict[str, Any] | None) -> tuple[RotationSpec, tuple[float, float, float]]:
     if frame is None:
         return (0.0, (0.0, 0.0, 0.0))
     direction = frame["direction"]
-    angle = math.atan2(float(direction[1]), float(direction[0]))
-    origin = tuple(float(value) for value in frame["origin"])
-    return (angle, origin)
+    origin = (float(frame["origin"][0]), float(frame["origin"][1]), float(frame["origin"][2]))
+    dx, dy, dz = float(direction[0]), float(direction[1]), float(direction[2])
+    if dz == 0.0:
+        angle = math.atan2(dy, dx)
+        return (angle, origin)
+    norm = math.sqrt(dx * dx + dy * dy + dz * dz)
+    x_axis = (dx / norm, dy / norm, dz / norm)
+    zx, zy, zz = -x_axis[2] * x_axis[0], -x_axis[2] * x_axis[1], 1.0 - x_axis[2] * x_axis[2]
+    z_norm = math.sqrt(zx * zx + zy * zy + zz * zz)
+    if z_norm < 1e-12:
+        z_axis = (0.0, 1.0, 0.0)
+    else:
+        z_axis = (zx / z_norm, zy / z_norm, zz / z_norm)
+    y_axis = (
+        z_axis[1] * x_axis[2] - z_axis[2] * x_axis[1],
+        z_axis[2] * x_axis[0] - z_axis[0] * x_axis[2],
+        z_axis[0] * x_axis[1] - z_axis[1] * x_axis[0],
+    )
+    rot_matrix = (
+        (x_axis[0], y_axis[0], z_axis[0]),
+        (x_axis[1], y_axis[1], z_axis[1]),
+        (x_axis[2], y_axis[2], z_axis[2]),
+    )
+    return (rot_matrix, origin)
 
 
 def _placement_for_connection(candidate_local_port: PortFrame, known_port: PortFrame) -> tuple[float, tuple[float, float, float]]:
@@ -76,7 +97,7 @@ def _placement_for_connection(candidate_local_port: PortFrame, known_port: PortF
     return (rotation, translation)
 
 
-def _assert_consistent_placement(part: BuiltPart, existing: tuple[float, tuple[float, float, float]], candidate: tuple[float, tuple[float, float, float]], connection: dict[str, str]) -> None:
+def _assert_consistent_placement(part: BuiltPart, existing: tuple[RotationSpec, tuple[float, float, float]], candidate: tuple[RotationSpec, tuple[float, float, float]], connection: dict[str, str]) -> None:
     existing_part = _placed(part, existing)
     candidate_part = _placed(part, candidate)
     for port_name in part.ports:
@@ -84,7 +105,7 @@ def _assert_consistent_placement(part: BuiltPart, existing: tuple[float, tuple[f
             raise BluecadError("PORT_MISMATCH", {"connection": connection, "message": "conflicting assembly placement paths"})
 
 
-def _placed(part: BuiltPart, placement: tuple[float, tuple[float, float, float]]) -> BuiltPart:
+def _placed(part: BuiltPart, placement: tuple[RotationSpec, tuple[float, float, float]]) -> BuiltPart:
     rotation, translation = placement
     return part.placed(rotation, translation)
 

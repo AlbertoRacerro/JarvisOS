@@ -42,7 +42,7 @@ _OWN_CONSTANT_CALC_TOOL = "jarvis_python"
 _READ_TOOL_NAMES = frozenset({
     "jarvis_context_preview", "context_preview", "jarvis_retrieval_query", "retrieval_query",
     "jarvis_knowledge_read", "knowledge_read", "jarvis_dev_read", "jarvis_repo_read",
-    "jarvis_process_read", "jarvis_bluecad_read", "jarvis_studio_read", "jarvis_versions_read",
+    "jarvis_process_read", "jarvis_bluecad_read", "jarvis_cad_draft_read", "jarvis_studio_read", "jarvis_versions_read",
     "jarvis_economics_read",
     "jarvis_bench_read", "jarvis_paper_search", "paper_search", "jarvis_patent_read", "patent_read",
     "jarvis_browser_page_read", "browser_page_read", "jarvis_paper_pdf_read", "paper_pdf_read",

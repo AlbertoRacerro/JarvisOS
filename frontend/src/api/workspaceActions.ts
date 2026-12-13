@@ -26,6 +26,23 @@ export type SurfaceBrief = {
 
 export type ActionOrigin = { kind: "local" | "relay"; thread_id: string; interaction_id?: string | null; relay_run_id?: string | null; model?: string | null };
 export type ChangeLine = { label: string; before: string | null; after: string | null };
+export type CadSketchPartSummary = {
+  part_id: string;
+  kind: string;
+  label?: string | null;
+  dimensions: string;
+  source: { stored?: { candidate_id: string; part_id: string }; assumed?: string };
+};
+export type CadSketchOutcome = {
+  sketch_id: string;
+  mode: "2d" | "3d";
+  view?: "top" | "front" | "side" | null;
+  preview_url: string;
+  stl_url?: string | null;
+  promote_url: string;
+  draft_note: string;
+  parts: CadSketchPartSummary[];
+};
 export type ActionOutcome = {
   action_id: string;
   workspace_id: string;
@@ -45,6 +62,7 @@ export type ActionOutcome = {
   request_digest: string;
   request: Record<string, unknown>;
   undo_available: boolean;
+  sketch?: CadSketchOutcome | null;
   created_at: string;
   updated_at: string;
 };

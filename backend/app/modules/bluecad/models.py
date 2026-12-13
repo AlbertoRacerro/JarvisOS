@@ -12,6 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 ErrorCode = Literal["SPEC_INVALID", "PORT_MISMATCH", "KERNEL_ERROR", "EXPORT_ERROR", "TIMEOUT"]
 Verdict = Literal["pass", "fail", "error"]
+Rotation3x3 = tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]
+RotationSpec = float | Rotation3x3
 
 
 class BluecadError(RuntimeError):
@@ -35,10 +37,10 @@ class PortFrame:
     interface: Literal["tube", "pad"] = "tube"
     pad_d: float | None = None
 
-    def transformed(self, rotation_z_rad: float, translation: tuple[float, float, float]) -> PortFrame:
+    def transformed(self, rotation: RotationSpec, translation: tuple[float, float, float]) -> PortFrame:
         return PortFrame(
-            origin=_transform_point(self.origin, rotation_z_rad, translation),
-            direction=_rotate_vector(self.direction, rotation_z_rad),
+            origin=_transform_point(self.origin, rotation, translation),
+            direction=_rotate_vector(self.direction, rotation),
             outer_d=self.outer_d,
             wall_t=self.wall_t,
             interface=self.interface,
@@ -67,26 +69,40 @@ class BuiltPart:
     bbox_mm: tuple[tuple[float, float, float], tuple[float, float, float]]
     ports: dict[str, PortFrame]
     shape: Any = None
+    label: str | None = None
 
-    def placed(self, rotation_z_rad: float, translation: tuple[float, float, float]) -> BuiltPart:
+    def placed(self, rotation: RotationSpec, translation: tuple[float, float, float]) -> BuiltPart:
         shape = self.shape
         if shape is not None:
             try:
                 import build123d as bd
             except ImportError as exc:  # pragma: no cover
                 raise BluecadError("KERNEL_ERROR", {"message": "build123d is not installed"}) from exc
-            shape = bd.Pos(*translation) * bd.Rot(Z=math.degrees(rotation_z_rad)) * shape
+            if isinstance(rotation, tuple):
+                from OCP.gp import gp_Trsf
+
+                trsf = gp_Trsf()
+                r0, r1, r2 = rotation
+                trsf.SetValues(
+                    r0[0], r0[1], r0[2], translation[0],
+                    r1[0], r1[1], r1[2], translation[1],
+                    r2[0], r2[1], r2[2], translation[2],
+                )
+                shape = bd.Location(trsf) * shape
+            else:
+                shape = bd.Pos(*translation) * bd.Rot(Z=math.degrees(rotation)) * shape
         return BuiltPart(
             part_id=self.part_id,
             kind=self.kind,
             volume_mm3=self.volume_mm3,
-            bbox_mm=_transform_bbox(self.bbox_mm, rotation_z_rad, translation),
-            ports={name: port.transformed(rotation_z_rad, translation) for name, port in self.ports.items()},
+            bbox_mm=_transform_bbox(self.bbox_mm, rotation, translation),
+            ports={name: port.transformed(rotation, translation) for name, port in self.ports.items()},
             shape=shape,
+            label=self.label,
         )
 
     def manifest_entry(self) -> dict[str, Any]:
-        return {
+        entry: dict[str, Any] = {
             "kind": self.kind,
             "volume_mm3": round(self.volume_mm3, 9),
             "bbox_mm": {
@@ -95,6 +111,9 @@ class BuiltPart:
             },
             "ports": {name: port.as_dict() for name, port in sorted(self.ports.items())},
         }
+        if self.label is not None:
+            entry["label"] = self.label
+        return entry
 
 
 @dataclass(frozen=True)
@@ -109,19 +128,26 @@ class BuildResult:
     errors: list[dict[str, Any]] = field(default_factory=list)
 
 
-def _rotate_vector(value: tuple[float, float, float], rotation_z_rad: float) -> tuple[float, float, float]:
-    cos_t = math.cos(rotation_z_rad)
-    sin_t = math.sin(rotation_z_rad)
+def _rotate_vector(value: tuple[float, float, float], rotation: RotationSpec) -> tuple[float, float, float]:
     x, y, z = value
+    if isinstance(rotation, tuple):
+        r0, r1, r2 = rotation
+        return (
+            r0[0] * x + r0[1] * y + r0[2] * z,
+            r1[0] * x + r1[1] * y + r1[2] * z,
+            r2[0] * x + r2[1] * y + r2[2] * z,
+        )
+    cos_t = math.cos(rotation)
+    sin_t = math.sin(rotation)
     return (cos_t * x - sin_t * y, sin_t * x + cos_t * y, z)
 
 
-def _transform_point(value: tuple[float, float, float], rotation_z_rad: float, translation: tuple[float, float, float]) -> tuple[float, float, float]:
-    rx, ry, rz = _rotate_vector(value, rotation_z_rad)
+def _transform_point(value: tuple[float, float, float], rotation: RotationSpec, translation: tuple[float, float, float]) -> tuple[float, float, float]:
+    rx, ry, rz = _rotate_vector(value, rotation)
     return (rx + translation[0], ry + translation[1], rz + translation[2])
 
 
-def _transform_bbox(bbox: tuple[tuple[float, float, float], tuple[float, float, float]], rotation_z_rad: float, translation: tuple[float, float, float]) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+def _transform_bbox(bbox: tuple[tuple[float, float, float], tuple[float, float, float]], rotation: RotationSpec, translation: tuple[float, float, float]) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
     mins, maxs = bbox
     corners = [
         (x, y, z)
@@ -129,7 +155,7 @@ def _transform_bbox(bbox: tuple[tuple[float, float, float], tuple[float, float, 
         for y in (mins[1], maxs[1])
         for z in (mins[2], maxs[2])
     ]
-    transformed = [_transform_point(corner, rotation_z_rad, translation) for corner in corners]
+    transformed = [_transform_point(corner, rotation, translation) for corner in corners]
     return (tuple(min(point[axis] for point in transformed) for axis in range(3)), tuple(max(point[axis] for point in transformed) for axis in range(3)))
 
 

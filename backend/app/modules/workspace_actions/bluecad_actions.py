@@ -15,9 +15,20 @@ from app.modules.bluecad.ledger import (
     get_candidate,
     park_candidate,
 )
+from app.modules.bluecad.models import BluecadCandidateRead
+from app.modules.bluecad.sketch_render import load_sketch_metadata, render_sketch
 from app.modules.bluecad.spec import canonical_json, canonicalize_geometry_spec
 from app.modules.events.service import utc_now
-from app.modules.workspace_actions.models import ActionOrigin, ActionOutcome, ActionRequest, ChangeLine
+from app.modules.workspace_actions.models import (
+    ActionOrigin,
+    ActionOutcome,
+    ActionRequest,
+    CadSketchOutcome,
+    CadSketchPartSummary,
+    ChangeLine,
+    CreateDraftAction,
+    RenderSketchAction,
+)
 
 _LENGTH_PARAMS = frozenset(
     {
@@ -45,6 +56,10 @@ _LENGTH_PARAMS = frozenset(
         "pad_d",
         "height",
         "port_d",
+        "size_x",
+        "size_y",
+        "size_z",
+        "diameter",
     }
 )
 _INTEGER_PARAMS = frozenset({"n_out", "n_mounts", "branch_count"})
@@ -87,7 +102,7 @@ def _transform(spec: dict, request: ActionRequest) -> tuple[dict, list[ChangeLin
     result = json.loads(canonical_json(spec))
     lines: list[ChangeLine] = []
     for action in request.actions:
-        if action.op not in {"duplicate_part", "set_part_param", "move_part", "delete_part"}:
+        if action.op not in {"duplicate_part", "set_part_param", "move_part", "delete_part", "replace_part"}:
             raise ValueError("Process actions cannot execute on the BLUECAD surface.")
         part = _part(result, action.part)
         params = part["params"]
@@ -159,12 +174,199 @@ def _transform(spec: dict, request: ActionRequest) -> tuple[dict, list[ChangeLin
                 if not any(str(item.get(end, "")).startswith(action.part + ".") for end in ("from", "to"))
             ]
             lines.append(ChangeLine(label=f"{action.part} — delete {part['kind']}", before="present", after="deleted"))
+        elif action.op == "replace_part":
+            if part["kind"] != "draft_body":
+                raise ValueError(f"replace_part only replaces draft_body placeholders, not {part['kind']!r}.")
+            if action.kind == "draft_body":
+                raise ValueError("replace_part must replace a draft_body with a typed CAD part kind.")
+            old_label = part.get("label") or part["part_id"]
+            part.pop("label", None)
+            part["kind"] = action.kind
+            part["params"] = dict(action.params)
+            lines.append(
+                ChangeLine(
+                    label=f"{part['part_id']} — replace {old_label}",
+                    before="draft_body",
+                    after=action.kind,
+                )
+            )
     return canonicalize_geometry_spec(result), lines
+
+
+def _normalize_frame_for_compare(frame: dict | None) -> dict:
+    if frame is None:
+        return {"origin": [0.0, 0.0, 0.0], "direction": [1.0, 0.0, 0.0]}
+    return {
+        "origin": [float(v) for v in frame.get("origin", [0.0, 0.0, 0.0])],
+        "direction": [float(v) for v in frame.get("direction", [1.0, 0.0, 0.0])],
+    }
+
+
+def _normalize_params_for_compare(params: dict) -> dict:
+    out: dict = {}
+    for k, v in sorted(params.items()):
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[k] = float(v)
+        else:
+            out[k] = v
+    return out
+
+
+def _format_part_dimensions(kind: str, params: dict) -> str:
+    if kind == "draft_body":
+        shape = params.get("shape")
+        if shape == "box":
+            return f"box {float(params['size_x']):g}×{float(params['size_y']):g}×{float(params['size_z']):g} mm"
+        if shape == "cylinder":
+            return f"cylinder Ø{float(params['diameter']):g}×{float(params['length']):g} mm"
+        if shape == "sphere":
+            return f"sphere Ø{float(params['diameter']):g} mm"
+    parts = [f"{k}={float(v):g}" if isinstance(v, (int, float)) and not isinstance(v, bool) else f"{k}={v}" for k, v in sorted(params.items())]
+    return ", ".join(parts)
+
+
+def _verify_and_build_draft_spec(workspace_id: str, action: RenderSketchAction | CreateDraftAction) -> tuple[dict, dict[str, dict], list[CadSketchPartSummary]]:
+    if len(action.parts) > 60:
+        raise ValueError("A CAD sketch or draft may contain at most 60 parts.")
+    spec_cache: dict[str, dict] = {}
+    sources_map: dict[str, dict] = {}
+    part_summaries: list[CadSketchPartSummary] = []
+    raw_parts: list[dict] = []
+
+    for part in action.parts:
+        source_dict = part.source.model_dump(mode="json", exclude_none=True)
+        if part.source.stored is not None:
+            cid = part.source.stored.candidate_id
+            pid = part.source.stored.part_id
+            if cid not in spec_cache:
+                spec_cache[cid] = _base_spec(workspace_id, cid)
+            stored_spec = spec_cache[cid]
+            stored_part = next((item for item in stored_spec["parts"] if item["part_id"] == pid), None)
+            if stored_part is None:
+                raise ValueError(f"Stored source part {pid!r} not found in candidate {cid!r}.")
+            if stored_part["kind"] != part.kind:
+                raise ValueError(f"Stored source kind mismatch for {part.part_id!r}: expected {stored_part['kind']!r}, got {part.kind!r}.")
+            if _normalize_params_for_compare(stored_part["params"]) != _normalize_params_for_compare(part.params):
+                raise ValueError(f"Stored source params mismatch for {part.part_id!r}.")
+            if _normalize_frame_for_compare(stored_part.get("frame")) != _normalize_frame_for_compare(part.frame):
+                raise ValueError(f"Stored source frame mismatch for {part.part_id!r}.")
+
+        sources_map[part.part_id] = source_dict
+        part_dict: dict = {
+            "part_id": part.part_id,
+            "kind": part.kind,
+            "params": dict(part.params),
+        }
+        if part.label is not None:
+            part_dict["label"] = part.label
+        if part.frame is not None:
+            part_dict["frame"] = dict(part.frame)
+        raw_parts.append(part_dict)
+        part_summaries.append(
+            CadSketchPartSummary(
+                part_id=part.part_id,
+                kind=part.kind,
+                label=part.label,
+                dimensions=_format_part_dimensions(part.kind, part.params),
+                source=source_dict,
+            )
+        )
+
+    canonical = canonicalize_geometry_spec(
+        {
+            "spec_version": "bluecad_geometry_spec_v0_1",
+            "name": action.name,
+            "draft": {"note": action.draft_note},
+            "parts": raw_parts,
+            "connections": list(action.connections),
+        }
+    )
+    return canonical, sources_map, part_summaries
 
 
 def apply_bluecad_request(
     workspace_id: str, request: ActionRequest, origin: ActionOrigin, digest: str
 ) -> ActionOutcome:
+    first = request.actions[0]
+    if isinstance(first, RenderSketchAction):
+        canonical, sources_map, part_summaries = _verify_and_build_draft_spec(workspace_id, first)
+        rendered = render_sketch(
+            workspace_id,
+            canonical,
+            mode=first.mode,
+            view=first.view,
+            sources=sources_map,
+            draft_note=first.draft_note,
+        )
+        base_url = f"/workspaces/{workspace_id}/bluecad/sketches/{rendered.sketch_id}"
+        now = utc_now()
+        return ActionOutcome(
+            action_id=str(uuid4()),
+            workspace_id=workspace_id,
+            surface="bluecad",
+            state="applied",
+            tier="immediate",
+            summary=f"Rendered {first.mode.upper()} CAD sketch '{first.name}' ({len(part_summaries)} parts).",
+            changes=[
+                ChangeLine(
+                    label=p.label or p.part_id,
+                    after=f"{p.kind} ({p.dimensions})",
+                )
+                for p in part_summaries
+            ],
+            base_revision="new",
+            candidate_id=None,
+            origin=origin,
+            request_digest=digest,
+            request=request.model_dump(mode="json"),
+            undo_available=False,
+            sketch=CadSketchOutcome(
+                sketch_id=rendered.sketch_id,
+                mode=rendered.mode,
+                view=rendered.view,
+                preview_url=f"{base_url}/preview.svg",
+                stl_url=f"{base_url}/model.stl" if rendered.stl_path is not None else None,
+                promote_url=f"{base_url}/promote-draft",
+                draft_note=first.draft_note,
+                parts=part_summaries,
+            ),
+            created_at=now,
+            updated_at=now,
+        )
+
+    if isinstance(first, CreateDraftAction):
+        canonical, _, part_summaries = _verify_and_build_draft_spec(workspace_id, first)
+        tier: Literal["immediate", "confirm"] = (
+            "confirm" if (origin.kind == "relay" or first.confirm_required) else "immediate"
+        )
+        now = utc_now()
+        outcome = ActionOutcome(
+            action_id=str(uuid4()),
+            workspace_id=workspace_id,
+            surface="bluecad",
+            state="proposed" if tier == "confirm" else "applied",
+            tier=tier,
+            summary=f"Create CAD draft '{first.name}' ({len(part_summaries)} parts).",
+            changes=[
+                ChangeLine(
+                    label=p.label or p.part_id,
+                    after=f"{p.kind} ({p.dimensions})",
+                )
+                for p in part_summaries
+            ],
+            base_revision="new",
+            candidate_id=None,
+            origin=origin,
+            request_digest=digest,
+            request=request.model_dump(mode="json"),
+            undo_available=tier == "immediate",
+            created_at=now,
+            updated_at=now,
+        )
+        if tier == "immediate":
+            outcome.child_candidate_id = _create_candidate(workspace_id, None, canonical, origin, digest)
+        return outcome
+
     spec = _base_spec(workspace_id, request.base_revision)
     transformed, lines = _transform(spec, request)
     summaries = []
@@ -183,7 +385,9 @@ def apply_bluecad_request(
             summaries.append(f"Move {part_kind} by ({action.dx:g}, {action.dy:g}, {action.dz:g}) {action.unit}")
         elif action.op == "delete_part":
             summaries.append(f"Delete {_part(spec, action.part)['kind']} part")
-    tier: Literal["immediate", "confirm"] = "confirm" if origin.kind == "relay" else "immediate"
+        elif action.op == "replace_part":
+            summaries.append(f"Replace {action.part} with {action.kind}")
+    tier = "confirm" if origin.kind == "relay" else "immediate"
     now = utc_now()
     outcome = ActionOutcome(
         action_id=str(uuid4()),
@@ -208,15 +412,73 @@ def apply_bluecad_request(
 
 
 def execute_bluecad(workspace_id: str, request: ActionRequest, origin: ActionOrigin, digest: str) -> str:
+    first = request.actions[0]
+    if isinstance(first, CreateDraftAction):
+        canonical, _, _ = _verify_and_build_draft_spec(workspace_id, first)
+        return _create_candidate(workspace_id, None, canonical, origin, digest)
     spec = _base_spec(workspace_id, request.base_revision)
     transformed, _ = _transform(spec, request)
     return _create_candidate(workspace_id, request.base_revision, transformed, origin, digest)
 
 
-def _create_candidate(workspace_id: str, parent_id: str, spec: dict, origin: ActionOrigin, digest: str) -> str:
+def create_draft_from_sketch(workspace_id: str, sketch_id: str) -> BluecadCandidateRead:
+    metadata = load_sketch_metadata(workspace_id, sketch_id)
+    spec = dict(metadata["spec"])
+    if "draft" not in spec:
+        spec["draft"] = {"note": str(metadata.get("draft_note") or "Draft from sketch")[:400]}
+    canonical = canonicalize_geometry_spec(spec)
+    origin = ActionOrigin(kind="local", thread_id="sketch-promote", interaction_id=sketch_id)
+    child_id = _create_candidate(workspace_id, None, canonical, origin, f"sketch:{sketch_id}")
+    candidate = get_candidate(workspace_id, child_id)
+    if candidate is None:
+        raise ValueError("Created draft candidate could not be loaded.")
+    return candidate
+
+
+def use_draft_as_starting_point(workspace_id: str, candidate_id: str) -> BluecadCandidateRead:
+    spec = _base_spec(workspace_id, candidate_id)
+    if "draft" not in spec:
+        existing = get_candidate(workspace_id, candidate_id)
+        if existing is None:
+            raise ValueError("Candidate not found.")
+        return existing
+    spec.pop("draft", None)
+    canonical = canonicalize_geometry_spec(spec)
+    origin = ActionOrigin(kind="local", thread_id="starting-point", interaction_id=candidate_id)
+    child_id = _create_candidate(workspace_id, candidate_id, canonical, origin, f"starting_point:{candidate_id}")
+    candidate = get_candidate(workspace_id, child_id)
+    if candidate is None:
+        raise ValueError("Created candidate could not be loaded.")
+    return candidate
+
+
+def replace_part_in_candidate(
+    workspace_id: str, candidate_id: str, part: str, kind: str, params: dict
+) -> BluecadCandidateRead:
+    from app.modules.workspace_actions.models import ReplacePartAction
+
+    req = ActionRequest(
+        surface="bluecad",
+        base_revision=candidate_id,
+        actions=[ReplacePartAction(op="replace_part", part=part, kind=kind, params=params)],
+    )
+    origin = ActionOrigin(kind="local", thread_id="ui-replace-part", interaction_id=f"{candidate_id}:{part}")
+    outcome = apply_bluecad_request(workspace_id, req, origin, f"ui_replace:{candidate_id}:{part}")
+    candidate = get_candidate(workspace_id, outcome.child_candidate_id or "")
+    if candidate is None:
+        raise ValueError("Replaced candidate could not be loaded.")
+    return candidate
+
+
+def _create_candidate(workspace_id: str, parent_id: str | None, spec: dict, origin: ActionOrigin, digest: str) -> str:
+    db_parent_id = None if parent_id in (None, "new") else parent_id
     child_id, attempt_id = str(uuid4()), str(uuid4())
     now = utc_now()
-    brief = f"Agent-derived BLUECAD child of {parent_id}; action request {digest}."
+    brief = (
+        f"Agent-derived BLUECAD draft; action request {digest}."
+        if db_parent_id is None
+        else f"Agent-derived BLUECAD child of {db_parent_id}; action request {digest}."
+    )
     route_class = "agent:relay" if origin.kind == "relay" else "agent:local"
     with open_sqlite_connection() as connection:
         connection.execute(
@@ -228,7 +490,7 @@ def _create_candidate(workspace_id: str, parent_id: str, spec: dict, origin: Act
                 workspace_id,
                 brief,
                 brief_digest(brief),
-                parent_id,
+                db_parent_id,
                 now,
                 now,
                 f"actor={origin.kind}; request_digest={digest}",

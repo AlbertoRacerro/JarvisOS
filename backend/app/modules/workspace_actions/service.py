@@ -1598,22 +1598,24 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
                                    reason_code="secret_detected"), redacted, origin)
         return _store(_studio_proposal(workspace_id, request, origin), request, origin)
     if request.surface == "bluecad":
-        base_candidate = get_candidate(workspace_id, request.base_revision)
-        if base_candidate is None or base_candidate.status != "valid":
-            return _store(
-                _outcome(
-                    workspace_id,
+        is_new_draft = request.base_revision == "new" and request.actions[0].op in {"render_sketch", "create_draft"}
+        if not is_new_draft:
+            base_candidate = get_candidate(workspace_id, request.base_revision)
+            if base_candidate is None or base_candidate.status != "valid":
+                return _store(
+                    _outcome(
+                        workspace_id,
+                        request,
+                        origin,
+                        "stale",
+                        "none",
+                        "Base BLUECAD candidate is no longer valid.",
+                        reason="The referenced base candidate is unavailable or archived.",
+                        reason_code="stale",
+                    ),
                     request,
                     origin,
-                    "stale",
-                    "none",
-                    "Base BLUECAD candidate is no longer valid.",
-                    reason="The referenced base candidate is unavailable or archived.",
-                    reason_code="stale",
-                ),
-                request,
-                origin,
-            )
+                )
         try:
             from app.modules.workspace_actions.bluecad_actions import apply_bluecad_request
 
@@ -2551,15 +2553,17 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
         return outcome
     if outcome.surface == "bluecad":
         try:
-            candidate = get_candidate(workspace_id, request.base_revision)
-            if candidate is None or candidate.status != "valid":
-                outcome.state, outcome.reason_code, outcome.reason = (
-                    "stale",
-                    "stale",
-                    "Base candidate is no longer valid.",
-                )
-                _save_outcome(outcome)
-                return outcome
+            is_new_draft = request.base_revision == "new" and request.actions[0].op in {"render_sketch", "create_draft"}
+            if not is_new_draft:
+                candidate = get_candidate(workspace_id, request.base_revision)
+                if candidate is None or candidate.status != "valid":
+                    outcome.state, outcome.reason_code, outcome.reason = (
+                        "stale",
+                        "stale",
+                        "Base candidate is no longer valid.",
+                    )
+                    _save_outcome(outcome)
+                    return outcome
             from app.modules.workspace_actions.bluecad_actions import execute_bluecad
 
             outcome.child_candidate_id = execute_bluecad(workspace_id, request, origin, outcome.request_digest)

@@ -111,6 +111,8 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_knowledge_read",
                                   "mcp__jarvis__jarvis_process_read", "mcp__jarvis__jarvis_process_act",
                                   "mcp__jarvis__jarvis_bluecad_read", "mcp__jarvis__jarvis_bluecad_act",
+                                  "mcp__jarvis__jarvis_cad_draft_read", "mcp__jarvis__jarvis_cad_draft",
+                                  "jarvis_cad_draft_read", "jarvis_cad_draft",
                                   "mcp__jarvis__jarvis_studio_read", "mcp__jarvis__jarvis_studio_act",
                                   "mcp__jarvis__jarvis_versions_read", "mcp__jarvis__jarvis_versions_act",
                                   "mcp__jarvis__jarvis_economics_read", "mcp__jarvis__jarvis_economics_act",
@@ -162,6 +164,10 @@ _HERMES_BLUECAD_READ_CAPABILITY = JarvisCapabilityDescriptor(
 _HERMES_BLUECAD_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.bluecad_act", route_id="ai-threads", action_class="PROPOSE",
     label="Request a typed BLUECAD action",
+)
+_HERMES_BLUECAD_DRAFT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.bluecad_draft", route_id="ai-threads", action_class="PROPOSE",
+    label="Render CAD chat sketch or create CAD draft",
 )
 _HERMES_STUDIO_READ_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.studio_read", route_id="ai-threads", action_class="READ",
@@ -279,6 +285,10 @@ _TOOL_CAPABILITIES = {
     "jarvis_process_act": "jarvis.process_act",
     "jarvis_bluecad_read": "jarvis.bluecad_read",
     "jarvis_bluecad_act": "jarvis.bluecad_act",
+    "jarvis_cad_draft_read": "jarvis.bluecad_draft",
+    "mcp__jarvis__jarvis_cad_draft_read": "jarvis.bluecad_draft",
+    "jarvis_cad_draft": "jarvis.bluecad_draft",
+    "mcp__jarvis__jarvis_cad_draft": "jarvis.bluecad_draft",
     "jarvis_studio_read": "jarvis.studio_read",
     "jarvis_studio_act": "jarvis.studio_act",
     "jarvis_versions_read": "jarvis.versions_read",
@@ -295,7 +305,7 @@ _TOOL_CAPABILITIES = {
 }
 for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABILITY,
                     _HERMES_BLUECAD_READ_CAPABILITY,
-                    _HERMES_BLUECAD_ACT_CAPABILITY, _HERMES_STUDIO_READ_CAPABILITY,
+                    _HERMES_BLUECAD_ACT_CAPABILITY, _HERMES_BLUECAD_DRAFT_CAPABILITY, _HERMES_STUDIO_READ_CAPABILITY,
                     _HERMES_STUDIO_ACT_CAPABILITY, _HERMES_VERSIONS_READ_CAPABILITY,
                     _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_ECONOMICS_READ_CAPABILITY,
                     _HERMES_ECONOMICS_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
@@ -1229,6 +1239,8 @@ def dispatch_tool(
                                             "jarvis.versions_read", "jarvis.versions_act"}:
                     result, error = _workspace_action_tool(call, scope.workspace_id, error, interaction_id,
                                                            grant.constraints)
+                elif call.capability_id == "jarvis.bluecad_draft":
+                    result, error = _cad_draft_tool(call, scope.workspace_id, error, interaction_id, grant.constraints)
                 elif call.capability_id == "jarvis.economics_read":
                     from app.modules.agents.hermes.economics_tool import dispatch_economics_read_tool
 
@@ -1506,6 +1518,118 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
                 "undo_available": getattr(outcome, "undo_available", False)}, error
     except (KeyError, TypeError, ValueError, service.ActionError, NotImplementedError):
         return None, "invalid_or_unavailable_action"
+
+
+def _cad_draft_tool(call: Any, workspace_id: str, error: str | None, interaction_id: str | None,
+                    constraints: dict[str, str | int | float | bool] | None) -> tuple[dict[str, Any] | None, str | None]:
+    if call.tool_name in {"jarvis_cad_draft_read", "mcp__jarvis__jarvis_cad_draft_read"}:
+        from app.modules.bluecad.ledger import list_candidates
+        from app.modules.workspace_actions.bluecad_actions import _base_spec
+
+        valid = [c for c in list_candidates(workspace_id) if c.status == "valid"]
+        valid.sort(key=lambda c: c.created_at, reverse=True)
+        items: list[dict[str, Any]] = []
+        for candidate in valid[:5]:
+            try:
+                spec = _base_spec(workspace_id, candidate.id)
+            except Exception:
+                continue
+            parts_out = []
+            for p in (spec.get("parts") or [])[:60]:
+                entry: dict[str, Any] = {
+                    "part_id": p["part_id"],
+                    "kind": p["kind"],
+                    "params": p["params"],
+                    "frame": p.get("frame"),
+                }
+                if "label" in p:
+                    entry["label"] = p["label"]
+                parts_out.append(entry)
+            items.append({
+                "candidate_id": candidate.id,
+                "name": spec.get("name"),
+                "draft": spec.get("draft"),
+                "parts": parts_out,
+            })
+        return {"candidates": items}, error
+
+    from app.modules.workspace_actions import service
+    from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
+
+    try:
+        args = dict(call.arguments)
+        base_revision = args.get("base_revision", "new")
+        if base_revision != "new":
+            return None, "invalid_arguments"
+        op = args.get("op", "render_sketch")
+        if op not in {"render_sketch", "create_draft"}:
+            return None, "invalid_arguments"
+        action_payload: dict[str, Any] = {
+            "op": op,
+            "name": args["name"],
+            "draft_note": args["draft_note"],
+            "mode": args.get("mode", "2d" if op == "render_sketch" else "3d"),
+            "parts": args["parts"],
+            "connections": args.get("connections", []),
+        }
+        if op == "render_sketch" and args.get("view") is not None:
+            action_payload["view"] = args["view"]
+        if op == "create_draft":
+            action_payload["confirm_required"] = (constraints or {}).get("surface") != "bluecad"
+        req_payload: dict[str, Any] = {
+            "surface": "bluecad",
+            "base_revision": "new",
+            "actions": [action_payload],
+        }
+        if args.get("rationale") is not None:
+            req_payload["rationale"] = args["rationale"]
+        request = ActionRequest.model_validate(req_payload)
+        ref = call.session_ref
+        if interaction_id:
+            previous = service.find_local_duplicate(workspace_id, interaction_id, request)
+            if previous is not None:
+                return {
+                    "state": previous.state,
+                    "applied": previous.state == "applied",
+                    "duplicate": True,
+                    "summary": f"Already submitted in this turn ({previous.state}): {previous.summary}.",
+                    "reason": previous.reason,
+                    "changes": [],
+                    "result_revision": previous.result_revision,
+                    "child_candidate_id": previous.child_candidate_id,
+                    "undo_available": getattr(previous, "undo_available", False),
+                    "sketch": previous.sketch.model_dump(mode="json") if previous.sketch else None,
+                }, error
+        outcome = service.submit(
+            workspace_id,
+            request,
+            ActionOrigin(
+                kind="local",
+                thread_id=ref.jarvis_thread_id if ref else "unknown",
+                interaction_id=interaction_id,
+                model="local-agent",
+            ),
+        )
+        applied = outcome.state == "applied"
+        if outcome.state == "proposed":
+            summary = f"Proposed (NOT applied yet): {outcome.summary}. The operator must click Apply on the card."
+        elif applied:
+            summary = f"Applied: {outcome.summary}."
+        else:
+            summary = f"Not applied: {outcome.summary}"
+        return {
+            "state": outcome.state,
+            "applied": applied,
+            "summary": summary,
+            "reason": outcome.reason,
+            "changes": [item.model_dump(mode="json") for item in outcome.changes],
+            "result_revision": outcome.result_revision,
+            "child_candidate_id": outcome.child_candidate_id,
+            "undo_available": getattr(outcome, "undo_available", False),
+            "sketch": outcome.sketch.model_dump(mode="json") if outcome.sketch else None,
+        }, error
+    except (KeyError, TypeError, ValueError, service.ActionError, NotImplementedError) as exc:
+        return None, f"invalid_or_unavailable_action: {exc}"
 
 
 def _surface_ref_from_constraints(constraints: dict[str, Any]) -> Any:
