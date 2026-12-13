@@ -5,7 +5,16 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from . import service
-from .models import CardCreate, EvaluationInput, ReviewAction, SetCreate, ValueAction, ValueEdit
+from .models import (
+    CardCreate,
+    EvaluationInput,
+    QuantityLimitSetPayload,
+    ReviewAction,
+    RevisionPinAction,
+    SetCreate,
+    ValueAction,
+    ValueEdit,
+)
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/bio-models", tags=["bio-models"])
 
@@ -83,3 +92,39 @@ def post_card(workspace_id: str, payload: CardCreate) -> dict[str, Any]:
 @router.post("/cards/{card_id}/evaluate")
 def evaluate_card(workspace_id: str, card_id: str, payload: EvaluationInput) -> dict[str, Any]:
     return _call(service.evaluate_card, workspace_id, card_id, payload.operating_point)
+
+
+@router.put("/sets/{set_id}/limits/{quantity}")
+def put_set_limit(workspace_id: str, set_id: str, quantity: str, payload: QuantityLimitSetPayload) -> dict[str, Any]:
+    return _call(
+        service.set_quantity_limit,
+        workspace_id,
+        set_id,
+        quantity,
+        payload.model_dump(exclude={"expected_revision", "expected_digest"}, exclude_unset=True),
+        payload.expected_revision,
+        payload.expected_digest,
+    )
+
+
+@router.delete("/sets/{set_id}/limits/{quantity}")
+def delete_set_limit(workspace_id: str, set_id: str, quantity: str, payload: RevisionPinAction) -> dict[str, Any]:
+    return _call(
+        service.delete_quantity_limit,
+        workspace_id,
+        set_id,
+        quantity,
+        payload.expected_revision,
+        payload.expected_digest,
+    )
+
+
+@router.post("/cards/{card_id}/repin")
+def post_repin_card(workspace_id: str, card_id: str, payload: RevisionPinAction) -> dict[str, Any]:
+    return _call(
+        service.repin_card,
+        workspace_id,
+        card_id,
+        payload.expected_revision,
+        payload.expected_digest,
+    )

@@ -17,6 +17,7 @@ from uuid import uuid4
 from app.core.paths import build_paths
 from app.modules.memory.literature_service import LiteratureError, get_literature_entry, get_literature_source
 from app.modules.process_kernel.units import unit_registry
+from app.modules.process_stack.quantity_limits import QuantityLimitValidationError, validate_quantity_limit
 from app.modules.workspaces.service import get_workspace
 
 from . import forms
@@ -222,6 +223,7 @@ def _snapshot_current(workspace_id: str, value: dict[str, Any]) -> str | None:
 
 
 def _decorate_staleness(workspace_id: str, doc: dict[str, Any]) -> dict[str, Any]:
+    doc.setdefault("quantity_limits", {})
     for value in doc.get("values", {}).values():
         stored = (value.get("verification") or {}).get("snapshot_digest")
         basis = value.get("basis_ref")
@@ -293,7 +295,7 @@ def create_set(workspace_id: str, name: str, species: str = "", strain: str = ""
     path_root = _root(workspace_id, "sets")
     set_id = str(uuid4())
     doc = {"schema_version": 1, "id": set_id, "name": name, "species": species, "strain": strain,
-           "conditions": "", "values": {}, "template": "N. gaditana T1 — empty"}
+           "conditions": "", "values": {}, "quantity_limits": {}, "template": "N. gaditana T1 — empty"}
     revision = _revision(doc, None, actor, "create")
     _write(path_root / set_id / "revisions" / f"{revision['revision']}.json", revision)
     history = [{key: revision[key] for key in ("revision", "digest", "parent_revision", "actor", "created_at", "action")}]
@@ -322,6 +324,7 @@ def duplicate_set(workspace_id: str, set_id: str, expected_revision: str, expect
         record.update({"state": "candidate", "verification": None})
         record.pop("review", None)
     duplicate.update({"id": str(uuid4()), "name": f"{source['name']} copy", "values": copied_values,
+                      "quantity_limits": json.loads(json.dumps(source.get("quantity_limits") or {})),
                       "duplicated_from": {"set_id": set_id, "revision": source["revision"], "digest": source["digest"]}})
     duplicate = _reset_stale_values(workspace_id, duplicate)
     root = _root(workspace_id, "sets") / duplicate["id"]
@@ -454,6 +457,63 @@ def review_value(workspace_id: str, set_id: str, symbol: str, reviewer: str, not
     return _commit(root, doc, expected_revision, expected_digest, actor, f"review:{symbol}")
 
 
+def set_quantity_limit(
+    workspace_id: str,
+    set_id: str,
+    quantity: str,
+    payload: dict[str, Any],
+    expected_revision: str,
+    expected_digest: str,
+    actor: str = "local-user",
+) -> dict[str, Any]:
+    try:
+        validated = validate_quantity_limit(quantity, payload)
+    except QuantityLimitValidationError as exc:
+        raise BioModelError(exc.code, exc.message, 422, field=quantity) from exc
+    if validated.basis_ref is not None:
+        _validate_basis_ref(workspace_id, validated.basis_ref)
+    root = _path(workspace_id, "sets", set_id)
+    doc = _undecorated(get_set(workspace_id, set_id))
+    limits = dict(doc.get("quantity_limits") or {})
+    limits[quantity] = validated.model_dump()
+    doc["quantity_limits"] = limits
+    return _commit(root, doc, expected_revision, expected_digest, actor, f"limit:{quantity}")
+
+
+def delete_quantity_limit(
+    workspace_id: str,
+    set_id: str,
+    quantity: str,
+    expected_revision: str,
+    expected_digest: str,
+    actor: str = "local-user",
+) -> dict[str, Any]:
+    root = _path(workspace_id, "sets", set_id)
+    doc = _undecorated(get_set(workspace_id, set_id))
+    limits = dict(doc.get("quantity_limits") or {})
+    if quantity not in limits:
+        raise BioModelError("quantity_limit_not_found", f"Quantity limit {quantity!r} is not set", 404, field=quantity)
+    limits.pop(quantity)
+    doc["quantity_limits"] = limits
+    return _commit(root, doc, expected_revision, expected_digest, actor, f"delete_limit:{quantity}")
+
+
+def repin_card(
+    workspace_id: str,
+    card_id: str,
+    expected_revision: str,
+    expected_digest: str,
+    actor: str = "local-user",
+) -> dict[str, Any]:
+    root = _path(workspace_id, "cards", card_id)
+    current = _current(root)
+    latest_set = get_set(workspace_id, current["parameter_set_id"])
+    updated_doc = {key: value for key, value in current.items() if key not in {"revision", "digest", "history"}}
+    updated_doc["parameter_set_revision"] = latest_set["revision"]
+    updated_doc["parameter_set_digest"] = latest_set["digest"]
+    return _commit(root, updated_doc, expected_revision, expected_digest, actor, "repin")
+
+
 def history(workspace_id: str, set_id: str) -> list[dict[str, Any]]:
     return list(get_set(workspace_id, set_id)["history"])
 
@@ -577,6 +637,7 @@ def resolve_growth_model(workspace_id: str, card_id: str, revision: str, digest:
     biomass_vector = asdict(biomass_stoichiometry)
     biomass_vector.pop("balanced_stoichiometry")
     return {"card": card, "set": parameter_set, "parameters": params,
+            "quantity_limits": dict(parameter_set.get("quantity_limits") or {}),
             "mu_max_h": _quantity_value(card["mu_max"], "mu_max", "1/hour"),
             "nitrogen_quota": biomass_stoichiometry.nitrogen_kg,
             "oxygen_yield": biomass_stoichiometry.oxygen_kg,

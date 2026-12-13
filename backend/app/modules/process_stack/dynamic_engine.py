@@ -1206,6 +1206,31 @@ def prepare(workspace_id: str, draft_id: str, scenario_id: str) -> Snapshot:
             )
         resolved_profiles.sort(key=lambda item: item["ref"]["profile_id"] != forcing_profile_id)
         _prepare_t2_optics(workspace_id, units, resolved_profiles[0], scenario)
+        card_limits_pin: dict[str, dict[str, Any]] = {}
+        for u in units:
+            u_model = u.get("model") or {}
+            u_card = u_model.get("card") or {}
+            u_set = u_model.get("set") or {}
+            if u_card.get("id") and u_set.get("id"):
+                card_limits_pin[u["tag"]] = {
+                    "unit_id": u["unit"]["id"],
+                    "card_id": u_card.get("id"),
+                    "card_revision": u_card.get("revision"),
+                    "card_digest": u_card.get("digest"),
+                    "parameter_set_id": u_set.get("id"),
+                    "parameter_set_revision": u_set.get("revision"),
+                    "parameter_set_digest": u_set.get("digest"),
+                    "quantity_limits": dict(u_model.get("quantity_limits") or {}),
+                }
+        object_limits_pin: dict[str, dict[str, Any]] = {
+            item["tag"]: {
+                "object_id": item["id"],
+                "kind": item["kind"],
+                "limits": dict(item.get("limits") or {}),
+            }
+            for item in sorted(document["objects"].values(), key=lambda obj: str(obj.get("tag", "")))
+            if item.get("kind") in {"unit", "stream"} and item.get("limits")
+        }
         payload: dict[str, Any] = {
             "workspace_id": workspace_id,
             "draft_id": draft_id,
@@ -1222,6 +1247,8 @@ def prepare(workspace_id: str, draft_id: str, scenario_id: str) -> Snapshot:
             "controllers": controller_items,
             "downstream": ({"document": downstream_data[0], "boundary_streams": downstream_data[1]}
                            if downstream_data is not None else None),
+            "card_limits_pin": card_limits_pin,
+            "object_limits_pin": object_limits_pin,
         }
         payload["topology"] = topology
         digest = hashlib.sha256(
@@ -2959,6 +2986,8 @@ def _manifest(
         "controller_log": controllers,
         "diagnostics": {"wall_time_s": time.perf_counter() - started},
         "downstream_outcomes": downstream,
+        "card_limits_pin": dict(p.get("card_limits_pin") or {}),
+        "object_limits_pin": dict(p.get("object_limits_pin") or {}),
     }
     if any("optics_t2" in item for item in p["units"]):
         result["fidelity"] = "T2"

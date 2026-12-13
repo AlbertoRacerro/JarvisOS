@@ -12,14 +12,17 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from app.core import packs
 from app.core.database import open_sqlite_connection
 from app.modules.agents.hermes.ip_boundary import (
     CLOUD_IP_MODE_NO_CLOUD,
     CLOUD_IP_MODE_SANITIZED,
+    check_sensitivity_floor,
     is_local_route,
     log_cloud_boundary_event,
     resolve_cloud_ip_mode,
     sanitize_record,
+    sanitize_text,
 )
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 from app.modules.consult.heuristics import search_heuristics
@@ -84,6 +87,7 @@ _ALLOWED_VIEWS_ORDER: tuple[str, ...] = (
     "limiting_scan",
     "engineering_heuristics",
     "site_delta",
+    "bio_models",
 )
 _ALLOWED_VIEWS = frozenset(_ALLOWED_VIEWS_ORDER)
 
@@ -111,6 +115,7 @@ _VIEW_GROUPS: dict[str, tuple[str, ...]] = {
         "economics_summary",
         "parameter_elasticity",
         "runtime_estimate",
+        "bio_models",
     ),
     "versions": (
         "design_versions",
@@ -142,7 +147,7 @@ _SURFACE_VIEW_GROUPS: dict[str, str] = {
 _QUESTION_VIEW_GROUPS: tuple[tuple[frozenset[str], str], ...] = (
     (frozenset({"version", "versions", "pareto", "variant", "variants", "diff", "robustness", "similarity", "kpi"}),
      "versions"),
-    (frozenset({"balance", "flowsheet", "profile", "profiles", "limiting", "economics", "elasticity", "runtime", "calc"}),
+    (frozenset({"balance", "flowsheet", "profile", "profiles", "limiting", "economics", "elasticity", "runtime", "calc", "bio", "biology", "organism", "tolerance", "card", "cards"}),
      "process"),
     (frozenset({"fmea", "regulation", "regulations", "failure", "failures", "checklist", "compliance"}),
      "design"),
@@ -195,6 +200,7 @@ _VIEW_ALLOWED_KEYS = {
     "limiting_scan": {"view", "workspace_id", "draft_id"},
     "engineering_heuristics": {"view", "workspace_id", "query", "limit"},
     "site_delta": {"view", "workspace_id", "draft_id", "query"},
+    "bio_models": {"view", "workspace_id", "limit"},
 }
 
 _VIEW_LIMIT_BOUNDS = {
@@ -209,6 +215,7 @@ _VIEW_LIMIT_BOUNDS = {
     "kpi_preferences": (1, 50, 10),
     "parameter_elasticity": (3, 15, 5),
     "engineering_heuristics": (1, 20, 5),
+    "bio_models": (1, 100, 50),
 }
 
 _KNOWLEDGE_RETRY = "retry with corrected arguments; a refused call does not mean the data is missing"
@@ -298,6 +305,7 @@ _VIEW_EXAMPLES: dict[str, str] = {
     "limiting_scan": '{"view":"limiting_scan","draft_id":"<id>"}',
     "engineering_heuristics": '{"view":"engineering_heuristics","query":"<text>"}',
     "site_delta": '{"view":"site_delta"}',
+    "bio_models": '{"view":"bio_models"}',
 }
 
 
@@ -2135,13 +2143,59 @@ def dispatch_knowledge_read_tool(
             )
             result["view"] = "engineering_heuristics"
             result["truncated"] = False
+        elif view == "bio_models":
+            from app.modules.bio_models import service as bio_service
+
+            if not target_workspace:
+                return None, "missing_workspace"
+            raw_limit = raw_args.get("limit", 50)
+            bio_limit = raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) and raw_limit > 0 else 50
+            try:
+                sets = bio_service.list_sets(target_workspace)[:bio_limit]
+                cards = bio_service.list_cards(target_workspace)[:bio_limit]
+            except bio_service.BioModelError as exc:
+                if exc.status == 404:
+                    return None, "not_found"
+                return None, "invalid_arguments" if exc.status == 422 else default_error
+            result = {
+                "view": "bio_models",
+                "workspace_id": target_workspace,
+                "parameter_sets": [
+                    {
+                        "id": item.get("id"),
+                        "name": item.get("name"),
+                        "species": item.get("species"),
+                        "strain": item.get("strain"),
+                        "revision": item.get("revision"),
+                        "digest": item.get("digest"),
+                        "quantity_limits": item.get("quantity_limits") or {},
+                        "values": item.get("values") or {},
+                    }
+                    for item in sets
+                ],
+                "cards": [
+                    {
+                        "id": card.get("id"),
+                        "name": card.get("name"),
+                        "revision": card.get("revision"),
+                        "digest": card.get("digest"),
+                        "parameter_set_id": card.get("parameter_set_id"),
+                        "parameter_set_revision": card.get("parameter_set_revision"),
+                        "parameter_set_digest": card.get("parameter_set_digest"),
+                        "n_source": card.get("n_source"),
+                        "factors": card.get("factors") or {},
+                    }
+                    for card in cards
+                ],
+                "truncated": False,
+            }
         else:
             return None, "unknown_view"
 
     if view in {"table_counts", "economics_summary", "kpi_preferences", "version_diff", "version_pareto", "version_robustness",
                 "version_similarity", "evidence_distance", "fmea_checklist", "regulation_impact",
                 "limiting_factors", "runtime_estimate", "parameter_elasticity", "flowsheet_profiles",
-                "balance_closure", "limiting_scan", "site_delta"}:
+                "balance_closure", "limiting_scan", "site_delta", "bio_models"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -2333,9 +2387,32 @@ def dispatch_knowledge_read_tool(
                     reason_code=reason_code,
                     workspace_id=target_workspace,
                 )
-        elif view in {"kpi_preferences", "fmea_checklist", "regulation_impact", "parameter_elasticity",
+        elif view in {"kpi_preferences", "fmea_checklist", "regulation_impact", "parameter_elasticity", "bio_models",
                       "flowsheet_profiles", "balance_closure", "limiting_scan", "site_delta"}:
-            allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
+            # A card pins a parameter set. Refuse the whole view if any part is
+            # blocked, so the remaining cards cannot appear complete or valid.
+            if view == "bio_models" and mode == CLOUD_IP_MODE_NO_CLOUD:
+                raw_text = json.dumps(result, ensure_ascii=False)
+                allowed, _, record_reason = sanitize_record({"payload": raw_text}, mode)
+                pack_term_present = any(
+                    re.search(rf"\b{re.escape(term)}\b", raw_text, re.I)
+                    for term in packs.sensitivity_terms()
+                )
+                if allowed and (sanitize_text(raw_text) != raw_text or pack_term_present):
+                    allowed, record_reason = False, "egress_pack_blocked"
+                safe_result = scrubbed
+            else:
+                allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
+                if view == "bio_models" and allowed:
+                    safe_text = json.dumps(safe_result, ensure_ascii=False)
+                    pack_term_present = any(
+                        re.search(rf"\b{re.escape(term)}\b", safe_text, re.I)
+                        for term in packs.sensitivity_terms()
+                    )
+                    if (sanitize_text(safe_text) != safe_text
+                            or check_sensitivity_floor(safe_text) in {"S2", "S3", "S4"}
+                            or pack_term_present):
+                        allowed, record_reason = False, "egress_sanitization_required"
             if not allowed:
                 log_cloud_boundary_event(
                     tool_name="jarvis_knowledge_read",
@@ -2359,4 +2436,11 @@ def dispatch_knowledge_read_tool(
 
     if isinstance(scrubbed, dict):
         scrubbed = _enforce_payload_bounds(scrubbed, items_key)
+        if view == "bio_models" and not is_local and "egress_mode" not in scrubbed:
+            # The size-limit fallback replaces the payload; keep its cloud
+            # disclosure metadata alongside truncated=True.
+            scrubbed["withheld_count"] = 0
+            scrubbed["egress_mode"] = mode
+            if mode == CLOUD_IP_MODE_SANITIZED:
+                scrubbed["sanitized"] = True
     return scrubbed, default_error
