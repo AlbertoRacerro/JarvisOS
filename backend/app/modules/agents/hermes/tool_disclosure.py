@@ -44,8 +44,14 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
         ),
     },
     "costs_versions": {
-        "description": "Design KPI preferences, versions, and bounded decision advice.",
-        "tools": ("jarvis_versions_read", "jarvis_versions_act", "jarvis_decide"),
+        "description": "Design KPI preferences, versions, economics, and bounded decision advice.",
+        "tools": (
+            "jarvis_versions_read",
+            "jarvis_versions_act",
+            "jarvis_economics_read",
+            "jarvis_economics_act",
+            "jarvis_decide",
+        ),
     },
     "literature_web": {
         "description": "Scientific papers, PDFs, patents, and public web page reading.",

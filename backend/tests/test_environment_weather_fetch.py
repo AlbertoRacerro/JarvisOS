@@ -539,7 +539,9 @@ def test_surface_grants_mint_environment_fetch_on_process_only() -> None:
     brief_none = SurfaceBrief(surface="none", route_id="none", workspace_id=wid, base_revision="r1",
                               draft_id=None, summary="s", selected=[], text="t", digest="sha256:" + "0" * 64)
     _install_surface_grants(w_none, wid, "t-1", SurfaceRef(route_id="none"), brief_none)
-    assert {g.capability_id for g in w_none.live_grants.values()} == {"jarvis.calc_run"}
+    assert {g.capability_id for g in w_none.live_grants.values()} == {
+        "jarvis.calc_run", "jarvis.economics_read", "jarvis.economics_act",
+    }
 
     w_proc = SimpleNamespace(live_grants={}, step_deadline_seconds=240, turn_cap=10)
     brief_proc = SurfaceBrief(surface="process", route_id="design-process", workspace_id=wid, base_revision="r1",

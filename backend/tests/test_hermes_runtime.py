@@ -166,6 +166,7 @@ def test_mcp_protocol_discloses_only_broker_tool() -> None:
         "jarvis_repo_read", "jarvis_knowledge_read",
         "jarvis_process_read", "jarvis_process_act", "jarvis_bluecad_read", "jarvis_bluecad_act",
         "jarvis_studio_read", "jarvis_studio_act", "jarvis_versions_read", "jarvis_versions_act",
+        "jarvis_economics_read", "jarvis_economics_act",
         "jarvis_environment_fetch",
         "jarvis_bench_read", "jarvis_bench_run",
         "jarvis_python", "jarvis_paper_search", "jarvis_patent_read", "jarvis_web_search", "jarvis_browser_page_read", "jarvis_paper_pdf_read",
@@ -919,7 +920,8 @@ def test_real_worker_turn_interrupt_relay(tmp_path: Path) -> None:
             "mcp__jarvis__jarvis_process_act", "mcp__jarvis__jarvis_bluecad_read",
             "mcp__jarvis__jarvis_bluecad_act", "mcp__jarvis__jarvis_studio_read",
             "mcp__jarvis__jarvis_studio_act", "mcp__jarvis__jarvis_versions_read",
-            "mcp__jarvis__jarvis_versions_act", "memory", "session_search",
+            "mcp__jarvis__jarvis_versions_act", "mcp__jarvis__jarvis_economics_read",
+            "mcp__jarvis__jarvis_economics_act", "memory", "session_search",
         }
         process.stdin.write(json.dumps({"type": "turn", "id": "turn-1", "prompt": "Say hello"}) + "\n")
         process.stdin.flush()

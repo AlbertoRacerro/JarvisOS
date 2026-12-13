@@ -414,6 +414,47 @@ _VERSIONS_ACT_TOOL = {
         "additionalProperties": False,
     },
 }
+_ECONOMICS_READ_TOOL = {
+    "name": "jarvis_economics_read",
+    "description": "Read the active Design version's economics model, evaluation, and components.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "include_components": {"type": "boolean"},
+        },
+        "required": ["grant_id"],
+        "additionalProperties": False,
+    },
+}
+_ECONOMICS_ACT_TOOL = {
+    "name": "jarvis_economics_act",
+    "description": "Evaluate or update the active Design version's economics model with single-step undo.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {
+                "type": "string",
+                "enum": [
+                    "evaluate",
+                    "set_assumptions",
+                    "upsert_capex_item",
+                    "remove_capex_item",
+                    "upsert_opex_item",
+                    "remove_opex_item",
+                    "replace_model",
+                ],
+            },
+            "assumptions": {"type": "object"},
+            "item": {"type": "object"},
+            "item_id": {"type": "string", "maxLength": 128},
+            "model": {"type": "object"},
+        },
+        "required": ["grant_id", "op"],
+        "additionalProperties": False,
+    },
+}
 _BENCH_READ_TOOL = {
     "name": "jarvis_bench_read",
     "description": "List evaluators or inspect and compare stored runs. Prefer bench_run for new results.",
@@ -654,7 +695,8 @@ _ENVIRONMENT_FETCH_TOOL = {
 _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOOL, _KNOWLEDGE_READ_TOOL,
           _PROCESS_READ_TOOL, _PROCESS_ACT_TOOL,
           _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
-          _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
+          _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL, _ECONOMICS_READ_TOOL, _ECONOMICS_ACT_TOOL,
+          _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
           _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL]
