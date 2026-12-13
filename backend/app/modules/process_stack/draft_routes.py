@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 
+from app.modules.bluecad.cfd_pipe import case_runs
 from app.modules.process_stack import balance_closure, dof_report, draft, quick_bounds, solve_jobs
 from app.modules.process_stack.draft_models import (
     CreateDraft,
@@ -31,6 +32,15 @@ def registry(workspace_id: str) -> dict[str, Any]:
     except draft.DraftError as exc:
         raise _error(exc) from exc
     return draft.registry_projection(workspace_id)
+
+
+@router.get("/cfd-runs")
+def cfd_runs(workspace_id: str) -> list[dict[str, Any]]:
+    try:
+        draft.drafts_root(workspace_id)
+    except draft.DraftError as exc:
+        raise _error(exc) from exc
+    return case_runs.list_workspace_pipe_runs(workspace_id)
 
 
 @router.get("")

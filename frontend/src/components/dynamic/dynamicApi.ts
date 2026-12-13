@@ -1,5 +1,5 @@
 import { StudioApiError, request } from "../../api/studio";
-import { DraftApiError, type LimitCheckRead } from "../../api/processDraft";
+import { DraftApiError, type LimitCheckRead, type ShearExposureResultRead } from "../../api/processDraft";
 import { listProcedureLinks, listProcedureRuns, type ProcedureLink } from "../../api/studioProcedure";
 import { collectSeries, type ChannelNoise, type DiscriminateResult, type DynRun, type HypothesisRun, type LinkInfo, type Manifest, type MeasuredRow, type ResidualResult, type SeriesData, type SeriesFetch } from "./dynamicLogic";
 
@@ -85,6 +85,25 @@ export type DynamicLimitChecksResult = {
 };
 export const getDynamicLimitChecks = (ws: string, draftId: string, jobId: string) =>
   request<DynamicLimitChecksResult>(`${base(ws, draftId)}/runs/${encodeURIComponent(jobId)}/limit-checks`);
+export type ShearExposureDynamicResult = {
+  job_id: string;
+  draft_id: string;
+  scenario_id: string;
+  status: "ok" | "not_applicable" | "legacy_unpinned";
+  exposure_hours: number;
+  units: Record<string, ShearExposureResultRead>;
+  summary: {
+    evaluated: number;
+    refused: number;
+    missing_data: number;
+    not_evaluated: number;
+    culture_penalised_units: number;
+    harvest_only_units: number;
+    combined_culture_surviving_fraction: number | null;
+  };
+};
+export const getDynamicShearExposure = (ws: string, draftId: string, jobId: string) =>
+  request<ShearExposureDynamicResult>(`${base(ws, draftId)}/runs/${encodeURIComponent(jobId)}/shear-exposure`);
 export const seriesFetcher = (ws: string, draftId: string, jobId: string): SeriesFetch => (query) => getDynamicSeries(ws, draftId, jobId, query);
 export const exportRunRows = (ws: string, draftId: string, jobId: string, channels: string[]) => collectSeries(seriesFetcher(ws, draftId, jobId), channels);
 export const listEnvProfiles = (ws: string) => request<EnvProfile[]>(`/workspaces/${encodeURIComponent(ws)}/environment/profiles`);

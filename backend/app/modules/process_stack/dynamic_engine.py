@@ -438,7 +438,7 @@ def _replay_event_volumes(
 
 def _t1_reachable(objects: dict[str, Any], selected: set[str]) -> set[str]:
     """Unit ids connected to the participating PBRs through T1-supported units only (as in _topology)."""
-    supported = {"PhotobioreactorT1", "HoldupTank", "Mixer", "Splitter", "Pump", "Recycle", "SpecifiedSeparator"}
+    supported = {"PhotobioreactorT1", "HoldupTank", "Mixer", "Splitter", "Pump", "Recycle", "SpecifiedSeparator", "ShearExposure"}
     edges = [((s.get("source") or {}).get("unit"), (s.get("target") or {}).get("unit"))
              for s in objects.values() if s.get("kind") == "stream" and s.get("type") != "EnergyStream"]
     reached, frontier = set(selected), list(selected)
@@ -625,7 +625,7 @@ def _topology(document: dict[str, Any], units: list[dict[str, Any]], scenario: d
                 continue
             candidate = by_id.get(neighbor, {})
             if candidate.get("type") not in {
-                "PhotobioreactorT1", "HoldupTank", "Mixer", "Splitter", "Pump", "Recycle", "SpecifiedSeparator"
+                "PhotobioreactorT1", "HoldupTank", "Mixer", "Splitter", "Pump", "Recycle", "SpecifiedSeparator", "ShearExposure"
             }:
                 if current == target:
                     raise DynamicError(
@@ -723,8 +723,8 @@ def _topology(document: dict[str, Any], units: list[dict[str, Any]], scenario: d
                     "ZERO_THROUGHFLOW", "Participating PBR must have inlet and outlet streams.", {"unit": unit["tag"]}
                 )
             continue
-        if unit.get("type") in {"Pump", "Recycle"} and (len(incoming) != 1 or len(outgoing) != 1):
-            raise DynamicError("UNIT_TOPOLOGY_INVALID", "Pump and Recycle require one inlet and one outlet.",
+        if unit.get("type") in {"Pump", "Recycle", "ShearExposure"} and (len(incoming) != 1 or len(outgoing) != 1):
+            raise DynamicError("UNIT_TOPOLOGY_INVALID", "Pump, Recycle, and ShearExposure require one inlet and one outlet.",
                                {"unit": unit["tag"]})
         row = np.zeros(n)
         for stream in incoming:
@@ -1032,7 +1032,7 @@ def prepare(workspace_id: str, draft_id: str, scenario_id: str) -> Snapshot:
             source, target = stream.get("source"), stream.get("target")
             if source and target:
                 src, dst = objects.get(source.get("unit"), {}), objects.get(target.get("unit"), {})
-                supported_algebraic = {"Mixer", "Splitter", "Pump", "Recycle", "SpecifiedSeparator"}
+                supported_algebraic = {"Mixer", "Splitter", "Pump", "Recycle", "SpecifiedSeparator", "ShearExposure"}
                 # Only the T1-reachable algebraic network carries culture state; a loop wholly downstream
                 # of a DWSIM-owned unit belongs to the downstream sampler, which solves its own tears.
                 if (src.get("type") in supported_algebraic and dst.get("type") in supported_algebraic
@@ -1048,7 +1048,7 @@ def prepare(workspace_id: str, draft_id: str, scenario_id: str) -> Snapshot:
             if source and source.get("unit") in selected and target and target.get("unit") not in selected:
                 foreign = objects.get(target["unit"], {})
                 if foreign.get("type") in {
-                    "Mixer", "Splitter", "Pump", "Recycle", "SpecifiedSeparator"
+                    "Mixer", "Splitter", "Pump", "Recycle", "SpecifiedSeparator", "ShearExposure"
                 }:
                     continue
             if source and target and source.get("unit") in selected and target.get("unit") in selected:
@@ -1231,6 +1231,23 @@ def prepare(workspace_id: str, draft_id: str, scenario_id: str) -> Snapshot:
             for item in sorted(document["objects"].values(), key=lambda obj: str(obj.get("tag", "")))
             if item.get("kind") in {"unit", "stream"} and item.get("limits")
         }
+        from app.modules.process_stack import shear_exposure
+
+        shear_exposures = {
+            se_unit["tag"]: shear_exposure.build_dynamic_pin(
+                se_unit,
+                document,
+                workspace_id=workspace_id,
+                topology=topology,
+                scenario=scenario.model_dump(mode="json"),
+                units=units,
+                resolved_profiles=resolved_profiles,
+                start_epoch=start,
+                end_epoch=end,
+            )
+            for se_unit in sorted(topology["units"], key=lambda obj: str(obj.get("tag", "")))
+            if se_unit.get("type") == "ShearExposure"
+        }
         payload: dict[str, Any] = {
             "workspace_id": workspace_id,
             "draft_id": draft_id,
@@ -1249,6 +1266,7 @@ def prepare(workspace_id: str, draft_id: str, scenario_id: str) -> Snapshot:
                            if downstream_data is not None else None),
             "card_limits_pin": card_limits_pin,
             "object_limits_pin": object_limits_pin,
+            "shear_exposures": shear_exposures,
         }
         payload["topology"] = topology
         digest = hashlib.sha256(
@@ -1320,7 +1338,7 @@ def _network_runtime(topology: dict[str, Any], flows: dict[str, float], units: l
         inlet = [stream for stream in streams if (stream.get("target") or {}).get("unit") == key]
         total = sum(flows.get(stream["id"], 0.0) for stream in inlet)
         incoming[key] = [(stream, flows.get(stream["id"], 0.0) / total if total > 0 else 0.0) for stream in inlet]
-    algebraic_types = {"Mixer", "Splitter", "Pump", "Recycle", "SpecifiedSeparator"}
+    algebraic_types = {"Mixer", "Splitter", "Pump", "Recycle", "SpecifiedSeparator", "ShearExposure"}
     pending = {key for key, unit in by_id.items() if unit.get("type") in algebraic_types}
     algebraic_incoming = {key: [stream for stream in streams if (stream.get("target") or {}).get("unit") == key]
                           for key in pending}
@@ -1403,8 +1421,8 @@ def _network_concentrations(topology: dict[str, Any], runtime: dict[str, Any], s
             (stream for stream in topology["streams"] if (stream.get("source") or {}).get("unit") == key),
             key=lambda stream: (stream.get("source") or {}).get("port", 0),
         )
-        if kind in {"Pump", "Recycle"} and len(outgoing) != 1:
-            raise DynamicError("UNIT_TOPOLOGY_INVALID", "Pump and Recycle require one outlet.",
+        if kind in {"Pump", "Recycle", "ShearExposure"} and len(outgoing) != 1:
+            raise DynamicError("UNIT_TOPOLOGY_INVALID", "Pump, Recycle, and ShearExposure require one outlet.",
                                {"unit": unit.get("tag")})
         if kind == "SpecifiedSeparator":
             if len(outgoing) != 2:
@@ -2988,6 +3006,7 @@ def _manifest(
         "downstream_outcomes": downstream,
         "card_limits_pin": dict(p.get("card_limits_pin") or {}),
         "object_limits_pin": dict(p.get("object_limits_pin") or {}),
+        "shear_exposures": dict(p.get("shear_exposures") or {}),
     }
     if any("optics_t2" in item for item in p["units"]):
         result["fidelity"] = "T2"

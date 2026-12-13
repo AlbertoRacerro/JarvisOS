@@ -1220,7 +1220,7 @@ def _guard_tool_shaped_output(text: str) -> tuple[str, str | None]:
     candidates = [stripped, *(match.group(3).strip() for match in fences)]
     shaped = False
     action_ops = {
-        "set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move",
+        "set_value", "set_unit_model", "set_unit_options", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move",
         "rename", "delete", "duplicate_part", "set_part_param", "move_part", "delete_part", "studio_draft",
         "set_kpi_preferences",
     }

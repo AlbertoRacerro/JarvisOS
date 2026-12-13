@@ -7,6 +7,7 @@ import ProcessProposals from "../components/process/ProcessProposals";
 import { publishProcessSurface } from "../app/workspaceActionSurface";
 import BiologyModelLibrary from "../components/process/BiologyModelLibrary";
 import PbrInspector from "../components/process/PbrInspector";
+import ShearExposureInspector from "../components/process/ShearExposureInspector";
 import QuantityLimitsEditor from "../components/process/QuantityLimitsEditor";
 import StudioUnitInspector, { StudioProvenance } from "../components/process/StudioUnitInspector";
 import { addStudioUnitOp, isStudioUnit, paletteSpec, placedSpec, portLabels } from "../components/process/studioUnitLogic";
@@ -203,7 +204,7 @@ const boolOptions: RegistryOption[] = [{ value: true, label: "Yes" }, { value: f
 const REACTOR_TABS = ["Setup", "Kinetics", "Results"] as const;
 const TAG_PREFIX: Record<string, string> = {
   Heater: "H", Cooler: "C", Pump: "P", Valve: "V", Mixer: "M", Flash: "F", Splitter: "SP",
-  HeatExchanger: "HX", Recycle: "R", PFR: "PFR", CSTR: "CSTR", DistillationColumn: "T", PhotobioreactorT1: "PBR",
+  HeatExchanger: "HX", Recycle: "R", PFR: "PFR", CSTR: "CSTR", DistillationColumn: "T", PhotobioreactorT1: "PBR", ShearExposure: "SE",
 };
 
 function nextTag(objects: DraftObject[], prefix: string) {
@@ -1262,6 +1263,9 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     if (isStudioUnit(unit)) return <StudioUnitInspector key={`${unit.id}:${draft.revision}`} unit={unit} objects={objects} status={draft.studio_units?.[unit.id]}
       provenance={resultsView?.studio_units?.[unit.tag]} failure={unitFailure(unit.tag)} resultsState={results.state} apply={apply} navigate={navigate}
       showError={(message) => setNotice({ tone: "danger", text: message })} />;
+    if (unit.type === "ShearExposure") return <ShearExposureInspector workspaceId={workspaceId} unit={unit} spec={spec} registry={registry}
+      steadyResult={resultsView?.shear_exposure?.[unit.tag]} apply={apply} libraryOpen={biologyOpen} openLibrary={() => setBiologyOpen(true)}
+      showError={(message) => setNotice({ tone: "danger", text: message })} />;
     if (unit.type === "PhotobioreactorT1") return <PbrInspector workspaceId={workspaceId} draftId={draft.draft_id} revision={draft.revision} unit={unit} spec={spec} registry={registry}
       result={solvedRun?.units?.[unit.tag]} results={results} lastRun={lastRun} failure={unitFailure(unit.tag)} feedBasis={draft.pbr_feed_basis?.[unit.tag]}
       findings={draft.findings} apply={apply} libraryOpen={biologyOpen} openLibrary={() => setBiologyOpen(true)}
@@ -1640,7 +1644,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
       </div>
       {biologyOpen && <BiologyModelLibrary workspaceId={workspaceId} onClose={() => setBiologyOpen(false)} />}
       {notice && <p className={`draft-notice draft-notice--${notice.tone}`} role="alert">{notice.text}</p>}
-      <div className={`draft-body${selected ? " draft-body--inspector" : ""}${selected && (selected.type === "PhotobioreactorT1" || selected.type === "PFR" || selected.type === "CSTR") ? " draft-body--wide-inspector" : ""}`}>
+      <div className={`draft-body${selected ? " draft-body--inspector" : ""}${selected && (selected.type === "PhotobioreactorT1" || selected.type === "ShearExposure" || selected.type === "PFR" || selected.type === "CSTR") ? " draft-body--wide-inspector" : ""}`}>
         <aside className="draft-palette" aria-label="Palette">
           <h3>Add</h3>
           <button type="button" onClick={() => addStream("material")}>Material stream</button>
