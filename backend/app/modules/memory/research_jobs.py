@@ -259,7 +259,7 @@ def assign_evidence_basis(
     company_name: str | None = None,
 ) -> EvidenceBasis:
     """Deterministically assign evidence basis from actual retrieval record, never from model claims."""
-    if company_name or retrieval_method in {"company_page", "browser_company_claim", "workspace_vendor_claim"}:
+    if company_name and retrieved_scope == "page" and retrieval_method in {"company_page", "browser_company_claim"}:
         return "company_claim"
     if retrieved_scope == "full_text" and retrieval_method in {
         "paper_pdf_read",
@@ -366,8 +366,8 @@ def _gather_evidence(
             ]
             locator = " ".join(p for p in locator_parts if p).strip() or None
             statement = _scrub(getattr(first, "statement", "") or getattr(first, "context_text", ""), limit=_MAX_EXCERPT_CHARS)
-            method = "workspace_vendor_claim" if is_company else "workspace_literature_entry"
-            scope: RetrievedScope = "page" if is_company else "metadata_abstract"
+            method = "workspace_literature_entry"
+            scope: RetrievedScope = "metadata_abstract"
             records.append(
                 EvidenceRecord(
                     evidence_id=f"ev-{len(records) + 1}",
@@ -389,8 +389,8 @@ def _gather_evidence(
             )
         else:
             citation = _scrub(getattr(src, "citation", ""), limit=300)
-            method = "workspace_vendor_claim" if is_company else "workspace_literature_metadata"
-            scope = "page" if is_company else "metadata_abstract"
+            method = "workspace_literature_metadata"
+            scope = "metadata_abstract"
             records.append(
                 EvidenceRecord(
                     evidence_id=f"ev-{len(records) + 1}",
@@ -448,10 +448,7 @@ def _gather_evidence(
             truncated = False
             item_error: str | None = None
 
-            if company_name:
-                scope = "page"
-                method = "company_page"
-            elif paper.get("oa_pdf_url") and pdf_attempts < _MAX_PDF_READS:
+            if not company_name and paper.get("oa_pdf_url") and pdf_attempts < _MAX_PDF_READS:
                 pdf_attempts += 1
                 try:
                     pdf_res = read_pdf(str(paper["oa_pdf_url"]))

@@ -49,6 +49,29 @@ def test_workspace_entry_without_source_body_is_abstract_only() -> None:
     assert records[0].evidence_basis == "abstract_only"
 
 
+def test_workspace_vendor_without_retrieved_page_is_abstract_only() -> None:
+    sources = [
+        SimpleNamespace(
+            id=f"vendor-{index}", title="Vendor", source_kind="vendor_datasheet", publisher=publisher,
+            entries=[SimpleNamespace(statement="Stored claim.")], backing=None,
+        )
+        for index, publisher in enumerate(("Example Vendor", None))
+    ]
+    records, errors, _ = research_jobs._gather_evidence(
+        "workspace", "vendor", thread_id=None, include_public_search=False,
+        literature_searcher=lambda _workspace, _question: sources,
+    )
+
+    assert not errors
+    assert len(records) == 2
+    for record in records:
+        assert record.excerpt == "Stored claim."
+        assert record.retrieved_scope == "metadata_abstract"
+        assert record.retrieval_method == "workspace_literature_entry"
+        assert record.evidence_basis == "abstract_only"
+    assert {record.company_name for record in records} == {"Example Vendor", None}
+
+
 def test_workspace_isolation_sections_evidence_labels_and_no_auto_accept() -> None:
     ws1 = _workspace("Research WS 1")
     ws2 = _workspace("Research WS 2")
@@ -156,11 +179,13 @@ def test_workspace_isolation_sections_evidence_labels_and_no_auto_accept() -> No
     assert sec_map["energy"].items[0].evidence_basis == "abstract_only"
     assert sec_map["energy"].items[0].retrieved_scope == "metadata_abstract"
 
-    # OA PDF read is full_text with truncated flag; company claim names company
+    # OA PDF read is full_text; a company search hit remains metadata only.
     tried_by_ev = {item.evidence_id: item for item in sec_map["who_has_tried_it"].items}
     assert tried_by_ev["ev-3"].evidence_basis == "full_text"
     assert tried_by_ev["ev-3"].truncated is True
-    assert tried_by_ev["ev-4"].evidence_basis == "company_claim"
+    assert tried_by_ev["ev-4"].evidence_basis == "abstract_only"
+    assert tried_by_ev["ev-4"].retrieved_scope == "metadata_abstract"
+    assert next(record for record in detail.evidence_records if record.evidence_id == "ev-4").retrieval_method == "public_paper_search"
     assert tried_by_ev["ev-4"].company_name == "Acme Separations"
 
     # Unsupported sections explicitly marked unavailable
