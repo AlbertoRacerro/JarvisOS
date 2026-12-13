@@ -504,6 +504,84 @@ def test_persisted_legacy_brief_is_not_presented_as_supported_abstract() -> None
     assert shown.items[0].uncertainty
 
 
+@pytest.mark.parametrize(("method", "scope", "old_basis", "expected_scope", "expected_basis"), [
+    ("workspace_literature_entry", "full_text", "full_text", "stored_claim", "stored_claim"),
+    ("workspace_literature_entry", "page", "company_claim", "stored_claim", "stored_claim"),
+    ("workspace_literature_entry", "metadata_abstract", "company_claim", "stored_claim", "stored_claim"),
+    ("workspace_vendor_claim", "page", "company_claim", "stored_claim", "stored_claim"),
+    ("public_paper_search", "full_text", "full_text", "metadata_abstract", "abstract_only"),
+])
+def test_legacy_read_uses_evidence_excerpt_and_method_not_saved_brief(
+    method: str, scope: str, old_basis: str, expected_scope: str, expected_basis: str,
+) -> None:
+    ws = _workspace("Legacy Research")
+    job_id = "res-legacy"
+    excerpt = "The pilot measured 2 kWh per kg."
+    evidence = {
+        "evidence_id": "ev-1", "source_id": "literature_source:1", "title": "Pilot source",
+        "url": None, "locator": "p. 4", "retrieved_scope": scope,
+        "retrieval_method": method, "evidence_basis": old_basis,
+        "company_name": "Example Vendor", "excerpt": excerpt, "truncated": True,
+    }
+    saved_item = {
+        "statement": "The pilot measured 99 kWh per kg.", "evidence_id": "ev-1",
+        "source_title": "Wrong source", "source_ref": "https://wrong.example.org",
+        "locator": "p. 99", "retrieved_scope": scope, "retrieval_method": method,
+        "evidence_basis": old_basis, "company_name": "Wrong Vendor", "truncated": False,
+    }
+    record = {
+        "job_id": job_id, "workspace_id": ws, "question": "pilot energy", "status": "completed",
+        "evidence_records": [evidence], "brief": {"sections": [{
+            "key": "energy", "title": "Energia", "status": "supported",
+            "summary": "Verified: 99 kWh per kg", "items": [saved_item],
+        }]},
+    }
+    path = research_jobs._job_path(ws, job_id)
+    research_jobs._atomic_write_json(path, record)
+
+    detail = research_jobs.get_job(ws, job_id)
+    source = detail.evidence_records[0]
+    item = detail.brief.sections[0].items[0]
+    assert (source.retrieved_scope, source.evidence_basis) == (expected_scope, expected_basis)
+    assert item.statement == excerpt
+    assert (item.retrieved_scope, item.evidence_basis) == (expected_scope, expected_basis)
+    assert (item.source_title, item.source_ref, item.locator) == ("Pilot source", "literature_source:1", "p. 4")
+    assert item.company_name == "Example Vendor" and item.truncated is True
+    assert detail.brief.sections[0].status == "unavailable"
+    assert "99" not in json.dumps(detail.brief.model_dump())
+    assert research_jobs._read_json(path) == record
+
+
+def test_legacy_read_drops_candidates_without_matching_retrieved_excerpt() -> None:
+    evidence = {
+        "evidence_id": "ev-1", "source_id": "literature_source:1", "title": "Title only",
+        "retrieved_scope": "full_text", "retrieval_method": "workspace_literature_entry",
+        "evidence_basis": "full_text", "excerpt": None,
+    }
+    item = {
+        "statement": "Unsupported 99 kWh per kg", "evidence_id": "ev-1",
+        "source_title": "Title only", "source_ref": "literature_source:1",
+        "retrieved_scope": "full_text", "retrieval_method": "workspace_literature_entry",
+        "evidence_basis": "full_text",
+    }
+    missing = {**item, "evidence_id": "ev-missing"}
+    citation = {**evidence, "evidence_id": "ev-2", "retrieval_method": "workspace_literature_metadata",
+                "retrieved_scope": "metadata_abstract", "evidence_basis": "abstract_only", "excerpt": "Pilot citation."}
+    citation_item = {**item, "evidence_id": "ev-2", "statement": "Unsupported citation claim"}
+    detail = research_jobs._to_detail({
+        "job_id": "res-legacy", "workspace_id": "workspace", "question": "energy", "status": "completed",
+        "evidence_records": [evidence, citation], "brief": {"sections": [{
+            "key": "energy", "title": "Energia", "status": "supported",
+            "summary": "Verified", "items": [item, missing, citation_item],
+        }]},
+    })
+    assert detail.evidence_records[0].retrieved_scope == "metadata_only"
+    assert detail.evidence_records[0].evidence_basis == "metadata_only"
+    assert detail.evidence_records[1].retrieved_scope == "metadata_only"
+    assert detail.brief.sections[0].items == []
+    assert detail.brief.sections[0].status == "unavailable"
+
+
 def test_pdf_evidence_uses_retrieved_url_and_partial_basis() -> None:
     records, _, limits = research_jobs._gather_evidence(
         "workspace", "pilot", thread_id=None, include_public_search=True,

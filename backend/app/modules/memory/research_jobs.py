@@ -299,7 +299,7 @@ def assign_evidence_basis(
         return "full_text"
     if retrieved_scope == "page" and retrieval_method == "paper_pdf_read":
         return "partial_text"
-    if retrieved_scope == "stored_claim" and retrieval_method == "workspace_literature_entry":
+    if retrieved_scope == "stored_claim" and retrieval_method in {"workspace_literature_entry", "workspace_vendor_claim"}:
         return "stored_claim"
     if retrieved_scope == "metadata_only":
         return "metadata_only"
@@ -349,21 +349,24 @@ def _to_detail(rec: dict[str, Any]) -> ResearchJobDetail:
     evidence = [EvidenceRecord.model_validate(item) for item in raw_evidence] if isinstance(raw_evidence, list) else []
     raw_brief = rec.get("brief")
     brief = ResearchBrief.model_validate(raw_brief) if isinstance(raw_brief, dict) else None
-    # Older durable jobs used abstract labels for stored claims and model-selected
-    # citations as section support. Correct their presentation without rewriting history.
+    # Older durable jobs used inflated labels and saved model prose. Rebuild the
+    # presentation from retrieved evidence without changing the saved record.
     for item in evidence:
         _correct_legacy_basis(item)
     if brief:
+        by_id = {item.evidence_id: item for item in evidence}
         for section in brief.sections:
-            if section.status == "supported":
-                section.status = "unavailable"
-                section.summary = (
-                    f"Nessun supporto verificato; {len(section.items)} estratti candidati da verificare."
-                    if section.items else "Nessuna evidenza disponibile per questa sezione."
-                )
-            for item in section.items:
-                _correct_legacy_basis(item)
-                item.uncertainty = "Candidato selezionato dal modello; pertinenza e affermazione da verificare sulla fonte."
+            section.items = [
+                _brief_item_from_record(source, "Candidato selezionato dal modello; pertinenza e affermazione da verificare sulla fonte.")
+                for saved in section.items
+                if (source := by_id.get(saved.evidence_id)) is not None
+                and source.retrieved_scope != "metadata_only" and _scrub(source.excerpt, limit=360)
+            ]
+            section.status = "unavailable"
+            section.summary = (
+                f"Nessun supporto verificato; {len(section.items)} estratti candidati da verificare."
+                if section.items else "Nessuna evidenza disponibile per questa sezione."
+            )
     raw_errors = rec.get("source_errors")
     source_errors = {str(k): str(v) for k, v in raw_errors.items()} if isinstance(raw_errors, dict) else {}
     raw_limits = rec.get("coverage_limits")
@@ -377,16 +380,43 @@ def _to_detail(rec: dict[str, Any]) -> ResearchJobDetail:
     )
 
 
-def _correct_legacy_basis(item: EvidenceRecord | BriefItem) -> None:
-    if item.retrieval_method == "workspace_literature_entry" and item.retrieved_scope == "metadata_abstract":
-        item.retrieved_scope = "stored_claim"
-        item.evidence_basis = "stored_claim"
-    elif item.retrieved_scope == "metadata_abstract" and (
-        item.retrieval_method == "workspace_literature_metadata"
-        or (isinstance(item, EvidenceRecord) and not item.excerpt)
-    ):
+def _correct_legacy_basis(item: EvidenceRecord) -> None:
+    method = item.retrieval_method
+    if not item.excerpt or method == "workspace_literature_metadata":
         item.retrieved_scope = "metadata_only"
-        item.evidence_basis = "metadata_only"
+    elif method in {"workspace_literature_entry", "workspace_vendor_claim"}:
+        item.retrieved_scope = "stored_claim"
+    elif method == "public_paper_search":
+        item.retrieved_scope = "metadata_abstract"
+    elif method == "paper_pdf_read":
+        if item.retrieved_scope not in {"page", "full_text"}:
+            item.retrieved_scope = "metadata_abstract"
+    elif method in {"company_page", "browser_company_claim"}:
+        if not (item.retrieved_scope == "page" and item.company_name and item.url):
+            item.retrieved_scope = "metadata_only"
+    elif method != "workspace_literature_backing" or item.retrieved_scope != "full_text":
+        item.retrieved_scope = "metadata_only"
+    item.evidence_basis = assign_evidence_basis(
+        retrieved_scope=item.retrieved_scope,
+        retrieval_method=method,
+        company_name=item.company_name,
+    )
+
+
+def _brief_item_from_record(rec: EvidenceRecord, uncertainty: str) -> BriefItem:
+    return BriefItem(
+        statement=_scrub(rec.excerpt, limit=360),
+        evidence_id=rec.evidence_id,
+        source_title=rec.title,
+        source_ref=rec.url or rec.source_id,
+        locator=rec.locator,
+        retrieved_scope=rec.retrieved_scope,
+        retrieval_method=rec.retrieval_method,
+        evidence_basis=rec.evidence_basis,
+        company_name=rec.company_name,
+        truncated=rec.truncated,
+        uncertainty=uncertainty,
+    )
 
 
 def _gather_evidence(
