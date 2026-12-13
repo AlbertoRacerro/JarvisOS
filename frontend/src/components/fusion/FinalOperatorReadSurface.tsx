@@ -60,11 +60,24 @@ function ProjectBasis({ readOnly, records, workspaces, workspaceId, onWorkspaceC
   useEffect(() => { setBasisMode("records"); }, [workspaceId]);
   const [open, setOpen] = useState<Set<string>>(new Set());
   useEffect(() => { setOpen(new Set(requestedRecordRef ? [requestedRecordRef] : [])); }, [workspaceId, requestedRecordRef]);
+  const decisionTitleById = useMemo(
+    () => new Map(records.decisions.map((d) => [d.id, d.title])),
+    [records.decisions]
+  );
   const groups = [
-    { title: "Requirements & acceptance criteria", rows: records.requirements.map(item => ({ id: `requirement:${item.id}`, title: item.statement, status: item.status, data: item })) },
-    { title: "Parameters & boundary conditions", rows: records.parameters.map(item => ({ id: `parameter:${item.id}`, title: item.name, status: `${item.value ?? "Not set"} ${item.unit ?? ""}`, data: item })) },
-    { title: "Assumptions", rows: records.assumptions.map(item => ({ id: `assumption:${item.id}`, title: item.statement, status: item.status, data: item })) },
-    { title: "Decisions", rows: records.decisions.map(item => ({ id: `decision:${item.id}`, title: item.title, status: item.status, data: item })) }
+    { title: "Requirements & acceptance criteria", rows: records.requirements.map(item => ({ id: `requirement:${item.id}`, title: item.statement, status: item.status, assistantWritten: false, data: item })) },
+    { title: "Parameters & boundary conditions", rows: records.parameters.map(item => ({ id: `parameter:${item.id}`, title: item.name, status: `${item.value ?? "Not set"} ${item.unit ?? ""}`, assistantWritten: false, data: item })) },
+    { title: "Assumptions", rows: records.assumptions.map(item => ({ id: `assumption:${item.id}`, title: item.statement, status: item.status, assistantWritten: false, data: item })) },
+    {
+      title: "Decisions",
+      rows: records.decisions.map(item => ({
+        id: `decision:${item.id}`,
+        title: item.title,
+        status: item.ledger_state ? `${item.status} · ${item.ledger_state}` : item.status,
+        assistantWritten: item.origin === "assistant",
+        data: item
+      }))
+    }
   ];
   const toggle = (id: string, label: string) => {
     setOpen(current => { const next = new Set(current); next.has(id) ? next.delete(id) : next.add(id); return next; });
@@ -84,10 +97,21 @@ function ProjectBasis({ readOnly, records, workspaces, workspaceId, onWorkspaceC
             <h3>{group.title} <span>{group.rows.length}</span></h3>
             {group.rows.map(row => <article key={row.id} data-search-ref={row.id} data-search-selected={row.id === requestedRecordRef ? "true" : undefined}>
               <button className="basis-record secondary-button" aria-expanded={open.has(row.id)} onClick={() => toggle(row.id, row.title)}>
-                <span aria-hidden="true">{open.has(row.id) ? "⌄" : "›"}</span><strong>{row.title}</strong><em>{row.status}</em>
+                <span aria-hidden="true">{open.has(row.id) ? "⌄" : "›"}</span><strong>{row.title}</strong><em>{row.assistantWritten && <span className="jarvis-assistant-badge">scritto dall&apos;assistente</span>}{row.assistantWritten ? " " : ""}{row.status}</em>
               </button>
               {open.has(row.id) && <div className="basis-record-detail">
-                <dl>{Object.entries(row.data).filter(([key, value]) => value !== null && value !== "" && !["id", "workspace_id", "created_at", "updated_at", "statement", "name", "title"].includes(key) && !/digest|token|schema|_id$/.test(key)).map(([key,value]) => <div key={key}><dt>{key.replace(/_/g, " ")}</dt><dd>{typeof value === "object" ? JSON.stringify(value) : String(value)}</dd></div>)}</dl>
+                {row.assistantWritten && <p><span className="jarvis-assistant-badge">scritto dall&apos;assistente</span></p>}
+                {row.id.startsWith("decision:") && (() => {
+                  const dec = row.data as FinalDecision;
+                  const supTitle = dec.superseded_by_decision_id ? decisionTitleById.get(dec.superseded_by_decision_id) : null;
+                  return <dl>
+                    {dec.ledger_state && <div><dt>ledger state</dt><dd>{dec.ledger_state}</dd></div>}
+                    {dec.ledger_reason && <div><dt>ledger reason</dt><dd>{dec.ledger_reason}</dd></div>}
+                    {dec.reopen_condition && <div><dt>reopen condition</dt><dd>{dec.reopen_condition}</dd></div>}
+                    {dec.superseded_by_decision_id && <div><dt>superseded by</dt><dd>{supTitle ? `${supTitle} (${dec.superseded_by_decision_id})` : dec.superseded_by_decision_id}</dd></div>}
+                  </dl>;
+                })()}
+                <dl>{Object.entries(row.data).filter(([key, value]) => value !== null && value !== "" && !["id", "workspace_id", "created_at", "updated_at", "statement", "name", "title", "ledger_state", "ledger_reason", "reopen_condition", "superseded_by_decision_id"].includes(key) && !/digest|token|schema|_id$/.test(key)).map(([key,value]) => <div key={key}><dt>{key.replace(/_/g, " ")}</dt><dd>{typeof value === "object" ? JSON.stringify(value) : String(value)}</dd></div>)}</dl>
                 {!readOnly && row.id.startsWith("requirement:") && <button type="button" onClick={() => setEditing(row.data as FinalRequirement)}>Edit</button>}
                 {row.id.startsWith("parameter:") && <button type="button" onClick={() => setActiveHistoryTarget({ kind: "parameter", id: (row.data as FinalParameter).id, name: (row.data as FinalParameter).name })}>History</button>}
                 <p>Select this record in Jarvis to prepare a proposal with its exact context.</p>
@@ -158,6 +182,18 @@ export default function FinalOperatorReadSurface({ kind, readOnly = false, works
     void calls.then(([requirements, parameters, assumptions, decisions, modelSpecs]) => { if (alive) setRecords({ requirements, parameters, assumptions, decisions, modelSpecs }); }).catch((cause: unknown) => { if (alive) setError(cause instanceof Error ? cause.message : "Workspace record read failed"); }).finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, [activeWorkspaceId, kind, reloadNonce]);
+
+  useEffect(() => {
+    if (kind !== "project-basis" || !activeWorkspaceId) return;
+    const onWorkspaceAction = (event: Event) => {
+      const detail = (event as CustomEvent<{ workspaceId?: string; surface?: string }>).detail;
+      if (detail?.workspaceId === activeWorkspaceId && detail.surface === "decisions") {
+        setReloadNonce((n) => n + 1);
+      }
+    };
+    window.addEventListener("jarvis:workspace-action", onWorkspaceAction);
+    return () => window.removeEventListener("jarvis:workspace-action", onWorkspaceAction);
+  }, [activeWorkspaceId, kind]);
 
   if (kind === "runtime") return <Runtime system={system} loading={loading} error={error} />;
   if (kind === "models") return <Models records={records} workspaces={workspaces} workspaceId={activeWorkspaceId} onWorkspaceChange={onWorkspaceChange} loading={loading} error={error} />;

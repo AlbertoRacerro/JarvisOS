@@ -45,6 +45,10 @@ _ALLOWED_FIELDS: dict[tuple[str, str], set[str]] = {
         "basis_lifecycle_state",
         "horizon",
         "scope_note",
+        "ledger_state",
+        "ledger_reason",
+        "reopen_condition",
+        "superseded_by_decision_id",
     },
     ("requirement", "update"): {
         "statement",
@@ -70,6 +74,10 @@ _ALLOWED_FIELDS: dict[tuple[str, str], set[str]] = {
         "basis_lifecycle_state",
         "horizon",
         "scope_note",
+        "ledger_state",
+        "ledger_reason",
+        "reopen_condition",
+        "superseded_by_decision_id",
     },
     ("design_variable", "create"): {
         "name",

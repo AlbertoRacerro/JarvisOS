@@ -75,7 +75,7 @@ export function listenForDesignSurface(listener: (next: DesignSurface | null) =>
 }
 
 export type WorkspaceActionEvent = {
-  workspaceId: string; surface: "process" | "bluecad" | "studio" | "versions"; state: "applied" | "undone";
+  workspaceId: string; surface: "process" | "bluecad" | "studio" | "versions" | "environment" | "development" | "decisions"; state: "applied" | "undone";
   draftId?: string | null; resultRevision?: string | null; candidateId?: string | null; childCandidateId?: string | null;
 };
 
