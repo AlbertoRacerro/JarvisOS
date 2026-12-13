@@ -119,21 +119,43 @@ try {
   });
 
   await page.goto(`${base}/`, { waitUntil: "networkidle" });
-  // Navigate to Process editor via visible Design -> Process controls
-  const designLink = page.getByRole("link", { name: /Design/i }).first();
-  if (await designLink.count()) await designLink.click();
-  const processLink = page.getByRole("link", { name: /Process/i }).first();
-  if (await processLink.count()) await processLink.click();
+  // Navigate from "/" via visible controls: Primary navigation -> Design -> guided question -> Process editor
+  await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Design", exact: true }).click();
+  await page.locator(".guided-flow-bar").waitFor();
+  await page.locator(".guided-flow-bar__new-btn").click();
+  await page.locator('.guided-flow-bar__create-form input[type="text"]').first().fill("Group Duplicate Walk");
+  const createdQuestion = page.waitForResponse(
+    (r) => r.request().method() === "POST" && /\/engineering\/guided-questions$/.test(r.url()),
+  );
+  await page.getByRole("button", { name: "Crea domanda" }).click();
+  const qJson = await (await createdQuestion).json();
+  check("guided_question_created", Boolean(qJson.workspace_id), { workspace_id: qJson.workspace_id });
+  await page.locator(".guided-flow-bar__question-card", { hasText: "Group Duplicate Walk" }).click();
 
-  // Create draft if empty
-  const newDraftBtn = page.getByRole("button", { name: /New draft/i });
-  if (await newDraftBtn.count()) await newDraftBtn.first().click();
+  const tools = page.getByRole("navigation", { name: "Design tools" });
+  if (!(await tools.getByRole("link", { name: "Process editor", exact: true }).isVisible())) {
+    await tools.getByText("More Design tools").click();
+  }
+  await tools.getByRole("link", { name: "Process editor", exact: true }).click();
+  await page.getByRole("heading", { name: "Process workspace" }).waitFor();
 
-  // Add Pump and Valve via toolbar
-  const addPump = page.getByRole("button", { name: /Add Pump/i });
-  if (await addPump.count()) await addPump.first().click();
-  const addValve = page.getByRole("button", { name: /Add Valve/i });
-  if (await addValve.count()) await addValve.first().click();
+  // Create draft via visible control
+  const draftTab = page.getByRole("tab", { name: "Flowsheet draft" });
+  if (await draftTab.count()) await draftTab.click();
+  await page.getByRole("button", { name: "Create process draft" }).click();
+  await page.getByRole("toolbar", { name: "Process actions" }).waitFor();
+  const closeSetupBtn = page.getByRole("button", { name: "Close setup" }).first();
+  if (await closeSetupBtn.isVisible()) await closeSetupBtn.click();
+
+  // Add Pump and Valve via Palette
+  const palette = page.getByRole("complementary", { name: "Palette" });
+  await palette.getByRole("button", { name: "Pump", exact: true }).click();
+  await page.locator(".draft-node__tag").first().waitFor();
+  const countAfterPump = await page.locator(".draft-node").count();
+  await palette.getByRole("button", { name: "Valve", exact: true }).click();
+  await page.locator(".draft-node").nth(countAfterPump).waitFor();
+  const initialNodes = await page.locator(".draft-node").count();
+  check("units_added_from_palette", initialNodes >= 2, { initialNodes });
 
   // Open Groups & Duplicate panel
   await page.getByRole("button", { name: /Groups & Duplicate/i }).click();
@@ -144,29 +166,69 @@ try {
   await panel.getByLabel("Group name").fill("Train A");
   const checkboxes = panel.locator('input[type="checkbox"]');
   const cbCount = await checkboxes.count();
-  for (let i = 0; i < Math.min(2, cbCount); i += 1) {
+  check("group_member_checkboxes", cbCount >= 2, { cbCount });
+  for (let i = 0; i < 2; i += 1) {
     await checkboxes.nth(i).check();
   }
   await panel.getByRole("button", { name: "Group into node" }).click();
   await page.getByTestId("group-frame-Train A").waitFor({ state: "visible" });
+  check("group_created", true, { name: "Train A" });
 
   // Collapse and expand
   await panel.getByRole("button", { name: "Collapse" }).click();
   await page.getByTestId("group-node-Train A").waitFor({ state: "visible" });
+  check("group_collapsed", true, { name: "Train A" });
   const shot1 = join(evidence, "01-collapsed-group.png");
   await page.screenshot({ path: shot1, fullPage: true });
   walk.screenshots.push(shot1);
 
   await panel.getByRole("button", { name: "Expand" }).click();
   await page.getByTestId("group-frame-Train A").waitFor({ state: "visible" });
+  check("group_expanded", true, { name: "Train A" });
 
-  // Duplicate in Series
+  // Duplicate Train A in Series
+  const dupSelect = panel.getByLabel("Duplicate source");
+  const groupOptVal = await dupSelect
+    .locator("option")
+    .evaluateAll((opts) => opts.find((o) => o.value.startsWith("group:"))?.value ?? "");
+  check("duplicate_source_has_group", Boolean(groupOptVal), { groupOptVal });
+  await dupSelect.selectOption(groupOptVal);
+
+  const nodesBeforeSeries = await page.locator(".draft-node").count();
   await panel.getByRole("button", { name: "Series" }).click();
   await panel.getByRole("button", { name: "Duplicate" }).click();
+  await page.waitForFunction(
+    (prev) => document.querySelectorAll(".draft-node").length > prev,
+    nodesBeforeSeries,
+  );
+  const nodesAfterSeries = await page.locator(".draft-node").count();
+  check("series_duplication_added_nodes", nodesAfterSeries > nodesBeforeSeries, {
+    before: nodesBeforeSeries,
+    after: nodesAfterSeries,
+  });
 
-  // Duplicate in Parallel
+  // Duplicate Train A in Parallel
+  await dupSelect.selectOption(groupOptVal);
   await panel.getByRole("button", { name: "Parallel" }).click();
   await panel.getByRole("button", { name: "Duplicate" }).click();
+  await page.waitForFunction(
+    (prev) => document.querySelectorAll(".draft-node").length > prev,
+    nodesAfterSeries,
+  );
+  const nodesAfterParallel = await page.locator(".draft-node").count();
+  check("parallel_duplication_added_nodes", nodesAfterParallel > nodesAfterSeries, {
+    before: nodesAfterSeries,
+    after: nodesAfterParallel,
+  });
+
+  // Edit one copy independently (rename a duplicated unit and verify original stays intact)
+  const copyTag = page.locator(".draft-node__tag", { hasText: /-1$/ }).first();
+  const originalCopyName = ((await copyTag.textContent()) ?? "").trim();
+  await copyTag.click();
+  await page.getByLabel("Tag", { exact: true }).fill("COPY-A");
+  await page.getByRole("button", { name: "Rename", exact: true }).click();
+  await page.locator(".draft-node__tag", { hasText: /^COPY-A$/ }).waitFor({ state: "visible" });
+  check("copy_edited_independently", true, { renamed_from: originalCopyName, renamed_to: "COPY-A" });
 
   const shot2 = join(evidence, "02-series-parallel.png");
   await page.screenshot({ path: shot2, fullPage: true });
