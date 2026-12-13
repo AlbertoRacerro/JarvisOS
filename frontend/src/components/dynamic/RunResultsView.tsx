@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import NumericInput from "../ui/NumericInput";
 import { KPI_COLUMNS } from "../studio/procedureLogic";
 import {
-  analyseResiduals, discriminateHypotheses, exportRunRows, failureText, getDynamicLimitChecks, getDynamicManifest, getDynamicSeries, getLimitingFactors, listDynamicRuns,
-  type DynamicLimitChecksResult, type LimitingFactorResult,
+  analyseResiduals, discriminateHypotheses, exportRunRows, failureText, getDynamicLimitChecks, getDynamicManifest, getDynamicSeries, getDynamicShearExposure, getLimitingFactors, listDynamicRuns,
+  type DynamicLimitChecksResult, type LimitingFactorResult, type ShearExposureDynamicResult,
 } from "./dynamicApi";
 import QuantityLimitsPanel from "../process/QuantityLimitsPanel";
+import ShearExposureResultsPanel from "../process/ShearExposureResultsPanel";
 import {
   buildCsv, channelLabel, chips, defaultChannels, ExportRefused, fmtKpi, fmtNum, groupChannelsByUnit, isTerminal, kpis, parseMeasuredRows, parseNoiseRows, provenanceRows, SNAPSHOT_CAVEAT, staleness,
   type DiscriminateResult, type DynRun, type LinkInfo, type Manifest, type ResidualResult, type SeriesData,
@@ -221,6 +222,8 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [limitChecks, setLimitChecks] = useState<DynamicLimitChecksResult | null>(null);
   const [limitChecksError, setLimitChecksError] = useState<string | null>(null);
+  const [shearExposure, setShearExposure] = useState<ShearExposureDynamicResult | null>(null);
+  const [shearExposureError, setShearExposureError] = useState<string | null>(null);
   const [picked, setPicked] = useState<string[] | null>(null);
   const [overview, setOverview] = useState<SeriesData | null>(null);
   const [view, setView] = useState<SeriesData | null>(null);
@@ -238,7 +241,7 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
   }, [names, unitTags, units]);
 
   useEffect(() => {
-    let alive = true; setManifest(null); setLimitChecks(null); setLimitChecksError(null); setPicked(null); setOverview(null); setView(null); setRange(null); setProblem(null);
+    let alive = true; setManifest(null); setLimitChecks(null); setLimitChecksError(null); setShearExposure(null); setShearExposureError(null); setPicked(null); setOverview(null); setView(null); setRange(null); setProblem(null);
     if (!terminal) return;
     void getDynamicManifest(workspaceId, draftId, run.job_id).then((next) => { if (alive) setManifest(next); }).catch((cause) => {
       // A failed or cancelled run may keep only partial series; the manifest can be absent. Say so instead of hiding it.
@@ -246,6 +249,7 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
     });
     if (run.status === "succeeded") {
       void getDynamicLimitChecks(workspaceId, draftId, run.job_id).then((next) => { if (alive) setLimitChecks(next); }).catch((cause) => { if (alive) setLimitChecksError(failureText(cause).message); });
+      void getDynamicShearExposure(workspaceId, draftId, run.job_id).then((next) => { if (alive) setShearExposure(next); }).catch((cause) => { if (alive) setShearExposureError(failureText(cause).message); });
     }
     return () => { alive = false; };
   }, [workspaceId, draftId, run.job_id, run.status, terminal]);
@@ -330,6 +334,16 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
       <QuantityLimitsPanel checks={limitChecks.checks} title="Limiti di tolleranza e processo" testId="dynamic-limit-checks" />
     ) : null}
     {limitChecksError && <p role="alert" data-testid="dynamic-limit-checks-error">Limit checks unavailable: {limitChecksError}</p>}
+    {shearExposure && Object.keys(shearExposure.units).length > 0 ? (
+      <ShearExposureResultsPanel
+        units={shearExposure.units}
+        combinedSurvival={shearExposure.summary.combined_culture_surviving_fraction}
+        exposureHours={shearExposure.exposure_hours}
+        title="Esposizione meccanica dinamica"
+        testId="dynamic-shear-exposure"
+      />
+    ) : null}
+    {shearExposureError && <p role="alert" data-testid="dynamic-shear-exposure-error">Shear exposure unavailable: {shearExposureError}</p>}
     <details className="dyn-provenance"><summary>Provenance and model-card qualification</summary>
       <dl>{provenanceRows(manifest, run).map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl>
       <p className="dyn-hint">Profile and model-card digests are shown as the run used them. Whether they changed since is not claimed here.</p></details>

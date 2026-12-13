@@ -521,6 +521,129 @@ def _evaluate_dynamic_channel_limit(
     )
 
 
+def read_shear_exposure(workspace_id: str, draft_id: str, job_id: str) -> dict[str, Any]:
+    """Evaluate dynamic ShearExposure units strictly from the run's digest-verified manifest.json."""
+    from app.modules.process_stack import shear_exposure
+
+    manifest = read_manifest(workspace_id, draft_id, job_id)
+    pinned_map = manifest.get("shear_exposures") or {}
+    raw_duration = manifest.get("shear_exposure_duration_s")
+    if isinstance(raw_duration, (int, float)) and not isinstance(raw_duration, bool):
+        duration_s: float | None = max(0.0, float(raw_duration))
+    else:
+        pin_durations = [
+            float(pin["duration_s"])
+            for pin in pinned_map.values()
+            if isinstance(pin, dict)
+            and isinstance(pin.get("duration_s"), (int, float))
+            and not isinstance(pin.get("duration_s"), bool)
+        ]
+        duration_s = max(0.0, pin_durations[0]) if pin_durations else None
+
+    needs_legacy_input = (
+        duration_s is None
+        or not manifest.get("scenario_id")
+        or (
+            bool(pinned_map)
+            and any(not isinstance(pin, dict) or "topology_flow_m3_s" not in pin for pin in pinned_map.values())
+        )
+    )
+    input_payload = read_input(workspace_id, draft_id, job_id) if needs_legacy_input else {}
+    scenario_id = str(manifest.get("scenario_id") or input_payload.get("scenario_id") or "")
+    if duration_s is None:
+        start_epoch = float(input_payload.get("start_epoch") or 0.0)
+        end_epoch = float(input_payload.get("end_epoch") or start_epoch)
+        duration_s = max(0.0, end_epoch - start_epoch)
+    exposure_hours = duration_s / 3600.0
+
+    if "shear_exposures" not in manifest:
+        return {
+            "job_id": job_id,
+            "draft_id": draft_id,
+            "scenario_id": scenario_id,
+            "status": "legacy_unpinned",
+            "exposure_hours": exposure_hours,
+            "units": {},
+            "summary": {
+                "evaluated": 0,
+                "refused": 0,
+                "missing_data": 0,
+                "not_evaluated": 0,
+                "culture_penalised_units": 0,
+                "harvest_only_units": 0,
+                "combined_culture_surviving_fraction": None,
+            },
+        }
+
+    if not pinned_map:
+        return {
+            "job_id": job_id,
+            "draft_id": draft_id,
+            "scenario_id": scenario_id,
+            "status": "not_applicable",
+            "exposure_hours": exposure_hours,
+            "units": {},
+            "summary": {
+                "evaluated": 0,
+                "refused": 0,
+                "missing_data": 0,
+                "not_evaluated": 0,
+                "culture_penalised_units": 0,
+                "harvest_only_units": 0,
+                "combined_culture_surviving_fraction": None,
+            },
+        }
+
+    flow_log = manifest.get("hydraulics") if isinstance(manifest.get("hydraulics"), list) else None
+    topology_flows = (input_payload.get("topology") or {}).get("flows") or {}
+    units_out: dict[str, dict[str, Any]] = {}
+    counts = {"evaluated": 0, "refused": 0, "missing_data": 0, "not_evaluated": 0}
+    culture_penalised_units = 0
+    harvest_only_units = 0
+    combined_survival: float | None = 1.0
+    culture_block = False
+
+    for tag in sorted(pinned_map):
+        pin = pinned_map[tag]
+        res = shear_exposure.evaluate_pinned_dynamic(
+            pin,
+            flow_log=flow_log,
+            topology_flows=topology_flows,
+            duration_s=duration_s,
+        )
+        units_out[tag] = res
+        status = str(res.get("status") or "not_evaluated")
+        if status in counts:
+            counts[status] += 1
+        if res.get("returns_to_culture"):
+            if res.get("culture_viability_penalty_applied") and res.get("surviving_fraction") is not None:
+                culture_penalised_units += 1
+                if combined_survival is not None:
+                    combined_survival *= float(res["surviving_fraction"])
+            if status in {"refused", "missing_data", "not_evaluated"} or res.get("surviving_fraction") is None:
+                culture_block = True
+        else:
+            harvest_only_units += 1
+
+    if culture_block:
+        combined_survival = None
+
+    return {
+        "job_id": job_id,
+        "draft_id": draft_id,
+        "scenario_id": scenario_id,
+        "status": "ok",
+        "exposure_hours": exposure_hours,
+        "units": units_out,
+        "summary": {
+            **counts,
+            "culture_penalised_units": culture_penalised_units,
+            "harvest_only_units": harvest_only_units,
+            "combined_culture_surviving_fraction": combined_survival,
+        },
+    }
+
+
 def evaluate_dynamic_limit_checks(workspace_id: str, draft_id: str, job_id: str) -> dict[str, Any]:
     from app.modules.process_stack.quantity_limits import (
         EXPECTED_ORGANISM_LIMITS,
@@ -644,6 +767,27 @@ def evaluate_dynamic_limit_checks(workspace_id: str, draft_id: str, job_id: str)
                     channel_units=channel_units,
                 )
             )
+
+    shear_checks: list[dict[str, Any]] = []
+    if manifest.get("shear_exposures"):
+        shear_report = read_shear_exposure(workspace_id, draft_id, job_id)
+        for unit_res in shear_report.get("units", {}).values():
+            lc = unit_res.get("limit_check")
+            if isinstance(lc, dict):
+                shear_checks.append(lc)
+    if shear_checks:
+        evaluated_shear = any(c.get("verdict") in {"within", "exceeded"} for c in shear_checks)
+        if evaluated_shear:
+            checks = [
+                c
+                for c in checks
+                if not (
+                    c.get("quantity") == "wall_shear_stress"
+                    and c.get("verdict") == "not_evaluated"
+                    and "Spec 469" in str(c.get("reason") or "")
+                )
+            ]
+        checks.extend(shear_checks)
 
     return {"job_id": job_id, "checks": checks, "summary": summarize_limit_checks(checks)}
 

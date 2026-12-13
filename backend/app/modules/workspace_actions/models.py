@@ -88,6 +88,13 @@ class SetUnitModel(BaseModel):
     card: str = Field(min_length=1, max_length=200)  # a model card id or its exact name
 
 
+class SetUnitOptions(BaseModel):
+    model_config = _STRICT
+    op: Literal["set_unit_options"]
+    unit: Tag
+    options: dict[str, str | bool | None] = Field(min_length=1, max_length=16)
+
+
 class SetUnitHydraulics(BaseModel):
     model_config = _STRICT
     op: Literal["set_unit_hydraulics"]
@@ -215,7 +222,7 @@ class SetQuantityLimitsAction(BaseModel):
 
 
 ProcessAction = Annotated[
-    SetValue | SetUnitModel | SetUnitHydraulics | SetCfdStudyTemplate | SetReaction | AddUnit | InsertUnitAfter | Connect | Disconnect | Mirror | MoveUnit | Rename | DeleteObject | GroupUnitsAction | UngroupUnitsAction | DuplicateGroupAction | SetQuantityLimitsAction,
+    SetValue | SetUnitModel | SetUnitOptions | SetUnitHydraulics | SetCfdStudyTemplate | SetReaction | AddUnit | InsertUnitAfter | Connect | Disconnect | Mirror | MoveUnit | Rename | DeleteObject | GroupUnitsAction | UngroupUnitsAction | DuplicateGroupAction | SetQuantityLimitsAction,
     Field(discriminator="op"),
 ]
 

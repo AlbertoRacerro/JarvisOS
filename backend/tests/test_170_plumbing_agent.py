@@ -136,7 +136,7 @@ def test_set_unit_model_refuses_ambiguous_unknown_and_wrong_targets() -> None:
                              _origin())
     assert phrased_partial.state == "refused", "the stripped name still matches exactly"
     wrong = submit(workspace_id, _request(state, {"op": "set_unit_model", "unit": "H", "card": "Unique"}), _origin())
-    assert wrong.state == "refused" and "only a Photobioreactor" in (wrong.reason or "")
+    assert wrong.state == "refused" and "Photobioreactor (T1) and ShearExposure" in (wrong.reason or "")
     ghost = submit(workspace_id, _request(state, {"op": "set_unit_model", "unit": "Ghost", "card": "Unique"}), _origin())
     assert ghost.state == "refused"
 

@@ -518,6 +518,54 @@ def _evaluate_steady_limit_checks(
     return checks
 
 
+def _collect_steady_shear_exposure(
+    run: dict[str, Any],
+    document: dict[str, Any],
+    *,
+    show: bool,
+    workspace_id: str | None,
+) -> dict[str, dict[str, Any]]:
+    if not show:
+        return {}
+    from app.modules.process_stack import culture as culture_mod
+    from app.modules.process_stack import shear_exposure
+
+    objects = document.get("objects") or {}
+    shear_units = sorted(
+        (item for item in objects.values() if item.get("kind") == "unit" and item.get("type") == "ShearExposure"),
+        key=lambda item: str(item.get("tag", "")),
+    )
+    if not shear_units:
+        return {}
+    run_units = run.get("units") or {}
+    run_streams = run.get("streams") or {}
+    results: dict[str, dict[str, Any]] = {}
+    for unit in shear_units:
+        tag = unit["tag"]
+        stored = (run_units.get(tag) or {}).get("shear_exposure")
+        if isinstance(stored, dict) and stored.get("status") not in {None, "not_evaluated"}:
+            results[tag] = stored
+            continue
+        inlet_stream = next(
+            (s for s in objects.values()
+             if s.get("kind") == "stream" and s.get("type") != "EnergyStream"
+             and (s.get("target") or {}).get("unit") == unit["id"]),
+            None,
+        )
+        stream_res = dict(run_streams.get(inlet_stream["tag"]) or {}) if inlet_stream else {}
+        if stream_res and stream_res.get("density_kg_m3") is None:
+            density = culture_mod._density(stream_res)
+            if density is not None:
+                stream_res["density_kg_m3"] = density
+        results[tag] = shear_exposure.evaluate_steady(
+            unit,
+            stream_res,
+            document=document,
+            workspace_id=workspace_id,
+        )
+    return results
+
+
 def build(run: dict[str, Any], document: dict[str, Any], *, workspace_id: str | None = None) -> dict[str, Any]:
     """Results view of one persisted run (spec 181 decision 3)."""
     from app.modules.process_stack import balance_closure as bc_mod
@@ -540,23 +588,65 @@ def build(run: dict[str, Any], document: dict[str, Any], *, workspace_id: str | 
                                  key=lambda item: item["tag"])} if show else {})
     closure = bc_mod.evaluate_draft_run_closure(run, document)
     limit_checks = _evaluate_steady_limit_checks(run, document, show=show, workspace_id=workspace_id)
+    shear_map = _collect_steady_shear_exposure(run, document, show=show, workspace_id=workspace_id)
+    for _tag, shear_res in sorted(shear_map.items()):
+        lc = shear_res.get("limit_check")
+        if isinstance(lc, dict):
+            limit_checks.append(lc)
     findings = result_findings(document, run if solved else None, run)
-    for check in limit_checks:
-        if check["verdict"] == "exceeded":
-            findings.append({
+    shear_findings: list[dict[str, Any]] = []
+    for tag, shear_res in sorted(shear_map.items()):
+        status = shear_res.get("status")
+        refusal_code = shear_res.get("refusal_code")
+        if status == "refused":
+            shear_findings.append({
                 "severity": "warning",
-                "code": "QUANTITY_LIMIT_EXCEEDED",
-                "object": check["object_tag"],
-                "field": check["quantity"],
-                "message": check["message"],
+                "code": refusal_code or "SHEAR_CORRELATION_OUTSIDE_VALIDITY",
+                "object": tag,
+                "field": "shear_exposure",
+                "message": shear_res.get("message") or "Shear exposure calculation refused.",
                 "source": "jarvis",
             })
+        elif status == "missing_data":
+            shear_findings.append({
+                "severity": "warning",
+                "code": refusal_code or "SHEAR_DATA_MISSING",
+                "object": tag,
+                "field": "shear_exposure",
+                "message": shear_res.get("message") or "Shear exposure data is missing.",
+                "source": "jarvis",
+            })
+        lc = shear_res.get("limit_check")
+        if isinstance(lc, dict) and lc.get("verdict") == "exceeded":
+            shear_findings.append({
+                "severity": "warning",
+                "code": "QUANTITY_LIMIT_EXCEEDED",
+                "object": tag,
+                "field": "wall_shear_stress",
+                "message": lc.get("message") or f"wall_shear_stress exceeded limit on {tag}",
+                "source": "jarvis",
+            })
+    seen_limit_exceeded = {(f.get("object"), f.get("field"), f.get("code")) for f in shear_findings}
+    for check in limit_checks:
+        if check["verdict"] == "exceeded":
+            key = (check["object_tag"], check["quantity"], "QUANTITY_LIMIT_EXCEEDED")
+            if key not in seen_limit_exceeded:
+                findings.append({
+                    "severity": "warning",
+                    "code": "QUANTITY_LIMIT_EXCEEDED",
+                    "object": check["object_tag"],
+                    "field": check["quantity"],
+                    "message": check["message"],
+                    "source": "jarvis",
+                })
         elif check["verdict"] == "missing":
             findings.append({
                 "severity": "warning", "code": "ORGANISM_LIMIT_MISSING",
                 "object": check["object_tag"], "field": check["quantity"],
                 "message": check["message"], "source": "jarvis",
             })
+    if shear_findings:
+        findings = [*shear_findings, *findings]
     if closure["flagged"]:
         findings = [
             {
@@ -575,7 +665,8 @@ def build(run: dict[str, Any], document: dict[str, Any], *, workspace_id: str | 
             "findings": findings,
             "kpis": kpis(run, document, solved),
             "balance_closure": closure,
-            "limit_checks": limit_checks}
+            "limit_checks": limit_checks,
+            "shear_exposure": shear_map}
 
 
 # ---------------------------------------------------------------- KPIs

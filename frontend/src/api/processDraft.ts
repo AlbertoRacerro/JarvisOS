@@ -15,7 +15,7 @@ export type RoutePoint = { x: number; y: number };
 import type { LimitCheckRead, QuantityLimit } from "./bioModels";
 export type { LimitCheckRead, QuantityLimit };
 
-export type OptionValue = string | number | boolean;
+export type OptionValue = string | number | boolean | null;
 export type DraftObject = {
   id: string;
   kind: "unit" | "stream";
@@ -29,6 +29,7 @@ export type DraftObject = {
   params?: Record<string, StoredQuantity>;
   // Spec 158: enum/bool unit options and the kinetic reactions a reactor uses.
   options?: Record<string, OptionValue>;
+  setting_sources?: Record<string, "default" | "user" | "chat" | "local_model" | string>;
   reactions?: string[];
   model?: { card_id: string; card_revision: string; card_digest: string } | null;
   source?: Endpoint | null;
@@ -216,6 +217,52 @@ export type BalanceClosureReport = {
   checks: BalanceClosureCheck[];
   summary_lines: string[];
 };
+export type ShearExposureResultRead = {
+  unit_tag: string;
+  unit_id: string;
+  status: "evaluated" | "refused" | "missing_data" | "not_evaluated";
+  ui_tone: "ok" | "warning" | "danger" | "neutral";
+  source_kind: string;
+  geometry_family: string;
+  has_inserts: boolean;
+  returns_to_culture: boolean;
+  culture_viability_penalty_applied: boolean;
+  shear_stress_pa: number | null;
+  shear_stress_max_pa: number | null;
+  dissipation_p95_m2_s3: number | null;
+  reynolds: number | null;
+  flow_m3_h: number | null;
+  culture_volume_m3: number | null;
+  exposure_hours: number | null;
+  passages: number | null;
+  phi: number | null;
+  phi_state: string | null;
+  surviving_fraction: number | null;
+  inactivated_fraction: number | null;
+  limit_check: LimitCheckRead | null;
+  refusal_code: string | null;
+  message: string;
+  missing_fields: string[];
+  provenance: Record<string, unknown>;
+  settings_snapshot: Record<string, { value: unknown; unit: string | null; source: string }>;
+  caveats: string[];
+};
+export type CfdPipeRunSummary = {
+  component_id: string;
+  run_id: string;
+  state: string | null;
+  regime: string | null;
+  live: boolean;
+  wall_shear_pa: number | null;
+  wall_shear_method: string | null;
+  reynolds: number | null;
+  measurement_status: string | null;
+  quality_label: string | null;
+  contract_digest: string | null;
+  geometry_digest: string | null;
+  queued_at: string | null;
+  finished_at: string | null;
+};
 export type ResultsView = {
   run_id: string;
   draft_revision: string;
@@ -232,6 +279,7 @@ export type ResultsView = {
   studio_units?: Record<string, StudioRunProvenance>;
   balance_closure?: BalanceClosureReport;
   limit_checks?: LimitCheckRead[];
+  shear_exposure?: Record<string, ShearExposureResultRead>;
   profiles: FlowsheetSegmentProfiles;
 };
 export type DraftProjection = {
@@ -286,6 +334,15 @@ export type RegistryParam = {
   group?: string | null;
 };
 export type RegistryMode = string | { key: string; label: string };
+export type RegistryUnitOption = {
+  key: string;
+  label: string;
+  kind: "enum" | "boolean" | "string";
+  choices: string[];
+  default: string | boolean | null;
+  modes: string[];
+  nullable: boolean;
+};
 export type RegistryUnit = {
   type: string;
   label: string;
@@ -299,6 +356,7 @@ export type RegistryUnit = {
   required_inlets: number;
   modes: RegistryMode[];
   params: RegistryParam[];
+  options?: RegistryUnitOption[];
   // Reactors reference kinetic reactions (spec 158).
   reactions?: boolean;
 };
@@ -531,6 +589,7 @@ const post = <T>(path: string, body?: unknown) =>
   request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
 export const getDraftRegistry = (workspaceId: string) => request<DraftRegistry>(`${base(workspaceId)}/registry`);
+export const listCfdPipeRuns = (workspaceId: string) => request<CfdPipeRunSummary[]>(`${base(workspaceId)}/cfd-runs`);
 export const listDrafts = (workspaceId: string) => request<DraftSummary[]>(base(workspaceId));
 export const createDraft = (workspaceId: string, name: string) => post<DraftProjection>(base(workspaceId), { name });
 export const getDraft = (workspaceId: string, draftId: string) => request<DraftProjection>(draftPath(workspaceId, draftId));

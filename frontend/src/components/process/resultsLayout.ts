@@ -8,6 +8,7 @@ export type ResultsLayout = {
   streams: { tag: string; role: "feed" | "product" | "internal"; from: string | null; to: string | null }[];
   units: { tag: string; inlets: string[]; outlets: string[] }[];
   kpis: Kpi[];
+  shearUnits: string[];
 };
 
 const byTag = (a: { tag: string }, b: { tag: string }) => (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0);
@@ -62,7 +63,8 @@ export function resultsLayout(objects: DraftObject[]): ResultsLayout {
     inlets: material.filter((item) => item.target?.unit === unit.id).sort((a, b) => a.target!.port - b.target!.port).map((item) => item.tag),
     outlets: material.filter((item) => item.source?.unit === unit.id).sort((a, b) => a.source!.port - b.source!.port).map((item) => item.tag),
   }));
-  return { streams, units, kpis: kpiSkeleton(objects, material.filter((item) => item.source && !item.target)) };
+  const shearUnits = objects.filter((item) => item.kind === "unit" && item.type === "ShearExposure").sort(byTag).map((u) => u.tag);
+  return { streams, units, kpis: kpiSkeleton(objects, material.filter((item) => item.source && !item.target)), shearUnits };
 }
 
 /** A stream named by its endpoints ("REC-401 → STATE-401") when both are known; otherwise its tag. */
