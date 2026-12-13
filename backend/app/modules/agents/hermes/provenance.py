@@ -42,7 +42,9 @@ _OWN_CONSTANT_CALC_TOOL = "jarvis_python"
 _READ_TOOL_NAMES = frozenset({
     "jarvis_context_preview", "context_preview", "jarvis_retrieval_query", "retrieval_query",
     "jarvis_knowledge_read", "knowledge_read", "jarvis_dev_read", "jarvis_repo_read",
-    "jarvis_process_read", "jarvis_bluecad_read", "jarvis_studio_read", "jarvis_versions_read",
+    "jarvis_process_read", "jarvis_bluecad_read", "jarvis_cad_draft_read", "jarvis_studio_read", "jarvis_versions_read",
+    "jarvis_economics_read",
+    "jarvis_records_read",
     "jarvis_bench_read", "jarvis_paper_search", "paper_search", "jarvis_patent_read", "patent_read",
     "jarvis_browser_page_read", "browser_page_read", "jarvis_paper_pdf_read", "paper_pdf_read",
     "jarvis_consult_read", "session_search",
@@ -347,6 +349,14 @@ def derive_source_ref_and_route(
     }:
         return f"tool:{call_id}"[:MAX_SOURCE_REF_LEN], "/memory/search"
 
+    # Economics tools -> /design/project
+    if norm_name in {"jarvis_economics_read", "jarvis_economics_act"}:
+        return f"economics:{call_id}"[:MAX_SOURCE_REF_LEN], "/design/project"
+
+    # Records tools -> /development/roadmap/timeline
+    if norm_name in {"jarvis_records_read", "jarvis_records_act"}:
+        return f"records:{call_id}"[:MAX_SOURCE_REF_LEN], "/development/roadmap/timeline"
+
     # Default fallback
     return f"tool:{call_id}"[:MAX_SOURCE_REF_LEN], None
 
@@ -383,6 +393,10 @@ def extract_tool_numeric_evidence(
         "context_preview",
         "jarvis_turn_plan",
         "turn_plan",
+        "jarvis_economics_read",
+        "jarvis_economics_act",
+        "jarvis_records_read",
+        "jarvis_records_act",
     }
     if norm_name not in admitted:
         return []

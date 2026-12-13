@@ -24,12 +24,29 @@ export type SurfaceBrief = {
   digest: string;
 };
 
-export type ActionOrigin = { kind: "local" | "relay"; thread_id: string; interaction_id?: string | null; relay_run_id?: string | null; model?: string | null };
+export type ActionOrigin = { kind: "local" | "relay"; thread_id: string; interaction_id?: string | null; relay_run_id?: string | null; model?: string | null; ai_job_id?: string | null };
 export type ChangeLine = { label: string; before: string | null; after: string | null };
+export type CadSketchPartSummary = {
+  part_id: string;
+  kind: string;
+  label?: string | null;
+  dimensions: string;
+  source: { stored?: { candidate_id: string; part_id: string }; assumed?: string };
+};
+export type CadSketchOutcome = {
+  sketch_id: string;
+  mode: "2d" | "3d";
+  view?: "top" | "front" | "side" | null;
+  preview_url: string;
+  stl_url?: string | null;
+  promote_url: string;
+  draft_note: string;
+  parts: CadSketchPartSummary[];
+};
 export type ActionOutcome = {
   action_id: string;
   workspace_id: string;
-  surface: "process" | "bluecad" | "studio" | "versions";
+  surface: "process" | "bluecad" | "studio" | "versions" | "environment" | "development" | "decisions";
   state: "applied" | "proposed" | "refused" | "stale" | "dismissed" | "undone";
   tier: "immediate" | "confirm" | "none";
   summary: string;
@@ -45,6 +62,7 @@ export type ActionOutcome = {
   request_digest: string;
   request: Record<string, unknown>;
   undo_available: boolean;
+  sketch?: CadSketchOutcome | null;
   created_at: string;
   updated_at: string;
 };
@@ -56,18 +74,22 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!response.ok) {
     let message = `Workspace action request failed (${response.status})`;
+    let code: string | null = null;
     try {
       const body = await response.json() as { detail?: unknown };
       if (typeof body.detail === "string") message = body.detail;
-      else if (body.detail && typeof body.detail === "object" && "message" in body.detail && typeof body.detail.message === "string") message = body.detail.message;
+      else if (body.detail && typeof body.detail === "object") {
+        if ("code" in body.detail && typeof body.detail.code === "string") code = body.detail.code;
+        if ("message" in body.detail && typeof body.detail.message === "string") message = body.detail.message;
+      }
     } catch { /* Use the status message when the server has no structured detail. */ }
-    throw new WorkspaceActionRequestError(response.status, message);
+    throw new WorkspaceActionRequestError(response.status, message, code);
   }
   return response.json() as Promise<T>;
 }
 
 export class WorkspaceActionRequestError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code: string | null = null) {
     super(message);
     this.name = "WorkspaceActionRequestError";
   }

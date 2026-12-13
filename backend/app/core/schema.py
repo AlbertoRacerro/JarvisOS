@@ -44,8 +44,18 @@ SCHEMA_DESIGN_KPI_PREFERENCES_MIGRATION_ID = "0041_design_kpi_preferences"
 SCHEMA_DESIGN_KPI_PREFERENCES_MIGRATION_NAME = "Design project KPI preferences and revision history"
 SCHEMA_DESIGN_MESH_SETUPS_MIGRATION_ID = "0042_design_component_mesh_setups"
 SCHEMA_DESIGN_MESH_SETUPS_MIGRATION_NAME = "Design component CFD region mapping and mesh settings"
-CURRENT_SCHEMA_MIGRATION_ID = SCHEMA_DESIGN_MESH_SETUPS_MIGRATION_ID
-CURRENT_SCHEMA_MIGRATION_NAME = SCHEMA_DESIGN_MESH_SETUPS_MIGRATION_NAME
+SCHEMA_WORKSPACE_ACTIONS_UNDO_SNAPSHOT_MIGRATION_ID = "0043_workspace_actions_undo_snapshot"
+SCHEMA_WORKSPACE_ACTIONS_UNDO_SNAPSHOT_MIGRATION_NAME = "Workspace action undo snapshots"
+SCHEMA_PROJECT_DESIGN_MAP_MIGRATION_ID = "0044_project_design_map"
+SCHEMA_PROJECT_DESIGN_MAP_MIGRATION_NAME = "Project design map variables, couplings, and horizon metadata"
+SCHEMA_BLOCKER_COVERAGE_MAP_MIGRATION_ID = "0045_blocker_coverage_map"
+SCHEMA_BLOCKER_COVERAGE_MAP_MIGRATION_NAME = "Blocker coverage map, linked evidence, proposed measurements, and assistant undo"
+SCHEMA_ECON_PROFILES_MIGRATION_ID = "0046_econ_profiles"
+SCHEMA_ECON_PROFILES_MIGRATION_NAME = "Design version economics profile role"
+SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_ID = "0047_assistant_records_writes"
+SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_NAME = "Decision ledger state and reopen metadata"
+CURRENT_SCHEMA_MIGRATION_ID = SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_ID
+CURRENT_SCHEMA_MIGRATION_NAME = SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_NAME
 
 SCHEMA_MIGRATION_RECORDS = [
     {
@@ -143,6 +153,31 @@ SCHEMA_MIGRATION_RECORDS = [
         "name": SCHEMA_DESIGN_MESH_SETUPS_MIGRATION_NAME,
         "checksum": None,
     },
+    {
+        "migration_id": SCHEMA_WORKSPACE_ACTIONS_UNDO_SNAPSHOT_MIGRATION_ID,
+        "name": SCHEMA_WORKSPACE_ACTIONS_UNDO_SNAPSHOT_MIGRATION_NAME,
+        "checksum": None,
+    },
+    {
+        "migration_id": SCHEMA_PROJECT_DESIGN_MAP_MIGRATION_ID,
+        "name": SCHEMA_PROJECT_DESIGN_MAP_MIGRATION_NAME,
+        "checksum": None,
+    },
+    {
+        "migration_id": SCHEMA_BLOCKER_COVERAGE_MAP_MIGRATION_ID,
+        "name": SCHEMA_BLOCKER_COVERAGE_MAP_MIGRATION_NAME,
+        "checksum": None,
+    },
+    {
+        "migration_id": SCHEMA_ECON_PROFILES_MIGRATION_ID,
+        "name": SCHEMA_ECON_PROFILES_MIGRATION_NAME,
+        "checksum": None,
+    },
+    {
+        "migration_id": SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_ID,
+        "name": SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_NAME,
+        "checksum": None,
+    },
 ]
 
 SCHEMA_STATEMENTS = [
@@ -176,6 +211,7 @@ SCHEMA_STATEMENTS = [
         active INTEGER NOT NULL CHECK (active IN (0, 1)),
         created_at TEXT NOT NULL,
         source_mode TEXT,
+        profile_role TEXT,
         FOREIGN KEY (project_id) REFERENCES workspaces(id),
         FOREIGN KEY (data_workspace_id) REFERENCES workspaces(id),
         FOREIGN KEY (parent_version_id) REFERENCES design_project_versions(id)
@@ -579,6 +615,10 @@ SCHEMA_STATEMENTS = [
         updated_at TEXT NOT NULL,
         notes TEXT,
         case_verdict_id TEXT,
+        ledger_state TEXT,
+        ledger_reason TEXT,
+        reopen_condition TEXT,
+        superseded_by_decision_id TEXT,
         FOREIGN KEY (workspace_id) REFERENCES workspaces(id),
         FOREIGN KEY (linked_run_id) REFERENCES simulation_runs(id)
     )
@@ -801,6 +841,11 @@ SCHEMA_MIGRATION_STATEMENTS = [
     "ALTER TABLE model_versions ADD COLUMN input_contract_sha256 TEXT",
     "ALTER TABLE parameters ADD COLUMN supersedes_parameter_id TEXT",
     "ALTER TABLE design_project_versions ADD COLUMN source_mode TEXT",
+    "ALTER TABLE design_project_versions ADD COLUMN profile_role TEXT",
+    "ALTER TABLE decisions ADD COLUMN ledger_state TEXT",
+    "ALTER TABLE decisions ADD COLUMN ledger_reason TEXT",
+    "ALTER TABLE decisions ADD COLUMN reopen_condition TEXT",
+    "ALTER TABLE decisions ADD COLUMN superseded_by_decision_id TEXT",
 ]
 
 SCHEMA_FTS_STATEMENTS = [

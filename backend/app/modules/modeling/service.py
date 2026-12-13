@@ -239,13 +239,15 @@ def create_model_spec(workspace_id: str, payload: ModelSpecCreate) -> ModelSpecR
     return row_to_model(row, ModelSpecRead)
 
 
-def list_model_specs(workspace_id: str) -> list[ModelSpecRead]:
+def list_model_specs(workspace_id: str, *, include_archived: bool = False) -> list[ModelSpecRead]:
     with open_sqlite_connection() as connection:
         _require_workspace(connection, workspace_id)
-        rows = connection.execute(
-            "SELECT * FROM model_specs WHERE workspace_id = ? ORDER BY created_at DESC",
-            (workspace_id,),
-        ).fetchall()
+        sql = (
+            "SELECT * FROM model_specs WHERE workspace_id = ? ORDER BY created_at DESC"
+            if include_archived
+            else "SELECT * FROM model_specs WHERE workspace_id = ? AND status != 'archived' ORDER BY created_at DESC"
+        )
+        rows = connection.execute(sql, (workspace_id,)).fetchall()
     return rows_to_models(rows, ModelSpecRead)
 
 
@@ -508,11 +510,17 @@ def create_decision(workspace_id: str, payload: DecisionCreate) -> DecisionRead:
     return row_to_model(row, DecisionRead)
 
 
-def list_decisions(workspace_id: str) -> list[DecisionRead]:
+def list_decisions(workspace_id: str, *, include_retired: bool = False) -> list[DecisionRead]:
     with open_sqlite_connection() as connection:
         _require_workspace(connection, workspace_id)
-        rows = connection.execute(
-            "SELECT * FROM decisions WHERE workspace_id = ? ORDER BY created_at DESC",
-            (workspace_id,),
-        ).fetchall()
+        if include_retired:
+            rows = connection.execute(
+                "SELECT * FROM decisions WHERE workspace_id = ? ORDER BY created_at DESC",
+                (workspace_id,),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT * FROM decisions WHERE workspace_id = ? AND COALESCE(basis_lifecycle_state, 'active') = 'active' ORDER BY created_at DESC",
+                (workspace_id,),
+            ).fetchall()
     return rows_to_models(rows, DecisionRead)

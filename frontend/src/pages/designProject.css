@@ -219,3 +219,58 @@
 .stage-verdict--extrapolated { background: var(--color-status-danger-bg); color: var(--color-status-danger-text); }
 .stage-verdict--unvalidated { background: var(--color-status-neutral-bg); color: var(--color-status-neutral-text); }
 .design-project__evidence-card { margin-top: .75rem; padding: .6rem .75rem; border: 1px solid var(--color-border-default); border-radius: .5rem; background: var(--color-bg-surface-raised); }
+
+/* Spec 483: Design -> Costi economics panel */
+.design-costs { display: grid; gap: 1rem; }
+.design-costs__header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; }
+.design-costs__header h2 { margin: 0; }
+.design-costs__meta { margin: .2rem 0 0; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.design-costs__actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.design-costs__assistant-banner { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .6rem .85rem; border: 1px solid var(--color-accent-border); border-radius: .6rem; background: var(--color-accent-subtle); }
+.design-costs__assistant-badge { padding: .15rem .5rem; border-radius: .35rem; font-size: var(--font-size-caption); font-weight: 700; background: var(--color-status-warning-bg); color: var(--color-status-warning-text); }
+.design-costs__preview-banner { padding: .6rem .85rem; border: 1px solid var(--color-status-warning-text); border-radius: .6rem; background: var(--color-status-warning-bg); color: var(--color-status-warning-text); }
+.design-costs__section { display: grid; gap: .6rem; padding-top: .75rem; border-top: 1px solid var(--color-border-default); }
+.design-costs__section h3, .design-costs__section h4 { margin: 0; }
+.design-costs__section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.design-costs__assumptions { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: .6rem .85rem; }
+.design-costs__assumptions > div { display: grid; gap: .25rem; }
+.design-costs__assumptions label { font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.design-costs__table-wrap { overflow-x: auto; }
+.design-costs__table { width: 100%; border-collapse: collapse; font-size: var(--font-size-label); }
+.design-costs__table th, .design-costs__table td { padding: .35rem .45rem; border-bottom: 1px solid var(--color-border-default); text-align: left; vertical-align: middle; }
+.design-costs__table input, .design-costs__table select { width: 100%; min-width: 5.5rem; }
+.design-costs__num { font-variant-numeric: tabular-nums; text-align: right; }
+.design-costs__headline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; }
+.design-costs__headline-text { margin: .25rem 0 0; font-weight: 600; }
+.design-costs__status { padding: .2rem .55rem; border-radius: .4rem; font-size: var(--font-size-caption); font-weight: 700; }
+.design-costs__status--complete { background: var(--color-status-success-bg); color: var(--color-status-success-text); }
+.design-costs__status--incomplete { background: var(--color-status-warning-bg); color: var(--color-status-warning-text); }
+.design-costs__missing { padding: .65rem .85rem; border: 1px solid var(--color-status-warning-text); border-radius: .6rem; background: var(--color-status-warning-bg); color: var(--color-status-warning-text); }
+.design-costs__missing ul { margin: .4rem 0 0; padding-left: 1.25rem; display: grid; gap: .2rem; }
+.design-costs__kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: .5rem; margin: 0; }
+.design-costs__kpis > div { display: grid; gap: .15rem; padding: .5rem .65rem; border: 1px solid var(--color-border-default); border-radius: .5rem; background: var(--color-bg-surface-raised); }
+.design-costs__kpis dt { font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.design-costs__kpis dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.design-costs__hotspots-head p { margin: .2rem 0 0; color: var(--color-text-secondary); }
+.design-costs__hotspots-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: .75rem; }
+.design-costs__hotspot-card { padding: .65rem .75rem; border: 1px solid var(--color-border-default); border-radius: .5rem; background: var(--color-bg-surface-raised); }
+.design-costs__hotspot-list { margin: .4rem 0 0; padding-left: 1.2rem; display: grid; gap: .25rem; }
+.design-costs__hotspot-list li { display: flex; justify-content: space-between; gap: .5rem; }
+
+/* Spec 472: Primary-KPI version comparison with Spec 484 cost alongside */
+.design-project__primary-comparison { display: grid; gap: .75rem; margin-top: .6rem; }
+.design-project__primary-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+.design-project__primary-controls label { font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.design-project__primary-table { width: 100%; border-collapse: collapse; font-size: var(--font-size-label); }
+.design-project__primary-table th, .design-project__primary-table td { padding: .4rem .5rem; border-bottom: 1px solid var(--color-border-default); text-align: left; vertical-align: top; }
+.design-project__primary-kpi-col { background: var(--color-accent-subtle); border-inline: 1px solid var(--color-accent-border); font-variant-numeric: tabular-nums; }
+.design-project__primary-provenance { font-size: var(--font-size-caption); color: var(--color-text-secondary); display: grid; gap: .15rem; }
+.design-project__cost-cell { display: grid; gap: .2rem; font-variant-numeric: tabular-nums; }
+.design-project__cost-detail { font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.design-project__cost-detail summary { cursor: pointer; }
+.design-project__non-comparable { margin-top: .5rem; padding-top: .5rem; border-top: 1px dashed var(--color-border-default); }
+.design-project__non-comparable h4 { margin: 0 0 .4rem; font-size: var(--font-size-label); color: var(--color-text-secondary); }
+.design-project__badge-ok { padding: .1rem .4rem; border-radius: .3rem; font-size: var(--font-size-caption); font-weight: 600; background: var(--color-status-success-bg); color: var(--color-status-success-text); }
+.design-project__badge-warn { padding: .1rem .4rem; border-radius: .3rem; font-size: var(--font-size-caption); font-weight: 600; background: var(--color-status-warning-bg); color: var(--color-status-warning-text); }
+.design-project__pareto-secondary { margin-top: .9rem; padding-top: .65rem; border-top: 1px solid var(--color-border-default); }
+.design-project__pareto-secondary > summary { cursor: pointer; font-weight: 600; color: var(--color-text-secondary); }

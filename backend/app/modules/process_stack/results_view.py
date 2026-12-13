@@ -340,7 +340,233 @@ def _balances(run: dict[str, Any]) -> dict[str, Any]:
             "culture": culture, "unit_balances": unit_balances or None}
 
 
-def build(run: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
+def _first_non_none(*values: Any) -> Any:
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
+def _steady_limit_value(
+    run: dict[str, Any],
+    item: dict[str, Any],
+    quantity: str,
+) -> float | None:
+    tag = item["tag"]
+    if item["kind"] == "stream":
+        stream_data = (run.get("streams") or {}).get(tag) or {}
+        culture_data = (run.get("culture") or {}).get(tag) or {}
+        culture_values = culture_data.get("values") if isinstance(culture_data.get("values"), dict) else culture_data
+        mapping = {
+            "temperature": _first_non_none(stream_data.get("temperature_K"), stream_data.get("temperature_k")),
+            "pressure": _first_non_none(stream_data.get("pressure_Pa"), stream_data.get("pressure_pa")),
+            "mass_flow": stream_data.get("mass_flow_kg_s"),
+            "vapor_fraction": stream_data.get("vapor_fraction"),
+            "dissolved_oxygen": (culture_values or {}).get("oxygen"),
+            "ph": (culture_values or {}).get("ph"),
+            "salinity": (culture_values or {}).get("salinity"),
+        }
+        raw = mapping.get(quantity, stream_data.get(quantity))
+        return _number(raw.get("si") if isinstance(raw, dict) else raw)
+
+    unit_data = (run.get("units") or {}).get(tag) or {}
+    raw_outputs = unit_data.get("outputs")
+    outputs: dict[str, Any] = raw_outputs if isinstance(raw_outputs, dict) else {}
+    mapping = {
+        "temperature": _first_non_none(
+            unit_data.get("temperature_K"),
+            unit_data.get("temperature_k"),
+            outputs.get("temperature_K"),
+            outputs.get("temperature_k"),
+        ),
+        "pressure": _first_non_none(
+            unit_data.get("pressure_Pa"),
+            unit_data.get("pressure_pa"),
+            outputs.get("pressure_Pa"),
+            outputs.get("pressure_pa"),
+        ),
+        "mass_flow": _first_non_none(unit_data.get("mass_flow_kg_s"), outputs.get("mass_flow_kg_s")),
+        "vapor_fraction": _first_non_none(unit_data.get("vapor_fraction"), outputs.get("vapor_fraction")),
+        "dissolved_oxygen": _first_non_none(
+            unit_data.get("dissolved_oxygen_kg_m3"),
+            unit_data.get("oxygen_kg_m3"),
+            outputs.get("oxygen"),
+        ),
+        "ph": _first_non_none(unit_data.get("ph"), outputs.get("ph")),
+        "salinity": _first_non_none(unit_data.get("salinity_g_kg"), outputs.get("salinity")),
+    }
+    raw = mapping.get(quantity)
+    if raw is None:
+        raw = _first_non_none(unit_data.get(quantity), outputs.get(quantity))
+    return _number(raw.get("si") if isinstance(raw, dict) else raw)
+
+
+def _steady_card_limit_value(run: dict[str, Any], document: dict[str, Any],
+                             unit: dict[str, Any], quantity: str, limit: dict[str, Any]) -> float | None:
+    result = (run.get("units") or {}).get(unit["tag"]) or {}
+    if quantity == "dissolved_oxygen":
+        oxygen_max = (result.get("reported") or {}).get("oxygen_max") or {}
+        oxygen_max_val = _number(oxygen_max.get("value") if isinstance(oxygen_max, dict) else oxygen_max)
+        if oxygen_max_val is None:
+            return None
+        max_bound = _number(limit.get("canonical_max") if limit.get("canonical_max") is not None else limit.get("max"))
+        if max_bound is not None:
+            inc_max = limit.get("inclusive_max", True)
+            exceeds_max = oxygen_max_val > max_bound if inc_max else oxygen_max_val >= max_bound
+            if exceeds_max:
+                return oxygen_max_val
+        if limit.get("min") is not None:
+            return None  # The recorded maximum cannot establish the loop minimum.
+        return oxygen_max_val
+    # The steady solver records outlet culture values; these are point observations.
+    for stream in (document.get("objects") or {}).values():
+        if stream.get("kind") == "stream" and (stream.get("source") or {}).get("unit") == unit["id"]:
+            value = _steady_limit_value(run, stream, quantity)
+            if value is not None:
+                return value
+    return None
+
+
+def _evaluate_steady_limit_checks(
+    run: dict[str, Any],
+    document: dict[str, Any],
+    *,
+    show: bool,
+    workspace_id: str | None,
+) -> list[dict[str, Any]]:
+    from app.modules.process_stack.quantity_limits import (
+        EXPECTED_ORGANISM_LIMITS,
+        LimitCheckRead,
+        evaluate_quantity_limit,
+    )
+
+    checks: list[dict[str, Any]] = []
+    objects = sorted(
+        (item for item in (document.get("objects") or {}).values()
+         if item.get("kind") in {"unit", "stream"} and item.get("limits")),
+        key=lambda item: (str(item.get("kind", "")), str(item.get("tag", ""))),
+    )
+    for item in objects:
+        limits = item.get("limits") or {}
+        for quantity, limit_dict in sorted(limits.items()):
+            if not show:
+                check = evaluate_quantity_limit(
+                    quantity,
+                    limit_dict,
+                    None,
+                    scope=item["kind"],
+                    object_id=item["id"],
+                    object_tag=item["tag"],
+                    reason="Run has no solved results",
+                )
+            else:
+                value = _steady_limit_value(run, item, quantity)
+                check = evaluate_quantity_limit(
+                    quantity,
+                    limit_dict,
+                    value,
+                    scope=item["kind"],
+                    object_id=item["id"],
+                    object_tag=item["tag"],
+                    reason=None if value is not None else f"{quantity} not reported in steady results",
+                )
+            checks.append(check)
+    for item in sorted((obj for obj in (document.get("objects") or {}).values()
+                        if obj.get("kind") == "unit" and obj.get("type") == "PhotobioreactorT1"),
+                       key=lambda obj: obj["tag"]):
+        tag = item["tag"]
+        document_pin = item.get("model") or {}
+        result_pin = ((run.get("units") or {}).get(tag) or {}).get("model_pin") or {}
+        card_limits: dict[str, Any] | None = None
+        reason = "Run has no pinned organism card limits"
+        if workspace_id and all(result_pin.get(key) for key in
+                                ("card_id", "card_revision", "card_digest", "set_id", "set_revision", "set_digest")):
+            if all(result_pin.get(key) == document_pin.get(key) for key in
+                   ("card_id", "card_revision", "card_digest")):
+                from app.modules.bio_models import service as bio_service
+                try:
+                    resolved = bio_service.resolve_growth_model(
+                        workspace_id, result_pin["card_id"], result_pin["card_revision"], result_pin["card_digest"])
+                    pinned_set = resolved["set"]
+                    if (pinned_set["id"], pinned_set["revision"], pinned_set["digest"]) == (
+                            result_pin["set_id"], result_pin["set_revision"], result_pin["set_digest"]):
+                        card_limits = resolved["quantity_limits"]
+                    else:
+                        reason = "Run's pinned parameter set does not match the card revision"
+                except bio_service.BioModelError:
+                    reason = "Run's pinned organism card revision is unavailable"
+            else:
+                reason = "Run's pinned organism card does not match its draft revision"
+        elif workspace_id is None:
+            reason = "Workspace unavailable for pinned organism card limits"
+        quantities = sorted(set(EXPECTED_ORGANISM_LIMITS) | set(card_limits or {})) if card_limits is not None else EXPECTED_ORGANISM_LIMITS
+        for quantity in quantities:
+            if card_limits is None:
+                checks.append(LimitCheckRead(
+                    scope="organism_card", object_id=item["id"], object_tag=tag, quantity=quantity,
+                    verdict="not_evaluated", ui_tone="neutral", message=f"Not evaluated: {reason}", reason=reason,
+                ).model_dump())
+                continue
+            limit = card_limits.get(quantity)
+            value = (_steady_card_limit_value(run, document, item, quantity, limit)
+                     if show and limit is not None else None)
+            checks.append(evaluate_quantity_limit(
+                quantity, limit, value, scope="organism_card", object_id=item["id"], object_tag=tag,
+                reason=("Run has no solved results" if not show
+                        else f"{quantity} not reported in steady results" if value is None and limit is not None else None),
+            ))
+    return checks
+
+
+def _collect_steady_shear_exposure(
+    run: dict[str, Any],
+    document: dict[str, Any],
+    *,
+    show: bool,
+    workspace_id: str | None,
+) -> dict[str, dict[str, Any]]:
+    if not show:
+        return {}
+    from app.modules.process_stack import culture as culture_mod
+    from app.modules.process_stack import shear_exposure
+
+    objects = document.get("objects") or {}
+    shear_units = sorted(
+        (item for item in objects.values() if item.get("kind") == "unit" and item.get("type") == "ShearExposure"),
+        key=lambda item: str(item.get("tag", "")),
+    )
+    if not shear_units:
+        return {}
+    run_units = run.get("units") or {}
+    run_streams = run.get("streams") or {}
+    results: dict[str, dict[str, Any]] = {}
+    for unit in shear_units:
+        tag = unit["tag"]
+        stored = (run_units.get(tag) or {}).get("shear_exposure")
+        if isinstance(stored, dict) and stored.get("status") not in {None, "not_evaluated"}:
+            results[tag] = stored
+            continue
+        inlet_stream = next(
+            (s for s in objects.values()
+             if s.get("kind") == "stream" and s.get("type") != "EnergyStream"
+             and (s.get("target") or {}).get("unit") == unit["id"]),
+            None,
+        )
+        stream_res = dict(run_streams.get(inlet_stream["tag"]) or {}) if inlet_stream else {}
+        if stream_res and stream_res.get("density_kg_m3") is None:
+            density = culture_mod._density(stream_res)
+            if density is not None:
+                stream_res["density_kg_m3"] = density
+        results[tag] = shear_exposure.evaluate_steady(
+            unit,
+            stream_res,
+            document=document,
+            workspace_id=workspace_id,
+        )
+    return results
+
+
+def build(run: dict[str, Any], document: dict[str, Any], *, workspace_id: str | None = None) -> dict[str, Any]:
     """Results view of one persisted run (spec 181 decision 3)."""
     from app.modules.process_stack import balance_closure as bc_mod
     from app.modules.process_stack.draft import result_findings
@@ -361,7 +587,66 @@ def build(run: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
               for item in sorted((item for item in document["objects"].values() if item["kind"] == "unit"),
                                  key=lambda item: item["tag"])} if show else {})
     closure = bc_mod.evaluate_draft_run_closure(run, document)
+    limit_checks = _evaluate_steady_limit_checks(run, document, show=show, workspace_id=workspace_id)
+    shear_map = _collect_steady_shear_exposure(run, document, show=show, workspace_id=workspace_id)
+    for _tag, shear_res in sorted(shear_map.items()):
+        lc = shear_res.get("limit_check")
+        if isinstance(lc, dict):
+            limit_checks.append(lc)
     findings = result_findings(document, run if solved else None, run)
+    shear_findings: list[dict[str, Any]] = []
+    for tag, shear_res in sorted(shear_map.items()):
+        status = shear_res.get("status")
+        refusal_code = shear_res.get("refusal_code")
+        if status == "refused":
+            shear_findings.append({
+                "severity": "warning",
+                "code": refusal_code or "SHEAR_CORRELATION_OUTSIDE_VALIDITY",
+                "object": tag,
+                "field": "shear_exposure",
+                "message": shear_res.get("message") or "Shear exposure calculation refused.",
+                "source": "jarvis",
+            })
+        elif status == "missing_data":
+            shear_findings.append({
+                "severity": "warning",
+                "code": refusal_code or "SHEAR_DATA_MISSING",
+                "object": tag,
+                "field": "shear_exposure",
+                "message": shear_res.get("message") or "Shear exposure data is missing.",
+                "source": "jarvis",
+            })
+        lc = shear_res.get("limit_check")
+        if isinstance(lc, dict) and lc.get("verdict") == "exceeded":
+            shear_findings.append({
+                "severity": "warning",
+                "code": "QUANTITY_LIMIT_EXCEEDED",
+                "object": tag,
+                "field": "wall_shear_stress",
+                "message": lc.get("message") or f"wall_shear_stress exceeded limit on {tag}",
+                "source": "jarvis",
+            })
+    seen_limit_exceeded = {(f.get("object"), f.get("field"), f.get("code")) for f in shear_findings}
+    for check in limit_checks:
+        if check["verdict"] == "exceeded":
+            key = (check["object_tag"], check["quantity"], "QUANTITY_LIMIT_EXCEEDED")
+            if key not in seen_limit_exceeded:
+                findings.append({
+                    "severity": "warning",
+                    "code": "QUANTITY_LIMIT_EXCEEDED",
+                    "object": check["object_tag"],
+                    "field": check["quantity"],
+                    "message": check["message"],
+                    "source": "jarvis",
+                })
+        elif check["verdict"] == "missing":
+            findings.append({
+                "severity": "warning", "code": "ORGANISM_LIMIT_MISSING",
+                "object": check["object_tag"], "field": check["quantity"],
+                "message": check["message"], "source": "jarvis",
+            })
+    if shear_findings:
+        findings = [*shear_findings, *findings]
     if closure["flagged"]:
         findings = [
             {
@@ -379,7 +664,9 @@ def build(run: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
              "unit_balances": None},
             "findings": findings,
             "kpis": kpis(run, document, solved),
-            "balance_closure": closure}
+            "balance_closure": closure,
+            "limit_checks": limit_checks,
+            "shear_exposure": shear_map}
 
 
 # ---------------------------------------------------------------- KPIs

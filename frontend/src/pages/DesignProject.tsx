@@ -10,7 +10,7 @@ import { publishDesignSurface, type DesignPanelState } from "../app/workspaceAct
 import { bluecadArtifactContentUrl, getBluecadCandidateAggregate, listBluecadCandidates, listWorkspaces,
   type BluecadCandidate, type Workspace, type BluecadCandidateAggregateRead } from "../api/client";
 import {
-  activateDesignVersion, attachDesignGeometry, attachDesignModel, COMPONENT_NODE_OF_CATEGORY, createDesignComponent, createDesignVersion, deepenDesignGeometry,
+  activateDesignVersion, attachDesignGeometry, attachDesignModel, COMPONENT_NODE_OF_CATEGORY, createDesignComponent, createDesignVersion, updateDesignVersion, deepenDesignGeometry,
   editDesignComponent, getComponentReducedModels, getProcessGeometryMapping, listComponentCfdRuns, listComponentStudyTemplates,
   listDesignComponents, listDesignVersions, openDesignUnit, readComponentFmea, runRegulationImpact,
   type CfdRun, type DesignComponent, type DesignVersion, type DesignVersionSet, type ProcessGeometryMapping,
@@ -38,6 +38,7 @@ import { libraryLabel } from "../components/design/libraryLabel";
 import DesignOpticsPanel from "./DesignOpticsPanel";
 import DesignDynamicPanel from "./DesignDynamicPanel";
 import DesignMotionPanel from "./DesignMotionPanel";
+import DesignEconomicsPanel from "./DesignEconomicsPanel";
 import { listBenchRuns, type BenchRunRow } from "../api/benchRuns";
 import { buildVariantStageSummary, isTubularUnit } from "../components/design/physicsHandoff";
 import DesignSplitter, { clampDesignWidth, type DesignPanelBounds } from "../components/design/DesignSplitter";
@@ -57,7 +58,7 @@ function readWidths(): { left: number; right: number } {
 }
 const STAGE_TARGET: Record<Stage, DesignTargetId> = {
   Plant: "design.stage.plant", Dynamic: "design.stage.dynamic", CAD: "design.stage.cad", "Motion/Mechanics": "design.stage.mechanics",
-  CFD: "design.stage.cfd", Optics: "design.stage.optics", "Reduced model": "design.stage.reduced-model"
+  CFD: "design.stage.cfd", Optics: "design.stage.optics", "Reduced model": "design.stage.reduced-model", Costi: "design.stage.costs"
 };
 const ATTACH_MODEL: DesignTargetId = "design.node.attach-model";
 const EnvironmentPanel = lazy(() => import("../stages/EnvironmentPanel"));
@@ -187,6 +188,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const [fieldExpanded, setFieldExpanded] = useState(false);
   const [newVersion, setNewVersion] = useState("");
   const [emptyVersion, setEmptyVersion] = useState(false);
+  const [newVersionRole, setNewVersionRole] = useState<"prototype" | "target" | "">("");
   const [newComponent, setNewComponent] = useState("");
   const [editName, setEditName] = useState("");
   const [editParent, setEditParent] = useState("");
@@ -405,6 +407,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const opticsMode = stage === "Optics";
   const dynamicMode = stage === "Dynamic";
   const motionMode = stage === "Motion/Mechanics";
+  const costsMode = stage === "Costi";
   // The older surfaces read the app workspace, which is this project's first version's data context.
   const firstVersion = active?.id === projectId;
   const c1Example = workspaces.find((item) => item.slug === C1_EXAMPLE_SLUG);
@@ -416,7 +419,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const inCaseStudy = isExampleWorkspace(projectWorkspace);
   const home = inCaseStudy ? homeProject(workspaces) : projectWorkspace;
   const homeSet = inCaseStudy ? homeVersions : versions;
-  const versionLabel = (item: DesignVersion) => `${item.label}${item.starts_empty ? " · empty start" : item.source_mode === "fork" ? " · fork" : ""}`;
+  const versionLabel = (item: DesignVersion) => `${item.label}${item.profile_role ? ` · ${item.profile_role}` : ""}${item.starts_empty ? " · empty start" : item.source_mode === "fork" ? " · fork" : ""}`;
   // A project switch lands on Plant: the component in the URL belongs to the project left behind.
   const switchProject = (id: string) => {
     setWorkshop(null); onProjectChange(id);
@@ -447,6 +450,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     : stage === "Dynamic" ? "Dynamic works with this version's Process drafts. Choose a draft in this stage to inspect its dynamic setup."
     : stage === "Optics" ? "Optics shows available Process-unit optics inputs and runs for this version. Check the panel below for availability."
     : stage === "Motion/Mechanics" ? "Motion/Mechanics evaluates wave-induced motion and quasi-static mooring tension for the floating structure."
+    : stage === "Costi" ? "Costi edits this version's CAPEX, OPEX and economic assumptions, runs dry-run TEA previews, and shows cost hotspots and missing items."
     : !currentComponent ? stage === "CAD" ? "Select a component in the model tree, or open a unit from Plant, to inspect or attach geometry."
       : stage === "CFD" ? "Select a component in the model tree, or open a unit from Plant, to inspect its CFD runs. Selection does not imply a result exists."
       : "Select a component in the model tree, or open a unit from Plant, to inspect its reduced models."
@@ -491,9 +495,13 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
           ))}
         </ul>
       </div>
-      <form onSubmit={(event) => { event.preventDefault(); if (!versions || !newVersion.trim()) return; void perform(async () => { await createDesignVersion(projectId, newVersion.trim(), versions.active_version_id, emptyVersion ? "empty" : "fork"); setNewVersion(""); setEmptyVersion(false); }); }}>
+      <form onSubmit={(event) => { event.preventDefault(); if (!versions || !newVersion.trim()) return; void perform(async () => { await createDesignVersion(projectId, newVersion.trim(), versions.active_version_id, emptyVersion ? "empty" : "fork", newVersionRole || null); setNewVersion(""); setNewVersionRole(""); setEmptyVersion(false); }); }}>
         <label htmlFor="design-new-version">New version (forks the current version)</label>
         <input id="design-new-version" value={newVersion} maxLength={80} onChange={(event) => setNewVersion(event.target.value)} />
+        <label htmlFor="design-new-version-role">Profilo versione</label>
+        <select id="design-new-version-role" value={newVersionRole} onChange={(event) => setNewVersionRole(event.target.value as "prototype" | "target" | "")}>
+          <option value="">Senza profilo</option><option value="prototype">prototype (V0)</option><option value="target">target (V1)</option>
+        </select>
         <label><input type="checkbox" checked={emptyVersion} onChange={(event) => setEmptyVersion(event.target.checked)} />Start empty instead of forking</label>
         <button type="submit" disabled={!versions || busy || !newVersion.trim()}>{emptyVersion ? "Create empty version" : "Fork version"}</button>
       </form>
@@ -557,6 +565,10 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     </div> : motionMode ? <div className="design-project__body design-project__body--plant">
       {leftPane}
       {active ? <DesignMotionPanel workspaceId={active.data_workspace_id} selectedComponent={selected} /> : <p>Loading the active version…</p>}
+    </div> : costsMode ? <div className="design-project__body design-project__body--plant">
+      {active && versions ? <DesignEconomicsPanel key={active.id} workspaceId={active.data_workspace_id} components={components}
+        projectId={projectId} version={active} versions={versions.versions}
+        onRoleChange={async (role) => { await perform(() => updateDesignVersion(projectId, active.id, versions.active_version_id, role)); }} /> : <p>Loading the active version…</p>}
     </div> : plantMode ? <div className="design-project__body design-project__body--plant">
       <section className="design-project__panel design-project__main" aria-label="Plant" {...designTarget("design.panel.plant")}>
         <h2>Plant</h2>

@@ -40,6 +40,7 @@ export const DESIGN_TARGETS = {
   "design.stage.cfd": { role: "button", name: "CFD", surface: "design" },
   "design.stage.optics": { role: "button", name: "Optics", surface: "design" },
   "design.stage.reduced-model": { role: "button", name: "Reduced model", surface: "design" },
+  "design.stage.costs": { role: "button", name: "Costi", surface: "design" },
   "design.tree": { role: "tree", name: "Component model tree", surface: "design", when: "version has components" },
   "design.tree.node.parameters": { role: "treeitem", name: "^Parameters", surface: "design", when: "component selected" },
   "design.tree.node.geometry": { role: "treeitem", name: "^Geometry", surface: "design", when: "component selected" },
@@ -74,6 +75,7 @@ export const DESIGN_TARGETS = {
   "design.workshop.notes": { role: "button", name: "Contract & notes", surface: "design", when: "Workshop focused Explanation & code" },
   "design.workshop.splitter": { role: "separator", name: "Resize explanation and code", surface: "design", when: "Workshop side by side" },
   "design.panel.reduced-model": { role: "region", name: "CFD reduced models", surface: "design", when: "Reduced model node" },
+  "design.panel.costs": { role: "region", name: "Costi", surface: "design", when: "Costi stage" },
   "design.panel.optics": { role: "region", name: "Optics and prediction", surface: "design", when: "Optics stage" },
   "design.panel.optics-inputs": { role: "region", name: "Optics inputs", surface: "design", when: "Optics stage" },
   "design.panel.prediction": { role: "region", name: "Dynamic Studio prediction", surface: "design", when: "Optics stage" },
@@ -104,7 +106,7 @@ export function componentTargetId(name: string, taken: Set<string>): string {
   return id;
 }
 
-export type DesignStageName = "Plant" | "Dynamic" | "CAD" | "Motion/Mechanics" | "CFD" | "Optics" | "Reduced model";
+export type DesignStageName = "Plant" | "Dynamic" | "CAD" | "Motion/Mechanics" | "CFD" | "Optics" | "Reduced model" | "Costi";
 
 export type StagePostcondition = Readonly<{
   /** Target that must be visible once the stage is reached. */
@@ -142,5 +144,8 @@ export const DESIGN_STAGE_POSTCONDITIONS: Readonly<Record<DesignStageName, reado
   ],
   "Reduced model": [
     { target: "design.panel.reduced-model", holds: "published reduced models show their status and Process pin" }
+  ],
+  Costi: [
+    { target: "design.panel.costs", holds: "the economics assumptions, CAPEX and OPEX tables, and deterministic evaluation summary are shown" }
   ]
 };

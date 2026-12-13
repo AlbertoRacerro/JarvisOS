@@ -7,6 +7,35 @@ from app.modules.memory.replacement import ParameterReplacementError
 from app.modules.modeling.parameter_lifecycle import ParameterLifecycleError
 from app.modules.modeling.project_knowledge_owner import ProjectKnowledgeOwnerError
 from app.modules.project_knowledge.apply import ProjectBasisApplyError
+from app.modules.project_knowledge.blocker_coverage import (
+    BlockerCoverageError,
+    BlockerCoverageMapRead,
+    BlockerCreateRequest,
+    BlockerMutationResponse,
+    BlockerUndoResponse,
+    BlockerUpdateRequest,
+    CoverageLinkCreateRequest,
+    MeasurementCreateRequest,
+    MeasurementUpdateRequest,
+    SuggestFromDynamicRequest,
+    SuggestFromDynamicResponse,
+    create_blocker,
+    create_coverage_link,
+    create_measurement,
+    get_blocker_coverage_map,
+    retire_coverage_link,
+    retire_measurement,
+    suggest_measurements_from_dynamic,
+    undo_assistant_write,
+    update_blocker,
+    update_measurement,
+)
+from app.modules.project_knowledge.design_map import (
+    DesignMapPropagationRead,
+    DesignMapRead,
+    get_design_map,
+    get_variable_propagation,
+)
 from app.modules.project_knowledge.models import (
     ApprovalRead,
     ApprovalRequest,
@@ -95,6 +124,7 @@ def _http_error(exc: Exception) -> HTTPException:
         "scalar_run_missing",
         "result_batch_not_found",
         "result_value_not_found",
+        "design_variable_not_found",
     }
     status_code = 409 if code in conflict_codes else 404 if code in missing_codes else 400
     if isinstance(exc, sqlite3.IntegrityError):
@@ -107,6 +137,23 @@ def _http_error(exc: Exception) -> HTTPException:
 def _value_history_error(exc: ValueHistoryError) -> HTTPException:
     status_code = 404 if "not_found" in exc.code else 400
     return HTTPException(status_code=status_code, detail={"code": exc.code, "message": exc.message})
+
+
+def _blocker_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, BlockerCoverageError):
+        return HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": exc.message},
+        )
+    if isinstance(exc, sqlite3.IntegrityError):
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "persistence_conflict",
+                "message": "Persistence constraint rejected the requested state transition.",
+            },
+        )
+    return _http_error(exc)
 
 
 _DOMAIN_ERRORS = (
@@ -341,3 +388,232 @@ def compare_values_get_endpoint(
             )
         except ValueHistoryError as exc:
             raise _value_history_error(exc) from exc
+
+
+@router.get(
+    "/workspaces/{workspace_id}/design-map",
+    response_model=DesignMapRead,
+)
+def get_design_map_endpoint(workspace_id: str) -> DesignMapRead:
+    with open_sqlite_connection() as connection:
+        try:
+            return get_design_map(connection, workspace_id)
+        except _DOMAIN_ERRORS as exc:
+            raise _http_error(exc) from exc
+
+
+@router.get(
+    "/workspaces/{workspace_id}/design-map/propagation/{variable_id}",
+    response_model=DesignMapPropagationRead,
+)
+def get_design_map_propagation_endpoint(
+    workspace_id: str,
+    variable_id: str,
+) -> DesignMapPropagationRead:
+    with open_sqlite_connection() as connection:
+        try:
+            return get_variable_propagation(connection, workspace_id, variable_id)
+        except _DOMAIN_ERRORS as exc:
+            raise _http_error(exc) from exc
+
+
+@router.get(
+    "/workspaces/{workspace_id}/design-map/blocker-coverage",
+    response_model=BlockerCoverageMapRead,
+)
+def get_blocker_coverage_endpoint(
+    workspace_id: str,
+    test_article: str | None = None,
+) -> BlockerCoverageMapRead:
+    with open_sqlite_connection() as connection:
+        try:
+            return get_blocker_coverage_map(connection, workspace_id, test_article=test_article)
+        except (BlockerCoverageError, sqlite3.IntegrityError) as exc:
+            raise _blocker_http_error(exc) from exc
+
+
+@router.post(
+    "/workspaces/{workspace_id}/design-map/blockers",
+    response_model=BlockerMutationResponse,
+    status_code=201,
+)
+def create_blocker_endpoint(
+    workspace_id: str,
+    payload: BlockerCreateRequest,
+) -> BlockerMutationResponse:
+    with open_sqlite_connection() as connection:
+        try:
+            result = create_blocker(connection, workspace_id, payload, written_by="user")
+            connection.commit()
+            return result
+        except (BlockerCoverageError, sqlite3.IntegrityError) as exc:
+            connection.rollback()
+            raise _blocker_http_error(exc) from exc
+
+
+@router.patch(
+    "/workspaces/{workspace_id}/design-map/blockers/{blocker_id}",
+    response_model=BlockerMutationResponse,
+)
+def update_blocker_endpoint(
+    workspace_id: str,
+    blocker_id: str,
+    payload: BlockerUpdateRequest,
+) -> BlockerMutationResponse:
+    with open_sqlite_connection() as connection:
+        try:
+            result = update_blocker(connection, workspace_id, blocker_id, payload, written_by="user")
+            connection.commit()
+            return result
+        except (BlockerCoverageError, sqlite3.IntegrityError) as exc:
+            connection.rollback()
+            raise _blocker_http_error(exc) from exc
+
+
+@router.post(
+    "/workspaces/{workspace_id}/design-map/blockers/{blocker_id}/coverage-links",
+    response_model=BlockerMutationResponse,
+    status_code=201,
+)
+def create_coverage_link_endpoint(
+    workspace_id: str,
+    blocker_id: str,
+    payload: CoverageLinkCreateRequest,
+) -> BlockerMutationResponse:
+    with open_sqlite_connection() as connection:
+        try:
+            result = create_coverage_link(connection, workspace_id, blocker_id, payload, written_by="user")
+            connection.commit()
+            return result
+        except (BlockerCoverageError, sqlite3.IntegrityError) as exc:
+            connection.rollback()
+            raise _blocker_http_error(exc) from exc
+
+
+@router.delete(
+    "/workspaces/{workspace_id}/design-map/blockers/{blocker_id}/coverage-links/{link_id}",
+    response_model=BlockerMutationResponse,
+)
+def delete_coverage_link_endpoint(
+    workspace_id: str,
+    blocker_id: str,
+    link_id: str,
+) -> BlockerMutationResponse:
+    with open_sqlite_connection() as connection:
+        try:
+            result = retire_coverage_link(connection, workspace_id, blocker_id, link_id, written_by="user")
+            connection.commit()
+            return result
+        except (BlockerCoverageError, sqlite3.IntegrityError) as exc:
+            connection.rollback()
+            raise _blocker_http_error(exc) from exc
+
+
+@router.post(
+    "/workspaces/{workspace_id}/design-map/blockers/{blocker_id}/measurements",
+    response_model=BlockerMutationResponse,
+    status_code=201,
+)
+def create_measurement_endpoint(
+    workspace_id: str,
+    blocker_id: str,
+    payload: MeasurementCreateRequest,
+) -> BlockerMutationResponse:
+    with open_sqlite_connection() as connection:
+        try:
+            result = create_measurement(connection, workspace_id, blocker_id, payload, written_by="user")
+            connection.commit()
+            return result
+        except (BlockerCoverageError, sqlite3.IntegrityError) as exc:
+            connection.rollback()
+            raise _blocker_http_error(exc) from exc
+
+
+@router.patch(
+    "/workspaces/{workspace_id}/design-map/blockers/{blocker_id}/measurements/{measurement_id}",
+    response_model=BlockerMutationResponse,
+)
+def update_measurement_endpoint(
+    workspace_id: str,
+    blocker_id: str,
+    measurement_id: str,
+    payload: MeasurementUpdateRequest,
+) -> BlockerMutationResponse:
+    with open_sqlite_connection() as connection:
+        try:
+            result = update_measurement(
+                connection, workspace_id, blocker_id, measurement_id, payload, written_by="user"
+            )
+            connection.commit()
+            return result
+        except (BlockerCoverageError, sqlite3.IntegrityError) as exc:
+            connection.rollback()
+            raise _blocker_http_error(exc) from exc
+
+
+@router.delete(
+    "/workspaces/{workspace_id}/design-map/blockers/{blocker_id}/measurements/{measurement_id}",
+    response_model=BlockerMutationResponse,
+)
+def delete_measurement_endpoint(
+    workspace_id: str,
+    blocker_id: str,
+    measurement_id: str,
+) -> BlockerMutationResponse:
+    with open_sqlite_connection() as connection:
+        try:
+            result = retire_measurement(connection, workspace_id, blocker_id, measurement_id, written_by="user")
+            connection.commit()
+            return result
+        except (BlockerCoverageError, sqlite3.IntegrityError) as exc:
+            connection.rollback()
+            raise _blocker_http_error(exc) from exc
+
+
+@router.post(
+    "/workspaces/{workspace_id}/design-map/blockers/{blocker_id}/measurements/suggest-from-dynamic",
+    response_model=SuggestFromDynamicResponse,
+)
+def suggest_measurements_from_dynamic_endpoint(
+    workspace_id: str,
+    blocker_id: str,
+    payload: SuggestFromDynamicRequest,
+) -> SuggestFromDynamicResponse:
+    with open_sqlite_connection() as connection:
+        try:
+            result = suggest_measurements_from_dynamic(
+                connection,
+                workspace_id,
+                blocker_id,
+                draft_id=payload.draft_id,
+                job_ids=payload.job_ids,
+                noise=payload.noise,
+                default_rel=payload.default_rel,
+                utc_offset_hours=payload.utc_offset_hours,
+                persist=payload.persist,
+                written_by="user",
+            )
+            if payload.persist:
+                connection.commit()
+            return result
+        except (BlockerCoverageError, sqlite3.IntegrityError) as exc:
+            connection.rollback()
+            raise _blocker_http_error(exc) from exc
+
+
+@router.post(
+    "/workspaces/{workspace_id}/design-map/blocker-coverage/undo/{undo_token}",
+    response_model=BlockerUndoResponse,
+)
+def undo_blocker_coverage_endpoint(
+    workspace_id: str,
+    undo_token: str,
+) -> BlockerUndoResponse:
+    with open_sqlite_connection() as connection:
+        try:
+            result = undo_assistant_write(connection, workspace_id, undo_token)
+            connection.commit()
+            return result
+        except (BlockerCoverageError, sqlite3.IntegrityError) as exc:
+            connection.rollback()
+            raise _blocker_http_error(exc) from exc

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { API_BASE_URL } from "../../api/client";
 import type { ActionOutcome } from "../../api/workspaceActions";
 import { actionOriginLabel, actionStatePresentation, actionSummaryText } from "./workspaceActionPresentation";
 import { studioProposalView } from "./studioProposalPresentation";
@@ -17,11 +18,113 @@ function studioProposal(action: ActionOutcome) {
   </div>;
 }
 
+function formatSketchSource(source: { stored?: { candidate_id: string; part_id: string }; assumed?: string }): string {
+  if (source.stored) return `dal progetto salvato (${source.stored.part_id})`;
+  if (source.assumed) return `ipotesi: ${source.assumed}`;
+  return "sorgente non specificata";
+}
+
+function CadSketchCard({
+  action,
+  onPromoteResult,
+}: {
+  action: ActionOutcome;
+  onPromoteResult?: (message: string) => void;
+}) {
+  const sketch = action.sketch;
+  const [promoting, setPromoting] = useState(false);
+  const [promotedId, setPromotedId] = useState<string | null>(null);
+  const [promoteError, setPromoteError] = useState<string | null>(null);
+  if (!sketch) return null;
+
+  const handlePromote = async () => {
+    setPromoting(true);
+    setPromoteError(null);
+    try {
+      const response = await fetch(`${API_BASE_URL}${sketch.promote_url}`, { method: "POST" });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { detail?: { error?: string } | string } | null;
+        const msg = typeof body?.detail === "string"
+          ? body.detail
+          : body?.detail && typeof body.detail === "object" && body.detail.error
+            ? body.detail.error
+            : `Salvataggio bozza non riuscito (${response.status})`;
+        throw new Error(msg);
+      }
+      const candidate = await response.json() as { id: string };
+      setPromotedId(candidate.id);
+      onPromoteResult?.(`Bozza salvata in Design → CAD (${candidate.id.slice(0, 8)}).`);
+    } catch (err) {
+      setPromoteError(err instanceof Error ? err.message : "Salvataggio bozza non riuscito.");
+    } finally {
+      setPromoting(false);
+    }
+  };
+
+  return (
+    <div className="jarvis-cad-sketch-card">
+      <p>{sketch.draft_note}</p>
+      <div className="jarvis-cad-sketch-card__preview">
+        <img
+          src={`${API_BASE_URL}${sketch.preview_url}`}
+          alt={sketch.draft_note}
+          style={{ maxWidth: "100%", height: "auto", background: "#fff", border: "1px solid var(--border-subtle, #ddd)", borderRadius: "4px" }}
+        />
+      </div>
+      {sketch.parts.length > 0 && (
+        <ul>
+          {sketch.parts.map((part) => (
+            <li key={part.part_id}>
+              <strong>{part.label ? `${part.label} (${part.kind})` : `${part.part_id} (${part.kind})`}</strong>
+              {": "}
+              {part.dimensions}
+              {" — "}
+              <em>{formatSketchSource(part.source)}</em>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="jarvis-action-card__buttons">
+        {sketch.stl_url && (
+          <a
+            href={`${API_BASE_URL}${sketch.stl_url}`}
+            download={`sketch-${sketch.sketch_id.slice(0, 8)}.stl`}
+            className="jarvis-link-button"
+          >
+            Scarica STL
+          </a>
+        )}
+        <button
+          type="button"
+          className="jarvis-primary-button"
+          disabled={promoting || Boolean(promotedId)}
+          onClick={() => void handlePromote()}
+        >
+          {promotedId ? "Bozza salvata in Design → CAD" : promoting ? "Salvataggio…" : "Salva come bozza in Design → CAD"}
+        </button>
+      </div>
+      {promoteError && <p className="jarvis-action-card__reason" role="alert">{promoteError}</p>}
+    </div>
+  );
+}
+
 export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUndo, technicalDetails, technicalInfo }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
   const run = async (id: string, fn: (actionId: string) => Promise<void>) => {
     setBusyId(id);
-    try { await fn(id); } finally { setBusyId(null); }
+    setCardErrors((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    try { await fn(id); }
+    catch (caught) {
+      const message = caught instanceof Error ? caught.message : "Workspace action could not be updated.";
+      setCardErrors((current) => ({ ...current, [id]: message }));
+    }
+    finally { setBusyId(null); }
   };
   if (!actions.length && !technicalDetails && !technicalInfo) return null;
   const details = [
@@ -32,12 +135,24 @@ export default function WorkspaceActionCards({ actions, onApply, onDismiss, onUn
   return <div className="jarvis-action-list">
     {actions.map((action) => {
       const presentation = actionStatePresentation(action.state);
+      const cardReason = (action.state === "refused" || action.state === "stale") && action.reason
+        ? action.reason
+        : cardErrors[action.action_id] ?? null;
+      const assistantWritten = (action.surface === "development" || action.surface === "decisions")
+        && action.tier === "immediate"
+        && action.state !== "refused"
+        && action.state !== "stale";
       return <section className={`jarvis-action-card jarvis-action-card--${presentation.tone}`} key={action.action_id} aria-label={`${presentation.label} workspace action`}>
-        <header><strong>{presentation.label}</strong><span>{actionOriginLabel(action.origin)}</span></header>
+        <header>
+          <strong>{presentation.label}</strong>
+          {assistantWritten && <span className="jarvis-assistant-badge">scritto dall&apos;assistente</span>}
+          <span>{actionOriginLabel(action.origin)}</span>
+        </header>
         <p>{actionSummaryText(action)}</p>
         {studioProposal(action)}
-        {action.surface !== "studio" && action.changes.length > 0 && <ul>{action.changes.map((change, index) => <li key={`${change.label}-${index}`}><strong>{change.label}</strong>: {change.before ? `${change.before} → ` : ""}{change.after ?? "—"}</li>)}</ul>}
-        {(action.state === "refused" || action.state === "stale") && action.reason && <p className="jarvis-action-card__reason">{action.reason}</p>}
+        {action.sketch && <CadSketchCard action={action} />}
+        {action.surface !== "studio" && !action.sketch && action.changes.length > 0 && <ul>{action.changes.map((change, index) => <li key={`${change.label}-${index}`}><strong>{change.label}</strong>: {change.before ? `${change.before} → ` : ""}{change.after ?? "—"}</li>)}</ul>}
+        {cardReason && <p className="jarvis-action-card__reason" role="alert">{cardReason}</p>}
         {action.state === "proposed" && <div className="jarvis-action-card__buttons"><button type="button" className="jarvis-primary-button" disabled={busyId === action.action_id} aria-label={`Apply ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onApply)}>Apply</button><button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Dismiss ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onDismiss)}>Dismiss</button></div>}
         {action.state === "applied" && action.undo_available && <button type="button" className="jarvis-link-button" disabled={busyId === action.action_id} aria-label={`Undo ${actionSummaryText(action)}`} onClick={() => void run(action.action_id, onUndo)}>Undo</button>}
         {action.state === "applied" && action.result_revision && <small>Revision {action.result_revision.split(":", 1)[0]}</small>}

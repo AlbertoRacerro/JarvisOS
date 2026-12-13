@@ -5,4 +5,3 @@ owner = "maintainer"
 # Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
 [backend_only]
 "airlift.py" = "pending maintainer decision (480)"
-"centrifugal_pump_shear.py" = "pending maintainer decision (480)"

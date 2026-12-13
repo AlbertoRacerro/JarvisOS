@@ -171,8 +171,13 @@ ADMITTED_TOOLS = frozenset({"mcp__jarvis__jarvis_context_preview",
                             "mcp__jarvis__jarvis_knowledge_read",
                             "mcp__jarvis__jarvis_process_read", "mcp__jarvis__jarvis_process_act",
                             "mcp__jarvis__jarvis_bluecad_read", "mcp__jarvis__jarvis_bluecad_act",
+                            "mcp__jarvis__jarvis_cad_draft_read", "mcp__jarvis__jarvis_cad_draft",
                             "mcp__jarvis__jarvis_studio_read", "mcp__jarvis__jarvis_studio_act",
                             "mcp__jarvis__jarvis_versions_read", "mcp__jarvis__jarvis_versions_act",
+                            "mcp__jarvis__jarvis_economics_read", "mcp__jarvis__jarvis_economics_act",
+                            "mcp__jarvis__jarvis_records_read", "mcp__jarvis__jarvis_records_act",
+                            "mcp__jarvis__jarvis_blocker_coverage_act",
+                            "mcp__jarvis__jarvis_environment_fetch",
                             "mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run",
                             "mcp__jarvis__jarvis_python",
                             "mcp__jarvis__paper_search", "mcp__jarvis__jarvis_paper_search",
@@ -246,6 +251,13 @@ CONVERSATION_RULES = (
     "horizons when relevant. Plain words; name same-unit quantities. "
     "Recap on request: question, status, decisions, parked items with reopen condition, open points, next steps. "
     "Blocked: missing capability as a general need, missing data as what to search; continue with bounds."
+)
+CHAT_WRITE_AUTHORITY = (
+    "Change project state only by calling an act tool; if you have none, you cannot change it; each call is recorded. "
+    "The result says applied, proposed (the user applies it, not you), refused or stale, and if undoable; "
+    "report that state and never claim a change not reported as applied. "
+    "Never write files or databases otherwise; jarvis_python is for calculations. "
+    "Solvers run only through act tools."
 )
 FINAL_TOOL_RESULT_RULES = (
     "Copy every number exactly from tool results. Fix and retry refused or failed calls; neither means data is missing. "
@@ -733,8 +745,12 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
                                   "jarvis_dev_read", "jarvis_repo_read", "jarvis_knowledge_read",
                                   "jarvis_process_read", "jarvis_process_act",
                                   "jarvis_bluecad_read", "jarvis_bluecad_act",
+                                  "jarvis_cad_draft_read", "jarvis_cad_draft",
                                   "jarvis_studio_read", "jarvis_studio_act",
                                   "jarvis_versions_read", "jarvis_versions_act",
+                                  "jarvis_economics_read", "jarvis_economics_act",
+                                  "jarvis_records_read", "jarvis_records_act",
+                                  "jarvis_blocker_coverage_act", "jarvis_environment_fetch",
                                   "jarvis_bench_read", "jarvis_bench_run", "jarvis_python",
                                   "jarvis_paper_search", "jarvis_patent_read", "jarvis_web_search",
                                   "jarvis_browser_page_read", "jarvis_paper_pdf_read",
@@ -1098,7 +1114,7 @@ class Worker:
             role = get_role(role_id)
             toolsets = list(role.toolsets)
             instructions = get_role_instructions(role_id)
-        instructions = f"{instructions}\n\n{FINAL_TOOL_RESULT_RULES}"
+        instructions = f"{instructions}\n\n{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}"
 
         registered = register_mcp_servers(pinned_config(self.base_url, self.token)["mcp_servers"])
         if not {"mcp__jarvis__jarvis_context_preview", "mcp__jarvis__jarvis_retrieval_query"} <= set(registered):
@@ -1146,7 +1162,10 @@ class Worker:
                 self.agent.clear_interrupt()
             role_id = (self.session or {}).get("profile_id", "isaac")
             from app.modules.agents.hermes.roles import get_role_instructions
-            instructions = f"{get_role_instructions(role_id, sheldon_mode=sheldon_mode)}\n\n{FINAL_TOOL_RESULT_RULES}"
+            instructions = (
+                f"{get_role_instructions(role_id, sheldon_mode=sheldon_mode)}\n\n"
+                f"{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}"
+            )
             if hasattr(self.agent, "ephemeral_system_prompt"):
                 self.agent.ephemeral_system_prompt = instructions
             result = self.agent.run_conversation(

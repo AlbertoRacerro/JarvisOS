@@ -106,6 +106,8 @@ _KNOWLEDGE_READ_TOOL = {
                     "literature_sources",
                     "literature_entries",
                     "project_revisions",
+                    "design_map",
+                    "blocker_coverage",
                     "calc_runs",
                     "ai_jobs_recent",
                     "table_counts",
@@ -115,6 +117,7 @@ _KNOWLEDGE_READ_TOOL = {
                     "design_versions",
                     "kpi_preferences",
                     "version_diff",
+                    "version_primary_comparison",
                     "version_pareto",
                     "version_robustness",
                     "version_similarity",
@@ -129,6 +132,7 @@ _KNOWLEDGE_READ_TOOL = {
                     "limiting_scan",
                     "engineering_heuristics",
                     "site_delta",
+                    "bio_models",
                 ],
             },
             "workspace_id": {"type": "string"},
@@ -143,6 +147,9 @@ _KNOWLEDGE_READ_TOOL = {
             "base_version_id": {"type": "string"},
             "target_version_id": {"type": "string"},
             "version_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+            "primary_kpi": {"type": "string", "maxLength": 300},
+            "sense": {"type": "string", "enum": ["maximize", "minimize"]},
+            "reference_unit": {"type": "string", "maxLength": 100},
             "objectives": {
                 "type": "array",
                 "maxItems": 8,
@@ -226,6 +233,9 @@ _PROCESS_ACT_TOOL = {
             {"type": "object", "properties": {"op": {"const": "set_unit_model"},
              "unit": {"type": "string"}, "card": {"type": "string", "maxLength": 200}},
              "required": ["op", "unit", "card"], "additionalProperties": False},
+            {"type": "object", "properties": {"op": {"const": "set_unit_options"},
+             "unit": {"type": "string"}, "options": {"type": "object"}},
+             "required": ["op", "unit", "options"], "additionalProperties": False},
             {"type": "object", "properties": {"op": {"const": "set_unit_hydraulics"},
              "unit": {"type": "string"}, "reduced_model": {"type": ["string", "null"], "maxLength": 200},
              "out_of_range": {"enum": ["refuse", "warn"]}},
@@ -261,7 +271,21 @@ _PROCESS_ACT_TOOL = {
             {"type": "object", "properties": {"op": {"const": "rename"}, "target": {"type": "string"},
              "new_tag": {"type": "string"}}, "required": ["op", "target", "new_tag"], "additionalProperties": False},
             {"type": "object", "properties": {"op": {"const": "delete"}, "target": {"type": "string"}},
-             "required": ["op", "target"], "additionalProperties": False}
+             "required": ["op", "target"], "additionalProperties": False},
+            {"type": "object", "properties": {"op": {"const": "group_units"}, "name": {"type": "string"},
+             "members": {"type": "array", "items": {"type": "string"}}, "entry_unit": {"type": "string"},
+             "entry_port": {"type": "integer"}, "entry_kind": {"enum": ["material", "energy"]},
+             "exit_unit": {"type": "string"}, "exit_port": {"type": "integer"},
+             "exit_kind": {"enum": ["material", "energy"]}},
+             "required": ["op", "name", "members", "entry_unit", "exit_unit"], "additionalProperties": False},
+            {"type": "object", "properties": {"op": {"const": "ungroup_units"}, "group": {"type": "string"}},
+             "required": ["op", "group"], "additionalProperties": False},
+            {"type": "object", "properties": {"op": {"const": "duplicate_group"}, "target": {"type": "string"},
+             "mode": {"enum": ["series", "parallel"]}, "copies": {"type": "integer"}},
+             "required": ["op", "target"], "additionalProperties": False},
+            {"type": "object", "properties": {"op": {"const": "set_quantity_limits"},
+             "target": {"type": "string"}, "limits": {"type": "object"}},
+             "required": ["op", "target", "limits"], "additionalProperties": False},
         ]}},
         "rationale": {"type": "string", "maxLength": 600}},
         "required": ["grant_id", "base_revision", "actions"], "additionalProperties": False},
@@ -274,7 +298,7 @@ _BLUECAD_READ_TOOL = {
 }
 _BLUECAD_ACT_TOOL = {
     "name": "jarvis_bluecad_act",
-    "description": "Propose typed BLUECAD edits: duplicate_part, set_part_param, move_part, or delete_part.",
+    "description": "Propose typed BLUECAD edits: duplicate_part, set_part_param, move_part, delete_part, or replace_part.",
     "inputSchema": {"type": "object", "properties": {
         "grant_id": {"type": "string", "maxLength": 128},
         "base_revision": {"type": "string", "maxLength": 64},
@@ -290,10 +314,49 @@ _BLUECAD_ACT_TOOL = {
              "dx": {"type": "number"}, "dy": {"type": "number"}, "dz": {"type": "number"},
              "unit": {"enum": ["mm", "m", "cm"]}}, "required": ["op", "part"], "additionalProperties": False},
             {"type": "object", "properties": {"op": {"const": "delete_part"}, "part": {"type": "string"}},
-             "required": ["op", "part"], "additionalProperties": False}
+             "required": ["op", "part"], "additionalProperties": False},
+            {"type": "object", "properties": {"op": {"const": "replace_part"}, "part": {"type": "string"},
+             "kind": {"type": "string"}, "params": {"type": "object"}},
+             "required": ["op", "part", "kind", "params"], "additionalProperties": False}
         ]}},
         "rationale": {"type": "string", "maxLength": 600}},
         "required": ["grant_id", "base_revision", "actions"], "additionalProperties": False},
+}
+_CAD_DRAFT_READ_TOOL = {
+    "name": "jarvis_cad_draft_read",
+    "description": "Read the five newest valid CAD candidates in the workspace with their parts (kind, params, frame, label).",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"grant_id": {"type": "string", "maxLength": 128}},
+        "required": ["grant_id"],
+        "additionalProperties": False,
+    },
+}
+_CAD_DRAFT_TOOL = {
+    "name": "jarvis_cad_draft",
+    "description": (
+        "Render a CAD chat sketch (default op='render_sketch') or create an on-request CAD draft in Design -> CAD (op='create_draft'). "
+        "Read stored designs first with jarvis_cad_draft_read, copy stored parts with source.stored, use typed parts where available and draft_body otherwise, "
+        "default to render_sketch (mode='2d' for flat/layout sketches, mode='3d' with STL when 3D helps), "
+        "use create_draft only when the engineer asks to save a draft in Design -> CAD, and ask 'procediamo con quello che ho capito?'."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "base_revision": {"const": "new"},
+            "op": {"enum": ["render_sketch", "create_draft"]},
+            "name": {"type": "string", "minLength": 1, "maxLength": 120},
+            "draft_note": {"type": "string", "minLength": 1, "maxLength": 400},
+            "mode": {"enum": ["2d", "3d"]},
+            "view": {"enum": ["top", "front", "side"]},
+            "parts": {"type": "array", "minItems": 1, "maxItems": 60, "items": {"type": "object"}},
+            "connections": {"type": "array", "maxItems": 120, "items": {"type": "object"}},
+            "rationale": {"type": "string", "maxLength": 600},
+        },
+        "required": ["grant_id", "op", "name", "draft_note", "parts"],
+        "additionalProperties": False,
+    },
 }
 _STUDIO_READ_TOOL = {
     "name": "jarvis_studio_read", "description": "Read the selected Studio draft or new-model context.",
@@ -392,6 +455,52 @@ _VERSIONS_ACT_TOOL = {
             "rationale": {"type": "string", "maxLength": 600},
         },
         "required": ["grant_id", "base_revision", "actions"],
+        "additionalProperties": False,
+    },
+}
+_ECONOMICS_READ_TOOL = {
+    "name": "jarvis_economics_read",
+    "description": "Read the active Design version's economics model, evaluation, and components.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "include_components": {"type": "boolean"},
+            "op": {"type": "string", "enum": ["get", "compare_versions"]},
+            "base_version_id": {"type": "string"},
+            "target_version_id": {"type": "string"},
+        },
+        "required": ["grant_id"],
+        "additionalProperties": False,
+    },
+}
+_ECONOMICS_ACT_TOOL = {
+    "name": "jarvis_economics_act",
+    "description": "Evaluate or update the active Design version's economics model with single-step undo.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {
+                "type": "string",
+                "enum": [
+                    "evaluate",
+                    "set_assumptions",
+                    "upsert_capex_item",
+                    "remove_capex_item",
+                    "upsert_opex_item",
+                    "remove_opex_item",
+                    "replace_model",
+                    "set_production_drivers",
+                ],
+            },
+            "assumptions": {"type": "object"},
+            "item": {"type": "object"},
+            "item_id": {"type": "string", "maxLength": 128},
+            "model": {"type": "object"},
+            "production_drivers": {"type": "object"},
+        },
+        "required": ["grant_id", "op"],
         "additionalProperties": False,
     },
 }
@@ -607,10 +716,232 @@ _TOOL_DISCOVER_TOOL = {
         "additionalProperties": False,
     },
 }
+_ENVIRONMENT_FETCH_TOOL = {
+    "name": "jarvis_environment_fetch",
+    "description": (
+        "Fetch a real weather, solar irradiance, sea-surface temperature, or wave time series from a fixed "
+        "public source (pvgis_hourly, nasa_power_hourly, noaa_oisst, wavewatch3) and store it as an immutable "
+        "workspace environment profile."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "source": {
+                "type": "string",
+                "enum": ["pvgis_hourly", "nasa_power_hourly", "noaa_oisst", "wavewatch3"],
+            },
+            "start_date": {"type": "string", "minLength": 10, "maxLength": 10, "description": "YYYY-MM-DD (UTC)"},
+            "end_date": {"type": "string", "minLength": 10, "maxLength": 10, "description": "YYYY-MM-DD (UTC)"},
+            "latitude": {"type": "number", "minimum": -90, "maximum": 90},
+            "longitude": {"type": "number", "minimum": -180, "maximum": 180},
+            "name": {"type": "string", "maxLength": 200},
+        },
+        "required": ["grant_id", "source", "start_date", "end_date"],
+        "additionalProperties": False,
+    },
+}
+_BLOCKER_COVERAGE_ACT_TOOL = {
+    "name": "jarvis_blocker_coverage_act",
+    "description": "Propose blocker coverage writes (blockers, evidence links, or measurements). Writes immediately as assistant with undo.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {
+                "type": "string",
+                "enum": [
+                    "create_blocker",
+                    "update_blocker",
+                    "retire_blocker",
+                    "link_evidence",
+                    "unlink_evidence",
+                    "propose_measurement",
+                    "update_measurement",
+                    "remove_measurement",
+                ],
+            },
+            "blocker_id": {"type": "string", "maxLength": 128},
+            "link_id": {"type": "string", "maxLength": 128},
+            "measurement_id": {"type": "string", "maxLength": 128},
+            "title": {"type": "string", "maxLength": 200},
+            "description": {"type": "string", "maxLength": 2000},
+            "test_article": {"type": "string", "maxLength": 100},
+            "priority": {"type": "string", "enum": ["fundamental", "high", "normal"]},
+            "status": {"type": "string", "enum": ["open", "settled_by_test"]},
+            "linked_variable_id": {"type": "string", "maxLength": 128},
+            "linked_requirement_id": {"type": "string", "maxLength": 128},
+            "kpi_category": {
+                "type": "string",
+                "enum": ["productivity", "resistance_durability", "cost", "other"],
+            },
+            "kpi_name": {"type": "string", "maxLength": 200},
+            "kpi_estimate_value": {"type": "number"},
+            "kpi_estimate_min": {"type": "number"},
+            "kpi_estimate_max": {"type": "number"},
+            "kpi_estimate_unit": {"type": "string", "maxLength": 64},
+            "kpi_estimate_source": {"type": "string", "maxLength": 300},
+            "residual_doubt_kind": {
+                "type": "string",
+                "enum": [
+                    "none",
+                    "missing_data",
+                    "outside_validity",
+                    "unvalidated",
+                    "unmodeled_physics",
+                    "other",
+                ],
+            },
+            "residual_doubt_note": {"type": "string", "maxLength": 1000},
+            "evidence_kind": {
+                "type": "string",
+                "enum": [
+                    "cfd_pipe_run",
+                    "dynamic_run",
+                    "steady_run",
+                    "quick_bounds",
+                    "literature_note",
+                ],
+            },
+            "component_id": {"type": "string", "maxLength": 128},
+            "draft_id": {"type": "string", "maxLength": 128},
+            "run_id": {"type": "string", "maxLength": 128},
+            "validation_case_ref": {"type": "string", "maxLength": 300},
+            "summary_note": {"type": "string", "maxLength": 1000},
+            "sensor_or_channel": {"type": "string", "maxLength": 200},
+            "measurement_point": {"type": "string", "maxLength": 200},
+            "duration_note": {"type": "string", "maxLength": 300},
+            "rationale": {"type": "string", "maxLength": 1000},
+            "discriminating_score": {"type": "number"},
+            "discriminating_job_ids": {"type": "array", "items": {"type": "string", "maxLength": 128}},
+        },
+        "required": ["grant_id", "op"],
+        "additionalProperties": False,
+    },
+}
+_RECORDS_READ_TOOL = {
+    "name": "jarvis_records_read",
+    "description": "Read open roadmap items, upcoming reminders (next 30 days), and active project decisions with ledger state.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"grant_id": {"type": "string", "maxLength": 128}},
+        "required": ["grant_id"],
+        "additionalProperties": False,
+    },
+}
+_RECORDS_ACT_TOOL = {
+    "name": "jarvis_records_act",
+    "description": (
+        "Write roadmap items, dated reminders, or project decisions immediately with Undo. "
+        "Submit one owner per call: development (add_roadmap_item, add_reminder) or decisions (record_decision, set_decision_state)."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "actions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "add_roadmap_item"},
+                                "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                                "item_type": {
+                                    "type": "string",
+                                    "enum": [
+                                        "Task",
+                                        "Work package",
+                                        "Milestone",
+                                        "Investigation",
+                                        "Validation",
+                                        "Decision",
+                                        "Procurement",
+                                        "Manufacturing",
+                                        "Meeting/Review",
+                                    ],
+                                },
+                                "priority": {
+                                    "type": "string",
+                                    "enum": ["Critical", "High", "Normal", "Opportunity"],
+                                },
+                                "description": {"type": "string", "maxLength": 2000},
+                                "cannot_start_before": {"type": "string", "maxLength": 32},
+                                "must_finish_before": {"type": "string", "maxLength": 32},
+                                "done_when": {"type": "string", "maxLength": 1000},
+                                "user_words": {"type": "string", "maxLength": 1000},
+                                "said_on": {"type": "string", "maxLength": 32},
+                            },
+                            "required": ["op", "title", "item_type"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "add_reminder"},
+                                "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                                "date": {"type": "string", "maxLength": 32},
+                                "time": {"type": "string", "maxLength": 16},
+                                "timezone": {"type": "string", "maxLength": 64},
+                                "description": {"type": "string", "maxLength": 2000},
+                                "roadmap_item_id": {"type": ["string", "integer"]},
+                            },
+                            "required": ["op", "title", "date", "timezone"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "record_decision"},
+                                "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                                "decision_text": {"type": "string", "minLength": 1, "maxLength": 4000},
+                                "rationale": {"type": "string", "maxLength": 4000},
+                                "ledger_state": {
+                                    "type": "string",
+                                    "enum": ["working", "discarded", "parked", "superseded"],
+                                },
+                                "ledger_reason": {"type": "string", "maxLength": 1000},
+                                "reopen_condition": {"type": "string", "maxLength": 1000},
+                                "superseded_by": {"type": ["string", "integer"]},
+                            },
+                            "required": ["op", "title", "decision_text", "ledger_state"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "set_decision_state"},
+                                "decision_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                                "expected_updated_at": {"type": "string", "minLength": 1, "maxLength": 64},
+                                "ledger_state": {
+                                    "type": "string",
+                                    "enum": ["working", "discarded", "parked", "superseded"],
+                                },
+                                "ledger_reason": {"type": "string", "maxLength": 1000},
+                                "reopen_condition": {"type": "string", "maxLength": 1000},
+                                "superseded_by": {"type": ["string", "integer"]},
+                            },
+                            "required": ["op", "decision_id", "expected_updated_at", "ledger_state"],
+                            "additionalProperties": False,
+                        },
+                    ]
+                },
+            },
+            "rationale": {"type": "string", "maxLength": 600},
+        },
+        "required": ["grant_id", "actions"],
+        "additionalProperties": False,
+    },
+}
 _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOOL, _KNOWLEDGE_READ_TOOL,
           _PROCESS_READ_TOOL, _PROCESS_ACT_TOOL,
-          _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
-          _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL,
+          _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _CAD_DRAFT_READ_TOOL, _CAD_DRAFT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
+          _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL, _ECONOMICS_READ_TOOL, _ECONOMICS_ACT_TOOL,
+          _RECORDS_READ_TOOL, _RECORDS_ACT_TOOL,
+          _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
           _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL]

@@ -278,11 +278,18 @@ def test_system_envelope_hard_character_bounding() -> None:
 
 
 def test_thread_authority_instructions_guidance() -> None:
+    from app.modules.agents.hermes.worker_shim import CHAT_WRITE_AUTHORITY
+
     instructions = THREAD_AUTHORITY_INSTRUCTIONS
 
-    # Write / execution authority stays human-governed
-    assert "write and execution authority stays human-governed" in instructions.lower() or "human-operated" in instructions
-    assert "cannot mutate files, databases, or run solvers directly" in instructions
+    # Write / execution authority flows through governed act tools only
+    assert "human-operated" in instructions
+    assert CHAT_WRITE_AUTHORITY in instructions
+    assert "cannot execute solvers" not in instructions
+    assert "cannot mutate files" not in instructions
+    assert "cannot change project state." not in instructions
+    assert "performs those actions through" not in instructions
+    assert "Never claim to have run or changed anything a tool result did not report;" in instructions
 
     # Read-only tool inspection authority is explicitly allowed
     assert "CAN inspect system state, code/docs, Second Brain memory, literature, and calculations" in instructions

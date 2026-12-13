@@ -235,10 +235,13 @@ def test_knowledge_read_tool_registered_in_allowlists_and_broker() -> None:
     assert schema["required"] == ["grant_id", "view"]
     assert set(schema["properties"]["view"]["enum"]) == {
         "workspaces",
+        "bio_models",
         "memory_records",
         "literature_sources",
         "literature_entries",
         "project_revisions",
+        "design_map",
+        "blocker_coverage",
         "calc_runs",
         "ai_jobs_recent",
         "table_counts",
@@ -248,6 +251,7 @@ def test_knowledge_read_tool_registered_in_allowlists_and_broker() -> None:
         "design_versions",
         "kpi_preferences",
         "version_diff",
+        "version_primary_comparison",
         "version_pareto",
         "version_robustness",
         "version_similarity",
@@ -912,10 +916,13 @@ def test_no_absolute_host_path_in_any_view(isolated_db) -> None:
 
     all_views = [
         "workspaces",
+        "bio_models",
         "memory_records",
         "literature_sources",
         "literature_entries",
         "project_revisions",
+        "design_map",
+        "blocker_coverage",
         "calc_runs",
         "ai_jobs_recent",
         "table_counts",

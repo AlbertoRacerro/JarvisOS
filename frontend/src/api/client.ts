@@ -177,6 +177,8 @@ export type Requirement = {
   rationale?: string | null;
   status: string;
   notes?: string | null;
+  horizon?: "prototype" | "pilot" | "plant" | "long_term" | null;
+  scope_note?: string | null;
   schema_version: number;
   created_at: string;
   updated_at: string;
@@ -200,7 +202,16 @@ export type Decision = {
   decision_text: string;
   rationale?: string | null;
   status: string;
+  origin?: "user" | "assistant";
+  source_ai_job_id?: string | null;
+  basis_lifecycle_state?: "active" | "retired";
   case_verdict_id?: string | null;
+  horizon?: "prototype" | "pilot" | "plant" | "long_term" | null;
+  scope_note?: string | null;
+  ledger_state?: "working" | "discarded" | "parked" | "superseded" | null;
+  ledger_reason?: string | null;
+  reopen_condition?: string | null;
+  superseded_by_decision_id?: string | null;
 };
 
 export function initializeSystem(): Promise<unknown> {
@@ -732,6 +743,37 @@ export function archiveBluecadCandidate(workspaceId: string, candidateId: string
 
 export function promoteBluecadCandidate(workspaceId: string, candidateId: string): Promise<BluecadCandidate> {
   return postJson<BluecadCandidate>(`/workspaces/${workspaceId}/bluecad/candidates/${candidateId}/promote`);
+}
+
+export function bluecadSketchPreviewUrl(workspaceId: string, sketchId: string): string {
+  return `${API_BASE_URL}/workspaces/${encodeURIComponent(workspaceId)}/bluecad/sketches/${encodeURIComponent(sketchId)}/preview.svg`;
+}
+
+export function bluecadSketchStlUrl(workspaceId: string, sketchId: string): string {
+  return `${API_BASE_URL}/workspaces/${encodeURIComponent(workspaceId)}/bluecad/sketches/${encodeURIComponent(sketchId)}/model.stl`;
+}
+
+export function promoteBluecadSketchToDraft(workspaceId: string, sketchId: string): Promise<BluecadCandidate> {
+  return postJson<BluecadCandidate>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/bluecad/sketches/${encodeURIComponent(sketchId)}/promote-draft`
+  );
+}
+
+export function useBluecadDraftAsStartingPoint(workspaceId: string, candidateId: string): Promise<BluecadCandidate> {
+  return postJson<BluecadCandidate>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/bluecad/candidates/${encodeURIComponent(candidateId)}/use-as-starting-point`
+  );
+}
+
+export function replaceBluecadPart(
+  workspaceId: string,
+  candidateId: string,
+  payload: { part: string; kind: string; params: Record<string, unknown> }
+): Promise<BluecadCandidate> {
+  return postJson<BluecadCandidate>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/bluecad/candidates/${encodeURIComponent(candidateId)}/replace-part`,
+    payload
+  );
 }
 
 export function getBluecadCandidateAggregate(

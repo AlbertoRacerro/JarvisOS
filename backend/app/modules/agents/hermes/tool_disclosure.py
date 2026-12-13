@@ -31,23 +31,43 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
     },
     "cad_fem": {
         "description": "BLUECAD geometry inspection and CAD/FEM candidate actions.",
-        "tools": ("jarvis_bluecad_read", "jarvis_bluecad_act"),
+        "tools": ("jarvis_bluecad_read", "jarvis_bluecad_act", "jarvis_cad_draft_read", "jarvis_cad_draft"),
     },
     "process": {
         "description": "Process flowsheet drafts, unit operations, and Studio drafts.",
-        "tools": ("jarvis_process_read", "jarvis_process_act", "jarvis_studio_read", "jarvis_studio_act"),
+        "tools": (
+            "jarvis_process_read",
+            "jarvis_process_act",
+            "jarvis_studio_read",
+            "jarvis_studio_act",
+            "jarvis_environment_fetch",
+        ),
     },
     "costs_versions": {
-        "description": "Design KPI preferences, versions, and bounded decision advice.",
-        "tools": ("jarvis_versions_read", "jarvis_versions_act", "jarvis_decide"),
+        "description": "Design KPI preferences, versions, economics, and bounded decision advice.",
+        "tools": (
+            "jarvis_versions_read",
+            "jarvis_versions_act",
+            "jarvis_economics_read",
+            "jarvis_economics_act",
+            "jarvis_decide",
+        ),
     },
     "literature_web": {
         "description": "Scientific papers, PDFs, patents, and public web page reading.",
         "tools": ("jarvis_paper_search", "jarvis_paper_pdf_read", "jarvis_patent_read", "jarvis_browser_page_read"),
     },
     "project_memory": {
-        "description": "Context preview, turn plans, and expert consults.",
-        "tools": ("jarvis_context_preview", "jarvis_turn_plan", "jarvis_consult", "jarvis_consult_read"),
+        "description": "Context preview, turn plans, roadmap/reminders/decisions, blocker coverage, and expert consults.",
+        "tools": (
+            "jarvis_context_preview",
+            "jarvis_turn_plan",
+            "jarvis_records_read",
+            "jarvis_records_act",
+            "jarvis_blocker_coverage_act",
+            "jarvis_consult",
+            "jarvis_consult_read",
+        ),
     },
     "code_dev": {
         "description": "Repository file reading and JarvisOS runtime/dev inspection.",

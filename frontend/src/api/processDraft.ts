@@ -12,7 +12,10 @@ export type DraftQuantity = { value: number; unit: string; source?: QuantitySour
 export type StoredQuantity = DraftQuantity & { si: number };
 export type Endpoint = { unit: string; port: number };
 export type RoutePoint = { x: number; y: number };
-export type OptionValue = string | number | boolean;
+import type { LimitCheckRead, QuantityLimit } from "./bioModels";
+export type { LimitCheckRead, QuantityLimit };
+
+export type OptionValue = string | number | boolean | null;
 export type DraftObject = {
   id: string;
   kind: "unit" | "stream";
@@ -26,6 +29,7 @@ export type DraftObject = {
   params?: Record<string, StoredQuantity>;
   // Spec 158: enum/bool unit options and the kinetic reactions a reactor uses.
   options?: Record<string, OptionValue>;
+  setting_sources?: Record<string, "default" | "user" | "chat" | "local_model" | string>;
   reactions?: string[];
   model?: { card_id: string; card_revision: string; card_digest: string } | null;
   source?: Endpoint | null;
@@ -43,6 +47,7 @@ export type DraftObject = {
   };
   // Layout-only orthogonal route waypoints; never materialized, never stale results.
   route?: RoutePoint[];
+  limits?: Record<string, QuantityLimit>;
   flip_x?: boolean;
   flip_y?: boolean;
   // Spec 190: a placed StudioUnit pins a published version (`model` holds StudioPin) and embeds the verified contract.
@@ -212,6 +217,52 @@ export type BalanceClosureReport = {
   checks: BalanceClosureCheck[];
   summary_lines: string[];
 };
+export type ShearExposureResultRead = {
+  unit_tag: string;
+  unit_id: string;
+  status: "evaluated" | "refused" | "missing_data" | "not_evaluated";
+  ui_tone: "ok" | "warning" | "danger" | "neutral";
+  source_kind: string;
+  geometry_family: string;
+  has_inserts: boolean;
+  returns_to_culture: boolean;
+  culture_viability_penalty_applied: boolean;
+  shear_stress_pa: number | null;
+  shear_stress_max_pa: number | null;
+  dissipation_p95_m2_s3: number | null;
+  reynolds: number | null;
+  flow_m3_h: number | null;
+  culture_volume_m3: number | null;
+  exposure_hours: number | null;
+  passages: number | null;
+  phi: number | null;
+  phi_state: string | null;
+  surviving_fraction: number | null;
+  inactivated_fraction: number | null;
+  limit_check: LimitCheckRead | null;
+  refusal_code: string | null;
+  message: string;
+  missing_fields: string[];
+  provenance: Record<string, unknown>;
+  settings_snapshot: Record<string, { value: unknown; unit: string | null; source: string }>;
+  caveats: string[];
+};
+export type CfdPipeRunSummary = {
+  component_id: string;
+  run_id: string;
+  state: string | null;
+  regime: string | null;
+  live: boolean;
+  wall_shear_pa: number | null;
+  wall_shear_method: string | null;
+  reynolds: number | null;
+  measurement_status: string | null;
+  quality_label: string | null;
+  contract_digest: string | null;
+  geometry_digest: string | null;
+  queued_at: string | null;
+  finished_at: string | null;
+};
 export type ResultsView = {
   run_id: string;
   draft_revision: string;
@@ -227,6 +278,8 @@ export type ResultsView = {
   kpis: Kpi[];
   studio_units?: Record<string, StudioRunProvenance>;
   balance_closure?: BalanceClosureReport;
+  limit_checks?: LimitCheckRead[];
+  shear_exposure?: Record<string, ShearExposureResultRead>;
   profiles: FlowsheetSegmentProfiles;
 };
 export type DraftProjection = {
@@ -241,6 +294,8 @@ export type DraftProjection = {
   solver?: Record<string, unknown> | null;
   /** Spec 173: stored typed scenarios, schedules and controllers; absent when the draft has none. Editing goes through patchDraft ops only. */
   dynamic?: { scenarios: Record<string, Record<string, unknown>>; schedules: Record<string, Record<string, unknown>>; controllers: Record<string, Record<string, unknown>> };
+  /** Spec 475: named unit groups; absent when the draft has none. */
+  groups?: Record<string, DraftGroup>;
   objects: DraftObject[];
   reactions?: Record<string, DraftReaction>;
   kinetics_scripts?: Record<string, KineticsScript>;
@@ -279,6 +334,15 @@ export type RegistryParam = {
   group?: string | null;
 };
 export type RegistryMode = string | { key: string; label: string };
+export type RegistryUnitOption = {
+  key: string;
+  label: string;
+  kind: "enum" | "boolean" | "string";
+  choices: string[];
+  default: string | boolean | null;
+  modes: string[];
+  nullable: boolean;
+};
 export type RegistryUnit = {
   type: string;
   label: string;
@@ -292,6 +356,7 @@ export type RegistryUnit = {
   required_inlets: number;
   modes: RegistryMode[];
   params: RegistryParam[];
+  options?: RegistryUnitOption[];
   // Reactors reference kinetic reactions (spec 158).
   reactions?: boolean;
 };
@@ -459,6 +524,33 @@ export type SetScanSettingsOp = {
   unit?: string;
   values: Partial<Record<ScanSettingKey, { value: number; unit: string } | null>>;
 };
+// Spec 475: group into node and duplicate in series or parallel.
+export type GroupPort = { unit: string; port: number; kind: "material" | "energy" };
+export type DraftGroup = {
+  id: string;
+  name: string;
+  members: string[];
+  entry: GroupPort;
+  exit: GroupPort;
+  collapsed: boolean;
+};
+export type GroupUnitsOp = {
+  op: "group_units";
+  name: string;
+  members: string[];
+  entry: GroupPort;
+  exit: GroupPort;
+  collapsed?: boolean;
+};
+export type UngroupUnitsOp = { op: "ungroup_units"; group_id: string };
+export type ToggleGroupCollapsedOp = { op: "toggle_group_collapsed"; group_id: string; collapsed: boolean };
+export type DuplicateGroupOp = {
+  op: "duplicate_group";
+  source_group_id?: string | null;
+  source_unit_id?: string | null;
+  mode: "series" | "parallel";
+  copies: number;
+};
 
 export class DraftApiError extends Error {
   constructor(
@@ -497,6 +589,7 @@ const post = <T>(path: string, body?: unknown) =>
   request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
 export const getDraftRegistry = (workspaceId: string) => request<DraftRegistry>(`${base(workspaceId)}/registry`);
+export const listCfdPipeRuns = (workspaceId: string) => request<CfdPipeRunSummary[]>(`${base(workspaceId)}/cfd-runs`);
 export const listDrafts = (workspaceId: string) => request<DraftSummary[]>(base(workspaceId));
 export const createDraft = (workspaceId: string, name: string) => post<DraftProjection>(base(workspaceId), { name });
 export const getDraft = (workspaceId: string, draftId: string) => request<DraftProjection>(draftPath(workspaceId, draftId));

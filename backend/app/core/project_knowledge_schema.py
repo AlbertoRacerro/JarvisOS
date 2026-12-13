@@ -262,6 +262,126 @@ PROJECT_KNOWLEDGE_SCHEMA_STATEMENTS = (
         UNIQUE(workspace_id, idempotency_key)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS design_variables (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        unit TEXT,
+        state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'bounded', 'decided')),
+        value_min REAL,
+        value_max REAL,
+        options_json TEXT,
+        horizon TEXT CHECK (horizon IS NULL OR horizon IN ('prototype', 'pilot', 'plant', 'long_term')),
+        decision_id TEXT,
+        notes TEXT,
+        lifecycle_state TEXT NOT NULL DEFAULT 'live' CHECK (lifecycle_state IN ('live', 'retired')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id),
+        FOREIGN KEY (decision_id) REFERENCES decisions(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS design_couplings (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        from_id TEXT NOT NULL,
+        to_kind TEXT NOT NULL CHECK (to_kind IN ('design_variable', 'requirement', 'kpi')),
+        to_id TEXT NOT NULL,
+        effect TEXT NOT NULL CHECK (effect IN ('increases', 'decreases', 'changes', 'unknown')),
+        explanation TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('user', 'literature', 'named_tool', 'assistant_estimate')),
+        source_ref TEXT,
+        lifecycle_state TEXT NOT NULL DEFAULT 'live' CHECK (lifecycle_state IN ('live', 'retired')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id),
+        FOREIGN KEY (from_id) REFERENCES design_variables(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS design_blockers (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT,
+        test_article TEXT NOT NULL DEFAULT 'prototype',
+        priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('fundamental', 'high', 'normal')),
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'settled_by_test')),
+        linked_variable_id TEXT,
+        linked_requirement_id TEXT,
+        kpi_category TEXT NOT NULL DEFAULT 'other' CHECK (kpi_category IN ('productivity', 'resistance_durability', 'cost', 'other')),
+        kpi_name TEXT,
+        kpi_estimate_value REAL,
+        kpi_estimate_min REAL,
+        kpi_estimate_max REAL,
+        kpi_estimate_unit TEXT,
+        kpi_estimate_source TEXT,
+        residual_doubt_kind TEXT NOT NULL DEFAULT 'none' CHECK (residual_doubt_kind IN ('none', 'missing_data', 'outside_validity', 'unvalidated', 'unmodeled_physics', 'other')),
+        residual_doubt_note TEXT,
+        written_by TEXT NOT NULL DEFAULT 'user' CHECK (written_by IN ('user', 'assistant')),
+        lifecycle_state TEXT NOT NULL DEFAULT 'live' CHECK (lifecycle_state IN ('live', 'retired')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id),
+        FOREIGN KEY (linked_variable_id) REFERENCES design_variables(id),
+        FOREIGN KEY (linked_requirement_id) REFERENCES requirements(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS blocker_coverage_links (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        blocker_id TEXT NOT NULL,
+        evidence_kind TEXT NOT NULL CHECK (evidence_kind IN ('cfd_pipe_run', 'dynamic_run', 'steady_run', 'quick_bounds', 'literature_note')),
+        component_id TEXT,
+        draft_id TEXT,
+        run_id TEXT,
+        validation_case_ref TEXT,
+        summary_note TEXT,
+        written_by TEXT NOT NULL DEFAULT 'user' CHECK (written_by IN ('user', 'assistant')),
+        lifecycle_state TEXT NOT NULL DEFAULT 'live' CHECK (lifecycle_state IN ('live', 'retired')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id),
+        FOREIGN KEY (blocker_id) REFERENCES design_blockers(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS blocker_measurements (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        blocker_id TEXT NOT NULL,
+        sensor_or_channel TEXT NOT NULL,
+        measurement_point TEXT,
+        duration_note TEXT,
+        rationale TEXT,
+        discriminating_score REAL,
+        discriminating_job_ids_json TEXT,
+        written_by TEXT NOT NULL DEFAULT 'user' CHECK (written_by IN ('user', 'assistant')),
+        lifecycle_state TEXT NOT NULL DEFAULT 'live' CHECK (lifecycle_state IN ('live', 'retired')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id),
+        FOREIGN KEY (blocker_id) REFERENCES design_blockers(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS blocker_coverage_undo (
+        undo_token TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        entity_kind TEXT NOT NULL CHECK (entity_kind IN ('blocker', 'coverage_link', 'measurement')),
+        entity_id TEXT NOT NULL,
+        action_kind TEXT NOT NULL CHECK (action_kind IN ('create', 'update', 'retire')),
+        before_json TEXT,
+        after_json TEXT,
+        written_by TEXT NOT NULL DEFAULT 'assistant' CHECK (written_by IN ('user', 'assistant')),
+        undone_at TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id)
+    )
+    """,
 )
 
 PROJECT_KNOWLEDGE_MIGRATION_STATEMENTS = (
@@ -272,7 +392,11 @@ PROJECT_KNOWLEDGE_MIGRATION_STATEMENTS = (
     "ALTER TABLE requirements ADD COLUMN criterion_expected_value TEXT",
     "ALTER TABLE requirements ADD COLUMN criterion_expected_unit TEXT",
     "ALTER TABLE requirements ADD COLUMN criterion_rule_version TEXT",
+    "ALTER TABLE requirements ADD COLUMN horizon TEXT",
+    "ALTER TABLE requirements ADD COLUMN scope_note TEXT",
     "ALTER TABLE decisions ADD COLUMN basis_lifecycle_state TEXT NOT NULL DEFAULT 'active'",
+    "ALTER TABLE decisions ADD COLUMN horizon TEXT",
+    "ALTER TABLE decisions ADD COLUMN scope_note TEXT",
     "ALTER TABLE simulation_runs ADD COLUMN project_knowledge_revision_id TEXT",
 )
 
@@ -287,4 +411,12 @@ PROJECT_KNOWLEDGE_INDEX_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_pk_reconcile_workspace ON project_knowledge_reconciliation_requests(workspace_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_sim_result_batches_workspace ON simulation_result_batches(workspace_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_sim_result_values_status ON simulation_result_values(batch_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_design_variables_workspace_lifecycle ON design_variables(workspace_id, lifecycle_state)",
+    "CREATE INDEX IF NOT EXISTS idx_design_couplings_workspace_lifecycle ON design_couplings(workspace_id, lifecycle_state)",
+    "CREATE INDEX IF NOT EXISTS idx_design_couplings_from ON design_couplings(workspace_id, from_id, lifecycle_state)",
+    "CREATE INDEX IF NOT EXISTS idx_design_couplings_to ON design_couplings(workspace_id, to_kind, to_id, lifecycle_state)",
+    "CREATE INDEX IF NOT EXISTS idx_design_blockers_workspace_lifecycle ON design_blockers(workspace_id, lifecycle_state, test_article)",
+    "CREATE INDEX IF NOT EXISTS idx_blocker_coverage_links_blocker ON blocker_coverage_links(workspace_id, blocker_id, lifecycle_state)",
+    "CREATE INDEX IF NOT EXISTS idx_blocker_measurements_blocker ON blocker_measurements(workspace_id, blocker_id, lifecycle_state)",
+    "CREATE INDEX IF NOT EXISTS idx_blocker_coverage_undo_workspace ON blocker_coverage_undo(workspace_id, entity_kind, entity_id, undone_at)",
 )

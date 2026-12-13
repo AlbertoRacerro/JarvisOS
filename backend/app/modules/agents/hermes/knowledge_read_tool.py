@@ -12,14 +12,17 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from app.core import packs
 from app.core.database import open_sqlite_connection
 from app.modules.agents.hermes.ip_boundary import (
     CLOUD_IP_MODE_NO_CLOUD,
     CLOUD_IP_MODE_SANITIZED,
+    check_sensitivity_floor,
     is_local_route,
     log_cloud_boundary_event,
     resolve_cloud_ip_mode,
     sanitize_record,
+    sanitize_text,
 )
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 from app.modules.consult.heuristics import search_heuristics
@@ -48,10 +51,14 @@ from app.modules.process_stack import (
     quick_bounds,
     segment_profiles,
 )
+from app.modules.project_knowledge import blocker_coverage as pk_blocker_coverage
+from app.modules.project_knowledge import design_map as pk_design_map
+from app.modules.project_knowledge.service import ProjectKnowledgeError
 from app.modules.workspaces import kpi_preferences
 from app.modules.workspaces.evidence_distance import evidence_distance_for_version
 from app.modules.workspaces.version_diff import diff_design_versions
 from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
+from app.modules.workspaces.version_primary_kpi import PrimaryKpiRequest, primary_kpi_for_project
 from app.modules.workspaces.version_robustness import RobustnessRequest, robustness_for_project
 from app.modules.workspaces.version_similarity import SimilarityRequest, compare_versions
 
@@ -61,6 +68,8 @@ _ALLOWED_VIEWS_ORDER: tuple[str, ...] = (
     "literature_sources",
     "literature_entries",
     "project_revisions",
+    "design_map",
+    "blocker_coverage",
     "calc_runs",
     "ai_jobs_recent",
     "table_counts",
@@ -70,6 +79,7 @@ _ALLOWED_VIEWS_ORDER: tuple[str, ...] = (
     "design_versions",
     "kpi_preferences",
     "version_diff",
+    "version_primary_comparison",
     "version_pareto",
     "version_robustness",
     "version_similarity",
@@ -84,6 +94,7 @@ _ALLOWED_VIEWS_ORDER: tuple[str, ...] = (
     "limiting_scan",
     "engineering_heuristics",
     "site_delta",
+    "bio_models",
 )
 _ALLOWED_VIEWS = frozenset(_ALLOWED_VIEWS_ORDER)
 
@@ -95,6 +106,8 @@ _VIEW_GROUPS: dict[str, tuple[str, ...]] = {
         "literature_sources",
         "literature_entries",
         "project_revisions",
+        "design_map",
+        "blocker_coverage",
         "ai_jobs_recent",
         "table_counts",
         "engineering_heuristics",
@@ -111,11 +124,13 @@ _VIEW_GROUPS: dict[str, tuple[str, ...]] = {
         "economics_summary",
         "parameter_elasticity",
         "runtime_estimate",
+        "bio_models",
     ),
     "versions": (
         "design_versions",
         "kpi_preferences",
         "version_diff",
+        "version_primary_comparison",
         "version_pareto",
         "version_robustness",
         "version_similarity",
@@ -142,7 +157,7 @@ _SURFACE_VIEW_GROUPS: dict[str, str] = {
 _QUESTION_VIEW_GROUPS: tuple[tuple[frozenset[str], str], ...] = (
     (frozenset({"version", "versions", "pareto", "variant", "variants", "diff", "robustness", "similarity", "kpi"}),
      "versions"),
-    (frozenset({"balance", "flowsheet", "profile", "profiles", "limiting", "economics", "elasticity", "runtime", "calc"}),
+    (frozenset({"balance", "flowsheet", "profile", "profiles", "limiting", "economics", "elasticity", "runtime", "calc", "bio", "biology", "organism", "tolerance", "card", "cards"}),
      "process"),
     (frozenset({"fmea", "regulation", "regulations", "failure", "failures", "checklist", "compliance"}),
      "design"),
@@ -168,6 +183,8 @@ _VIEW_ALLOWED_KEYS = {
     "literature_sources": {"view", "workspace_id", "limit", "query", "state"},
     "literature_entries": {"view", "workspace_id", "limit", "source_id", "status", "query"},
     "project_revisions": {"view", "workspace_id", "limit"},
+    "design_map": {"view", "workspace_id", "node_ref"},
+    "blocker_coverage": {"view", "workspace_id", "query"},
     "calc_runs": {"view", "workspace_id", "limit", "calculator_id"},
     "ai_jobs_recent": {"view", "workspace_id", "limit"},
     "table_counts": {"view", "workspace_id"},
@@ -177,6 +194,7 @@ _VIEW_ALLOWED_KEYS = {
     "design_versions": {"view", "workspace_id", "limit"},
     "kpi_preferences": {"view", "workspace_id", "limit"},
     "version_diff": {"view", "workspace_id", "base_version_id", "target_version_id"},
+    "version_primary_comparison": {"view", "workspace_id", "version_ids", "primary_kpi", "sense", "reference_unit"},
     "version_pareto": {"view", "workspace_id", "version_ids", "objectives"},
     "version_robustness": {"view", "workspace_id", "version_ids", "query"},
     "version_similarity": {"view", "workspace_id", "reference_version_id", "candidate_version_id", "tolerance"},
@@ -195,6 +213,7 @@ _VIEW_ALLOWED_KEYS = {
     "limiting_scan": {"view", "workspace_id", "draft_id"},
     "engineering_heuristics": {"view", "workspace_id", "query", "limit"},
     "site_delta": {"view", "workspace_id", "draft_id", "query"},
+    "bio_models": {"view", "workspace_id", "limit"},
 }
 
 _VIEW_LIMIT_BOUNDS = {
@@ -209,6 +228,7 @@ _VIEW_LIMIT_BOUNDS = {
     "kpi_preferences": (1, 50, 10),
     "parameter_elasticity": (3, 15, 5),
     "engineering_heuristics": (1, 20, 5),
+    "bio_models": (1, 100, 50),
 }
 
 _KNOWLEDGE_RETRY = "retry with corrected arguments; a refused call does not mean the data is missing"
@@ -275,6 +295,8 @@ _VIEW_EXAMPLES: dict[str, str] = {
     "literature_sources": '{"view":"literature_sources","state":"accepted"}',
     "literature_entries": '{"view":"literature_entries","source_id":"<id>"}',
     "project_revisions": '{"view":"project_revisions"}',
+    "design_map": '{"view":"design_map"}',
+    "blocker_coverage": '{"view":"blocker_coverage"}',
     "calc_runs": '{"view":"calc_runs","calculator_id":"<id>"}',
     "ai_jobs_recent": '{"view":"ai_jobs_recent"}',
     "table_counts": '{"view":"table_counts"}',
@@ -284,6 +306,7 @@ _VIEW_EXAMPLES: dict[str, str] = {
     "design_versions": '{"view":"design_versions"}',
     "kpi_preferences": '{"view":"kpi_preferences"}',
     "version_diff": '{"view":"version_diff","base_version_id":"<id>","target_version_id":"<id>"}',
+    "version_primary_comparison": '{"view":"version_primary_comparison","primary_kpi":"<kpi_id>","sense":"maximize"}',
     "version_pareto": '{"view":"version_pareto","version_ids":["<id>"],"objectives":[{"kpi":"<kpi>","sense":"minimize"}]}',
     "version_robustness": '{"view":"version_robustness"}',
     "version_similarity": '{"view":"version_similarity","reference_version_id":"<id>","candidate_version_id":"<id>"}',
@@ -298,6 +321,7 @@ _VIEW_EXAMPLES: dict[str, str] = {
     "limiting_scan": '{"view":"limiting_scan","draft_id":"<id>"}',
     "engineering_heuristics": '{"view":"engineering_heuristics","query":"<text>"}',
     "site_delta": '{"view":"site_delta"}',
+    "bio_models": '{"view":"bio_models"}',
 }
 
 
@@ -380,6 +404,10 @@ def knowledge_argument_problem(
                 not isinstance(arguments.get("node_ref"), str) or not arguments["node_ref"].strip()
             ):
                 problem = "`node_ref` must be a non-empty string"
+            elif view == "design_map" and arguments.get("node_ref") is not None and (
+                not isinstance(arguments.get("node_ref"), str) or not arguments["node_ref"].strip()
+            ):
+                problem = "`node_ref` must be a non-empty string"
             elif view == "version_diff" and any(
                 not isinstance(arguments.get(key), str) or not arguments[key].strip()
                 for key in ("base_version_id", "target_version_id")
@@ -418,6 +446,16 @@ def knowledge_argument_problem(
                     invalid_target = True
                 if invalid_target:
                     problem = "`target_size` must be a positive finite number"
+            elif view == "version_primary_comparison":
+                try:
+                    PrimaryKpiRequest.model_validate({
+                        "version_ids": arguments.get("version_ids"),
+                        "primary_kpi": arguments.get("primary_kpi"),
+                        "sense": arguments.get("sense"),
+                        "reference_unit": arguments.get("reference_unit"),
+                    })
+                except ValidationError as exc:
+                    problem = _validation_problem(exc, view, "primary_kpi")
             elif view == "version_pareto":
                 try:
                     ParetoRequest.model_validate({
@@ -565,6 +603,33 @@ def _enforce_payload_bounds(payload: dict[str, Any], items_key: str | None = Non
         return payload
 
     payload["truncated"] = True
+    if payload.get("view") == "design_map":
+        trim_keys = (
+            "dangling_couplings",
+            "couplings",
+            "decisions",
+            "requirements",
+            "variables",
+            "linked_decisions",
+            "reached",
+        )
+        for trim_key in trim_keys:
+            if isinstance(payload.get(trim_key), list):
+                items = list(payload[trim_key])
+                while items and not _is_bounded(payload):
+                    items.pop()
+                    payload[trim_key] = items
+                if _is_bounded(payload):
+                    return payload
+    if payload.get("view") == "blocker_coverage":
+        for trim_key in ("available_evidence", "variables", "requirements", "kpis", "blockers"):
+            if isinstance(payload.get(trim_key), list):
+                items = list(payload[trim_key])
+                while items and not _is_bounded(payload):
+                    items.pop()
+                    payload[trim_key] = items
+                if _is_bounded(payload):
+                    return payload
     if items_key and isinstance(payload.get(items_key), list):
         items = list(payload[items_key])
         while items and not _is_bounded(payload):
@@ -1578,12 +1643,36 @@ def dispatch_knowledge_read_tool(
             return None, "invalid_arguments"
         node_ref = node_ref_arg.strip()
 
+    design_map_var_id: str | None = None
+    if view == "design_map" and "node_ref" in raw_args and raw_args["node_ref"] is not None:
+        node_ref_arg = raw_args["node_ref"]
+        if not isinstance(node_ref_arg, str) or not node_ref_arg.strip():
+            return None, "invalid_arguments"
+        cleaned_ref = node_ref_arg.strip()
+        if cleaned_ref.startswith("design_variable:"):
+            cleaned_ref = cleaned_ref[len("design_variable:"):].strip()
+            if not cleaned_ref:
+                return None, "invalid_arguments"
+        design_map_var_id = cleaned_ref
+
     if view == "version_diff":
         base_v_arg = raw_args.get("base_version_id")
         target_v_arg = raw_args.get("target_version_id")
         if not isinstance(base_v_arg, str) or not base_v_arg.strip():
             return None, "invalid_arguments"
         if not isinstance(target_v_arg, str) or not target_v_arg.strip():
+            return None, "invalid_arguments"
+
+    primary_kpi_request: PrimaryKpiRequest | None = None
+    if view == "version_primary_comparison":
+        try:
+            primary_kpi_request = PrimaryKpiRequest.model_validate({
+                "version_ids": raw_args.get("version_ids"),
+                "primary_kpi": raw_args.get("primary_kpi"),
+                "sense": raw_args.get("sense"),
+                "reference_unit": raw_args.get("reference_unit"),
+            })
+        except ValidationError:
             return None, "invalid_arguments"
 
     pareto_request: ParetoRequest | None = None
@@ -1768,6 +1857,80 @@ def dispatch_knowledge_read_tool(
             result = _handle_literature_entries(connection, target_workspace, raw_args)
         elif view == "project_revisions":
             result = _handle_project_revisions(connection, target_workspace, raw_args)
+        elif view == "design_map":
+            if design_map_var_id is None:
+                try:
+                    map_obj = pk_design_map.get_design_map(connection, target_workspace)
+                except ProjectKnowledgeError as exc:
+                    if exc.code == "workspace_not_found":
+                        return None, "not_found"
+                    return None, default_error
+                dumped = map_obj.model_dump(mode="json")
+                vars_all = dumped.get("variables", [])
+                reqs_all = dumped.get("requirements", [])
+                decs_all = dumped.get("decisions", [])
+                cpls_all = dumped.get("couplings", [])
+                dang_all = dumped.get("dangling_couplings", [])
+                truncated = (
+                    len(vars_all) > 100
+                    or len(cpls_all) > 200
+                    or len(dang_all) > 200
+                    or len(reqs_all) > 200
+                    or len(decs_all) > 200
+                )
+                dumped["variables"] = vars_all[:100]
+                dumped["couplings"] = cpls_all[:200]
+                dumped["dangling_couplings"] = dang_all[:200]
+                dumped["requirements"] = reqs_all[:200]
+                dumped["decisions"] = decs_all[:200]
+                dumped["view"] = "design_map"
+                dumped["truncated"] = truncated
+                result = dumped
+            else:
+                try:
+                    prop_obj = pk_design_map.get_variable_propagation(
+                        connection, target_workspace, design_map_var_id
+                    )
+                except ProjectKnowledgeError as exc:
+                    if exc.code in {"workspace_not_found", "design_variable_not_found"}:
+                        return None, "not_found"
+                    return None, default_error
+                dumped = prop_obj.model_dump(mode="json")
+                reached_all = dumped.get("reached", [])
+                decs_all = dumped.get("linked_decisions", [])
+                dang_all = dumped.get("dangling_couplings", [])
+                truncated = len(reached_all) > 200 or len(decs_all) > 200 or len(dang_all) > 200
+                dumped["reached"] = reached_all[:200]
+                dumped["linked_decisions"] = decs_all[:200]
+                dumped["dangling_couplings"] = dang_all[:200]
+                dumped["view"] = "design_map"
+                dumped["truncated"] = truncated
+                result = dumped
+        elif view == "blocker_coverage":
+            raw_article = raw_args.get("query")
+            article_filter = (
+                raw_article.strip()
+                if isinstance(raw_article, str) and raw_article.strip()
+                else None
+            )
+            try:
+                bc_obj = pk_blocker_coverage.get_blocker_coverage_map(
+                    connection, target_workspace, test_article=article_filter
+                )
+            except pk_blocker_coverage.BlockerCoverageError as exc:
+                if exc.code == "workspace_not_found":
+                    return None, "not_found"
+                return None, default_error
+            dumped = bc_obj.model_dump(mode="json")
+            dumped["view"] = "blocker_coverage"
+            blockers_all = dumped.get("blockers", [])
+            kpis_all = dumped.get("kpis", [])
+            truncated = len(blockers_all) > 100 or len(kpis_all) > 100
+            dumped["blockers"] = blockers_all[:100]
+            dumped["kpis"] = kpis_all[:100]
+            dumped["available_evidence"] = (dumped.get("available_evidence") or [])[:50]
+            dumped["truncated"] = truncated
+            result = dumped
         elif view == "calc_runs":
             result = _handle_calc_runs(connection, target_workspace, raw_args)
         elif view == "ai_jobs_recent":
@@ -1822,6 +1985,20 @@ def dispatch_knowledge_read_tool(
                 return None, default_error
             result = diff_obj.model_dump(mode="json")
             result["view"] = "version_diff"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
+        elif view == "version_primary_comparison":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            assert primary_kpi_request is not None
+            try:
+                result = primary_kpi_for_project(connection, resolved_proj, primary_kpi_request)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return None, "not_found"
+                return None, "invalid_arguments" if exc.status_code == 422 else default_error
+            result["view"] = "version_primary_comparison"
             result["workspace_id"] = target_workspace
             result["truncated"] = False
         elif view == "version_pareto":
@@ -2135,13 +2312,61 @@ def dispatch_knowledge_read_tool(
             )
             result["view"] = "engineering_heuristics"
             result["truncated"] = False
+        elif view == "bio_models":
+            from app.modules.bio_models import service as bio_service
+
+            if not target_workspace:
+                return None, "missing_workspace"
+            raw_limit = raw_args.get("limit", 50)
+            bio_limit = raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) and raw_limit > 0 else 50
+            try:
+                sets = bio_service.list_sets(target_workspace)[:bio_limit]
+                cards = bio_service.list_cards(target_workspace)[:bio_limit]
+            except bio_service.BioModelError as exc:
+                if exc.status == 404:
+                    return None, "not_found"
+                return None, "invalid_arguments" if exc.status == 422 else default_error
+            result = {
+                "view": "bio_models",
+                "workspace_id": target_workspace,
+                "parameter_sets": [
+                    {
+                        "id": item.get("id"),
+                        "name": item.get("name"),
+                        "species": item.get("species"),
+                        "strain": item.get("strain"),
+                        "revision": item.get("revision"),
+                        "digest": item.get("digest"),
+                        "quantity_limits": item.get("quantity_limits") or {},
+                        "values": item.get("values") or {},
+                    }
+                    for item in sets
+                ],
+                "cards": [
+                    {
+                        "id": card.get("id"),
+                        "name": card.get("name"),
+                        "revision": card.get("revision"),
+                        "digest": card.get("digest"),
+                        "parameter_set_id": card.get("parameter_set_id"),
+                        "parameter_set_revision": card.get("parameter_set_revision"),
+                        "parameter_set_digest": card.get("parameter_set_digest"),
+                        "n_source": card.get("n_source"),
+                        "factors": card.get("factors") or {},
+                    }
+                    for card in cards
+                ],
+                "truncated": False,
+            }
         else:
             return None, "unknown_view"
 
-    if view in {"table_counts", "economics_summary", "kpi_preferences", "version_diff", "version_pareto", "version_robustness",
+    if view in {"table_counts", "economics_summary", "kpi_preferences", "version_diff", "version_primary_comparison",
+                "version_pareto", "version_robustness",
                 "version_similarity", "evidence_distance", "fmea_checklist", "regulation_impact",
                 "limiting_factors", "runtime_estimate", "parameter_elasticity", "flowsheet_profiles",
-                "balance_closure", "limiting_scan", "site_delta"}:
+                "balance_closure", "limiting_scan", "site_delta", "bio_models", "design_map",
+                "blocker_coverage"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -2333,9 +2558,33 @@ def dispatch_knowledge_read_tool(
                     reason_code=reason_code,
                     workspace_id=target_workspace,
                 )
-        elif view in {"kpi_preferences", "fmea_checklist", "regulation_impact", "parameter_elasticity",
-                      "flowsheet_profiles", "balance_closure", "limiting_scan", "site_delta"}:
-            allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
+        elif view in {"kpi_preferences", "fmea_checklist", "regulation_impact", "parameter_elasticity", "bio_models",
+                      "flowsheet_profiles", "balance_closure", "limiting_scan", "site_delta", "design_map",
+                      "blocker_coverage"}:
+            # A card pins a parameter set. Refuse the whole view if any part is
+            # blocked, so the remaining cards cannot appear complete or valid.
+            if view == "bio_models" and mode == CLOUD_IP_MODE_NO_CLOUD:
+                raw_text = json.dumps(result, ensure_ascii=False)
+                allowed, _, record_reason = sanitize_record({"payload": raw_text}, mode)
+                pack_term_present = any(
+                    re.search(rf"\b{re.escape(term)}\b", raw_text, re.I)
+                    for term in packs.sensitivity_terms()
+                )
+                if allowed and (sanitize_text(raw_text) != raw_text or pack_term_present):
+                    allowed, record_reason = False, "egress_pack_blocked"
+                safe_result = scrubbed
+            else:
+                allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
+                if view == "bio_models" and allowed:
+                    safe_text = json.dumps(safe_result, ensure_ascii=False)
+                    pack_term_present = any(
+                        re.search(rf"\b{re.escape(term)}\b", safe_text, re.I)
+                        for term in packs.sensitivity_terms()
+                    )
+                    if (sanitize_text(safe_text) != safe_text
+                            or check_sensitivity_floor(safe_text) in {"S2", "S3", "S4"}
+                            or pack_term_present):
+                        allowed, record_reason = False, "egress_sanitization_required"
             if not allowed:
                 log_cloud_boundary_event(
                     tool_name="jarvis_knowledge_read",
@@ -2359,4 +2608,11 @@ def dispatch_knowledge_read_tool(
 
     if isinstance(scrubbed, dict):
         scrubbed = _enforce_payload_bounds(scrubbed, items_key)
+        if view == "bio_models" and not is_local and "egress_mode" not in scrubbed:
+            # The size-limit fallback replaces the payload; keep its cloud
+            # disclosure metadata alongside truncated=True.
+            scrubbed["withheld_count"] = 0
+            scrubbed["egress_mode"] = mode
+            if mode == CLOUD_IP_MODE_SANITIZED:
+                scrubbed["sanitized"] = True
     return scrubbed, default_error

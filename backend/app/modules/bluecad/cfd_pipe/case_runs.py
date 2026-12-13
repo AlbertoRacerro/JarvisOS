@@ -371,6 +371,15 @@ def start_run(workspace_id: str, component_id: str, regime: str, contract: PipeS
         _write(path / "contract.json", contract.model_dump(mode="json"))
         _write(path / "run.json", record)
         (path / "events.jsonl").touch()
+        from app.modules.coding.simulation_reports import register_run
+
+        register_run(
+            workspace_id,
+            "cfd_pipe",
+            run_id,
+            component_id,
+            queued_at=record["queued_at"] if isinstance(record["queued_at"], str) else None,
+        )
         stop = threading.Event()
         _active[run_id] = stop
         try:
@@ -497,3 +506,48 @@ def list_runs(workspace_id: str, component_id: str, limit: int = 20) -> list[dic
 def list_mesh_runs(workspace_id: str, component_id: str, limit: int = 20) -> list[dict[str, Any]]:
     rows = [row for row in _records(workspace_id, component_id) if row.get("kind") == "mesh"][:limit]
     return [{**row, "live": row["state"] in ACTIVE_STATES} for row in rows]
+
+
+def list_workspace_pipe_runs(workspace_id: str) -> list[dict[str, Any]]:
+    """List all pipe CFD runs across all Design components in a workspace (spec 469)."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", workspace_id) or workspace_id in {".", ".."}:
+        raise CaseRunError("workspace_not_found", "Workspace was not found", 404)
+    base = build_paths().workspaces_dir / workspace_id / "design_cfd_runs"
+    if not base.is_dir():
+        return []
+    rows: list[dict[str, Any]] = []
+    for run_json in sorted(base.glob("*/*/run.json")):
+        component_id = run_json.parent.parent.name
+        run_id = run_json.parent.name
+        if not RUN_RE.fullmatch(run_id):
+            continue
+        try:
+            record = _settled(run_json.parent, _read(run_json.parent))
+        except CaseRunError:
+            continue
+        if record.get("kind", "pipe") != "pipe":
+            continue
+        quality = _quality(workspace_id, component_id, record)
+        raw_measurement = record.get("measurement")
+        measurement: dict[str, Any] = raw_measurement if isinstance(raw_measurement, dict) else {}
+        rows.append({
+            "component_id": component_id,
+            "run_id": run_id,
+            "state": record.get("state"),
+            "regime": record.get("regime"),
+            "live": record.get("state") in ACTIVE_STATES,
+            "wall_shear_pa": measurement.get("wall_shear_pa"),
+            "wall_shear_method": measurement.get("wall_shear_method"),
+            "reynolds": measurement.get("reynolds"),
+            "measurement_status": measurement.get("status"),
+            "quality_label": quality.get("label"),
+            "contract_digest": record.get("contract_digest"),
+            "geometry_digest": record.get("geometry_digest"),
+            "queued_at": record.get("queued_at"),
+            "finished_at": record.get("finished_at"),
+        })
+    rows.sort(
+        key=lambda row: (row.get("queued_at") or "", row.get("component_id") or "", row.get("run_id") or ""),
+        reverse=True,
+    )
+    return rows

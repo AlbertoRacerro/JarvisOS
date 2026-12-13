@@ -1,5 +1,5 @@
 import { API_BASE_URL } from "../../api/client";
-import type { SiteProfileCompareResponse } from "./types";
+import type { FetchSource, Profile, SiteProfileCompareResponse, WeatherFetchRequest } from "./types";
 
 export const environmentUrl = (workspaceId: string, path: string) =>
   `${API_BASE_URL}/workspaces/${encodeURIComponent(workspaceId)}/environment${path}`;
@@ -41,5 +41,19 @@ export function compareSiteProfiles(
       baseline_profile_id: baselineProfileId,
       candidate_profile_id: candidateProfileId,
     }),
+  });
+}
+
+export function listFetchSources(workspaceId: string): Promise<FetchSource[]> {
+  return environmentApi<FetchSource[]>(workspaceId, "/fetch-sources");
+}
+
+export function fetchWeatherProfile(
+  workspaceId: string,
+  payload: WeatherFetchRequest,
+): Promise<Profile> {
+  return environmentApi<Profile>(workspaceId, "/fetch", {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }

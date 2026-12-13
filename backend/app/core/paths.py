@@ -52,6 +52,10 @@ class JarvisPaths:
     def economics_model_file(self, workspace_id: str) -> Path:
         return self.economics_workspace_dir(workspace_id) / "model.json"
 
+    def workspace_bluecad_sketches_dir(self, workspace_id: str) -> Path:
+        """Workspace-scoped BLUECAD chat sketch directories (spec 466)."""
+        return self.workspaces_dir / workspace_id / "bluecad_sketches"
+
     def bluecad_freecad_source_file(self, workspace_id: str, file_sha256: str) -> Path:
         return self.data_root / "bluecad" / "freecad" / workspace_id / file_sha256 / "source.FCStd"
 

@@ -17,6 +17,7 @@ from uuid import uuid4
 from app.core.paths import build_paths
 from app.modules.memory.literature_service import LiteratureError, get_literature_entry, get_literature_source
 from app.modules.process_kernel.units import unit_registry
+from app.modules.process_stack.quantity_limits import QuantityLimitValidationError, validate_quantity_limit
 from app.modules.workspaces.service import get_workspace
 
 from . import forms
@@ -32,6 +33,7 @@ _SYMBOL_UNITS = {
     "E_a": "J/mol", "S": "kg/m**3", "S_j": "kg/m**3", "K": "kg/m**3", "K_j": "kg/m**3",
     "Q": "kg/kg", "Q_j": "kg/kg", "Q_min": "kg/kg", "Q_min,j": "kg/kg",
     "a": "1", "b": "1", "c": "1", "d": "1", "w_ash": "1",
+    "shear_damage_fraction_per_passage": "1",
 }
 _SYMBOL_RANGES = {
     "mu_max": "> 0", "k_d": "≥ 0", "m_L": "≥ 0", "m_D": "≥ 0", "I": "≥ 0", "I0": "≥ 0",
@@ -40,6 +42,7 @@ _SYMBOL_RANGES = {
     "T_ref": "> 0", "E_a": "≥ 0", "S": "≥ 0", "S_j": "≥ 0", "K": "> 0", "K_j": "> 0", "Q": "≥ 0",
     "Q_j": "≥ 0", "Q_min": "> 0", "Q_min,j": "> 0", "a": "≥ 0", "b": "≥ 0", "c": "≥ 0", "d": "≥ 0",
     "w_ash": "[0, 1)",
+    "shear_damage_fraction_per_passage": "[0, 1]",
 }
 
 
@@ -222,6 +225,7 @@ def _snapshot_current(workspace_id: str, value: dict[str, Any]) -> str | None:
 
 
 def _decorate_staleness(workspace_id: str, doc: dict[str, Any]) -> dict[str, Any]:
+    doc.setdefault("quantity_limits", {})
     for value in doc.get("values", {}).values():
         stored = (value.get("verification") or {}).get("snapshot_digest")
         basis = value.get("basis_ref")
@@ -293,7 +297,7 @@ def create_set(workspace_id: str, name: str, species: str = "", strain: str = ""
     path_root = _root(workspace_id, "sets")
     set_id = str(uuid4())
     doc = {"schema_version": 1, "id": set_id, "name": name, "species": species, "strain": strain,
-           "conditions": "", "values": {}, "template": "N. gaditana T1 — empty"}
+           "conditions": "", "values": {}, "quantity_limits": {}, "template": "N. gaditana T1 — empty"}
     revision = _revision(doc, None, actor, "create")
     _write(path_root / set_id / "revisions" / f"{revision['revision']}.json", revision)
     history = [{key: revision[key] for key in ("revision", "digest", "parent_revision", "actor", "created_at", "action")}]
@@ -322,6 +326,7 @@ def duplicate_set(workspace_id: str, set_id: str, expected_revision: str, expect
         record.update({"state": "candidate", "verification": None})
         record.pop("review", None)
     duplicate.update({"id": str(uuid4()), "name": f"{source['name']} copy", "values": copied_values,
+                      "quantity_limits": json.loads(json.dumps(source.get("quantity_limits") or {})),
                       "duplicated_from": {"set_id": set_id, "revision": source["revision"], "digest": source["digest"]}})
     duplicate = _reset_stale_values(workspace_id, duplicate)
     root = _root(workspace_id, "sets") / duplicate["id"]
@@ -367,6 +372,12 @@ def edit_set_value(workspace_id: str, set_id: str, symbol: str, payload: dict[st
         raise BioModelError("unit_invalid", f"{symbol}: unsupported unit {unit!r}", field=symbol) from exc
     if canonical_unit == "1":
         unit = "dimensionless"
+    if symbol == "shear_damage_fraction_per_passage" and not (0.0 <= canonical_value <= 1.0):
+        raise BioModelError(
+            "value_out_of_range",
+            "shear_damage_fraction_per_passage must be between 0 and 1",
+            field=symbol,
+        )
     basis_ref = _validate_basis_ref(workspace_id, payload.get("basis_ref")) if "basis_ref" in payload else None
     if "basis_ref" not in payload:
         basis_ref = _validate_basis_ref(workspace_id, get_set(workspace_id, set_id)["values"].get(symbol, {}).get("basis_ref"))
@@ -454,6 +465,63 @@ def review_value(workspace_id: str, set_id: str, symbol: str, reviewer: str, not
     return _commit(root, doc, expected_revision, expected_digest, actor, f"review:{symbol}")
 
 
+def set_quantity_limit(
+    workspace_id: str,
+    set_id: str,
+    quantity: str,
+    payload: dict[str, Any],
+    expected_revision: str,
+    expected_digest: str,
+    actor: str = "local-user",
+) -> dict[str, Any]:
+    try:
+        validated = validate_quantity_limit(quantity, payload)
+    except QuantityLimitValidationError as exc:
+        raise BioModelError(exc.code, exc.message, 422, field=quantity) from exc
+    if validated.basis_ref is not None:
+        _validate_basis_ref(workspace_id, validated.basis_ref)
+    root = _path(workspace_id, "sets", set_id)
+    doc = _undecorated(get_set(workspace_id, set_id))
+    limits = dict(doc.get("quantity_limits") or {})
+    limits[quantity] = validated.model_dump()
+    doc["quantity_limits"] = limits
+    return _commit(root, doc, expected_revision, expected_digest, actor, f"limit:{quantity}")
+
+
+def delete_quantity_limit(
+    workspace_id: str,
+    set_id: str,
+    quantity: str,
+    expected_revision: str,
+    expected_digest: str,
+    actor: str = "local-user",
+) -> dict[str, Any]:
+    root = _path(workspace_id, "sets", set_id)
+    doc = _undecorated(get_set(workspace_id, set_id))
+    limits = dict(doc.get("quantity_limits") or {})
+    if quantity not in limits:
+        raise BioModelError("quantity_limit_not_found", f"Quantity limit {quantity!r} is not set", 404, field=quantity)
+    limits.pop(quantity)
+    doc["quantity_limits"] = limits
+    return _commit(root, doc, expected_revision, expected_digest, actor, f"delete_limit:{quantity}")
+
+
+def repin_card(
+    workspace_id: str,
+    card_id: str,
+    expected_revision: str,
+    expected_digest: str,
+    actor: str = "local-user",
+) -> dict[str, Any]:
+    root = _path(workspace_id, "cards", card_id)
+    current = _current(root)
+    latest_set = get_set(workspace_id, current["parameter_set_id"])
+    updated_doc = {key: value for key, value in current.items() if key not in {"revision", "digest", "history"}}
+    updated_doc["parameter_set_revision"] = latest_set["revision"]
+    updated_doc["parameter_set_digest"] = latest_set["digest"]
+    return _commit(root, updated_doc, expected_revision, expected_digest, actor, "repin")
+
+
 def history(workspace_id: str, set_id: str) -> list[dict[str, Any]]:
     return list(get_set(workspace_id, set_id)["history"])
 
@@ -526,8 +594,8 @@ def list_cards(workspace_id: str) -> list[dict[str, Any]]:
     return output
 
 
-def resolve_growth_model(workspace_id: str, card_id: str, revision: str, digest: str) -> dict[str, Any]:
-    """Resolve one immutable PBR model pin without changing the library head."""
+def _resolve_pinned_card_and_set(workspace_id: str, card_id: str, revision: str, digest: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Resolve an immutable card revision and its pinned parameter set revision."""
     if not isinstance(revision, str) or not re.fullmatch(r"r-[0-9a-f]{16}", revision):
         raise BioModelError("PBR_MODEL_CARD_UNAVAILABLE", "Pinned card revision is invalid; select the card again.", 409)
     path = _path(workspace_id, "cards", card_id)
@@ -540,6 +608,33 @@ def resolve_growth_model(workspace_id: str, card_id: str, revision: str, digest:
     parameter_set = _get_set_revision(workspace_id, card["parameter_set_id"], card["parameter_set_revision"])
     if parameter_set["digest"] != card["parameter_set_digest"]:
         raise BioModelError("PBR_MODEL_CARD_UNAVAILABLE", "Pinned parameter set digest changed; select a valid card revision.", 409)
+    return card, parameter_set
+
+
+def resolve_shear_parameters(workspace_id: str, card_id: str, revision: str, digest: str) -> dict[str, Any]:
+    """Resolve pinned organism shear parameters (phi and wall_shear_stress limit) without requiring growth completeness."""
+    card, parameter_set = _resolve_pinned_card_and_set(workspace_id, card_id, revision, digest)
+    phi_row = (parameter_set.get("values") or {}).get("shear_damage_fraction_per_passage")
+    phi: dict[str, Any] | None = None
+    if isinstance(phi_row, dict) and phi_row.get("canonical_value") is not None:
+        phi = {
+            "value": float(phi_row["canonical_value"]),
+            "state": str(phi_row.get("display_state", phi_row.get("state", "candidate"))),
+            "basis_ref": phi_row.get("basis_ref"),
+            "verification": phi_row.get("verification"),
+        }
+    wall_shear_stress_limit = (parameter_set.get("quantity_limits") or {}).get("wall_shear_stress")
+    return {
+        "card": card,
+        "set": parameter_set,
+        "phi": phi,
+        "wall_shear_stress_limit": wall_shear_stress_limit,
+    }
+
+
+def resolve_growth_model(workspace_id: str, card_id: str, revision: str, digest: str) -> dict[str, Any]:
+    """Resolve one immutable PBR model pin without changing the library head."""
+    card, parameter_set = _resolve_pinned_card_and_set(workspace_id, card_id, revision, digest)
     for form_id, version in card["form_versions"].items():
         if forms.form_card(form_id)["version"] != version:
             raise BioModelError("PBR_MODEL_CARD_UNAVAILABLE", f"Pinned form {form_id} version {version} is unavailable; revise the model card.", 409)
@@ -577,6 +672,7 @@ def resolve_growth_model(workspace_id: str, card_id: str, revision: str, digest:
     biomass_vector = asdict(biomass_stoichiometry)
     biomass_vector.pop("balanced_stoichiometry")
     return {"card": card, "set": parameter_set, "parameters": params,
+            "quantity_limits": dict(parameter_set.get("quantity_limits") or {}),
             "mu_max_h": _quantity_value(card["mu_max"], "mu_max", "1/hour"),
             "nitrogen_quota": biomass_stoichiometry.nitrogen_kg,
             "oxygen_yield": biomass_stoichiometry.oxygen_kg,

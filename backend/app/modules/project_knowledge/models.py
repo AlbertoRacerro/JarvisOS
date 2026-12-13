@@ -3,7 +3,16 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-OwnerKind = Literal["requirement", "decision", "assumption", "parameter", "model_spec", "requirement_applicability"]
+OwnerKind = Literal[
+    "requirement",
+    "decision",
+    "assumption",
+    "parameter",
+    "model_spec",
+    "requirement_applicability",
+    "design_variable",
+    "design_coupling",
+]
 OperationKind = Literal["create", "update", "retire", "set_applicability", "retire_applicability"]
 ParentKind = Literal["reconciled", "working"]
 
@@ -23,6 +32,8 @@ _ALLOWED_FIELDS: dict[tuple[str, str], set[str]] = {
         "criterion_expected_value",
         "criterion_expected_unit",
         "criterion_rule_version",
+        "horizon",
+        "scope_note",
     },
     ("decision", "create"): {
         "title",
@@ -32,6 +43,12 @@ _ALLOWED_FIELDS: dict[tuple[str, str], set[str]] = {
         "linked_run_id",
         "notes",
         "basis_lifecycle_state",
+        "horizon",
+        "scope_note",
+        "ledger_state",
+        "ledger_reason",
+        "reopen_condition",
+        "superseded_by_decision_id",
     },
     ("requirement", "update"): {
         "statement",
@@ -45,6 +62,8 @@ _ALLOWED_FIELDS: dict[tuple[str, str], set[str]] = {
         "criterion_expected_value",
         "criterion_expected_unit",
         "criterion_rule_version",
+        "horizon",
+        "scope_note",
     },
     ("decision", "update"): {
         "title",
@@ -53,7 +72,46 @@ _ALLOWED_FIELDS: dict[tuple[str, str], set[str]] = {
         "linked_run_id",
         "notes",
         "basis_lifecycle_state",
+        "horizon",
+        "scope_note",
+        "ledger_state",
+        "ledger_reason",
+        "reopen_condition",
+        "superseded_by_decision_id",
     },
+    ("design_variable", "create"): {
+        "name",
+        "unit",
+        "state",
+        "value_min",
+        "value_max",
+        "options",
+        "horizon",
+        "decision_id",
+        "notes",
+    },
+    ("design_variable", "update"): {
+        "name",
+        "unit",
+        "state",
+        "value_min",
+        "value_max",
+        "options",
+        "horizon",
+        "decision_id",
+        "notes",
+    },
+    ("design_variable", "retire"): {"reason"},
+    ("design_coupling", "create"): {
+        "from_id",
+        "to_kind",
+        "to_id",
+        "effect",
+        "explanation",
+        "source",
+        "source_ref",
+    },
+    ("design_coupling", "retire"): {"reason"},
     ("assumption", "update"): {"statement", "scope", "confidence", "status", "source_ref", "notes"},
     ("model_spec", "update"): {
         "title",
@@ -139,8 +197,8 @@ class ProjectKnowledgeOperation(BaseModel):
             raise ValueError("Project Knowledge dependency refs exceed the V0 string bound.")
 
         if self.operation_kind == "create":
-            if self.owner_kind not in {"requirement", "decision"}:
-                raise ValueError("V0 create is limited to Requirement-backed Project Basis records and Decisions.")
+            if self.owner_kind not in {"requirement", "decision", "design_variable", "design_coupling"}:
+                raise ValueError("V0 create is limited to Requirement, Decision, Design Variable, and Design Coupling records.")
             if self.owner_id is not None or self.expected_updated_at is not None:
                 raise ValueError("Create operations cannot bind an existing owner identity.")
         elif self.operation_kind in {"update", "retire"}:
@@ -219,6 +277,7 @@ class ImpactPreview(BaseModel):
     owner_tokens: dict[str, str]
     applicability_refs: list[str]
     recomputation_required: list[str]
+    dangling_couplings: list[str] = Field(default_factory=list)
     diagnostics: list[str]
     complete: bool
     digest: str

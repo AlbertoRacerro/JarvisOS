@@ -19,10 +19,15 @@ WORKSPACE_ACTIONS_SCHEMA_STATEMENTS = (
         request_json TEXT NOT NULL,
         request_digest TEXT NOT NULL,
         outcome_json TEXT NOT NULL,
+        undo_snapshot_json TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY (workspace_id) REFERENCES workspaces(id)
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_workspace_actions_thread ON workspace_actions(workspace_id, thread_id, created_at)",
+)
+
+WORKSPACE_ACTIONS_MIGRATION_STATEMENTS = (
+    "ALTER TABLE workspace_actions ADD COLUMN undo_snapshot_json TEXT",
 )

@@ -2,6 +2,7 @@ import { request, StudioApiError } from "./studio";
 import { API_BASE_URL } from "./client";
 
 export type DesignVersion = {
+  profile_role: "prototype" | "target" | null;
   id: string; project_id: string; data_workspace_id: string;
   parent_version_id: string | null; label: string; active: boolean;
   starts_empty: boolean; source_mode: "fork" | "empty" | null; created_at: string;
@@ -44,8 +45,14 @@ const base = (projectId: string) => `/workspaces/${encodeURIComponent(projectId)
 const components = (projectId: string, versionId: string) => `${base(projectId)}/${encodeURIComponent(versionId)}/components`;
 
 export const listDesignVersions = (projectId: string) => request<DesignVersionSet>(base(projectId));
-export const createDesignVersion = (projectId: string, label: string, expected: string, mode: "fork" | "empty" = "fork") =>
-  request<DesignVersionSet>(base(projectId), "POST", { label, expected_active_version_id: expected, mode });
+export const createDesignVersion = (projectId: string, label: string, expected: string, mode: "fork" | "empty" = "fork", profileRole: "prototype" | "target" | null = null) =>
+  request<DesignVersionSet>(base(projectId), "POST", { label, expected_active_version_id: expected, mode, profile_role: profileRole });
+export const updateDesignVersion = (projectId: string, versionId: string, expected: string, profileRole: "prototype" | "target" | null) =>
+  request<DesignVersionSet>(`${base(projectId)}/${encodeURIComponent(versionId)}`, "PATCH", { expected_active_version_id: expected, profile_role: profileRole });
+export const diffDesignVersions = (projectId: string, baseVersionId: string, targetVersionId: string) => {
+  const query = new URLSearchParams({ base_version_id: baseVersionId, target_version_id: targetVersionId });
+  return request<{ economics: import("./economics").EconomicsDiffSummary }>(`${base(projectId)}/diff?${query}`);
+};
 export const activateDesignVersion = (projectId: string, versionId: string, expected: string) =>
   request<DesignVersionSet>(`${base(projectId)}/activate`, "POST", { version_id: versionId, expected_active_version_id: expected });
 export const listDesignComponents = (projectId: string, versionId: string) =>
@@ -402,6 +409,124 @@ export async function rankDesignVersions(projectId: string, objectives: ParetoOb
   if (response.ok && data?.status === "ok") return data as ParetoResult;
   const detail = data?.detail as Partial<ParetoRefusal> | undefined;
   if (response.status === 422 && detail && detail.status === "refused") return detail as ParetoRefusal;
+  throw new StudioApiError(typeof data?.detail === "string" ? data.detail : `Request failed with ${response.status}`, null, []);
+}
+
+export type PrimaryKpiInfo = {
+  kpi_id: string;
+  source: "simulation_results" | "process_dynamic" | string;
+  output_name: string;
+  quantity: string;
+  units: string[];
+  has_multiple_units: boolean;
+  versions_with_finite: number;
+  versions_total: number;
+};
+
+export type PrimaryKpiProvenance = {
+  source?: string;
+  run_id?: string | null;
+  batch_id?: string | null;
+  value_id?: string | null;
+  source_payload_digest?: string | null;
+  job_id?: string | null;
+  scenario_id?: string | null;
+  manifest_digest?: string | null;
+  status?: string | null;
+  created_at?: string | null;
+  source_reference_label?: string | null;
+};
+
+export type PrimaryKpiEntry = {
+  kpi_id: string;
+  source: string;
+  output_name: string;
+  quantity: string;
+  value: number | null;
+  value_text: string | null;
+  unit: string | null;
+  unit_key?: string;
+  status: string | null;
+  eligibility?: string;
+  conditions: Record<string, unknown>;
+  provenance: PrimaryKpiProvenance;
+};
+
+export type PrimaryKpiCost = {
+  available: boolean;
+  cost_per_kg_dry_weight: number | null;
+  currency: string | null;
+  unit: string | null;
+  annualized_cost: number | null;
+  annualized_unit: string | null;
+  effective_annual_cost: number | null;
+  annual_dry_kg: number | null;
+  is_complete: boolean;
+  missing_drivers: string[];
+  missing_items: { kind: string; name: string; message: string }[];
+  headline: string;
+};
+
+export type PrimaryKpiVersionRow = {
+  id: string;
+  label: string;
+  rank?: number | null;
+  comparable?: boolean;
+  non_comparable_reason?: "missing" | "exception" | "invalid_number" | "unit_mismatch" | string | null;
+  non_comparable_detail?: string | null;
+  primary?: PrimaryKpiEntry;
+  results: Record<string, PrimaryKpiEntry>;
+  cost: PrimaryKpiCost;
+};
+
+type PrimaryKpiCommon = {
+  available_kpis: PrimaryKpiInfo[];
+  other_kpis: PrimaryKpiInfo[];
+  version_count: number;
+  multiple_currencies: boolean;
+  currencies: string[];
+};
+
+export type PrimaryKpiResponse = PrimaryKpiCommon & {
+  status: "ok" | "selection_required" | "unit_selection_required";
+  message: string;
+  selected_kpi: PrimaryKpiInfo | null;
+  sense: "maximize" | "minimize" | null;
+  reference_unit: string | null;
+  available_units: string[];
+  single_comparable?: boolean;
+  comparable: PrimaryKpiVersionRow[];
+  non_comparable: PrimaryKpiVersionRow[];
+  versions: PrimaryKpiVersionRow[];
+};
+
+export type PrimaryKpiRefusal = PrimaryKpiCommon & {
+  status: "refused";
+  code: string;
+  reason: string;
+};
+
+export type PrimaryKpiRequestPayload = {
+  version_ids?: string[] | null;
+  primary_kpi?: string | null;
+  sense?: "maximize" | "minimize" | null;
+  reference_unit?: string | null;
+};
+
+/** Compare Design versions by an engineer-selected primary KPI with Spec 484 cost alongside. */
+export async function compareVersionsByPrimaryKpi(
+  projectId: string,
+  payload: PrimaryKpiRequestPayload = {},
+): Promise<PrimaryKpiResponse | PrimaryKpiRefusal> {
+  const response = await fetch(`${API_BASE_URL}${base(projectId)}/primary-kpi`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json().catch(() => null) as ({ detail?: unknown } & Partial<PrimaryKpiResponse>) | null;
+  if (response.ok && data?.status) return data as PrimaryKpiResponse;
+  const detail = data?.detail as Partial<PrimaryKpiRefusal> | undefined;
+  if (response.status === 422 && detail && detail.status === "refused") return detail as PrimaryKpiRefusal;
   throw new StudioApiError(typeof data?.detail === "string" ? data.detail : `Request failed with ${response.status}`, null, []);
 }
 

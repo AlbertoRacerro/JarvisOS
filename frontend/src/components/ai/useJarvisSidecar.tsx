@@ -403,8 +403,14 @@ export function useJarvisSidecar(
     try { updateAction(await request(workspaceId, actionId)); }
     catch (caught) {
       if (caught instanceof WorkspaceActionRequestError && caught.status === 409) {
-        try { updateAction(await getWorkspaceAction(workspaceId, actionId)); return; }
+        let latest: ActionOutcome | null = null;
+        try {
+          latest = await getWorkspaceAction(workspaceId, actionId);
+          updateAction(latest);
+        }
         catch { /* Show the original conflict below when the canonical record is unavailable. */ }
+        if (latest && (latest.state === "refused" || latest.state === "stale") && latest.reason) return;
+        throw caught;
       }
       setError(caught instanceof Error ? caught.message : "Workspace action could not be updated.");
     }

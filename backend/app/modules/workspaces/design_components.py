@@ -3,6 +3,8 @@
 import hashlib
 import json
 import math
+import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -902,45 +904,156 @@ def component_study_contract_schema(project_id: str, version_id: str, component_
     return PipeStudyContract.model_json_schema()
 
 
+@contextmanager
+def _connection_ctx(connection: sqlite3.Connection | None):
+    if connection is not None:
+        yield connection
+        return
+    with open_sqlite_connection() as own_connection:
+        yield own_connection
+
+
 def record_study_template(
     project_id: str, version_id: str, component_id: str, contract: PipeStudyContract, *,
     expected_revision: int, expected_active_version_id: str, actor: str,
+    connection: sqlite3.Connection | None = None,
 ) -> StudyTemplateRead:
     """The one typed write of a component CFD study template (GUI route and agent Apply share it)."""
     regime = contract.regime
-    with open_sqlite_connection() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        _active_version(connection, project_id, version_id, expected_active_version_id)
-        current = _component(connection, project_id, version_id, component_id)
-        if current["revision"] != expected_revision:
-            raise HTTPException(409, detail="Component changed; reload before setting the study template.")
-        domain, why = _current_fluid_domain(connection, _data_workspace_id(connection, project_id, version_id),
-                                            component_id)
-        if domain is None:
-            raise HTTPException(409, detail=f"Component tube geometry is unknown ({why}); no study template was recorded.")
-        if contract.domain != domain:
-            raise HTTPException(422, detail="The study contract fluid domain differs from this component's current "
-                                "tube geometry; no study template was recorded.")
-        template = study_template_digest(contract)
-        now = utc_now()
-        connection.execute(
-            "INSERT INTO design_component_study_templates (component_id, regime, contract_json, template_digest, "
-            "updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(component_id, regime) DO UPDATE "
-            "SET contract_json = excluded.contract_json, template_digest = excluded.template_digest, "
-            "updated_at = excluded.updated_at, updated_by = excluded.updated_by",
-            (component_id, regime, json.dumps(contract.model_dump(mode="json"), sort_keys=True, separators=(",", ":"),
-                                              allow_nan=False), template, now, actor))
-        connection.execute(
-            "UPDATE design_components SET revision = revision + 1, updated_at = ? WHERE id = ?", (now, component_id))
-        log_event(connection, event_type="DesignComponentStudyTemplateSet", actor=actor,
-                  target_type="DesignComponent", target_id=component_id, workspace_id=project_id,
-                  payload={"version_id": version_id, "regime": regime, "template_digest": template,
-                           "geometry_digest": domain.geometry_digest, "revision": expected_revision + 1})
-        row = connection.execute(
-            "SELECT * FROM design_component_study_templates WHERE component_id = ? AND regime = ?",
-            (component_id, regime)).fetchone()
-        connection.commit()
-        return _template_read(row)
+    owns_conn = connection is None
+    with _connection_ctx(connection) as conn:
+        if owns_conn:
+            conn.execute("BEGIN IMMEDIATE")
+        try:
+            _active_version(conn, project_id, version_id, expected_active_version_id)
+            current = _component(conn, project_id, version_id, component_id)
+            if current["revision"] != expected_revision:
+                raise HTTPException(409, detail="Component changed; reload before setting the study template.")
+            domain, why = _current_fluid_domain(conn, _data_workspace_id(conn, project_id, version_id),
+                                                component_id)
+            if domain is None:
+                raise HTTPException(409, detail=f"Component tube geometry is unknown ({why}); no study template was recorded.")
+            if contract.domain != domain:
+                raise HTTPException(422, detail="The study contract fluid domain differs from this component's current "
+                                    "tube geometry; no study template was recorded.")
+            template = study_template_digest(contract)
+            now = utc_now()
+            conn.execute(
+                "INSERT INTO design_component_study_templates (component_id, regime, contract_json, template_digest, "
+                "updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(component_id, regime) DO UPDATE "
+                "SET contract_json = excluded.contract_json, template_digest = excluded.template_digest, "
+                "updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+                (component_id, regime, json.dumps(contract.model_dump(mode="json"), sort_keys=True, separators=(",", ":"),
+                                                  allow_nan=False), template, now, actor))
+            conn.execute(
+                "UPDATE design_components SET revision = revision + 1, updated_at = ? WHERE id = ?", (now, component_id))
+            log_event(conn, event_type="DesignComponentStudyTemplateSet", actor=actor,
+                      target_type="DesignComponent", target_id=component_id, workspace_id=project_id,
+                      payload={"version_id": version_id, "regime": regime, "template_digest": template,
+                               "geometry_digest": domain.geometry_digest, "revision": expected_revision + 1})
+            row = conn.execute(
+                "SELECT * FROM design_component_study_templates WHERE component_id = ? AND regime = ?",
+                (component_id, regime)).fetchone()
+            if owns_conn:
+                conn.commit()
+            return _template_read(row)
+        except Exception:
+            if owns_conn:
+                conn.rollback()
+            raise
+
+
+def restore_study_template(
+    project_id: str,
+    version_id: str,
+    component_id: str,
+    regime: str,
+    prior_contract: dict | PipeStudyContract | None,
+    expected_revision: int,
+    *,
+    expected_active_version_id: str | None = None,
+    actor: str = "local-user",
+    contract_updated_by: str | None = None,
+    contract_updated_at: str | None = None,
+    connection: sqlite3.Connection | None = None,
+) -> StudyTemplateRead | None:
+    """Restore or remove one regime's CFD study template only while the component revision matches."""
+    contract: PipeStudyContract | None = None
+    if prior_contract is not None:
+        contract = (
+            prior_contract
+            if isinstance(prior_contract, PipeStudyContract)
+            else PipeStudyContract.model_validate(prior_contract)
+        )
+        if contract.regime != regime:
+            raise HTTPException(422, detail=f"Prior study contract regime {contract.regime} does not match {regime}.")
+    owns_conn = connection is None
+    with _connection_ctx(connection) as conn:
+        if owns_conn:
+            conn.execute("BEGIN IMMEDIATE")
+        try:
+            if expected_active_version_id is not None:
+                _active_version(conn, project_id, version_id, expected_active_version_id)
+            current = _component(conn, project_id, version_id, component_id)
+            if current["revision"] != expected_revision:
+                raise HTTPException(409, detail="Component changed; reload before undoing the study template.")
+            now = utc_now()
+            template: str | None = None
+            restored_row = None
+            if contract is None:
+                conn.execute(
+                    "DELETE FROM design_component_study_templates WHERE component_id = ? AND regime = ?",
+                    (component_id, regime),
+                )
+            else:
+                template = study_template_digest(contract)
+                encoded = json.dumps(
+                    contract.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), allow_nan=False
+                )
+                conn.execute(
+                    "INSERT INTO design_component_study_templates (component_id, regime, contract_json, template_digest, "
+                    "updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(component_id, regime) DO UPDATE "
+                    "SET contract_json = excluded.contract_json, template_digest = excluded.template_digest, "
+                    "updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+                    (
+                        component_id,
+                        regime,
+                        encoded,
+                        template,
+                        contract_updated_at or now,
+                        contract_updated_by or actor,
+                    ),
+                )
+                restored_row = conn.execute(
+                    "SELECT * FROM design_component_study_templates WHERE component_id = ? AND regime = ?",
+                    (component_id, regime),
+                ).fetchone()
+            conn.execute(
+                "UPDATE design_components SET revision = revision + 1, updated_at = ? WHERE id = ?",
+                (now, component_id),
+            )
+            log_event(
+                conn,
+                event_type="DesignComponentStudyTemplateRestored",
+                actor=actor,
+                target_type="DesignComponent",
+                target_id=component_id,
+                workspace_id=project_id,
+                payload={
+                    "version_id": version_id,
+                    "regime": regime,
+                    "template_digest": template,
+                    "restored_absent": contract is None,
+                    "revision": expected_revision + 1,
+                },
+            )
+            if owns_conn:
+                conn.commit()
+            return _template_read(restored_row) if restored_row is not None else None
+        except Exception:
+            if owns_conn:
+                conn.rollback()
+            raise
 
 
 @router.put("/{component_id}/cfd-study-templates/{regime}", response_model=StudyTemplateRead)

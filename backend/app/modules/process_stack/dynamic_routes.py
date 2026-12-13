@@ -117,6 +117,22 @@ def run_balance_closure(workspace_id: str, draft_id: str, job_id: str) -> dict[s
         raise _error(exc) from exc
 
 
+@router.get("/runs/{job_id}/limit-checks")
+def run_limit_checks(workspace_id: str, draft_id: str, job_id: str) -> dict[str, Any]:
+    try:
+        return dynamic_jobs.evaluate_dynamic_limit_checks(workspace_id, draft_id, job_id)
+    except dynamic_jobs.DynamicJobError as exc:
+        raise _error(exc) from exc
+
+
+@router.get("/runs/{job_id}/shear-exposure")
+def run_shear_exposure(workspace_id: str, draft_id: str, job_id: str) -> dict[str, Any]:
+    try:
+        return dynamic_jobs.read_shear_exposure(workspace_id, draft_id, job_id)
+    except dynamic_jobs.DynamicJobError as exc:
+        raise _error(exc) from exc
+
+
 @router.get("/runs/{job_id}/series")
 def series(workspace_id: str, draft_id: str, job_id: str,
            channels: str | None = None, start_s: float | None = None, end_s: float | None = None,

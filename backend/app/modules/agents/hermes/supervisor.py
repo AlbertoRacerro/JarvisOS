@@ -43,6 +43,7 @@ from app.modules.agents.hermes.tool_disclosure import (
 from app.modules.agents.hermes.worker_shim import (
     _PLAN_HEADER,
     ANSWER_FORMAT_TEXT,
+    CHAT_WRITE_AUTHORITY,
     COMPACT_METHODOLOGY,
     CONVERSATION_RULES,
     DEFAULT_LOCAL_OUTPUT_CAP,
@@ -111,8 +112,15 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_knowledge_read",
                                   "mcp__jarvis__jarvis_process_read", "mcp__jarvis__jarvis_process_act",
                                   "mcp__jarvis__jarvis_bluecad_read", "mcp__jarvis__jarvis_bluecad_act",
+                                  "mcp__jarvis__jarvis_cad_draft_read", "mcp__jarvis__jarvis_cad_draft",
+                                  "jarvis_cad_draft_read", "jarvis_cad_draft",
                                   "mcp__jarvis__jarvis_studio_read", "mcp__jarvis__jarvis_studio_act",
                                   "mcp__jarvis__jarvis_versions_read", "mcp__jarvis__jarvis_versions_act",
+                                  "mcp__jarvis__jarvis_economics_read", "mcp__jarvis__jarvis_economics_act",
+                                  "mcp__jarvis__jarvis_records_read", "jarvis_records_read",
+                                  "mcp__jarvis__jarvis_records_act", "jarvis_records_act",
+                                  "mcp__jarvis__jarvis_blocker_coverage_act", "jarvis_blocker_coverage_act",
+                                  "mcp__jarvis__jarvis_environment_fetch", "jarvis_environment_fetch",
                                   "mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run",
                                   "mcp__jarvis__jarvis_python",
                                   "mcp__jarvis__paper_search", "mcp__jarvis__jarvis_paper_search",
@@ -160,6 +168,10 @@ _HERMES_BLUECAD_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.bluecad_act", route_id="ai-threads", action_class="PROPOSE",
     label="Request a typed BLUECAD action",
 )
+_HERMES_BLUECAD_DRAFT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.bluecad_draft", route_id="ai-threads", action_class="PROPOSE",
+    label="Render CAD chat sketch or create CAD draft",
+)
 _HERMES_STUDIO_READ_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.studio_read", route_id="ai-threads", action_class="READ",
     label="Read the selected Studio draft context",
@@ -175,6 +187,30 @@ _HERMES_VERSIONS_READ_CAPABILITY = JarvisCapabilityDescriptor(
 _HERMES_VERSIONS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.versions_act", route_id="ai-threads", action_class="PROPOSE",
     label="Save or update the Design project's KPI preferences",
+)
+_HERMES_ECONOMICS_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.economics_read", route_id="ai-threads", action_class="READ",
+    label="Read the active Design version's economics model and TEA evaluation",
+)
+_HERMES_ECONOMICS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.economics_act", route_id="ai-threads", action_class="PROPOSE",
+    label="Evaluate or update the active Design version's economics model",
+)
+_HERMES_RECORDS_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.records_read", route_id="ai-threads", action_class="READ",
+    label="Read open roadmap items, upcoming reminders, and active project decisions",
+)
+_HERMES_RECORDS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.records_act", route_id="ai-threads", action_class="PROPOSE",
+    label="Create roadmap items, dated reminders, and project decisions immediately with Undo",
+)
+_HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.blocker_coverage_act", route_id="ai-threads", action_class="PROPOSE",
+    label="Create, update, link, or propose measurements on project blockers",
+)
+_HERMES_ENVIRONMENT_FETCH_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.environment_fetch", route_id="ai-threads", action_class="PROPOSE",
+    label="Fetch real public weather or ocean profile for the workspace site",
 )
 _HERMES_BENCH_READ_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.bench_read", route_id="ai-threads", action_class="READ",
@@ -260,19 +296,34 @@ _TOOL_CAPABILITIES = {
     "jarvis_process_act": "jarvis.process_act",
     "jarvis_bluecad_read": "jarvis.bluecad_read",
     "jarvis_bluecad_act": "jarvis.bluecad_act",
+    "jarvis_cad_draft_read": "jarvis.bluecad_draft",
+    "mcp__jarvis__jarvis_cad_draft_read": "jarvis.bluecad_draft",
+    "jarvis_cad_draft": "jarvis.bluecad_draft",
+    "mcp__jarvis__jarvis_cad_draft": "jarvis.bluecad_draft",
     "jarvis_studio_read": "jarvis.studio_read",
     "jarvis_studio_act": "jarvis.studio_act",
     "jarvis_versions_read": "jarvis.versions_read",
     "jarvis_versions_act": "jarvis.versions_act",
+    "jarvis_economics_read": "jarvis.economics_read",
+    "jarvis_economics_act": "jarvis.economics_act",
+    "jarvis_records_read": "jarvis.records_read",
+    "mcp__jarvis__jarvis_records_read": "jarvis.records_read",
+    "jarvis_records_act": "jarvis.records_act",
+    "mcp__jarvis__jarvis_records_act": "jarvis.records_act",
+    "jarvis_blocker_coverage_act": "jarvis.blocker_coverage_act",
+    "mcp__jarvis__jarvis_blocker_coverage_act": "jarvis.blocker_coverage_act",
+    "jarvis_environment_fetch": "jarvis.environment_fetch",
+    "mcp__jarvis__jarvis_environment_fetch": "jarvis.environment_fetch",
     "jarvis_bench_read": "jarvis.bench_read",
     "jarvis_bench_run": "jarvis.bench_run",
     "jarvis_python": "jarvis.calc_run",
 }
 for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABILITY,
                     _HERMES_BLUECAD_READ_CAPABILITY,
-                    _HERMES_BLUECAD_ACT_CAPABILITY, _HERMES_STUDIO_READ_CAPABILITY,
+                    _HERMES_BLUECAD_ACT_CAPABILITY, _HERMES_BLUECAD_DRAFT_CAPABILITY, _HERMES_STUDIO_READ_CAPABILITY,
                     _HERMES_STUDIO_ACT_CAPABILITY, _HERMES_VERSIONS_READ_CAPABILITY,
-                    _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
+                    _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_ECONOMICS_READ_CAPABILITY,
+                    _HERMES_ECONOMICS_ACT_CAPABILITY, _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
                     _HERMES_DEV_READ_CAPABILITY, _HERMES_REPO_READ_CAPABILITY,
                     _HERMES_KNOWLEDGE_READ_CAPABILITY,
                     _HERMES_PAPER_SEARCH_CAPABILITY,
@@ -1057,6 +1108,7 @@ def run_governed_inference(
 def dispatch_tool(
     call: StructuredToolCall, *, live_grants: dict[str, CapabilityGrantRef],
     interaction_id: str | None = None,
+    ai_job_id: str | None = None,
     paper_search_opener: Any = None,
     web_search_opener: Any = None,
     patent_read_opener: Any = None,
@@ -1203,6 +1255,41 @@ def dispatch_tool(
                                             "jarvis.versions_read", "jarvis.versions_act"}:
                     result, error = _workspace_action_tool(call, scope.workspace_id, error, interaction_id,
                                                            grant.constraints)
+                elif call.capability_id == "jarvis.bluecad_draft":
+                    result, error = _cad_draft_tool(call, scope.workspace_id, error, interaction_id, grant.constraints)
+                elif call.capability_id == "jarvis.economics_read":
+                    from app.modules.agents.hermes.economics_tool import dispatch_economics_read_tool
+
+                    result, error = dispatch_economics_read_tool(call, scope.workspace_id, error)
+                elif call.capability_id == "jarvis.economics_act":
+                    from app.modules.agents.hermes.economics_tool import dispatch_economics_act_tool
+
+                    result, error = dispatch_economics_act_tool(call, scope.workspace_id, error)
+                elif call.capability_id == "jarvis.records_read":
+                    from app.modules.agents.hermes.records_tool import dispatch_records_read_tool
+
+                    result, error = dispatch_records_read_tool(call, scope.workspace_id, error, grant=grant)
+                elif call.capability_id == "jarvis.records_act":
+                    from app.modules.agents.hermes.records_tool import dispatch_records_act_tool
+
+                    result, error = dispatch_records_act_tool(
+                        call,
+                        scope.workspace_id,
+                        error,
+                        grant=grant,
+                        interaction_id=interaction_id,
+                        ai_job_id=ai_job_id,
+                    )
+                elif call.capability_id == "jarvis.blocker_coverage_act":
+                    from app.modules.agents.hermes.blocker_coverage_tool import (
+                        dispatch_blocker_coverage_act_tool,
+                    )
+
+                    result, error = dispatch_blocker_coverage_act_tool(
+                        call, scope.workspace_id, error, grant=grant
+                    )
+                elif call.capability_id == "jarvis.environment_fetch":
+                    result, error = _environment_fetch_tool(call, scope.workspace_id, error, interaction_id)
                 elif call.capability_id in {"jarvis.bench_read", "jarvis.bench_run"}:
                     from app.modules.engineering.bench import dispatch_bench_tool
 
@@ -1315,6 +1402,95 @@ def tool_response_schema(tools: list[dict[str, Any]]) -> dict[str, Any]:
     ]}
 
 
+def _environment_fetch_tool(
+    call: StructuredToolCall,
+    workspace_id: str,
+    error: str,
+    interaction_id: str | None = None,
+    *,
+    fetcher: Any = None,
+) -> tuple[dict[str, Any] | None, str]:
+    from app.modules.environment import profiles as env_profiles
+    from app.modules.workspace_actions import service
+    from app.modules.workspace_actions.models import ActionOrigin, ActionRequest, FetchEnvironmentProfile
+
+    try:
+        args = dict(call.arguments or {})
+        raw_source = args.get("source")
+        raw_start = args.get("start_date")
+        raw_end = args.get("end_date")
+        raw_lat = args.get("latitude")
+        raw_lon = args.get("longitude")
+        raw_name = args.get("name")
+        if not isinstance(raw_source, str) or not isinstance(raw_start, str) or not isinstance(raw_end, str):
+            raise ValueError("source, start_date, and end_date must be strings.")
+        if raw_lat is not None and (isinstance(raw_lat, bool) or not isinstance(raw_lat, (int, float))):
+            raise ValueError("latitude must be a number.")
+        if raw_lon is not None and (isinstance(raw_lon, bool) or not isinstance(raw_lon, (int, float))):
+            raise ValueError("longitude must be a number.")
+        if raw_name is not None and not isinstance(raw_name, str):
+            raise ValueError("name must be a string.")
+        action = FetchEnvironmentProfile.model_validate(
+            {
+                "op": "environment.fetch_profile",
+                "source": raw_source,
+                "start_date": raw_start,
+                "end_date": raw_end,
+                "latitude": float(raw_lat) if raw_lat is not None else None,
+                "longitude": float(raw_lon) if raw_lon is not None else None,
+                "name": raw_name,
+            }
+        )
+        request = ActionRequest(
+            surface="environment",
+            base_revision="fetch",
+            actions=[action],
+        )
+        ref = call.session_ref
+        origin = ActionOrigin(
+            kind="local",
+            thread_id=ref.jarvis_thread_id if ref else "unknown",
+            interaction_id=interaction_id,
+            model="local-agent",
+        )
+        if fetcher is not None:
+            outcome = service._submit_environment(workspace_id, request, origin, fetcher=fetcher)
+        else:
+            outcome = service.submit(workspace_id, request, origin)
+        applied = outcome.state == "applied"
+        payload: dict[str, Any] = {
+            "action_id": outcome.action_id,
+            "state": outcome.state,
+            "applied": applied,
+            "undo_available": outcome.undo_available,
+            "profile_id": None,
+            "digest": None,
+            "name": None,
+            "channels": None,
+            "start": None,
+            "end": None,
+            "resolution_minutes": None,
+            "provenance": None,
+        }
+        if outcome.reason:
+            payload["reason"] = outcome.reason
+        if applied and outcome.result_revision:
+            profile = env_profiles._read(workspace_id, outcome.result_revision)
+            payload.update({
+                "profile_id": outcome.result_revision,
+                "digest": outcome.result_revision,
+                "name": profile.get("name"),
+                "channels": profile.get("units") or {k: env_profiles.CHANNELS[k][0] for k in profile.get("channels", {})},
+                "start": profile.get("start"),
+                "end": profile.get("end"),
+                "resolution_minutes": profile.get("resolution_minutes"),
+                "provenance": profile.get("provenance"),
+            })
+        return payload, error
+    except (KeyError, TypeError, ValueError, service.ActionError) as exc:
+        return None, f"invalid_or_unavailable_action: {exc}"
+
+
 def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: str,
                            interaction_id: str | None = None,
                            constraints: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str]:
@@ -1354,7 +1530,8 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
                         "summary": f"Already submitted in this turn ({previous.state}): {previous.summary}. "
                                    "Do not submit it again; answer the operator now.",
                         "reason": previous.reason, "changes": [], "result_revision": previous.result_revision,
-                        "child_candidate_id": previous.child_candidate_id}, error
+                        "child_candidate_id": previous.child_candidate_id,
+                        "undo_available": getattr(previous, "undo_available", False)}, error
         outcome = service.submit(workspace_id, request, ActionOrigin(
             kind="local", thread_id=ref.jarvis_thread_id if ref else "unknown",
             interaction_id=interaction_id, model="local-agent"))
@@ -1368,9 +1545,122 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
         return {"state": outcome.state, "applied": applied, "summary": summary, "reason": outcome.reason,
                 "changes": [item.model_dump(mode="json") for item in outcome.changes],
                 "result_revision": outcome.result_revision,
-                "child_candidate_id": outcome.child_candidate_id}, error
+                "child_candidate_id": outcome.child_candidate_id,
+                "undo_available": getattr(outcome, "undo_available", False)}, error
     except (KeyError, TypeError, ValueError, service.ActionError, NotImplementedError):
         return None, "invalid_or_unavailable_action"
+
+
+def _cad_draft_tool(call: Any, workspace_id: str, error: str, interaction_id: str | None,
+                    constraints: dict[str, str | int | float | bool] | None) -> tuple[dict[str, Any] | None, str]:
+    if call.tool_name in {"jarvis_cad_draft_read", "mcp__jarvis__jarvis_cad_draft_read"}:
+        from app.modules.bluecad.ledger import list_candidates
+        from app.modules.workspace_actions.bluecad_actions import _base_spec
+
+        valid = [c for c in list_candidates(workspace_id) if c.status == "valid"]
+        valid.sort(key=lambda c: c.created_at, reverse=True)
+        items: list[dict[str, Any]] = []
+        for candidate in valid[:5]:
+            try:
+                spec = _base_spec(workspace_id, candidate.id)
+            except Exception:
+                continue
+            parts_out = []
+            for p in (spec.get("parts") or [])[:60]:
+                entry: dict[str, Any] = {
+                    "part_id": p["part_id"],
+                    "kind": p["kind"],
+                    "params": p["params"],
+                    "frame": p.get("frame"),
+                }
+                if "label" in p:
+                    entry["label"] = p["label"]
+                parts_out.append(entry)
+            items.append({
+                "candidate_id": candidate.id,
+                "name": spec.get("name"),
+                "draft": spec.get("draft"),
+                "parts": parts_out,
+            })
+        return {"candidates": items}, error
+
+    from app.modules.workspace_actions import service
+    from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
+
+    try:
+        args = dict(call.arguments)
+        base_revision = args.get("base_revision", "new")
+        if base_revision != "new":
+            return None, "invalid_arguments"
+        op = args.get("op", "render_sketch")
+        if op not in {"render_sketch", "create_draft"}:
+            return None, "invalid_arguments"
+        action_payload: dict[str, Any] = {
+            "op": op,
+            "name": args["name"],
+            "draft_note": args["draft_note"],
+            "mode": args.get("mode", "2d" if op == "render_sketch" else "3d"),
+            "parts": args["parts"],
+            "connections": args.get("connections", []),
+        }
+        if op == "render_sketch" and args.get("view") is not None:
+            action_payload["view"] = args["view"]
+        if op == "create_draft":
+            action_payload["confirm_required"] = (constraints or {}).get("surface") != "bluecad"
+        req_payload: dict[str, Any] = {
+            "surface": "bluecad",
+            "base_revision": "new",
+            "actions": [action_payload],
+        }
+        if args.get("rationale") is not None:
+            req_payload["rationale"] = args["rationale"]
+        request = ActionRequest.model_validate(req_payload)
+        ref = call.session_ref
+        if interaction_id:
+            previous = service.find_local_duplicate(workspace_id, interaction_id, request)
+            if previous is not None:
+                return {
+                    "state": previous.state,
+                    "applied": previous.state == "applied",
+                    "duplicate": True,
+                    "summary": f"Already submitted in this turn ({previous.state}): {previous.summary}.",
+                    "reason": previous.reason,
+                    "changes": [],
+                    "result_revision": previous.result_revision,
+                    "child_candidate_id": previous.child_candidate_id,
+                    "undo_available": getattr(previous, "undo_available", False),
+                    "sketch": previous.sketch.model_dump(mode="json") if previous.sketch else None,
+                }, error
+        outcome = service.submit(
+            workspace_id,
+            request,
+            ActionOrigin(
+                kind="local",
+                thread_id=ref.jarvis_thread_id if ref else "unknown",
+                interaction_id=interaction_id,
+                model="local-agent",
+            ),
+        )
+        applied = outcome.state == "applied"
+        if outcome.state == "proposed":
+            summary = f"Proposed (NOT applied yet): {outcome.summary}. The operator must click Apply on the card."
+        elif applied:
+            summary = f"Applied: {outcome.summary}."
+        else:
+            summary = f"Not applied: {outcome.summary}"
+        return {
+            "state": outcome.state,
+            "applied": applied,
+            "summary": summary,
+            "reason": outcome.reason,
+            "changes": [item.model_dump(mode="json") for item in outcome.changes],
+            "result_revision": outcome.result_revision,
+            "child_candidate_id": outcome.child_candidate_id,
+            "undo_available": getattr(outcome, "undo_available", False),
+            "sketch": outcome.sketch.model_dump(mode="json") if outcome.sketch else None,
+        }, error
+    except (KeyError, TypeError, ValueError, service.ActionError, NotImplementedError) as exc:
+        return None, f"invalid_or_unavailable_action: {exc}"
 
 
 def _surface_ref_from_constraints(constraints: dict[str, Any]) -> Any:
@@ -1455,6 +1745,7 @@ class HermesSupervisor:
         self.cancelled: set[str] = set()
         self.live_grants: dict[str, CapabilityGrantRef] = {}
         self.last_flow: dict[str, str] = {}
+        self.last_ledger_id: dict[str, str] = {}
         self.turn_flow_ids: dict[str, list[str]] = {}
         self.active_interaction_id: str | None = None
         self.turn_research_count: int = 0
@@ -1476,7 +1767,10 @@ class HermesSupervisor:
         self.step_overhead: int = DEFAULT_STEP_OVERHEAD
         self.turn_cap: int = DEFAULT_TURN_CAP
         self.step_deadline_seconds: int = 240
-        self.compact_system_prompt: str = f"{PRESENTATION_INSTRUCTIONS}\n\n{COMPACT_METHODOLOGY}\n\n{FINAL_TOOL_RESULT_RULES}"
+        self.compact_system_prompt: str = (
+            f"{PRESENTATION_INSTRUCTIONS}\n\n{COMPACT_METHODOLOGY}\n\n"
+            f"{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}"
+        )
         self.bench_intermediate_prose = bench_intermediate_prose_enabled()
         self.bench_preserve_context = bench_preserve_context_enabled()
         self.turn_evidence_ledger: list[Any] = []
@@ -1769,6 +2063,9 @@ class HermesSupervisor:
                         self.turn_flow_ids.setdefault(envelope.agent_session.hermes_session_id, []).append(outcome.flow_id)
                         if envelope.task_kind == "general":
                             self.last_flow[envelope.agent_session.hermes_session_id] = outcome.flow_id
+                    ledger_id = getattr(outcome, "ledger_id", None)
+                    if ledger_id and envelope.agent_session is not None:
+                        self.last_ledger_id[envelope.agent_session.hermes_session_id] = ledger_id
 
 
                 def record_guard(kind: str, usable: bool | None) -> None:
@@ -1928,6 +2225,7 @@ class HermesSupervisor:
             else:
                 result = dispatch_tool(call, live_grants=self.live_grants,
                                        interaction_id=self.active_interaction_id,
+                                       ai_job_id=self.last_ledger_id.get(ref.hermes_session_id),
                                        paper_search_opener=self.paper_search_opener,
                                        web_search_opener=self.web_search_opener,
                                        patent_read_opener=self.patent_read_opener,
@@ -2238,6 +2536,7 @@ class HermesSupervisor:
             if grant.revoked_at is None and grant.expires_at < grant_end:
                 self.live_grants[grant_id] = grant.model_copy(update={"expires_at": grant_end})
         self.last_flow.pop(self.session.hermes_session_id, None)
+        self.last_ledger_id.pop(self.session.hermes_session_id, None)
         self.turn_flow_ids[self.session.hermes_session_id] = []
         self.active_interaction_id = interaction_id
         self.turn_research_count = 0
@@ -2279,7 +2578,7 @@ class HermesSupervisor:
         if self.bench_intermediate_prose:
             self.compact_system_prompt += "\n\n" + INTERMEDIATE_PROSE_INSTRUCTIONS
         if not self.turn_light:
-            self.compact_system_prompt += "\n\n" + FINAL_TOOL_RESULT_RULES
+            self.compact_system_prompt += "\n\n" + CHAT_WRITE_AUTHORITY + "\n\n" + FINAL_TOOL_RESULT_RULES
         request_id = str(uuid4())
         turn_frame: dict[str, Any] = {
             "type": "turn", "id": request_id, "prompt": prompt,

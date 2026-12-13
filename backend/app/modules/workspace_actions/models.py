@@ -20,10 +20,13 @@ from app.modules.bluecad.cfd_pipe.contract import (
     TurbulenceModel,
     WallTreatment,
 )
+from app.modules.development.models import RoadmapItemType, RoadmapPriority
+from app.modules.modeling.models import DecisionLedgerState
+from app.modules.process_stack.quantity_limits import QuantityLimitInput
 
 _STRICT = ConfigDict(extra="forbid", allow_inf_nan=False)
 Tag = Annotated[str, Field(min_length=1, max_length=64)]
-Surface = Literal["process", "bluecad", "studio", "versions"]
+Surface = Literal["process", "bluecad", "studio", "versions", "environment", "development", "decisions"]
 
 
 # ---------------------------------------------------------------- surface context
@@ -61,6 +64,7 @@ class SurfaceBrief(BaseModel):
     text: str = Field(max_length=6000)  # model-facing brief incl. vocabulary and limits
     actions: list[str] = Field(default_factory=list)
     limits: list[str] = Field(default_factory=list)
+    limit_checks: list[dict[str, object]] = Field(default_factory=list)
     digest: str  # sha256:<hex> of canonical brief
 
 
@@ -84,6 +88,13 @@ class SetUnitModel(BaseModel):
     op: Literal["set_unit_model"]
     unit: Tag
     card: str = Field(min_length=1, max_length=200)  # a model card id or its exact name
+
+
+class SetUnitOptions(BaseModel):
+    model_config = _STRICT
+    op: Literal["set_unit_options"]
+    unit: Tag
+    options: dict[str, str | bool | None] = Field(min_length=1, max_length=16)
 
 
 class SetUnitHydraulics(BaseModel):
@@ -177,8 +188,43 @@ class DeleteObject(BaseModel):
     target: Tag
 
 
+class GroupUnitsAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["group_units"]
+    name: str = Field(min_length=1, max_length=60)
+    members: list[Tag] = Field(min_length=1, max_length=12)
+    entry_unit: Tag
+    entry_port: int = Field(default=0, ge=0, le=7)
+    entry_kind: Literal["material", "energy"] = "material"
+    exit_unit: Tag
+    exit_port: int = Field(default=0, ge=0, le=7)
+    exit_kind: Literal["material", "energy"] = "material"
+    collapsed: bool = False
+
+
+class UngroupUnitsAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["ungroup_units"]
+    group: str = Field(min_length=1, max_length=60)
+
+
+class DuplicateGroupAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["duplicate_group"]
+    target: str = Field(min_length=1, max_length=60)
+    mode: Literal["series", "parallel"] = "series"
+    copies: int = Field(default=1, ge=1, le=20)
+
+
+class SetQuantityLimitsAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["set_quantity_limits"]
+    target: Tag
+    limits: dict[str, QuantityLimitInput | None] = Field(min_length=1, max_length=32)
+
+
 ProcessAction = Annotated[
-    SetValue | SetUnitModel | SetUnitHydraulics | SetCfdStudyTemplate | SetReaction | AddUnit | InsertUnitAfter | Connect | Disconnect | Mirror | MoveUnit | Rename | DeleteObject,
+    SetValue | SetUnitModel | SetUnitOptions | SetUnitHydraulics | SetCfdStudyTemplate | SetReaction | AddUnit | InsertUnitAfter | Connect | Disconnect | Mirror | MoveUnit | Rename | DeleteObject | GroupUnitsAction | UngroupUnitsAction | DuplicateGroupAction | SetQuantityLimitsAction,
     Field(discriminator="op"),
 ]
 
@@ -217,7 +263,68 @@ class DeletePart(BaseModel):
     part: str = Field(min_length=1, max_length=64)
 
 
-BluecadAction = Annotated[DuplicatePart | SetPartParam | MovePart | DeletePart, Field(discriminator="op")]
+class StoredSourceRef(BaseModel):
+    model_config = _STRICT
+    candidate_id: str = Field(min_length=1, max_length=64)
+    part_id: str = Field(min_length=1, max_length=64)
+
+
+class CadPartSource(BaseModel):
+    model_config = _STRICT
+    stored: StoredSourceRef | None = None
+    assumed: str | None = Field(default=None, min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> CadPartSource:
+        if (self.stored is None) == (self.assumed is None):
+            raise ValueError("Part source must specify exactly one of 'stored' or 'assumed'.")
+        return self
+
+
+class CadSketchPartInput(BaseModel):
+    model_config = _STRICT
+    part_id: str = Field(min_length=1, max_length=64)
+    kind: str = Field(min_length=1, max_length=32)
+    label: str | None = Field(default=None, min_length=1, max_length=60)
+    params: dict[str, Any]
+    frame: dict[str, Any] | None = None
+    source: CadPartSource
+
+
+class RenderSketchAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["render_sketch"]
+    name: str = Field(min_length=1, max_length=120)
+    draft_note: str = Field(min_length=1, max_length=400)
+    mode: Literal["2d", "3d"] = "2d"
+    view: Literal["top", "front", "side"] | None = None
+    parts: list[CadSketchPartInput] = Field(min_length=1, max_length=60)
+    connections: list[dict[str, str]] = Field(default_factory=list, max_length=120)
+
+
+class CreateDraftAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["create_draft"]
+    name: str = Field(min_length=1, max_length=120)
+    draft_note: str = Field(min_length=1, max_length=400)
+    mode: Literal["2d", "3d"] = "3d"
+    parts: list[CadSketchPartInput] = Field(min_length=1, max_length=60)
+    connections: list[dict[str, str]] = Field(default_factory=list, max_length=120)
+    confirm_required: bool = False
+
+
+class ReplacePartAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["replace_part"]
+    part: str = Field(min_length=1, max_length=64)
+    kind: str = Field(min_length=1, max_length=32)
+    params: dict[str, Any]
+
+
+BluecadAction = Annotated[
+    DuplicatePart | SetPartParam | MovePart | DeletePart | RenderSketchAction | CreateDraftAction | ReplacePartAction,
+    Field(discriminator="op"),
+]
 
 
 class StudioDraftAction(BaseModel):
@@ -250,6 +357,81 @@ class SetKpiPreferences(BaseModel):
     note: str | None = Field(default=None, max_length=200)
 
 
+class FetchEnvironmentProfile(BaseModel):
+    """Fetch a real public weather or ocean time series into an immutable environment profile."""
+
+    model_config = _STRICT
+    op: Literal["environment.fetch_profile"]
+    source: Literal["pvgis_hourly", "nasa_power_hourly", "noaa_oisst", "wavewatch3"]
+    start_date: str = Field(min_length=10, max_length=10)
+    end_date: str = Field(min_length=10, max_length=10)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    name: str | None = Field(default=None, max_length=200)
+
+
+class AddRoadmapItemAction(BaseModel):
+    """Create a Development roadmap item immediately as assistant."""
+
+    model_config = _STRICT
+    op: Literal["add_roadmap_item"]
+    title: str = Field(min_length=1, max_length=200)
+    item_type: RoadmapItemType
+    priority: RoadmapPriority = "Normal"
+    description: str | None = Field(default=None, max_length=2000)
+    cannot_start_before: str | None = Field(default=None, max_length=32)
+    must_finish_before: str | None = Field(default=None, max_length=32)
+    done_when: str | None = Field(default=None, max_length=1000)
+    user_words: str | None = Field(default=None, max_length=1000)
+    said_on: str | None = Field(default=None, max_length=32)
+
+
+class AddReminderAction(BaseModel):
+    """Create a dated Development calendar reminder immediately as assistant."""
+
+    model_config = _STRICT
+    op: Literal["add_reminder"]
+    title: str = Field(min_length=1, max_length=200)
+    date: str = Field(min_length=1, max_length=32)
+    time: str | None = Field(default=None, max_length=16)
+    timezone: str = Field(default="UTC", min_length=1, max_length=64)
+    description: str | None = Field(default=None, max_length=2000)
+    roadmap_item_id: str | int | None = None
+
+
+DevelopmentRecordAction = Annotated[AddRoadmapItemAction | AddReminderAction, Field(discriminator="op")]
+
+
+class RecordDecisionAction(BaseModel):
+    """Create an accepted Project Knowledge decision immediately as assistant."""
+
+    model_config = _STRICT
+    op: Literal["record_decision"]
+    title: str = Field(min_length=1, max_length=200)
+    decision_text: str = Field(min_length=1, max_length=4000)
+    rationale: str | None = Field(default=None, max_length=4000)
+    ledger_state: DecisionLedgerState = "working"
+    ledger_reason: str | None = Field(default=None, max_length=1000)
+    reopen_condition: str | None = Field(default=None, max_length=1000)
+    superseded_by: str | int | None = None
+
+
+class SetDecisionStateAction(BaseModel):
+    """Transition an active decision's ledger state with CAS on updated_at."""
+
+    model_config = _STRICT
+    op: Literal["set_decision_state"]
+    decision_id: str = Field(min_length=1, max_length=128)
+    expected_updated_at: str = Field(min_length=1, max_length=64)
+    ledger_state: DecisionLedgerState
+    ledger_reason: str | None = Field(default=None, max_length=1000)
+    reopen_condition: str | None = Field(default=None, max_length=1000)
+    superseded_by: str | int | None = None
+
+
+DecisionRecordAction = Annotated[RecordDecisionAction | SetDecisionStateAction, Field(discriminator="op")]
+
+
 # ---------------------------------------------------------------- requests and outcomes
 class ActionRequest(BaseModel):
     """One atomic request: all actions apply together at ``base_revision`` or none do."""
@@ -258,12 +440,31 @@ class ActionRequest(BaseModel):
     surface: Surface
     base_revision: str = Field(min_length=1, max_length=128)  # draft revision or candidate id
     draft_id: str | None = Field(default=None, max_length=64)  # disambiguates identical revision hashes
-    actions: list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences] = Field(min_length=1, max_length=8)
+    actions: list[
+        ProcessAction
+        | BluecadAction
+        | StudioDraftAction
+        | SetKpiPreferences
+        | FetchEnvironmentProfile
+        | DevelopmentRecordAction
+        | DecisionRecordAction
+    ] = Field(min_length=1, max_length=8)
     rationale: str | None = Field(default=None, max_length=600)
 
     @model_validator(mode="after")
     def actions_match_surface(self) -> ActionRequest:
-        bluecad_ops = {"duplicate_part", "set_part_param", "move_part", "delete_part"}
+        bluecad_ops = {
+            "duplicate_part",
+            "set_part_param",
+            "move_part",
+            "delete_part",
+            "render_sketch",
+            "create_draft",
+            "replace_part",
+        }
+        new_base_ops = {"render_sketch", "create_draft"}
+        development_ops = {"add_roadmap_item", "add_reminder"}
+        decisions_ops = {"record_decision", "set_decision_state"}
         if self.surface == "studio":
             if len(self.actions) != 1 or not isinstance(self.actions[0], StudioDraftAction):
                 raise ValueError("A Studio proposal contains exactly one studio_draft action.")
@@ -277,13 +478,35 @@ class ActionRequest(BaseModel):
             if len(self.actions) != 1 or not isinstance(self.actions[0], SetKpiPreferences):
                 raise ValueError("A Versions request contains exactly one set_kpi_preferences action.")
             return self
+        if self.surface == "environment":
+            if len(self.actions) != 1 or not isinstance(self.actions[0], FetchEnvironmentProfile):
+                raise ValueError("An Environment request contains exactly one environment.fetch_profile action.")
+            return self
+        if self.surface == "development":
+            if any(action.op not in development_ops for action in self.actions):
+                raise ValueError("All actions must match the development surface.")
+            return self
+        if self.surface == "decisions":
+            if any(action.op not in decisions_ops for action in self.actions):
+                raise ValueError("All actions must match the decisions surface.")
+            return self
         if any(action.op == "set_cfd_study_template" for action in self.actions) and (
                 self.surface != "process" or len(self.actions) != 1):
             raise ValueError("set_cfd_study_template must be the only action in a Process request.")
         expected_bluecad = self.surface == "bluecad"
-        if any((action.op in bluecad_ops) != expected_bluecad or action.op in {"studio_draft", "set_kpi_preferences"}
-               for action in self.actions):
+        if any(
+            (action.op in bluecad_ops) != expected_bluecad
+            or action.op in ({"studio_draft", "set_kpi_preferences", "environment.fetch_profile"} | development_ops | decisions_ops)
+            for action in self.actions
+        ):
             raise ValueError(f"All actions must match the {self.surface} surface.")
+        if expected_bluecad:
+            has_new_op = any(action.op in new_base_ops for action in self.actions)
+            if has_new_op:
+                if len(self.actions) != 1 or self.base_revision != "new":
+                    raise ValueError("render_sketch and create_draft must be the sole action with base_revision='new'.")
+            elif self.base_revision == "new":
+                raise ValueError("Only render_sketch and create_draft allow base_revision='new'.")
         return self
 
 
@@ -294,6 +517,7 @@ class ActionOrigin(BaseModel):
     interaction_id: str | None = None
     relay_run_id: str | None = None
     model: str | None = None  # human model name for provenance display
+    ai_job_id: str | None = None
 
 
 class ChangeLine(BaseModel):
@@ -304,6 +528,27 @@ class ChangeLine(BaseModel):
 
 
 ActionState = Literal["applied", "proposed", "refused", "stale", "dismissed", "undone"]
+
+
+class CadSketchPartSummary(BaseModel):
+    model_config = _STRICT
+    part_id: str
+    kind: str
+    label: str | None = None
+    dimensions: str
+    source: dict[str, Any]
+
+
+class CadSketchOutcome(BaseModel):
+    model_config = _STRICT
+    sketch_id: str
+    mode: Literal["2d", "3d"]
+    view: Literal["top", "front", "side"] | None = None
+    preview_url: str
+    stl_url: str | None = None
+    promote_url: str
+    draft_note: str
+    parts: list[CadSketchPartSummary]
 
 
 class ActionOutcome(BaseModel):
@@ -326,5 +571,6 @@ class ActionOutcome(BaseModel):
     request_digest: str
     request: dict[str, object]  # canonical request, shown only under Technical details
     undo_available: bool = False
+    sketch: CadSketchOutcome | None = None
     created_at: str
     updated_at: str

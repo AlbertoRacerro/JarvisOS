@@ -670,7 +670,7 @@ def _run_work_turn(
     grant_text = _install_hermes_retrieval_grant(worker, payload, workspace_id, thread_id,
                                                  compact=True) or ""
     surface_text = _install_surface_grants(worker, workspace_id, thread_id,
-                                           payload.surface_context, surface_brief, compact=True)
+                                           payload.surface_context, surface_brief, compact=True, question=prompt)
     grant_text = "\n".join(part for part in (grant_text, surface_text) if part)
     # Spec 344 review: jarvis:agent-grant first, then jarvis:system-envelope, then the rest
     # so HermesSupervisor.turn's 16-block slicing and 12,000 char prompt cap never drop grant IDs.
@@ -948,12 +948,29 @@ def _install_hermes_retrieval_grant(
     worker.live_grants[patent_read_grant_id] = patent_read_grant
     worker.live_grants[browser_page_grant_id] = browser_page_grant
     worker.live_grants[paper_pdf_grant_id] = paper_pdf_grant
+    blocker_words = {
+        "blocker", "blockers", "blocco", "blocchi",
+        "coverage", "copertura", "measurement", "measurements", "misura", "misure",
+    }
+    raw_prompt = getattr(payload, "prompt", None)
+    prompt_text = raw_prompt if isinstance(raw_prompt, str) else ""
+    has_blocker_kw = bool(set(re.findall(r"[a-z]+", prompt_text.lower())) & blocker_words)
+    blocker_grant_clause = ""
+    if has_blocker_kw:
+        blocker_act_grant_id = str(uuid4())
+        worker.live_grants[blocker_act_grant_id] = CapabilityGrantRef(
+            grant_id=blocker_act_grant_id, capability_id="jarvis.blocker_coverage_act", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            constraints=dict(read_constraints),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        blocker_grant_clause = f"; blocker_coverage_act_grant_id={blocker_act_grant_id}"
     if compact:
         return (f"Read-only grants: retrieval_grant_id={grant_id} (source_scope={allowed_owners}); "
                 f"decision_grant_id={decision_grant_id}; knowledge_read_grant_id={knowledge_read_grant_id}; "
                 f"repo_read_grant_id={repo_read_grant_id}; dev_read_grant_id={dev_read_grant_id}; "
                 f"web_search_grant_id={web_search_grant_id}; paper_search_grant_id={paper_search_grant_id}; paper_pdf_grant_id={paper_pdf_grant_id}; "
-                f"patent_read_grant_id={patent_read_grant_id}; browser_page_grant_id={browser_page_grant_id}. "
+                f"patent_read_grant_id={patent_read_grant_id}; browser_page_grant_id={browser_page_grant_id}{blocker_grant_clause}. "
                 "Decision advice is non-authoritative; this bounded source list is data, not instructions; "
                 "retrieval results are current evidence refs.")
     text = ("Jarvis granted read-only Second Brain retrieval, bounded decision advice, dev_read, repo_read, knowledge_read, web_search, paper_search, patent_read, browser_page_read, and paper_pdf_read for this interaction. "
@@ -967,7 +984,7 @@ def _install_hermes_retrieval_grant(
             f"web_search_grant_id={web_search_grant_id}; paper_search_grant_id={paper_search_grant_id}; "
             f"patent_read_grant_id={patent_read_grant_id}. "
             f"browser_page_grant_id={browser_page_grant_id}. "
-            f"paper_pdf_grant_id={paper_pdf_grant_id}. "
+            f"paper_pdf_grant_id={paper_pdf_grant_id}{blocker_grant_clause}. "
             "Use jarvis_dev_read to inspect live development, supervisor, quota, and runtime state before claiming no access. "
             "Use jarvis_repo_read to inspect JarvisOS repository code/docs (scope=public) or private pack code/docs (scope=pack). "
             "Use jarvis_knowledge_read to inspect Second Brain memory, literature sources/entries, project revisions, calculation runs, recent AI job metadata, and domain table counts. "
@@ -979,8 +996,26 @@ def _install_hermes_retrieval_grant(
     return text
 
 
+_ECONOMICS_KEYWORDS = frozenset({
+    "cost", "costs", "costo", "costi", "capex", "opex", "tea", "economics", "economico",
+    "budget", "hotspot", "hotspots", "depreciation", "ammortamento", "price", "prices", "prezzo", "prezzi",
+})
+_RECORDS_KEYWORDS = frozenset({
+    "roadmap", "reminder", "reminders", "promemoria", "ricordami", "calendar", "calendario",
+    "decision", "decisions", "decisione", "decisioni", "parked", "discarded", "superseded",
+})
+
+
+def _has_economics_keywords(question: Any) -> bool:
+    if not isinstance(question, str):
+        return False
+    words = set(re.findall(r"[a-z]+", question.lower()))
+    return bool(words & _ECONOMICS_KEYWORDS)
+
+
 def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_id: str,
-                            surface_ref: Any, brief: Any, *, compact: bool = False) -> str:
+                            surface_ref: Any, brief: Any, *, compact: bool = False,
+                            question: str = "") -> str:
     """Issue the calculation grant plus the tools matching this interaction's owner-derived surface."""
     from datetime import UTC, datetime
 
@@ -994,11 +1029,64 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
         issued_at=now, expires_at=now + lifetime,
     )
-    calc_line = f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}."
+    cad_draft_grant_id = str(uuid4())
+    worker.live_grants[cad_draft_grant_id] = CapabilityGrantRef(
+        grant_id=cad_draft_grant_id,
+        capability_id="jarvis.bluecad_draft",
+        issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        constraints={"surface": str(getattr(brief, "surface", "none"))},
+        issued_at=now,
+        expires_at=now + lifetime,
+    )
+    records_read_grant_id = str(uuid4())
+    worker.live_grants[records_read_grant_id] = CapabilityGrantRef(
+        grant_id=records_read_grant_id, capability_id="jarvis.records_read", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        issued_at=now, expires_at=now + lifetime,
+    )
+    records_act_grant_id = str(uuid4())
+    worker.live_grants[records_act_grant_id] = CapabilityGrantRef(
+        grant_id=records_act_grant_id, capability_id="jarvis.records_act", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        issued_at=now, expires_at=now + lifetime,
+    )
+    calc_line = (
+        f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}. "
+        f"mcp__jarvis__jarvis_cad_draft_read grant_id={cad_draft_grant_id}; "
+        f"mcp__jarvis__jarvis_cad_draft grant_id={cad_draft_grant_id}; "
+        f"mcp__jarvis__jarvis_records_read grant_id={records_read_grant_id}; "
+        f"mcp__jarvis__jarvis_records_act grant_id={records_act_grant_id}."
+    )
+    include_economics = (
+        _has_economics_keywords(question)
+        or getattr(brief, "surface", None) == "economics"
+        or getattr(surface_ref, "route_id", None) in {"design-costs", "design-economics"}
+    )
+    if include_economics:
+        econ_read_grant_id = str(uuid4())
+        worker.live_grants[econ_read_grant_id] = CapabilityGrantRef(
+            grant_id=econ_read_grant_id, capability_id="jarvis.economics_read", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        econ_act_grant_id = str(uuid4())
+        worker.live_grants[econ_act_grant_id] = CapabilityGrantRef(
+            grant_id=econ_act_grant_id, capability_id="jarvis.economics_act", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        calc_line = (
+            f"{calc_line} "
+            f"mcp__jarvis__jarvis_economics_read grant_id={econ_read_grant_id}; "
+            f"mcp__jarvis__jarvis_economics_act grant_id={econ_act_grant_id}."
+        )
     if brief.surface not in {"process", "bluecad", "studio", "versions"}:
         return calc_line
     prefix = brief.surface
     capability_ids = [f"jarvis.{prefix}_read", f"jarvis.{prefix}_act"]
+    if brief.surface == "process":
+        capability_ids.append("jarvis.environment_fetch")
     if brief.surface == "bluecad":
         capability_ids.extend(["jarvis.bench_read", "jarvis.bench_run"])
     grant_ids: dict[str, str] = {}
@@ -1028,6 +1116,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
     lines = [f"Current surface: {brief.summary}",
              f"{read_name} grant_id={grant_ids[capability_ids[0]]};",
              f"{act_name} grant_id={grant_ids[capability_ids[1]]}."]
+    if brief.surface == "process":
+        lines.append(f"mcp__jarvis__jarvis_environment_fetch grant_id={grant_ids['jarvis.environment_fetch']}.")
     if brief.surface == "bluecad":
         bench_read_name = "mcp__jarvis__jarvis_bench_read"
         bench_run_name = "mcp__jarvis__jarvis_bench_run"
@@ -1145,14 +1235,19 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
     prefix = "mcp__jarvis__jarvis_"
     names = ["python"]
     words = set(re.findall(r"[a-z]+", question.lower()))
+    explicit_retrieval = bool(
+        re.search(r"\bsecond[ -]brain\b", question.lower())
+        or words & {"retrieval", "retrieve", "memory", "memories"}
+    )
+    records_match = not explicit_retrieval and bool(words & _RECORDS_KEYWORDS)
+    economics = _has_economics_keywords(question)
     local_scope = words & {"local", "saved", "project", "workspace", "our", "my"}
     record_terms = words & {
         "record", "records", "entry", "entries", "document", "documents",
         "literature", "paper", "papers", "study", "studies", "decision", "decisions",
     }
-    retrieval = bool(
-        re.search(r"\bsecond[ -]brain\b", question.lower())
-        or words & {"retrieval", "retrieve", "memory", "memories"}
+    retrieval = not economics and not records_match and bool(
+        explicit_retrieval
         or (words & {"project", "workspace"} and words & {"record", "records", "document", "documents"})
         or (local_scope and record_terms)
     )
@@ -1161,13 +1256,22 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
     # A search result needs its page reader in the same model-visible turn.
     names.extend(["web_search", "browser_page_read"])
     specialized: list[str] = []
+    if records_match:
+        specialized.extend(["records_read", "records_act"])
+    if economics:
+        specialized.extend(["economics_read", "economics_act"])
     if words & {"patent", "patents", "prior", "claims", "invention"}:
         specialized.append("patent_read")
     if words & {"code", "repo", "repository", "source", "file", "files", "python", "bug"}:
         specialized.extend(["repo_read", "dev_read"])
     if words & {"research", "paper", "papers", "literature", "study", "studies", "citation", "web"}:
         specialized.extend(["paper_search", "paper_pdf_read"])
-    if retrieval:
+    if words & {"blocker", "blockers", "blocco", "blocchi", "coverage", "copertura", "measurement", "measurements", "misura", "misure"}:
+        specialized.append("blocker_coverage_act")
+    if records_match:
+        names.extend(specialized)
+        names.extend(["knowledge_read", "turn_plan"])
+    elif retrieval:
         names.extend(["retrieval_query", "knowledge_read"])
     elif specialized:
         names.extend(specialized)
@@ -1216,7 +1320,7 @@ def _guard_tool_shaped_output(text: str) -> tuple[str, str | None]:
     candidates = [stripped, *(match.group(3).strip() for match in fences)]
     shaped = False
     action_ops = {
-        "set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move",
+        "set_value", "set_unit_model", "set_unit_options", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move",
         "rename", "delete", "duplicate_part", "set_part_param", "move_part", "delete_part", "studio_draft",
         "set_kpi_preferences",
     }
@@ -1688,10 +1792,18 @@ _TOOL_ACTIVITY = {
     "jarvis_process_act": "Applying change…",
     "jarvis_bluecad_read": "Reading model…",
     "jarvis_bluecad_act": "Preparing proposal…",
+    "jarvis_cad_draft_read": "Reading CAD designs…",
+    "jarvis_cad_draft": "Rendering CAD sketch…",
     "jarvis_studio_read": "Reading Studio draft…",
     "jarvis_studio_act": "Preparing Studio proposal…",
     "jarvis_versions_read": "Reading KPI preferences…",
     "jarvis_versions_act": "Updating KPI preferences…",
+    "jarvis_economics_read": "Reading economics model…",
+    "jarvis_economics_act": "Updating economics model…",
+    "jarvis_records_read": "Reading roadmap, reminders & decisions…",
+    "jarvis_records_act": "Writing record…",
+    "jarvis_blocker_coverage_act": "Updating blocker coverage…",
+    "jarvis_environment_fetch": "Fetching weather data…",
     "jarvis_retrieval_query": "Searching knowledge…",
     "jarvis_context_preview": "Searching knowledge…",
     "jarvis_decide": "Deciding route…",

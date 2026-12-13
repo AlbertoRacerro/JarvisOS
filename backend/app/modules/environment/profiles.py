@@ -891,3 +891,82 @@ def _enforce_csv_shape(path: Path) -> None:
                 raise EnvironmentProfileError(f"CSV line {physical_line}, column 1: row cap is {MAX_POINTS}.")
     except UnicodeDecodeError as error:
         raise EnvironmentProfileError(_csv_decode_location(path, error)) from error
+
+
+def _profile_reference_error(wid: str, digest: str) -> str | None:
+    """Return a refusal reason if any derived profile or dynamic run references ``digest``."""
+    root = build_paths().environment_profiles_dir(wid)
+    hex_digest = digest[7:]
+    if root.is_dir():
+        for other in root.glob("*.json"):
+            if other.stem == hex_digest:
+                continue
+            try:
+                doc = json.loads(other.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            raw_prov = doc.get("provenance")
+            prov = raw_prov if isinstance(raw_prov, dict) else {}
+            if doc.get("parent_digest") == digest or prov.get("source_digest") == digest:
+                other_name = str(doc.get("name") or other.stem)
+                return f"Profile is referenced by derived profile '{other_name}'."
+    drafts_root = build_paths().workspaces_dir / wid / "process" / "drafts"
+    if drafts_root.is_dir():
+        for draft_dir in drafts_root.iterdir():
+            head_path = draft_dir / "head.json"
+            if not head_path.is_file():
+                continue
+            try:
+                head = json.loads(head_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(head, dict) or not isinstance(head.get("seq"), int):
+                continue
+            rev_path = draft_dir / "revisions" / f"{head['seq']}.json"
+            if not rev_path.is_file():
+                continue
+            try:
+                if digest in rev_path.read_text(encoding="utf-8"):
+                    draft_name = str(head.get("name") or draft_dir.name)
+                    return f"Profile is referenced by process draft '{draft_name}'."
+            except OSError:
+                continue
+    dyn_root = build_paths().data_root / "process_dynamic" / wid
+    if dyn_root.is_dir():
+        for job_path in dyn_root.glob("*/job.json"):
+            try:
+                text = job_path.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if digest in text:
+                return f"Profile is referenced by dynamic run '{job_path.parent.name}'."
+            manifest_path = job_path.parent / "manifest.json"
+            if manifest_path.is_file():
+                try:
+                    if digest in manifest_path.read_text(encoding="utf-8"):
+                        return f"Profile is referenced by dynamic run '{job_path.parent.name}'."
+                except OSError:
+                    continue
+    return None
+
+
+def delete_profile(wid: str, digest: str) -> None:
+    """Remove an unreferenced environment profile blob and its artifact row (used by action undo)."""
+    require_workspace(wid)
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise EnvironmentProfileError("Invalid profile digest.")
+    ref_error = _profile_reference_error(wid, digest)
+    if ref_error is not None:
+        raise EnvironmentProfileError(ref_error)
+    hex_digest = digest[7:]
+    path = build_paths().environment_profiles_dir(wid) / (hex_digest + ".json")
+    with open_sqlite_connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "DELETE FROM artifacts WHERE workspace_id=? AND artifact_type='environment_profile' AND sha256=?",
+            (wid, hex_digest),
+        )
+        db.commit()
+    path.unlink(missing_ok=True)

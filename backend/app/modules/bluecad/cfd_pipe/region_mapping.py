@@ -211,10 +211,19 @@ def native_candidate_solids(geometry_spec: dict[str, Any]) -> tuple[str, dict[st
     sources: dict[str, NativeCadSolid] = {}
     for part in canonical["parts"]:
         # Same yaw-only placement the assembly applied to the built shape.
-        angle, (x, y, z) = _frame_placement(part.get("frame"))
-        c, s = math.cos(angle), math.sin(angle)
-        transform = ((c, -s, 0.0, x), (s, c, 0.0, y), (0.0, 0.0, 1.0, z),
-                     (0.0, 0.0, 0.0, 1.0))
+        rot, (x, y, z) = _frame_placement(part.get("frame"))
+        if isinstance(rot, tuple):
+            r0, r1, r2 = rot
+            transform = (
+                (r0[0], r0[1], r0[2], x),
+                (r1[0], r1[1], r1[2], y),
+                (r2[0], r2[1], r2[2], z),
+                (0.0, 0.0, 0.0, 1.0),
+            )
+        else:
+            c, s = math.cos(rot), math.sin(rot)
+            transform = ((c, -s, 0.0, x), (s, c, 0.0, y), (0.0, 0.0, 1.0, z),
+                         (0.0, 0.0, 0.0, 1.0))
         part_id = part["part_id"]
         sources[part_id] = NativeCadSolid(part_id, built[part_id].shape, "mm", transform,
                                            "bluecad_geometry_spec_v0_1")

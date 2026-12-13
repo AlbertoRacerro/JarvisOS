@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from app.core.paths import build_paths
 from app.modules.engineering.refs import Quantity
 from app.modules.process_stack import culture as culture_engine
+from app.modules.process_stack import groups as group_ops
 from app.modules.process_stack import kinetics, pbr_validation, studio_unit
 from app.modules.process_stack._common import EvaluationRefusal, magnitude
 from app.modules.process_stack.draft_models import (
@@ -50,12 +51,15 @@ from app.modules.process_stack.draft_models import (
     DeleteSchedule,
     Disconnect,
     DraftQuantity,
+    DuplicateGroup,
+    GroupUnits,
     Move,
     ParamSpec,
     ProposalRequest,
     Rename,
     SetController,
     SetOrientation,
+    SetQuantityLimits,
     SetReactions,
     SetReactorReaction,
     SetRoute,
@@ -69,12 +73,15 @@ from app.modules.process_stack.draft_models import (
     SetUnitHydraulics,
     SetUnitModel,
     SetUnitParams,
+    ToggleGroupCollapsed,
+    UngroupUnits,
     UnitSpec,
     UpdateStudioUnit,
     pbr_temperature_invalid,
     spec_for,
 )
 from app.modules.process_stack.editor import _lock
+from app.modules.process_stack.quantity_limits import QuantityLimitValidationError, validate_quantity_limit
 from app.modules.process_stack.timing import timed
 from app.modules.workspaces.service import get_workspace
 
@@ -161,6 +168,22 @@ def draft_dir(workspace_id: str, draft_id: str) -> Path:
 # Spec 170: explicit exact factors; time is stored in s and specific_rate in 1/s.
 _TIME_TO_S = {"s": 1.0, "h": 3600.0, "d": 86400.0}
 _PER_TIME_DIVISOR = {"1/s": 1.0, "1/h": 3600.0, "1/d": 86400.0}
+SHEAR_OPTIONAL_PARAM_KEYS = frozenset({
+    "pipe_diameter", "impeller_diameter", "impeller_rpm",
+    "fluid_density", "fluid_viscosity", "culture_volume", "exposure_hours",
+})
+
+
+def _setting_source_for(actor: str, provenance: dict[str, Any] | None = None, source_hint: str | None = None) -> str:
+    if isinstance(provenance, dict) and provenance.get("setting_source") in {"default", "user", "chat", "local_model"}:
+        return str(provenance["setting_source"])
+    if source_hint in {"default", "user", "chat", "local_model"}:
+        return source_hint
+    if actor == "local_model" or "local_model" in actor:
+        return "local_model"
+    if actor.startswith("agent:") or actor.startswith("hermes_proposal:") or actor.startswith("chat"):
+        return "chat"
+    return "user"
 
 
 def _si(quantity: DraftQuantity, kind: str, field: str) -> dict[str, Any]:
@@ -183,6 +206,12 @@ def _si(quantity: DraftQuantity, kind: str, field: str) -> dict[str, Any]:
         value = quantity.value / _PER_TIME_DIVISOR[quantity.unit]
     elif kind == "inverse_length":
         value = quantity.value * {"1/m": 1.0, "1/cm": 100.0}[quantity.unit]
+    elif kind == "density":
+        value = quantity.value * {"kg/m3": 1.0, "g/cm3": 1000.0}[quantity.unit]
+    elif kind == "dynamic_viscosity":
+        value = quantity.value * {"Pa*s": 1.0, "mPa*s": 0.001}[quantity.unit]
+    elif kind == "rotational_speed":
+        value = quantity.value / (60.0 if quantity.unit == "rpm" else 1.0)
     elif kind in {"salinity", "ph", "percent"} or quantity.unit == si_unit:
         value = quantity.value
     else:
@@ -216,6 +245,12 @@ def convert_si(value_si: float, kind: str, unit: str) -> float:
         return value_si * _PER_TIME_DIVISOR[unit]
     if kind == "inverse_length":
         return value_si / {"1/m": 1.0, "1/cm": 100.0}[unit]
+    if kind == "density":
+        return value_si / {"kg/m3": 1.0, "g/cm3": 1000.0}[unit]
+    if kind == "dynamic_viscosity":
+        return value_si / {"Pa*s": 1.0, "mPa*s": 0.001}[unit]
+    if kind == "rotational_speed":
+        return value_si * (60.0 if unit == "rpm" else 1.0)
     if kind in {"salinity", "ph", "percent"} or unit == si_unit:
         return value_si
     return magnitude(Quantity(value=value_si, unit=si_unit), unit)
@@ -262,6 +297,8 @@ def _unit_spec(unit: dict[str, Any]) -> UnitSpec:
 
 
 def required_unit_params(unit: dict[str, Any]) -> tuple[ParamSpec, ...]:
+    if unit.get("type") == "ShearExposure":
+        return ()
     spec = _unit_spec(unit)
     required_params = spec.params_for(unit.get("mode"))
     if unit.get("type") == "PhotobioreactorT1" and (unit.get("options") or {}).get("optics_model") == "t2":
@@ -400,7 +437,8 @@ def _reaction_item(reaction: Any, declared: set[str]) -> dict[str, Any]:
     return item
 
 
-def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | None = None) -> None:
+def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | None = None,
+             *, setting_source: str = "user") -> None:
     objects = document["objects"]
     if isinstance(op, AddUnit | AddStream) and len(objects) >= MAX_OBJECTS:
         raise DraftError("draft_too_large", f"A draft holds at most {MAX_OBJECTS} objects")
@@ -422,8 +460,18 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
         object_id = _new_id(document, "u", op.id)
         params = {item.key: _default_param(item) for item in spec.params_for(spec.default_mode)
                   if item.default is not None}
-        objects[object_id] = {"id": object_id, "kind": "unit", "type": op.type, "tag": op.tag, "x": op.x, "y": op.y,
-                              "mode": spec.default_mode, "params": params, "options": {}, "reactions": []}
+        options = {opt.key: opt.default for opt in spec.options}
+        unit_obj: dict[str, Any] = {
+            "id": object_id, "kind": "unit", "type": op.type, "tag": op.tag, "x": op.x, "y": op.y,
+            "mode": spec.default_mode, "params": params, "options": options, "reactions": [],
+        }
+        if op.type == "ShearExposure":
+            unit_obj["setting_sources"] = {
+                **{key: "default" for key in params},
+                **{opt.key: "default" for opt in spec.options},
+                "model": "default",
+            }
+        objects[object_id] = unit_obj
     elif isinstance(op, AddStream):
         _unique_tag(document, op.tag)
         object_id = _new_id(document, "s", op.id)
@@ -439,6 +487,7 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
                     if stream["kind"] == "stream" and (stream.get(end) or {}).get("unit") == op.id:
                         stream[end] = None
             _drop_scan_scope(document, op.id)
+            group_ops.cleanup_groups_on_unit_delete(document, op.id)
     elif isinstance(op, Move):
         item = _object(document, op.id)
         item["x"], item["y"] = op.x, op.y
@@ -463,6 +512,7 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
         if occupant is not None and occupant["id"] != op.stream:
             raise DraftError("port_occupied", f"{unit['tag']} {ports[op.port]} is already connected to "
                              f"{occupant['tag']}", field="port")
+        group_ops.check_connect_boundary(document, stream, op.end, op.unit, op.port)
         stream[op.end] = {"unit": op.unit, "port": op.port}
         if op.end == "source":
             # A stream with a source is computed by DWSIM; a feed specification would not be materialized.
@@ -486,6 +536,26 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
                 unit[key] = True
             elif value is False:
                 unit.pop(key, None)
+    elif isinstance(op, SetQuantityLimits):
+        obj = document["objects"].get(op.object_id)
+        if obj is None:
+            raise DraftError("object_not_found", f"Object {op.object_id} was not found", field="object_id")
+        if obj.get("kind") not in {"unit", "stream"}:
+            raise DraftError("limits_unsupported", "Quantity limits are only supported on units and streams", field="object_id")
+        limits = dict(obj.get("limits") or {})
+        for qty, raw_limit in op.limits.items():
+            if raw_limit is None:
+                limits.pop(qty, None)
+            else:
+                try:
+                    validated = validate_quantity_limit(qty, raw_limit)
+                except QuantityLimitValidationError as exc:
+                    raise DraftError(exc.code, exc.message, field=qty) from exc
+                limits[qty] = validated.model_dump()
+        if limits:
+            obj["limits"] = limits
+        else:
+            obj.pop("limits", None)
     elif isinstance(op, SetStreamSpec):
         stream = _object(document, op.stream, "stream")
         material_input = any(getattr(op, key) is not None for key in STREAM_SPECS) or (
@@ -575,13 +645,24 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
         if unit["type"] == "PhotobioreactorT1":
             unit["params"] = normalize_t2_params(unit["params"])
         if op.unset:
-            bad = sorted({key for key in op.unset if key not in PBR_T2_OPTIONAL_KEYS})
-            if unit["type"] != "PhotobioreactorT1" or bad:
-                raise DraftError("unset_unsupported", "Only the optional photobioreactor optics v2 inputs "
-                                 f"{sorted(PBR_T2_OPTIONAL_KEYS)} can be unset" + (f"; not {bad}" if bad else ""),
-                                 field="unset")
-            for key in op.unset:
-                unit["params"].pop(key, None)
+            if unit["type"] == "ShearExposure":
+                bad = sorted({key for key in op.unset if key not in SHEAR_OPTIONAL_PARAM_KEYS})
+                if bad:
+                    raise DraftError("unset_unsupported",
+                                     f"Only optional ShearExposure inputs {sorted(SHEAR_OPTIONAL_PARAM_KEYS)} can be unset; not {bad}",
+                                     field="unset")
+                for key in op.unset:
+                    unit["params"].pop(key, None)
+                    if isinstance(unit.get("setting_sources"), dict):
+                        unit["setting_sources"].pop(key, None)
+            else:
+                bad = sorted({key for key in op.unset if key not in PBR_T2_OPTIONAL_KEYS})
+                if unit["type"] != "PhotobioreactorT1" or bad:
+                    raise DraftError("unset_unsupported", "Only the optional photobioreactor optics v2 inputs "
+                                     f"{sorted(PBR_T2_OPTIONAL_KEYS)} can be unset" + (f"; not {bad}" if bad else ""),
+                                     field="unset")
+                for key in op.unset:
+                    unit["params"].pop(key, None)
         if op.mode is not None:
             if op.mode not in spec.modes:
                 raise DraftError("mode_unsupported", f"{spec.label} mode {op.mode!r} is not supported; use one of "
@@ -625,6 +706,8 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
             if unit["type"] == "PhotobioreactorT1" and key in {"tube_count", "tubes_across", "layers"} and converted["si"] != int(converted["si"]):
                 raise DraftError("quantity_out_of_range", f"{param.label} must be a whole number", field=key)
             unit["params"][key] = converted
+            if unit["type"] == "ShearExposure":
+                unit.setdefault("setting_sources", {})[key] = setting_source
         if unit["type"] == "PhotobioreactorT1" and op.values and pbr_temperature_invalid(unit["params"]):
             raise DraftError("quantity_out_of_range",
                              "Mean culture temperature minus the diel amplitude must stay above 0 K",
@@ -637,6 +720,37 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
                         unit["params"].pop(t2_param.key, None)
                 else:
                     unit["options"]["optics_model"] = "t2"
+            elif unit["type"] == "ShearExposure":
+                option_specs = {opt.key: opt for opt in spec.options}
+                unit.setdefault("options", {})
+                unit.setdefault("setting_sources", {})
+                for key, raw_val in op.options.items():
+                    opt = option_specs.get(key)
+                    if opt is None:
+                        raise DraftError("option_unsupported", f"{spec.label} has no option {key!r}", field="options")
+                    if opt.kind == "boolean":
+                        if not isinstance(raw_val, bool):
+                            raise DraftError("option_invalid", f"{opt.label} must be a boolean", field=key)
+                        normalized_val: Any = raw_val
+                    elif opt.kind == "enum":
+                        if not isinstance(raw_val, str) or raw_val not in opt.choices:
+                            raise DraftError("option_invalid",
+                                             f"{opt.label} must be one of {list(opt.choices)}", field=key)
+                        normalized_val = raw_val
+                    else:  # string
+                        if raw_val is None:
+                            if not opt.nullable:
+                                raise DraftError("option_invalid", f"{opt.label} cannot be null", field=key)
+                            normalized_val = None
+                        elif isinstance(raw_val, str):
+                            trimmed = raw_val.strip()
+                            if not trimmed:
+                                raise DraftError("option_invalid", f"{opt.label} must be a non-empty string or null", field=key)
+                            normalized_val = trimmed
+                        else:
+                            raise DraftError("option_invalid", f"{opt.label} must be a string or null", field=key)
+                    unit["options"][key] = normalized_val
+                    unit["setting_sources"][key] = setting_source
             else:
                 raise DraftError("option_unsupported", f"{spec.label} does not expose these verified options", field="options")
         if op.reactions is not None:
@@ -646,12 +760,15 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
             unit["reactions"] = list(dict.fromkeys(op.reactions))
     elif isinstance(op, SetUnitModel):
         unit = _object(document, op.unit, "unit")
-        if unit["type"] != "PhotobioreactorT1":
-            raise DraftError("unit_model_unsupported", "Only Photobioreactor (T1) accepts a biological model card.", field="model")
+        if unit["type"] not in {"PhotobioreactorT1", "ShearExposure"}:
+            raise DraftError("unit_model_unsupported",
+                             "Only Photobioreactor (T1) and ShearExposure accept a biological model card.", field="model")
         if op.model is None:
             unit.pop("model", None)
         else:
             unit["model"] = op.model.model_dump(mode="json")
+        if unit["type"] == "ShearExposure":
+            unit.setdefault("setting_sources", {})["model"] = setting_source
     elif isinstance(op, SetUnitHydraulics):
         unit = _object(document, op.unit, "unit")
         if unit["type"] != "PhotobioreactorT1":
@@ -720,6 +837,14 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
             document["solver"] = copy.deepcopy(op.solver)
     elif isinstance(op, SetScanSettings):
         _set_scan_settings(document, op)
+    elif isinstance(op, GroupUnits):
+        group_ops.group_units(document, op)
+    elif isinstance(op, UngroupUnits):
+        group_ops.ungroup_units(document, op)
+    elif isinstance(op, ToggleGroupCollapsed):
+        group_ops.toggle_group_collapsed(document, op)
+    elif isinstance(op, DuplicateGroup):
+        group_ops.duplicate_group(document, op)
     else:  # pragma: no cover - the discriminated union is closed
         raise DraftError("op_unsupported", "Unsupported draft operation")
 
@@ -844,11 +969,12 @@ def _validate_dynamic_refs(document: dict[str, Any], kind: str, value: dict[str,
                 raise DraftError("dynamic_reference_not_found", f"Referenced tag {tag!r} was not found", field=field)
 
 
-def apply_ops(document: dict[str, Any], ops: list[Any], resolve: studio_unit.Resolver | None = None) -> dict[str, Any]:
+def apply_ops(document: dict[str, Any], ops: list[Any], resolve: studio_unit.Resolver | None = None,
+              *, setting_source: str = "user") -> dict[str, Any]:
     result = copy.deepcopy(document)
     for index, op in enumerate(ops):
         try:
-            apply_op(result, op, resolve)
+            apply_op(result, op, resolve, setting_source=setting_source)
         except DraftError as exc:
             exc.detail.setdefault("op_index", index)
             raise
@@ -1019,6 +1145,9 @@ def validate_document(document: dict[str, Any], workspace_id: str | None = None,
     _advice(document, add, _cycle_members(graph))
     findings.extend(culture_engine.culture_findings(document))
     findings.extend(pbr_validation.pbr_findings(document, workspace_id))
+    from app.modules.process_stack import shear_exposure
+
+    findings.extend(shear_exposure.document_validation_findings(document, workspace_id))
     return [*findings, *studio_findings]
 
 
@@ -1143,8 +1272,9 @@ def _digest(document: dict[str, Any]) -> str:
 
 def _content_projection(document: dict[str, Any]) -> dict[str, Any]:
     value = copy.deepcopy(document)
-    # Scan settings are assumptions of the read-only limiting scan (spec 473); they never make a run stale.
+    # Scan settings and visual group records never make a converged run stale (specs 473, 475).
     value.pop("scan_settings", None)
+    value.pop("groups", None)
     for key in ("schedules", "controllers", "scenarios"):
         value.setdefault(key, {})
     for item in value.get("objects", {}).values():
@@ -1256,7 +1386,12 @@ def patch(workspace_id: str, draft_id: str, expected_revision: str, ops: list[An
         if expected_revision != head["revision"]:
             raise DraftError("revision_conflict", "Expected revision is stale", 409, current_revision=head["revision"])
         current = load_revision(directory, head["revision"])
-        document = apply_ops(current["document"], ops, studio_unit.resolver(workspace_id))
+        document = apply_ops(
+            current["document"],
+            ops,
+            studio_unit.resolver(workspace_id),
+            setting_source=_setting_source_for(actor, provenance),
+        )
         _write_revision(directory, document, parent=head["revision"], actor=actor,
                         ops=[op.model_dump(mode="json") if isinstance(op, BaseModel) else op for op in ops],
                         provenance=provenance)
@@ -1399,7 +1534,10 @@ def _attempt(run: dict[str, Any] | None) -> dict[str, Any] | None:
             "outcome": _outcome(run)}
 
 
-LAYOUT_OPS = frozenset({"move", "set_route", "set_orientation"})
+LAYOUT_OPS = frozenset({
+    "move", "set_route", "set_orientation",
+    "group_units", "ungroup_units", "toggle_group_collapsed",
+})
 _PATH_TEXT = re.compile(r"(?<![\w.])(?:[A-Za-z]:\\|/)[^\s'\"]*[/\\][^\s'\"]*")
 
 
@@ -1526,6 +1664,9 @@ def registry_projection(workspace_id: str | None = None) -> dict[str, Any]:
                          "default": item.default, "classification": "input", "minimum": item.minimum_si,
                          "maximum": item.maximum_si, "group": item.group,
                          "exclusive_minimum": item.exclusive_minimum} for item in spec.params],
+             "options": [{"key": opt.key, "label": opt.label, "kind": opt.kind,
+                          "choices": list(opt.choices), "default": opt.default,
+                          "modes": list(opt.modes), "nullable": opt.nullable} for opt in spec.options],
              "reactions": spec.type in {"PFR", "CSTR"},
              "result_properties": capabilities["objects"].get(spec.dwsim_type, {}).get("result_properties", [])
              if spec.owner == "dwsim" else []}
@@ -1609,6 +1750,7 @@ def projection(workspace_id: str, draft_id: str) -> dict[str, Any]:
                       or proposal["state"] == "stale"],
         **({"pbr_feed_basis": feed_basis} if feed_basis else {}),
         **({"solver": copy.deepcopy(document["solver"])} if document.get("solver") is not None else {}),
+        **({"groups": copy.deepcopy(document["groups"])} if document.get("groups") else {}),
         **({"dynamic": dynamic} if (dynamic := dynamic_content(document)) else {}),
     }
 
@@ -1758,7 +1900,9 @@ def decide_proposal(workspace_id: str, draft_id: str, proposal_id: str, *, appro
         selected = [proposal["changes"][index] for index in indices]
         document = load_revision(directory, head["revision"])["document"]
         ops = _change_ops(document, selected)
-        updated = apply_ops(document, ops)
+        source_label = str(proposal.get("source") or "")
+        hint = "local_model" if source_label == "local_model" else "chat" if source_label.startswith("hermes") else "user"
+        updated = apply_ops(document, ops, setting_source=hint)
         record = _write_revision(directory, updated, parent=head["revision"],
                                  actor=f"hermes_proposal:{proposal_id}" if proposal["source"].startswith("hermes")
                                  else f"proposal:{proposal_id}",
@@ -1829,8 +1973,28 @@ def agent_view(workspace_id: str, draft_id: str | None) -> dict[str, Any]:
             solved_doc = load_revision(draft_dir(workspace_id, view["draft_id"]), solved_run["draft_revision"])["document"]
         except DraftError:
             solved_doc = None
+    id_to_tag = {item["id"]: item["tag"] for item in view["objects"]}
+    groups_summary = {
+        gid: {
+            "id": gid,
+            "name": grp["name"],
+            "members": [id_to_tag.get(uid, uid) for uid in grp["members"]],
+            "entry": {
+                "unit": id_to_tag.get(grp["entry"]["unit"], grp["entry"]["unit"]),
+                "port": grp["entry"]["port"],
+                "kind": grp["entry"]["kind"],
+            },
+            "exit": {
+                "unit": id_to_tag.get(grp["exit"]["unit"], grp["exit"]["unit"]),
+                "port": grp["exit"]["port"],
+                "kind": grp["exit"]["kind"],
+            },
+            "collapsed": bool(grp.get("collapsed", False)),
+        }
+        for gid, grp in (view.get("groups") or {}).items()
+    }
     return {"draft_id": view["draft_id"], "revision": view["revision"], "compounds": view["compounds"],
-            "property_package": view["property_package"], "objects": objects,
+            "property_package": view["property_package"], "objects": objects, "groups": groups_summary,
             "guidance": ("blockers stop Run; warnings mean DWSIM can run but the result may lack physical "
                          "meaning; dwsim lists what DWSIM itself reported on the last attempt"),
             "blockers": blockers[:20], "warnings": warnings[:20],
@@ -2031,6 +2195,7 @@ def run_results(workspace_id: str, draft_id: str, run_id: str) -> dict[str, Any]
     directory = draft_dir(workspace_id, draft_id)
     run = get_run(workspace_id, draft_id, run_id)
     document = load_revision(directory, run["draft_revision"])["document"]
-    view = {**results_view.build(run, document), "profiles": segment_profiles.build_segment_profiles(run, document)}
+    view = {**results_view.build(run, document, workspace_id=workspace_id),
+            "profiles": segment_profiles.build_segment_profiles(run, document)}
     studio = studio_unit.run_provenance(run, document, workspace_id)
     return {**view, "studio_units": studio} if studio else view

@@ -7,6 +7,8 @@ import ProcessProposals from "../components/process/ProcessProposals";
 import { publishProcessSurface } from "../app/workspaceActionSurface";
 import BiologyModelLibrary from "../components/process/BiologyModelLibrary";
 import PbrInspector from "../components/process/PbrInspector";
+import ShearExposureInspector from "../components/process/ShearExposureInspector";
+import QuantityLimitsEditor from "../components/process/QuantityLimitsEditor";
 import StudioUnitInspector, { StudioProvenance } from "../components/process/StudioUnitInspector";
 import { addStudioUnitOp, isStudioUnit, paletteSpec, placedSpec, portLabels } from "../components/process/studioUnitLogic";
 import { svgDataUri } from "../components/studio/unitLogic";
@@ -22,6 +24,7 @@ import { RunComparisonPanel, SettingsDiff, SolverConsole } from "../components/p
 import { ObjectResults, OutcomeDetails, ResultsWorkspace, RunStateIndicator, runState } from "../components/process/RunResults";
 import { resultsLayout, streamLabel } from "../components/process/resultsLayout";
 import { DofPanel } from "../components/process/DofPanel";
+import { GroupDuplicatePanel } from "../components/process/GroupDuplicatePanel";
 import { LimitingScanPanel } from "../components/process/LimitingScanPanel";
 import { useFlowsheetViewport, ZOOM_MAX, ZOOM_MIN } from "../components/process/useFlowsheetViewport";
 import { ContextMenu, MenuButton, useContextMenu } from "../components/ui/ContextMenu";
@@ -202,7 +205,7 @@ const boolOptions: RegistryOption[] = [{ value: true, label: "Yes" }, { value: f
 const REACTOR_TABS = ["Setup", "Kinetics", "Results"] as const;
 const TAG_PREFIX: Record<string, string> = {
   Heater: "H", Cooler: "C", Pump: "P", Valve: "V", Mixer: "M", Flash: "F", Splitter: "SP",
-  HeatExchanger: "HX", Recycle: "R", PFR: "PFR", CSTR: "CSTR", DistillationColumn: "T", PhotobioreactorT1: "PBR",
+  HeatExchanger: "HX", Recycle: "R", PFR: "PFR", CSTR: "CSTR", DistillationColumn: "T", PhotobioreactorT1: "PBR", ShearExposure: "SE",
 };
 
 function nextTag(objects: DraftObject[], prefix: string) {
@@ -247,6 +250,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   const [biologyOpen, setBiologyOpen] = useState(false);
   const [dofOpen, setDofOpen] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
+  const [groupsOpen, setGroupsOpen] = useState(false);
   const [registry, setRegistry] = useState<DraftRegistry | null>(null);
   const [drafts, setDrafts] = useState<DraftSummary[]>([]);
   const [draft, setDraft] = useState<DraftProjection | null>(null);
@@ -423,28 +427,40 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   }, [setupOpen]);
 
   const apply = useCallback(
-    (ops: DraftOp[]) => {
-      if (!draft) return Promise.resolve();
+    (ops: DraftOp[], options?: { rethrow?: boolean }) => {
+      if (!draft) return Promise.resolve(false);
       const draftId = draft.draft_id;
-      queue.current = queue.current.then(async () => {
+      let failureMessage: string | null = null;
+      const next = queue.current.then(async () => {
         try {
           accept(await patchDraft(workspaceId, draftId, revisionRef.current, ops));
           setNotice(null);
           return true;
         } catch (cause) {
+          const message = cause instanceof DraftApiError && cause.status === 409
+            ? "The draft changed elsewhere. It was reloaded; re-apply your edit."
+            : errorText(cause);
+          failureMessage = message;
           if (cause instanceof DraftApiError && cause.status === 409) {
             await loadDraft(draftId);
-            setNotice({ tone: "danger", text: "The draft changed elsewhere. It was reloaded; re-apply your edit." });
-          } else {
-            setNotice({ tone: "danger", text: errorText(cause) });
           }
+          setNotice({ tone: "danger", text: message });
           return false;
         } finally {
           setOverrides({});
           setRouteOverrides({});
         }
       });
-      return queue.current;
+      queue.current = next;
+      if (options?.rethrow) {
+        return next.then((ok) => {
+          if (!ok) {
+            throw new Error(failureMessage ?? "Failed to update draft");
+          }
+          return true;
+        });
+      }
+      return next;
     },
     [accept, draft, loadDraft, workspaceId],
   );
@@ -573,12 +589,46 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     const y = u.y + portY(count, port) * (unit.flip_y ? -1 : 1);
     return { at: { x: u.x + (side === "right" ? 1 : -1) * unitWidth(unit) / 2, y }, side };
   };
+  const GROUP_W = 136;
+  const GROUP_H = 54;
+  const groups = draft?.groups ?? {};
+  const groupLayouts = Object.values(groups).map((grp) => {
+    const members = grp.members.map((id) => byId.get(id)).filter((u): u is DraftObject => Boolean(u));
+    const xs = members.map((u) => position(u).x);
+    const ys = members.map((u) => position(u).y);
+    const minX = xs.length ? Math.min(...xs) - UNIT_W / 2 - 14 : 0;
+    const maxX = xs.length ? Math.max(...xs) + UNIT_W / 2 + 14 : GROUP_W;
+    const minY = ys.length ? Math.min(...ys) - UNIT_H / 2 - 18 : 0;
+    const maxY = ys.length ? Math.max(...ys) + UNIT_H / 2 + 14 : GROUP_H;
+    const cx = xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : 0;
+    const cy = ys.length ? Math.round(ys.reduce((a, b) => a + b, 0) / ys.length) : 0;
+    return { grp, minX, maxX, minY, maxY, cx, cy };
+  });
+  const collapsedByMember = new Map<string, { grp: (typeof groupLayouts)[number]["grp"]; cx: number; cy: number }>();
+  for (const layout of groupLayouts) {
+    if (layout.grp.collapsed) {
+      for (const uid of layout.grp.members) {
+        collapsedByMember.set(uid, { grp: layout.grp, cx: layout.cx, cy: layout.cy });
+      }
+    }
+  }
+  const isHiddenInternalStream = (stream: DraftObject) => {
+    const srcGroup = stream.source ? collapsedByMember.get(stream.source.unit)?.grp.id : undefined;
+    const tgtGroup = stream.target ? collapsedByMember.get(stream.target.unit)?.grp.id : undefined;
+    return Boolean(srcGroup && tgtGroup && srcGroup === tgtGroup);
+  };
+
   // Orthogonal polyline from the source port (or feed marker) to the target port (or product marker).
   const streamRoute = (stream: DraftObject): Point[] | null => {
-    if (stream.kind !== "stream" || (!stream.source && !stream.target)) return null;
+    if (stream.kind !== "stream" || (!stream.source && !stream.target) || isHiddenInternalStream(stream)) return null;
     const at = position(stream);
     const endAnchor = (end: "source" | "target"): Anchor => {
       const endpoint = stream[end];
+      const collapsed = endpoint ? collapsedByMember.get(endpoint.unit) : undefined;
+      if (collapsed) {
+        const side = end === "source" ? "right" : "left";
+        return { at: { x: collapsed.cx + (side === "right" ? GROUP_W / 2 : -GROUP_W / 2), y: collapsed.cy }, side };
+      }
       const unit = endpoint ? byId.get(endpoint.unit) : undefined;
       if (endpoint && unit) return portAnchor(unit, end, endpoint.port, isEnergy(stream));
       return end === "source" ? { at: { x: at.x + STREAM_R, y: at.y }, side: "right" } : { at: { x: at.x - STREAM_R, y: at.y }, side: "left" };
@@ -913,6 +963,8 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
       findings.length ? "has-findings" : "",
       proposalTargets.has(item.id) ? "is-proposal-target" : "",
     ].join(" ");
+    if (item.kind === "unit" && collapsedByMember.has(item.id)) return null;
+    if (item.kind === "stream" && isHiddenInternalStream(item)) return null;
     if (item.kind === "unit") {
       const point = position(item);
       const spec = specOf(item);
@@ -1248,6 +1300,9 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     if (!spec) return <p>Unsupported unit type.</p>;
     if (isStudioUnit(unit)) return <StudioUnitInspector key={`${unit.id}:${draft.revision}`} unit={unit} objects={objects} status={draft.studio_units?.[unit.id]}
       provenance={resultsView?.studio_units?.[unit.tag]} failure={unitFailure(unit.tag)} resultsState={results.state} apply={apply} navigate={navigate}
+      showError={(message) => setNotice({ tone: "danger", text: message })} />;
+    if (unit.type === "ShearExposure") return <ShearExposureInspector workspaceId={workspaceId} unit={unit} spec={spec} registry={registry}
+      steadyResult={resultsView?.shear_exposure?.[unit.tag]} apply={apply} libraryOpen={biologyOpen} openLibrary={() => setBiologyOpen(true)}
       showError={(message) => setNotice({ tone: "danger", text: message })} />;
     if (unit.type === "PhotobioreactorT1") return <PbrInspector workspaceId={workspaceId} draftId={draft.draft_id} revision={draft.revision} unit={unit} spec={spec} registry={registry}
       result={solvedRun?.units?.[unit.tag]} results={results} lastRun={lastRun} failure={unitFailure(unit.tag)} feedBasis={draft.pbr_feed_basis?.[unit.tag]}
@@ -1596,6 +1651,9 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               ? "Running mixed solve (DWSIM + Jarvis)…" : "Running…"
             : "Run"}
         </button>
+        <span className="overnight-sleep-warning" role="note" data-testid="host-sleep-warning">
+          Se il computer entra in sospensione o il backend si arresta, il solve si interrompe senza ripresa automatica (Attività → Rapporti).
+        </span>
         <button type="button" className="draft-console-link" aria-controls="process-solver-console" aria-expanded={consoleFloating}
           onClick={() => { setConsoleFloating(true); window.requestAnimationFrame(() => showSolverConsole(true)); }}>
           {solve?.state === "running" || solve?.state === "stopping" ? "Live solver console" : "Solver console"}
@@ -1627,7 +1685,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
       </div>
       {biologyOpen && <BiologyModelLibrary workspaceId={workspaceId} onClose={() => setBiologyOpen(false)} />}
       {notice && <p className={`draft-notice draft-notice--${notice.tone}`} role="alert">{notice.text}</p>}
-      <div className={`draft-body${selected ? " draft-body--inspector" : ""}${selected && (selected.type === "PhotobioreactorT1" || selected.type === "PFR" || selected.type === "CSTR") ? " draft-body--wide-inspector" : ""}`}>
+      <div className={`draft-body${selected ? " draft-body--inspector" : ""}${selected && (selected.type === "PhotobioreactorT1" || selected.type === "ShearExposure" || selected.type === "PFR" || selected.type === "CSTR") ? " draft-body--wide-inspector" : ""}`}>
         <aside className="draft-palette" aria-label="Palette">
           <h3>Add</h3>
           <button type="button" onClick={() => addStream("material")}>Material stream</button>
@@ -1691,8 +1749,39 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
                 <path d="M 0 0 L 10 5 L 0 10 z" />
               </marker>
             </defs>
+            {groupLayouts.filter((l) => !l.grp.collapsed).map((l) => (
+              <g key={`group-frame-${l.grp.id}`} className="draft-group-frame" data-testid={`group-frame-${l.grp.name}`}>
+                <rect x={l.minX} y={l.minY} width={l.maxX - l.minX} height={l.maxY - l.minY} rx={8} fill="none" stroke="currentColor" strokeDasharray="4 3" opacity={0.45} />
+                <text x={l.minX + 6} y={l.minY + 12} className="draft-node__type">{l.grp.name}</text>
+              </g>
+            ))}
             {renderEdges()}
             {objects.map(renderObject)}
+            {groupLayouts.filter((l) => l.grp.collapsed).map((l) => (
+              <g key={`group-node-${l.grp.id}`} className="draft-node draft-node--group is-collapsed" data-testid={`group-node-${l.grp.name}`}>
+                <rect x={l.cx - GROUP_W / 2} y={l.cy - GROUP_H / 2} width={GROUP_W} height={GROUP_H} rx={8} />
+                <text x={l.cx} y={l.cy - 6} textAnchor="middle" className="draft-node__tag">{l.grp.name}</text>
+                <text x={l.cx} y={l.cy + 10} textAnchor="middle" className="draft-node__type">{l.grp.members.length} units (collapsed)</text>
+                <rect className="draft-port" data-port="group-entry" x={l.cx - GROUP_W / 2 - 2} y={l.cy - 3} width={4} height={6} />
+                <rect className="draft-port" data-port="group-exit" x={l.cx + GROUP_W / 2 - 2} y={l.cy - 3} width={4} height={6} />
+                <g
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Expand ${l.grp.name}`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => void apply([{ op: "toggle_group_collapsed", group_id: l.grp.id, collapsed: false }])}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void apply([{ op: "toggle_group_collapsed", group_id: l.grp.id, collapsed: false }]);
+                    }
+                  }}
+                >
+                  <text x={l.cx} y={l.cy + 22} textAnchor="middle" className="draft-owner-badge">Expand</text>
+                </g>
+              </g>
+            ))}
           </svg>
           <div className="draft-viewport-controls" role="toolbar" aria-label="Flowsheet view">
             <button type="button" aria-label="Zoom out" disabled={viewport.zoom <= ZOOM_MIN + 1e-9} onClick={viewport.zoomOut}>−</button>
@@ -1731,6 +1820,17 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               kind={selected.kind === "stream" ? "stream" : "unit"} tag={selected.tag}
               stale={resultsView != null && resultsView.run_id === results.run_id && results.state === "stale"} onSelectTag={selectTag} />}
             {selected.kind === "stream" ? renderStreamInspector(selected) : renderUnitInspector(selected)}
+            <QuantityLimitsEditor
+              key={selected.id}
+              object={selected}
+              disabled={Boolean(busy)}
+              onSaveLimit={async (objectId, quantity, limit) => {
+                await apply([{ op: "set_quantity_limits", object_id: objectId, limits: { [quantity]: limit } }], { rethrow: true });
+              }}
+              onDeleteLimit={async (objectId, quantity) => {
+                await apply([{ op: "set_quantity_limits", object_id: objectId, limits: { [quantity]: null } }], { rethrow: true });
+              }}
+            />
           </aside>
         ) : null}
       </div>
@@ -1768,7 +1868,24 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           >
             Vincoli
           </button>
+          <button
+            type="button"
+            className="draft-dof-toggle"
+            aria-expanded={groupsOpen}
+            onClick={() => setGroupsOpen((open) => !open)}
+          >
+            Groups &amp; Duplicate
+          </button>
         </div>
+        {groupsOpen && (
+          <GroupDuplicatePanel
+            key={draft.draft_id}
+            objects={objects}
+            groups={groups}
+            registry={registry}
+            onApply={apply}
+          />
+        )}
         {dofOpen && (
           <DofPanel
             workspaceId={workspaceId}

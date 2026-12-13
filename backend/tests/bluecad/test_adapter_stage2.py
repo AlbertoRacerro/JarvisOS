@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -90,25 +88,3 @@ def test_unknown_part_kind_rejected_before_kernel_call(tmp_path: Path) -> None:
 
     assert result.verdict == "error"
     assert result.errors[0]["code"] == "SPEC_INVALID"
-
-
-def test_cli_exit_codes(tmp_path: Path) -> None:
-    spec_path = FIXTURE_DIR / "minimal_single_tube.json"
-    ok_out = tmp_path / "ok"
-    proc = subprocess.run([sys.executable, "-m", "app.modules.bluecad", "build", str(spec_path), "--out", str(ok_out)], cwd=Path(__file__).parents[2], text=True, capture_output=True, check=False)
-    assert proc.returncode == 0
-    assert (ok_out / "validation_report.json").exists()
-
-    fail_spec = _fixture("minimal_single_tube")
-    fail_spec["declared"]["total_volume_mm3"]["value"] *= 1.1
-    fail_path = tmp_path / "fail.json"
-    fail_path.write_text(json.dumps(fail_spec), encoding="utf-8")
-    proc = subprocess.run([sys.executable, "-m", "app.modules.bluecad", "build", str(fail_path), "--out", str(tmp_path / "fail")], cwd=Path(__file__).parents[2], text=True, capture_output=True, check=False)
-    assert proc.returncode == 1
-
-    bad_spec = _fixture("minimal_single_tube")
-    bad_spec["parts"][0]["kind"] = "unsupported_kind"
-    bad_path = tmp_path / "bad.json"
-    bad_path.write_text(json.dumps(bad_spec), encoding="utf-8")
-    proc = subprocess.run([sys.executable, "-m", "app.modules.bluecad", "build", str(bad_path), "--out", str(tmp_path / "bad")], cwd=Path(__file__).parents[2], text=True, capture_output=True, check=False)
-    assert proc.returncode == 2

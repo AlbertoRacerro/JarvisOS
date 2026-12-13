@@ -28,10 +28,12 @@ from app.modules.process_stack.draft_models import (
     Disconnect,
     DraftOp,
     DraftQuantity,
+    GroupPort,
     KineticReaction,
     Move,
     Rename,
     SetOrientation,
+    SetQuantityLimits,
     SetReactorReaction,
     SetStreamCulture,
     SetStreamSpec,
@@ -41,18 +43,24 @@ from app.modules.process_stack.draft_models import (
     spec_for,
 )
 from app.modules.process_stack.draft_models import Connect as DraftConnect
+from app.modules.process_stack.draft_models import DuplicateGroup as DraftDuplicateGroup
+from app.modules.process_stack.draft_models import GroupUnits as DraftGroupUnits
 from app.modules.process_stack.draft_models import (
     SetUnitHydraulics as DraftSetUnitHydraulics,
 )
 from app.modules.process_stack.draft_models import (
     SetUnitModel as DraftSetUnitModel,
 )
+from app.modules.process_stack.draft_models import UngroupUnits as DraftUngroupUnits
 from app.modules.workspace_actions.models import (
     ActionOrigin,
     ActionOutcome,
     ActionRequest,
     BluecadAction,
     ChangeLine,
+    DecisionRecordAction,
+    DevelopmentRecordAction,
+    FetchEnvironmentProfile,
     ProcessAction,
     Quantity,
     SetCfdStudyTemplate,
@@ -300,12 +308,28 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
                 factor = float(canonical_unit.get("params", {}).get("concentration_factor", {}).get("si", 0))
                 selected_info.append(f"SpecifiedSeparator biomass recovery {recovery:g}%; concentration factor {factor:g}; "
                                      f"derived concentrate carrier split {recovery / factor if factor else 0:g}%.")
+            if canonical_unit["type"] == "ShearExposure":
+                opts = canonical_unit.get("options") or {}
+                srcs = canonical_unit.get("setting_sources") or {}
+                selected_info.append(
+                    f"ShearExposure options: source_kind={opts.get('source_kind')}, "
+                    f"geometry_family={opts.get('geometry_family')}, "
+                    f"has_inserts={opts.get('has_inserts')}, "
+                    f"returns_to_culture={opts.get('returns_to_culture')}; "
+                    f"sources={json.dumps(srcs, sort_keys=True)}."
+                )
         if selected_stream and selected_stream.get("culture") is not None:
             fields = "; ".join(
                 f"{name} {value['value']} {value['unit']}"
                 for name, value in sorted(selected_stream["culture"].items())
             )
             selected_info.append(f"Selected feed culture values: {fields}.")
+        if document.get("groups"):
+            group_parts = [
+                f"{grp['name']} ({len(grp['members'])} units, {'collapsed' if grp.get('collapsed') else 'expanded'})"
+                for grp in document["groups"].values()
+            ]
+            selected_info.append(f"Groups: {'; '.join(group_parts)}.")
         selected_context = ("\n".join(selected_info) + "\n") if selected_info else ""
         pbr_units = [item for item in objects if item["kind"] == "unit"
                      and spec_for(item).culture_rule == "pbr"]
@@ -330,11 +354,43 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             last_run = None
         pbr_rows = _pbr_brief_rows(workspace_id, pbr_units, last_run)
         reaction_rows = _reaction_brief_rows(document, last_run)
+        limit_checks: list[dict[str, Any]] = []
+        run_result: dict[str, Any] | None = None
+        if (
+            projection["results"]["state"] == "current"
+            and last_run is not None
+            and last_run.get("action") == "run"
+            and last_run.get("status") == "completed"
+        ):
+            run_result = draft.run_results(workspace_id, draft_id, last_run["run_id"])
+            if (run_result.get("outcome") or {}).get("results_available") == "converged":
+                limit_checks = run_result.get("limit_checks") or []
+        shear_rows = _shear_brief_rows(workspace_id, draft_id, document, run_result)
+        if shear_rows:
+            selected_info.extend(shear_rows)
+            selected_context = ("\n".join(selected_info) + "\n") if selected_info else ""
+        limit_summary = ""
+        if limit_checks:
+            from app.modules.process_stack.quantity_limits import summarize_limit_checks
+
+            counts = summarize_limit_checks(limit_checks)
+            exceeded_labels = [
+                f"{item.get('object_tag')}:{item.get('quantity')}"
+                for item in limit_checks
+                if item.get("verdict") == "exceeded"
+            ][:3]
+            exceeded_detail = f" ({', '.join(exceeded_labels)})" if exceeded_labels else ""
+            limit_summary = (
+                f"Quantity limits: {counts['exceeded']} exceeded{exceeded_detail}, "
+                f"{counts['within']} within, {counts['missing']} missing, "
+                f"{counts['not_evaluated']} not_evaluated.\n"
+            )
         # Variable parts first; the fixed vocabulary tail is never cut, so the brief shrinks its lists to fit.
         tail = (
             "Action JSON examples (submit one or more objects in actions): "
             f'{{"op":"set_value","target":"{stream_tag}","property":"pressure","value":{{"value":2,"unit":"bar"}}}}; '
             f'{{"op":"set_unit_model","unit":"{unit_tag}","card":"model card name or id"}}; '
+            f'{{"op":"set_unit_options","unit":"{unit_tag}","options":{{"source_kind":"cfd_pipe_run","returns_to_culture":true}}}}; '
             f'{{"op":"set_unit_hydraulics","unit":"{unit_tag}","reduced_model":"studio version id or null for the literature correlation"}}; '
             f'{{"op":"set_cfd_study_template","unit":"{unit_tag}","regime":"turbulent_rans","inlet":{{"mean_velocity_m_s":0.3}},'
             '"turbulence_model":"kOmegaSST","wall_treatment":"low_re_resolved","mesh_level":1}; '
@@ -351,7 +407,10 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             f'{{"op":"mirror","target":"{unit_tag}","axis":"horizontal"}}; '
             f'{{"op":"move","target":"{unit_tag}","dx":20,"dy":0}}; '
             f'{{"op":"rename","target":"{unit_tag}","new_tag":"{next_unit_tag}"}}; '
-            f'{{"op":"delete","target":"{unit_tag}"}}. '
+            f'{{"op":"delete","target":"{unit_tag}"}}; '
+            f'{{"op":"group_units","name":"Train","members":["{unit_tag}"],"entry_unit":"{unit_tag}","exit_unit":"{unit_tag}"}}; '
+            '{"op":"ungroup_units","group":"Train"}; '
+            '{"op":"duplicate_group","target":"Train","mode":"parallel","copies":2}. '
             f'Example: {{"op":"set_value","target":"{unit_tag}","property":"concentration_factor",'
             '"value":{"value":20,"unit":"dimensionless"}}. '
             "A Photobioreactor (T1) needs a pinned model card (set_unit_model, confirm tier); the agent never edits or "
@@ -371,9 +430,9 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
                     f"Results: {projection['results']['state']}\n"),
             objects=objects, document=document, selected_line=f"Selected: {selected_names or 'none'}\n",
             pbr_rows=pbr_rows, reaction_rows=reaction_rows, run_summary=run_summary,
-            selected_context=selected_context, tail=tail)
+            selected_context=selected_context, limit_summary=limit_summary, tail=tail)
         bounded_text = text
-        actions = ["set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete"]
+        actions = ["set_value", "set_unit_model", "set_unit_options", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete", "group_units", "ungroup_units", "duplicate_group", "set_quantity_limits"]
         limits = [f"One typed reaction per reactor; {kinetics_explanation()}", "DWSIM Run is operator-only"]
         payload = {
             "surface": "process",
@@ -387,6 +446,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             "text": bounded_text,
             "actions": actions,
             "limits": limits,
+            "limit_checks": limit_checks,
         }
         return SurfaceBrief(
             surface="process",
@@ -399,6 +459,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             text=bounded_text,
             actions=actions,
             limits=limits,
+            limit_checks=limit_checks,
             digest=_digest(payload),
         )
 
@@ -596,6 +657,55 @@ def _pbr_brief_rows(workspace_id: str, pbr_units: list[dict], last_run: dict | N
     return rows
 
 
+def _shear_brief_rows(
+    workspace_id: str,
+    draft_id: str,
+    document: dict[str, Any],
+    run_result: dict[str, Any] | None,
+) -> list[str]:
+    shear_units = [
+        item for item in document.get("objects", {}).values()
+        if item.get("kind") == "unit" and item.get("type") == "ShearExposure"
+    ]
+    if not shear_units:
+        return []
+    rows: list[str] = []
+    steady_map = (run_result or {}).get("shear_exposure") or {}
+    for tag, res in sorted(steady_map.items())[:4]:
+        tau = res.get("shear_stress_pa")
+        surv = res.get("surviving_fraction")
+        rows.append(
+            f"Steady shear {tag}: {res.get('status')} ({res.get('source_kind')})"
+            + (f", tau={tau:.4g} Pa" if isinstance(tau, (int, float)) else "")
+            + (f", survival={surv:.4g}" if isinstance(surv, (int, float)) else "")
+            + (", harvest-only" if res.get("returns_to_culture") is False else "")
+            + (f" [{res.get('refusal_code')}]" if res.get("refusal_code") else "")
+            + "."
+        )
+    try:
+        from app.modules.process_stack import dynamic_jobs
+
+        for job in dynamic_jobs.list_jobs(workspace_id, draft_id, limit=5):
+            if job.get("status") != "succeeded":
+                continue
+            dyn = dynamic_jobs.read_shear_exposure(workspace_id, draft_id, job["job_id"])
+            if dyn.get("status") == "ok":
+                comb = (dyn.get("summary") or {}).get("combined_culture_surviving_fraction")
+                unit_bits = [
+                    f"{t}:{u.get('status')}"
+                    + (f"({u['shear_stress_pa']:.4g} Pa)" if isinstance(u.get("shear_stress_pa"), (int, float)) else "")
+                    for t, u in sorted((dyn.get("units") or {}).items())[:4]
+                ]
+                rows.append(
+                    f"Dynamic shear ({job['job_id'][:8]}): combined_culture_surviving_fraction={comb}, "
+                    + "; ".join(unit_bits) + "."
+                )
+            break
+    except Exception:  # noqa: BLE001 - brief stays readable if dynamic jobs are unreadable
+        pass
+    return rows
+
+
 _BRANCH_MEANING = {
     "washout": " Washout: Λ < D, so growth cannot outrun dilution and the biomass leaves the tube; a longer HRT "
                "(lower flow or more volume) or more light would raise Λ relative to D.",
@@ -622,20 +732,26 @@ def _reaction_brief_rows(document: dict, last_run: dict | None) -> list[str]:
 
 def _fit_process_brief(*, header: str, objects: list[dict], document: dict, selected_line: str,
                        pbr_rows: list[str], reaction_rows: list[str], run_summary: str,
-                       selected_context: str, tail: str) -> str:
+                       selected_context: str, tail: str, limit_summary: str = "") -> str:
     """Assemble the Process brief within the model-facing cap; the vocabulary tail is never truncated."""
-    def build(limit: int, compact: bool, rows: list[str], reactions: list[str]) -> str:
+    def build(limit: int, compact: bool, rows: list[str], reactions: list[str], limits_line: str) -> str:
         return (f"{header}Objects ({len(objects)}): {_compact_objects(objects, document, limit)}\n{selected_line}"
                 f"Unit owners: {_owner_rows(objects, compact=compact)}\n"
                 f"{chr(10).join(rows) + chr(10) if rows else ''}"
                 f"{chr(10).join(reactions) + chr(10) if reactions else ''}"
+                f"{limits_line}"
                 f"{run_summary}\n{selected_context}{tail}")
 
     text = ""
-    for limit, compact, count, reaction_count in ((35, False, 6, 12), (35, True, 6, 12),
-                                                   (20, True, 6, 8), (10, True, 4, 5),
-                                                   (5, True, 2, 2), (0, True, 1, 0)):
-        text = build(limit, compact, pbr_rows[:count], reaction_rows[:reaction_count])
+    for limit, compact, count, reaction_count, include_limits in (
+        (35, False, 6, 12, True),
+        (35, True, 6, 12, True),
+        (20, True, 6, 8, True),
+        (10, True, 4, 5, True),
+        (5, True, 2, 2, True),
+        (0, True, 1, 0, False),
+    ):
+        text = build(limit, compact, pbr_rows[:count], reaction_rows[:reaction_count], limit_summary if include_limits else "")
         if len(text) <= BRIEF_TEXT_LIMIT:
             return text
     return text[:BRIEF_TEXT_LIMIT]
@@ -663,6 +779,7 @@ def _process_object_brief(item: dict) -> dict:
             "tag": item["tag"],
             "properties": properties,
             "culture": item.get("spec", {}).get("culture"),
+            "limits": dict(item.get("limits") or {}),
         }
     unit_spec = spec_for(item)
     properties = {
@@ -670,7 +787,7 @@ def _process_object_brief(item: dict) -> dict:
         for param in unit_spec.params_for(item.get("mode"))
     }
     declaration = spec_for(item)
-    return {
+    brief: dict[str, Any] = {
         "kind": item["kind"],
         "type": item["type"],
         "id": item["id"],
@@ -679,7 +796,15 @@ def _process_object_brief(item: dict) -> dict:
         "culture_rule": declaration.culture_rule,
         "mode": item.get("mode"),
         "properties": properties,
+        "limits": dict(item.get("limits") or {}),
     }
+    if item.get("options") or declaration.options:
+        brief["options"] = dict(item.get("options") or {})
+    if item.get("model") is not None or item["type"] in {"PhotobioreactorT1", "ShearExposure"}:
+        brief["model"] = item.get("model")
+    if item.get("setting_sources") or item["type"] == "ShearExposure":
+        brief["setting_sources"] = dict(item.get("setting_sources") or {})
+    return brief
 
 
 def _property_brief(current: dict | None, kind: str) -> dict:
@@ -753,11 +878,13 @@ def _store(
     request: ActionRequest,
     origin: ActionOrigin,
     connection: sqlite3.Connection | None = None,
+    *,
+    undo_snapshot: dict[str, Any] | None = None,
 ) -> ActionOutcome:
     now = outcome.updated_at
     sql = """INSERT INTO workspace_actions
-            (id,workspace_id,surface,state,tier,origin_json,thread_id,interaction_id,relay_run_id,request_json,request_digest,outcome_json,created_at,updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+            (id,workspace_id,surface,state,tier,origin_json,thread_id,interaction_id,relay_run_id,request_json,request_digest,outcome_json,undo_snapshot_json,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
     params = (
         outcome.action_id,
         outcome.workspace_id,
@@ -771,6 +898,7 @@ def _store(
         _canonical(request.model_dump(mode="json")),
         outcome.request_digest,
         outcome.model_dump_json(),
+        _canonical(undo_snapshot) if undo_snapshot is not None else None,
         outcome.created_at,
         now,
     )
@@ -831,6 +959,8 @@ def _action_summary(request: ActionRequest, changes: list[ChangeLine]) -> str:
             line = next((item for item in changes if item.label == f"{action.unit} biological model card"), None)
             summaries.append(f"Pin model card {line.after} on {action.unit}" if line and line.after
                              else f"Pin a model card on {action.unit}")
+        elif action.op == "set_unit_options":
+            summaries.append(f"Set options on {action.unit}")
         elif action.op == "set_unit_hydraulics":
             summaries.append(f"Pin CFD reduced model {action.reduced_model} on {action.unit}" if action.reduced_model
                              else f"Return {action.unit} to the literature correlation")
@@ -838,6 +968,8 @@ def _action_summary(request: ActionRequest, changes: list[ChangeLine]) -> str:
             summaries.append(f"Set CFD {action.regime} study template on {action.unit}")
         elif action.op == "set_reaction":
             summaries.append(f"Set reaction {action.reaction_id} on {action.unit}")
+        elif action.op == "set_quantity_limits":
+            summaries.append(f"Set quantity limits on {action.target}")
         elif action.op == "add_unit":
             tag = action.tag
             if tag is None:
@@ -1124,13 +1256,18 @@ def _submit_versions(workspace_id: str, request: ActionRequest, origin: ActionOr
             )
             changed_rev = (current_pref is None) or (saved.revision != current_pref.revision)
             outcome.result_revision = str(saved.revision)
-            outcome.undo_available = changed_rev and (actual_base != "none")
+            outcome.undo_available = changed_rev
             outcome.summary = (
                 f"Pesi KPI aggiornati (rev {saved.revision}): {saved.change_summary}"
                 if changed_rev
                 else f"Pesi KPI invariati (rev {saved.revision})"
             )
-            _store(outcome, request, origin, connection=connection)
+            snapshot = (
+                {"kind": "kpi_preferences", "base_revision": actual_base, "result_revision": str(saved.revision)}
+                if changed_rev
+                else None
+            )
+            _store(outcome, request, origin, connection=connection, undo_snapshot=snapshot)
             connection.commit()
             return outcome
         except kpi_preferences.KpiPreferenceStaleError as exc:
@@ -1211,13 +1348,18 @@ def _apply_versions(workspace_id: str, outcome: ActionOutcome, request: ActionRe
             changed_rev = (current_pref is None) or (saved.revision != current_pref.revision)
             outcome.state = "applied"
             outcome.result_revision = str(saved.revision)
-            outcome.undo_available = changed_rev and (actual_base != "none")
+            outcome.undo_available = changed_rev
             outcome.summary = (
                 f"Pesi KPI aggiornati (rev {saved.revision}): {saved.change_summary}"
                 if changed_rev
                 else f"Pesi KPI invariati (rev {saved.revision})"
             )
-            _save_outcome(outcome, connection=connection)
+            snapshot = (
+                {"kind": "kpi_preferences", "base_revision": actual_base, "result_revision": str(saved.revision)}
+                if changed_rev
+                else None
+            )
+            _save_outcome(outcome, connection=connection, undo_snapshot=snapshot)
             connection.commit()
             return outcome
         except ActionError:
@@ -1252,11 +1394,158 @@ def _apply_versions(workspace_id: str, outcome: ActionOutcome, request: ActionRe
     return outcome
 
 
+def _redact_environment_request(request: ActionRequest, action: FetchEnvironmentProfile) -> ActionRequest:
+    return request.model_copy(
+        update={
+            "base_revision": "[redacted]",
+            "draft_id": None,
+            "rationale": None,
+            "actions": [
+                action.model_copy(
+                    update={
+                        "source": "[redacted]" if _secret_like(action.source) else action.source,
+                        "start_date": "[redacted]" if _secret_like(action.start_date) else action.start_date,
+                        "end_date": "[redacted]" if _secret_like(action.end_date) else action.end_date,
+                        "name": "[redacted]" if action.name else None,
+                    }
+                )
+            ],
+        }
+    )
+
+
 def _safe_refusal_request(request: ActionRequest) -> ActionRequest:
     if request.surface == "versions" and request.actions and isinstance(request.actions[0], SetKpiPreferences):
         if _versions_has_sensitive_content(request, request.actions[0]):
             return _redact_versions_request(request, request.actions[0])
+    if request.surface == "environment" and request.actions and isinstance(request.actions[0], FetchEnvironmentProfile):
+        if _secret_like(_canonical(request.actions[0].model_dump(mode="json")), request.rationale):
+            return _redact_environment_request(request, request.actions[0])
+    if request.surface in {"development", "decisions"}:
+        from app.modules.workspace_actions.records_actions import records_has_secret, redact_records_request
+
+        if records_has_secret(request):
+            return redact_records_request(request)
     return request
+
+
+def _submit_environment(
+    workspace_id: str,
+    request: ActionRequest,
+    origin: ActionOrigin,
+    *,
+    fetcher: Any = None,
+) -> ActionOutcome:
+    from app.modules.environment import profiles as env_profiles
+    from app.modules.environment import weather_fetch
+
+    action = request.actions[0]
+    assert isinstance(action, FetchEnvironmentProfile)
+    if _secret_like(_canonical(action.model_dump(mode="json")), request.rationale):
+        stored = _safe_refusal_request(request)
+        return _store(
+            _outcome(
+                workspace_id,
+                stored,
+                origin,
+                "refused",
+                "none",
+                "Environment weather fetch refused.",
+                reason="Secret-like content cannot be stored in an environment profile.",
+                reason_code="secret_detected",
+            ),
+            stored,
+            origin,
+        )
+    if origin.kind == "relay":
+        try:
+            env_profiles.require_workspace(workspace_id)
+            weather_fetch._validate_source(action.source)
+            weather_fetch._parse_date_range(action.start_date, action.end_date)
+            if action.latitude is None or action.longitude is None:
+                if env_profiles.get_site(workspace_id) is None:
+                    raise weather_fetch.WeatherFetchError(
+                        "Coordinates are required: supply latitude and longitude or save a workspace site first."
+                    )
+        except env_profiles.EnvironmentProfileError as exc:
+            return _store(
+                _outcome(
+                    workspace_id,
+                    request,
+                    origin,
+                    "refused",
+                    "none",
+                    "Environment weather fetch refused.",
+                    reason=str(exc),
+                    reason_code="invalid_action",
+                ),
+                request,
+                origin,
+            )
+        changes = [
+            ChangeLine(
+                label=f"Fetch {action.source} ({action.start_date}..{action.end_date})",
+                before=None,
+                after=action.name or action.source,
+            )
+        ]
+        return _store(
+            _outcome(
+                workspace_id,
+                request,
+                origin,
+                "proposed",
+                "confirm",
+                f"Propose fetching {action.source} environment profile ({action.start_date} to {action.end_date}).",
+                changes=changes,
+            ),
+            request,
+            origin,
+        )
+    try:
+        profile = weather_fetch.fetch_weather_profile(
+            workspace_id,
+            source=action.source,
+            start_date=action.start_date,
+            end_date=action.end_date,
+            latitude=action.latitude,
+            longitude=action.longitude,
+            name=action.name,
+            fetcher=fetcher,
+        )
+    except env_profiles.EnvironmentProfileError as exc:
+        return _store(
+            _outcome(
+                workspace_id,
+                request,
+                origin,
+                "refused",
+                "none",
+                "Environment weather fetch refused.",
+                reason=str(exc),
+                reason_code="invalid_action",
+            ),
+            request,
+            origin,
+        )
+    outcome = _outcome(
+        workspace_id,
+        request,
+        origin,
+        "applied",
+        "immediate",
+        f"Fetched {action.source} profile {profile['name']}.",
+        changes=[
+            ChangeLine(
+                label=f"Environment profile ({profile['name']})",
+                before=None,
+                after=profile["digest"],
+            )
+        ],
+    )
+    outcome.result_revision = profile["digest"]
+    outcome.undo_available = True
+    return _store(outcome, request, origin)
 
 
 def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
@@ -1302,6 +1591,16 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
             return previous
     if request.surface == "versions":
         return _submit_versions(workspace_id, request, origin)
+    if request.surface == "environment":
+        return _submit_environment(workspace_id, request, origin)
+    if request.surface == "development":
+        from app.modules.workspace_actions.records_actions import submit_development
+
+        return submit_development(workspace_id, request, origin)
+    if request.surface == "decisions":
+        from app.modules.workspace_actions.records_actions import submit_decisions
+
+        return submit_decisions(workspace_id, request, origin)
     if request.surface == "studio":
         action = request.actions[0]
         if _secret_like(_canonical(action.model_dump(mode="json")), request.rationale):
@@ -1314,22 +1613,24 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
                                    reason_code="secret_detected"), redacted, origin)
         return _store(_studio_proposal(workspace_id, request, origin), request, origin)
     if request.surface == "bluecad":
-        base_candidate = get_candidate(workspace_id, request.base_revision)
-        if base_candidate is None or base_candidate.status != "valid":
-            return _store(
-                _outcome(
-                    workspace_id,
+        is_new_draft = request.base_revision == "new" and request.actions[0].op in {"render_sketch", "create_draft"}
+        if not is_new_draft:
+            base_candidate = get_candidate(workspace_id, request.base_revision)
+            if base_candidate is None or base_candidate.status != "valid":
+                return _store(
+                    _outcome(
+                        workspace_id,
+                        request,
+                        origin,
+                        "stale",
+                        "none",
+                        "Base BLUECAD candidate is no longer valid.",
+                        reason="The referenced base candidate is unavailable or archived.",
+                        reason_code="stale",
+                    ),
                     request,
                     origin,
-                    "stale",
-                    "none",
-                    "Base BLUECAD candidate is no longer valid.",
-                    reason="The referenced base candidate is unavailable or archived.",
-                    reason_code="stale",
-                ),
-                request,
-                origin,
-            )
+                )
         try:
             from app.modules.workspace_actions.bluecad_actions import apply_bluecad_request
 
@@ -1494,51 +1795,240 @@ def _study_template_proposal(workspace_id: str, request: ActionRequest, origin: 
 
 
 def _apply_study_template(workspace_id: str, outcome: ActionOutcome, request: ActionRequest,
-                          origin: ActionOrigin) -> None:
-    """Re-resolve, compare with the proposal, then call the shared typed write (the GUI route's function)."""
+                          origin: ActionOrigin) -> ActionOutcome:
+    """Re-resolve, compare with the proposal, snapshot prior contract, then apply in one transaction."""
     from fastapi import HTTPException
 
     from app.modules.workspaces.design_components import record_study_template
 
     action = request.actions[0]
     assert isinstance(action, SetCfdStudyTemplate)
+    fallback_reason: tuple[Literal["stale", "refused"], str, str] | None = None
 
-    def stale(reason: str) -> None:
-        outcome.state, outcome.reason_code, outcome.reason = "stale", "stale", reason
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='applying' WHERE id=? AND workspace_id=? AND state='proposed'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
+            found = _find_draft(workspace_id, draft_id=outcome.draft_id)
+            if not found:
+                connection.rollback()
+                fallback_reason = ("stale", "stale", "The Process draft could not be resolved; ask again.")
+            else:
+                try:
+                    _, contract, provenance = _study_template_state(workspace_id, found[0], found[1]["document"], action)
+                except ValueError as exc:
+                    connection.rollback()
+                    fallback_reason = ("stale", "stale", f"The component or its tube geometry changed since this proposal: {exc}")
+                else:
+                    fingerprint = next(
+                        (_FINGERPRINT_RE.match(line.after or "") for line in outcome.changes
+                         if line.label.endswith(" Design component")),
+                        None,
+                    )
+                    if fingerprint is None:
+                        connection.rollback()
+                        fallback_reason = ("stale", "stale", "The proposal carries no component fingerprint; ask again.")
+                    elif (int(fingerprint.group(1)) != provenance["component_revision"]
+                          or fingerprint.group(2) != provenance["contract_digest"][:23]):
+                        connection.rollback()
+                        fallback_reason = (
+                            "stale",
+                            "stale",
+                            "The Design component or its tube geometry changed after this proposal; ask again.",
+                        )
+                    else:
+                        prior_row = connection.execute(
+                            "SELECT contract_json, updated_at, updated_by FROM design_component_study_templates "
+                            "WHERE component_id = ? AND regime = ?",
+                            (provenance["design_component_id"], action.regime),
+                        ).fetchone()
+                        try:
+                            record_study_template(
+                                provenance["design_project_id"],
+                                provenance["design_version_id"],
+                                provenance["design_component_id"],
+                                contract,
+                                expected_revision=provenance["component_revision"],
+                                expected_active_version_id=provenance["active_version_id"],
+                                actor=_actor(origin),
+                                connection=connection,
+                            )
+                        except HTTPException as exc:
+                            connection.rollback()
+                            fallback_reason = (
+                                "stale" if exc.status_code == 409 else "refused",
+                                "stale" if exc.status_code == 409 else "apply_failed",
+                                str(exc.detail)[:500],
+                            )
+                        else:
+                            recorded_revision = provenance["component_revision"] + 1
+                            undo_snapshot = {
+                                "kind": "study_template",
+                                "project_id": provenance["design_project_id"],
+                                "version_id": provenance["design_version_id"],
+                                "component_id": provenance["design_component_id"],
+                                "active_version_id": provenance["active_version_id"],
+                                "regime": action.regime,
+                                "prior_contract": (
+                                    json.loads(prior_row["contract_json"]) if prior_row is not None else None
+                                ),
+                                "prior_updated_by": prior_row["updated_by"] if prior_row is not None else None,
+                                "prior_updated_at": prior_row["updated_at"] if prior_row is not None else None,
+                                "expected_revision": recorded_revision,
+                            }
+                            outcome.state = "applied"
+                            outcome.result_revision = str(recorded_revision)
+                            outcome.undo_available = True
+                            _save_outcome(outcome, connection=connection, undo_snapshot=undo_snapshot)
+                            connection.commit()
+                            return outcome
+        except ActionError:
+            raise
+        except Exception:
+            connection.rollback()
+            raise
 
-    try:
-        found = _find_draft(workspace_id, draft_id=outcome.draft_id)
-        if not found:
-            stale("The Process draft could not be resolved; ask again.")
-            return
+    assert fallback_reason is not None
+    outcome.state, outcome.reason_code, outcome.reason = fallback_reason
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         try:
-            _, contract, provenance = _study_template_state(workspace_id, found[0], found[1]["document"], action)
-        except ValueError as exc:
-            stale(f"The component or its tube geometry changed since this proposal: {exc}")
-            return
-        fingerprint = next((_FINGERPRINT_RE.match(line.after or "") for line in outcome.changes
-                            if line.label.endswith(" Design component")), None)
-        if fingerprint is None:
-            stale("The proposal carries no component fingerprint; ask again.")
-            return
-        if (int(fingerprint.group(1)) != provenance["component_revision"]
-                or fingerprint.group(2) != provenance["contract_digest"][:23]):
-            stale("The Design component or its tube geometry changed after this proposal; ask again.")
-            return
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='applying' WHERE id=? AND workspace_id=? AND state='proposed'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
+            _save_outcome(outcome, connection=connection)
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+    return outcome
+
+
+def _apply_studio(workspace_id: str, outcome: ActionOutcome, request: ActionRequest,
+                  origin: ActionOrigin) -> ActionOutcome:
+    from app.modules.studio import service as studio
+
+    action = request.actions[0]
+    assert isinstance(action, StudioDraftAction)
+    fallback_reason: tuple[Literal["stale", "refused"], str, str] | None = None
+
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         try:
-            record_study_template(
-                provenance["design_project_id"], provenance["design_version_id"], provenance["design_component_id"],
-                contract, expected_revision=provenance["component_revision"],
-                expected_active_version_id=provenance["active_version_id"], actor=_actor(origin))
-        except HTTPException as exc:
-            outcome.state = "stale" if exc.status_code == 409 else "refused"
-            outcome.reason_code = "stale" if exc.status_code == 409 else "apply_failed"
-            outcome.reason = str(exc.detail)[:500]
-            return
-        outcome.state, outcome.undo_available = "applied", False
-        outcome.summary = outcome.summary + " (recorded in the Design component history; no undo for study templates)"
-    except Exception as exc:  # never leave the claim stuck in 'applying'
-        outcome.state, outcome.reason_code, outcome.reason = "refused", "apply_failed", str(exc)[:500]
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='applying' WHERE id=? AND workspace_id=? AND state='proposed'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
+            prior_snapshot: dict[str, Any] | None = None
+            if request.draft_id is not None:
+                prior_row = connection.execute(
+                    """SELECT d.contract_json, d.source, d.source_sha256, d.contract_sha256,
+                              d.assumption_notes, d.test_report_json, d.updated_at,
+                              m.title, m.engineering_question, m.updated_at AS spec_updated_at
+                       FROM studio_drafts d
+                       JOIN model_specs m ON m.id = d.model_spec_id
+                       WHERE d.workspace_id = ? AND d.model_spec_id = ?""",
+                    (workspace_id, request.draft_id),
+                ).fetchone()
+                if prior_row is not None:
+                    prior_snapshot = {
+                        "kind": "studio_update",
+                        "model_spec_id": request.draft_id,
+                        "contract_json": prior_row["contract_json"],
+                        "source": prior_row["source"],
+                        "source_sha256": prior_row["source_sha256"],
+                        "contract_sha256": prior_row["contract_sha256"],
+                        "assumption_notes": prior_row["assumption_notes"],
+                        "test_report_json": prior_row["test_report_json"],
+                        "updated_at": prior_row["updated_at"],
+                        "title": prior_row["title"],
+                        "engineering_question": prior_row["engineering_question"],
+                        "spec_updated_at": prior_row["spec_updated_at"],
+                    }
+            result = studio.apply_proposal(
+                workspace_id,
+                model_spec_id=request.draft_id,
+                base_revision=request.base_revision,
+                category=action.category,
+                name=action.name,
+                engineering_question=action.engineering_question,
+                contract=action.contract,
+                source=action.source,
+                assumptions=action.assumptions,
+                actor=_actor(origin),
+                request_digest=outcome.request_digest,
+                connection=connection,
+            )
+            result_rev = studio.proposal_revision(result)
+            if prior_snapshot is None:
+                undo_snapshot: dict[str, Any] = {
+                    "kind": "studio_create",
+                    "model_spec_id": result["id"],
+                    "proposal_revision": result_rev,
+                }
+            else:
+                post_spec = connection.execute(
+                    "SELECT updated_at FROM model_specs WHERE id = ? AND workspace_id = ?",
+                    (result["id"], workspace_id),
+                ).fetchone()
+                undo_snapshot = {
+                    **prior_snapshot,
+                    "proposal_revision": result_rev,
+                    "post_spec_updated_at": post_spec["updated_at"] if post_spec is not None else None,
+                }
+            outcome.state, outcome.draft_id = "applied", result["id"]
+            outcome.result_revision = result_rev
+            outcome.undo_available = True
+            _save_outcome(outcome, connection=connection, undo_snapshot=undo_snapshot)
+            connection.commit()
+            return outcome
+        except ActionError:
+            raise
+        except studio.StudioError as exc:
+            connection.rollback()
+            fallback_reason = ("stale" if exc.code == "studio_proposal_stale" else "refused", exc.code, exc.message)
+        except (ValidationError, ValueError):
+            connection.rollback()
+            fallback_reason = (
+                "refused",
+                "studio_proposal_invalid",
+                "Studio proposal did not pass owner validation.",
+            )
+        except Exception:
+            connection.rollback()
+            raise
+
+    assert fallback_reason is not None
+    outcome.state, outcome.reason_code, outcome.reason = fallback_reason
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='applying' WHERE id=? AND workspace_id=? AND state='proposed'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
+            _save_outcome(outcome, connection=connection)
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+    return outcome
 
 
 def find_local_duplicate(workspace_id: str, interaction_id: str, request: ActionRequest) -> ActionOutcome | None:
@@ -1556,12 +2046,28 @@ def find_local_duplicate(workspace_id: str, interaction_id: str, request: Action
 
 def _unique_actions(
     request: ActionRequest,
-) -> list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences]:
+) -> list[
+    ProcessAction
+    | BluecadAction
+    | StudioDraftAction
+    | SetKpiPreferences
+    | FetchEnvironmentProfile
+    | DevelopmentRecordAction
+    | DecisionRecordAction
+]:
     """Drop repeated idempotent assignments, preserving repeated additive actions."""
-    actions: list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences] = []
+    actions: list[
+        ProcessAction
+        | BluecadAction
+        | StudioDraftAction
+        | SetKpiPreferences
+        | FetchEnvironmentProfile
+        | DevelopmentRecordAction
+        | DecisionRecordAction
+    ] = []
     seen: set[str] = set()
     for action in request.actions:
-        if action.op not in {"set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_part_param"}:
+        if action.op not in {"set_value", "set_unit_model", "set_unit_options", "set_unit_hydraulics", "set_cfd_study_template", "set_part_param", "set_quantity_limits"}:
             actions.append(action)
             continue
         encoded = _canonical(action.model_dump(mode="json", by_alias=False))
@@ -1655,8 +2161,10 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
             raise ValueError("BLUECAD actions cannot execute on the Process surface.")
         if action.op == "set_unit_model":
             target = _target(document, action.unit, "unit")
-            if target["type"] != "PhotobioreactorT1":
-                raise ValueError(f"{target['tag']} is a {target['type']}; only a Photobioreactor (T1) pins a model card.")
+            if target["type"] not in {"PhotobioreactorT1", "ShearExposure"}:
+                raise ValueError(
+                    f"{target['tag']} is a {target['type']}; only Photobioreactor (T1) and ShearExposure pin a model card."
+                )
             if workspace_id is None:
                 raise ValueError("Model cards require a workspace context.")
             card = _resolve_model_card(workspace_id, action.card)
@@ -1667,6 +2175,19 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
                 label=f"{target['tag']} biological model card",
                 before=_pinned_card_label(workspace_id, current),
                 after=_card_label(card)))
+        elif action.op == "set_unit_options":
+            target = _target(document, action.unit, "unit")
+            declaration = spec_for(target)
+            if not declaration.options:
+                raise ValueError(f"{target['tag']} ({target['type']}) has no configurable options.")
+            ops.append(SetUnitParams(op="set_unit_params", unit=target["id"], options=dict(action.options)))
+            current_opts = target.get("options") or {}
+            for key, val in sorted(action.options.items()):
+                changes.append(ChangeLine(
+                    label=f"{target['tag']} option {key}",
+                    before=str(current_opts.get(key)) if key in current_opts else None,
+                    after=str(val) if val is not None else "none",
+                ))
         elif action.op == "set_unit_hydraulics":
             target = _target(document, action.unit, "unit")
             if target["type"] != "PhotobioreactorT1":
@@ -1785,6 +2306,17 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
                     after=_display(after) or str(after),
                 )
             )
+        elif action.op == "set_quantity_limits":
+            target = _target(document, action.target)
+            if target["kind"] not in {"unit", "stream"}:
+                raise ValueError("Quantity limits can only be set on units or streams.")
+            ops.append(SetQuantityLimits(op="set_quantity_limits", object_id=target["id"], limits=action.limits))
+            existing_limits = target.get("limits") or {}
+            for qty, lim in sorted(action.limits.items()):
+                before_lim = existing_limits.get(qty)
+                before_text = f"{before_lim.get('min')}..{before_lim.get('max')} {before_lim.get('unit')}" if before_lim else "none"
+                after_text = "removed" if lim is None else f"{lim.min}..{lim.max} {lim.unit}"
+                changes.append(ChangeLine(label=f"{target['tag']} limit {qty}", before=before_text, after=after_text))
         elif action.op == "add_unit":
             action = action.model_copy(update={"type": _registry_unit_type(action.type)})
             near = _target(document, action.near, "unit") if action.near else None
@@ -1918,6 +2450,59 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
             changes.append(
                 ChangeLine(label=f"{target['tag']} — delete {target['type']}", before="present", after="deleted")
             )
+        elif action.op == "group_units":
+            member_ids = [_target(document, tag, "unit")["id"] for tag in action.members]
+            entry_id = _target(document, action.entry_unit, "unit")["id"]
+            exit_id = _target(document, action.exit_unit, "unit")["id"]
+            ops.append(
+                DraftGroupUnits(
+                    op="group_units",
+                    name=action.name,
+                    members=member_ids,
+                    entry=GroupPort(unit=entry_id, port=action.entry_port, kind=action.entry_kind),
+                    exit=GroupPort(unit=exit_id, port=action.exit_port, kind=action.exit_kind),
+                    collapsed=action.collapsed,
+                )
+            )
+            changes.append(ChangeLine(label=f"Group {action.name}", after=f"{len(member_ids)} units"))
+        elif action.op == "ungroup_units":
+            groups = document.get("groups") or {}
+            match = next(
+                ((gid, grp) for gid, grp in groups.items() if gid == action.group or grp["name"] == action.group),
+                None,
+            )
+            if match is None:
+                raise ValueError(f"Group {action.group!r} was not found.")
+            gid, grp = match
+            ops.append(DraftUngroupUnits(op="ungroup_units", group_id=gid))
+            changes.append(ChangeLine(label=f"Group {grp['name']}", before="grouped", after="ungrouped"))
+        elif action.op == "duplicate_group":
+            groups = document.get("groups") or {}
+            match = next(
+                ((gid, grp) for gid, grp in groups.items() if gid == action.target or grp["name"] == action.target),
+                None,
+            )
+            if match is not None:
+                gid, _grp = match
+                ops.append(
+                    DraftDuplicateGroup(
+                        op="duplicate_group",
+                        source_group_id=gid,
+                        mode=action.mode,
+                        copies=action.copies,
+                    )
+                )
+            else:
+                target = _target(document, action.target, "unit")
+                ops.append(
+                    DraftDuplicateGroup(
+                        op="duplicate_group",
+                        source_unit_id=target["id"],
+                        mode=action.mode,
+                        copies=action.copies,
+                    )
+                )
+            changes.append(ChangeLine(label=f"Duplicate {action.target}", after=f"{action.copies}x {action.mode}"))
     for stream_id, culture in culture_updates.items():
         if "biomass" not in culture or "salinity" not in culture:
             raise ValueError("Creating or keeping a culture section requires biomass and salinity in the same action request.")
@@ -1949,6 +2534,11 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
     request = ActionRequest.model_validate_json(row["request_json"])
     if outcome.surface == "versions":
         return _apply_versions(workspace_id, outcome, request)
+    origin = ActionOrigin.model_validate_json(row["origin_json"])
+    if outcome.surface == "studio":
+        return _apply_studio(workspace_id, outcome, request, origin)
+    if outcome.surface == "process" and request.actions[0].op == "set_cfd_study_template":
+        return _apply_study_template(workspace_id, outcome, request, origin)
     # Claim the proposal before any owner mutation. The outcome JSON remains proposed
     # during execution; the durable state column prevents another request from racing.
     with open_sqlite_connection() as connection:
@@ -1959,52 +2549,58 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
         connection.commit()
     if not claimed:
         raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
-    origin = ActionOrigin.model_validate_json(row["origin_json"])
-    if outcome.surface == "studio":
-        from app.modules.studio import service as studio
+    if outcome.surface == "environment":
+        from app.modules.environment import profiles as env_profiles
+        from app.modules.environment import weather_fetch
 
         action = request.actions[0]
-        assert isinstance(action, StudioDraftAction)
+        assert isinstance(action, FetchEnvironmentProfile)
         try:
-            result = studio.apply_proposal(
-                workspace_id, model_spec_id=request.draft_id, base_revision=request.base_revision,
-                category=action.category, name=action.name, engineering_question=action.engineering_question,
-                contract=action.contract, source=action.source, assumptions=action.assumptions,
-                actor=_actor(origin), request_digest=outcome.request_digest)
-            outcome.state, outcome.draft_id = "applied", result["id"]
-            outcome.result_revision = studio.proposal_revision(result)
-            outcome.undo_available = False
-        except studio.StudioError as exc:
-            outcome.state = "stale" if exc.code == "studio_proposal_stale" else "refused"
-            outcome.reason_code, outcome.reason = exc.code, exc.message
-        except (ValidationError, ValueError):
-            outcome.state, outcome.reason_code, outcome.reason = (
-                "refused", "studio_proposal_invalid", "Studio proposal did not pass owner validation.")
-        except Exception as exc:  # never leave the claim stuck in 'applying'
+            profile = weather_fetch.fetch_weather_profile(
+                workspace_id,
+                source=action.source,
+                start_date=action.start_date,
+                end_date=action.end_date,
+                latitude=action.latitude,
+                longitude=action.longitude,
+                name=action.name,
+            )
+            outcome.state = "applied"
+            outcome.result_revision = profile["digest"]
+            outcome.undo_available = True
+            outcome.summary = f"Fetched {action.source} profile {profile['name']}."
+            outcome.changes = [
+                ChangeLine(
+                    label=f"Environment profile ({profile['name']})",
+                    before=None,
+                    after=profile["digest"],
+                )
+            ]
+        except env_profiles.EnvironmentProfileError as exc:
+            outcome.state, outcome.reason_code, outcome.reason = "refused", "invalid_action", str(exc)[:500]
+        except Exception as exc:
             outcome.state, outcome.reason_code, outcome.reason = "refused", "apply_failed", str(exc)[:500]
         _save_outcome(outcome)
         return outcome
     if outcome.surface == "bluecad":
         try:
-            candidate = get_candidate(workspace_id, request.base_revision)
-            if candidate is None or candidate.status != "valid":
-                outcome.state, outcome.reason_code, outcome.reason = (
-                    "stale",
-                    "stale",
-                    "Base candidate is no longer valid.",
-                )
-                _save_outcome(outcome)
-                return outcome
+            is_new_draft = request.base_revision == "new" and request.actions[0].op in {"render_sketch", "create_draft"}
+            if not is_new_draft:
+                candidate = get_candidate(workspace_id, request.base_revision)
+                if candidate is None or candidate.status != "valid":
+                    outcome.state, outcome.reason_code, outcome.reason = (
+                        "stale",
+                        "stale",
+                        "Base candidate is no longer valid.",
+                    )
+                    _save_outcome(outcome)
+                    return outcome
             from app.modules.workspace_actions.bluecad_actions import execute_bluecad
 
             outcome.child_candidate_id = execute_bluecad(workspace_id, request, origin, outcome.request_digest)
             outcome.state, outcome.undo_available = "applied", True
         except Exception as exc:
             outcome.state, outcome.reason_code, outcome.reason = "refused", "build_failed", str(exc)
-        _save_outcome(outcome)
-        return outcome
-    if request.actions[0].op == "set_cfd_study_template":
-        _apply_study_template(workspace_id, outcome, request, origin)
         _save_outcome(outcome)
         return outcome
     found = _find_draft(workspace_id, revision=request.base_revision, draft_id=request.draft_id)
@@ -2072,10 +2668,10 @@ def dismiss(workspace_id: str, action_id: str) -> ActionOutcome:
 def _undo_versions(workspace_id: str, outcome: ActionOutcome) -> ActionOutcome:
     from app.modules.workspaces import kpi_preferences
 
-    if not outcome.result_revision or outcome.base_revision == "none":
+    if not outcome.result_revision:
         raise ActionError("undo_unavailable", "Action revision details are unavailable.", 409)
     try:
-        target_rev = int(outcome.base_revision)
+        target_rev = None if outcome.base_revision == "none" else int(outcome.base_revision)
         expected_rev = int(outcome.result_revision)
     except ValueError as exc:
         raise ActionError("undo_unavailable", "Action revision details are unavailable.", 409) from exc
@@ -2097,14 +2693,23 @@ def _undo_versions(workspace_id: str, outcome: ActionOutcome) -> ActionOutcome:
                     str(head.revision) if head is not None else "none",
                     str(expected_rev),
                 )
-            restored = kpi_preferences.restore(
-                project_id,
-                target_rev,
-                origin="chat",
-                action_id=outcome.action_id,
-                expected_result_revision=expected_rev,
-                connection=connection,
-            )
+            if target_rev is None:
+                restored = kpi_preferences.clear(
+                    project_id,
+                    expected_rev,
+                    origin="chat",
+                    action_id=outcome.action_id,
+                    connection=connection,
+                )
+            else:
+                restored = kpi_preferences.restore(
+                    project_id,
+                    target_rev,
+                    origin="chat",
+                    action_id=outcome.action_id,
+                    expected_result_revision=expected_rev,
+                    connection=connection,
+                )
             outcome.state = "undone"
             outcome.undo_available = False
             outcome.result_revision = str(restored.revision)
@@ -2115,7 +2720,132 @@ def _undo_versions(workspace_id: str, outcome: ActionOutcome) -> ActionOutcome:
             raise
         except kpi_preferences.KpiPreferenceStaleError as exc:
             connection.rollback()
+            _finalize_stale_undo(outcome, str(exc))
             raise ActionError("stale", str(exc), 409) from exc
+        except sqlite3.Error:
+            connection.rollback()
+            raise
+        except Exception as exc:
+            connection.rollback()
+            raise ActionError("undo_failed", str(exc)[:500], 409) from exc
+
+
+def _undo_study_template(workspace_id: str, outcome: ActionOutcome, row: sqlite3.Row) -> ActionOutcome:
+    from fastapi import HTTPException
+
+    from app.modules.workspaces.design_components import restore_study_template
+
+    raw_snapshot = row["undo_snapshot_json"]
+    if not raw_snapshot:
+        raise ActionError("undo_unavailable", "Study template undo snapshot is unavailable.", 409)
+    snapshot = json.loads(raw_snapshot)
+    if snapshot.get("kind") != "study_template":
+        raise ActionError("undo_unavailable", "Study template undo snapshot is invalid.", 409)
+    origin = ActionOrigin.model_validate_json(row["origin_json"])
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='undoing' WHERE id=? AND workspace_id=? AND state='applied'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("undo_unavailable", "This action is already being undone.", 409)
+            try:
+                restore_study_template(
+                    snapshot["project_id"],
+                    snapshot["version_id"],
+                    snapshot["component_id"],
+                    snapshot["regime"],
+                    snapshot["prior_contract"],
+                    snapshot["expected_revision"],
+                    expected_active_version_id=snapshot.get("active_version_id"),
+                    actor=_actor(origin),
+                    contract_updated_by=snapshot.get("prior_updated_by"),
+                    contract_updated_at=snapshot.get("prior_updated_at"),
+                    connection=connection,
+                )
+            except HTTPException as exc:
+                connection.rollback()
+                code = "stale" if exc.status_code == 409 else "undo_failed"
+                if code == "stale":
+                    _finalize_stale_undo(outcome, str(exc.detail))
+                raise ActionError(code, str(exc.detail), 409) from exc
+            outcome.state = "undone"
+            outcome.undo_available = False
+            outcome.result_revision = str(snapshot["expected_revision"] + 1)
+            _save_outcome(outcome, connection=connection)
+            connection.commit()
+            return outcome
+        except ActionError:
+            raise
+        except sqlite3.Error:
+            connection.rollback()
+            raise
+        except Exception as exc:
+            connection.rollback()
+            raise ActionError("undo_failed", str(exc)[:500], 409) from exc
+
+
+def _undo_studio(workspace_id: str, outcome: ActionOutcome, row: sqlite3.Row) -> ActionOutcome:
+    from app.modules.modeling.project_knowledge_owner import ProjectKnowledgeOwnerError
+    from app.modules.studio import service as studio
+
+    raw_snapshot = row["undo_snapshot_json"]
+    if not raw_snapshot:
+        raise ActionError("undo_unavailable", "Studio undo snapshot is unavailable.", 409)
+    snapshot = json.loads(raw_snapshot)
+    kind = snapshot.get("kind")
+    if kind not in {"studio_create", "studio_update"}:
+        raise ActionError("undo_unavailable", "Studio undo snapshot is invalid.", 409)
+    origin = ActionOrigin.model_validate_json(row["origin_json"])
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            claimed = connection.execute(
+                "UPDATE workspace_actions SET state='undoing' WHERE id=? AND workspace_id=? AND state='applied'",
+                (outcome.action_id, workspace_id),
+            ).rowcount == 1
+            if not claimed:
+                connection.rollback()
+                raise ActionError("undo_unavailable", "This action is already being undone.", 409)
+            if kind == "studio_create":
+                restored = studio.archive_created_draft(
+                    workspace_id,
+                    snapshot["model_spec_id"],
+                    snapshot,
+                    actor=_actor(origin),
+                    connection=connection,
+                )
+            else:
+                restored = studio.restore_draft_snapshot(
+                    workspace_id,
+                    snapshot["model_spec_id"],
+                    snapshot,
+                    actor=_actor(origin),
+                    connection=connection,
+                )
+            outcome.state = "undone"
+            outcome.undo_available = False
+            outcome.result_revision = studio.proposal_revision(restored)
+            _save_outcome(outcome, connection=connection)
+            connection.commit()
+            return outcome
+        except ActionError:
+            raise
+        except studio.StudioError as exc:
+            connection.rollback()
+            code = "stale" if exc.code == "studio_proposal_stale" else "undo_conflict"
+            if code == "stale":
+                _finalize_stale_undo(outcome, exc.message)
+            raise ActionError(code, exc.message, 409) from exc
+        except ProjectKnowledgeOwnerError as exc:
+            connection.rollback()
+            code = "stale" if exc.code == "owner_stale" else "undo_conflict"
+            if code == "stale":
+                _finalize_stale_undo(outcome, exc.message)
+            raise ActionError(code, exc.message, 409) from exc
         except sqlite3.Error:
             connection.rollback()
             raise
@@ -2131,6 +2861,19 @@ def undo(workspace_id: str, action_id: str) -> ActionOutcome:
         raise ActionError("undo_unavailable", "This action has no available undo.", 409)
     if outcome.surface == "versions":
         return _undo_versions(workspace_id, outcome)
+    if outcome.surface == "studio":
+        return _undo_studio(workspace_id, outcome, row)
+    if outcome.surface == "development":
+        from app.modules.workspace_actions.records_actions import undo_development
+
+        return undo_development(workspace_id, outcome, row)
+    if outcome.surface == "decisions":
+        from app.modules.workspace_actions.records_actions import undo_decisions
+
+        return undo_decisions(workspace_id, outcome, row)
+    request = ActionRequest.model_validate_json(row["request_json"])
+    if outcome.surface == "process" and request.actions[0].op == "set_cfd_study_template":
+        return _undo_study_template(workspace_id, outcome, row)
     with open_sqlite_connection() as connection:
         claimed = connection.execute(
             "UPDATE workspace_actions SET state='undoing' WHERE id=? AND workspace_id=? AND state='applied'",
@@ -2139,7 +2882,15 @@ def undo(workspace_id: str, action_id: str) -> ActionOutcome:
         connection.commit()
     if not claimed:
         raise ActionError("undo_unavailable", "This action is already being undone.", 409)
-    if outcome.surface == "bluecad":
+    if outcome.surface == "environment":
+        from app.modules.environment import profiles as env_profiles
+
+        try:
+            env_profiles.delete_profile(workspace_id, outcome.result_revision or "")
+        except Exception as exc:
+            _save_outcome(outcome)
+            raise ActionError("undo_failed", str(exc)[:500], 409) from exc
+    elif outcome.surface == "bluecad":
         from app.modules.bluecad.ledger import archive_candidate
 
         try:
@@ -2185,10 +2936,44 @@ def get(workspace_id: str, action_id: str) -> ActionOutcome:
     return ActionOutcome.model_validate_json(_row(workspace_id, action_id)["outcome_json"])
 
 
-def _save_outcome(outcome: ActionOutcome, connection: sqlite3.Connection | None = None) -> None:
+def _finalize_stale_undo(outcome: ActionOutcome, reason: str) -> None:
+    """Persist stale undo finality: action stays applied with undo_available=False."""
+    outcome.state = "applied"
+    outcome.undo_available = False
+    outcome.reason_code = "stale"
+    outcome.reason = reason[:500]
+    _save_outcome(outcome)
+
+
+def _save_outcome(
+    outcome: ActionOutcome,
+    connection: sqlite3.Connection | None = None,
+    *,
+    undo_snapshot: dict[str, Any] | None = None,
+) -> None:
     outcome.updated_at = _now()
-    sql = "UPDATE workspace_actions SET state=?,outcome_json=?,updated_at=? WHERE id=? AND workspace_id=?"
-    params = (outcome.state, outcome.model_dump_json(), outcome.updated_at, outcome.action_id, outcome.workspace_id)
+    if undo_snapshot is not None:
+        sql = (
+            "UPDATE workspace_actions SET state=?,outcome_json=?,undo_snapshot_json=?,updated_at=? "
+            "WHERE id=? AND workspace_id=?"
+        )
+        params: tuple[Any, ...] = (
+            outcome.state,
+            outcome.model_dump_json(),
+            _canonical(undo_snapshot),
+            outcome.updated_at,
+            outcome.action_id,
+            outcome.workspace_id,
+        )
+    else:
+        sql = "UPDATE workspace_actions SET state=?,outcome_json=?,updated_at=? WHERE id=? AND workspace_id=?"
+        params = (
+            outcome.state,
+            outcome.model_dump_json(),
+            outcome.updated_at,
+            outcome.action_id,
+            outcome.workspace_id,
+        )
     if connection is not None:
         connection.execute(sql, params)
         return
