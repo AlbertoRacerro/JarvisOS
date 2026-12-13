@@ -85,7 +85,22 @@ def check_connect_boundary(
         members = set(grp["members"])
         unit_in = unit_id in members
         other_in = other_unit_id in members
-        if unit_in == other_in:
+        if not unit_in and not other_in:
+            continue
+        if unit_in and other_in:
+            for ep, ep_end in ((new_ep, end), (other_ep, other_end)):
+                if ep_end == "target" and _matches_port(ep, grp["entry"], stream_kind):
+                    raise _draft_error(
+                        "group_boundary_stream",
+                        f"Internal stream {stream['tag']} occupies the declared group entry port",
+                        field="port",
+                    )
+                if ep_end == "source" and _matches_port(ep, grp["exit"], stream_kind):
+                    raise _draft_error(
+                        "group_boundary_stream",
+                        f"Internal stream {stream['tag']} occupies the declared group exit port",
+                        field="port",
+                    )
             continue
         if unit_in:
             boundary = grp["entry"] if end == "target" else grp["exit"]

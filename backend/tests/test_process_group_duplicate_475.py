@@ -765,3 +765,250 @@ def test_duplicate_grouped_source_unit_id_and_internal_entry_exit_refusals(api: 
         status=422,
     )
     assert err_dup["detail"]["code"] == "duplicate_source_invalid"
+
+
+def test_connect_internal_boundary_port_refusal_both_orders(api: Any) -> None:
+    client, base, state, _ws_id = api
+    _patch(
+        client,
+        base,
+        state,
+        {"op": "add_unit", "id": "u1", "type": "Pump", "tag": "P1", "x": 100, "y": 100},
+        {"op": "add_unit", "id": "u2", "type": "Valve", "tag": "V1", "x": 220, "y": 100},
+        {
+            "op": "group_units",
+            "name": "G1",
+            "members": ["u1", "u2"],
+            "entry": {"unit": "u1", "port": 0, "kind": "material"},
+            "exit": {"unit": "u2", "port": 0, "kind": "material"},
+        },
+        {"op": "add_stream", "id": "s_int1", "tag": "S_int1", "x": 160, "y": 140},
+        {"op": "add_stream", "id": "s_int2", "tag": "S_int2", "x": 160, "y": 180},
+    )
+
+    # Order 1: connect target to declared entry first, then source to declared exit
+    _patch(client, base, state, {"op": "connect", "stream": "s_int1", "end": "target", "unit": "u1", "port": 0})
+    rev_before = state["revision"]
+    err1 = _patch(
+        client,
+        base,
+        state,
+        {"op": "connect", "stream": "s_int1", "end": "source", "unit": "u2", "port": 0},
+        status=422,
+    )
+    assert err1["detail"]["code"] == "group_boundary_stream"
+    assert client.get(f"{base}/{state['draft_id']}").json()["revision"] == rev_before
+
+    # Order 2: connect source to declared exit first, then target to declared entry
+    _patch(client, base, state, {"op": "disconnect", "stream": "s_int1", "end": "target"})
+    _patch(client, base, state, {"op": "connect", "stream": "s_int2", "end": "source", "unit": "u2", "port": 0})
+    rev_before2 = state["revision"]
+    err2 = _patch(
+        client,
+        base,
+        state,
+        {"op": "connect", "stream": "s_int2", "end": "target", "unit": "u1", "port": 0},
+        status=422,
+    )
+    assert err2["detail"]["code"] == "group_boundary_stream"
+    assert client.get(f"{base}/{state['draft_id']}").json()["revision"] == rev_before2
+
+
+def _non_graphic_calls(plan: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
+    return [call for call in plan if call[0] != "dwsim_graphic_edit"]
+
+
+def _walk_splitter_fractions(document: dict[str, Any], feed_stream_id: str) -> dict[str, float]:
+    objects = document["objects"]
+    streams_by_source: dict[str, list[dict[str, Any]]] = {}
+    for obj in objects.values():
+        if obj.get("kind") == "stream" and obj.get("source"):
+            streams_by_source.setdefault(obj["source"]["unit"], []).append(obj)
+
+    branch_fractions: dict[str, float] = {}
+
+    def _visit(unit_id: str, fraction: float) -> None:
+        unit = objects[unit_id]
+        if unit["type"] != "Splitter":
+            branch_fractions[unit_id] = fraction
+            return
+        out_streams = sorted(streams_by_source.get(unit_id, []), key=lambda s: s["source"]["port"])
+        r1 = float(unit["params"]["split_ratio_1"]["si"])
+        if len(out_streams) == 2:
+            ratios = [r1, 1.0 - r1]
+        else:
+            r2 = float(unit["params"]["split_ratio_2"]["si"])
+            ratios = [r1, r2, 1.0 - r1 - r2]
+        for stream, ratio in zip(out_streams, ratios, strict=True):
+            _visit(stream["target"]["unit"], fraction * ratio)
+
+    _visit(objects[feed_stream_id]["target"]["unit"], 1.0)
+    return branch_fractions
+
+
+def test_hand_built_twin_compile_parity_series_and_parallel(api: Any) -> None:
+    client, base, state, ws_id = api
+    _build_train(client, base, state)
+    _patch(
+        client,
+        base,
+        state,
+        {
+            "op": "group_units",
+            "name": "Train",
+            "members": ["p1", "h1", "v1"],
+            "entry": {"unit": "p1", "port": 0, "kind": "material"},
+            "exit": {"unit": "v1", "port": 0, "kind": "material"},
+        },
+    )
+    gid = next(iter(state["groups"]))
+    base_rev = state["revision"]
+
+    # --- 1. Series duplication (copies=1) vs hand-built series twin ---
+    _patch(client, base, state, {"op": "duplicate_group", "source_group_id": gid, "mode": "series", "copies": 1})
+    dup_series_doc = draft.load_revision(draft.draft_dir(ws_id, state["draft_id"]), state["revision"])["document"]
+
+    series_twin = client.post(base, json={"name": "Series Twin"})
+    series_twin.raise_for_status()
+    twin_s_state = series_twin.json()
+    _build_train(client, base, twin_s_state)
+    _patch(
+        client,
+        base,
+        twin_s_state,
+        {"op": "disconnect", "stream": "prod", "end": "source"},
+        {"op": "add_unit", "id": "p1_c1", "type": "Pump", "tag": "P1-1", "x": 600, "y": 120},
+        {"op": "add_stream", "id": "s1_c1", "tag": "S1-1", "x": 680, "y": 120},
+        {"op": "add_unit", "id": "h1_c1", "type": "Heater", "tag": "H1-1", "x": 760, "y": 120},
+        {"op": "add_stream", "id": "s2_c1", "tag": "S2-1", "x": 840, "y": 120},
+        {"op": "add_unit", "id": "v1_c1", "type": "Valve", "tag": "V1-1", "x": 920, "y": 120},
+        {"op": "add_stream", "id": "s_join_1", "tag": "J-1", "x": 520, "y": 120},
+        {"op": "connect", "stream": "s_join_1", "end": "source", "unit": "v1", "port": 0},
+        {"op": "connect", "stream": "s_join_1", "end": "target", "unit": "p1_c1", "port": 0},
+        {"op": "connect", "stream": "s1_c1", "end": "source", "unit": "p1_c1", "port": 0},
+        {"op": "connect", "stream": "s1_c1", "end": "target", "unit": "h1_c1", "port": 0},
+        {"op": "connect", "stream": "s2_c1", "end": "source", "unit": "h1_c1", "port": 0},
+        {"op": "connect", "stream": "s2_c1", "end": "target", "unit": "v1_c1", "port": 0},
+        {"op": "connect", "stream": "prod", "end": "source", "unit": "v1_c1", "port": 0},
+        {
+            "op": "set_unit_params",
+            "unit": "p1_c1",
+            "mode": "pressure_increase",
+            "values": {
+                "pressure_increase": {"value": 2.0, "unit": "bar", "source": {"kind": "typed", "label": "pump spec"}},
+                "efficiency": Q(80, "percent"),
+            },
+        },
+        {"op": "set_unit_params", "unit": "h1_c1", "values": {"outlet_temperature": Q(60, "degC")}},
+        {"op": "set_unit_params", "unit": "v1_c1", "mode": "outlet_pressure", "values": {"outlet_pressure": Q(1.2, "bar")}},
+    )
+    twin_series_doc = draft.load_revision(
+        draft.draft_dir(ws_id, twin_s_state["draft_id"]), twin_s_state["revision"]
+    )["document"]
+    assert _non_graphic_calls(draft_compiler.plan(dup_series_doc)) == _non_graphic_calls(
+        draft_compiler.plan(twin_series_doc)
+    )
+
+    # --- 2. Parallel 4-branch duplication ([2, 1, 1] cascade) vs hand-built twin + flow parity ---
+    restored = client.post(
+        f"{base}/{state['draft_id']}/restore",
+        json={"expected_revision": state["revision"], "source_revision": base_rev},
+    )
+    restored.raise_for_status()
+    state.update(restored.json())
+    _patch(client, base, state, {"op": "duplicate_group", "source_group_id": gid, "mode": "parallel", "copies": 3})
+    dup_par_doc = draft.load_revision(draft.draft_dir(ws_id, state["draft_id"]), state["revision"])["document"]
+
+    branch_fractions = _walk_splitter_fractions(dup_par_doc, "feed")
+    assert set(branch_fractions.keys()) == {"p1", "p1_c1", "p1_c2", "p1_c3"}
+    for uid, frac in branch_fractions.items():
+        assert frac == pytest.approx(0.25), f"branch {uid} got fraction {frac}"
+
+    par_twin = client.post(base, json={"name": "Parallel Twin"})
+    par_twin.raise_for_status()
+    twin_p_state = par_twin.json()
+    _build_train(client, base, twin_p_state)
+    par_ops: list[dict[str, Any]] = [
+        {"op": "add_unit", "id": "u_psplit_1", "type": "Splitter", "tag": "PS-1", "x": -120, "y": 300},
+        {"op": "add_unit", "id": "u_psplit_2", "type": "Splitter", "tag": "PS-2", "x": -280, "y": 200},
+        {"op": "add_unit", "id": "u_pmix_1", "type": "Mixer", "tag": "PM-1", "x": 620, "y": 300},
+        {"op": "add_unit", "id": "u_pmix_2", "type": "Mixer", "tag": "PM-2", "x": 780, "y": 200},
+        {
+            "op": "set_unit_params",
+            "unit": "u_psplit_1",
+            "mode": "split_ratios",
+            "values": {"split_ratio_1": Q(0.5, "dimensionless"), "split_ratio_2": Q(0.25, "dimensionless")},
+        },
+        {
+            "op": "set_unit_params",
+            "unit": "u_psplit_2",
+            "mode": "split_ratios",
+            "values": {"split_ratio_1": Q(0.5, "dimensionless"), "split_ratio_2": Q(0.5, "dimensionless")},
+        },
+    ]
+    for idx in range(1, 4):
+        sfx = f"_c{idx}"
+        tsfx = f"-{idx}"
+        y = 120 + idx * 140
+        par_ops.extend(
+            [
+                {"op": "add_unit", "id": f"p1{sfx}", "type": "Pump", "tag": f"P1{tsfx}", "x": 140, "y": y},
+                {"op": "add_stream", "id": f"s1{sfx}", "tag": f"S1{tsfx}", "x": 220, "y": y},
+                {"op": "add_unit", "id": f"h1{sfx}", "type": "Heater", "tag": f"H1{tsfx}", "x": 300, "y": y},
+                {"op": "add_stream", "id": f"s2{sfx}", "tag": f"S2{tsfx}", "x": 380, "y": y},
+                {"op": "add_unit", "id": f"v1{sfx}", "type": "Valve", "tag": f"V1{tsfx}", "x": 460, "y": y},
+                {"op": "connect", "stream": f"s1{sfx}", "end": "source", "unit": f"p1{sfx}", "port": 0},
+                {"op": "connect", "stream": f"s1{sfx}", "end": "target", "unit": f"h1{sfx}", "port": 0},
+                {"op": "connect", "stream": f"s2{sfx}", "end": "source", "unit": f"h1{sfx}", "port": 0},
+                {"op": "connect", "stream": f"s2{sfx}", "end": "target", "unit": f"v1{sfx}", "port": 0},
+                {
+                    "op": "set_unit_params",
+                    "unit": f"p1{sfx}",
+                    "mode": "pressure_increase",
+                    "values": {
+                        "pressure_increase": {"value": 2.0, "unit": "bar", "source": {"kind": "typed", "label": "pump spec"}},
+                        "efficiency": Q(80, "percent"),
+                    },
+                },
+                {"op": "set_unit_params", "unit": f"h1{sfx}", "values": {"outlet_temperature": Q(60, "degC")}},
+                {"op": "set_unit_params", "unit": f"v1{sfx}", "mode": "outlet_pressure", "values": {"outlet_pressure": Q(1.2, "bar")}},
+            ]
+        )
+    for idx in range(1, 11):
+        par_ops.append({"op": "add_stream", "id": f"s_pbr_{idx}", "tag": f"PB-{idx}", "x": 100, "y": 500})
+    par_ops.extend(
+        [
+            {"op": "disconnect", "stream": "feed", "end": "target"},
+            {"op": "disconnect", "stream": "prod", "end": "source"},
+            {"op": "connect", "stream": "feed", "end": "target", "unit": "u_psplit_1", "port": 0},
+            {"op": "connect", "stream": "s_pbr_1", "end": "source", "unit": "u_psplit_2", "port": 0},
+            {"op": "connect", "stream": "s_pbr_1", "end": "target", "unit": "p1", "port": 0},
+            {"op": "connect", "stream": "s_pbr_2", "end": "source", "unit": "u_psplit_2", "port": 1},
+            {"op": "connect", "stream": "s_pbr_2", "end": "target", "unit": "p1_c1", "port": 0},
+            {"op": "connect", "stream": "s_pbr_3", "end": "source", "unit": "u_psplit_1", "port": 0},
+            {"op": "connect", "stream": "s_pbr_3", "end": "target", "unit": "u_psplit_2", "port": 0},
+            {"op": "connect", "stream": "s_pbr_4", "end": "source", "unit": "u_psplit_1", "port": 1},
+            {"op": "connect", "stream": "s_pbr_4", "end": "target", "unit": "p1_c2", "port": 0},
+            {"op": "connect", "stream": "s_pbr_5", "end": "source", "unit": "u_psplit_1", "port": 2},
+            {"op": "connect", "stream": "s_pbr_5", "end": "target", "unit": "p1_c3", "port": 0},
+            {"op": "connect", "stream": "s_pbr_6", "end": "source", "unit": "v1", "port": 0},
+            {"op": "connect", "stream": "s_pbr_6", "end": "target", "unit": "u_pmix_2", "port": 0},
+            {"op": "connect", "stream": "s_pbr_7", "end": "source", "unit": "v1_c1", "port": 0},
+            {"op": "connect", "stream": "s_pbr_7", "end": "target", "unit": "u_pmix_2", "port": 1},
+            {"op": "connect", "stream": "s_pbr_8", "end": "source", "unit": "u_pmix_2", "port": 0},
+            {"op": "connect", "stream": "s_pbr_8", "end": "target", "unit": "u_pmix_1", "port": 0},
+            {"op": "connect", "stream": "s_pbr_9", "end": "source", "unit": "v1_c2", "port": 0},
+            {"op": "connect", "stream": "s_pbr_9", "end": "target", "unit": "u_pmix_1", "port": 1},
+            {"op": "connect", "stream": "s_pbr_10", "end": "source", "unit": "v1_c3", "port": 0},
+            {"op": "connect", "stream": "s_pbr_10", "end": "target", "unit": "u_pmix_1", "port": 2},
+            {"op": "connect", "stream": "prod", "end": "source", "unit": "u_pmix_1", "port": 0},
+        ]
+    )
+    _patch(client, base, twin_p_state, *par_ops[:50])
+    _patch(client, base, twin_p_state, *par_ops[50:])
+    twin_par_doc = draft.load_revision(
+        draft.draft_dir(ws_id, twin_p_state["draft_id"]), twin_p_state["revision"]
+    )["document"]
+    assert _non_graphic_calls(draft_compiler.plan(dup_par_doc)) == _non_graphic_calls(
+        draft_compiler.plan(twin_par_doc)
+    )
