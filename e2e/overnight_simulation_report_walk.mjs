@@ -2,7 +2,7 @@
 // Spec 468: clean-profile Chromium walk of Overnight simulation report (Attività -> Rapporti)
 // and host-sleep/stopped-backend warnings near all 3 supported simulation start controls.
 //   (cd frontend && VITE_API_BASE_URL= npm run build)
-//   JARVISOS_PROOF_PYTHON=<backend venv python> node e2e/overnight_simulation_report_walk.mjs /home/thera/proof/walk-468
+//   JARVISOS_PROOF_PYTHON=<backend venv python> node e2e/overnight_simulation_report_walk.mjs <evidence-dir>
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { openSync } from "node:fs";
