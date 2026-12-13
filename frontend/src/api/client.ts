@@ -177,6 +177,8 @@ export type Requirement = {
   rationale?: string | null;
   status: string;
   notes?: string | null;
+  horizon?: "prototype" | "pilot" | "plant" | "long_term" | null;
+  scope_note?: string | null;
   schema_version: number;
   created_at: string;
   updated_at: string;
@@ -201,6 +203,8 @@ export type Decision = {
   rationale?: string | null;
   status: string;
   case_verdict_id?: string | null;
+  horizon?: "prototype" | "pilot" | "plant" | "long_term" | null;
+  scope_note?: string | null;
 };
 
 export function initializeSystem(): Promise<unknown> {

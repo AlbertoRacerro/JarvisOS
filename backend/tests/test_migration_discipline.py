@@ -58,7 +58,8 @@ LEGACY_CREATE_ONLY_COLUMNS: dict[tuple[str, str], str] = {}
 # Reviewed for spec 383: consult_feedback is a new CREATE IF NOT EXISTS table.
 # Reviewed for spec 410: design_kpi_preferences is a new CREATE IF NOT EXISTS table (migration 0041).
 # Reviewed for spec 478: design_component_mesh_setups is a new CREATE IF NOT EXISTS table (migration 0042).
-BASE_CREATE_ONLY_SHA256 = "b7a0d1e23907d8ad2f247e59c34424fd68fecd22a0b950bbe4a235c9ed24d94c"
+# Reviewed for spec 474: design_variables and design_couplings are new CREATE IF NOT EXISTS tables (migration 0044).
+BASE_CREATE_ONLY_SHA256 = "e6118edd7df32dc012f37391df62c6bd22d9a8243e922d4c693a29a1639548a2"
 
 # KNOWN DRIFT (spec 028, recorded not fixed): columns added by a migration
 # statement but absent from their owner's CREATE TABLE. A fresh database only has
@@ -71,10 +72,10 @@ _MIGRATION_ONLY_BY_TABLE: dict[str, str] = {
         "sanitizer_kind sanitizer_version sanitizer_config_digest sanitizer_ai_job_id approval_source auto_approved"
     ),
     "requirements": (
-        "basis_kind reconciliation_gate criterion_output_name criterion_operator criterion_expected_value criterion_expected_unit criterion_rule_version"
+        "basis_kind reconciliation_gate criterion_output_name criterion_operator criterion_expected_value criterion_expected_unit criterion_rule_version horizon scope_note"
     ),
     "decisions": (
-        "basis_lifecycle_state"
+        "basis_lifecycle_state horizon scope_note"
     ),
     "simulation_runs": (
         "project_knowledge_revision_id"

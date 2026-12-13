@@ -14,6 +14,7 @@ import {
   previewProjectKnowledgeImpact,
   reconcileProjectKnowledge,
   resolveSimulationResultException,
+  updateProjectKnowledgeDraft,
   type ProjectKnowledgeOperation,
   type ProjectKnowledgeDraft,
   type ProjectKnowledgeImpact,
@@ -23,10 +24,11 @@ import {
   type SimulationResultBatchRead,
   type SimulationResultNotificationRead
 } from "../../api/projectKnowledge";
+import DesignMapView from "./DesignMapView";
 import ValueHistoryModal, { type HistoryTarget } from "./ValueHistoryModal";
 
 type Requirement = import("../../api/client").Requirement;
-type Props = Readonly<{ workspaceId: string | null; readOnly?: boolean; onChanged?: () => void; editing?: Requirement | null; onCancelEdit?: () => void }>;
+type Props = Readonly<{ workspaceId: string | null; readOnly?: boolean; mode?: "records" | "map"; onChanged?: () => void; editing?: Requirement | null; onCancelEdit?: () => void }>;
 
 function shortId(value: string | null | undefined): string {
   return value ? `${value.slice(0, 8)}…` : "None";
@@ -54,9 +56,10 @@ function ChangeList({ operations }: { operations: ProjectKnowledgeOperation[] })
   </li>)}</ul>;
 }
 
-export default function ProjectKnowledgePanel({ workspaceId, readOnly = false, onChanged, editing, onCancelEdit }: Props) {
+export default function ProjectKnowledgePanel({ workspaceId, readOnly = false, mode = "records", onChanged, editing, onCancelEdit }: Props) {
   const [revisions, setRevisions] = useState<ProjectKnowledgeRevision[]>([]);
   const [selectedRevisionId, setSelectedRevisionId] = useState<string | null>(null);
+  const [mapReloadNonce, setMapReloadNonce] = useState(0);
   const [statement, setStatement] = useState("");
   const [editStatement, setEditStatement] = useState("");
   const [editRationale, setEditRationale] = useState("");
@@ -152,51 +155,81 @@ export default function ProjectKnowledgePanel({ workspaceId, readOnly = false, o
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Revalidation read failed"));
   }, [selectedWorking?.id, workspaceId]);
 
-  const act = async (operation: () => Promise<void>) => {
+  const act = async (operation: () => Promise<boolean | void>): Promise<boolean> => {
     setBusy(true);
     setError(null);
     try {
-      await operation();
+      const result = await operation();
+      return result !== false;
     } catch (cause: unknown) {
       setError(cause instanceof Error ? cause.message : "Project Knowledge transition failed");
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
-  const stageRequirement = () => act(async () => {
-    if (!workspaceId || readOnly || !statement.trim()) return;
-    const nextDraft = await createProjectKnowledgeDraft({
-      workspace_id: workspaceId,
-      parent_kind: selectedParent?.state === "working" ? "working" : "reconciled",
-      parent_revision_id: selectedParent?.id ?? currentReconciled?.id ?? null,
-      operations: [{
-        owner_kind: "requirement",
-        operation_kind: "create",
-        fields: {
-          statement: statement.trim(),
-          status: "active",
-          basis_kind: "requirement",
-          reconciliation_gate: "advisory"
+  const stageOperations = (newOperations: ProjectKnowledgeOperation[]): Promise<boolean> => act(async () => {
+    if (!workspaceId || readOnly || !newOperations.length) return false;
+    const priorDraft = draft;
+    const priorOperations = priorDraft?.operations ?? [];
+    const nextDraft = priorDraft
+      ? await updateProjectKnowledgeDraft(priorDraft.id, {
+          workspace_id: workspaceId,
+          expected_revision_token: priorDraft.revision_token,
+          operations: [...priorOperations, ...newOperations]
+        })
+      : await createProjectKnowledgeDraft({
+          workspace_id: workspaceId,
+          parent_kind: selectedParent?.state === "working" ? "working" : "reconciled",
+          parent_revision_id: selectedParent?.id ?? currentReconciled?.id ?? null,
+          operations: newOperations
+        });
+    try {
+      const nextImpact = await previewProjectKnowledgeImpact(workspaceId, nextDraft.id);
+      setDraft(nextDraft);
+      setImpact(nextImpact);
+      return true;
+    } catch (previewError: unknown) {
+      try {
+        const rolledBack = await updateProjectKnowledgeDraft(nextDraft.id, {
+          workspace_id: workspaceId,
+          expected_revision_token: nextDraft.revision_token,
+          operations: priorOperations
+        });
+        setDraft(rolledBack);
+        if (priorOperations.length > 0) {
+          const restoredImpact = await previewProjectKnowledgeImpact(workspaceId, rolledBack.id).catch(() => null);
+          setImpact(restoredImpact);
+        } else {
+          setImpact(null);
         }
-      }]
-    });
-    const nextImpact = await previewProjectKnowledgeImpact(workspaceId, nextDraft.id);
-    setDraft(nextDraft);
-    setImpact(nextImpact);
+      } catch {
+        setDraft(nextDraft);
+        setImpact(null);
+      }
+      throw previewError;
+    }
   });
 
-  const stageEdit = () => act(async () => {
-    if (!workspaceId || readOnly || !editing || !editStatement.trim() || !Object.keys(editFields).length || (revisions.length > 0 && !selectedParent)) return;
-    const nextDraft = await createProjectKnowledgeDraft({
-      workspace_id: workspaceId,
-      parent_kind: selectedParent?.state === "working" ? "working" : "reconciled",
-      parent_revision_id: selectedParent?.id ?? currentReconciled?.id ?? null,
-      operations: [{ owner_kind: "requirement", operation_kind: "update", owner_id: editing.id, expected_updated_at: editing.updated_at, fields: editFields }]
-    });
-    const nextImpact = await previewProjectKnowledgeImpact(workspaceId, nextDraft.id);
-    setDraft(nextDraft); setImpact(nextImpact);
-  });
+  const stageRequirement = (): Promise<boolean> => {
+    if (!workspaceId || readOnly || !statement.trim()) return Promise.resolve(false);
+    return stageOperations([{
+      owner_kind: "requirement",
+      operation_kind: "create",
+      fields: {
+        statement: statement.trim(),
+        status: "active",
+        basis_kind: "requirement",
+        reconciliation_gate: "advisory"
+      }
+    }]);
+  };
+
+  const stageEdit = (): Promise<boolean> => {
+    if (!workspaceId || readOnly || !editing || !editStatement.trim() || !Object.keys(editFields).length || (revisions.length > 0 && !selectedParent)) return Promise.resolve(false);
+    return stageOperations([{ owner_kind: "requirement", operation_kind: "update", owner_id: editing.id, expected_updated_at: editing.updated_at, fields: editFields }]);
+  };
 
   const approve = () => act(async () => {
     if (!workspaceId || readOnly || !draft || !impact || !impact.complete) return;
@@ -215,6 +248,7 @@ export default function ProjectKnowledgePanel({ workspaceId, readOnly = false, o
     setImpact(null);
     await reload();
     setSelectedRevisionId(result.working_revision_id);
+    setMapReloadNonce((n) => n + 1);
   });
 
   const discard = () => act(async () => {
@@ -241,6 +275,7 @@ export default function ProjectKnowledgePanel({ workspaceId, readOnly = false, o
     setKnownFailAck("");
     setRevalidation(null);
     await reload();
+    setMapReloadNonce((n) => n + 1);
     onChanged?.();
   });
 
@@ -282,6 +317,16 @@ export default function ProjectKnowledgePanel({ workspaceId, readOnly = false, o
     <header className="final-fusion__panel-head"><h2>Project Knowledge</h2><span>{readOnly ? "Revision history" : "Changes & revisions"}</span></header>
     <div className="final-fusion__dossier-top"><strong>{currentReconciled ? "Reconciled project basis" : "No reconciled revision yet"}</strong><span>Working revisions · {working.length}</span></div>
     {error && <div className="final-fusion__source-empty" role="alert"><strong>Transition rejected</strong><span>{error}</span>{/stale|conflict/i.test(error) && <button type="button" onClick={() => { onCancelEdit?.(); setError(null); onChanged?.(); void reload(); }}>Reload records</button>}</div>}
+    {mode === "map" && (
+      <DesignMapView
+        workspaceId={workspaceId}
+        readOnly={readOnly}
+        busy={busy}
+        reloadNonce={mapReloadNonce}
+        draftOperations={draft?.operations ?? []}
+        onStageOperations={stageOperations}
+      />
+    )}
     {!readOnly && editing && <div className="final-fusion__source-list" aria-label="Edit requirement"><label>Statement<input aria-label="Edit statement" value={editStatement} onChange={event => setEditStatement(event.target.value)} /></label><label>Rationale<textarea aria-label="Edit rationale" value={editRationale} onChange={event => setEditRationale(event.target.value)} /></label><label>Notes<textarea aria-label="Edit notes" value={editNotes} onChange={event => setEditNotes(event.target.value)} /></label><button type="button" onClick={onCancelEdit}>Cancel edit</button><button type="button" disabled={busy || !editStatement.trim() || !Object.keys(editFields).length || (revisions.length > 0 && !selectedParent)} onClick={stageEdit}>Preview impact</button></div>}
     <div className="final-fusion__toolbar-line">
       <span>Revision history</span>
@@ -292,8 +337,8 @@ export default function ProjectKnowledgePanel({ workspaceId, readOnly = false, o
     </div>
     {selectedRevision && <div className="basis-revision-summary"><p>{selectedRevision.state === "working" ? "Approved changes waiting to be reconciled into the current project basis." : selectedRevision.state === "reconciled" ? "These changes have been reconciled into the project basis." : "Historical revision, retained for inspection."}</p><ChangeList operations={selectedRevision.operations} /></div>}
     {selectedRevision && <details><summary>Technical revision details</summary><div className="final-fusion__facts"><div>Revision · {selectedRevision.id}</div><div>State · {selectedRevision.state}</div><div>Parent · {selectedRevision.parent_kind}:{shortId(selectedRevision.parent_revision_id)}</div><div>Change-set digest · {selectedRevision.change_set_digest}</div><div>Projected state digest · {selectedRevision.projected_state_digest}</div><div>Snapshot · {shortId(selectedRevision.reconciled_snapshot_id)}</div>{selectedRevision.superseded_by_revision_id && <div>Superseded by · {selectedRevision.superseded_by_revision_id}</div>}</div></details>}
-    {!readOnly && <div className="final-fusion__toolbar-line"><span>{selectedParent ? `Add a requirement based on the selected ${selectedParent.state} revision.` : "Add a requirement to the project. Preview the change before accepting it."}</span><input aria-label="Requirement statement" value={statement} onChange={(event) => setStatement(event.target.value)} disabled={busy || (revisions.length > 0 && !selectedParent)} placeholder="Requirement statement" /><button type="button" disabled={busy || (revisions.length > 0 && !selectedParent) || !statement.trim()} onClick={stageRequirement}>Preview impact</button></div>}
-    {draft && impact && <div className="final-fusion__source-list"><div className="final-fusion__disclosure-row"><strong>Review proposed changes</strong><em>{impact.complete ? "Impact complete" : "Impact incomplete"}</em></div><ChangeList operations={draft.operations} /><details><summary>Impact details</summary><div className="final-fusion__facts"><div>Affected refs · {impact.affected_refs.length ? impact.affected_refs.join(", ") : "None"}</div><div>Owner tokens · {Object.entries(impact.owner_tokens).map(([ref, token]) => `${ref}=${token}`).join(" · ") || "None"}</div><div>Diagnostics · {impact.diagnostics.join(", ") || "None"}</div><div>Impact digest · {impact.digest}</div></div></details><div className="final-fusion__toolbar-line"><span>Approve all creates an immutable working revision; it does not reconcile canonical truth.</span><button type="button" disabled={busy || !impact.complete} onClick={approve}>Approve all</button></div></div>}
+    {!readOnly && mode === "records" && <div className="final-fusion__toolbar-line"><span>{selectedParent ? `Add a requirement based on the selected ${selectedParent.state} revision.` : "Add a requirement to the project. Preview the change before accepting it."}</span><input aria-label="Requirement statement" value={statement} onChange={(event) => setStatement(event.target.value)} disabled={busy || (revisions.length > 0 && !selectedParent)} placeholder="Requirement statement" /><button type="button" disabled={busy || (revisions.length > 0 && !selectedParent) || !statement.trim()} onClick={stageRequirement}>Preview impact</button></div>}
+    {draft && impact && <div className="final-fusion__source-list"><div className="final-fusion__disclosure-row"><strong>Review proposed changes</strong><em>{impact.complete ? "Impact complete" : "Impact incomplete"}</em></div><ChangeList operations={draft.operations} /><details><summary>Impact details</summary><div className="final-fusion__facts"><div>Affected refs · {impact.affected_refs.length ? impact.affected_refs.join(", ") : "None"}</div>{(impact.dangling_couplings?.length ?? 0) > 0 && <div>Dangling couplings · {impact.dangling_couplings?.join(", ")}</div>}<div>Owner tokens · {Object.entries(impact.owner_tokens).map(([ref, token]) => `${ref}=${token}`).join(" · ") || "None"}</div><div>Diagnostics · {impact.diagnostics.join(", ") || "None"}</div><div>Impact digest · {impact.digest}</div></div></details><div className="final-fusion__toolbar-line"><span>Approve all creates an immutable working revision; it does not reconcile canonical truth.</span><button type="button" disabled={busy || !impact.complete} onClick={approve}>Approve all</button></div></div>}
     {selectedWorking && revalidation && <div className="final-fusion__source-list"><div className="final-fusion__disclosure-row"><strong>Deterministic revalidation</strong><em>{revalidation.complete ? "Terminal" : "Blocked"}</em></div><div className="final-fusion__facts"><div>PASS/current evidence · {revalidation.current_validation_ids.length}</div><div>Blocking criteria · {revalidation.blocking_requirement_ids.join(", ") || "None"}</div><div>Known FAIL · {revalidation.known_fail_requirement_ids.join(", ") || "None"}</div><div>Recomputation required · {revalidation.recomputation_required.join(", ") || "None"}</div><div>Diagnostics · {revalidation.diagnostics.join(" · ") || "None"}</div><div>Validation-set digest · {revalidation.selected_validation_set_digest}</div><div>Applicability-set digest · {revalidation.applicability_set_digest}</div></div>{validations.length > 0 && <section className="final-fusion__source-list" aria-label="Requirement verification verdicts"><strong>Requirement verification verdicts</strong><ul>{validations.map((val) => <li key={val.id} data-requirement-id={val.requirement_id} data-verdict={val.outcome}><span>{val.requirement_id} · Verdict: <strong>{val.outcome}</strong> ({val.reason_code})</span>{val.unvalidated_source && <span className="unvalidated-value-marker" role="status"> · Unvalidated source value ({val.unvalidated_value_ids.join(", ")})</span>}</li>)}</ul></section>}{revalidation.recomputation_required.length > 0 && <div className="final-fusion__toolbar-line"><span>Recomputation remains owned by Process; the handoff carries this exact revision, basis digest, validation-set digest and requirement refs.</span><a href={recomputationHref(selectedWorking, revalidation)}>Open Process with context</a></div>}{!readOnly && revalidation.known_fail_requirement_ids.length > 0 && <div className="final-fusion__toolbar-line"><span>Known mandatory FAIL requires explicit acknowledgement.</span><input aria-label="Known fail acknowledgement" value={knownFailAck} onChange={(event) => setKnownFailAck(event.target.value)} disabled={busy} placeholder="Acknowledge known FAIL evidence" /></div>}{!readOnly && <div className="final-fusion__toolbar-line"><button type="button" disabled={busy} onClick={discard}>Discard working revision</button><button type="button" disabled={busy || !revalidation.complete || (revalidation.known_fail_requirement_ids.length > 0 && !knownFailAck.trim())} onClick={reconcile}>Final reconcile</button></div>}</div>}
     {notifications.length > 0 && <section className="final-fusion__source-list" aria-label="Batch notifications">
       <div className="final-fusion__disclosure-row"><strong>Jarvis batch notifications</strong><em>{notifications.length} batch notice(s)</em></div>

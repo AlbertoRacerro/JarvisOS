@@ -12,7 +12,15 @@ import type {
 
 export type ProjectKnowledgeOperation = {
   operation_id?: string | null;
-  owner_kind: "requirement" | "decision" | "assumption" | "parameter" | "model_spec" | "requirement_applicability";
+  owner_kind:
+    | "requirement"
+    | "decision"
+    | "assumption"
+    | "parameter"
+    | "model_spec"
+    | "requirement_applicability"
+    | "design_variable"
+    | "design_coupling";
   operation_kind: "create" | "update" | "retire" | "set_applicability" | "retire_applicability";
   owner_id?: string | null;
   expected_updated_at?: string | null;
@@ -22,6 +30,118 @@ export type ProjectKnowledgeOperation = {
   proposal_id?: string | null;
   dependency_add?: [string, string, string][];
   dependency_remove?: [string, string, string][];
+};
+
+export type HorizonKind = "prototype" | "pilot" | "plant" | "long_term";
+export type DesignVariableState = "open" | "bounded" | "decided";
+export type CouplingTargetKind = "design_variable" | "requirement" | "kpi";
+export type CouplingEffect = "increases" | "decreases" | "changes" | "unknown";
+export type CouplingSource = "user" | "literature" | "named_tool" | "assistant_estimate";
+
+export type DesignVariableRead = {
+  id: string;
+  workspace_id: string;
+  name: string;
+  unit: string | null;
+  state: DesignVariableState;
+  value_min: number | null;
+  value_max: number | null;
+  options: string[] | null;
+  horizon: HorizonKind | null;
+  decision_id: string | null;
+  notes: string | null;
+  lifecycle_state: "live" | "retired";
+  created_at: string;
+  updated_at: string;
+};
+
+export type DesignMapRequirementRead = {
+  id: string;
+  workspace_id: string;
+  statement: string;
+  rationale: string | null;
+  basis_kind: string;
+  status: string;
+  horizon: HorizonKind | null;
+  scope_note: string | null;
+  updated_at: string;
+};
+
+export type DesignMapDecisionRead = {
+  id: string;
+  workspace_id: string;
+  title: string;
+  decision_text: string;
+  rationale: string | null;
+  status: string;
+  basis_lifecycle_state: string;
+  horizon: HorizonKind | null;
+  scope_note: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type DesignCouplingRead = {
+  id: string;
+  workspace_id: string;
+  from_id: string;
+  to_kind: CouplingTargetKind;
+  to_id: string;
+  effect: CouplingEffect;
+  explanation: string;
+  source: CouplingSource;
+  source_ref: string | null;
+  lifecycle_state: "live" | "retired";
+  created_at: string;
+  updated_at: string;
+};
+
+export type DanglingCouplingRead = DesignCouplingRead & {
+  dangling_reasons: string[];
+};
+
+export type DesignMapRead = {
+  workspace_id: string;
+  variables: DesignVariableRead[];
+  requirements: DesignMapRequirementRead[];
+  decisions: DesignMapDecisionRead[];
+  couplings: DesignCouplingRead[];
+  dangling_couplings: DanglingCouplingRead[];
+  known_kpis: string[];
+};
+
+export type PropagationHop = {
+  coupling_id: string;
+  from_id: string;
+  from_name: string;
+  to_kind: CouplingTargetKind;
+  to_id: string;
+  to_label: string;
+  effect: CouplingEffect;
+  explanation: string;
+  source: CouplingSource;
+  source_ref: string | null;
+};
+
+export type PropagationNodeRead = {
+  kind: CouplingTargetKind;
+  id: string;
+  label: string;
+  depth: number;
+  path: PropagationHop[];
+  reaching_couplings: PropagationHop[];
+  variable: DesignVariableRead | null;
+  requirement: DesignMapRequirementRead | null;
+  kpi_not_in_preferences: boolean;
+};
+
+export type DesignMapPropagationRead = {
+  workspace_id: string;
+  variable_id: string;
+  variable: DesignVariableRead;
+  reached: PropagationNodeRead[];
+  linked_decisions: DesignMapDecisionRead[];
+  dangling_couplings: DanglingCouplingRead[];
 };
 
 export type ProjectKnowledgeDraft = {
@@ -46,6 +166,7 @@ export type ProjectKnowledgeImpact = {
   owner_tokens: Record<string, string>;
   applicability_refs: string[];
   recomputation_required: string[];
+  dangling_couplings?: string[];
   diagnostics: string[];
   complete: boolean;
   digest: string;
@@ -250,6 +371,20 @@ export function createProjectKnowledgeDraft(payload: {
   return requestJson<ProjectKnowledgeDraft>("/project-knowledge/drafts", jsonInit("POST", payload));
 }
 
+export function updateProjectKnowledgeDraft(
+  draftId: string,
+  payload: {
+    workspace_id: string;
+    expected_revision_token: string;
+    operations: ProjectKnowledgeOperation[];
+  }
+): Promise<ProjectKnowledgeDraft> {
+  return requestJson<ProjectKnowledgeDraft>(
+    `/project-knowledge/drafts/${encodeURIComponent(draftId)}`,
+    jsonInit("PUT", payload)
+  );
+}
+
 export function previewProjectKnowledgeImpact(workspaceId: string, draftId: string): Promise<ProjectKnowledgeImpact> {
   return requestJson<ProjectKnowledgeImpact>(`/project-knowledge/workspaces/${workspaceId}/drafts/${draftId}/impact`);
 }
@@ -377,5 +512,20 @@ export function compareValues(
   if (params.parameter_b_id) query.set("parameter_b_id", params.parameter_b_id);
   return requestJson<ValueComparisonRead>(
     `/project-knowledge/workspaces/${encodeURIComponent(workspaceId)}/values/compare?${query.toString()}`
+  );
+}
+
+export function getDesignMap(workspaceId: string): Promise<DesignMapRead> {
+  return requestJson<DesignMapRead>(
+    `/project-knowledge/workspaces/${encodeURIComponent(workspaceId)}/design-map`
+  );
+}
+
+export function getDesignMapPropagation(
+  workspaceId: string,
+  variableId: string
+): Promise<DesignMapPropagationRead> {
+  return requestJson<DesignMapPropagationRead>(
+    `/project-knowledge/workspaces/${encodeURIComponent(workspaceId)}/design-map/propagation/${encodeURIComponent(variableId)}`
   );
 }

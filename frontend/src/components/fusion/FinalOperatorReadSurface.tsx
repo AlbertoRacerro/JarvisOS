@@ -52,10 +52,12 @@ function JarvisReadBoundary({ detail }: Readonly<{ detail: string }>) {
 }
 
 function ProjectBasis({ readOnly, records, workspaces, workspaceId, onWorkspaceChange, loading, error, searchPanel, requestedRecordRef, jarvis, onRecordSelect, onChanged }: Readonly<{ readOnly: boolean; records: WorkspaceRecords; workspaces: FinalWorkspace[]; workspaceId: string | null; onWorkspaceChange: (id: string) => void; loading: boolean; error: string | null; searchPanel?: React.ReactNode; requestedRecordRef?: string | null; jarvis?: React.ReactNode; onRecordSelect?: (ref: string | null, label?: string) => void; onChanged: () => void }>) {
+  const [basisMode, setBasisMode] = useState<"records" | "map">("records");
   const [editing, setEditing] = useState<FinalRequirement | null>(null);
   const [activeHistoryTarget, setActiveHistoryTarget] = useState<HistoryTarget | null>(null);
   useEffect(() => { setEditing(null); }, [workspaceId]);
   useEffect(() => { setActiveHistoryTarget(null); }, [workspaceId]);
+  useEffect(() => { setBasisMode("records"); }, [workspaceId]);
   const [open, setOpen] = useState<Set<string>>(new Set());
   useEffect(() => { setOpen(new Set(requestedRecordRef ? [requestedRecordRef] : [])); }, [workspaceId, requestedRecordRef]);
   const groups = [
@@ -71,7 +73,11 @@ function ProjectBasis({ readOnly, records, workspaces, workspaceId, onWorkspaceC
   return <div className="final-fusion__workbench final-fusion__workbench--memory">
     {searchPanel}
     <Panel title="Project Basis" className="final-fusion__basis" status="Current project knowledge">
-      <div className="basis-records">
+      <div className="final-fusion__toolbar-line" role="group" aria-label="Project Basis view mode">
+        <button type="button" aria-pressed={basisMode === "records"} onClick={() => setBasisMode("records")}>Record</button>
+        <button type="button" aria-pressed={basisMode === "map"} onClick={() => setBasisMode("map")}>Mappa</button>
+      </div>
+      {basisMode === "records" && <div className="basis-records">
         {loading ? <p role="status">Loading project records…</p> : error ? <p role="alert">{error}</p> : <>
           {!groups.some(group => group.rows.length) && <p>No current basis records. Add a requirement below to start this project.</p>}
           {groups.map(group => <section key={group.title} className="basis-group">
@@ -90,8 +96,8 @@ function ProjectBasis({ readOnly, records, workspaces, workspaceId, onWorkspaceC
             </article>)}
           </section>)}
         </>}
-      </div>
-      <ProjectKnowledgePanel key={workspaceId} workspaceId={workspaceId} readOnly={readOnly} onChanged={onChanged} editing={editing} onCancelEdit={() => setEditing(null)} />
+      </div>}
+      <ProjectKnowledgePanel key={workspaceId} workspaceId={workspaceId} readOnly={readOnly} mode={basisMode} onChanged={onChanged} editing={editing} onCancelEdit={() => setEditing(null)} />
       {activeHistoryTarget && workspaceId && (
         <ValueHistoryModal
           workspaceId={workspaceId}
