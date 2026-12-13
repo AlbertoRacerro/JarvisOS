@@ -114,6 +114,8 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_studio_read", "mcp__jarvis__jarvis_studio_act",
                                   "mcp__jarvis__jarvis_versions_read", "mcp__jarvis__jarvis_versions_act",
                                   "mcp__jarvis__jarvis_economics_read", "mcp__jarvis__jarvis_economics_act",
+                                  "mcp__jarvis__jarvis_records_read", "jarvis_records_read",
+                                  "mcp__jarvis__jarvis_records_act", "jarvis_records_act",
                                   "mcp__jarvis__jarvis_blocker_coverage_act", "jarvis_blocker_coverage_act",
                                   "mcp__jarvis__jarvis_environment_fetch", "jarvis_environment_fetch",
                                   "mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run",
@@ -186,6 +188,14 @@ _HERMES_ECONOMICS_READ_CAPABILITY = JarvisCapabilityDescriptor(
 _HERMES_ECONOMICS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.economics_act", route_id="ai-threads", action_class="PROPOSE",
     label="Evaluate or update the active Design version's economics model",
+)
+_HERMES_RECORDS_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.records_read", route_id="ai-threads", action_class="READ",
+    label="Read open roadmap items, upcoming reminders, and active project decisions",
+)
+_HERMES_RECORDS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.records_act", route_id="ai-threads", action_class="PROPOSE",
+    label="Create roadmap items, dated reminders, and project decisions immediately with Undo",
 )
 _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.blocker_coverage_act", route_id="ai-threads", action_class="PROPOSE",
@@ -285,6 +295,10 @@ _TOOL_CAPABILITIES = {
     "jarvis_versions_act": "jarvis.versions_act",
     "jarvis_economics_read": "jarvis.economics_read",
     "jarvis_economics_act": "jarvis.economics_act",
+    "jarvis_records_read": "jarvis.records_read",
+    "mcp__jarvis__jarvis_records_read": "jarvis.records_read",
+    "jarvis_records_act": "jarvis.records_act",
+    "mcp__jarvis__jarvis_records_act": "jarvis.records_act",
     "jarvis_blocker_coverage_act": "jarvis.blocker_coverage_act",
     "mcp__jarvis__jarvis_blocker_coverage_act": "jarvis.blocker_coverage_act",
     "jarvis_environment_fetch": "jarvis.environment_fetch",
@@ -298,7 +312,7 @@ for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABIL
                     _HERMES_BLUECAD_ACT_CAPABILITY, _HERMES_STUDIO_READ_CAPABILITY,
                     _HERMES_STUDIO_ACT_CAPABILITY, _HERMES_VERSIONS_READ_CAPABILITY,
                     _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_ECONOMICS_READ_CAPABILITY,
-                    _HERMES_ECONOMICS_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
+                    _HERMES_ECONOMICS_ACT_CAPABILITY, _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
                     _HERMES_DEV_READ_CAPABILITY, _HERMES_REPO_READ_CAPABILITY,
                     _HERMES_KNOWLEDGE_READ_CAPABILITY,
                     _HERMES_PAPER_SEARCH_CAPABILITY,
@@ -1083,6 +1097,7 @@ def run_governed_inference(
 def dispatch_tool(
     call: StructuredToolCall, *, live_grants: dict[str, CapabilityGrantRef],
     interaction_id: str | None = None,
+    ai_job_id: str | None = None,
     paper_search_opener: Any = None,
     web_search_opener: Any = None,
     patent_read_opener: Any = None,
@@ -1237,6 +1252,21 @@ def dispatch_tool(
                     from app.modules.agents.hermes.economics_tool import dispatch_economics_act_tool
 
                     result, error = dispatch_economics_act_tool(call, scope.workspace_id, error)
+                elif call.capability_id == "jarvis.records_read":
+                    from app.modules.agents.hermes.records_tool import dispatch_records_read_tool
+
+                    result, error = dispatch_records_read_tool(call, scope.workspace_id, error, grant=grant)
+                elif call.capability_id == "jarvis.records_act":
+                    from app.modules.agents.hermes.records_tool import dispatch_records_act_tool
+
+                    result, error = dispatch_records_act_tool(
+                        call,
+                        scope.workspace_id,
+                        error,
+                        grant=grant,
+                        interaction_id=interaction_id,
+                        ai_job_id=ai_job_id,
+                    )
                 elif call.capability_id == "jarvis.blocker_coverage_act":
                     from app.modules.agents.hermes.blocker_coverage_tool import (
                         dispatch_blocker_coverage_act_tool,
@@ -1590,6 +1620,7 @@ class HermesSupervisor:
         self.cancelled: set[str] = set()
         self.live_grants: dict[str, CapabilityGrantRef] = {}
         self.last_flow: dict[str, str] = {}
+        self.last_ledger_id: dict[str, str] = {}
         self.turn_flow_ids: dict[str, list[str]] = {}
         self.active_interaction_id: str | None = None
         self.turn_research_count: int = 0
@@ -1907,6 +1938,9 @@ class HermesSupervisor:
                         self.turn_flow_ids.setdefault(envelope.agent_session.hermes_session_id, []).append(outcome.flow_id)
                         if envelope.task_kind == "general":
                             self.last_flow[envelope.agent_session.hermes_session_id] = outcome.flow_id
+                    ledger_id = getattr(outcome, "ledger_id", None)
+                    if ledger_id and envelope.agent_session is not None:
+                        self.last_ledger_id[envelope.agent_session.hermes_session_id] = ledger_id
 
 
                 def record_guard(kind: str, usable: bool | None) -> None:
@@ -2066,6 +2100,7 @@ class HermesSupervisor:
             else:
                 result = dispatch_tool(call, live_grants=self.live_grants,
                                        interaction_id=self.active_interaction_id,
+                                       ai_job_id=self.last_ledger_id.get(ref.hermes_session_id),
                                        paper_search_opener=self.paper_search_opener,
                                        web_search_opener=self.web_search_opener,
                                        patent_read_opener=self.patent_read_opener,
@@ -2376,6 +2411,7 @@ class HermesSupervisor:
             if grant.revoked_at is None and grant.expires_at < grant_end:
                 self.live_grants[grant_id] = grant.model_copy(update={"expires_at": grant_end})
         self.last_flow.pop(self.session.hermes_session_id, None)
+        self.last_ledger_id.pop(self.session.hermes_session_id, None)
         self.turn_flow_ids[self.session.hermes_session_id] = []
         self.active_interaction_id = interaction_id
         self.turn_research_count = 0

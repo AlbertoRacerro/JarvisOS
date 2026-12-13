@@ -10,8 +10,12 @@ export type RoadmapItem = {
   priority: string;
   window_start_date?: string | null;
   window_end_date?: string | null;
+  cannot_start_before?: string | null;
+  must_finish_before?: string | null;
+  notes?: string | null;
   done_when?: string | null;
   done_when_satisfied?: boolean | null;
+  created_by?: string;
   revision: number;
 };
 
@@ -24,7 +28,10 @@ export type CalendarAllocation = {
   start_instant: string;
   end_instant: string;
   timezone: string;
+  all_day?: boolean;
+  description?: string | null;
   priority?: string | null;
+  created_by?: string;
   revision: number;
 };
 

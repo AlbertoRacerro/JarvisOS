@@ -58,6 +58,8 @@ from app.modules.workspace_actions.models import (
     ActionRequest,
     BluecadAction,
     ChangeLine,
+    DecisionRecordAction,
+    DevelopmentRecordAction,
     FetchEnvironmentProfile,
     ProcessAction,
     Quantity,
@@ -1419,6 +1421,11 @@ def _safe_refusal_request(request: ActionRequest) -> ActionRequest:
     if request.surface == "environment" and request.actions and isinstance(request.actions[0], FetchEnvironmentProfile):
         if _secret_like(_canonical(request.actions[0].model_dump(mode="json")), request.rationale):
             return _redact_environment_request(request, request.actions[0])
+    if request.surface in {"development", "decisions"}:
+        from app.modules.workspace_actions.records_actions import records_has_secret, redact_records_request
+
+        if records_has_secret(request):
+            return redact_records_request(request)
     return request
 
 
@@ -1586,6 +1593,14 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
         return _submit_versions(workspace_id, request, origin)
     if request.surface == "environment":
         return _submit_environment(workspace_id, request, origin)
+    if request.surface == "development":
+        from app.modules.workspace_actions.records_actions import submit_development
+
+        return submit_development(workspace_id, request, origin)
+    if request.surface == "decisions":
+        from app.modules.workspace_actions.records_actions import submit_decisions
+
+        return submit_decisions(workspace_id, request, origin)
     if request.surface == "studio":
         action = request.actions[0]
         if _secret_like(_canonical(action.model_dump(mode="json")), request.rationale):
@@ -2029,9 +2044,25 @@ def find_local_duplicate(workspace_id: str, interaction_id: str, request: Action
 
 def _unique_actions(
     request: ActionRequest,
-) -> list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences | FetchEnvironmentProfile]:
+) -> list[
+    ProcessAction
+    | BluecadAction
+    | StudioDraftAction
+    | SetKpiPreferences
+    | FetchEnvironmentProfile
+    | DevelopmentRecordAction
+    | DecisionRecordAction
+]:
     """Drop repeated idempotent assignments, preserving repeated additive actions."""
-    actions: list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences | FetchEnvironmentProfile] = []
+    actions: list[
+        ProcessAction
+        | BluecadAction
+        | StudioDraftAction
+        | SetKpiPreferences
+        | FetchEnvironmentProfile
+        | DevelopmentRecordAction
+        | DecisionRecordAction
+    ] = []
     seen: set[str] = set()
     for action in request.actions:
         if action.op not in {"set_value", "set_unit_model", "set_unit_options", "set_unit_hydraulics", "set_cfd_study_template", "set_part_param", "set_quantity_limits"}:
@@ -2828,6 +2859,14 @@ def undo(workspace_id: str, action_id: str) -> ActionOutcome:
         return _undo_versions(workspace_id, outcome)
     if outcome.surface == "studio":
         return _undo_studio(workspace_id, outcome, row)
+    if outcome.surface == "development":
+        from app.modules.workspace_actions.records_actions import undo_development
+
+        return undo_development(workspace_id, outcome, row)
+    if outcome.surface == "decisions":
+        from app.modules.workspace_actions.records_actions import undo_decisions
+
+        return undo_decisions(workspace_id, outcome, row)
     request = ActionRequest.model_validate_json(row["request_json"])
     if outcome.surface == "process" and request.actions[0].op == "set_cfd_study_template":
         return _undo_study_template(workspace_id, outcome, row)

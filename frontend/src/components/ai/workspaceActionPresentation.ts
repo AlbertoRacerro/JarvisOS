@@ -26,7 +26,8 @@ export function isToolCallShaped(text: string | null | undefined): boolean {
   const candidates = [normalized, ...fences.map(match => match[3])];
   const actionOps = new Set([
     "set_value", "set_unit_model", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move",
-    "rename", "delete", "duplicate_part", "set_part_param", "move_part", "delete_part", "set_kpi_preferences"
+    "rename", "delete", "duplicate_part", "set_part_param", "move_part", "delete_part", "set_kpi_preferences",
+    "add_roadmap_item", "add_reminder", "record_decision", "set_decision_state"
   ]);
   const containsWorkspaceAction = (value: unknown): boolean => {
     if (Array.isArray(value)) return value.some(containsWorkspaceAction);
@@ -68,7 +69,7 @@ export function isToolCallShaped(text: string | null | undefined): boolean {
   return candidates.some(candidate => {
     const value = candidate.trim();
     if (/<\|(?:tool_call|python_tag|function_call)\|>|<\|im_start\|>\s*(?:tool_call|function_call)\b|<start_function_call>|<\s*function(?:=|\s)|assistant\s+to=/i.test(value)) return true;
-    if (/(?:mcp__jarvis__)?jarvis_(?:process|bluecad|versions)_(?:act|read)\s*[({]/i.test(value)) return true;
+    if (/(?:mcp__jarvis__)?jarvis_(?:process|bluecad|versions|records)_(?:act|read)\s*[({]/i.test(value)) return true;
     if (/\{\s*[\s\S]{0,1000}"name"\s*:\s*"[^"]+"[\s\S]{0,1000}"arguments"\s*:/i.test(value)) return true;
     if (/\{\s*[\s\S]{0,1000}"arguments"\s*:[\s\S]{0,1000}"name"\s*:\s*"[^"]+"/i.test(value)) return true;
     try {
@@ -76,7 +77,7 @@ export function isToolCallShaped(text: string | null | undefined): boolean {
       if (containsWorkspaceAction(parsed)) return true;
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         const record = parsed as Record<string, unknown>;
-        if (typeof record.name === "string" && /(?:mcp__jarvis__)?jarvis_(?:process|bluecad|versions)_(?:act|read)$/i.test(record.name)) return true;
+        if (typeof record.name === "string" && /(?:mcp__jarvis__)?jarvis_(?:process|bluecad|versions|records)_(?:act|read)$/i.test(record.name)) return true;
         if (Array.isArray(record.tool_calls) && record.tool_calls.some(call => call && typeof call === "object" && "name" in call)) return true;
       }
     } catch { /* Prose and non-JSON answers remain visible. */ }
