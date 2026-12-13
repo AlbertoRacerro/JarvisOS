@@ -262,6 +262,44 @@ PROJECT_KNOWLEDGE_SCHEMA_STATEMENTS = (
         UNIQUE(workspace_id, idempotency_key)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS design_variables (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        unit TEXT,
+        state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'bounded', 'decided')),
+        value_min REAL,
+        value_max REAL,
+        options_json TEXT,
+        horizon TEXT CHECK (horizon IS NULL OR horizon IN ('prototype', 'pilot', 'plant', 'long_term')),
+        decision_id TEXT,
+        notes TEXT,
+        lifecycle_state TEXT NOT NULL DEFAULT 'live' CHECK (lifecycle_state IN ('live', 'retired')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id),
+        FOREIGN KEY (decision_id) REFERENCES decisions(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS design_couplings (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        from_id TEXT NOT NULL,
+        to_kind TEXT NOT NULL CHECK (to_kind IN ('design_variable', 'requirement', 'kpi')),
+        to_id TEXT NOT NULL,
+        effect TEXT NOT NULL CHECK (effect IN ('increases', 'decreases', 'changes', 'unknown')),
+        explanation TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('user', 'literature', 'named_tool', 'assistant_estimate')),
+        source_ref TEXT,
+        lifecycle_state TEXT NOT NULL DEFAULT 'live' CHECK (lifecycle_state IN ('live', 'retired')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id),
+        FOREIGN KEY (from_id) REFERENCES design_variables(id)
+    )
+    """,
 )
 
 PROJECT_KNOWLEDGE_MIGRATION_STATEMENTS = (
@@ -272,7 +310,11 @@ PROJECT_KNOWLEDGE_MIGRATION_STATEMENTS = (
     "ALTER TABLE requirements ADD COLUMN criterion_expected_value TEXT",
     "ALTER TABLE requirements ADD COLUMN criterion_expected_unit TEXT",
     "ALTER TABLE requirements ADD COLUMN criterion_rule_version TEXT",
+    "ALTER TABLE requirements ADD COLUMN horizon TEXT",
+    "ALTER TABLE requirements ADD COLUMN scope_note TEXT",
     "ALTER TABLE decisions ADD COLUMN basis_lifecycle_state TEXT NOT NULL DEFAULT 'active'",
+    "ALTER TABLE decisions ADD COLUMN horizon TEXT",
+    "ALTER TABLE decisions ADD COLUMN scope_note TEXT",
     "ALTER TABLE simulation_runs ADD COLUMN project_knowledge_revision_id TEXT",
 )
 
@@ -287,4 +329,8 @@ PROJECT_KNOWLEDGE_INDEX_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_pk_reconcile_workspace ON project_knowledge_reconciliation_requests(workspace_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_sim_result_batches_workspace ON simulation_result_batches(workspace_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_sim_result_values_status ON simulation_result_values(batch_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_design_variables_workspace_lifecycle ON design_variables(workspace_id, lifecycle_state)",
+    "CREATE INDEX IF NOT EXISTS idx_design_couplings_workspace_lifecycle ON design_couplings(workspace_id, lifecycle_state)",
+    "CREATE INDEX IF NOT EXISTS idx_design_couplings_from ON design_couplings(workspace_id, from_id, lifecycle_state)",
+    "CREATE INDEX IF NOT EXISTS idx_design_couplings_to ON design_couplings(workspace_id, to_kind, to_id, lifecycle_state)",
 )

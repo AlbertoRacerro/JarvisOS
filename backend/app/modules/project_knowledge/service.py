@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 from decimal import Decimal, InvalidOperation
 from typing import Literal, cast
 from uuid import uuid4
+
+from pydantic import ValidationError
 
 from app.core.database import open_sqlite_connection
 from app.modules.events.service import utc_now
@@ -13,6 +16,11 @@ from app.modules.flowsheet.service import (
     FlowsheetError,
     build_flowsheet_graph_from_connection,
     resolve_flowsheet_node_from_connection,
+)
+from app.modules.modeling.models import (
+    DesignCouplingCreate,
+    DesignVariableCreate,
+    DesignVariableProjectUpdate,
 )
 from app.modules.project_knowledge.apply import ProjectBasisApplyError, ProjectBasisApplyService
 from app.modules.project_knowledge.models import (
@@ -155,6 +163,14 @@ def _normalize_operations(draft_id: str, operations: list[ProjectKnowledgeOperat
     normalized: list[ProjectKnowledgeOperation] = []
     seen: set[str] = set()
     for operation in operations:
+        if operation.owner_kind == "design_variable":
+            for bound_field in ("value_min", "value_max"):
+                bound_val = operation.fields.get(bound_field)
+                if isinstance(bound_val, (int, float)) and not isinstance(bound_val, bool) and not math.isfinite(float(bound_val)):
+                    raise ProjectKnowledgeError(
+                        "canonical_json_non_finite",
+                        f"{bound_field} must be a finite numeric value (value_min).",
+                    )
         operation_id = operation.operation_id or str(uuid4())
         if operation_id in seen:
             raise ProjectKnowledgeError("operation_id_duplicate", "Draft operation ids must be unique.")
@@ -410,6 +426,8 @@ def _owner_token(connection: sqlite3.Connection, workspace_id: str, kind: str, o
         "parameter": "parameters",
         "model_spec": "model_specs",
         "requirement_applicability": "requirement_applicability",
+        "design_variable": "design_variables",
+        "design_coupling": "design_couplings",
     }.get(kind)
     if table is None:
         raise ProjectKnowledgeError("owner_kind_unsupported", "Owner kind has no V0 revision token.")
@@ -426,9 +444,9 @@ def _historical_snapshot_owner_basis(
     connection: sqlite3.Connection,
     workspace_id: str,
     reconciled_base_revision_id: str | None,
-) -> tuple[dict[str, str], set[str]]:
+) -> tuple[dict[str, str], set[str], list[dict[str, object]]]:
     if reconciled_base_revision_id is None:
-        return {}, set()
+        return {}, set(), []
     snapshot = connection.execute(
         "SELECT * FROM project_knowledge_reconciled_snapshots WHERE workspace_id = ? AND reconciled_revision_id = ?",
         (workspace_id, reconciled_base_revision_id),
@@ -449,7 +467,298 @@ def _historical_snapshot_owner_basis(
         owner_ref = f"{kind}:{owner_id}"
         owner_tokens[owner_ref] = token
         owner_refs.add(owner_ref)
-    return owner_tokens, owner_refs
+    return owner_tokens, owner_refs, owner_manifest
+
+
+_VALID_HORIZONS = frozenset({"prototype", "pilot", "plant", "long_term"})
+
+
+def _format_pydantic_error(exc: ValidationError) -> str:
+    parts: list[str] = []
+    for err in exc.errors():
+        loc = ".".join(str(part) for part in err.get("loc", ()))
+        msg = str(err.get("msg", "invalid"))
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    return "; ".join(parts)
+
+
+def _validate_horizon_and_scope(fields: dict[str, object]) -> None:
+    if "horizon" in fields and fields["horizon"] is not None:
+        horizon = fields["horizon"]
+        if not isinstance(horizon, str) or horizon not in _VALID_HORIZONS:
+            raise ProjectKnowledgeError(
+                "invalid_horizon",
+                "horizon must be one of prototype, pilot, plant, long_term.",
+            )
+    if "scope_note" in fields and fields["scope_note"] is not None:
+        scope_note = fields["scope_note"]
+        if not isinstance(scope_note, str) or len(scope_note) > 500:
+            raise ProjectKnowledgeError(
+                "invalid_scope_note",
+                "scope_note must be a string of at most 500 characters.",
+            )
+
+
+def _seed_projected_map_state(
+    connection: sqlite3.Connection,
+    workspace_id: str,
+    reconciled_base: str | None,
+    snapshot_manifest: list[dict[str, object]],
+) -> tuple[
+    dict[str, dict[str, object]],
+    dict[str, dict[str, object]],
+    dict[str, dict[str, object]],
+    dict[str, dict[str, object]],
+]:
+    req_state: dict[str, dict[str, object]] = {}
+    dec_state: dict[str, dict[str, object]] = {}
+    var_state: dict[str, dict[str, object]] = {}
+    cpl_state: dict[str, dict[str, object]] = {}
+    if reconciled_base is not None:
+        for item in snapshot_manifest:
+            kind = str(item["kind"])
+            owner_id = str(item["id"])
+            raw_state = item.get("state")
+            if not isinstance(raw_state, dict):
+                continue
+            state = dict(raw_state)
+            if kind == "requirement":
+                req_state[owner_id] = state
+            elif kind == "decision":
+                dec_state[owner_id] = state
+            elif kind == "design_variable":
+                options_raw = state.get("options_json")
+                state["options"] = json.loads(options_raw) if isinstance(options_raw, str) else None
+                var_state[owner_id] = state
+            elif kind == "design_coupling":
+                cpl_state[owner_id] = state
+        return req_state, dec_state, var_state, cpl_state
+
+    for row in connection.execute("SELECT * FROM requirements WHERE workspace_id = ?", (workspace_id,)).fetchall():
+        req_state[str(row["id"])] = {key: row[key] for key in row.keys()}
+    for row in connection.execute("SELECT * FROM decisions WHERE workspace_id = ?", (workspace_id,)).fetchall():
+        dec_state[str(row["id"])] = {key: row[key] for key in row.keys()}
+    for row in connection.execute("SELECT * FROM design_variables WHERE workspace_id = ?", (workspace_id,)).fetchall():
+        data = {key: row[key] for key in row.keys()}
+        options_raw = data.get("options_json")
+        data["options"] = json.loads(options_raw) if isinstance(options_raw, str) else None
+        var_state[str(row["id"])] = data
+    for row in connection.execute("SELECT * FROM design_couplings WHERE workspace_id = ?", (workspace_id,)).fetchall():
+        cpl_state[str(row["id"])] = {key: row[key] for key in row.keys()}
+    return req_state, dec_state, var_state, cpl_state
+
+
+def _validate_projected_map_operations(
+    connection: sqlite3.Connection,
+    workspace_id: str,
+    reconciled_base: str | None,
+    snapshot_manifest: list[dict[str, object]],
+    all_ops: list[ProjectKnowledgeOperation],
+) -> list[str]:
+    req_state, dec_state, var_state, cpl_state = _seed_projected_map_state(
+        connection, workspace_id, reconciled_base, snapshot_manifest
+    )
+    retired_targets: set[tuple[str, str]] = set()
+
+    for op in all_ops:
+        if op.owner_kind == "requirement":
+            if op.operation_kind == "create":
+                _validate_horizon_and_scope(op.fields)
+                if op.provisional_ref:
+                    req_state[op.provisional_ref] = {
+                        "id": op.provisional_ref,
+                        "workspace_id": workspace_id,
+                        "status": str(op.fields.get("status") or "draft"),
+                        **op.fields,
+                    }
+            elif op.operation_kind == "update":
+                _validate_horizon_and_scope(op.fields)
+                if op.owner_id and op.owner_id in req_state:
+                    req_state[op.owner_id].update(op.fields)
+            elif op.operation_kind == "retire" and op.owner_id:
+                req = req_state.get(op.owner_id)
+                if req is None or req.get("status") != "active":
+                    raise ProjectKnowledgeError("requirement_not_active", "Only an active Requirement may be retired.")
+                req["status"] = "retired"
+                retired_targets.add(("requirement", op.owner_id))
+
+        elif op.owner_kind == "decision":
+            if op.operation_kind == "create":
+                _validate_horizon_and_scope(op.fields)
+                if op.provisional_ref:
+                    dec_state[op.provisional_ref] = {
+                        "id": op.provisional_ref,
+                        "workspace_id": workspace_id,
+                        "basis_lifecycle_state": str(op.fields.get("basis_lifecycle_state") or "active"),
+                        **op.fields,
+                    }
+            elif op.operation_kind == "update":
+                _validate_horizon_and_scope(op.fields)
+                if op.owner_id and op.owner_id in dec_state:
+                    dec_state[op.owner_id].update(op.fields)
+            elif op.operation_kind == "retire" and op.owner_id:
+                dec = dec_state.get(op.owner_id)
+                if dec is None or dec.get("basis_lifecycle_state") != "active":
+                    raise ProjectKnowledgeError("decision_not_active", "Only an active Decision may be retired.")
+                dec["basis_lifecycle_state"] = "retired"
+
+        elif op.owner_kind == "design_variable":
+            if op.operation_kind == "create":
+                try:
+                    created = DesignVariableCreate.model_validate(op.fields)
+                except ValidationError as exc:
+                    raise ProjectKnowledgeError("design_variable_invalid", _format_pydantic_error(exc)) from exc
+                folded = created.name.strip().casefold()
+                if any(
+                    v.get("lifecycle_state") == "live" and str(v.get("name") or "").strip().casefold() == folded
+                    for v in var_state.values()
+                ):
+                    raise ProjectKnowledgeError(
+                        "design_variable_name_duplicate",
+                        "name matches an existing live design variable in this workspace.",
+                    )
+                if created.decision_id is not None:
+                    dec = dec_state.get(created.decision_id)
+                    if dec is None or dec.get("basis_lifecycle_state") == "retired":
+                        raise ProjectKnowledgeError(
+                            "design_variable_decision_invalid",
+                            "decision_id must reference a live decision of the same workspace.",
+                        )
+                if op.provisional_ref:
+                    var_state[op.provisional_ref] = {
+                        "id": op.provisional_ref,
+                        "workspace_id": workspace_id,
+                        "lifecycle_state": "live",
+                        **created.model_dump(),
+                    }
+            elif op.operation_kind == "update":
+                vid = op.owner_id or ""
+                existing = var_state.get(vid)
+                if existing is None or existing.get("lifecycle_state") != "live":
+                    raise ProjectKnowledgeError("design_variable_not_live", "Only a live design variable may be updated.")
+                try:
+                    update_model = DesignVariableProjectUpdate.model_validate(
+                        {
+                            "workspace_id": workspace_id,
+                            "expected_updated_at": op.expected_updated_at or "",
+                            **op.fields,
+                        }
+                    )
+                except ValidationError as exc:
+                    raise ProjectKnowledgeError("design_variable_invalid", _format_pydantic_error(exc)) from exc
+                raw_updates = update_model.model_dump(
+                    exclude_unset=True,
+                    exclude={"workspace_id", "expected_updated_at"},
+                )
+                candidate = {field: existing.get(field) for field in DesignVariableCreate.model_fields}
+                candidate.update(raw_updates)
+                try:
+                    validated = DesignVariableCreate.model_validate(candidate)
+                except ValidationError as exc:
+                    raise ProjectKnowledgeError("design_variable_invalid", _format_pydantic_error(exc)) from exc
+                folded = validated.name.strip().casefold()
+                if any(
+                    other_id != vid
+                    and v.get("lifecycle_state") == "live"
+                    and str(v.get("name") or "").strip().casefold() == folded
+                    for other_id, v in var_state.items()
+                ):
+                    raise ProjectKnowledgeError(
+                        "design_variable_name_duplicate",
+                        "name matches an existing live design variable in this workspace.",
+                    )
+                if validated.decision_id is not None:
+                    dec = dec_state.get(validated.decision_id)
+                    if dec is None or dec.get("basis_lifecycle_state") == "retired":
+                        raise ProjectKnowledgeError(
+                            "design_variable_decision_invalid",
+                            "decision_id must reference a live decision of the same workspace.",
+                        )
+                existing.update(validated.model_dump())
+            elif op.operation_kind == "retire":
+                vid = op.owner_id or ""
+                existing = var_state.get(vid)
+                if existing is None or existing.get("lifecycle_state") != "live":
+                    raise ProjectKnowledgeError("design_variable_not_live", "Only a live design variable may be retired.")
+                existing["lifecycle_state"] = "retired"
+                retired_targets.add(("design_variable", vid))
+
+        elif op.owner_kind == "design_coupling":
+            if op.operation_kind == "create":
+                try:
+                    coupling = DesignCouplingCreate.model_validate(op.fields)
+                except ValidationError as exc:
+                    raise ProjectKnowledgeError("design_coupling_invalid", _format_pydantic_error(exc)) from exc
+                from_var = var_state.get(coupling.from_id)
+                if from_var is None or from_var.get("lifecycle_state") != "live":
+                    raise ProjectKnowledgeError(
+                        "design_coupling_from_invalid",
+                        "from_id must reference a live design variable in the same workspace.",
+                    )
+                if coupling.to_kind == "design_variable":
+                    if coupling.to_id == coupling.from_id:
+                        raise ProjectKnowledgeError(
+                            "design_coupling_self_loop",
+                            "to_id cannot equal from_id (self-coupling is forbidden).",
+                        )
+                    to_var = var_state.get(coupling.to_id)
+                    if to_var is None or to_var.get("lifecycle_state") != "live":
+                        raise ProjectKnowledgeError(
+                            "design_coupling_to_invalid",
+                            "to_id must reference a live design variable in the same workspace.",
+                        )
+                elif coupling.to_kind == "requirement":
+                    to_req = req_state.get(coupling.to_id)
+                    if to_req is None or to_req.get("status") == "retired":
+                        raise ProjectKnowledgeError(
+                            "design_coupling_to_invalid",
+                            "to_id must reference a live requirement in the same workspace.",
+                        )
+                if any(
+                    c.get("lifecycle_state") == "live"
+                    and c.get("from_id") == coupling.from_id
+                    and c.get("to_kind") == coupling.to_kind
+                    and c.get("to_id") == coupling.to_id
+                    and c.get("effect") == coupling.effect
+                    for c in cpl_state.values()
+                ):
+                    raise ProjectKnowledgeError(
+                        "design_coupling_duplicate",
+                        "effect duplicates a live coupling with the same from_id and to_id.",
+                    )
+                if op.provisional_ref:
+                    cpl_state[op.provisional_ref] = {
+                        "id": op.provisional_ref,
+                        "workspace_id": workspace_id,
+                        "lifecycle_state": "live",
+                        **coupling.model_dump(),
+                    }
+            elif op.operation_kind == "retire":
+                cid = op.owner_id or ""
+                existing = cpl_state.get(cid)
+                if existing is None or existing.get("lifecycle_state") != "live":
+                    raise ProjectKnowledgeError("design_coupling_not_live", "Only a live design coupling may be retired.")
+                existing["lifecycle_state"] = "retired"
+
+    for v in var_state.values():
+        if v.get("lifecycle_state") == "live" and v.get("state") == "decided":
+            dec_id = v.get("decision_id")
+            dec = dec_state.get(str(dec_id)) if dec_id else None
+            if dec is None or dec.get("basis_lifecycle_state") == "retired":
+                raise ProjectKnowledgeError(
+                    "decision_linked_to_decided_variable",
+                    "Cannot retire decision_id while a decided design variable references it.",
+                )
+
+    dangling: list[str] = []
+    for cid, c in cpl_state.items():
+        if c.get("lifecycle_state") != "live":
+            continue
+        from_key = ("design_variable", str(c.get("from_id") or ""))
+        to_key = (str(c.get("to_kind") or ""), str(c.get("to_id") or ""))
+        if from_key in retired_targets or to_key in retired_targets:
+            dangling.append(cid)
+    return sorted(dangling)
 
 
 def _validate_projected_dependency_ref(
@@ -512,7 +821,7 @@ def _impact_from_connection(connection: sqlite3.Connection, draft: DraftRead) ->
         draft.parent_revision_id,
     )
     edges, base_digest, graph_complete, diagnostics = _base_edges(connection, draft.workspace_id, reconciled_base)
-    snapshot_owner_tokens, snapshot_owner_refs = _historical_snapshot_owner_basis(
+    snapshot_owner_tokens, snapshot_owner_refs, snapshot_manifest = _historical_snapshot_owner_basis(
         connection,
         draft.workspace_id,
         reconciled_base,
@@ -523,6 +832,13 @@ def _impact_from_connection(connection: sqlite3.Connection, draft: DraftRead) ->
         ancestor_ids.append(str(revision["id"]))
         accepted_ops.extend(ProjectKnowledgeOperation.model_validate(item) for item in json.loads(revision["change_set_json"]))
     all_ops = [*accepted_ops, *draft.operations]
+    dangling_couplings = _validate_projected_map_operations(
+        connection,
+        draft.workspace_id,
+        reconciled_base,
+        snapshot_manifest,
+        all_ops,
+    )
     owner_tokens: dict[str, str] = {}
     changed_refs: set[str] = set()
     applicability_refs: set[str] = set()
@@ -573,7 +889,7 @@ def _impact_from_connection(connection: sqlite3.Connection, draft: DraftRead) ->
     for upstream, downstream, _relation, edge_class in edges:
         if edge_class == "dependency":
             adjacency.setdefault(upstream, set()).add(downstream)
-    affected = set(changed_refs)
+    affected = set(changed_refs) | {f"design_coupling:{cid}" for cid in dangling_couplings}
     pending = list(changed_refs)
     while pending:
         current = pending.pop()
@@ -606,6 +922,7 @@ def _impact_from_connection(connection: sqlite3.Connection, draft: DraftRead) ->
         owner_tokens=owner_tokens,
         applicability_refs=sorted(applicability_refs),
         recomputation_required=recomputation,
+        dangling_couplings=dangling_couplings,
         diagnostics=sorted(set(diagnostics)),
         complete=graph_complete and not diagnostics,
         digest=_digest(payload),
@@ -1605,6 +1922,8 @@ def _snapshot_owner_manifest(connection: sqlite3.Connection, workspace_id: str) 
         "assumption": "assumptions",
         "parameter": "parameters",
         "model_spec": "model_specs",
+        "design_variable": "design_variables",
+        "design_coupling": "design_couplings",
     }
     for kind, table in tables.items():
         rows = connection.execute(f"SELECT * FROM {table} WHERE workspace_id = ? ORDER BY id", (workspace_id,)).fetchall()
