@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.core.database import initialize_database, open_sqlite_connection
 from app.main import app
 from app.modules.ai.execution import run_ai_task
 from app.modules.coding import activity
-from app.modules.memory import research_jobs
+from app.modules.memory import research_jobs, research_routes
 from app.modules.memory.literature_models import LiteratureEntryCreate, LiteratureSourceCreate
 from app.modules.memory.literature_service import (
     create_literature_entry,
@@ -117,15 +120,17 @@ def test_workspace_isolation_sections_evidence_labels_and_no_auto_accept() -> No
                     "abstract": "Vendor claims 30% lower pressure drop.",
                 },
             ],
-            "source_errors": {"semantic_scholar": "HTTP 429 rate limited"},
+            "errors": {"semantic_scholar": "HTTP 429 rate limited"},
         }
 
-    def fake_pdf_read(url: str) -> dict[str, object]:
-        assert url == "https://example.org/oa-degassing.pdf"
+    def fake_pdf_read(doi: str, *, pages: str) -> dict[str, object]:
+        assert doi == "10.1000/oa-pdf"
+        assert pages == "1-8"
         return {
-            "text": "Full text section 3: Continuous degassing reduced dissolved oxygen below 140% saturation.",
-            "pages": 8,
-            "truncated": True,
+            "status": "succeeded", "doi": doi, "pdf_url": "https://example.org/oa-degassing.pdf",
+            "page_count": 10, "returned_pages": [1, 2],
+            "excerpts": [{"page": 1, "text": "Continuous degassing reduced dissolved oxygen."},
+                         {"page": 2, "text": "Pilot apparatus details."}],
         }
 
     def fake_ai_runner(**kwargs: object) -> SimpleNamespace:
@@ -179,9 +184,11 @@ def test_workspace_isolation_sections_evidence_labels_and_no_auto_accept() -> No
     assert sec_map["energy"].items[0].evidence_basis == "abstract_only"
     assert sec_map["energy"].items[0].retrieved_scope == "metadata_abstract"
 
-    # OA PDF read is full_text; a company search hit remains metadata only.
+    # A successful bounded PDF read of only two pages is page evidence, not full text.
     tried_by_ev = {item.evidence_id: item for item in sec_map["who_has_tried_it"].items}
-    assert tried_by_ev["ev-3"].evidence_basis == "full_text"
+    assert tried_by_ev["ev-3"].evidence_basis == "abstract_only"
+    assert tried_by_ev["ev-3"].retrieved_scope == "page"
+    assert tried_by_ev["ev-3"].locator == "pp. 1, 2"
     assert tried_by_ev["ev-3"].truncated is True
     assert tried_by_ev["ev-4"].evidence_basis == "abstract_only"
     assert tried_by_ev["ev-4"].retrieved_scope == "metadata_abstract"
@@ -195,6 +202,8 @@ def test_workspace_isolation_sections_evidence_labels_and_no_auto_accept() -> No
 
     # Source errors preserved
     assert "public:semantic_scholar" in detail.source_errors
+    assert any("semantic_scholar" in limit for limit in detail.coverage_limits)
+    assert any("PDF doi:10.1000/oa-pdf" in limit for limit in detail.coverage_limits)
 
     # No accepted literature entries created automatically
     lit_page = list_literature_sources(ws1)
@@ -336,3 +345,145 @@ def test_real_run_ai_task_ledger_and_paid_denial_and_http_routes() -> None:
     res_ack = client.post(f"/workspaces/{ws}/research-jobs/{job_ok.job_id}/acknowledge")
     assert res_ack.status_code == 200
     assert res_ack.json()["already_acknowledged"] is False
+
+
+def test_pdf_reader_inherited_shape_requires_all_pages_for_full_text() -> None:
+    def search(_question: str, **_kwargs: object) -> dict[str, object]:
+        return {"count": 1, "papers": [{"title": "Pilot", "doi": "10.1000/pilot",
+                "oa_pdf_url": "https://example.org/pilot.pdf", "abstract": "Pilot abstract"}]}
+
+    records, errors, limits = research_jobs._gather_evidence(
+        "workspace", "pilot membrane", thread_id=None, include_public_search=True,
+        literature_searcher=lambda _ws, _q: [], paper_searcher=search,
+        pdf_reader=lambda doi, *, pages: {
+            "status": "succeeded", "doi": doi, "pdf_url": "https://example.org/pilot.pdf",
+            "page_count": 2, "returned_pages": [1, 2],
+            "excerpts": [{"page": 1, "text": "First page"}, {"page": 2, "text": "Second page"}],
+        },
+    )
+    assert not errors and not limits
+    assert records[0].retrieved_scope == "full_text"
+    assert records[0].evidence_basis == "full_text"
+    assert records[0].locator == "pp. 1, 2"
+    assert records[0].excerpt == "First page Second page"
+
+    partial, _, partial_limits = research_jobs._gather_evidence(
+        "workspace", "pilot membrane", thread_id=None, include_public_search=True,
+        literature_searcher=lambda _ws, _q: [], paper_searcher=search,
+        pdf_reader=lambda doi, *, pages: {
+            "status": "succeeded", "doi": doi, "page_count": 2,
+            "returned_pages": [1, 2], "excerpts": [{"page": 1, "text": "Only first page"}],
+        },
+    )
+    assert partial[0].retrieved_scope == "page"
+    assert partial[0].evidence_basis == "abstract_only"
+    assert partial_limits
+
+
+def test_early_acknowledgement_is_rejected_and_terminal_notice_survives() -> None:
+    ws = _workspace("Notice Timing")
+    job = research_jobs.submit_job(ws, "membrane performance", include_public_search=False, dispatch=False)
+    with pytest.raises(HTTPException) as exc:
+        research_routes.acknowledge_research_job_notice(ws, job.job_id)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["code"] == "notice_not_ready"
+    assert research_jobs.get_job(ws, job.job_id).notice_acknowledged_at is None
+    path = research_jobs._job_path(ws, job.job_id)
+    running = research_jobs._read_json(path)
+    assert running is not None
+    running["status"] = "running"
+    research_jobs._atomic_write_json(path, running)
+    with pytest.raises(HTTPException) as exc:
+        research_routes.acknowledge_research_job_notice(ws, job.job_id)
+    assert exc.value.status_code == 409
+    running["status"] = "queued"
+    research_jobs._atomic_write_json(path, running)
+    research_jobs._execute_job(ws, job.job_id, literature_searcher=lambda _ws, _q: [],
+                               ai_runner=lambda **_kw: SimpleNamespace(status="succeeded", output_text="{}"))
+    listing = research_jobs.list_jobs(ws)
+    assert listing.unacknowledged_count == 1
+    assert listing.unacknowledged_notices[0].job_id == job.job_id
+    research_routes.acknowledge_research_job_notice(ws, job.job_id)
+    assert research_jobs.list_jobs(ws).unacknowledged_count == 0
+
+
+@pytest.mark.parametrize("question", [
+    "Compare token=example-secret in /private/project/report.pdf",
+    "Review sk-abcdefghijklmnopqrstuvwxyz0123456789",
+    "Summarize C:\\private\\project\\report.pdf",
+    "Review ~/private/report.pdf",
+    "Review https://private.example.org/report",
+])
+def test_sensitive_question_rejected_without_persistence_or_echo(question: str) -> None:
+    ws = _workspace("Question Safety")
+    with pytest.raises(HTTPException) as exc:
+        research_routes.submit_research_job(ws, research_jobs.ResearchJobSubmitRequest(
+            question=question, include_public_search=False))
+    assert exc.value.status_code == 422
+    assert exc.value.detail["code"] == "unsafe_question"
+    assert question not in json.dumps(exc.value.detail)
+    assert research_jobs.list_jobs(ws).total == 0
+    assert question not in json.dumps(research_jobs.list_jobs(ws).model_dump())
+    assert not list(research_jobs._workspace_dir(ws).glob("*.json"))
+
+
+def test_outstanding_capacity_counts_running_and_queued_jobs() -> None:
+    ws = _workspace("Queue Capacity")
+    release = threading.Event()
+    started = threading.Event()
+    calls = 0
+    calls_lock = threading.Lock()
+
+    def blocked_runner(**_kwargs: object) -> SimpleNamespace:
+        nonlocal calls
+        with calls_lock:
+            calls += 1
+            if calls == research_jobs._MAX_WORKERS:
+                started.set()
+        assert release.wait(10)
+        return SimpleNamespace(status="succeeded", output_text="{}")
+
+    created = []
+    try:
+        for i in range(research_jobs._MAX_OUTSTANDING):
+            created.append(research_jobs.submit_job(
+                ws, f"research question {i}", include_public_search=False,
+                literature_searcher=lambda _ws, _q: [], ai_runner=blocked_runner))
+        assert started.wait(5)
+        assert research_jobs.list_jobs(ws).total == research_jobs._MAX_OUTSTANDING
+        assert {j.status for j in research_jobs.list_jobs(ws).items} == {"running", "queued"}
+        with pytest.raises(research_jobs.ResearchJobError) as exc:
+            research_jobs.submit_job(ws, "one more question", dispatch=False)
+        assert exc.value.code == "research_capacity_reached"
+        assert exc.value.status_code == 429
+        with pytest.raises(HTTPException) as routed:
+            research_routes.submit_research_job(
+                ws, research_jobs.ResearchJobSubmitRequest(question="another question", include_public_search=False))
+        assert routed.value.status_code == 429
+        assert routed.value.detail["code"] == "research_capacity_reached"
+        assert research_jobs.list_jobs(ws).total == research_jobs._MAX_OUTSTANDING
+    finally:
+        release.set()
+        for job in created:
+            research_jobs.wait_for_job(job.job_id)
+
+    replacement = research_jobs.submit_job(ws, "replacement question", dispatch=False)
+    assert replacement.status == "queued"
+    assert research_jobs.list_jobs(ws).total == research_jobs._MAX_OUTSTANDING + 1
+
+
+def test_recovery_dispatches_bounded_persisted_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = _workspace("Recovered Queue")
+    jobs = [research_jobs.submit_job(ws, f"queued research {i}", include_public_search=False,
+                                     dispatch=False) for i in range(research_jobs._MAX_OUTSTANDING)]
+    monkeypatch.setattr(research_jobs, "search_literature_sources", lambda _ws, _q: [])
+    monkeypatch.setattr(research_jobs, "run_ai_task", lambda **_kw: SimpleNamespace(
+        status="succeeded", output_text="{}"))
+
+    stats = research_jobs.recover_interrupted()
+    assert stats["dispatched"] == research_jobs._MAX_OUTSTANDING
+    for job in jobs:
+        research_jobs.wait_for_job(job.job_id)
+        assert research_jobs.get_job(ws, job.job_id).status == "completed"
+    assert research_jobs.recover_interrupted()["dispatched"] == 0
+    assert research_jobs.list_jobs(ws).unacknowledged_count == research_jobs._MAX_OUTSTANDING

@@ -25,8 +25,9 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from app.core.paths import build_paths
-from app.modules.agents.hermes.paper_pdf_tool import execute_paper_pdf_read
-from app.modules.agents.hermes.paper_search_tool import execute_paper_search
+from app.modules.agents.hermes.ip_boundary import _KNOWN_SECRET_RE, sanitize_text
+from app.modules.agents.hermes.paper_pdf_tool import execute_paper_pdf_read, validate_doi
+from app.modules.agents.hermes.paper_search_tool import _EMAIL_RE, _PATH_RE, _URL_RE, execute_paper_search
 from app.modules.ai.execution import run_ai_task
 from app.modules.events.service import redact_event_payload
 from app.modules.memory.literature_search import search_literature_sources
@@ -62,6 +63,7 @@ _PATH_TEXT = re.compile(r"(?:[A-Za-z]:[\\/][^\s'\"]+|\\\\[^\s'\"]+|(?<![A-Za-z0-
 _SECRET_KV_RE = re.compile(r"(?i)\b(api[_ -]?key|token|password|secret|bearer|authorization)\s*[:=]\s*\S+")
 _MAX_QUESTION_CHARS = 1200
 _MAX_WORKERS = 2
+_MAX_OUTSTANDING = 6
 _MAX_PUBLIC_PAPERS = 5
 _MAX_PDF_READS = 2
 _MAX_EXCERPT_CHARS = 900
@@ -172,7 +174,7 @@ class ResearchJobListResponse(BaseModel):
 
 
 class ResearchJobSubmitRequest(BaseModel):
-    question: str = Field(min_length=3, max_length=_MAX_QUESTION_CHARS)
+    question: str
     thread_id: str | None = Field(default=None, max_length=128)
     include_public_search: bool = True
     route_class: str | None = Field(default=None, max_length=64)
@@ -203,6 +205,33 @@ def _scrub(value: Any, limit: int = 400) -> str:
     raw = _PATH_TEXT.sub("<path>", raw)
     clean = " ".join(raw.split())
     return clean if len(clean) <= limit else clean[: limit - 1] + "…"
+
+
+def _validate_question(question: str) -> str:
+    cleaned = question.strip()
+    if len(cleaned) < 3 or len(cleaned) > _MAX_QUESTION_CHARS:
+        raise ResearchJobError("invalid_question", "Question must be between 3 and 1200 characters.", 422)
+    if (
+        sanitize_text(cleaned) != cleaned
+        or _KNOWN_SECRET_RE.search(cleaned)
+        or _SECRET_KV_RE.search(cleaned)
+        or _PATH_TEXT.search(cleaned)
+        or _PATH_RE.search(cleaned)
+        or _URL_RE.search(cleaned)
+        or _EMAIL_RE.search(cleaned)
+    ):
+        raise ResearchJobError("unsafe_question", "Question contains private or path-like content.", 422)
+    return cleaned
+
+
+def _outstanding_count() -> int:
+    root = _root_dir()
+    if not root.is_dir():
+        return 0
+    return sum(
+        1 for path in root.glob("*/*.json")
+        if (rec := _read_json(path)) is not None and rec.get("status") in {"queued", "running"}
+    )
 
 
 def _root_dir() -> Path:
@@ -423,10 +452,13 @@ def _gather_evidence(
             err_msg = _scrub(pub.get("message") or pub.get("error"), limit=240)
             source_errors["public_paper_search"] = err_msg
             coverage_limits.append(f"Ricerca pubblica bloccata o non disponibile: {err_msg}")
-        raw_sub_errors = pub.get("source_errors")
+        raw_sub_errors = pub.get("errors")
         if isinstance(raw_sub_errors, dict):
             for k, v in raw_sub_errors.items():
-                source_errors[f"public:{k}"] = _scrub(v, limit=200)
+                k = _scrub(k, limit=80)
+                err = _scrub(v, limit=200)
+                source_errors[f"public:{k}"] = err
+                coverage_limits.append(f"Fonte pubblica {k} non disponibile: {err}")
 
         pdf_attempts = 0
         raw_papers = pub.get("papers")
@@ -448,22 +480,42 @@ def _gather_evidence(
             truncated = False
             item_error: str | None = None
 
-            if not company_name and paper.get("oa_pdf_url") and pdf_attempts < _MAX_PDF_READS:
+            if not company_name and doi and validate_doi(doi) and paper.get("oa_pdf_url") and pdf_attempts < _MAX_PDF_READS:
                 pdf_attempts += 1
                 try:
-                    pdf_res = read_pdf(str(paper["oa_pdf_url"]))
+                    pdf_res = read_pdf(doi, pages="1-8")
                 except Exception as exc:  # noqa: BLE001
                     pdf_res = {"error": _scrub(exc, limit=180)}
-                text_body = pdf_res.get("text") if isinstance(pdf_res, dict) else None
-                if isinstance(text_body, str) and text_body.strip() and not pdf_res.get("error"):
-                    scope = "full_text"
+                excerpts = pdf_res.get("excerpts") if isinstance(pdf_res, dict) else None
+                valid_excerpts = (
+                    [e for e in excerpts if isinstance(e, dict) and isinstance(e.get("text"), str) and e["text"].strip()]
+                    if isinstance(excerpts, list) else []
+                )
+                returned_pages = pdf_res.get("returned_pages") if isinstance(pdf_res, dict) else None
+                page_count = pdf_res.get("page_count") if isinstance(pdf_res, dict) else None
+                if isinstance(pdf_res, dict) and pdf_res.get("status") == "succeeded" and valid_excerpts and isinstance(returned_pages, list):
+                    pages_read = sorted({p for p in returned_pages if isinstance(p, int) and p > 0})
+                    excerpt_pages = sorted({e.get("page") for e in valid_excerpts if isinstance(e.get("page"), int) and e["page"] > 0})
+                    text_body = " ".join(str(e["text"]) for e in valid_excerpts)
+                    complete = (
+                        isinstance(page_count, int) and page_count > 0
+                        and pages_read == excerpt_pages == list(range(1, page_count + 1))
+                        and not text_body.endswith("...")
+                    )
+                    scope = "full_text" if complete else "page"
                     method = "paper_pdf_read"
                     excerpt = _scrub(text_body, limit=_MAX_EXCERPT_CHARS)
-                    truncated = bool(pdf_res.get("truncated")) or len(text_body) > _MAX_EXCERPT_CHARS
-                    pages = pdf_res.get("pages")
-                    paper_locator = f"p. 1–{pages}" if isinstance(pages, int) and pages > 0 else "full_text"
+                    truncated = not complete or len(text_body) > _MAX_EXCERPT_CHARS
+                    paper_locator = "pp. " + ", ".join(str(p) for p in pages_read) if pages_read else None
+                    if not complete:
+                        coverage_limits.append(f"PDF {source_id}: lette solo le pagine {paper_locator or 'disponibili'} su {page_count or 'numero ignoto'}.")
                 elif isinstance(pdf_res, dict) and pdf_res.get("error"):
                     item_error = _scrub(pdf_res.get("error"), limit=160)
+                elif isinstance(pdf_res, dict):
+                    item_error = _scrub(pdf_res.get("status") or "pdf_read_unavailable", limit=160)
+                if item_error:
+                    source_errors[f"pdf:{source_id}"] = item_error
+                    coverage_limits.append(f"PDF {source_id} non disponibile: {item_error}")
 
             records.append(
                 EvidenceRecord(
@@ -736,9 +788,7 @@ def submit_job(
 ) -> ResearchJobDetail:
     """Explicit user action: persist a queued research job before returning, then dispatch."""
     _ensure_workspace(workspace_id)
-    cleaned = question.strip()
-    if len(cleaned) < 3 or len(cleaned) > _MAX_QUESTION_CHARS:
-        raise ResearchJobError("invalid_question", "Question must be between 3 and 1200 characters.", 422)
+    cleaned = _validate_question(question)
     if thread_id is not None and thread_id.strip():
         _validate_id(thread_id.strip(), "invalid_thread", "Thread")
         thread_id = thread_id.strip()
@@ -769,6 +819,8 @@ def submit_job(
         "coverage_limits": [],
     }
     with _lock:
+        if _outstanding_count() >= _MAX_OUTSTANDING:
+            raise ResearchJobError("research_capacity_reached", "Research queue is at capacity. Try again after a job finishes.", 429)
         _atomic_write_json(_job_path(workspace_id, job_id), record)
         if dispatch:
             _futures[job_id] = _executor.submit(
@@ -857,6 +909,8 @@ def acknowledge_notice(workspace_id: str, job_id: str) -> ResearchJobAcknowledge
         rec = _read_json(path)
         if rec is None or rec.get("workspace_id") != workspace_id:
             raise ResearchJobError("job_not_found", "Research job was not found.", 404)
+        if rec.get("status") not in {"completed", "failed", "interrupted"}:
+            raise ResearchJobError("notice_not_ready", "Research completion notice is not ready.", 409)
         existing_ack = rec.get("notice_acknowledged_at")
         if isinstance(existing_ack, str) and existing_ack:
             return ResearchJobAcknowledgeResponse(
@@ -912,7 +966,7 @@ def recover_interrupted(*, dispatch_queued: bool = True) -> dict[str, int]:
                 rec["notice_created_at"] = rec.get("ended_at") or _now()
                 _atomic_write_json(path, rec)
                 reconciled_notices += 1
-            elif status == "queued" and rec.get("started_at") is None and dispatch_queued:
+            elif status == "queued" and rec.get("started_at") is None and dispatch_queued and sum(not f.done() for f in _futures.values()) < _MAX_OUTSTANDING:
                 _futures[job_id] = _executor.submit(_execute_job, ws_id, job_id)
                 dispatched += 1
 

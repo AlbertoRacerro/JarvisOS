@@ -193,13 +193,19 @@ try {
   await page.screenshot({ path: join(evidence, "03-research-list.png"), fullPage: true });
   steps.push("ack-and-list-visible");
 
-  // Step 4: Submit a new background research question (offline mode: uncheck public search)
+  // Step 4: Submit a real offline fake-provider job, then follow its completion notice.
   await page.getByLabel(/Includi ricerca pubblica/i).uncheck();
   await page.getByLabel(/Domanda di ricerca in secondo piano/i).fill("Riduzione sporcamento tubi trasparenti");
   await page.getByRole("button", { name: /Avvia ricerca in secondo piano/i }).click();
   await page.getByTestId("research-job-detail").waitFor({ state: "visible", timeout: 10000 });
+  const liveNotice = page.getByTestId("research-completion-notice");
+  await liveNotice.filter({ hasText: "Riduzione sporcamento tubi trasparenti" }).waitFor({ state: "visible", timeout: 60000 });
+  await liveNotice.click();
+  await page.getByTestId("research-job-detail").locator('[data-research-status="completed"]').waitFor({ state: "visible", timeout: 10000 });
+  assert(await page.getByTestId("research-job-detail").locator(".jarvis-research__section").count() === 7,
+    "live fake-provider job did not produce all seven sections");
   await page.screenshot({ path: join(evidence, "04-submitted-research.png"), fullPage: true });
-  steps.push("background-research-submitted");
+  steps.push("fake-provider-research-completed-and-notice-opened");
 
   assert(consoleErrors.length === 0, `console errors: ${consoleErrors.join("; ")}`);
   assert(pageErrors.length === 0, `page errors: ${pageErrors.join("; ")}`);
