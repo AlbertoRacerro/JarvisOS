@@ -1,6 +1,6 @@
 # 466 — CAD-DRAFT-BODIES-1
 
-Status: planned
+Status: ready
 Depends on: none
 
 ## Goal
@@ -16,8 +16,8 @@ Directive L20261208075023-3247 §2.2 (build123d first), directive L2026120818194
 ## Renderer choice (checked against installed stack at `1e9c4f27`)
 
 Checked in `backend/.venv`:
-- **Installed**: `build123d 0.11.1`, `OCP 7.9.3.1`, `svgwrite 1.4.3`, `PIL 13.0.0`.
-- **Not installed**: `matplotlib`, `trimesh`, `pyvista`, `vtk`, `cairosvg`.
+- **Installed**: `build123d 0.11.1`, `OCP 7.9.3.1`, `svgwrite 1.4.3`.
+- **Not installed**: `matplotlib`, `trimesh`, `pyvista`, `vtk`, `cairosvg`, `PIL`.
 
 **Selected renderer**: `build123d`'s built-in OpenCASCADE hidden-line-removal projection (`shape.project_to_viewport(viewport_origin)` returning visible + hidden edges) exported via `build123d.ExportSVG` (with `svgwrite` for clean dimension/label callouts if needed) plus `build123d.export_stl` (`backend/app/modules/bluecad/export.py`) for 3D STL export.
 - Reuses the exact `build123d` solid builder (`backend/app/modules/bluecad/builders.py::build_part`) already used for CAD candidates — zero new dependencies, zero headless browser, zero GPU required, deterministic and sub-second for ≤60 parts.
@@ -49,30 +49,35 @@ Nothing removed. Studio geometry scripts (`studio_draft`), Studio references (sp
 ## Scope
 
 In scope:
-- **Placeholder part kind** `draft_body` in GeometrySpec (JSON schema and runtime validator agree): part-level `label` (1–60 printable characters, allowed only on this kind), `params.shape` one of `box` (`size_x`, `size_y`, `size_z`), `cylinder` (`diameter`, `length`) or `sphere` (`diameter`); dimensions in mm, finite, 0.1–100000; no other keys. Placement by the existing `frame`: origin is the body centre; `direction` is the cylinder axis and the box local x; box local z is global z projected perpendicular to `direction` (global y when vertical). Placeholders have no ports; connections naming one are refused. Overlap is allowed and not checked.
+- **Placeholder part kind** `draft_body` in GeometrySpec (JSON schema and runtime validator agree): part-level `label` (1–60 printable characters, allowed only on this kind), `params.shape` one of `box` (`size_x`, `size_y`, `size_z`), `cylinder` (`diameter`, `length`) or `sphere` (`diameter`); dimensions in mm, finite, 0.1–100000; no other keys. Placement by the existing `frame`: origin is the body centre; `direction` is the cylinder axis and the box local x; box local z is global z projected perpendicular to `direction` (global y when vertical). Extend `bluecad/assembly.py::_frame_placement` and `bluecad/models.py::BuiltPart.placed` (plus `_transform_bbox`) to apply full 3D orthonormal frame orientation when `direction[2] != 0`, preserving exact existing 2D Z-rotation behavior when `direction[2] == 0`. Placeholders have no ports; connections naming one are refused. Overlap is allowed and not checked.
 - **Number sources**: every part in a sketch or draft request carries `source`: `{"stored": {"candidate_id", "part_id"}}` or `{"assumed": "<reason ≤200 chars>"}`. A stored source must name a valid candidate of the same workspace whose part has the same kind, params and frame (canonical comparison); otherwise the request is refused and writes nothing. Sources are stored in the sketch metadata / action outcome and shown on the chat card; they are not GeometrySpec keys.
 - **Default path — Chat sketch (`op = "render_sketch"`)**:
-  - Builds the geometry in memory via `build_part` (up to 60 parts, using the existing build timeout; does NOT create a `bluecad_candidates` row or touch Design → CAD).
-  - Supports `mode`: `"2d"` (orthographic projection: `view` in `{"top", "front", "side"}`, default `"top"`, rendered via `build123d.project_to_viewport` + `ExportSVG` with part labels/legend) or `"3d"` (isometric projection via `project_to_viewport((1, 1, 1))` + `ExportSVG`, PLUS `model.stl` exported via `build123d.export_stl`).
-  - Stores the sketch artifacts under `data_root / workspaces / <workspace_id> / bluecad_sketches / <sketch_id>/` (`sketch.json` containing the canonical spec + sources + note + mode, `preview.svg`, and `model.stl` when `mode="3d"`). No SQLite migration.
-  - Exposes workspace-scoped read routes:
+  - Builds the geometry in a spawned subprocess with `DEFAULT_TIMEOUT_SECONDS = 30.0` (matching `build_geometry_spec`) via `build_part` (up to 60 parts; does NOT create a `bluecad_candidates` row or touch Design → CAD).
+  - Supports `mode`: `"2d"` (orthographic projection: `view` in `{"top", "front", "side"}`, default `"top"`, rendered via `build123d.project_to_viewport` with explicit `viewport_up=(0, 1, 0)` for `top` and `(0, 0, 1)` for `front`/`side` + `ExportSVG` with part labels/legend) or `"3d"` (isometric projection via `project_to_viewport((1, 1, 1), viewport_up=(0, 0, 1))` + `ExportSVG`, PLUS `model.stl` exported via `build123d.export_stl`).
+  - Stores the sketch artifacts under `data_root / workspaces / <workspace_id> / bluecad_sketches / <sketch_id>/` (`sketch.json` containing the canonical spec + sources + note + mode, `preview.svg`, and `model.stl` when `mode="3d"`). `sketch_id` is a server-generated UUID4 hex string; failed renders remove their partial directory before raising; keep at most 100 newest sketch directories per workspace (pruning oldest on write). No SQLite migration.
+  - Exposes workspace-scoped read and promote routes, all validating strict UUID-hex `sketch_id` format and `.resolve().relative_to(sketches_dir.resolve())`:
     - `GET /workspaces/{workspace_id}/bluecad/sketches/{sketch_id}/preview.svg` (`FileResponse`, `media_type="image/svg+xml"`, headers `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`);
-    - `GET /workspaces/{workspace_id}/bluecad/sketches/{sketch_id}/model.stl` (`FileResponse`, `media_type="model/stl"`, attachment download; 404 when `mode="2d"`).
-  - Executes immediately (`tier="immediate"`) on any route because it does not modify Design → CAD state. Deduplicated per interaction via `find_local_duplicate`.
-  - Rendered inside `WorkspaceActionCards.tsx`: shows `<img src={previewUrl} alt={note} />`, the parts list with kind/label/dimensions/source, **Scarica STL** link when `stl_url` is present, and a **"Salva come bozza in Design → CAD"** button that invokes `POST /workspaces/{workspace_id}/bluecad/sketches/{sketch_id}/promote-draft` (or submits `create_draft`) to create the CAD draft on explicit user click.
+    - `GET /workspaces/{workspace_id}/bluecad/sketches/{sketch_id}/model.stl` (`FileResponse`, `media_type="model/stl"`, attachment download; 404 when `mode="2d"`);
+    - `POST /workspaces/{workspace_id}/bluecad/sketches/{sketch_id}/promote-draft` (creates the on-request CAD draft candidate from saved `sketch.json`).
+  - Executes immediately (`tier="immediate"`, `undo_available=False` since no CAD candidate is created to archive) on any route. Deduplicated per interaction via `find_local_duplicate`.
+  - `ActionOutcome` (preserving `_STRICT = ConfigDict(extra="forbid")`) gains an optional typed `sketch: CadSketchOutcome | None = None` field carrying `sketch_id`, `mode`, `preview_url`, `stl_url: str | None`, `draft_note`, `parts` (with `kind`, `label`, `dimensions`, `source`), and `promote_url`.
+  - Rendered inside `WorkspaceActionCards.tsx` via a dedicated sketch card branch (analogous to `studioProposal(action)`): shows `<img src={sketch.preview_url} alt={sketch.draft_note} />`, the parts list with kind/label/dimensions/source, **Scarica STL** link when `sketch.stl_url` is present, and a **"Salva come bozza in Design → CAD"** button that invokes `POST /workspaces/{workspace_id}/bluecad/sketches/{sketch_id}/promote-draft` to create the CAD draft on explicit user click.
 - **On-request path — CAD Draft in Design → CAD (`op = "create_draft"`)**:
   - Invoked only when the engineer explicitly asks for a CAD draft in Design → CAD or clicks **"Salva come bozza in Design → CAD"** on a chat sketch card.
+  - `workspace_actions/models.py::ActionRequest.actions_match_surface` admits `render_sketch`, `create_draft`, and `replace_part` on `surface="bluecad"`, allowing `base_revision="new"` only for `render_sketch` and `create_draft`. `workspace_actions/service.py` (`submit` and `apply`) branches on `base_revision == "new"` for those ops (skipping the `get_candidate` staleness lookup), and `bluecad_actions.py::_create_candidate` inserts `parent_candidate_id = None` (never `"new"`) to satisfy the `bluecad_candidates` FK constraint.
   - Stores optional top-level `draft` object `{"note": "<what I understood, ≤400 chars>"}` in the GeometrySpec; a candidate shows the "Draft" mark iff its spec has `draft`, and edit children keep it.
   - Built by `build_geometry_candidate` (STEP/STL/GLB + manifest). On the Design → CAD route a local request is immediate with Undo (archive); off the CAD route it is a proposal written only on Apply (or immediate when triggered directly by the user clicking "Salva come bozza in Design → CAD").
   - Build failure after Apply parks the candidate (`agent_action_failed`) and returns `refused` with the build message.
 - **Assistant tools** (grant `jarvis.bluecad_draft`, scoped to the workspace and interaction, issued in every Hermes interaction in a workspace):
   - `jarvis_cad_draft_read` lists the five newest valid candidates with their parts (kind, params, frame, label), at most 60 parts each.
   - `jarvis_cad_draft` supports `op = "render_sketch"` (default) and `op = "create_draft"` (only when the user asked for a CAD draft in Design → CAD), with `base_revision = "new"`, name, `draft_note`, `mode` (`"2d"` or `"3d"`), and at most 60 parts plus connections. The grant cannot edit, archive, promote or confirm existing candidates.
+  - Wired through `broker_mcp.py`, `supervisor.py` (`HERMES_TOOL_ALLOWLIST`, `_TOOL_TO_CAPABILITY`, `_CAPABILITY_REGISTRY`, and a dedicated dispatch handler for `jarvis_cad_draft` instead of `_workspace_action_tool` so it works on any route including `surface="none"` with `base_revision="new"`), `worker_shim.py` (`ADMITTED_TOOLS`, `mcp_servers.jarvis.tools.include`), `provenance.py`, and `tool_disclosure.py` (placed in `TOOL_AREAS["cad_fem"]`, keeping `CORE_ALWAYS_LOADED_TOOLS` unchanged).
+  - In `thread_service.py::_install_surface_grants`, issue `jarvis.bluecad_draft` before the early return for non-surface routes (alongside `jarvis.calc_run`) and preserve its `grant_id` line when `compact=True` slices the grant block.
   - Tool description instructs the assistant: read stored designs first, copy stored parts with `stored` source, use typed parts where available and `draft_body` otherwise, **default to `render_sketch` (`mode="2d"` for flat/layout sketches, `mode="3d"` with STL when 3D helps)**, use `create_draft` only when the engineer asks to save a draft in Design → CAD, and ask "procediamo con quello che ho capito?".
 - **CAD draft editing & refusals**:
   - New edit op `replace_part` on the BLUECAD surface (`jarvis_bluecad_act` + "Replace with…" in Design → CAD): replaces one `draft_body` by a typed part keeping `part_id` and `frame` (allowed even when it is the only part); `set_part_param` accepts placeholder dimensions in mm/cm/m.
   - **"Use as starting point"** button on a valid draft revision derives a child via the existing child path without `draft` (idempotent on repeat; draft remains in history).
-  - `derive_fluid_domain` (CFD) and `mesh_analysis_spec` (mesh/FEM; `BuiltPart.manifest_entry` gains `label` for `draft_body`) refuse any spec containing `draft_body` listing the placeholder labels; `promote_candidate_endpoint` and `open_bluecad_artifact_in_slicer` refuse any candidate with `draft` or `draft_body`.
+  - `derive_fluid_domain` (CFD) and `mesh_analysis_spec` (mesh/FEM; `BuiltPart.manifest_entry` gains `label` for `draft_body`) refuse any spec containing `draft_body` listing the placeholder labels; `promote_candidate_endpoint` and `open_bluecad_artifact_in_slicer` refuse any candidate with `draft` or `draft_body`. In `open_bluecad_artifact_in_slicer` (`bluecad/routes.py`), the `draft`/`draft_body` refusal runs *before* `open_in_slicer`'s `_check_gates()` (WSL/flag/dir) so offline Linux tests exercise the refusal directly instead of hitting `print_handoff_disabled`.
 
 Out of scope (binding non-goals):
 - Operator direct-modelling tools (sketch, extrude, cut, fillet).
@@ -83,9 +88,9 @@ Out of scope (binding non-goals):
 ## Files likely touched
 
 - `backend/app/core/paths.py` (workspace `bluecad_sketches` directory helper)
-- `backend/app/modules/bluecad/spec.py`, `builders.py`, `models.py`, `routes.py`, `mesh_adapter.py`, `cfd_pipe/domain.py`, new `sketch_render.py` (`build123d` HLR SVG + STL export)
+- `backend/app/modules/bluecad/spec.py`, `assembly.py`, `builders.py`, `models.py`, `routes.py`, `mesh_adapter.py`, `cfd_pipe/domain.py`, new `sketch_render.py` (`build123d` HLR SVG + STL export)
 - `backend/app/modules/workspace_actions/models.py`, `bluecad_actions.py`, `service.py`
-- `backend/app/modules/agents/hermes/broker_mcp.py`, `tool_disclosure.py`; `backend/app/modules/ai/thread_service.py`
+- `backend/app/modules/agents/hermes/broker_mcp.py`, `supervisor.py`, `worker_shim.py`, `provenance.py`, `tool_disclosure.py`; `backend/app/modules/ai/thread_service.py`
 - `schemas/bluecad_geometry_spec_v0_1.schema.json`
 - `frontend/src/components/ai/WorkspaceActionCards.tsx`, `frontend/src/components/bluecad/`, `frontend/src/pages/DesignFeatureInspector.tsx` (or CAD parts panel), `frontend/src/api/generated` (regenerated), `frontend/tests/`
 
