@@ -406,3 +406,125 @@ export type CapabilityProvenanceResult = Readonly<{
 export function readCapabilityProvenance(q: string, limit = 10): Promise<CapabilityProvenanceResult> {
   return requestJson(`/api/coding/capability-provenance?${query({ query: q, limit })}`);
 }
+
+export type SimulationKind = "cfd_pipe" | "process_steady" | "process_dynamic";
+export type SimulationNormalizedState = "running" | "finished" | "failed" | "stopped" | "interrupted" | "unknown";
+export type SimulationEvidenceStatus = "available" | "truncated" | "missing" | "unreadable" | "inapplicable";
+
+export type SimulationReportLink = Readonly<{
+  kind: "run" | "result" | "field" | "series" | "log";
+  label: string;
+  target: string;
+}>;
+
+export type SimulationNoticeItem = Readonly<{
+  key: string;
+  kind: SimulationKind;
+  kind_label: string;
+  run_id: string;
+  owner_id: string;
+  owner_label: string;
+  state: SimulationNormalizedState;
+  state_label: string;
+  finished_at: string | null;
+  summary: string;
+}>;
+
+export type SimulationReportSummary = Readonly<{
+  key: string;
+  workspace_id: string;
+  kind: SimulationKind;
+  kind_label: string;
+  run_id: string;
+  owner_type: "design_component" | "process_draft";
+  owner_id: string;
+  owner_label: string;
+  state: SimulationNormalizedState;
+  owner_state: string;
+  state_label: string;
+  is_running: boolean;
+  is_terminal: boolean;
+  started_at: string | null;
+  ended_at: string | null;
+  acknowledged: boolean;
+  acknowledged_at: string | null;
+  summary: string;
+  links: readonly SimulationReportLink[];
+}>;
+
+export type SimulationReportLogs = Readonly<{
+  status: SimulationEvidenceStatus;
+  note: string;
+  total_events: number | null;
+  truncated: boolean;
+  tail_lines: readonly string[];
+}>;
+
+export type SimulationReportDetail = SimulationReportSummary & Readonly<{
+  inputs_status: SimulationEvidenceStatus;
+  inputs_note: string | null;
+  inputs: Record<string, unknown>;
+  outputs_status: SimulationEvidenceStatus;
+  outputs_note: string | null;
+  outputs: Record<string, unknown>;
+  validity_status: "valid" | "limited" | "invalid" | "unavailable" | "running";
+  validity_label: string;
+  validity_reasons: readonly string[];
+  error: string | null;
+  explanation: string | null;
+  logs: SimulationReportLogs;
+}>;
+
+export type SimulationReportListResponse = Readonly<{
+  workspace_id: string;
+  workspace_name: string | null;
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+  unacknowledged_count: number;
+  unacknowledged_notices: readonly SimulationNoticeItem[];
+  items: readonly SimulationReportSummary[];
+}>;
+
+export type SimulationAcknowledgeResponse = Readonly<{
+  workspace_id: string;
+  acknowledged_count: number;
+  acknowledged_at: string;
+  unacknowledged_count: number;
+}>;
+
+export function listSimulationReports(
+  workspaceId: string,
+  opts: { limit?: number; offset?: number; kind?: SimulationKind } = {},
+): Promise<SimulationReportListResponse> {
+  return requestJson(
+    `/api/coding/simulation-reports?${query({
+      workspace_id: workspaceId,
+      limit: opts.limit,
+      offset: opts.offset,
+      kind: opts.kind,
+    })}`,
+  );
+}
+
+export function readSimulationReport(
+  workspaceId: string,
+  kind: SimulationKind,
+  runId: string,
+): Promise<SimulationReportDetail> {
+  return requestJson(
+    `/api/coding/simulation-reports/${encodeURIComponent(workspaceId)}/${encodeURIComponent(kind)}/${encodeURIComponent(runId)}`,
+  );
+}
+
+export function acknowledgeSimulationNotices(
+  workspaceId: string,
+  keys?: readonly string[],
+): Promise<SimulationAcknowledgeResponse> {
+  return requestJson(`/api/coding/simulation-reports/${encodeURIComponent(workspaceId)}/acknowledge`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(keys ? { keys } : {}),
+  });
+}

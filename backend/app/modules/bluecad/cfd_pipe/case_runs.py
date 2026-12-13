@@ -371,6 +371,15 @@ def start_run(workspace_id: str, component_id: str, regime: str, contract: PipeS
         _write(path / "contract.json", contract.model_dump(mode="json"))
         _write(path / "run.json", record)
         (path / "events.jsonl").touch()
+        from app.modules.coding.simulation_reports import register_run
+
+        register_run(
+            workspace_id,
+            "cfd_pipe",
+            run_id,
+            component_id,
+            queued_at=record["queued_at"] if isinstance(record["queued_at"], str) else None,
+        )
         stop = threading.Event()
         _active[run_id] = stop
         try:
