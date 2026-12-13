@@ -14,6 +14,7 @@ from app.modules.economics.service import (
     evaluate_economics,
     get_workspace_economics_response,
     list_workspace_design_components,
+    resolve_workspace_component_volumes,
     save_workspace_economics,
     undo_workspace_economics,
 )
@@ -39,7 +40,8 @@ def put_workspace_economics(
         ensure_workspace_exists(connection, workspace_id)
         model, updated_at = save_workspace_economics(workspace_id, payload, written_by="user")
         components = list_workspace_design_components(connection, workspace_id)
-        evaluation = evaluate_economics(model, design_components=components)
+        evaluation = evaluate_economics(model, design_components=components,
+            component_volumes_mm3=resolve_workspace_component_volumes(connection, workspace_id))
         log_event(
             connection,
             event_type="EconomicsModelUpdated",
@@ -74,7 +76,8 @@ def evaluate_workspace_economics(
     with open_sqlite_connection(read_only=True) as connection:
         ensure_workspace_exists(connection, workspace_id)
         components = list_workspace_design_components(connection, workspace_id)
-        return evaluate_economics(payload, design_components=components)
+        return evaluate_economics(payload, design_components=components,
+            component_volumes_mm3=resolve_workspace_component_volumes(connection, workspace_id))
 
 
 @router.post("/undo/{undo_token}", response_model=WorkspaceEconomicsResponse)

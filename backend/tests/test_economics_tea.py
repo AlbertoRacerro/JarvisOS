@@ -92,7 +92,8 @@ def test_straight_line_tea_arithmetic_and_hotspots() -> None:
     # total_annual_opex = 20000 + 4000 + 1950 = 25950
     # total_annualized_cost = 12475 + 25950 = 38425
     assert ev.is_complete is True
-    assert ev.missing_items == []
+    assert [m for m in ev.missing_items if m.kind != "missing_production_driver"] == []
+    assert any(m.kind == "missing_production_driver" for m in ev.missing_items)
     assert ev.total_capex_purchased == 35000.0
     assert ev.total_capex_installed == 65000.0
     assert ev.contingency_amount == 9750.0
@@ -165,7 +166,7 @@ def test_incomplete_model_and_uncosted_components_flagged() -> None:
 
     ev = evaluate_economics(model, design_components=components)
     assert ev.is_complete is False
-    kinds = {m.kind for m in ev.missing_items}
+    kinds = {m.kind for m in ev.missing_items if m.kind != "missing_production_driver"}
     assert kinds == {"missing_capex_unit_cost", "missing_opex_cost", "uncosted_component"}
     assert any(m.name == "Filter F-101" for m in ev.missing_items)
     assert "incomplete: 3 missing items" in ev.headline

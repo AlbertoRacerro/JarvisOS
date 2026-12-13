@@ -14,6 +14,7 @@ from app.modules.economics.models import (
     EconomicsAssumptions,
     EconomicsModelInput,
     OpexItem,
+    ProductionDrivers,
 )
 from app.modules.economics.service import (
     ensure_workspace_exists,
@@ -22,8 +23,10 @@ from app.modules.economics.service import (
     list_workspace_design_components,
     load_workspace_economics_state,
     resolve_economics_workspace_id,
+    resolve_workspace_component_volumes,
     save_assistant_workspace_economics,
 )
+from app.modules.workspaces.version_diff import diff_design_versions
 
 _ACT_OPS = frozenset({
     "evaluate",
@@ -33,8 +36,9 @@ _ACT_OPS = frozenset({
     "upsert_opex_item",
     "remove_opex_item",
     "replace_model",
+    "set_production_drivers",
 })
-_ACT_ALLOWED_KEYS = frozenset({"op", "assumptions", "item", "item_id", "model"})
+_ACT_ALLOWED_KEYS = frozenset({"op", "assumptions", "item", "item_id", "model", "production_drivers"})
 
 
 def dispatch_economics_read_tool(
@@ -44,13 +48,28 @@ def dispatch_economics_read_tool(
 ) -> tuple[dict[str, Any] | None, str]:
     """Read the active Design version's economics model, evaluation, and components."""
     args = dict(call.arguments or {})
-    if not set(args) <= {"include_components"}:
+    if not set(args) <= {"include_components", "op", "base_version_id", "target_version_id"}:
+        return None, "invalid_arguments"
+    op = args.get("op", "get")
+    if op not in {"get", "compare_versions"}:
         return None, "invalid_arguments"
     include_components = args.get("include_components", True)
     if not isinstance(include_components, bool):
         return None, "invalid_arguments"
     try:
         with open_sqlite_connection(read_only=True) as connection:
+            if op == "compare_versions":
+                base_id, target_id = args.get("base_version_id"), args.get("target_version_id")
+                if not isinstance(base_id, str) or not base_id.strip() or not isinstance(target_id, str) or not target_id.strip():
+                    return None, "invalid_arguments"
+                row = connection.execute("SELECT project_id FROM design_project_versions WHERE data_workspace_id = ?",
+                                         (workspace_id,)).fetchone()
+                project_id = str(row["project_id"]) if row else workspace_id
+                diff = diff_design_versions(connection, project_id, base_id, target_id)
+                return {
+                    "project_id": project_id,
+                    "economics": diff.economics.model_dump(mode="json") if diff.economics is not None else None,
+                }, error
             target_ws = resolve_economics_workspace_id(connection, workspace_id)
             response = get_workspace_economics_response(connection, target_ws)
             payload = response.model_dump(mode="json")
@@ -97,7 +116,8 @@ def dispatch_economics_act_tool(
                 else:
                     eval_model = current_model
                 components = list_workspace_design_components(connection, target_ws)
-                evaluation = evaluate_economics(eval_model, design_components=components)
+                evaluation = evaluate_economics(eval_model, design_components=components,
+                    component_volumes_mm3=resolve_workspace_component_volumes(connection, target_ws))
                 return {
                     "workspace_id": target_ws,
                     "dry_run": True,
@@ -112,6 +132,12 @@ def dispatch_economics_act_tool(
                 next_model = current_model.model_copy(
                     update={"assumptions": EconomicsAssumptions.model_validate(merged)}
                 )
+            elif op == "set_production_drivers":
+                raw_drivers = args.get("production_drivers")
+                if not isinstance(raw_drivers, dict):
+                    return None, "invalid_arguments"
+                merged = {**current_model.production_drivers.model_dump(mode="json"), **raw_drivers}
+                next_model = current_model.model_copy(update={"production_drivers": ProductionDrivers.model_validate(merged)})
             elif op == "upsert_capex_item":
                 raw_item = args.get("item")
                 if not isinstance(raw_item, dict):
