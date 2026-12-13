@@ -48,6 +48,8 @@ from app.modules.process_stack import (
     quick_bounds,
     segment_profiles,
 )
+from app.modules.project_knowledge import design_map as pk_design_map
+from app.modules.project_knowledge.service import ProjectKnowledgeError
 from app.modules.workspaces import kpi_preferences
 from app.modules.workspaces.evidence_distance import evidence_distance_for_version
 from app.modules.workspaces.version_diff import diff_design_versions
@@ -61,6 +63,7 @@ _ALLOWED_VIEWS_ORDER: tuple[str, ...] = (
     "literature_sources",
     "literature_entries",
     "project_revisions",
+    "design_map",
     "calc_runs",
     "ai_jobs_recent",
     "table_counts",
@@ -95,6 +98,7 @@ _VIEW_GROUPS: dict[str, tuple[str, ...]] = {
         "literature_sources",
         "literature_entries",
         "project_revisions",
+        "design_map",
         "ai_jobs_recent",
         "table_counts",
         "engineering_heuristics",
@@ -168,6 +172,7 @@ _VIEW_ALLOWED_KEYS = {
     "literature_sources": {"view", "workspace_id", "limit", "query", "state"},
     "literature_entries": {"view", "workspace_id", "limit", "source_id", "status", "query"},
     "project_revisions": {"view", "workspace_id", "limit"},
+    "design_map": {"view", "workspace_id", "node_ref"},
     "calc_runs": {"view", "workspace_id", "limit", "calculator_id"},
     "ai_jobs_recent": {"view", "workspace_id", "limit"},
     "table_counts": {"view", "workspace_id"},
@@ -275,6 +280,7 @@ _VIEW_EXAMPLES: dict[str, str] = {
     "literature_sources": '{"view":"literature_sources","state":"accepted"}',
     "literature_entries": '{"view":"literature_entries","source_id":"<id>"}',
     "project_revisions": '{"view":"project_revisions"}',
+    "design_map": '{"view":"design_map"}',
     "calc_runs": '{"view":"calc_runs","calculator_id":"<id>"}',
     "ai_jobs_recent": '{"view":"ai_jobs_recent"}',
     "table_counts": '{"view":"table_counts"}',
@@ -377,6 +383,10 @@ def knowledge_argument_problem(
                 ):
                     problem = "`node_ref` must use the requirement: prefix"
             elif view in {"change_impact", "upstream_levers"} and (
+                not isinstance(arguments.get("node_ref"), str) or not arguments["node_ref"].strip()
+            ):
+                problem = "`node_ref` must be a non-empty string"
+            elif view == "design_map" and arguments.get("node_ref") is not None and (
                 not isinstance(arguments.get("node_ref"), str) or not arguments["node_ref"].strip()
             ):
                 problem = "`node_ref` must be a non-empty string"
@@ -565,6 +575,24 @@ def _enforce_payload_bounds(payload: dict[str, Any], items_key: str | None = Non
         return payload
 
     payload["truncated"] = True
+    if payload.get("view") == "design_map":
+        trim_keys = (
+            "dangling_couplings",
+            "couplings",
+            "decisions",
+            "requirements",
+            "variables",
+            "linked_decisions",
+            "reached",
+        )
+        for trim_key in trim_keys:
+            if isinstance(payload.get(trim_key), list):
+                items = list(payload[trim_key])
+                while items and not _is_bounded(payload):
+                    items.pop()
+                    payload[trim_key] = items
+                if _is_bounded(payload):
+                    return payload
     if items_key and isinstance(payload.get(items_key), list):
         items = list(payload[items_key])
         while items and not _is_bounded(payload):
@@ -1578,6 +1606,18 @@ def dispatch_knowledge_read_tool(
             return None, "invalid_arguments"
         node_ref = node_ref_arg.strip()
 
+    design_map_var_id: str | None = None
+    if view == "design_map" and "node_ref" in raw_args and raw_args["node_ref"] is not None:
+        node_ref_arg = raw_args["node_ref"]
+        if not isinstance(node_ref_arg, str) or not node_ref_arg.strip():
+            return None, "invalid_arguments"
+        cleaned_ref = node_ref_arg.strip()
+        if cleaned_ref.startswith("design_variable:"):
+            cleaned_ref = cleaned_ref[len("design_variable:"):].strip()
+            if not cleaned_ref:
+                return None, "invalid_arguments"
+        design_map_var_id = cleaned_ref
+
     if view == "version_diff":
         base_v_arg = raw_args.get("base_version_id")
         target_v_arg = raw_args.get("target_version_id")
@@ -1768,6 +1808,55 @@ def dispatch_knowledge_read_tool(
             result = _handle_literature_entries(connection, target_workspace, raw_args)
         elif view == "project_revisions":
             result = _handle_project_revisions(connection, target_workspace, raw_args)
+        elif view == "design_map":
+            if design_map_var_id is None:
+                try:
+                    map_obj = pk_design_map.get_design_map(connection, target_workspace)
+                except ProjectKnowledgeError as exc:
+                    if exc.code == "workspace_not_found":
+                        return None, "not_found"
+                    return None, default_error
+                dumped = map_obj.model_dump(mode="json")
+                vars_all = dumped.get("variables", [])
+                reqs_all = dumped.get("requirements", [])
+                decs_all = dumped.get("decisions", [])
+                cpls_all = dumped.get("couplings", [])
+                dang_all = dumped.get("dangling_couplings", [])
+                truncated = (
+                    len(vars_all) > 100
+                    or len(cpls_all) > 200
+                    or len(dang_all) > 200
+                    or len(reqs_all) > 200
+                    or len(decs_all) > 200
+                )
+                dumped["variables"] = vars_all[:100]
+                dumped["couplings"] = cpls_all[:200]
+                dumped["dangling_couplings"] = dang_all[:200]
+                dumped["requirements"] = reqs_all[:200]
+                dumped["decisions"] = decs_all[:200]
+                dumped["view"] = "design_map"
+                dumped["truncated"] = truncated
+                result = dumped
+            else:
+                try:
+                    prop_obj = pk_design_map.get_variable_propagation(
+                        connection, target_workspace, design_map_var_id
+                    )
+                except ProjectKnowledgeError as exc:
+                    if exc.code in {"workspace_not_found", "design_variable_not_found"}:
+                        return None, "not_found"
+                    return None, default_error
+                dumped = prop_obj.model_dump(mode="json")
+                reached_all = dumped.get("reached", [])
+                decs_all = dumped.get("linked_decisions", [])
+                dang_all = dumped.get("dangling_couplings", [])
+                truncated = len(reached_all) > 200 or len(decs_all) > 200 or len(dang_all) > 200
+                dumped["reached"] = reached_all[:200]
+                dumped["linked_decisions"] = decs_all[:200]
+                dumped["dangling_couplings"] = dang_all[:200]
+                dumped["view"] = "design_map"
+                dumped["truncated"] = truncated
+                result = dumped
         elif view == "calc_runs":
             result = _handle_calc_runs(connection, target_workspace, raw_args)
         elif view == "ai_jobs_recent":
@@ -2141,7 +2230,7 @@ def dispatch_knowledge_read_tool(
     if view in {"table_counts", "economics_summary", "kpi_preferences", "version_diff", "version_pareto", "version_robustness",
                 "version_similarity", "evidence_distance", "fmea_checklist", "regulation_impact",
                 "limiting_factors", "runtime_estimate", "parameter_elasticity", "flowsheet_profiles",
-                "balance_closure", "limiting_scan", "site_delta"}:
+                "balance_closure", "limiting_scan", "site_delta", "design_map"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -2334,7 +2423,7 @@ def dispatch_knowledge_read_tool(
                     workspace_id=target_workspace,
                 )
         elif view in {"kpi_preferences", "fmea_checklist", "regulation_impact", "parameter_elasticity",
-                      "flowsheet_profiles", "balance_closure", "limiting_scan", "site_delta"}:
+                      "flowsheet_profiles", "balance_closure", "limiting_scan", "site_delta", "design_map"}:
             allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
             if not allowed:
                 log_cloud_boundary_event(

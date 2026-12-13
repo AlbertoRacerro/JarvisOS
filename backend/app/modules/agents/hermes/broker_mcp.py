@@ -106,6 +106,7 @@ _KNOWLEDGE_READ_TOOL = {
                     "literature_sources",
                     "literature_entries",
                     "project_revisions",
+                    "design_map",
                     "calc_runs",
                     "ai_jobs_recent",
                     "table_counts",
