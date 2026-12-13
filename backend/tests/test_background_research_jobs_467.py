@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -73,6 +74,51 @@ def test_workspace_vendor_without_retrieved_page_is_abstract_only() -> None:
         assert record.retrieval_method == "workspace_literature_entry"
         assert record.evidence_basis == "abstract_only"
     assert {record.company_name for record in records} == {"Example Vendor", None}
+
+
+def test_retrieved_secrets_do_not_reach_prompt_result_or_log(caplog: pytest.LogCaptureFixture) -> None:
+    ws = _workspace("Secret Research")
+    secret = "sk-" + "A" * 24
+    source = SimpleNamespace(
+        id=f"source-{secret}", title=f"Study {secret}", source_kind="vendor_datasheet",
+        publisher=f"Vendor {secret}", entries=[SimpleNamespace(
+            statement=f"Finding {secret}", locator_kind=f"section {secret}", locator_start="1",
+        )],
+    )
+    prompts: list[str] = []
+
+    def fake_runner(**kwargs: object) -> SimpleNamespace:
+        prompts.append(str(kwargs["user_prompt"]))
+        return SimpleNamespace(status="succeeded", output_text=json.dumps({
+            "sections": {"state_of_the_art": [{"evidence_id": "ev-1", "statement": f"Claim {secret}"}]}
+        }))
+
+    job = research_jobs.submit_job(ws, "secret screening", include_public_search=True, dispatch=False)
+    research_jobs._execute_job(
+        ws, job.job_id, literature_searcher=lambda _ws, _q: [source],
+        paper_searcher=lambda _q, **_kw: {"papers": [{
+            "title": f"Public {secret}", "doi": f"10.1000/{secret}",
+            "url": f"https://example.org/{secret}", "abstract": f"Abstract {secret}",
+        }]},
+        ai_runner=fake_runner,
+    )
+    detail = research_jobs.get_job(ws, job.job_id)
+    assert detail.status == "completed"
+    assert prompts and secret not in prompts[0]
+    assert secret not in json.dumps(detail.model_dump())
+    assert secret not in research_jobs._job_path(ws, job.job_id).read_text()
+
+    failed = research_jobs.submit_job(ws, "failed secret screening", include_public_search=False, dispatch=False)
+
+    def failing_runner(**_kwargs: object) -> None:
+        raise RuntimeError(f"Provider failed with {secret}")
+
+    research_jobs._execute_job(
+        ws, failed.job_id, literature_searcher=lambda _ws, _q: [source], ai_runner=failing_runner,
+    )
+    assert research_jobs.get_job(ws, failed.job_id).status == "failed"
+    assert secret not in research_jobs._job_path(ws, failed.job_id).read_text()
+    assert secret not in caplog.text
 
 
 def test_workspace_isolation_sections_evidence_labels_and_no_auto_accept() -> None:
@@ -487,3 +533,49 @@ def test_recovery_dispatches_bounded_persisted_queue(monkeypatch: pytest.MonkeyP
         assert research_jobs.get_job(ws, job.job_id).status == "completed"
     assert research_jobs.recover_interrupted()["dispatched"] == 0
     assert research_jobs.list_jobs(ws).unacknowledged_count == research_jobs._MAX_OUTSTANDING
+
+
+def test_recovery_drains_legacy_queue_beyond_current_capacity(monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = _workspace("Legacy Queue")
+    first = research_jobs.submit_job(ws, "legacy research", include_public_search=False, dispatch=False)
+    template = research_jobs._read_json(research_jobs._job_path(ws, first.job_id))
+    assert template is not None
+    job_ids = [first.job_id]
+    for index in range(research_jobs._MAX_OUTSTANDING + 2):
+        record = dict(template, job_id=f"res-legacy-{index}", question=f"legacy research {index}")
+        research_jobs._atomic_write_json(research_jobs._job_path(ws, record["job_id"]), record)
+        job_ids.append(record["job_id"])
+    uncertain = dict(template, job_id="res-uncertain", status="running", started_at=research_jobs._now())
+    research_jobs._atomic_write_json(research_jobs._job_path(ws, uncertain["job_id"]), uncertain)
+
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    def blocked_runner(**kwargs: object) -> SimpleNamespace:
+        calls.append(str(kwargs["user_prompt"]))
+        started.set()
+        assert release.wait(5)
+        return SimpleNamespace(status="succeeded", output_text="{}")
+
+    monkeypatch.setattr(research_jobs, "search_literature_sources", lambda _ws, _q: [])
+    monkeypatch.setattr(research_jobs, "run_ai_task", blocked_runner)
+    try:
+        stats = research_jobs.recover_interrupted()
+        assert stats["interrupted"] == 1
+        assert stats["dispatched"] == research_jobs._MAX_OUTSTANDING
+        assert started.wait(5)
+        assert sum(not future.done() for future in research_jobs._futures.values()) <= research_jobs._MAX_OUTSTANDING
+        assert research_jobs.get_job(ws, uncertain["job_id"]).status == "interrupted"
+        assert len([job_id for job_id in job_ids if research_jobs.get_job(ws, job_id).status == "queued"]) >= 2
+    finally:
+        release.set()
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if all(research_jobs.get_job(ws, job_id).status == "completed" for job_id in job_ids):
+            break
+        time.sleep(0.01)
+    assert all(research_jobs.get_job(ws, job_id).status == "completed" for job_id in job_ids)
+    assert len(calls) == len(job_ids)
+    assert research_jobs.get_job(ws, uncertain["job_id"]).status == "interrupted"

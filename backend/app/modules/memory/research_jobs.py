@@ -71,6 +71,7 @@ _MAX_EXCERPT_CHARS = 900
 _lock = threading.RLock()
 _executor = ThreadPoolExecutor(max_workers=_MAX_WORKERS, thread_name_prefix="jarvis-research")
 _futures: dict[str, Future[None]] = {}
+_recovery_dispatching = False
 
 
 class ResearchJobError(Exception):
@@ -200,7 +201,7 @@ def _validate_id(value: str, code: str, label: str) -> str:
 def _scrub(value: Any, limit: int = 400) -> str:
     if value is None:
         return ""
-    raw = str(redact_event_payload(str(value)))
+    raw = sanitize_text(str(redact_event_payload(str(value))))
     raw = _SECRET_KV_RE.sub(r"\1=[redacted]", raw)
     raw = _PATH_TEXT.sub("<path>", raw)
     clean = " ".join(raw.split())
@@ -380,7 +381,7 @@ def _gather_evidence(
         lit_sources = []
 
     for src in lit_sources[:5]:
-        src_id = str(getattr(src, "id", "") or getattr(src, "source_ref", "lit"))
+        src_id = sanitize_text(str(getattr(src, "id", "") or getattr(src, "source_ref", "lit")))
         title = _scrub(getattr(src, "title", src_id), limit=200)
         source_kind = str(getattr(src, "source_kind", "") or "")
         publisher = getattr(src, "publisher", None)
@@ -393,7 +394,7 @@ def _gather_evidence(
                 str(getattr(first, "locator_kind", "") or ""),
                 str(getattr(first, "locator_start", "") or ""),
             ]
-            locator = " ".join(p for p in locator_parts if p).strip() or None
+            locator = _scrub(" ".join(p for p in locator_parts if p).strip()) or None
             statement = _scrub(getattr(first, "statement", "") or getattr(first, "context_text", ""), limit=_MAX_EXCERPT_CHARS)
             method = "workspace_literature_entry"
             scope: RetrievedScope = "metadata_abstract"
@@ -467,8 +468,8 @@ def _gather_evidence(
             if not isinstance(paper, dict):
                 continue
             title = _scrub(paper.get("title") or "Untitled paper", limit=200)
-            doi = str(paper.get("doi") or "").strip()
-            url = str(paper.get("oa_pdf_url") or paper.get("url") or "").strip() or None
+            doi = sanitize_text(str(paper.get("doi") or "").strip())
+            url = sanitize_text(str(paper.get("oa_pdf_url") or paper.get("url") or "").strip()) or None
             source_id = f"doi:{doi}" if doi else (url or f"paper:{len(records) + 1}")
             abstract = _scrub(paper.get("abstract") or "", limit=_MAX_EXCERPT_CHARS)
             company_name = _scrub(paper.get("company_name"), limit=120) if paper.get("company_name") else None
@@ -495,7 +496,7 @@ def _gather_evidence(
                 page_count = pdf_res.get("page_count") if isinstance(pdf_res, dict) else None
                 if isinstance(pdf_res, dict) and pdf_res.get("status") == "succeeded" and valid_excerpts and isinstance(returned_pages, list):
                     pages_read = sorted({p for p in returned_pages if isinstance(p, int) and p > 0})
-                    excerpt_pages = sorted({e.get("page") for e in valid_excerpts if isinstance(e.get("page"), int) and e["page"] > 0})
+                    excerpt_pages = sorted({int(e["page"]) for e in valid_excerpts if isinstance(e.get("page"), int) and e["page"] > 0})
                     text_body = " ".join(str(e["text"]) for e in valid_excerpts)
                     complete = (
                         isinstance(page_count, int) and page_count > 0
@@ -762,7 +763,7 @@ def _execute_job(
             cur["coverage_limits"] = coverage_limits
             _atomic_write_json(path, cur)
     except Exception as exc:  # noqa: BLE001
-        logger.exception("Background research job %s failed", job_id)
+        logger.error("Background research job %s failed: %s", job_id, _scrub(exc, limit=300))
         now = _now()
         with _lock:
             cur = _read_json(path) or rec
@@ -932,6 +933,40 @@ def acknowledge_notice(workspace_id: str, job_id: str) -> ResearchJobAcknowledge
         )
 
 
+def _dispatch_recovered_queue() -> int:
+    """Fill free submission slots and refill them as recovered jobs finish."""
+    global _recovery_dispatching
+    with _lock:
+        if _recovery_dispatching:
+            return 0
+        _recovery_dispatching = True
+        dispatched = 0
+        try:
+            while True:
+                available = _MAX_OUTSTANDING - sum(not future.done() for future in _futures.values())
+                if available <= 0:
+                    break
+                pending = []
+                for path in sorted(_root_dir().glob("*/*.json")):
+                    rec = _read_json(path)
+                    if (rec is not None and rec.get("status") == "queued" and rec.get("started_at") is None
+                            and rec.get("workspace_id") and rec.get("job_id")
+                            and rec["job_id"] not in _futures):
+                        pending.append((str(rec["workspace_id"]), str(rec["job_id"])))
+                        if len(pending) == available:
+                            break
+                if not pending:
+                    break
+                for ws_id, job_id in pending:
+                    future = _executor.submit(_execute_job, ws_id, job_id)
+                    _futures[job_id] = future
+                    future.add_done_callback(lambda _finished: _dispatch_recovered_queue())
+                    dispatched += 1
+        finally:
+            _recovery_dispatching = False
+        return dispatched
+
+
 def recover_interrupted(*, dispatch_queued: bool = True) -> dict[str, int]:
     """Startup recovery: running -> interrupted (never replayed); untouched queued -> dispatched; terminal notices reconciled."""
     root = _root_dir()
@@ -966,9 +1001,8 @@ def recover_interrupted(*, dispatch_queued: bool = True) -> dict[str, int]:
                 rec["notice_created_at"] = rec.get("ended_at") or _now()
                 _atomic_write_json(path, rec)
                 reconciled_notices += 1
-            elif status == "queued" and rec.get("started_at") is None and dispatch_queued and sum(not f.done() for f in _futures.values()) < _MAX_OUTSTANDING:
-                _futures[job_id] = _executor.submit(_execute_job, ws_id, job_id)
-                dispatched += 1
+        if dispatch_queued:
+            dispatched = _dispatch_recovered_queue()
 
     return {
         "interrupted": interrupted,
