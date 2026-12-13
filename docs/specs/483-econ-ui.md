@@ -34,8 +34,8 @@ Removes the temporary `[backend_only]` entries in `backend/app/modules/economics
 - `frontend/src/pages/designView.ts` defines `STAGES`, `STAGE_SLUG`, `STAGE_NODE`, `readDesignView`, and `designViewHref`.
 - `frontend/src/app/designTargets.ts` defines `DESIGN_TARGETS`, `DesignStageName`, and `DESIGN_STAGE_POSTCONDITIONS`.
 - `frontend/src/pages/DesignProject.tsx` renders the Design stage bar (`STAGES.map(...)`) and stage-specific panels (`DesignOpticsPanel`, `DesignDynamicPanel`, `DesignMotionPanel`), passing `workspaceId={active.data_workspace_id}`.
-- `backend/app/modules/agents/hermes/tool_disclosure.py::TOOL_AREAS["costs_versions"]` already exists for cost/version tools (`jarvis_versions_read`, `jarvis_versions_act`, `jarvis_decide`).
-- `backend/app/modules/agents/hermes/broker_mcp.py`, `supervisor.py`, `worker_shim.py`, `provenance.py`, and `backend/app/modules/ai/thread_service.py` (`_install_surface_grants`, `_turn_tools`, `_TOOL_ACTIVITY`) own Hermes tool schemas, allowlists, surface grants, capability dispatch, and the 7-tool per-turn surface cap (`backend/tests/test_hermes_local_budget_368.py`, `backend/tests/test_hermes_runtime.py`).
+- `backend/app/modules/agents/hermes/tool_disclosure.py::TOOL_AREAS` (`"costs_versions"`) already exists for cost/version tools (`jarvis_versions_read`, `jarvis_versions_act`, `jarvis_decide`).
+- `backend/app/modules/agents/hermes/broker_mcp.py`, `supervisor.py`, `worker_shim.py`, `provenance.py`, and `backend/app/modules/ai/thread_service.py::_install_surface_grants`, `backend/app/modules/ai/thread_service.py::_turn_tools`, `backend/app/modules/ai/thread_service.py::_TOOL_ACTIVITY` own Hermes tool schemas, allowlists, surface grants, capability dispatch, and the 7-tool per-turn surface cap (`backend/tests/test_hermes_local_budget_368.py`, `backend/tests/test_hermes_runtime.py`).
 
 ## Design
 
