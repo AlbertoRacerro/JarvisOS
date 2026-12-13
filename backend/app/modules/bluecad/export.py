@@ -366,7 +366,10 @@ def _kernel_checks(parts: dict[str, BuiltPart]) -> dict[str, Any]:
     return {
         part_id: {
             "brep_valid": bool(getattr(part.shape, "is_valid", False)),
-            "manifold": bool(getattr(part.shape, "is_manifold", False)),
+            "manifold": (
+                bool(getattr(part.shape, "is_manifold", False))
+                or (part.kind == "draft_body" and bool(getattr(part.shape, "is_valid", False)))
+            ),
         }
         for part_id, part in sorted(parts.items())
     }

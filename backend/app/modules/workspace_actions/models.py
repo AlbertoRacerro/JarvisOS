@@ -263,7 +263,68 @@ class DeletePart(BaseModel):
     part: str = Field(min_length=1, max_length=64)
 
 
-BluecadAction = Annotated[DuplicatePart | SetPartParam | MovePart | DeletePart, Field(discriminator="op")]
+class StoredSourceRef(BaseModel):
+    model_config = _STRICT
+    candidate_id: str = Field(min_length=1, max_length=64)
+    part_id: str = Field(min_length=1, max_length=64)
+
+
+class CadPartSource(BaseModel):
+    model_config = _STRICT
+    stored: StoredSourceRef | None = None
+    assumed: str | None = Field(default=None, min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> CadPartSource:
+        if (self.stored is None) == (self.assumed is None):
+            raise ValueError("Part source must specify exactly one of 'stored' or 'assumed'.")
+        return self
+
+
+class CadSketchPartInput(BaseModel):
+    model_config = _STRICT
+    part_id: str = Field(min_length=1, max_length=64)
+    kind: str = Field(min_length=1, max_length=32)
+    label: str | None = Field(default=None, min_length=1, max_length=60)
+    params: dict[str, Any]
+    frame: dict[str, Any] | None = None
+    source: CadPartSource
+
+
+class RenderSketchAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["render_sketch"]
+    name: str = Field(min_length=1, max_length=120)
+    draft_note: str = Field(min_length=1, max_length=400)
+    mode: Literal["2d", "3d"] = "2d"
+    view: Literal["top", "front", "side"] | None = None
+    parts: list[CadSketchPartInput] = Field(min_length=1, max_length=60)
+    connections: list[dict[str, str]] = Field(default_factory=list, max_length=120)
+
+
+class CreateDraftAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["create_draft"]
+    name: str = Field(min_length=1, max_length=120)
+    draft_note: str = Field(min_length=1, max_length=400)
+    mode: Literal["2d", "3d"] = "3d"
+    parts: list[CadSketchPartInput] = Field(min_length=1, max_length=60)
+    connections: list[dict[str, str]] = Field(default_factory=list, max_length=120)
+    confirm_required: bool = False
+
+
+class ReplacePartAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["replace_part"]
+    part: str = Field(min_length=1, max_length=64)
+    kind: str = Field(min_length=1, max_length=32)
+    params: dict[str, Any]
+
+
+BluecadAction = Annotated[
+    DuplicatePart | SetPartParam | MovePart | DeletePart | RenderSketchAction | CreateDraftAction | ReplacePartAction,
+    Field(discriminator="op"),
+]
 
 
 class StudioDraftAction(BaseModel):
@@ -392,7 +453,16 @@ class ActionRequest(BaseModel):
 
     @model_validator(mode="after")
     def actions_match_surface(self) -> ActionRequest:
-        bluecad_ops = {"duplicate_part", "set_part_param", "move_part", "delete_part"}
+        bluecad_ops = {
+            "duplicate_part",
+            "set_part_param",
+            "move_part",
+            "delete_part",
+            "render_sketch",
+            "create_draft",
+            "replace_part",
+        }
+        new_base_ops = {"render_sketch", "create_draft"}
         development_ops = {"add_roadmap_item", "add_reminder"}
         decisions_ops = {"record_decision", "set_decision_state"}
         if self.surface == "studio":
@@ -430,6 +500,13 @@ class ActionRequest(BaseModel):
             for action in self.actions
         ):
             raise ValueError(f"All actions must match the {self.surface} surface.")
+        if expected_bluecad:
+            has_new_op = any(action.op in new_base_ops for action in self.actions)
+            if has_new_op:
+                if len(self.actions) != 1 or self.base_revision != "new":
+                    raise ValueError("render_sketch and create_draft must be the sole action with base_revision='new'.")
+            elif self.base_revision == "new":
+                raise ValueError("Only render_sketch and create_draft allow base_revision='new'.")
         return self
 
 
@@ -453,6 +530,27 @@ class ChangeLine(BaseModel):
 ActionState = Literal["applied", "proposed", "refused", "stale", "dismissed", "undone"]
 
 
+class CadSketchPartSummary(BaseModel):
+    model_config = _STRICT
+    part_id: str
+    kind: str
+    label: str | None = None
+    dimensions: str
+    source: dict[str, Any]
+
+
+class CadSketchOutcome(BaseModel):
+    model_config = _STRICT
+    sketch_id: str
+    mode: Literal["2d", "3d"]
+    view: Literal["top", "front", "side"] | None = None
+    preview_url: str
+    stl_url: str | None = None
+    promote_url: str
+    draft_note: str
+    parts: list[CadSketchPartSummary]
+
+
 class ActionOutcome(BaseModel):
     model_config = _STRICT
     action_id: str
@@ -473,5 +571,6 @@ class ActionOutcome(BaseModel):
     request_digest: str
     request: dict[str, object]  # canonical request, shown only under Technical details
     undo_available: bool = False
+    sketch: CadSketchOutcome | None = None
     created_at: str
     updated_at: str

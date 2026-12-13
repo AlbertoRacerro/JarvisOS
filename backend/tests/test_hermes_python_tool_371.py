@@ -337,7 +337,7 @@ def test_every_surface_holds_one_calc_grant(workspace_id: str, surface: str, com
     assert grant.expires_at - grant.issued_at == timedelta(seconds=turn_deadline(120, DEFAULT_TURN_CAP) + 60)
     if surface == "none":
         assert {g.capability_id for g in worker.live_grants.values()} == {
-            "jarvis.calc_run", "jarvis.records_read", "jarvis.records_act"
+            "jarvis.calc_run", "jarvis.records_read", "jarvis.records_act", "jarvis.bluecad_draft",
         }
     else:
         assert any(g.capability_id == f"jarvis.{surface}_read" for g in worker.live_grants.values())

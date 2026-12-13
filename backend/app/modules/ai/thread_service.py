@@ -1029,6 +1029,16 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
         issued_at=now, expires_at=now + lifetime,
     )
+    cad_draft_grant_id = str(uuid4())
+    worker.live_grants[cad_draft_grant_id] = CapabilityGrantRef(
+        grant_id=cad_draft_grant_id,
+        capability_id="jarvis.bluecad_draft",
+        issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        constraints={"surface": str(getattr(brief, "surface", "none"))},
+        issued_at=now,
+        expires_at=now + lifetime,
+    )
     records_read_grant_id = str(uuid4())
     worker.live_grants[records_read_grant_id] = CapabilityGrantRef(
         grant_id=records_read_grant_id, capability_id="jarvis.records_read", issuer="jarvis_policy",
@@ -1043,6 +1053,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
     )
     calc_line = (
         f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}. "
+        f"mcp__jarvis__jarvis_cad_draft_read grant_id={cad_draft_grant_id}; "
+        f"mcp__jarvis__jarvis_cad_draft grant_id={cad_draft_grant_id}; "
         f"mcp__jarvis__jarvis_records_read grant_id={records_read_grant_id}; "
         f"mcp__jarvis__jarvis_records_act grant_id={records_act_grant_id}."
     )
@@ -1780,6 +1792,8 @@ _TOOL_ACTIVITY = {
     "jarvis_process_act": "Applying change…",
     "jarvis_bluecad_read": "Reading model…",
     "jarvis_bluecad_act": "Preparing proposal…",
+    "jarvis_cad_draft_read": "Reading CAD designs…",
+    "jarvis_cad_draft": "Rendering CAD sketch…",
     "jarvis_studio_read": "Reading Studio draft…",
     "jarvis_studio_act": "Preparing Studio proposal…",
     "jarvis_versions_read": "Reading KPI preferences…",
