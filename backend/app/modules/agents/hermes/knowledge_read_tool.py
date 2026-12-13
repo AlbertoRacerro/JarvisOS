@@ -12,14 +12,17 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from app.core import packs
 from app.core.database import open_sqlite_connection
 from app.modules.agents.hermes.ip_boundary import (
     CLOUD_IP_MODE_NO_CLOUD,
     CLOUD_IP_MODE_SANITIZED,
+    check_sensitivity_floor,
     is_local_route,
     log_cloud_boundary_event,
     resolve_cloud_ip_mode,
     sanitize_record,
+    sanitize_text,
 )
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 from app.modules.consult.heuristics import search_heuristics
@@ -2379,9 +2382,32 @@ def dispatch_knowledge_read_tool(
                     reason_code=reason_code,
                     workspace_id=target_workspace,
                 )
-        elif view in {"kpi_preferences", "fmea_checklist", "regulation_impact", "parameter_elasticity",
+        elif view in {"kpi_preferences", "fmea_checklist", "regulation_impact", "parameter_elasticity", "bio_models",
                       "flowsheet_profiles", "balance_closure", "limiting_scan", "site_delta"}:
-            allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
+            # A card pins a parameter set. Refuse the whole view if any part is
+            # blocked, so the remaining cards cannot appear complete or valid.
+            if view == "bio_models" and mode == CLOUD_IP_MODE_NO_CLOUD:
+                raw_text = json.dumps(result, ensure_ascii=False)
+                allowed, _, record_reason = sanitize_record({"payload": raw_text}, mode)
+                pack_term_present = any(
+                    re.search(rf"\b{re.escape(term)}\b", raw_text, re.I)
+                    for term in packs.sensitivity_terms()
+                )
+                if allowed and (sanitize_text(raw_text) != raw_text or pack_term_present):
+                    allowed, record_reason = False, "egress_pack_blocked"
+                safe_result = scrubbed
+            else:
+                allowed, safe_result, record_reason = sanitize_record(scrubbed, mode)
+                if view == "bio_models" and allowed:
+                    safe_text = json.dumps(safe_result, ensure_ascii=False)
+                    pack_term_present = any(
+                        re.search(rf"\b{re.escape(term)}\b", safe_text, re.I)
+                        for term in packs.sensitivity_terms()
+                    )
+                    if (sanitize_text(safe_text) != safe_text
+                            or check_sensitivity_floor(safe_text) in {"S2", "S3", "S4"}
+                            or pack_term_present):
+                        allowed, record_reason = False, "egress_sanitization_required"
             if not allowed:
                 log_cloud_boundary_event(
                     tool_name="jarvis_knowledge_read",
@@ -2405,4 +2431,11 @@ def dispatch_knowledge_read_tool(
 
     if isinstance(scrubbed, dict):
         scrubbed = _enforce_payload_bounds(scrubbed, items_key)
+        if view == "bio_models" and not is_local and "egress_mode" not in scrubbed:
+            # The size-limit fallback replaces the payload; keep its cloud
+            # disclosure metadata alongside truncated=True.
+            scrubbed["withheld_count"] = 0
+            scrubbed["egress_mode"] = mode
+            if mode == CLOUD_IP_MODE_SANITIZED:
+                scrubbed["sanitized"] = True
     return scrubbed, default_error
