@@ -17,6 +17,7 @@ export const RESEARCH_BUTTON_LABEL = "Ricerche";
 
 export function evidenceBasisLabel(basis: ResearchEvidenceBasis): string {
   if (basis === "full_text") return "Testo completo";
+  if (basis === "partial_text") return "Pagine PDF lette";
   if (basis === "company_claim") return "Dichiarazione aziendale";
   return "Solo abstract";
 }
@@ -214,12 +215,20 @@ export function ResearchJobsControls({
                 {selectedJob.acknowledged ? " · Presa visione confermata" : ""}
               </p>
               {selectedJob.error ? <p className="jarvis-sidecar__error" role="alert">Errore: {selectedJob.error}</p> : null}
+              {Object.entries(selectedJob.source_errors).length > 0 ? (
+                <section aria-label="Errori delle fonti" className="jarvis-research__source-errors">
+                  <h5>Fonti non disponibili</h5>
+                  <ul>{Object.entries(selectedJob.source_errors).map(([source, reason]) => (
+                    <li key={source}>{source}: {reason}</li>
+                  ))}</ul>
+                </section>
+              ) : null}
+              {selectedJob.coverage_limits.map((lim, index) => (
+                <p key={`${index}-${lim}`} className="jarvis-research__meta">Limite di copertura: {lim}</p>
+              ))}
               {selectedJob.brief ? (
                 <div className="jarvis-research__brief">
                   <p className="jarvis-research__advisory" role="note">{selectedJob.brief.advisory_note}</p>
-                  {selectedJob.brief.coverage_limits.map((lim) => (
-                    <p key={lim} className="jarvis-research__meta">{lim}</p>
-                  ))}
                   {selectedJob.brief.sections.map((section) => (
                     <section key={section.key} className="jarvis-research__section" data-section-key={section.key}>
                       <h5>{section.title} ({section.status === "supported" ? "supportata" : "non disponibile"})</h5>

@@ -106,7 +106,8 @@ research_jobs._atomic_write_json(ws_dir / "res-demo-done.json", {
             {"key": "adjacent_fields", "title": "Settori adiacenti", "status": "unavailable", "summary": "Nessuna evidenza verificata.", "items": []}
         ]
     },
-    "source_errors": {}, "coverage_limits": []
+    "source_errors": {"workspace_literature": "index unavailable"},
+    "coverage_limits": ["Letteratura del workspace non disponibile: index unavailable"]
 })
 
 # 2. Failed job (visible error)
@@ -182,6 +183,8 @@ try {
   const detailText = await detail.textContent();
   assert(detailText.includes("Stato dell'arte"), "missing state_of_the_art section");
   assert(detailText.includes("Testo completo"), "missing full_text evidence basis badge");
+  assert(detailText.includes("workspace_literature: index unavailable"), "missing workspace source failure");
+  assert(detailText.includes("Limite di copertura: Letteratura del workspace non disponibile"), "missing coverage limit");
   await page.screenshot({ path: join(evidence, "02-research-brief.png"), fullPage: true });
   steps.push("brief-and-sources-visible");
 

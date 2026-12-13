@@ -36,7 +36,7 @@ from app.modules.workspaces import service as workspace_service
 logger = logging.getLogger(__name__)
 
 JobStatus = Literal["queued", "running", "completed", "failed", "interrupted"]
-EvidenceBasis = Literal["full_text", "abstract_only", "company_claim"]
+EvidenceBasis = Literal["full_text", "partial_text", "abstract_only", "company_claim"]
 RetrievedScope = Literal["full_text", "metadata_abstract", "page"]
 SectionKey = Literal[
     "state_of_the_art",
@@ -297,6 +297,8 @@ def assign_evidence_basis(
         "workspace_literature_backing",
     }:
         return "full_text"
+    if retrieved_scope == "page" and retrieval_method == "paper_pdf_read":
+        return "partial_text"
     return "abstract_only"
 
 
@@ -378,6 +380,7 @@ def _gather_evidence(
         lit_sources = search_lit(workspace_id, question)
     except Exception as exc:  # noqa: BLE001
         source_errors["workspace_literature"] = _scrub(exc, limit=200)
+        coverage_limits.append("Letteratura del workspace non disponibile: " + source_errors["workspace_literature"])
         lit_sources = []
 
     for src in lit_sources[:5]:
@@ -418,7 +421,6 @@ def _gather_evidence(
                 )
             )
         else:
-            citation = _scrub(getattr(src, "citation", ""), limit=300)
             method = "workspace_literature_metadata"
             scope = "metadata_abstract"
             records.append(
@@ -436,7 +438,7 @@ def _gather_evidence(
                         company_name=company_name,
                     ),
                     company_name=company_name,
-                    excerpt=citation or None,
+                    excerpt=None,
                     truncated=False,
                 )
             )
@@ -505,6 +507,9 @@ def _gather_evidence(
                     )
                     scope = "full_text" if complete else "page"
                     method = "paper_pdf_read"
+                    retrieved_url = pdf_res.get("pdf_url")
+                    if isinstance(retrieved_url, str) and retrieved_url.startswith("https://"):
+                        url = sanitize_text(retrieved_url.strip())
                     excerpt = _scrub(text_body, limit=_MAX_EXCERPT_CHARS)
                     truncated = not complete or len(text_body) > _MAX_EXCERPT_CHARS
                     paper_locator = "pp. " + ", ".join(str(p) for p in pages_read) if pages_read else None
@@ -587,10 +592,12 @@ def _build_brief(
             rec = by_id.get(ev_id)
             if rec is None:
                 continue  # Never accept uncited or invented evidence IDs
-            statement = _scrub(raw.get("statement") or rec.excerpt or rec.title, limit=360)
+            # The model may choose a section, but source identity cannot validate its prose.
+            # Display only text actually retrieved from the cited record.
+            statement = _scrub(rec.excerpt, limit=360)
             if not statement:
                 continue
-            uncertainty = _scrub(raw.get("uncertainty"), limit=200) if raw.get("uncertainty") else None
+            uncertainty = "Verifica tecnica richiesta sulla fonte recuperata." if rec.evidence_basis != "full_text" else None
             items.append(
                 BriefItem(
                     statement=statement,
@@ -609,9 +616,11 @@ def _build_brief(
 
         # Deterministic fallback for state_of_the_art when fake/non-JSON model output was used
         # and verified evidence exists: ground directly in retrieved records with true basis labels.
-        if not items and key == "state_of_the_art" and evidence_records:
-            for rec in evidence_records[:3]:
-                stmt = _scrub(rec.excerpt or f"Fonte recuperata: {rec.title}", limit=320)
+        if not items and key == "state_of_the_art":
+            for rec in (rec for rec in evidence_records if rec.excerpt):
+                stmt = _scrub(rec.excerpt, limit=320)
+                if not stmt:
+                    continue
                 items.append(
                     BriefItem(
                         statement=stmt,
@@ -627,6 +636,8 @@ def _build_brief(
                         uncertainty="Sintesi da fonte recuperata; verifica tecnica richiesta." if rec.evidence_basis != "full_text" else None,
                     )
                 )
+                if len(items) == 3:
+                    break
 
         if items:
             sections.append(

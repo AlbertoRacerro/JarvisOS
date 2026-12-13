@@ -232,7 +232,7 @@ def test_workspace_isolation_sections_evidence_labels_and_no_auto_accept() -> No
 
     # A successful bounded PDF read of only two pages is page evidence, not full text.
     tried_by_ev = {item.evidence_id: item for item in sec_map["who_has_tried_it"].items}
-    assert tried_by_ev["ev-3"].evidence_basis == "abstract_only"
+    assert tried_by_ev["ev-3"].evidence_basis == "partial_text"
     assert tried_by_ev["ev-3"].retrieved_scope == "page"
     assert tried_by_ev["ev-3"].locator == "pp. 1, 2"
     assert tried_by_ev["ev-3"].truncated is True
@@ -422,8 +422,69 @@ def test_pdf_reader_inherited_shape_requires_all_pages_for_full_text() -> None:
         },
     )
     assert partial[0].retrieved_scope == "page"
-    assert partial[0].evidence_basis == "abstract_only"
+    assert partial[0].evidence_basis == "partial_text"
     assert partial_limits
+
+
+def test_model_statement_cannot_turn_source_identity_into_support() -> None:
+    title_only = research_jobs.EvidenceRecord(
+        evidence_id="ev-1", source_id="literature_source:1", title="Transfer study",
+        retrieved_scope="metadata_abstract", retrieval_method="workspace_literature_metadata",
+        evidence_basis="abstract_only",
+    )
+    excerpt = title_only.model_copy(update={
+        "evidence_id": "ev-2", "source_id": "literature_source:2",
+        "excerpt": "The pilot measured 2 kWh per kg.",
+    })
+    proposal = json.dumps({"sections": {
+        "energy": [
+            {"evidence_id": "ev-1", "statement": "The pilot measured 99 kWh per kg."},
+            {"evidence_id": "ev-2", "statement": "The pilot measured 99 kWh per kg."},
+        ],
+    }})
+    brief = research_jobs._build_brief("pilot energy", [title_only, excerpt], proposal, {}, [])
+    energy = next(section for section in brief.sections if section.key == "energy")
+    assert energy.status == "supported"
+    assert [item.evidence_id for item in energy.items] == ["ev-2"]
+    assert energy.items[0].statement == "The pilot measured 2 kWh per kg."
+    assert "99" not in json.dumps(brief.model_dump())
+
+    empty = research_jobs._build_brief("pilot energy", [title_only], proposal, {}, [])
+    assert all(section.status == "unavailable" for section in empty.sections)
+
+
+def test_pdf_evidence_uses_retrieved_url_and_partial_basis() -> None:
+    records, _, limits = research_jobs._gather_evidence(
+        "workspace", "pilot", thread_id=None, include_public_search=True,
+        literature_searcher=lambda _ws, _q: [],
+        paper_searcher=lambda _q, **_kw: {"papers": [{
+            "title": "Pilot", "doi": "10.1000/pilot", "oa_pdf_url": "https://example.org/landing",
+            "abstract": "Pilot abstract",
+        }]},
+        pdf_reader=lambda _doi, *, pages: {
+            "status": "succeeded", "pdf_url": "https://example.org/retrieved.pdf",
+            "page_count": 9, "returned_pages": [1],
+            "excerpts": [{"page": 1, "text": "The pilot measured 2 kWh per kg."}],
+        },
+    )
+    assert records[0].url == "https://example.org/retrieved.pdf"
+    assert records[0].retrieved_scope == "page"
+    assert records[0].evidence_basis == "partial_text"
+    assert records[0].locator == "pp. 1"
+    assert limits
+
+
+def test_workspace_literature_failure_reports_coverage_limit() -> None:
+    def fail(_workspace: str, _question: str) -> list[object]:
+        raise RuntimeError("index unavailable")
+
+    records, errors, limits = research_jobs._gather_evidence(
+        "workspace", "pilot", thread_id=None, include_public_search=False,
+        literature_searcher=fail,
+    )
+    assert records == []
+    assert errors["workspace_literature"] == "index unavailable"
+    assert any("index unavailable" in limit for limit in limits)
 
 
 def test_early_acknowledgement_is_rejected_and_terminal_notice_survives() -> None:
