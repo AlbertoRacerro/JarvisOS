@@ -363,7 +363,8 @@ def _steady_limit_value(
         return _number(raw.get("si") if isinstance(raw, dict) else raw)
 
     unit_data = (run.get("units") or {}).get(tag) or {}
-    outputs = unit_data.get("outputs") if isinstance(unit_data.get("outputs"), dict) else {}
+    raw_outputs = unit_data.get("outputs")
+    outputs: dict[str, Any] = raw_outputs if isinstance(raw_outputs, dict) else {}
     mapping = {
         "temperature": unit_data.get("temperature_k") if unit_data.get("temperature_k") is not None else outputs.get("temperature_k"),
         "pressure": unit_data.get("pressure_pa") if unit_data.get("pressure_pa") is not None else outputs.get("pressure_pa"),
@@ -450,7 +451,7 @@ def _evaluate_steady_limit_checks(
         tag = item["tag"]
         document_pin = item.get("model") or {}
         result_pin = ((run.get("units") or {}).get(tag) or {}).get("model_pin") or {}
-        limits: dict[str, Any] | None = None
+        card_limits: dict[str, Any] | None = None
         reason = "Run has no pinned organism card limits"
         if workspace_id and all(result_pin.get(key) for key in
                                 ("card_id", "card_revision", "card_digest", "set_id", "set_revision", "set_digest")):
@@ -463,7 +464,7 @@ def _evaluate_steady_limit_checks(
                     pinned_set = resolved["set"]
                     if (pinned_set["id"], pinned_set["revision"], pinned_set["digest"]) == (
                             result_pin["set_id"], result_pin["set_revision"], result_pin["set_digest"]):
-                        limits = resolved["quantity_limits"]
+                        card_limits = resolved["quantity_limits"]
                     else:
                         reason = "Run's pinned parameter set does not match the card revision"
                 except bio_service.BioModelError:
@@ -472,15 +473,15 @@ def _evaluate_steady_limit_checks(
                 reason = "Run's pinned organism card does not match its draft revision"
         elif workspace_id is None:
             reason = "Workspace unavailable for pinned organism card limits"
-        quantities = sorted(set(EXPECTED_ORGANISM_LIMITS) | set(limits or {})) if limits is not None else EXPECTED_ORGANISM_LIMITS
+        quantities = sorted(set(EXPECTED_ORGANISM_LIMITS) | set(card_limits or {})) if card_limits is not None else EXPECTED_ORGANISM_LIMITS
         for quantity in quantities:
-            if limits is None:
+            if card_limits is None:
                 checks.append(LimitCheckRead(
                     scope="organism_card", object_id=item["id"], object_tag=tag, quantity=quantity,
                     verdict="not_evaluated", ui_tone="neutral", message=f"Not evaluated: {reason}", reason=reason,
                 ).model_dump())
                 continue
-            limit = (limits or {}).get(quantity)
+            limit = card_limits.get(quantity)
             value = (_steady_card_limit_value(run, document, item, quantity, limit)
                      if show and limit is not None else None)
             checks.append(evaluate_quantity_limit(

@@ -332,7 +332,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             last_run = None
         pbr_rows = _pbr_brief_rows(workspace_id, pbr_units, last_run)
         reaction_rows = _reaction_brief_rows(document, last_run)
-        limit_checks = []
+        limit_checks: list[dict[str, Any]] = []
         if last_run is not None:
             limit_checks = draft.run_results(workspace_id, draft_id, last_run["run_id"]).get("limit_checks") or []
         # Variable parts first; the fixed vocabulary tail is never cut, so the brief shrinks its lists to fit.

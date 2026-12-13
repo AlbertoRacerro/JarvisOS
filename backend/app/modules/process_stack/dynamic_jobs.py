@@ -511,7 +511,7 @@ def evaluate_dynamic_limit_checks(workspace_id: str, draft_id: str, job_id: str)
 
     if "card_limits_pin" not in manifest:
         legacy_reason = "Legacy dynamic run lacks pinned card_limits_pin; rerun to evaluate quantity limits"
-        checks = [
+        legacy_checks = [
             LimitCheckRead(
                 scope="organism_card",
                 object_id=str(unit.get("card_id") or unit.get("tag") or ""),
@@ -524,7 +524,7 @@ def evaluate_dynamic_limit_checks(workspace_id: str, draft_id: str, job_id: str)
             ).model_dump()
             for unit in (manifest.get("units") or [])
         ]
-        return {"job_id": job_id, "checks": checks, "summary": summarize_limit_checks(checks)}
+        return {"job_id": job_id, "checks": legacy_checks, "summary": summarize_limit_checks(legacy_checks)}
 
     card_limits_pin: dict[str, dict[str, Any]] = manifest.get("card_limits_pin") or {}
     object_limits_pin: dict[str, dict[str, Any]] = manifest.get("object_limits_pin") or {}
