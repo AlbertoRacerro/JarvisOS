@@ -1,6 +1,6 @@
 # 469 — SHEAR-EXPOSURE-1: Geometry-agnostic shear exposure and per-passage cell damage
 
-Status: planned
+Status: ready
 Depends on: 471
 
 ## Goal
