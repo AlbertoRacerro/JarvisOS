@@ -56,6 +56,7 @@ from app.modules.process_stack.draft_models import (
     Rename,
     SetController,
     SetOrientation,
+    SetQuantityLimits,
     SetReactions,
     SetReactorReaction,
     SetRoute,
@@ -75,6 +76,7 @@ from app.modules.process_stack.draft_models import (
     spec_for,
 )
 from app.modules.process_stack.editor import _lock
+from app.modules.process_stack.quantity_limits import QuantityLimitValidationError, validate_quantity_limit
 from app.modules.process_stack.timing import timed
 from app.modules.workspaces.service import get_workspace
 
@@ -486,6 +488,26 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
                 unit[key] = True
             elif value is False:
                 unit.pop(key, None)
+    elif isinstance(op, SetQuantityLimits):
+        obj = document["objects"].get(op.object_id)
+        if obj is None:
+            raise DraftError("object_not_found", f"Object {op.object_id} was not found", field="object_id")
+        if obj.get("kind") not in {"unit", "stream"}:
+            raise DraftError("limits_unsupported", "Quantity limits are only supported on units and streams", field="object_id")
+        limits = dict(obj.get("limits") or {})
+        for qty, raw_limit in op.limits.items():
+            if raw_limit is None:
+                limits.pop(qty, None)
+            else:
+                try:
+                    validated = validate_quantity_limit(qty, raw_limit)
+                except QuantityLimitValidationError as exc:
+                    raise DraftError(exc.code, exc.message, field=qty) from exc
+                limits[qty] = validated.model_dump()
+        if limits:
+            obj["limits"] = limits
+        else:
+            obj.pop("limits", None)
     elif isinstance(op, SetStreamSpec):
         stream = _object(document, op.stream, "stream")
         material_input = any(getattr(op, key) is not None for key in STREAM_SPECS) or (

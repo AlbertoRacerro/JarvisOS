@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import { unitLabel, type BalanceClosureCheck, type BalanceRow, type FlowsheetSegmentProfiles, type Kpi, type ResultsView, type RunOutcome, type SegmentProfileQuantity, type ViewQuantity, type WorstPointSummary } from "../../api/processDraft";
 import { outcomeHeadline, type ResultsLayout } from "./resultsLayout";
 import { stopReasonText } from "./solverSettings";
+import QuantityLimitsPanel from "./QuantityLimitsPanel";
 import "./RunResults.css";
 
 /** Spec 181 toolbar state. Only `converged` uses a success colour; `ready` is an editor state, not a result. */
@@ -404,6 +405,9 @@ export function ResultsWorkspace({ view, layout, stale, staleNote, compounds, on
           {view?.balances.unit_balances && Object.entries(view.balances.unit_balances).map(([tag, rows]) => (
             <details key={tag}><summary>Unit balance · {tag}</summary><BalanceTable rows={rows} /></details>
           ))}
+          {view?.limit_checks && view.limit_checks.length > 0 && (
+            <QuantityLimitsPanel checks={view.limit_checks} title="Limiti di processo" testId="steady-limit-checks" />
+          )}
           <h4>Findings</h4>
           {view?.findings.length ? (
             <ul className="draft-findings">{view.findings.map((finding, index) => (

@@ -32,6 +32,7 @@ from app.modules.process_stack.draft_models import (
     Move,
     Rename,
     SetOrientation,
+    SetQuantityLimits,
     SetReactorReaction,
     SetStreamCulture,
     SetStreamSpec,
@@ -331,6 +332,10 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             last_run = None
         pbr_rows = _pbr_brief_rows(workspace_id, pbr_units, last_run)
         reaction_rows = _reaction_brief_rows(document, last_run)
+        limit_checks = []
+        if last_run is not None:
+            from app.modules.process_stack import results_view
+            limit_checks = results_view.build(last_run, document).get("limit_checks") or []
         # Variable parts first; the fixed vocabulary tail is never cut, so the brief shrinks its lists to fit.
         tail = (
             "Action JSON examples (submit one or more objects in actions): "
@@ -374,7 +379,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             pbr_rows=pbr_rows, reaction_rows=reaction_rows, run_summary=run_summary,
             selected_context=selected_context, tail=tail)
         bounded_text = text
-        actions = ["set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete"]
+        actions = ["set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete", "set_quantity_limits"]
         limits = [f"One typed reaction per reactor; {kinetics_explanation()}", "DWSIM Run is operator-only"]
         payload = {
             "surface": "process",
@@ -388,6 +393,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             "text": bounded_text,
             "actions": actions,
             "limits": limits,
+            "limit_checks": limit_checks,
         }
         return SurfaceBrief(
             surface="process",
@@ -664,6 +670,7 @@ def _process_object_brief(item: dict) -> dict:
             "tag": item["tag"],
             "properties": properties,
             "culture": item.get("spec", {}).get("culture"),
+            "limits": dict(item.get("limits") or {}),
         }
     unit_spec = spec_for(item)
     properties = {
@@ -680,6 +687,7 @@ def _process_object_brief(item: dict) -> dict:
         "culture_rule": declaration.culture_rule,
         "mode": item.get("mode"),
         "properties": properties,
+        "limits": dict(item.get("limits") or {}),
     }
 
 
@@ -842,6 +850,8 @@ def _action_summary(request: ActionRequest, changes: list[ChangeLine]) -> str:
             summaries.append(f"Set CFD {action.regime} study template on {action.unit}")
         elif action.op == "set_reaction":
             summaries.append(f"Set reaction {action.reaction_id} on {action.unit}")
+        elif action.op == "set_quantity_limits":
+            summaries.append(f"Set quantity limits on {action.target}")
         elif action.op == "add_unit":
             tag = action.tag
             if tag is None:
@@ -1908,7 +1918,7 @@ def _unique_actions(
     actions: list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences | FetchEnvironmentProfile] = []
     seen: set[str] = set()
     for action in request.actions:
-        if action.op not in {"set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_part_param"}:
+        if action.op not in {"set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_part_param", "set_quantity_limits"}:
             actions.append(action)
             continue
         encoded = _canonical(action.model_dump(mode="json", by_alias=False))
@@ -2132,6 +2142,17 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
                     after=_display(after) or str(after),
                 )
             )
+        elif action.op == "set_quantity_limits":
+            target = _target(document, action.target)
+            if target["kind"] not in {"unit", "stream"}:
+                raise ValueError("Quantity limits can only be set on units or streams.")
+            ops.append(SetQuantityLimits(op="set_quantity_limits", object_id=target["id"], limits=action.limits))
+            existing_limits = target.get("limits") or {}
+            for qty, lim in sorted(action.limits.items()):
+                before_lim = existing_limits.get(qty)
+                before_text = f"{before_lim.get('min')}..{before_lim.get('max')} {before_lim.get('unit')}" if before_lim else "none"
+                after_text = "removed" if lim is None else f"{lim.min}..{lim.max} {lim.unit}"
+                changes.append(ChangeLine(label=f"{target['tag']} limit {qty}", before=before_text, after=after_text))
         elif action.op == "add_unit":
             action = action.model_copy(update={"type": _registry_unit_type(action.type)})
             near = _target(document, action.near, "unit") if action.near else None

@@ -340,6 +340,90 @@ def _balances(run: dict[str, Any]) -> dict[str, Any]:
             "culture": culture, "unit_balances": unit_balances or None}
 
 
+def _steady_limit_value(
+    run: dict[str, Any],
+    item: dict[str, Any],
+    quantity: str,
+) -> float | None:
+    tag = item["tag"]
+    if item["kind"] == "stream":
+        stream_data = (run.get("streams") or {}).get(tag) or {}
+        culture_data = (run.get("culture") or {}).get(tag) or {}
+        culture_values = culture_data.get("values") if isinstance(culture_data.get("values"), dict) else culture_data
+        mapping = {
+            "temperature": stream_data.get("temperature_k"),
+            "pressure": stream_data.get("pressure_pa"),
+            "mass_flow": stream_data.get("mass_flow_kg_s"),
+            "vapor_fraction": stream_data.get("vapor_fraction"),
+            "dissolved_oxygen": (culture_values or {}).get("oxygen"),
+            "ph": (culture_values or {}).get("ph"),
+            "salinity": (culture_values or {}).get("salinity"),
+        }
+        return _number(mapping.get(quantity, stream_data.get(quantity)))
+
+    unit_data = (run.get("units") or {}).get(tag) or {}
+    outputs = unit_data.get("outputs") if isinstance(unit_data.get("outputs"), dict) else {}
+    mapping = {
+        "temperature": unit_data.get("temperature_k") if unit_data.get("temperature_k") is not None else outputs.get("temperature_k"),
+        "pressure": unit_data.get("pressure_pa") if unit_data.get("pressure_pa") is not None else outputs.get("pressure_pa"),
+        "mass_flow": unit_data.get("mass_flow_kg_s") if unit_data.get("mass_flow_kg_s") is not None else outputs.get("mass_flow_kg_s"),
+        "vapor_fraction": unit_data.get("vapor_fraction") if unit_data.get("vapor_fraction") is not None else outputs.get("vapor_fraction"),
+        "dissolved_oxygen": (
+            unit_data.get("dissolved_oxygen_kg_m3")
+            if unit_data.get("dissolved_oxygen_kg_m3") is not None
+            else unit_data.get("oxygen_kg_m3", outputs.get("oxygen"))
+        ),
+        "ph": unit_data.get("ph") if unit_data.get("ph") is not None else outputs.get("ph"),
+        "salinity": unit_data.get("salinity_g_kg") if unit_data.get("salinity_g_kg") is not None else outputs.get("salinity"),
+    }
+    raw = mapping.get(quantity)
+    if raw is None:
+        raw = unit_data.get(quantity, outputs.get(quantity))
+    return _number(raw)
+
+
+def _evaluate_steady_limit_checks(
+    run: dict[str, Any],
+    document: dict[str, Any],
+    *,
+    show: bool,
+) -> list[dict[str, Any]]:
+    from app.modules.process_stack.quantity_limits import evaluate_quantity_limit
+
+    checks: list[dict[str, Any]] = []
+    objects = sorted(
+        (item for item in (document.get("objects") or {}).values()
+         if item.get("kind") in {"unit", "stream"} and item.get("limits")),
+        key=lambda item: (str(item.get("kind", "")), str(item.get("tag", ""))),
+    )
+    for item in objects:
+        limits = item.get("limits") or {}
+        for quantity, limit_dict in sorted(limits.items()):
+            if not show:
+                check = evaluate_quantity_limit(
+                    quantity,
+                    limit_dict,
+                    None,
+                    scope=item["kind"],
+                    object_id=item["id"],
+                    object_tag=item["tag"],
+                    reason="Run has no solved results",
+                )
+            else:
+                value = _steady_limit_value(run, item, quantity)
+                check = evaluate_quantity_limit(
+                    quantity,
+                    limit_dict,
+                    value,
+                    scope=item["kind"],
+                    object_id=item["id"],
+                    object_tag=item["tag"],
+                    reason=None if value is not None else f"{quantity} not reported in steady results",
+                )
+            checks.append(check)
+    return checks
+
+
 def build(run: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
     """Results view of one persisted run (spec 181 decision 3)."""
     from app.modules.process_stack import balance_closure as bc_mod
@@ -361,7 +445,18 @@ def build(run: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
               for item in sorted((item for item in document["objects"].values() if item["kind"] == "unit"),
                                  key=lambda item: item["tag"])} if show else {})
     closure = bc_mod.evaluate_draft_run_closure(run, document)
+    limit_checks = _evaluate_steady_limit_checks(run, document, show=show)
     findings = result_findings(document, run if solved else None, run)
+    for check in limit_checks:
+        if check["verdict"] == "exceeded":
+            findings.append({
+                "severity": "warning",
+                "code": "QUANTITY_LIMIT_EXCEEDED",
+                "object": check["object_tag"],
+                "field": check["quantity"],
+                "message": check["message"],
+                "source": "jarvis",
+            })
     if closure["flagged"]:
         findings = [
             {
@@ -379,7 +474,8 @@ def build(run: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
              "unit_balances": None},
             "findings": findings,
             "kpis": kpis(run, document, solved),
-            "balance_closure": closure}
+            "balance_closure": closure,
+            "limit_checks": limit_checks}
 
 
 # ---------------------------------------------------------------- KPIs

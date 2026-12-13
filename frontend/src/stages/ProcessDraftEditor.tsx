@@ -7,6 +7,7 @@ import ProcessProposals from "../components/process/ProcessProposals";
 import { publishProcessSurface } from "../app/workspaceActionSurface";
 import BiologyModelLibrary from "../components/process/BiologyModelLibrary";
 import PbrInspector from "../components/process/PbrInspector";
+import QuantityLimitsEditor from "../components/process/QuantityLimitsEditor";
 import StudioUnitInspector, { StudioProvenance } from "../components/process/StudioUnitInspector";
 import { addStudioUnitOp, isStudioUnit, paletteSpec, placedSpec, portLabels } from "../components/process/studioUnitLogic";
 import { svgDataUri } from "../components/studio/unitLogic";
@@ -1731,6 +1732,16 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               kind={selected.kind === "stream" ? "stream" : "unit"} tag={selected.tag}
               stale={resultsView != null && resultsView.run_id === results.run_id && results.state === "stale"} onSelectTag={selectTag} />}
             {selected.kind === "stream" ? renderStreamInspector(selected) : renderUnitInspector(selected)}
+            <QuantityLimitsEditor
+              object={selected}
+              disabled={Boolean(busy)}
+              onSaveLimit={async (objectId, quantity, limit) => {
+                await apply([{ op: "set_quantity_limits", object_id: objectId, limits: { [quantity]: limit } }]);
+              }}
+              onDeleteLimit={async (objectId, quantity) => {
+                await apply([{ op: "set_quantity_limits", object_id: objectId, limits: { [quantity]: null } }]);
+              }}
+            />
           </aside>
         ) : null}
       </div>

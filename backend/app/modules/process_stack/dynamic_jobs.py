@@ -413,6 +413,212 @@ def read_input(workspace_id: str, draft_id: str, job_id: str) -> dict[str, Any]:
     return _read_json(directory / "input.json")
 
 
+def _evaluate_dynamic_channel_limit(
+    quantity: str,
+    limit_dict: dict[str, Any],
+    *,
+    tag: str,
+    object_id: str,
+    scope: str,
+    times_s: list[float] | None,
+    channels_data: dict[str, np.ndarray],
+    thermal_mode: str,
+    carbon_mode: str,
+    salinity_g_kg: Any,
+) -> dict[str, Any]:
+    from app.modules.process_stack.quantity_limits import evaluate_quantity_limit
+
+    if quantity == "dissolved_oxygen":
+        ch = f"{tag}_O2"
+        if ch in channels_data and times_s is not None:
+            return evaluate_quantity_limit(
+                quantity, limit_dict, channels_data[ch].tolist(), times_s=times_s,
+                scope=scope, object_id=object_id, object_tag=tag,  # type: ignore[arg-type]
+            )
+        return evaluate_quantity_limit(
+            quantity, limit_dict, None, scope=scope, object_id=object_id, object_tag=tag,  # type: ignore[arg-type]
+            reason=f"Channel {ch} not present in run series",
+        )
+
+    if quantity == "temperature":
+        ch = f"{tag}_T_K" if thermal_mode == "state" else f"{tag}_temperature"
+        if ch in channels_data and times_s is not None:
+            return evaluate_quantity_limit(
+                quantity, limit_dict, channels_data[ch].tolist(), times_s=times_s,
+                scope=scope, object_id=object_id, object_tag=tag,  # type: ignore[arg-type]
+            )
+        return evaluate_quantity_limit(
+            quantity, limit_dict, None, scope=scope, object_id=object_id, object_tag=tag,  # type: ignore[arg-type]
+            reason=f"Channel {ch} not present in run series",
+        )
+
+    if quantity == "ph":
+        if carbon_mode != "state":
+            return evaluate_quantity_limit(
+                quantity, limit_dict, None, scope=scope, object_id=object_id, object_tag=tag,  # type: ignore[arg-type]
+                reason="pH not computed in this run (carbon_mode != state)",
+            )
+        ch = f"{tag}_pH"
+        if ch in channels_data and times_s is not None:
+            return evaluate_quantity_limit(
+                quantity, limit_dict, channels_data[ch].tolist(), times_s=times_s,
+                scope=scope, object_id=object_id, object_tag=tag,  # type: ignore[arg-type]
+            )
+        return evaluate_quantity_limit(
+            quantity, limit_dict, None, scope=scope, object_id=object_id, object_tag=tag,  # type: ignore[arg-type]
+            reason=f"Channel {ch} not present in run series",
+        )
+
+    if quantity == "salinity":
+        if isinstance(salinity_g_kg, (int, float)) and not isinstance(salinity_g_kg, bool):
+            return evaluate_quantity_limit(
+                quantity, limit_dict, float(salinity_g_kg),
+                scope=scope, object_id=object_id, object_tag=tag,  # type: ignore[arg-type]
+            )
+        return evaluate_quantity_limit(
+            quantity, limit_dict, None, scope=scope, object_id=object_id, object_tag=tag,  # type: ignore[arg-type]
+            reason="salinity_g_kg not present in scenario",
+        )
+
+    if quantity == "wall_shear_stress":
+        return evaluate_quantity_limit(
+            quantity, limit_dict, None, scope=scope, object_id=object_id, object_tag=tag,  # type: ignore[arg-type]
+            reason="wall_shear_stress not computed by dynamic engine; see Spec 469",
+        )
+
+    ch = f"{tag}_{quantity}"
+    if ch in channels_data and times_s is not None:
+        return evaluate_quantity_limit(
+            quantity, limit_dict, channels_data[ch].tolist(), times_s=times_s,
+            scope=scope, object_id=object_id, object_tag=tag,  # type: ignore[arg-type]
+        )
+    return evaluate_quantity_limit(
+        quantity, limit_dict, None, scope=scope, object_id=object_id, object_tag=tag,  # type: ignore[arg-type]
+        reason=f"{quantity} not computed by dynamic engine",
+    )
+
+
+def evaluate_dynamic_limit_checks(workspace_id: str, draft_id: str, job_id: str) -> dict[str, Any]:
+    from app.modules.process_stack.quantity_limits import (
+        EXPECTED_ORGANISM_LIMITS,
+        LimitCheckRead,
+        evaluate_quantity_limit,
+        summarize_limit_checks,
+    )
+
+    manifest = read_manifest(workspace_id, draft_id, job_id)
+    input_payload = read_input(workspace_id, draft_id, job_id)
+
+    if "card_limits_pin" not in manifest:
+        legacy_reason = "Legacy dynamic run lacks pinned card_limits_pin; rerun to evaluate quantity limits"
+        checks = [
+            LimitCheckRead(
+                scope="organism_card",
+                object_id=str(unit.get("card_id") or unit.get("tag") or ""),
+                object_tag=str(unit.get("tag") or ""),
+                quantity="quantity_limits",
+                verdict="not_evaluated",
+                ui_tone="neutral",
+                message=f"Not evaluated: {legacy_reason}",
+                reason=legacy_reason,
+            ).model_dump()
+            for unit in (manifest.get("units") or [])
+        ]
+        return {"job_id": job_id, "checks": checks, "summary": summarize_limit_checks(checks)}
+
+    card_limits_pin: dict[str, dict[str, Any]] = manifest.get("card_limits_pin") or {}
+    object_limits_pin: dict[str, dict[str, Any]] = manifest.get("object_limits_pin") or {}
+    scenario = input_payload.get("scenario") or {}
+    thermal_mode = str(scenario.get("thermal_mode", "prescribed"))
+    carbon_mode = str(scenario.get("carbon_mode", "off"))
+    salinity_g_kg = scenario.get("salinity_g_kg")
+
+    available_channels = set((manifest.get("channels") or {}).keys())
+    candidate_channels: list[str] = []
+    for tag in sorted(set(card_limits_pin) | set(object_limits_pin)):
+        for suffix in ("_O2", "_T_K", "_temperature", "_pH"):
+            ch = f"{tag}{suffix}"
+            if ch in available_channels:
+                candidate_channels.append(ch)
+        for qty in (object_limits_pin.get(tag, {}).get("limits") or {}):
+            ch = f"{tag}_{qty}"
+            if ch in available_channels:
+                candidate_channels.append(ch)
+
+    channels_data: dict[str, np.ndarray] = {}
+    times_s: list[float] | None = None
+    if available_channels:
+        channels_data = read_full_channels(workspace_id, draft_id, job_id, candidate_channels)
+        if "t_s" in channels_data:
+            times_s = channels_data["t_s"].tolist()
+
+    checks: list[dict[str, Any]] = []
+    for tag in sorted(card_limits_pin):
+        pin = card_limits_pin[tag]
+        q_limits = pin.get("quantity_limits") or {}
+        unit_id = str(pin.get("unit_id") or pin.get("card_id") or tag)
+        for qty in EXPECTED_ORGANISM_LIMITS:
+            if qty not in q_limits:
+                checks.append(
+                    evaluate_quantity_limit(
+                        qty, None, None, scope="organism_card", object_id=unit_id, object_tag=tag
+                    )
+                )
+            else:
+                checks.append(
+                    _evaluate_dynamic_channel_limit(
+                        qty,
+                        q_limits[qty],
+                        tag=tag,
+                        object_id=unit_id,
+                        scope="organism_card",
+                        times_s=times_s,
+                        channels_data=channels_data,
+                        thermal_mode=thermal_mode,
+                        carbon_mode=carbon_mode,
+                        salinity_g_kg=salinity_g_kg,
+                    )
+                )
+        for qty in sorted(set(q_limits) - set(EXPECTED_ORGANISM_LIMITS)):
+            checks.append(
+                _evaluate_dynamic_channel_limit(
+                    qty,
+                    q_limits[qty],
+                    tag=tag,
+                    object_id=unit_id,
+                    scope="organism_card",
+                    times_s=times_s,
+                    channels_data=channels_data,
+                    thermal_mode=thermal_mode,
+                    carbon_mode=carbon_mode,
+                    salinity_g_kg=salinity_g_kg,
+                )
+            )
+
+    for tag in sorted(object_limits_pin):
+        pin = object_limits_pin[tag]
+        limits = pin.get("limits") or {}
+        obj_id = str(pin.get("object_id") or tag)
+        scope = "stream" if pin.get("kind") == "stream" else "unit"
+        for qty, limit_dict in sorted(limits.items()):
+            checks.append(
+                _evaluate_dynamic_channel_limit(
+                    qty,
+                    limit_dict,
+                    tag=tag,
+                    object_id=obj_id,
+                    scope=scope,
+                    times_s=times_s,
+                    channels_data=channels_data,
+                    thermal_mode=thermal_mode,
+                    carbon_mode=carbon_mode,
+                    salinity_g_kg=salinity_g_kg,
+                )
+            )
+
+    return {"job_id": job_id, "checks": checks, "summary": summarize_limit_checks(checks)}
+
+
 def recover_interrupted() -> int:
     """Mark persisted nonterminal records interrupted after process restart."""
     root = build_paths().data_root / "process_dynamic"
