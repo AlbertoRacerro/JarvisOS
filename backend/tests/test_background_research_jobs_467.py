@@ -29,6 +29,26 @@ def _workspace(name: str) -> str:
     return create_workspace(payload).id
 
 
+def test_workspace_entry_without_source_body_is_abstract_only() -> None:
+    ws = _workspace("Excerpt Research")
+    src = create_literature_source(
+        ws, LiteratureSourceCreate(title="Transfer study", source_kind="paper")
+    )
+    create_literature_entry(
+        ws, src.id, LiteratureEntryCreate(entry_kind="claim", statement="Measured transfer rate.")
+    )
+
+    records, errors, _ = research_jobs._gather_evidence(
+        ws, "transfer", thread_id=None, include_public_search=False
+    )
+
+    assert not errors
+    assert len(records) == 1
+    assert records[0].excerpt == "Measured transfer rate."
+    assert records[0].retrieved_scope == "metadata_abstract"
+    assert records[0].evidence_basis == "abstract_only"
+
+
 def test_workspace_isolation_sections_evidence_labels_and_no_auto_accept() -> None:
     ws1 = _workspace("Research WS 1")
     ws2 = _workspace("Research WS 2")
@@ -127,9 +147,10 @@ def test_workspace_isolation_sections_evidence_labels_and_no_auto_accept() -> No
         "state_of_the_art", "energy", "cost", "maturity", "who_has_tried_it", "open_gap", "adjacent_fields",
     }
 
-    # Invented evidence_id dropped; workspace entry is full_text
+    # Invented evidence_id dropped; workspace entry is an excerpt, not a source-body read.
     assert len(sec_map["state_of_the_art"].items) == 1
-    assert sec_map["state_of_the_art"].items[0].evidence_basis == "full_text"
+    assert sec_map["state_of_the_art"].items[0].evidence_basis == "abstract_only"
+    assert sec_map["state_of_the_art"].items[0].retrieved_scope == "metadata_abstract"
 
     # Metadata-only paper NEVER labelled full_text
     assert sec_map["energy"].items[0].evidence_basis == "abstract_only"

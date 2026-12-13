@@ -367,7 +367,7 @@ def _gather_evidence(
             locator = " ".join(p for p in locator_parts if p).strip() or None
             statement = _scrub(getattr(first, "statement", "") or getattr(first, "context_text", ""), limit=_MAX_EXCERPT_CHARS)
             method = "workspace_vendor_claim" if is_company else "workspace_literature_entry"
-            scope: RetrievedScope = "page" if is_company else "full_text"
+            scope: RetrievedScope = "page" if is_company else "metadata_abstract"
             records.append(
                 EvidenceRecord(
                     evidence_id=f"ev-{len(records) + 1}",
