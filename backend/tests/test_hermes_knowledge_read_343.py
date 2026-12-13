@@ -251,6 +251,7 @@ def test_knowledge_read_tool_registered_in_allowlists_and_broker() -> None:
         "design_versions",
         "kpi_preferences",
         "version_diff",
+        "version_primary_comparison",
         "version_pareto",
         "version_robustness",
         "version_similarity",

@@ -39,6 +39,7 @@ from app.modules.workspaces.kpi_preferences import (
 )
 from app.modules.workspaces.version_diff import DesignVersionDiff, diff_design_versions
 from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
+from app.modules.workspaces.version_primary_kpi import PrimaryKpiRequest, primary_kpi_for_project
 from app.modules.workspaces.version_robustness import RobustnessRequest, robustness_for_project
 from app.modules.workspaces.version_similarity import SimilarityRequest, compare_versions
 
@@ -334,6 +335,19 @@ def post_design_version_pareto(project_id: str, payload: ParetoRequest) -> dict[
     objectives = [objective.model_dump() for objective in payload.objectives] if payload.objectives is not None else None
     with open_sqlite_connection(read_only=True) as connection:
         result = pareto_for_project(connection, project_id, payload.version_ids, objectives)
+    if result["status"] == "refused":
+        raise HTTPException(422, detail=result)
+    return result
+
+
+@router.post("/primary-kpi")
+def post_design_version_primary_kpi(
+    project_id: str,
+    payload: PrimaryKpiRequest | None = None,
+) -> dict[str, Any]:
+    """Return deterministic primary-KPI version comparison with Spec 484 cost alongside; writes nothing."""
+    with open_sqlite_connection(read_only=True) as connection:
+        result = primary_kpi_for_project(connection, project_id, payload or PrimaryKpiRequest())
     if result["status"] == "refused":
         raise HTTPException(422, detail=result)
     return result
