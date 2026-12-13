@@ -357,6 +357,8 @@ def is_database_initialized() -> bool:
         "project_knowledge_validation",
         "project_knowledge_reconciled_snapshots",
         "project_knowledge_reconciliation_requests",
+        "design_variables",
+        "design_couplings",
         "literature_sources",
         "literature_entries",
         "roadmap_items",

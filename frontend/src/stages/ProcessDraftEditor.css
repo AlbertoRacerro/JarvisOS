@@ -678,3 +678,64 @@
   background: var(--color-bg-subtle);
 }
 
+
+/* Spec 475: group into node and duplicate panel */
+.draft-group-panel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+  padding: 12px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+  background: var(--color-bg-surface);
+}
+.draft-group-panel__col {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+.draft-group-panel__col h3 {
+  margin: 0;
+  font-size: 13px;
+}
+.draft-group-members {
+  display: grid;
+  gap: 4px;
+  max-height: 140px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 4px;
+}
+.draft-group-member {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.draft-group-ports,
+.draft-group-mode {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.draft-group-mode button[aria-pressed="true"] {
+  font-weight: 600;
+  border-color: var(--color-accent-primary);
+}
+.draft-group-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.draft-group-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.draft-node--group.is-collapsed rect {
+  stroke-dasharray: 4 2;
+}

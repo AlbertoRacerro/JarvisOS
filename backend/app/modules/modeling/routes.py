@@ -160,8 +160,28 @@ def transition_parameter_endpoint(parameter_id: str, payload: ParameterLifecycle
         raise _domain_error(exc) from exc
 
 
+def _reject_direct_map_fields(
+    payload: RequirementCreate | RequirementProjectUpdate | DecisionCreate,
+    *,
+    reject_explicit_null: bool = False,
+) -> None:
+    if (
+        payload.horizon is not None
+        or payload.scope_note is not None
+        or (
+            reject_explicit_null
+            and ("horizon" in payload.model_fields_set or "scope_note" in payload.model_fields_set)
+        )
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="horizon and scope_note must be written through a Project Knowledge draft and approval.",
+        )
+
+
 @router.post("/workspaces/{workspace_id}/requirements", response_model=RequirementRead, status_code=201)
 def create_requirement_endpoint(workspace_id: str, payload: RequirementCreate) -> RequirementRead:
+    _reject_direct_map_fields(payload)
     try:
         return create_requirement(workspace_id, payload)
     except (ValueError, sqlite3.IntegrityError) as exc:
@@ -186,6 +206,7 @@ def get_requirement_endpoint(requirement_id: str) -> RequirementRead:
 
 @router.patch("/requirements/{requirement_id}", response_model=RequirementRead)
 def update_requirement_endpoint(requirement_id: str, payload: RequirementProjectUpdate) -> RequirementRead:
+    _reject_direct_map_fields(payload, reject_explicit_null=True)
     try:
         return update_requirement_canonical(requirement_id, payload)
     except (ProjectKnowledgeOwnerError, sqlite3.IntegrityError) as exc:
@@ -210,6 +231,7 @@ def list_simulation_runs_endpoint(workspace_id: str) -> list[SimulationRunRead]:
 
 @router.post("/workspaces/{workspace_id}/decisions", response_model=DecisionRead, status_code=201)
 def create_decision_endpoint(workspace_id: str, payload: DecisionCreate) -> DecisionRead:
+    _reject_direct_map_fields(payload)
     try:
         return create_decision(workspace_id, payload)
     except (ValueError, sqlite3.IntegrityError) as exc:

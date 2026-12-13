@@ -12,6 +12,9 @@ from app.modules.modeling.models import (
     AssumptionProjectUpdate,
     DecisionCreate,
     DecisionProjectUpdate,
+    DesignCouplingCreate,
+    DesignVariableCreate,
+    DesignVariableProjectUpdate,
     ModelSpecProjectUpdate,
     ParameterUpdate,
     RequirementCreate,
@@ -20,11 +23,16 @@ from app.modules.modeling.models import (
 from app.modules.modeling.parameter_lifecycle import update_parameter_in_transaction
 from app.modules.modeling.project_knowledge_owner import (
     create_decision_in_transaction,
+    create_design_coupling_in_transaction,
+    create_design_variable_in_transaction,
     create_requirement_in_transaction,
     retire_decision_in_transaction,
+    retire_design_coupling_in_transaction,
+    retire_design_variable_in_transaction,
     retire_requirement_in_transaction,
     update_assumption_in_transaction,
     update_decision_in_transaction,
+    update_design_variable_in_transaction,
     update_model_spec_in_transaction,
     update_requirement_in_transaction,
 )
@@ -64,6 +72,8 @@ _OWNER_TABLES = {
     "parameter": "parameters",
     "model_spec": "model_specs",
     "requirement_applicability": "requirement_applicability",
+    "design_variable": "design_variables",
+    "design_coupling": "design_couplings",
 }
 
 
@@ -118,7 +128,29 @@ class ProjectBasisApplyService:
                 touched.append(f"requirement_applicability:{resolved.owner_id or resolved.operation_id}")
             else:
                 raise ProjectBasisApplyError("operation_unsupported", "Operation kind is not supported by 112 V0.")
+        self._verify_post_apply_design_map_invariants(connection, workspace_id)
         return ApplyResult(canonical_id_map=canonical_id_map, touched_refs=tuple(touched))
+
+    def _verify_post_apply_design_map_invariants(
+        self,
+        connection: sqlite3.Connection,
+        workspace_id: str,
+    ) -> None:
+        dangling = connection.execute(
+            """
+            SELECT dv.id, dv.decision_id
+            FROM design_variables dv
+            LEFT JOIN decisions d ON d.id = dv.decision_id AND d.workspace_id = dv.workspace_id
+            WHERE dv.workspace_id = ? AND dv.lifecycle_state = 'live' AND dv.state = 'decided'
+              AND (dv.decision_id IS NULL OR d.id IS NULL OR d.basis_lifecycle_state = 'retired')
+            """,
+            (workspace_id,),
+        ).fetchone()
+        if dangling is not None:
+            raise ProjectBasisApplyError(
+                "decision_linked_to_decided_variable",
+                "Cannot retire decision_id while a decided design variable references it.",
+            )
 
     def _preflight_existing_tokens(
         self,
@@ -234,12 +266,20 @@ class ProjectBasisApplyService:
         operation: ProjectKnowledgeOperation,
     ) -> str:
         if operation.owner_kind == "requirement":
-            payload = RequirementCreate.model_validate(operation.fields)
-            row = create_requirement_in_transaction(connection, workspace_id, payload)
+            req_payload = RequirementCreate.model_validate(operation.fields)
+            row = create_requirement_in_transaction(connection, workspace_id, req_payload)
             return str(row["id"])
         if operation.owner_kind == "decision":
-            payload = DecisionCreate.model_validate(operation.fields)
-            row = create_decision_in_transaction(connection, workspace_id, payload)
+            dec_payload = DecisionCreate.model_validate(operation.fields)
+            row = create_decision_in_transaction(connection, workspace_id, dec_payload)
+            return str(row["id"])
+        if operation.owner_kind == "design_variable":
+            var_payload = DesignVariableCreate.model_validate(operation.fields)
+            row = create_design_variable_in_transaction(connection, workspace_id, var_payload)
+            return str(row["id"])
+        if operation.owner_kind == "design_coupling":
+            cpl_payload = DesignCouplingCreate.model_validate(operation.fields)
+            row = create_design_coupling_in_transaction(connection, workspace_id, cpl_payload)
             return str(row["id"])
         raise ProjectBasisApplyError("create_owner_unsupported", "V0 create owner is unsupported.")
 
@@ -281,6 +321,15 @@ class ProjectBasisApplyService:
                 **operation.fields,
             )
             update_model_spec_in_transaction(connection, owner_id, payload)
+        elif operation.owner_kind == "design_variable":
+            var_update = DesignVariableProjectUpdate.model_validate(
+                {
+                    "workspace_id": workspace_id,
+                    "expected_updated_at": expected,
+                    **operation.fields,
+                }
+            )
+            update_design_variable_in_transaction(connection, owner_id, var_update)
         elif operation.owner_kind == "parameter":
             unsupported = sorted(set(operation.fields) - _ALLOWED_PARAMETER_FIELDS)
             if unsupported:
@@ -358,7 +407,25 @@ class ProjectBasisApplyService:
                 expected_updated_at=operation.expected_updated_at,
             )
             return
-        raise ProjectBasisApplyError("retire_owner_unsupported", "Only Requirement and Global Decision retirement is supported.")
+        if operation.owner_kind == "design_variable":
+            retire_design_variable_in_transaction(
+                connection,
+                operation.owner_id,
+                workspace_id=workspace_id,
+                expected_updated_at=operation.expected_updated_at,
+                reason=None if reason is None else str(reason),
+            )
+            return
+        if operation.owner_kind == "design_coupling":
+            retire_design_coupling_in_transaction(
+                connection,
+                operation.owner_id,
+                workspace_id=workspace_id,
+                expected_updated_at=operation.expected_updated_at,
+                reason=None if reason is None else str(reason),
+            )
+            return
+        raise ProjectBasisApplyError("retire_owner_unsupported", "Retire is not supported for this owner kind.")
 
     def _applicability(
         self,

@@ -7,6 +7,12 @@ from app.modules.memory.replacement import ParameterReplacementError
 from app.modules.modeling.parameter_lifecycle import ParameterLifecycleError
 from app.modules.modeling.project_knowledge_owner import ProjectKnowledgeOwnerError
 from app.modules.project_knowledge.apply import ProjectBasisApplyError
+from app.modules.project_knowledge.design_map import (
+    DesignMapPropagationRead,
+    DesignMapRead,
+    get_design_map,
+    get_variable_propagation,
+)
 from app.modules.project_knowledge.models import (
     ApprovalRead,
     ApprovalRequest,
@@ -95,6 +101,7 @@ def _http_error(exc: Exception) -> HTTPException:
         "scalar_run_missing",
         "result_batch_not_found",
         "result_value_not_found",
+        "design_variable_not_found",
     }
     status_code = 409 if code in conflict_codes else 404 if code in missing_codes else 400
     if isinstance(exc, sqlite3.IntegrityError):
@@ -341,3 +348,30 @@ def compare_values_get_endpoint(
             )
         except ValueHistoryError as exc:
             raise _value_history_error(exc) from exc
+
+
+@router.get(
+    "/workspaces/{workspace_id}/design-map",
+    response_model=DesignMapRead,
+)
+def get_design_map_endpoint(workspace_id: str) -> DesignMapRead:
+    with open_sqlite_connection() as connection:
+        try:
+            return get_design_map(connection, workspace_id)
+        except _DOMAIN_ERRORS as exc:
+            raise _http_error(exc) from exc
+
+
+@router.get(
+    "/workspaces/{workspace_id}/design-map/propagation/{variable_id}",
+    response_model=DesignMapPropagationRead,
+)
+def get_design_map_propagation_endpoint(
+    workspace_id: str,
+    variable_id: str,
+) -> DesignMapPropagationRead:
+    with open_sqlite_connection() as connection:
+        try:
+            return get_variable_propagation(connection, workspace_id, variable_id)
+        except _DOMAIN_ERRORS as exc:
+            raise _http_error(exc) from exc

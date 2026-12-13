@@ -73,7 +73,7 @@ In scope:
      - **Exact `MAX_OBJECTS = 60` budget check (pre-mutation)**:
        - `needed = copies * (len(members) + len(internal_streams) + len(utility_side_streams)) + wiring_objects`
        - Where `wiring_objects = copies` for `series` (the `copies` join streams), and for `parallel` with `N = copies + 1` total branches:
-         `num_splitters = ceil((N - 1) / 2)`, `num_mixers = ceil((N - 1) / 2)`, `num_header_branch_streams = 2 * N + 2 * (num_splitters - 1)`, so `wiring_objects = num_splitters + num_mixers + num_header_branch_streams` (`N=2 -> 6`, `N=3 -> 8`, `N=4 -> 14`, `N=5 -> 16`, `N=6 -> 22`).
+         `num_splitters = _cascade_node_count(N)` (recursive balanced 3-way partition matching the cascade below), `num_mixers = num_splitters`, `num_header_branch_streams = 2 * (N + num_splitters - 1)`, so `wiring_objects = num_splitters + num_mixers + num_header_branch_streams` (`N=2 -> 6`, `N=3 -> 8`, `N=4 -> 14`, `N=5 -> 20`, `N=6 -> 26`, `N=7 -> 28`).
        - If `current_objects + needed > MAX_OBJECTS`, refuse with `draft_too_large` naming `needed` and remaining slots.
      - **`series` mode**: chains copy `1..copies` after the source exit via join streams matching `exit.kind`; moves any existing outgoing stream from the source exit to the last copy's exit; offsets copy positions horizontally by template bounding-box width + 80.
      - **`parallel` mode**: creates `N = copies + 1` parallel branches (original + `copies` new branches) using an exact deterministic **ternary-first cascade** of 3-port `Splitter` units at the inlet and mirrored 3-port `Mixer` units at the outlet:
