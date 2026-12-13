@@ -51,6 +51,7 @@ from app.modules.process_stack import (
     quick_bounds,
     segment_profiles,
 )
+from app.modules.project_knowledge import blocker_coverage as pk_blocker_coverage
 from app.modules.project_knowledge import design_map as pk_design_map
 from app.modules.project_knowledge.service import ProjectKnowledgeError
 from app.modules.workspaces import kpi_preferences
@@ -67,6 +68,7 @@ _ALLOWED_VIEWS_ORDER: tuple[str, ...] = (
     "literature_entries",
     "project_revisions",
     "design_map",
+    "blocker_coverage",
     "calc_runs",
     "ai_jobs_recent",
     "table_counts",
@@ -103,6 +105,7 @@ _VIEW_GROUPS: dict[str, tuple[str, ...]] = {
         "literature_entries",
         "project_revisions",
         "design_map",
+        "blocker_coverage",
         "ai_jobs_recent",
         "table_counts",
         "engineering_heuristics",
@@ -178,6 +181,7 @@ _VIEW_ALLOWED_KEYS = {
     "literature_entries": {"view", "workspace_id", "limit", "source_id", "status", "query"},
     "project_revisions": {"view", "workspace_id", "limit"},
     "design_map": {"view", "workspace_id", "node_ref"},
+    "blocker_coverage": {"view", "workspace_id", "query"},
     "calc_runs": {"view", "workspace_id", "limit", "calculator_id"},
     "ai_jobs_recent": {"view", "workspace_id", "limit"},
     "table_counts": {"view", "workspace_id"},
@@ -288,6 +292,7 @@ _VIEW_EXAMPLES: dict[str, str] = {
     "literature_entries": '{"view":"literature_entries","source_id":"<id>"}',
     "project_revisions": '{"view":"project_revisions"}',
     "design_map": '{"view":"design_map"}',
+    "blocker_coverage": '{"view":"blocker_coverage"}',
     "calc_runs": '{"view":"calc_runs","calculator_id":"<id>"}',
     "ai_jobs_recent": '{"view":"ai_jobs_recent"}',
     "table_counts": '{"view":"table_counts"}',
@@ -594,6 +599,15 @@ def _enforce_payload_bounds(payload: dict[str, Any], items_key: str | None = Non
             "reached",
         )
         for trim_key in trim_keys:
+            if isinstance(payload.get(trim_key), list):
+                items = list(payload[trim_key])
+                while items and not _is_bounded(payload):
+                    items.pop()
+                    payload[trim_key] = items
+                if _is_bounded(payload):
+                    return payload
+    if payload.get("view") == "blocker_coverage":
+        for trim_key in ("available_evidence", "variables", "requirements", "kpis", "blockers"):
             if isinstance(payload.get(trim_key), list):
                 items = list(payload[trim_key])
                 while items and not _is_bounded(payload):
@@ -1865,6 +1879,31 @@ def dispatch_knowledge_read_tool(
                 dumped["view"] = "design_map"
                 dumped["truncated"] = truncated
                 result = dumped
+        elif view == "blocker_coverage":
+            raw_article = raw_args.get("query")
+            article_filter = (
+                raw_article.strip()
+                if isinstance(raw_article, str) and raw_article.strip()
+                else None
+            )
+            try:
+                bc_obj = pk_blocker_coverage.get_blocker_coverage_map(
+                    connection, target_workspace, test_article=article_filter
+                )
+            except pk_blocker_coverage.BlockerCoverageError as exc:
+                if exc.code == "workspace_not_found":
+                    return None, "not_found"
+                return None, default_error
+            dumped = bc_obj.model_dump(mode="json")
+            dumped["view"] = "blocker_coverage"
+            blockers_all = dumped.get("blockers", [])
+            kpis_all = dumped.get("kpis", [])
+            truncated = len(blockers_all) > 100 or len(kpis_all) > 100
+            dumped["blockers"] = blockers_all[:100]
+            dumped["kpis"] = kpis_all[:100]
+            dumped["available_evidence"] = (dumped.get("available_evidence") or [])[:50]
+            dumped["truncated"] = truncated
+            result = dumped
         elif view == "calc_runs":
             result = _handle_calc_runs(connection, target_workspace, raw_args)
         elif view == "ai_jobs_recent":
@@ -2284,7 +2323,8 @@ def dispatch_knowledge_read_tool(
     if view in {"table_counts", "economics_summary", "kpi_preferences", "version_diff", "version_pareto", "version_robustness",
                 "version_similarity", "evidence_distance", "fmea_checklist", "regulation_impact",
                 "limiting_factors", "runtime_estimate", "parameter_elasticity", "flowsheet_profiles",
-                "balance_closure", "limiting_scan", "site_delta", "bio_models", "design_map"}:
+                "balance_closure", "limiting_scan", "site_delta", "bio_models", "design_map",
+                "blocker_coverage"}:
         items_key = None
     elif view == "ai_jobs_recent":
         items_key = "ai_jobs"
@@ -2477,7 +2517,8 @@ def dispatch_knowledge_read_tool(
                     workspace_id=target_workspace,
                 )
         elif view in {"kpi_preferences", "fmea_checklist", "regulation_impact", "parameter_elasticity", "bio_models",
-                      "flowsheet_profiles", "balance_closure", "limiting_scan", "site_delta", "design_map"}:
+                      "flowsheet_profiles", "balance_closure", "limiting_scan", "site_delta", "design_map",
+                      "blocker_coverage"}:
             # A card pins a parameter set. Refuse the whole view if any part is
             # blocked, so the remaining cards cannot appear complete or valid.
             if view == "bio_models" and mode == CLOUD_IP_MODE_NO_CLOUD:

@@ -167,7 +167,7 @@ def test_mcp_protocol_discloses_only_broker_tool() -> None:
         "jarvis_process_read", "jarvis_process_act", "jarvis_bluecad_read", "jarvis_bluecad_act",
         "jarvis_studio_read", "jarvis_studio_act", "jarvis_versions_read", "jarvis_versions_act",
         "jarvis_economics_read", "jarvis_economics_act",
-        "jarvis_environment_fetch",
+        "jarvis_blocker_coverage_act", "jarvis_environment_fetch",
         "jarvis_bench_read", "jarvis_bench_run",
         "jarvis_python", "jarvis_paper_search", "jarvis_patent_read", "jarvis_web_search", "jarvis_browser_page_read", "jarvis_paper_pdf_read",
         "jarvis_turn_plan", "jarvis_consult", "jarvis_consult_read"]

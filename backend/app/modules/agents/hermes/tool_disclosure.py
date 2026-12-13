@@ -58,8 +58,14 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
         "tools": ("jarvis_paper_search", "jarvis_paper_pdf_read", "jarvis_patent_read", "jarvis_browser_page_read"),
     },
     "project_memory": {
-        "description": "Context preview, turn plans, and expert consults.",
-        "tools": ("jarvis_context_preview", "jarvis_turn_plan", "jarvis_consult", "jarvis_consult_read"),
+        "description": "Context preview, turn plans, blocker coverage, and expert consults.",
+        "tools": (
+            "jarvis_context_preview",
+            "jarvis_turn_plan",
+            "jarvis_blocker_coverage_act",
+            "jarvis_consult",
+            "jarvis_consult_read",
+        ),
     },
     "code_dev": {
         "description": "Repository file reading and JarvisOS runtime/dev inspection.",

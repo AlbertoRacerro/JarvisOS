@@ -1165,7 +1165,7 @@ def test_ac10_legacy_pre_474_database_upgrades_with_prior_rows_intact(monkeypatc
         conn.commit()
 
     info = initialize_database()
-    assert info.schema_current.migration_id == "0044_project_design_map"
+    assert info.schema_current.migration_id == CURRENT_SCHEMA_MIGRATION_ID
     with open_sqlite_connection() as conn:
         req = conn.execute("SELECT statement, horizon, scope_note FROM requirements WHERE id = 'r-old'").fetchone()
         dec = conn.execute("SELECT title, horizon, scope_note FROM decisions WHERE id = 'd-old'").fetchone()
