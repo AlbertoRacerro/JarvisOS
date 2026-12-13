@@ -356,15 +356,41 @@ try {
   await pbrInspector.getByRole("button", { name: /Pinned Growth model/i }).waitFor({ state: "visible" });
 
   // Generate Environment profile & run first Dynamic simulation (expect honest missing-data!)
+  const siteGetPromise = page.waitForResponse(
+    (r) => r.request().method() === "GET" && /\/environment\/site$/.test(new URL(r.url()).pathname),
+  );
+  const profilesGetPromise = page.waitForResponse(
+    (r) => r.request().method() === "GET" && /\/environment\/profiles$/.test(new URL(r.url()).pathname),
+  );
   await page.getByRole("button", { name: "Environment…" }).click();
   const envDialog = page.getByRole("dialog", { name: "Environment profiles" });
   await envDialog.waitFor({ state: "visible" });
+  const [siteGetRes, profilesGetRes] = await Promise.all([siteGetPromise, profilesGetPromise]);
+  assert(siteGetRes.ok(), `GET /environment/site failed with HTTP ${siteGetRes.status()}`);
+  assert(profilesGetRes.ok(), `GET /environment/profiles failed with HTTP ${profilesGetRes.status()}`);
   const siteSection = envDialog.locator("section.environment-card").filter({ has: page.getByRole("heading", { name: "Site" }) });
-  await siteSection.getByLabel("Site name").fill("Walk Site");
-  await siteSection.getByLabel("Latitude (°)").fill("45");
-  await siteSection.getByLabel("Longitude (°)").fill("10");
-  await siteSection.getByLabel("Elevation (m)").fill("100");
+  const siteNameInput = siteSection.getByLabel("Site name");
+  const siteLatInput = siteSection.getByLabel("Latitude (°)");
+  const siteLonInput = siteSection.getByLabel("Longitude (°)");
+  const siteElevInput = siteSection.getByLabel("Elevation (m)");
+  await siteNameInput.fill("Walk Site");
+  await siteLatInput.fill("45");
+  await siteLonInput.fill("10");
+  await siteElevInput.fill("100");
+  assert((await siteNameInput.inputValue()) === "Walk Site", `Site name mismatch: ${await siteNameInput.inputValue()}`);
+  assert((await siteLatInput.inputValue()) === "45", `Latitude mismatch: ${await siteLatInput.inputValue()}`);
+  assert((await siteLonInput.inputValue()) === "10", `Longitude mismatch: ${await siteLonInput.inputValue()}`);
+  assert((await siteElevInput.inputValue()) === "100", `Elevation mismatch: ${await siteElevInput.inputValue()}`);
+  const sitePutPromise = page.waitForResponse(
+    (r) => r.request().method() === "PUT" && /\/environment\/site$/.test(new URL(r.url()).pathname),
+  );
   await siteSection.getByRole("button", { name: "Save site", exact: true }).click();
+  const siteAlert = envDialog.getByRole("alert");
+  if (await siteAlert.isVisible()) {
+    throw new Error(`Site save validation alert: ${await siteAlert.textContent()}`);
+  }
+  const sitePutRes = await sitePutPromise;
+  assert(sitePutRes.ok(), `PUT /environment/site failed with HTTP ${sitePutRes.status()}: ${await sitePutRes.text()}`);
   await envDialog.getByRole("status").filter({ hasText: "Site saved." }).waitFor({ state: "visible" });
   const genSection = envDialog.locator("section.environment-card").filter({ has: page.getByRole("heading", { name: "Create profile" }) });
   await genSection.getByLabel("First interval end (UTC)").fill("2026-01-01T00:00");
