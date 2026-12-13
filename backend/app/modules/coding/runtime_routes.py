@@ -20,7 +20,7 @@ from app.modules.ai.jarvis_context_models import (
     JarvisResolvedRef,
     JarvisRouteDescriptor,
 )
-from app.modules.coding import activity, provider_quota, relay_monitor
+from app.modules.coding import activity, provider_quota, relay_monitor, simulation_reports
 from app.modules.coding.actions import (
     CodingActionError,
     CodingActionsService,
@@ -406,6 +406,55 @@ def activity_panel() -> activity.ActivityRead:
 @router.get("/activity/detail", response_model=activity.ActivityDetailRead)
 def activity_detail(key: str = Query(max_length=160)) -> activity.ActivityDetailRead:
     return activity.detail(key)
+
+
+class SimulationAcknowledgeRequest(BaseModel):
+    keys: list[str] | None = None
+
+
+@router.get("/simulation-reports", response_model=simulation_reports.SimulationReportListResponse)
+def list_simulation_reports(
+    workspace_id: str = Query(min_length=1, max_length=128),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    kind: simulation_reports.SimulationKind | None = None,
+) -> simulation_reports.SimulationReportListResponse:
+    """Paginated workspace-scoped overnight simulation reports and unacknowledged notices (spec 468)."""
+    try:
+        return simulation_reports.list_reports(workspace_id, limit=limit, offset=offset, kind=kind)
+    except simulation_reports.SimulationReportError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+
+
+@router.get(
+    "/simulation-reports/{workspace_id}/{kind}/{run_id}",
+    response_model=simulation_reports.SimulationReportDetail,
+)
+def get_simulation_report(
+    workspace_id: str,
+    kind: simulation_reports.SimulationKind,
+    run_id: str,
+) -> simulation_reports.SimulationReportDetail:
+    """Deterministic simulation report assembled from owner read APIs (spec 468)."""
+    try:
+        return simulation_reports.get_report(workspace_id, kind, run_id)
+    except simulation_reports.SimulationReportError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+
+
+@router.post(
+    "/simulation-reports/{workspace_id}/acknowledge",
+    response_model=simulation_reports.SimulationAcknowledgeResponse,
+)
+def acknowledge_simulation_notices(
+    workspace_id: str,
+    payload: SimulationAcknowledgeRequest | None = None,
+) -> simulation_reports.SimulationAcknowledgeResponse:
+    """Idempotently acknowledge terminal simulation notices without deleting reports (spec 468)."""
+    try:
+        return simulation_reports.acknowledge_notices(workspace_id, keys=payload.keys if payload else None)
+    except simulation_reports.SimulationReportError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
 
 
 @router.get("/relay-monitor/timeline")

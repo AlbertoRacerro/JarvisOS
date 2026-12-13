@@ -192,6 +192,9 @@ def start(workspace_id: str, draft_id: str, revision: str, retry_of: str | None 
                                          if parent is not None else {})}
         _write(path / "solve.json", record)
         (path / "events.jsonl").touch()
+        from app.modules.coding.simulation_reports import register_run
+
+        register_run(workspace_id, "process_steady", run_id, draft_id, started_at=record["started_at"])
         stop = threading.Event()
         _active[run_id] = stop
         try:

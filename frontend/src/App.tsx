@@ -5,6 +5,7 @@ import type { StageSelection } from "./app/selection";
 import { useAppRouter } from "./app/useAppRouter";
 import { publishDesignSurface, publishWorkspaceListSurface } from "./app/workspaceActionSurface";
 import Layout from "./components/Layout";
+import { WorkspaceShellContext } from "./components/ActivityPanel";
 import { useBubuIntegration } from "./components/bubu/useBubuIntegration";
 import PageErrorBoundary from "./components/PageErrorBoundary";
 import JarvisKnowledgeActions from "./components/ai/JarvisKnowledgeActions";
@@ -246,7 +247,9 @@ function App() {
 
   const projectIndicator = workspaceLoadState === "ready" ? <ProjectSwitcher workspaces={workspaceList} workspaceId={workspaceId} onChange={setWorkspaceId} /> : null;
 
-  return <Layout route={route} navigate={navigate} selection={selection} propertiesContent={propertiesContent} shellRegions={effectiveShellRegions} shellRegionRequest={shellRegionRequest} project={projectIndicator} bubu={bubu.integration}>{bubu.overlay}<PageErrorBoundary key={resolved.canonicalPath}>{content}</PageErrorBoundary></Layout>;
+  return <WorkspaceShellContext.Provider value={{ workspaceId, workspaces: workspaceList, onWorkspaceChange: setWorkspaceId }}>
+    <Layout route={route} navigate={navigate} selection={selection} propertiesContent={propertiesContent} shellRegions={effectiveShellRegions} shellRegionRequest={shellRegionRequest} project={projectIndicator} bubu={bubu.integration}>{bubu.overlay}<PageErrorBoundary key={resolved.canonicalPath}>{content}</PageErrorBoundary></Layout>
+  </WorkspaceShellContext.Provider>;
 }
 
 export default App;

@@ -12,3 +12,23 @@
 .activity-spinner { width: 14px; height: 14px; border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: activity-spin 1s linear infinite; }
 @keyframes activity-spin { to { transform: rotate(360deg); } }
 .activity-detail pre { max-height: 40vh; overflow: auto; white-space: pre-wrap; font-size: 12px; }
+.activity-count--notice { background: var(--color-status-warning, #b45309); }
+.activity-tabs { display: flex; gap: 6px; margin: 8px 0; border-bottom: 1px solid var(--color-border-default); padding-bottom: 6px; }
+.activity-tabs button { padding: 4px 10px; border: 1px solid var(--color-border-default); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; font-size: 12px; }
+.activity-tabs button.is-active { background: var(--color-bg-surface-sunken, rgba(127, 127, 127, 0.15)); font-weight: 600; }
+.activity-reports__header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.activity-reports__workspace { margin: 0; font-size: 12px; }
+.activity-reports__notice { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px; margin-bottom: 8px; border-radius: 6px; border: 1px solid var(--color-border-default); background: rgba(180, 83, 9, 0.12); font-size: 12px; }
+.activity-reports__notice p { margin: 0; }
+.activity-report-row { border-bottom: 1px solid var(--color-border-default); padding-bottom: 6px; margin-bottom: 6px; }
+.activity-report-row__links { display: flex; gap: 8px; font-size: 12px; }
+.activity-reports__pager { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
+.activity-reports__pager-buttons { display: flex; gap: 6px; }
+.activity-report-links { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; font-size: 12px; }
+.activity-report-explanation, .activity-report-error { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--color-border-default); font-size: 12px; }
+.activity-report-kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; font-size: 12px; margin: 4px 0 8px; }
+.activity-report-kv > div { display: contents; }
+.activity-report-kv dt { color: var(--color-text-secondary); }
+.activity-report-kv dd { margin: 0; word-break: break-word; }
+.activity-report-detail pre { max-height: 30vh; overflow: auto; white-space: pre-wrap; font-size: 12px; }
+.overnight-sleep-warning { margin: 6px 0; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--color-border-default); font-size: 12px; color: var(--color-text-secondary); }

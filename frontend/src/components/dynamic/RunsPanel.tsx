@@ -48,6 +48,9 @@ export default function RunsPanel({ workspaceId, draftId, headSeq, scenarios, ru
       <button type="button" disabled={busy} onClick={() => void refresh()}>Refresh runs</button>
     </div>
     <p className="dyn-hint">Start runs the saved draft revision {headSeq}. It never starts by itself after an edit.</p>
+    <p className="overnight-sleep-warning" role="note" data-testid="host-sleep-warning">
+      Nota esecuzione: se il computer entra in sospensione o il backend viene arrestato, la simulazione viene interrotta e non riprende automaticamente. Controlla Attività → Rapporti al ritorno.
+    </p>
     {problem ? <Refusal code={problem.code} message={problem.message} /> : null}{listProblem ? <Refusal code={listProblem.code} message={listProblem.message} /> : null}
     {runs.length ? <ul className="dyn-runs" aria-label="Dynamic runs">{runs.map((run) => {
       const state = staleness(run, headSeq); const link = runLinks[run.job_id] ?? null; const badge = linkBadge(link);

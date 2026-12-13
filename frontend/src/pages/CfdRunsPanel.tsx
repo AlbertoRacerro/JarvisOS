@@ -97,6 +97,9 @@ export default function CfdRunsPanel({ projectId, versionId, componentId, templa
     <div className="design-project__context-links">{templates.length ? templates.map((item) => <button key={item.regime} type="button" disabled={busy || anyActive}
       title={anyActive ? "One case runs at a time" : `Template ${shortDigest(item.template_digest)}`} onClick={() => void start(item.regime)}>Run {regimeLabel(item.regime)}</button>)
       : <button type="button" disabled title="Record a study template first">Run</button>}</div>
+    <p className="overnight-sleep-warning" role="note" data-testid="host-sleep-warning">
+      Nota esecuzione: se il computer entra in sospensione o il backend viene arrestato, la simulazione viene interrotta e non riprende automaticamente. Controlla Attività → Rapporti al ritorno.
+    </p>
     {runs === null ? <p>Loading CFD runs…</p>
       : <ul className="design-project__reduced-list" aria-label="CFD run list">{!runs.length ? <li className="design-project__reduced-item"><Empty /></li>
         : runs.map((run) => <li key={run.run_id} className="design-project__reduced-item" title={run.run_id}>
