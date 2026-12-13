@@ -235,7 +235,7 @@ def test_turn_extends_grants_to_the_measured_turn_deadline(monkeypatch: pytest.M
     monkeypatch.setattr(supervisor, "_await", answer)
     before = datetime.now(UTC)
     assert supervisor.turn("question")["status"] == "success"
-    assert len(supervisor.live_grants) == 3
+    assert len(supervisor.live_grants) == 4
     for grant in supervisor.live_grants.values():
         assert grant.expires_at >= before + timedelta(seconds=3600 + 60)
         assert grant.expires_at <= datetime.now(UTC) + timedelta(seconds=3600 + 60)
