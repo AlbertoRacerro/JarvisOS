@@ -33,7 +33,7 @@ def _workspace(name: str) -> str:
     return create_workspace(payload).id
 
 
-def test_workspace_entry_without_source_body_is_abstract_only() -> None:
+def test_workspace_entry_without_source_body_is_stored_claim() -> None:
     ws = _workspace("Excerpt Research")
     src = create_literature_source(
         ws, LiteratureSourceCreate(title="Transfer study", source_kind="paper")
@@ -49,11 +49,11 @@ def test_workspace_entry_without_source_body_is_abstract_only() -> None:
     assert not errors
     assert len(records) == 1
     assert records[0].excerpt == "Measured transfer rate."
-    assert records[0].retrieved_scope == "metadata_abstract"
-    assert records[0].evidence_basis == "abstract_only"
+    assert records[0].retrieved_scope == "stored_claim"
+    assert records[0].evidence_basis == "stored_claim"
 
 
-def test_workspace_vendor_without_retrieved_page_is_abstract_only() -> None:
+def test_workspace_vendor_without_retrieved_page_is_stored_claim() -> None:
     sources = [
         SimpleNamespace(
             id=f"vendor-{index}", title="Vendor", source_kind="vendor_datasheet", publisher=publisher,
@@ -70,10 +70,24 @@ def test_workspace_vendor_without_retrieved_page_is_abstract_only() -> None:
     assert len(records) == 2
     for record in records:
         assert record.excerpt == "Stored claim."
-        assert record.retrieved_scope == "metadata_abstract"
+        assert record.retrieved_scope == "stored_claim"
         assert record.retrieval_method == "workspace_literature_entry"
-        assert record.evidence_basis == "abstract_only"
+        assert record.evidence_basis == "stored_claim"
     assert {record.company_name for record in records} == {"Example Vendor", None}
+
+
+def test_title_only_sources_are_metadata_only() -> None:
+    records, _, _ = research_jobs._gather_evidence(
+        "workspace", "pilot", thread_id=None, include_public_search=True,
+        literature_searcher=lambda _ws, _q: [SimpleNamespace(
+            id="lit-1", title="Pilot title", source_kind="paper", entries=[],
+        )],
+        paper_searcher=lambda _q, **_kw: {"papers": [{"title": "Public title"}]},
+    )
+    assert len(records) == 2
+    assert all(record.excerpt is None for record in records)
+    assert all(record.retrieved_scope == "metadata_only" for record in records)
+    assert all(record.evidence_basis == "metadata_only" for record in records)
 
 
 def test_retrieved_secrets_do_not_reach_prompt_result_or_log(caplog: pytest.LogCaptureFixture) -> None:
@@ -223,12 +237,14 @@ def test_workspace_isolation_sections_evidence_labels_and_no_auto_accept() -> No
 
     # Invented evidence_id dropped; workspace entry is an excerpt, not a source-body read.
     assert len(sec_map["state_of_the_art"].items) == 1
-    assert sec_map["state_of_the_art"].items[0].evidence_basis == "abstract_only"
-    assert sec_map["state_of_the_art"].items[0].retrieved_scope == "metadata_abstract"
+    assert sec_map["state_of_the_art"].items[0].evidence_basis == "stored_claim"
+    assert sec_map["state_of_the_art"].items[0].retrieved_scope == "stored_claim"
+    assert sec_map["state_of_the_art"].status == "unavailable"
 
     # Metadata-only paper NEVER labelled full_text
     assert sec_map["energy"].items[0].evidence_basis == "abstract_only"
     assert sec_map["energy"].items[0].retrieved_scope == "metadata_abstract"
+    assert sec_map["energy"].status == "unavailable"
 
     # A successful bounded PDF read of only two pages is page evidence, not full text.
     tried_by_ev = {item.evidence_id: item for item in sec_map["who_has_tried_it"].items}
@@ -240,6 +256,7 @@ def test_workspace_isolation_sections_evidence_labels_and_no_auto_accept() -> No
     assert tried_by_ev["ev-4"].retrieved_scope == "metadata_abstract"
     assert next(record for record in detail.evidence_records if record.evidence_id == "ev-4").retrieval_method == "public_paper_search"
     assert tried_by_ev["ev-4"].company_name == "Acme Separations"
+    assert sec_map["who_has_tried_it"].status == "unavailable"
 
     # Unsupported sections explicitly marked unavailable
     assert sec_map["cost"].status == "unavailable"
@@ -429,8 +446,8 @@ def test_pdf_reader_inherited_shape_requires_all_pages_for_full_text() -> None:
 def test_model_statement_cannot_turn_source_identity_into_support() -> None:
     title_only = research_jobs.EvidenceRecord(
         evidence_id="ev-1", source_id="literature_source:1", title="Transfer study",
-        retrieved_scope="metadata_abstract", retrieval_method="workspace_literature_metadata",
-        evidence_basis="abstract_only",
+        retrieved_scope="metadata_only", retrieval_method="workspace_literature_metadata",
+        evidence_basis="metadata_only",
     )
     excerpt = title_only.model_copy(update={
         "evidence_id": "ev-2", "source_id": "literature_source:2",
@@ -444,13 +461,47 @@ def test_model_statement_cannot_turn_source_identity_into_support() -> None:
     }})
     brief = research_jobs._build_brief("pilot energy", [title_only, excerpt], proposal, {}, [])
     energy = next(section for section in brief.sections if section.key == "energy")
-    assert energy.status == "supported"
+    assert energy.status == "unavailable"
     assert [item.evidence_id for item in energy.items] == ["ev-2"]
     assert energy.items[0].statement == "The pilot measured 2 kWh per kg."
     assert "99" not in json.dumps(brief.model_dump())
+    assert "verificare" in energy.summary
+
+    wrong_section = research_jobs._build_brief(
+        "reactor energy", [excerpt], json.dumps({"sections": {
+            "energy": [{"evidence_id": "ev-2", "statement": "The reactor was painted blue"}],
+        }}), {}, [],
+    )
+    energy = next(section for section in wrong_section.sections if section.key == "energy")
+    assert energy.status == "unavailable"
+    assert energy.items[0].statement == "The pilot measured 2 kWh per kg."
+    assert all(section.status != "supported" for section in wrong_section.sections)
 
     empty = research_jobs._build_brief("pilot energy", [title_only], proposal, {}, [])
     assert all(section.status == "unavailable" for section in empty.sections)
+
+
+def test_persisted_legacy_brief_is_not_presented_as_supported_abstract() -> None:
+    old = research_jobs.EvidenceRecord(
+        evidence_id="ev-1", source_id="literature_source:1", title="Pilot",
+        retrieved_scope="metadata_abstract", retrieval_method="workspace_literature_entry",
+        evidence_basis="abstract_only", excerpt="Stored claim.",
+    )
+    brief = research_jobs._build_brief(
+        "pilot", [old], json.dumps({"sections": {"energy": [{"evidence_id": "ev-1"}]}}), {}, [],
+    )
+    section = next(s for s in brief.sections if s.key == "energy")
+    section.status = "supported"
+    detail = research_jobs._to_detail({
+        "job_id": "job-1", "workspace_id": "workspace", "question": "pilot", "status": "completed",
+        "evidence_records": [old.model_dump()], "brief": brief.model_dump(),
+    })
+    assert detail.evidence_records[0].retrieved_scope == "stored_claim"
+    assert detail.evidence_records[0].evidence_basis == "stored_claim"
+    shown = next(s for s in detail.brief.sections if s.key == "energy")
+    assert shown.status == "unavailable"
+    assert shown.items[0].evidence_basis == "stored_claim"
+    assert shown.items[0].uncertainty
 
 
 def test_pdf_evidence_uses_retrieved_url_and_partial_basis() -> None:

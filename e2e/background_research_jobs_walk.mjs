@@ -71,7 +71,7 @@ ws_id = ws.id
 ws_dir = research_jobs._workspace_dir(ws_id)
 ws_dir.mkdir(parents=True, exist_ok=True)
 
-# 1. Completed job with 7 sections and verified evidence labels
+# 1. Completed job with 7 sections and a source excerpt requiring review
 research_jobs._atomic_write_json(ws_dir / "res-demo-done.json", {
     "version": 1, "job_id": "res-demo-done", "workspace_id": ws_id, "thread_id": None,
     "question": "Degassaggio a membrana e fabbisogno energetico",
@@ -94,7 +94,7 @@ research_jobs._atomic_write_json(ws_dir / "res-demo-done.json", {
         "sections": [
             {"key": "state_of_the_art", "title": "Stato dell'arte", "status": "supported",
              "summary": "1 elemento collegato a fonti verificate.",
-             "items": [{"statement": "Il degassaggio a membrana rimuove O2 disciolto.", "evidence_id": "ev-1",
+             "items": [{"statement": "Measured 0.7 kWh/kg.", "evidence_id": "ev-1",
                         "source_title": "Pilot Membrane Degassing", "source_ref": "https://example.org/demo.pdf",
                         "locator": "p. 1-4", "retrieved_scope": "full_text", "retrieval_method": "paper_pdf_read",
                         "evidence_basis": "full_text", "company_name": None, "truncated": False, "uncertainty": None}]},
@@ -176,13 +176,14 @@ try {
   await page.screenshot({ path: join(evidence, "01-completion-notice.png"), fullPage: true });
   steps.push("completion-notice-visible");
 
-  // Step 2: Click notice -> opens completed brief with 7 sections & Testo completo badge
+  // Step 2: Click notice -> opens completed brief with 7 sections and review status
   await notice.click();
   const detail = page.getByTestId("research-job-detail");
   await detail.waitFor({ state: "visible", timeout: 10000 });
   const detailText = await detail.textContent();
   assert(detailText.includes("Stato dell'arte"), "missing state_of_the_art section");
   assert(detailText.includes("Testo completo"), "missing full_text evidence basis badge");
+  assert(detailText.includes("da verificare"), "candidate section was presented as supported");
   assert(detailText.includes("workspace_literature: index unavailable"), "missing workspace source failure");
   assert(detailText.includes("Limite di copertura: Letteratura del workspace non disponibile"), "missing coverage limit");
   await page.screenshot({ path: join(evidence, "02-research-brief.png"), fullPage: true });

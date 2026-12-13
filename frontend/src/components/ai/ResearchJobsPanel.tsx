@@ -19,6 +19,8 @@ export function evidenceBasisLabel(basis: ResearchEvidenceBasis): string {
   if (basis === "full_text") return "Testo completo";
   if (basis === "partial_text") return "Pagine PDF lette";
   if (basis === "company_claim") return "Dichiarazione aziendale";
+  if (basis === "stored_claim") return "Affermazione archiviata";
+  if (basis === "metadata_only") return "Solo metadati";
   return "Solo abstract";
 }
 
@@ -234,10 +236,12 @@ export function ResearchJobsControls({
                       <h5>{section.title} ({section.status === "supported" ? "supportata" : "non disponibile"})</h5>
                       <p>{section.summary}</p>
                       {section.items.length > 0 ? (
+                        <><p>Candidati da verificare:</p>
                         <ul>
                           {section.items.map((item, idx) => (
                             <li key={`${item.evidence_id}-${idx}`}>
                               <p>{item.statement}</p>
+                              {item.uncertainty ? <p className="jarvis-research__meta">{item.uncertainty}</p> : null}
                               <small>
                                 Fonte: <strong>{item.source_title}</strong> ({item.source_ref})
                                 {item.locator ? ` · ${item.locator}` : ""}
@@ -249,7 +253,7 @@ export function ResearchJobsControls({
                               </small>
                             </li>
                           ))}
-                        </ul>
+                        </ul></>
                       ) : null}
                     </section>
                   ))}

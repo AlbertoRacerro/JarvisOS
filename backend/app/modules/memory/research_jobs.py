@@ -36,8 +36,8 @@ from app.modules.workspaces import service as workspace_service
 logger = logging.getLogger(__name__)
 
 JobStatus = Literal["queued", "running", "completed", "failed", "interrupted"]
-EvidenceBasis = Literal["full_text", "partial_text", "abstract_only", "company_claim"]
-RetrievedScope = Literal["full_text", "metadata_abstract", "page"]
+EvidenceBasis = Literal["full_text", "partial_text", "abstract_only", "company_claim", "stored_claim", "metadata_only"]
+RetrievedScope = Literal["full_text", "metadata_abstract", "metadata_only", "stored_claim", "page"]
 SectionKey = Literal[
     "state_of_the_art",
     "energy",
@@ -299,6 +299,10 @@ def assign_evidence_basis(
         return "full_text"
     if retrieved_scope == "page" and retrieval_method == "paper_pdf_read":
         return "partial_text"
+    if retrieved_scope == "stored_claim" and retrieval_method == "workspace_literature_entry":
+        return "stored_claim"
+    if retrieved_scope == "metadata_only":
+        return "metadata_only"
     return "abstract_only"
 
 
@@ -314,7 +318,7 @@ def _summary_from_record(rec: dict[str, Any]) -> str:
         return _scrub(rec.get("error") or "Ricerca non riuscita.", limit=200)
     evidence = rec.get("evidence_records")
     count = len(evidence) if isinstance(evidence, list) else 0
-    return f"Completata · {count} fonti verificate"
+    return f"Completata · {count} fonti raccolte"
 
 
 def _to_summary(rec: dict[str, Any]) -> ResearchJobSummary:
@@ -345,6 +349,21 @@ def _to_detail(rec: dict[str, Any]) -> ResearchJobDetail:
     evidence = [EvidenceRecord.model_validate(item) for item in raw_evidence] if isinstance(raw_evidence, list) else []
     raw_brief = rec.get("brief")
     brief = ResearchBrief.model_validate(raw_brief) if isinstance(raw_brief, dict) else None
+    # Older durable jobs used abstract labels for stored claims and model-selected
+    # citations as section support. Correct their presentation without rewriting history.
+    for item in evidence:
+        _correct_legacy_basis(item)
+    if brief:
+        for section in brief.sections:
+            if section.status == "supported":
+                section.status = "unavailable"
+                section.summary = (
+                    f"Nessun supporto verificato; {len(section.items)} estratti candidati da verificare."
+                    if section.items else "Nessuna evidenza disponibile per questa sezione."
+                )
+            for item in section.items:
+                _correct_legacy_basis(item)
+                item.uncertainty = "Candidato selezionato dal modello; pertinenza e affermazione da verificare sulla fonte."
     raw_errors = rec.get("source_errors")
     source_errors = {str(k): str(v) for k, v in raw_errors.items()} if isinstance(raw_errors, dict) else {}
     raw_limits = rec.get("coverage_limits")
@@ -356,6 +375,18 @@ def _to_detail(rec: dict[str, Any]) -> ResearchJobDetail:
         source_errors=source_errors,
         coverage_limits=coverage_limits,
     )
+
+
+def _correct_legacy_basis(item: EvidenceRecord | BriefItem) -> None:
+    if item.retrieval_method == "workspace_literature_entry" and item.retrieved_scope == "metadata_abstract":
+        item.retrieved_scope = "stored_claim"
+        item.evidence_basis = "stored_claim"
+    elif item.retrieved_scope == "metadata_abstract" and (
+        item.retrieval_method == "workspace_literature_metadata"
+        or (isinstance(item, EvidenceRecord) and not item.excerpt)
+    ):
+        item.retrieved_scope = "metadata_only"
+        item.evidence_basis = "metadata_only"
 
 
 def _gather_evidence(
@@ -400,7 +431,7 @@ def _gather_evidence(
             locator = _scrub(" ".join(p for p in locator_parts if p).strip()) or None
             statement = _scrub(getattr(first, "statement", "") or getattr(first, "context_text", ""), limit=_MAX_EXCERPT_CHARS)
             method = "workspace_literature_entry"
-            scope: RetrievedScope = "metadata_abstract"
+            scope: RetrievedScope = "stored_claim"
             records.append(
                 EvidenceRecord(
                     evidence_id=f"ev-{len(records) + 1}",
@@ -422,7 +453,7 @@ def _gather_evidence(
             )
         else:
             method = "workspace_literature_metadata"
-            scope = "metadata_abstract"
+            scope = "metadata_only"
             records.append(
                 EvidenceRecord(
                     evidence_id=f"ev-{len(records) + 1}",
@@ -476,7 +507,7 @@ def _gather_evidence(
             abstract = _scrub(paper.get("abstract") or "", limit=_MAX_EXCERPT_CHARS)
             company_name = _scrub(paper.get("company_name"), limit=120) if paper.get("company_name") else None
 
-            scope = "metadata_abstract"
+            scope = "metadata_abstract" if abstract else "metadata_only"
             method = "public_paper_search"
             paper_locator: str | None = None
             excerpt = abstract or None
@@ -545,7 +576,7 @@ def _gather_evidence(
             )
 
     if not records:
-        coverage_limits.append("Nessuna fonte verificata recuperata per la domanda; le sezioni restano non supportate.")
+        coverage_limits.append("Nessuna fonte recuperata per la domanda; le sezioni restano non supportate.")
     return records, source_errors, coverage_limits
 
 
@@ -597,7 +628,7 @@ def _build_brief(
             statement = _scrub(rec.excerpt, limit=360)
             if not statement:
                 continue
-            uncertainty = "Verifica tecnica richiesta sulla fonte recuperata." if rec.evidence_basis != "full_text" else None
+            uncertainty = "Candidato selezionato dal modello; pertinenza e affermazione da verificare sulla fonte."
             items.append(
                 BriefItem(
                     statement=statement,
@@ -615,7 +646,7 @@ def _build_brief(
             )
 
         # Deterministic fallback for state_of_the_art when fake/non-JSON model output was used
-        # and verified evidence exists: ground directly in retrieved records with true basis labels.
+        # and retrieved excerpts exist: show candidates with their actual retrieval labels.
         if not items and key == "state_of_the_art":
             for rec in (rec for rec in evidence_records if rec.excerpt):
                 stmt = _scrub(rec.excerpt, limit=320)
@@ -633,7 +664,7 @@ def _build_brief(
                         evidence_basis=rec.evidence_basis,
                         company_name=rec.company_name,
                         truncated=rec.truncated,
-                        uncertainty="Sintesi da fonte recuperata; verifica tecnica richiesta." if rec.evidence_basis != "full_text" else None,
+                        uncertainty="Candidato dalla fonte recuperata; pertinenza e affermazione da verificare.",
                     )
                 )
                 if len(items) == 3:
@@ -644,8 +675,8 @@ def _build_brief(
                 BriefSection(
                     key=key,
                     title=title,
-                    status="supported",
-                    summary=f"{len(items)} elementi collegati a fonti verificate.",
+                    status="unavailable",
+                    summary=f"Nessun supporto verificato; {len(items)} estratti candidati da verificare.",
                     items=items,
                 )
             )
@@ -655,7 +686,7 @@ def _build_brief(
                     key=key,
                     title=title,
                     status="unavailable",
-                    summary=f"Nessuna evidenza verificata disponibile per '{title}' rispetto a: {_scrub(question, limit=100)}.",
+                    summary=f"Nessuna evidenza disponibile per '{title}' rispetto a: {_scrub(question, limit=100)}.",
                     items=[],
                 )
             )
@@ -712,7 +743,7 @@ def _execute_job(
             "Produce a JSON object with key 'sections' mapping keys "
             "state_of_the_art, energy, cost, maturity, who_has_tried_it, open_gap, adjacent_fields "
             "to lists of {evidence_id, statement, uncertainty}. Cite only provided evidence_id values.\n"
-            + ("\n".join(evidence_lines) if evidence_lines else "No verified sources retrieved.")
+            + ("\n".join(evidence_lines) if evidence_lines else "No sources retrieved.")
         )
 
         runner = ai_runner or run_ai_task

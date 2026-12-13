@@ -15,8 +15,8 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export type ResearchJobStatus = "queued" | "running" | "completed" | "failed" | "interrupted";
-export type ResearchEvidenceBasis = "full_text" | "partial_text" | "abstract_only" | "company_claim";
-export type ResearchRetrievedScope = "full_text" | "metadata_abstract" | "page";
+export type ResearchEvidenceBasis = "full_text" | "partial_text" | "abstract_only" | "company_claim" | "stored_claim" | "metadata_only";
+export type ResearchRetrievedScope = "full_text" | "metadata_abstract" | "metadata_only" | "stored_claim" | "page";
 
 export type ResearchEvidenceRecord = Readonly<{
   evidence_id: string;
