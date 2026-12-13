@@ -220,6 +220,7 @@ function LimitingFactorsSection({ workspaceId, draftId, jobId }: { workspaceId: 
 export default function RunResultsView({ workspaceId, draftId, run, headSeq, link, onRerun, onLoaded }: RunResultsViewProps) {
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [limitChecks, setLimitChecks] = useState<DynamicLimitChecksResult | null>(null);
+  const [limitChecksError, setLimitChecksError] = useState<string | null>(null);
   const [picked, setPicked] = useState<string[] | null>(null);
   const [overview, setOverview] = useState<SeriesData | null>(null);
   const [view, setView] = useState<SeriesData | null>(null);
@@ -237,14 +238,14 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
   }, [names, unitTags, units]);
 
   useEffect(() => {
-    let alive = true; setManifest(null); setLimitChecks(null); setPicked(null); setOverview(null); setView(null); setRange(null); setProblem(null);
+    let alive = true; setManifest(null); setLimitChecks(null); setLimitChecksError(null); setPicked(null); setOverview(null); setView(null); setRange(null); setProblem(null);
     if (!terminal) return;
     void getDynamicManifest(workspaceId, draftId, run.job_id).then((next) => { if (alive) setManifest(next); }).catch((cause) => {
       // A failed or cancelled run may keep only partial series; the manifest can be absent. Say so instead of hiding it.
       if (alive) setProblem(run.status === "succeeded" ? failureText(cause) : null);
     });
     if (run.status === "succeeded") {
-      void getDynamicLimitChecks(workspaceId, draftId, run.job_id).then((next) => { if (alive) setLimitChecks(next); }).catch(() => { /* optional on legacy/partial runs */ });
+      void getDynamicLimitChecks(workspaceId, draftId, run.job_id).then((next) => { if (alive) setLimitChecks(next); }).catch((cause) => { if (alive) setLimitChecksError(failureText(cause).message); });
     }
     return () => { alive = false; };
   }, [workspaceId, draftId, run.job_id, run.status, terminal]);
@@ -328,6 +329,7 @@ export default function RunResultsView({ workspaceId, draftId, run, headSeq, lin
     {limitChecks && limitChecks.checks.length > 0 ? (
       <QuantityLimitsPanel checks={limitChecks.checks} title="Limiti di tolleranza e processo" testId="dynamic-limit-checks" />
     ) : null}
+    {limitChecksError && <p role="alert" data-testid="dynamic-limit-checks-error">Limit checks unavailable: {limitChecksError}</p>}
     <details className="dyn-provenance"><summary>Provenance and model-card qualification</summary>
       <dl>{provenanceRows(manifest, run).map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl>
       <p className="dyn-hint">Profile and model-card digests are shown as the run used them. Whether they changed since is not claimed here.</p></details>

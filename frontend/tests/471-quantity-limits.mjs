@@ -38,6 +38,11 @@ assert.ok(editor.includes("QuantityLimitsEditor"), "ProcessDraftEditor.tsx must 
 assert.ok(editor.includes("set_quantity_limits"), "ProcessDraftEditor.tsx must dispatch set_quantity_limits");
 assert.ok(limitsEditor.includes("process-limits-section"), "QuantityLimitsEditor.tsx must expose process-limits-section");
 assert.ok(limitsEditor.includes("NumericInput"), "QuantityLimitsEditor.tsx must use NumericInput");
+for (const [source, label] of [[limitsEditor, "Process"], [bioLib, "Biology"]]) {
+  assert.ok(source.includes("Include minimum") && source.includes("Include maximum"), `${label} editor must expose both boundary flags`);
+  assert.match(source, /inclusive_min:\s*(inclusiveMin|limitInclusiveMin)/, `${label} editor must save minimum inclusion`);
+  assert.match(source, /inclusive_max:\s*(inclusiveMax|limitInclusiveMax)/, `${label} editor must save maximum inclusion`);
+}
 
 for (const pattern of [
   "Within",
@@ -52,6 +57,7 @@ assert.ok(steadyResults.includes("QuantityLimitsPanel"), "RunResults.tsx must re
 assert.ok(dynApi.includes("getDynamicLimitChecks"), "dynamicApi.ts must expose getDynamicLimitChecks");
 assert.ok(dynResults.includes("getDynamicLimitChecks"), "RunResultsView.tsx must call getDynamicLimitChecks");
 assert.ok(dynResults.includes("QuantityLimitsPanel"), "RunResultsView.tsx must render QuantityLimitsPanel");
+assert.ok(dynResults.includes("dynamic-limit-checks-error"), "RunResultsView.tsx must report unavailable limit checks");
 
 assert.ok(pkg.scripts["test:471"], "package.json missing test:471 script");
 assert.ok(pkg.scripts.build.includes("npm run test:471"), "package.json build script must run test:471");

@@ -334,8 +334,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
         reaction_rows = _reaction_brief_rows(document, last_run)
         limit_checks = []
         if last_run is not None:
-            from app.modules.process_stack import results_view
-            limit_checks = results_view.build(last_run, document).get("limit_checks") or []
+            limit_checks = draft.run_results(workspace_id, draft_id, last_run["run_id"]).get("limit_checks") or []
         # Variable parts first; the fixed vocabulary tail is never cut, so the brief shrinks its lists to fit.
         tail = (
             "Action JSON examples (submit one or more objects in actions): "

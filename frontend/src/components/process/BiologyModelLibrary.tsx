@@ -73,6 +73,9 @@ export default function BiologyModelLibrary({ workspaceId, onClose }: { workspac
   const [limitMin, setLimitMin] = useState(""); const [limitMax, setLimitMax] = useState("");
   const [limitUnit, setLimitUnit] = useState("kg/m^3");
   const [limitSource, setLimitSource] = useState(""); const [limitConditions, setLimitConditions] = useState("");
+  const [limitInclusiveMin, setLimitInclusiveMin] = useState(true);
+  const [limitInclusiveMax, setLimitInclusiveMax] = useState(true);
+  const [limitBasisRef, setLimitBasisRef] = useState<QuantityLimit["basis_ref"]>(null);
   const currentSet = sets.find((item) => item.id === setId) ?? null; const activeForm = forms.find((item) => item.id === selectedForm) ?? null;
   const symbols = useMemo(() => {
     const selected = new Map<string, { unit: string; range: string }>();
@@ -177,6 +180,9 @@ export default function BiologyModelLibrary({ workspaceId, onClose }: { workspac
                           setLimitUnit(lim?.unit ?? (qty === "dissolved_oxygen" ? "kg/m^3" : qty === "wall_shear_stress" ? "Pa" : qty === "ph" ? "pH" : qty === "salinity" ? "g/kg" : "K"));
                           setLimitSource(lim?.source ?? "");
                           setLimitConditions(lim?.conditions ?? "");
+                          setLimitInclusiveMin(lim?.inclusive_min ?? true);
+                          setLimitInclusiveMax(lim?.inclusive_max ?? true);
+                          setLimitBasisRef(lim?.basis_ref ?? null);
                         }}>{lim ? "Edit" : "Add"}</button>
                         {lim && (
                           <button type="button" onClick={() => void act(async () => updateSet(await deleteBioQuantityLimit(workspaceId, currentSet, qty)))}>Delete</button>
@@ -193,6 +199,8 @@ export default function BiologyModelLibrary({ workspaceId, onClose }: { workspac
               <label>Min<NumericInput aria-label="Limit min" value={limitMin} onValueChange={(text) => setLimitMin(text)} /></label>
               <label>Max<NumericInput aria-label="Limit max" value={limitMax} onValueChange={(text) => setLimitMax(text)} /></label>
               <label>Unit<input aria-label="Limit unit" value={limitUnit} onChange={(e) => setLimitUnit(e.target.value)} /></label>
+              <label><input type="checkbox" checked={limitInclusiveMin} onChange={(e) => setLimitInclusiveMin(e.target.checked)} /> Include minimum</label>
+              <label><input type="checkbox" checked={limitInclusiveMax} onChange={(e) => setLimitInclusiveMax(e.target.checked)} /> Include maximum</label>
               <label>Source<input aria-label="Limit source" value={limitSource} onChange={(e) => setLimitSource(e.target.value)} placeholder="Optional source" /></label>
               <label>Conditions<input aria-label="Limit conditions" value={limitConditions} onChange={(e) => setLimitConditions(e.target.value)} placeholder="Optional conditions" /></label>
               <button type="button" onClick={() => void act(async () => {
@@ -201,9 +209,10 @@ export default function BiologyModelLibrary({ workspaceId, onClose }: { workspac
                 updateSet(await setBioQuantityLimit(workspaceId, currentSet, limitQty.trim(), {
                   min: minVal,
                   max: maxVal,
-                  inclusive_min: true,
-                  inclusive_max: true,
+                  inclusive_min: limitInclusiveMin,
+                  inclusive_max: limitInclusiveMax,
                   unit: limitUnit.trim(),
+                  basis_ref: limitBasisRef,
                   source: limitSource.trim() || null,
                   conditions: limitConditions.trim(),
                 }));

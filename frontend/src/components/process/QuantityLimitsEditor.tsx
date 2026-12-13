@@ -30,6 +30,9 @@ export default function QuantityLimitsEditor({ object, disabled, onSaveLimit, on
   const [unit, setUnit] = useState("degC");
   const [source, setSource] = useState("");
   const [conditions, setConditions] = useState("");
+  const [inclusiveMin, setInclusiveMin] = useState(true);
+  const [inclusiveMax, setInclusiveMax] = useState(true);
+  const [basisRef, setBasisRef] = useState<QuantityLimit["basis_ref"]>(null);
   const [error, setError] = useState<string | null>(null);
 
   const selectedQuantity = quantity === "__custom__" ? customQuantity.trim() : quantity;
@@ -53,6 +56,9 @@ export default function QuantityLimitsEditor({ object, disabled, onSaveLimit, on
     setUnit(lim.unit);
     setSource(lim.source ?? "");
     setConditions(lim.conditions ?? "");
+    setInclusiveMin(lim.inclusive_min ?? true);
+    setInclusiveMax(lim.inclusive_max ?? true);
+    setBasisRef(lim.basis_ref ?? null);
     setError(null);
   };
 
@@ -76,9 +82,10 @@ export default function QuantityLimitsEditor({ object, disabled, onSaveLimit, on
       await onSaveLimit(object.id, selectedQuantity, {
         min: minVal,
         max: maxVal,
-        inclusive_min: true,
-        inclusive_max: true,
+        inclusive_min: inclusiveMin,
+        inclusive_max: inclusiveMax,
         unit: unit.trim(),
+        basis_ref: basisRef,
         source: source.trim() || null,
         conditions: conditions.trim(),
       });
@@ -86,6 +93,9 @@ export default function QuantityLimitsEditor({ object, disabled, onSaveLimit, on
       setMaxText("");
       setSource("");
       setConditions("");
+      setInclusiveMin(true);
+      setInclusiveMax(true);
+      setBasisRef(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save limit");
     }
@@ -176,6 +186,10 @@ export default function QuantityLimitsEditor({ object, disabled, onSaveLimit, on
             onChange={(e) => setUnit(e.target.value)}
             disabled={disabled}
           />
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4 }}>
+          <label><input type="checkbox" checked={inclusiveMin} onChange={(e) => setInclusiveMin(e.target.checked)} disabled={disabled} /> Include minimum</label>
+          <label><input type="checkbox" checked={inclusiveMax} onChange={(e) => setInclusiveMax(e.target.checked)} disabled={disabled} /> Include maximum</label>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4 }}>
           <input

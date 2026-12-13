@@ -377,8 +377,12 @@ def evaluate_quantity_limit(
     peak_time_s: float | None = None
     fraction_outside: float | None = None
 
-    if times_s is not None and len(times_s) == len(series):
+    if times_s is not None:
+        if len(times_s) != len(series):
+            raise ValueError("times_s must have the same length as values")
         t_list = [float(t) for t in times_s]
+        if any(not math.isfinite(t) for t in t_list) or any(b < a for a, b in zip(t_list, t_list[1:], strict=False)):
+            raise ValueError("times_s must be finite and monotonically nondecreasing")
         if any_outside:
             worst_idx = max(
                 (i for i, (flag, _) in enumerate(point_checks) if flag),
@@ -395,12 +399,20 @@ def evaluate_quantity_limit(
                 if dt <= 0.0:
                     continue
                 total_dt += dt
-                out_a = point_checks[idx][0]
-                out_b = point_checks[idx + 1][0]
-                if out_a and out_b:
-                    outside_dt += dt
-                elif out_a or out_b:
-                    outside_dt += 0.5 * dt
+                a, b = series[idx:idx + 2]
+                # Split the linear segment at each bound; endpoints have zero duration.
+                cuts = [0.0, 1.0]
+                if a != b:
+                    for bound in (cmin, cmax):
+                        if bound is not None:
+                            crossing = (bound - a) / (b - a)
+                            if 0.0 < crossing < 1.0:
+                                cuts.append(crossing)
+                cuts.sort()
+                for left, right in zip(cuts, cuts[1:], strict=False):
+                    middle = a + (b - a) * (left + right) / 2.0
+                    if _check_point(middle, cmin, cmax, inc_min, inc_max)[0]:
+                        outside_dt += dt * (right - left)
             if total_dt > 0.0:
                 fraction_outside = outside_dt / total_dt
             else:

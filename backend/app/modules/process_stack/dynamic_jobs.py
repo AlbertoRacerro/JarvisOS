@@ -540,7 +540,9 @@ def evaluate_dynamic_limit_checks(workspace_id: str, draft_id: str, job_id: str)
             ch = f"{tag}{suffix}"
             if ch in available_channels:
                 candidate_channels.append(ch)
-        for qty in (object_limits_pin.get(tag, {}).get("limits") or {}):
+        custom_limits = set(object_limits_pin.get(tag, {}).get("limits") or {})
+        custom_limits.update(card_limits_pin.get(tag, {}).get("quantity_limits") or {})
+        for qty in sorted(custom_limits):
             ch = f"{tag}_{qty}"
             if ch in available_channels:
                 candidate_channels.append(ch)

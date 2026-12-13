@@ -18,8 +18,9 @@ from app.main import app
 from app.modules.agents.hermes.knowledge_read_tool import dispatch_knowledge_read_tool
 from app.modules.bio_models import service as bio_service
 from app.modules.process_stack import draft as draft_service
+from app.modules.process_stack import dynamic_jobs
 from app.modules.process_stack import results_view
-from app.modules.process_stack.draft_models import AddStream, SetQuantityLimits
+from app.modules.process_stack.draft_models import AddStream, AddUnit, SetQuantityLimits, SetUnitModel, UnitModelPin
 from app.modules.process_stack.quantity_limits import (
     EXPECTED_ORGANISM_LIMITS,
     ORGANISM_LIMIT_MISSING_MESSAGE,
@@ -154,6 +155,27 @@ def test_evaluate_quantity_limit_boundaries_and_timeseries() -> None:
     assert missing["verdict"] == "missing"
     assert missing["ui_tone"] == "danger"
     assert missing["message"] == ORGANISM_LIMIT_MISSING_MESSAGE
+
+
+def test_time_fraction_uses_linear_crossings_and_valid_times() -> None:
+    upper = validate_quantity_limit("temperature", {"max": 20, "unit": "K"})
+    lower = validate_quantity_limit("temperature", {"min": 20, "unit": "K"})
+    both = validate_quantity_limit("temperature", {"min": 20, "max": 80, "unit": "K"})
+
+    def fraction(limit, values, times=(0, 10)):
+        return evaluate_quantity_limit("temperature", limit, values, times_s=times,
+                                       scope="unit", object_id="u1", object_tag="U1")["fraction_outside"]
+
+    assert fraction(upper, [0, 100]) == pytest.approx(0.8)
+    assert fraction(lower, [0, 100]) == pytest.approx(0.2)
+    assert fraction(both, [0, 100]) == pytest.approx(0.4)
+    assert fraction(upper, [0, 100, 100], (0, 0, 10)) == pytest.approx(1.0)
+    exclusive = validate_quantity_limit("temperature", {"max": 20, "unit": "K", "inclusive_max": False})
+    assert fraction(exclusive, [20, 20]) == pytest.approx(1.0)
+    assert fraction(upper, [20, 20]) == pytest.approx(0.0)
+    for times in ((0, -1), (0, math.nan), (0, math.inf), (0,)):
+        with pytest.raises(ValueError):
+            fraction(upper, [0, 100], times)
 
 
 # ------------------------------------------------------------------ 2. bio_models CRUD, routes, repin, isolation
@@ -302,6 +324,93 @@ def test_steady_process_limits_and_findings(env) -> None:
     assert "limits" not in doc3["objects"][feed["id"]]
 
 
+def test_steady_culture_si_values_are_evaluated() -> None:
+    stream = {"id": "s1", "kind": "stream", "tag": "S1", "limits": {
+        "dissolved_oxygen": {"max": 0.01, "unit": "kg/m^3"},
+        "ph": {"min": 6.0, "unit": "pH"},
+        "salinity": {"max": 30.0, "unit": "g/kg"},
+    }}
+    run = {"status": "completed", "streams": {"S1": {}}, "units": {}, "culture": {"S1": {
+        "oxygen": {"si": 0.02, "value": 0.02, "unit": "kg/m^3"},
+        "ph": {"si": 7.0, "value": 7.0, "unit": "pH"},
+        "salinity": {"si": 35.0, "value": 35.0, "unit": "g/kg"},
+    }}}
+    checks = results_view._evaluate_steady_limit_checks(
+        run, {"objects": {"s1": stream}}, show=True, workspace_id=None)
+    assert {check["quantity"]: check["verdict"] for check in checks} == {
+        "dissolved_oxygen": "exceeded", "ph": "within", "salinity": "exceeded"}
+
+
+def test_steady_run_projection_uses_pinned_card_and_revision(env, monkeypatch) -> None:
+    pset = _populate_min_set(env.id, bio_service.create_set(env.id, "Pinned set", "Alga", "A1"))
+    card = bio_service.create_card(env.id, "Pinned card", pset["id"], {
+        "light": "light.monod", "optics": "optics.slab_response_average", "temperature": "temperature.ctmi",
+        "nutrients": ["nutrient.monod"], "combination": "combine.liebig", "loss": "loss.first_order",
+        "stoichiometry": "stoich.photoautotrophic",
+    }, {"value": 0.08, "unit": "1/hour"})
+    pset = bio_service.set_quantity_limit(env.id, pset["id"], "dissolved_oxygen",
+                                          {"max": 0.01, "unit": "kg/m^3"}, pset["revision"], pset["digest"])
+    card = bio_service.repin_card(env.id, card["id"], card["revision"], card["digest"])
+    created = draft_service.create_draft(env.id, "Pinned steady")
+    draft_id = created["draft_id"]
+    added = draft_service.patch(env.id, draft_id, created["revision"], [
+        AddUnit(op="add_unit", type="PhotobioreactorT1", tag="PBR_1", x=0, y=0),
+        AddStream(op="add_stream", stream_type="material", tag="OUT_1", x=100, y=0),
+    ])
+    directory = draft_service.draft_dir(env.id, draft_id)
+    doc = draft_service.load_revision(directory, added["revision"])["document"]
+    unit = next(obj for obj in doc["objects"].values() if obj["kind"] == "unit")
+    stream = next(obj for obj in doc["objects"].values() if obj["kind"] == "stream")
+    pinned = draft_service.patch(env.id, draft_id, added["revision"], [SetUnitModel(
+        op="set_unit_model", unit=unit["id"], model=UnitModelPin(
+            card_id=card["id"], card_revision=card["revision"], card_digest=card["digest"]),
+    )])
+    run_id = "a" * 32
+    run = {"run_id": run_id, "action": "run", "started_at": "2026-01-01T00:00:00Z",
+           "draft_revision": pinned["revision"], "status": "completed", "streams": {}, "culture": {},
+           "mixed_solve": {"status": "converged"},
+           "units": {"PBR_1": {"owner": "jarvis_bio", "reported": {"oxygen_max": {"value": 0.02}},
+                               "model_pin": {"card_id": card["id"], "card_revision": card["revision"],
+                                             "card_digest": card["digest"], "set_id": pset["id"],
+                                             "set_revision": pset["revision"], "set_digest": pset["digest"]}}}}
+    draft_service.record_run(directory, run)
+    projected = draft_service.run_results(env.id, draft_id, run_id)
+    checks = {(c["scope"], c["quantity"]): c for c in projected["limit_checks"]}
+    assert checks[("organism_card", "dissolved_oxygen")]["verdict"] == "exceeded"
+    assert checks[("organism_card", "ph")]["verdict"] == "missing"
+    assert checks[("organism_card", "ph")]["ui_tone"] == "danger"
+    assert any(f.get("code") == "ORGANISM_LIMIT_MISSING" and f.get("field") == "ph"
+               for f in projected["findings"])
+
+    draft_service.patch(env.id, draft_id, pinned["revision"], [SetQuantityLimits(
+        op="set_quantity_limits", object_id=stream["id"],
+        limits={"temperature": {"max": 10.0, "unit": "K"}},
+    )])
+    bio_service.set_quantity_limit(env.id, pset["id"], "dissolved_oxygen",
+                                   {"max": 0.05, "unit": "kg/m^3"}, pset["revision"], pset["digest"])
+    assert draft_service.run_results(env.id, draft_id, run_id)["limit_checks"] == projected["limit_checks"]
+    actual_run_results = draft_service.run_results
+    calls = []
+
+    def capture(*args):
+        result = actual_run_results(*args)
+        calls.append(result["limit_checks"])
+        return result
+
+    monkeypatch.setattr(draft_service, "run_results", capture)
+    surface_brief(env.id, SurfaceRef(route_id="design-process", draft_id=draft_id))
+    assert calls == [projected["limit_checks"]]
+
+    old_pin = {**run, "units": {"PBR_1": {"model_pin": {"card_id": card["id"]}}}}
+    old_checks = results_view.build(old_pin, draft_service.load_revision(directory, pinned["revision"])["document"],
+                                    workspace_id=env.id)["limit_checks"]
+    assert all(c["verdict"] == "not_evaluated" for c in old_checks)
+    no_card_doc = draft_service.load_revision(directory, pinned["revision"])["document"]
+    no_card_doc["objects"][unit["id"]]["model"] = None
+    no_card_checks = results_view.build({**run, "units": {}}, no_card_doc, workspace_id=env.id)["limit_checks"]
+    assert all(c["verdict"] == "not_evaluated" for c in no_card_checks)
+
+
 # ------------------------------------------------------------------ 4. Dynamic Process limit checks
 
 
@@ -341,6 +450,7 @@ def test_dynamic_limit_checks_route_channels_pin_and_legacy(env) -> None:
     ph_lim = validate_quantity_limit("ph", {"min": 6.5, "max": 8.5, "unit": "pH"}).model_dump()
     sal_lim = validate_quantity_limit("salinity", {"min": 20.0, "max": 40.0, "unit": "g/kg"}).model_dump()
     temp_lim = validate_quantity_limit("temperature", {"max": 30.0, "unit": "degC"}).model_dump()
+    x_lim = validate_quantity_limit("X", {"max": 0.5, "unit": "kg/m^3"}).model_dump()
 
     _write_synthetic_dynamic_run(
         env.id,
@@ -348,7 +458,7 @@ def test_dynamic_limit_checks_route_channels_pin_and_legacy(env) -> None:
         job_id,
         manifest={
             "fidelity": "T1",
-            "channels": {"t_s": "s", "PBR_1_O2": "kg/m3", "PBR_1_temperature": "K"},
+            "channels": {"t_s": "s", "PBR_1_O2": "kg/m3", "PBR_1_temperature": "K", "PBR_1_X": "kg/m3"},
             "units": [{"tag": "PBR_1", "card_id": "c1"}],
             "card_limits_pin": {
                 "PBR_1": {
@@ -359,6 +469,7 @@ def test_dynamic_limit_checks_route_channels_pin_and_legacy(env) -> None:
                         "wall_shear_stress": wss_lim,
                         "ph": ph_lim,
                         "salinity": sal_lim,
+                        "X": x_lim,
                     },
                 }
             },
@@ -371,6 +482,7 @@ def test_dynamic_limit_checks_route_channels_pin_and_legacy(env) -> None:
             "t_s": np.array([0.0, 10.0, 10.0, 20.0]),
             "PBR_1_O2": np.array([0.010, 0.010, 0.020, 0.020]),
             "PBR_1_temperature": np.array([295.15, 298.15, 298.15, 300.15]),
+            "PBR_1_X": np.array([0.6, 0.6, 0.6, 0.6]),
         },
     )
 
@@ -380,6 +492,7 @@ def test_dynamic_limit_checks_route_channels_pin_and_legacy(env) -> None:
     by_qty = {(c["scope"], c["quantity"]): c for c in body["checks"]}
     assert by_qty[("organism_card", "dissolved_oxygen")]["verdict"] == "exceeded"
     assert by_qty[("organism_card", "dissolved_oxygen")]["fraction_outside"] == pytest.approx(0.5)
+    assert by_qty[("organism_card", "X")]["verdict"] == "exceeded"
     assert by_qty[("organism_card", "salinity")]["verdict"] == "within"
     assert by_qty[("organism_card", "ph")]["verdict"] == "not_evaluated"
     assert "carbon_mode != state" in by_qty[("organism_card", "ph")]["reason"]
@@ -418,6 +531,25 @@ def test_dynamic_limit_checks_route_channels_pin_and_legacy(env) -> None:
     legacy_body = client.get(f"/workspaces/{env.id}/process/drafts/{draft_id}/dynamic/runs/j_legacy/limit-checks").json()
     assert legacy_body["checks"][0]["verdict"] == "not_evaluated"
     assert "card_limits_pin" in legacy_body["checks"][0]["reason"]
+
+
+def test_dynamic_card_custom_limit_loads_its_channel(monkeypatch) -> None:
+    limit = validate_quantity_limit("X", {"max": 0.5, "unit": "kg/m^3"}).model_dump()
+    manifest = {"channels": {"t_s": "s", "PBR_1_X": "kg/m^3"},
+                "card_limits_pin": {"PBR_1": {"unit_id": "u1", "quantity_limits": {"X": limit}}},
+                "object_limits_pin": {}}
+    requested = []
+    monkeypatch.setattr(dynamic_jobs, "read_manifest", lambda *_: manifest)
+    monkeypatch.setattr(dynamic_jobs, "read_input", lambda *_: {"scenario": {}})
+
+    def read_channels(_ws, _draft, _job, names):
+        requested.extend(names)
+        return {"t_s": np.array([0.0, 10.0]), "PBR_1_X": np.array([0.6, 0.6])}
+
+    monkeypatch.setattr(dynamic_jobs, "read_full_channels", read_channels)
+    result = dynamic_jobs.evaluate_dynamic_limit_checks("ws", "draft", "job")
+    assert "PBR_1_X" in requested
+    assert next(c for c in result["checks"] if c["quantity"] == "X")["verdict"] == "exceeded"
 
 
 # ------------------------------------------------------------------ 5. AI tools (workspace_actions + jarvis_knowledge_read)

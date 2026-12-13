@@ -2053,6 +2053,7 @@ def run_results(workspace_id: str, draft_id: str, run_id: str) -> dict[str, Any]
     directory = draft_dir(workspace_id, draft_id)
     run = get_run(workspace_id, draft_id, run_id)
     document = load_revision(directory, run["draft_revision"])["document"]
-    view = {**results_view.build(run, document), "profiles": segment_profiles.build_segment_profiles(run, document)}
+    view = {**results_view.build(run, document, workspace_id=workspace_id),
+            "profiles": segment_profiles.build_segment_profiles(run, document)}
     studio = studio_unit.run_provenance(run, document, workspace_id)
     return {**view, "studio_units": studio} if studio else view

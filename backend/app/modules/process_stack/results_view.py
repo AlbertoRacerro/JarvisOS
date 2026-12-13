@@ -359,7 +359,8 @@ def _steady_limit_value(
             "ph": (culture_values or {}).get("ph"),
             "salinity": (culture_values or {}).get("salinity"),
         }
-        return _number(mapping.get(quantity, stream_data.get(quantity)))
+        raw = mapping.get(quantity, stream_data.get(quantity))
+        return _number(raw.get("si") if isinstance(raw, dict) else raw)
 
     unit_data = (run.get("units") or {}).get(tag) or {}
     outputs = unit_data.get("outputs") if isinstance(unit_data.get("outputs"), dict) else {}
@@ -379,7 +380,24 @@ def _steady_limit_value(
     raw = mapping.get(quantity)
     if raw is None:
         raw = unit_data.get(quantity, outputs.get(quantity))
-    return _number(raw)
+    return _number(raw.get("si") if isinstance(raw, dict) else raw)
+
+
+def _steady_card_limit_value(run: dict[str, Any], document: dict[str, Any],
+                             unit: dict[str, Any], quantity: str, limit: dict[str, Any]) -> float | None:
+    result = (run.get("units") or {}).get(unit["tag"]) or {}
+    if quantity == "dissolved_oxygen":
+        if limit.get("min") is not None:
+            return None  # The recorded maximum cannot establish the loop minimum.
+        oxygen_max = (result.get("reported") or {}).get("oxygen_max") or {}
+        return _number(oxygen_max.get("value") if isinstance(oxygen_max, dict) else oxygen_max)
+    # The steady solver records outlet culture values; these are point observations.
+    for stream in (document.get("objects") or {}).values():
+        if stream.get("kind") == "stream" and (stream.get("source") or {}).get("unit") == unit["id"]:
+            value = _steady_limit_value(run, stream, quantity)
+            if value is not None:
+                return value
+    return None
 
 
 def _evaluate_steady_limit_checks(
@@ -387,8 +405,13 @@ def _evaluate_steady_limit_checks(
     document: dict[str, Any],
     *,
     show: bool,
+    workspace_id: str | None,
 ) -> list[dict[str, Any]]:
-    from app.modules.process_stack.quantity_limits import evaluate_quantity_limit
+    from app.modules.process_stack.quantity_limits import (
+        EXPECTED_ORGANISM_LIMITS,
+        LimitCheckRead,
+        evaluate_quantity_limit,
+    )
 
     checks: list[dict[str, Any]] = []
     objects = sorted(
@@ -421,10 +444,54 @@ def _evaluate_steady_limit_checks(
                     reason=None if value is not None else f"{quantity} not reported in steady results",
                 )
             checks.append(check)
+    for item in sorted((obj for obj in (document.get("objects") or {}).values()
+                        if obj.get("kind") == "unit" and obj.get("type") == "PhotobioreactorT1"),
+                       key=lambda obj: obj["tag"]):
+        tag = item["tag"]
+        document_pin = item.get("model") or {}
+        result_pin = ((run.get("units") or {}).get(tag) or {}).get("model_pin") or {}
+        limits: dict[str, Any] | None = None
+        reason = "Run has no pinned organism card limits"
+        if workspace_id and all(result_pin.get(key) for key in
+                                ("card_id", "card_revision", "card_digest", "set_id", "set_revision", "set_digest")):
+            if all(result_pin.get(key) == document_pin.get(key) for key in
+                   ("card_id", "card_revision", "card_digest")):
+                from app.modules.bio_models import service as bio_service
+                try:
+                    resolved = bio_service.resolve_growth_model(
+                        workspace_id, result_pin["card_id"], result_pin["card_revision"], result_pin["card_digest"])
+                    pinned_set = resolved["set"]
+                    if (pinned_set["id"], pinned_set["revision"], pinned_set["digest"]) == (
+                            result_pin["set_id"], result_pin["set_revision"], result_pin["set_digest"]):
+                        limits = resolved["quantity_limits"]
+                    else:
+                        reason = "Run's pinned parameter set does not match the card revision"
+                except bio_service.BioModelError:
+                    reason = "Run's pinned organism card revision is unavailable"
+            else:
+                reason = "Run's pinned organism card does not match its draft revision"
+        elif workspace_id is None:
+            reason = "Workspace unavailable for pinned organism card limits"
+        quantities = sorted(set(EXPECTED_ORGANISM_LIMITS) | set(limits or {})) if limits is not None else EXPECTED_ORGANISM_LIMITS
+        for quantity in quantities:
+            if limits is None:
+                checks.append(LimitCheckRead(
+                    scope="organism_card", object_id=item["id"], object_tag=tag, quantity=quantity,
+                    verdict="not_evaluated", ui_tone="neutral", message=f"Not evaluated: {reason}", reason=reason,
+                ).model_dump())
+                continue
+            limit = (limits or {}).get(quantity)
+            value = (_steady_card_limit_value(run, document, item, quantity, limit)
+                     if show and limit is not None else None)
+            checks.append(evaluate_quantity_limit(
+                quantity, limit, value, scope="organism_card", object_id=item["id"], object_tag=tag,
+                reason=("Run has no solved results" if not show
+                        else f"{quantity} not reported in steady results" if value is None and limit is not None else None),
+            ))
     return checks
 
 
-def build(run: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
+def build(run: dict[str, Any], document: dict[str, Any], *, workspace_id: str | None = None) -> dict[str, Any]:
     """Results view of one persisted run (spec 181 decision 3)."""
     from app.modules.process_stack import balance_closure as bc_mod
     from app.modules.process_stack.draft import result_findings
@@ -445,7 +512,7 @@ def build(run: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
               for item in sorted((item for item in document["objects"].values() if item["kind"] == "unit"),
                                  key=lambda item: item["tag"])} if show else {})
     closure = bc_mod.evaluate_draft_run_closure(run, document)
-    limit_checks = _evaluate_steady_limit_checks(run, document, show=show)
+    limit_checks = _evaluate_steady_limit_checks(run, document, show=show, workspace_id=workspace_id)
     findings = result_findings(document, run if solved else None, run)
     for check in limit_checks:
         if check["verdict"] == "exceeded":
@@ -456,6 +523,12 @@ def build(run: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
                 "field": check["quantity"],
                 "message": check["message"],
                 "source": "jarvis",
+            })
+        elif check["verdict"] == "missing":
+            findings.append({
+                "severity": "warning", "code": "ORGANISM_LIMIT_MISSING",
+                "object": check["object_tag"], "field": check["quantity"],
+                "message": check["message"], "source": "jarvis",
             })
     if closure["flagged"]:
         findings = [
