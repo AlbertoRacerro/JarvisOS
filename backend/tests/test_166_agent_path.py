@@ -92,7 +92,7 @@ def test_surface_grants_and_instructions_are_scoped_to_brief() -> None:
                                    SurfaceRef(route_id="design-bluecad", candidate_id="candidate-1"), brief)
     assert {grant.capability_id for grant in worker.live_grants.values()} == {
         "jarvis.bluecad_read", "jarvis.bluecad_act", "jarvis.bench_read", "jarvis.bench_run",
-        "jarvis.calc_run", "jarvis.economics_read", "jarvis.economics_act",
+        "jarvis.calc_run",
     }
     assert "mcp__jarvis__jarvis_bluecad_act" in text
     assert "mcp__jarvis__jarvis_bench_read" in text
