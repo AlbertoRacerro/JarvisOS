@@ -139,8 +139,8 @@ def dispatch_economics_act_tool(
                     return None, "invalid_arguments"
                 opex_item = OpexItem.model_validate(raw_item)
                 items_opex = list(current_model.opex_items)
-                for idx, existing in enumerate(items_opex):
-                    if existing.id == opex_item.id:
+                for idx, existing_opex in enumerate(items_opex):
+                    if existing_opex.id == opex_item.id:
                         items_opex[idx] = opex_item
                         break
                 else:
