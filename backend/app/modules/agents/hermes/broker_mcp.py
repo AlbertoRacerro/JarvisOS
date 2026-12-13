@@ -263,33 +263,9 @@ _PROCESS_ACT_TOOL = {
              "new_tag": {"type": "string"}}, "required": ["op", "target", "new_tag"], "additionalProperties": False},
             {"type": "object", "properties": {"op": {"const": "delete"}, "target": {"type": "string"}},
              "required": ["op", "target"], "additionalProperties": False},
-            {"type": "object", "properties": {
-                "op": {"const": "set_quantity_limits"},
-                "target": {"type": "string"},
-                "limits": {
-                    "type": "object",
-                    "additionalProperties": {
-                        "oneOf": [
-                            {"type": "null"},
-                            {
-                                "type": "object",
-                                "properties": {
-                                    "min": {"type": ["number", "null"]},
-                                    "max": {"type": ["number", "null"]},
-                                    "inclusive_min": {"type": "boolean"},
-                                    "inclusive_max": {"type": "boolean"},
-                                    "unit": {"type": "string"},
-                                    "source": {"type": ["string", "null"]},
-                                    "basis_ref": {"type": ["object", "null"]},
-                                    "conditions": {"type": "string"},
-                                },
-                                "required": ["unit"],
-                                "additionalProperties": False,
-                            },
-                        ]
-                    },
-                },
-            }, "required": ["op", "target", "limits"], "additionalProperties": False},
+            {"type": "object", "properties": {"op": {"const": "set_quantity_limits"},
+             "target": {"type": "string"}, "limits": {"type": "object"}},
+             "required": ["op", "target", "limits"], "additionalProperties": False},
         ]}},
         "rationale": {"type": "string", "maxLength": 600}},
         "required": ["grant_id", "base_revision", "actions"], "additionalProperties": False},
