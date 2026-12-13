@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 from collections.abc import Sequence
 from typing import Any, Literal
@@ -59,6 +60,15 @@ _COVERAGE_RANK: dict[str, int] = {
 }
 _KPI_ORDER_RANK: dict[str, int] = {cat: idx for idx, cat in enumerate(KPI_CATEGORY_ORDER)}
 DEFAULT_TEST_ARTICLES: tuple[str, ...] = ("prototype", "pilot", "plant", "component")
+_SAFE_COMPONENT_ID_RE = re.compile(r"\A[A-Za-z0-9_.-]{1,128}\Z")
+
+
+def _is_safe_component_id(component_id: str) -> bool:
+    if component_id in {".", ".."}:
+        return False
+    if "\x00" in component_id or "/" in component_id or "\\" in component_id:
+        return False
+    return bool(_SAFE_COMPONENT_ID_RE.fullmatch(component_id))
 
 
 class BlockerCoverageError(ValueError):
@@ -417,6 +427,12 @@ def _validate_evidence_refs(payload: CoverageLinkCreateRequest) -> None:
     vref = _clean_opt(payload.validation_case_ref, max_len=300)
     note = _clean_opt(payload.summary_note, max_len=1000)
     kind = payload.evidence_kind
+    if comp is not None and not _is_safe_component_id(comp):
+        raise BlockerCoverageError(
+            "invalid_evidence_refs",
+            "component_id contains disallowed characters or path segments.",
+            status_code=422,
+        )
     if kind == "cfd_pipe_run" and (not comp or not rid):
         raise BlockerCoverageError(
             "invalid_evidence_refs",
@@ -458,6 +474,30 @@ def _resolve_cfd_pipe_link(workspace_id: str, component_id: str | None, run_id: 
             owner_state="missing",
             coverage_status="unknown",
             detail="CFD pipe run reference is missing component_id or run_id.",
+        )
+    if not _is_safe_component_id(component_id):
+        return LiveEvidenceResolution(
+            reliability="missing_data",
+            owner_state="missing",
+            coverage_status="unknown",
+            detail="CFD pipe run reference has an invalid component_id.",
+        )
+    cfd_root = (build_paths().workspaces_dir / workspace_id / "design_cfd_runs").resolve()
+    try:
+        comp_path = (cfd_root / component_id).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return LiveEvidenceResolution(
+            reliability="missing_data",
+            owner_state="missing",
+            coverage_status="unknown",
+            detail="CFD pipe run reference path could not be resolved.",
+        )
+    if comp_path.parent != cfd_root:
+        return LiveEvidenceResolution(
+            reliability="missing_data",
+            owner_state="missing",
+            coverage_status="unknown",
+            detail="CFD pipe run reference escapes workspace CFD root.",
         )
     try:
         record = case_runs.read_run(workspace_id, component_id, run_id)
@@ -1296,6 +1336,14 @@ def update_blocker(
         raise BlockerCoverageError("blocker_not_found", "Blocker was not found.", status_code=404)
     before_row = _row_dict(existing)
     fset = payload.model_fields_set
+    if existing["lifecycle_state"] != "live" and not (
+        "lifecycle_state" in fset and payload.lifecycle_state == "live"
+    ):
+        raise BlockerCoverageError(
+            "blocker_retired",
+            "Cannot update a retired blocker unless restoring lifecycle_state='live'.",
+            status_code=409,
+        )
 
     title = _clean_required(payload.title, field="title", max_len=200) if "title" in fset else str(existing["title"])
     description = (
@@ -1561,6 +1609,14 @@ def update_measurement(
         raise BlockerCoverageError("measurement_not_found", "Measurement was not found.", status_code=404)
     before_row = _row_dict(existing)
     fset = payload.model_fields_set
+    if existing["lifecycle_state"] != "live" and not (
+        "lifecycle_state" in fset and payload.lifecycle_state == "live"
+    ):
+        raise BlockerCoverageError(
+            "measurement_retired",
+            "Cannot update a retired measurement unless restoring lifecycle_state='live'.",
+            status_code=409,
+        )
     sensor = (
         _clean_required(payload.sensor_or_channel, field="sensor_or_channel", max_len=200)
         if "sensor_or_channel" in fset
@@ -1910,6 +1966,17 @@ def undo_assistant_write(
     retired_children: list[str] = []
 
     if action_kind == "create":
+        if entity_kind in {"blocker", "measurement"}:
+            target = connection.execute(
+                f"SELECT written_by FROM {table} WHERE id = ? AND workspace_id = ?",
+                (entity_id, workspace_id),
+            ).fetchone()
+            if target is not None and target["written_by"] == "user":
+                raise BlockerCoverageError(
+                    "undo_conflict_user_edited",
+                    f"Cannot undo assistant creation of {entity_kind} {entity_id} because it was edited by a user.",
+                    status_code=409,
+                )
         if entity_kind == "blocker":
             user_links = connection.execute(
                 "SELECT id FROM blocker_coverage_links WHERE workspace_id = ? AND blocker_id = ? AND lifecycle_state = 'live' AND written_by = 'user'",
@@ -1960,6 +2027,11 @@ def undo_assistant_write(
         connection.execute(
             f"UPDATE {table} SET lifecycle_state = 'retired', updated_at = ? WHERE id = ? AND workspace_id = ?",
             (now, entity_id, workspace_id),
+        )
+        connection.execute(
+            "UPDATE blocker_coverage_undo SET undone_at = ? "
+            "WHERE workspace_id = ? AND entity_kind = ? AND entity_id = ? AND undone_at IS NULL",
+            (now, workspace_id, entity_kind, entity_id),
         )
     else:
         before_raw = row["before_json"]

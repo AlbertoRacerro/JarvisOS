@@ -204,13 +204,10 @@ try {
   await fundCard.getByLabel("Draft ID per Circuit pressure drop", { exact: true }).fill(seeded.draft_id);
   await fundCard.getByRole("button", { name: "Collega evidenza", exact: true }).click();
 
-  await fundCard.locator('[data-coverage-level="missing_data"]').waitFor().catch(async () => {
-    // attribute is on the li itself
-    const level = await fundCard.getAttribute("data-coverage-level");
-    if (level !== "missing_data") {
-      throw new Error(`Expected data-coverage-level=missing_data, got ${level}`);
-    }
-  });
+  await panel
+    .locator('li[data-coverage-level="missing_data"]')
+    .filter({ hasText: "Circuit pressure drop" })
+    .waitFor();
   await fundCard.getByText("Dati mancanti", { exact: true }).waitFor();
   summary.steps.push("Linked real quick_bounds draft and verified missing-data honesty");
 

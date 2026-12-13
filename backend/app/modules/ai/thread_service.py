@@ -948,21 +948,22 @@ def _install_hermes_retrieval_grant(
     worker.live_grants[patent_read_grant_id] = patent_read_grant
     worker.live_grants[browser_page_grant_id] = browser_page_grant
     worker.live_grants[paper_pdf_grant_id] = paper_pdf_grant
-    blocker_act_grant_id = str(uuid4())
-    worker.live_grants[blocker_act_grant_id] = CapabilityGrantRef(
-        grant_id=blocker_act_grant_id, capability_id="jarvis.blocker_coverage_act", issuer="jarvis_policy",
-        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
-        constraints=dict(read_constraints),
-        issued_at=now, expires_at=now + lifetime,
-    )
     blocker_words = {
         "blocker", "blockers", "blocco", "blocchi",
         "coverage", "copertura", "measurement", "measurements", "misura", "misure",
     }
-    has_blocker_kw = bool(set(re.findall(r"[a-z]+", (payload.prompt or "").lower())) & blocker_words)
-    blocker_grant_clause = (
-        f"; blocker_coverage_act_grant_id={blocker_act_grant_id}" if has_blocker_kw else ""
-    )
+    prompt_text = payload.prompt if isinstance(payload.prompt, str) else ""
+    has_blocker_kw = bool(set(re.findall(r"[a-z]+", prompt_text.lower())) & blocker_words)
+    blocker_grant_clause = ""
+    if has_blocker_kw:
+        blocker_act_grant_id = str(uuid4())
+        worker.live_grants[blocker_act_grant_id] = CapabilityGrantRef(
+            grant_id=blocker_act_grant_id, capability_id="jarvis.blocker_coverage_act", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            constraints=dict(read_constraints),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        blocker_grant_clause = f"; blocker_coverage_act_grant_id={blocker_act_grant_id}"
     if compact:
         return (f"Read-only grants: retrieval_grant_id={grant_id} (source_scope={allowed_owners}); "
                 f"decision_grant_id={decision_grant_id}; knowledge_read_grant_id={knowledge_read_grant_id}; "
@@ -982,7 +983,7 @@ def _install_hermes_retrieval_grant(
             f"web_search_grant_id={web_search_grant_id}; paper_search_grant_id={paper_search_grant_id}; "
             f"patent_read_grant_id={patent_read_grant_id}. "
             f"browser_page_grant_id={browser_page_grant_id}. "
-            f"paper_pdf_grant_id={paper_pdf_grant_id}. "
+            f"paper_pdf_grant_id={paper_pdf_grant_id}{blocker_grant_clause}. "
             "Use jarvis_dev_read to inspect live development, supervisor, quota, and runtime state before claiming no access. "
             "Use jarvis_repo_read to inspect JarvisOS repository code/docs (scope=public) or private pack code/docs (scope=pack). "
             "Use jarvis_knowledge_read to inspect Second Brain memory, literature sources/entries, project revisions, calculation runs, recent AI job metadata, and domain table counts. "

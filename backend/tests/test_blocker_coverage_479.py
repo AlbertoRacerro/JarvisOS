@@ -811,3 +811,196 @@ def test_ac6_assistant_tools_undo_and_7_tool_cap() -> None:
     _act_call(ws.id, {"op": "retire_blocker", "blocker_id": b2["id"]})
     final_map = client.get(f"/project-knowledge/workspaces/{ws.id}/design-map/blocker-coverage").json()
     assert final_map["blockers"] == []
+
+
+def test_p1_cfd_component_id_path_traversal_blocked() -> None:
+    initialize_storage(seed_default=True)
+    ws_a = create_workspace(WorkspaceCreate(name="WS Alpha", slug="ws-alpha"))
+    ws_b = create_workspace(WorkspaceCreate(name="WS Beta", slug="ws-beta"))
+    client = TestClient(create_app())
+
+    secret_run_id = cfd_run_fixtures.write_run(ws_b.id, "comp-secret", laminar(re=200.0))
+    blocker = client.post(
+        f"/project-knowledge/workspaces/{ws_a.id}/design-map/blockers",
+        json={"title": "Traversal probe", "priority": "fundamental"},
+    ).json()["blocker"]
+    b_id = blocker["id"]
+
+    traversal_comp = f"../../{ws_b.id}/design_cfd_runs/comp-secret"
+    for bad_comp in (traversal_comp, "..", ".", "comp/sub", "comp\\sub", "bad\x00id"):
+        resp = client.post(
+            f"/project-knowledge/workspaces/{ws_a.id}/design-map/blockers/{b_id}/coverage-links",
+            json={
+                "evidence_kind": "cfd_pipe_run",
+                "component_id": bad_comp,
+                "run_id": secret_run_id,
+            },
+        )
+        assert resp.status_code == 422, f"Expected 422 for component_id={bad_comp!r}, got {resp.status_code}"
+
+    # Pre-existing DB row with traversal component_id must resolve to missing_data and never leak ws_b's run
+    link_id = str(uuid4())
+    now = datetime.now(UTC).isoformat()
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO blocker_coverage_links (
+                id, workspace_id, blocker_id, evidence_kind, component_id, draft_id, run_id,
+                validation_case_ref, summary_note, written_by, lifecycle_state, created_at, updated_at
+            ) VALUES (?, ?, ?, 'cfd_pipe_run', ?, NULL, ?, NULL, NULL, 'user', 'live', ?, ?)
+            """,
+            (link_id, ws_a.id, b_id, traversal_comp, secret_run_id, now, now),
+        )
+        conn.commit()
+
+    cov = client.get(f"/project-knowledge/workspaces/{ws_a.id}/design-map/blocker-coverage").json()
+    link = cov["blockers"][0]["coverage_links"][0]
+    assert link["id"] == link_id
+    assert link["resolved"]["reliability"] == "missing_data"
+    assert link["resolved"]["owner_state"] == "missing"
+    assert link["resolved"]["case_manifest_digest"] is None
+
+
+def test_legacy_0044_to_0045_upgrade_preserves_existing_rows() -> None:
+    initialize_database()
+    with open_sqlite_connection() as conn:
+        conn.execute(
+            "INSERT INTO workspaces (id, name, slug, status, created_at, updated_at) "
+            "VALUES ('w-0044', 'Legacy 44', 'legacy-44', 'active', 't0', 't0')"
+        )
+        conn.execute(
+            "INSERT INTO requirements (id, workspace_id, statement, status, created_at, updated_at) "
+            "VALUES ('r-0044', 'w-0044', 'Keep thermal margin', 'active', 't0', 't0')"
+        )
+        conn.execute(
+            "INSERT INTO design_variables (id, workspace_id, name, unit, state, lifecycle_state, created_at, updated_at) "
+            "VALUES ('dv-0044', 'w-0044', 'Loop flow rate', 'm3/h', 'bounded', 'live', 't0', 't0')"
+        )
+        for stmt in (
+            "DROP TABLE blocker_coverage_undo",
+            "DROP TABLE blocker_measurements",
+            "DROP TABLE blocker_coverage_links",
+            "DROP TABLE design_blockers",
+            "DELETE FROM schema_migrations WHERE migration_id = '0045_blocker_coverage_map'",
+        ):
+            conn.execute(stmt)
+        conn.commit()
+
+    info = initialize_database()
+    assert info.schema_current.migration_id == "0045_blocker_coverage_map"
+    with open_sqlite_connection() as conn:
+        tables = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        assert {
+            "design_blockers",
+            "blocker_coverage_links",
+            "blocker_measurements",
+            "blocker_coverage_undo",
+        } <= tables
+        req = conn.execute("SELECT statement FROM requirements WHERE id = 'r-0044'").fetchone()
+        dv = conn.execute("SELECT name, unit, state FROM design_variables WHERE id = 'dv-0044'").fetchone()
+        assert tuple(req) == ("Keep thermal margin",)
+        assert tuple(dv) == ("Loop flow rate", "m3/h", "bounded")
+
+
+def test_undo_create_refuses_user_edited_entity_and_invalidates_update_tokens() -> None:
+    initialize_storage(seed_default=True)
+    ws = create_workspace(WorkspaceCreate(name="Undo Guards", slug="undo-guards"))
+    client = TestClient(create_app())
+
+    # 1. Blocker edited by user after assistant creation -> undo create returns 409
+    b_res = _act_call(ws.id, {"op": "create_blocker", "title": "Assistant blocker"})
+    b_id = b_res["blocker"]["id"]
+    b_undo = b_res["undo_token"]
+    assert client.patch(
+        f"/project-knowledge/workspaces/{ws.id}/design-map/blockers/{b_id}",
+        json={"title": "User refined blocker"},
+    ).status_code == 200
+    b_conflict = client.post(f"/project-knowledge/workspaces/{ws.id}/design-map/blocker-coverage/undo/{b_undo}")
+    assert b_conflict.status_code == 409
+
+    # 2. Measurement edited by user after assistant creation -> undo create returns 409
+    m_res = _act_call(ws.id, {"op": "propose_measurement", "blocker_id": b_id, "sensor_or_channel": "O2 probe"})
+    m_id = m_res["measurement"]["id"]
+    m_undo = m_res["undo_token"]
+    assert client.patch(
+        f"/project-knowledge/workspaces/{ws.id}/design-map/blockers/{b_id}/measurements/{m_id}",
+        json={"duration_note": "User 4 h"},
+    ).status_code == 200
+    m_conflict = client.post(f"/project-knowledge/workspaces/{ws.id}/design-map/blocker-coverage/undo/{m_undo}")
+    assert m_conflict.status_code == 409
+
+    # 3. Undoing assistant measurement create invalidates subsequent update undo tokens so they cannot replay
+    m2_create = _act_call(ws.id, {"op": "propose_measurement", "blocker_id": b_id, "sensor_or_channel": "pH probe"})
+    m2_id = m2_create["measurement"]["id"]
+    m2_create_undo = m2_create["undo_token"]
+    m2_upd = _act_call(
+        ws.id,
+        {"op": "update_measurement", "blocker_id": b_id, "measurement_id": m2_id, "duration_note": "6 h"},
+    )
+    m2_upd_undo = m2_upd["undo_token"]
+
+    assert client.post(
+        f"/project-knowledge/workspaces/{ws.id}/design-map/blocker-coverage/undo/{m2_create_undo}"
+    ).status_code == 200
+    replay = client.post(
+        f"/project-knowledge/workspaces/{ws.id}/design-map/blocker-coverage/undo/{m2_upd_undo}"
+    )
+    assert replay.status_code == 409
+    live_meas_ids = {
+        m["id"]
+        for m in client.get(f"/project-knowledge/workspaces/{ws.id}/design-map/blocker-coverage").json()["blockers"][0]["measurements"]
+    }
+    assert m2_id not in live_meas_ids
+
+
+def test_retired_blocker_and_measurement_update_guards() -> None:
+    initialize_storage(seed_default=True)
+    ws = create_workspace(WorkspaceCreate(name="Retired Guards", slug="retired-guards"))
+    client = TestClient(create_app())
+
+    b_id = client.post(
+        f"/project-knowledge/workspaces/{ws.id}/design-map/blockers",
+        json={"title": "Blocker A"},
+    ).json()["blocker"]["id"]
+    m_id = client.post(
+        f"/project-knowledge/workspaces/{ws.id}/design-map/blockers/{b_id}/measurements",
+        json={"sensor_or_channel": "Flow sensor"},
+    ).json()["measurement"]["id"]
+
+    assert client.delete(
+        f"/project-knowledge/workspaces/{ws.id}/design-map/blockers/{b_id}/measurements/{m_id}"
+    ).status_code == 200
+    assert client.patch(
+        f"/project-knowledge/workspaces/{ws.id}/design-map/blockers/{b_id}/measurements/{m_id}",
+        json={"duration_note": "edit while retired"},
+    ).status_code == 409
+    assert client.patch(
+        f"/project-knowledge/workspaces/{ws.id}/design-map/blockers/{b_id}/measurements/{m_id}",
+        json={"lifecycle_state": "retired"},
+    ).status_code == 409
+    m_restore = client.patch(
+        f"/project-knowledge/workspaces/{ws.id}/design-map/blockers/{b_id}/measurements/{m_id}",
+        json={"lifecycle_state": "live", "duration_note": "restored"},
+    )
+    assert m_restore.status_code == 200
+    assert m_restore.json()["measurement"]["lifecycle_state"] == "live"
+    assert m_restore.json()["measurement"]["duration_note"] == "restored"
+
+    assert client.patch(
+        f"/project-knowledge/workspaces/{ws.id}/design-map/blockers/{b_id}",
+        json={"lifecycle_state": "retired"},
+    ).status_code == 200
+    assert client.patch(
+        f"/project-knowledge/workspaces/{ws.id}/design-map/blockers/{b_id}",
+        json={"title": "edit while retired"},
+    ).status_code == 409
+    b_restore = client.patch(
+        f"/project-knowledge/workspaces/{ws.id}/design-map/blockers/{b_id}",
+        json={"lifecycle_state": "live", "title": "Blocker A restored"},
+    )
+    assert b_restore.status_code == 200
+    assert b_restore.json()["blocker"]["lifecycle_state"] == "live"
+    assert b_restore.json()["blocker"]["title"] == "Blocker A restored"

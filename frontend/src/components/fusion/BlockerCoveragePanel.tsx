@@ -242,6 +242,13 @@ export default function BlockerCoveragePanel({
 
   const handleCreateBlocker = async () => {
     if (!newTitle.trim() || !newTestArticle.trim()) return;
+    const kpiValue = parseOptionalNumber(newKpiValue);
+    const kpiMin = parseOptionalNumber(newKpiMin);
+    const kpiMax = parseOptionalNumber(newKpiMax);
+    if (Number.isNaN(kpiValue) || Number.isNaN(kpiMin) || Number.isNaN(kpiMax)) {
+      setError("Inserire valori numerici validi per le stime KPI.");
+      return;
+    }
     await runMutation(async () => {
       await createDesignBlocker(workspaceId, {
         title: newTitle.trim(),
@@ -252,9 +259,9 @@ export default function BlockerCoveragePanel({
         linked_requirement_id: newReqId || null,
         kpi_category: newKpiCategory,
         kpi_name: newKpiName.trim() || null,
-        kpi_estimate_value: parseOptionalNumber(newKpiValue),
-        kpi_estimate_min: parseOptionalNumber(newKpiMin),
-        kpi_estimate_max: parseOptionalNumber(newKpiMax),
+        kpi_estimate_value: kpiValue,
+        kpi_estimate_min: kpiMin,
+        kpi_estimate_max: kpiMax,
         kpi_estimate_unit: newKpiUnit.trim() || null,
         kpi_estimate_source: newKpiSource.trim() || null,
         residual_doubt_kind: newDoubtKind,
@@ -290,6 +297,13 @@ export default function BlockerCoveragePanel({
 
   const handleSaveBlocker = async (blockerId: string) => {
     if (!editTitle.trim() || !editArticle.trim()) return;
+    const kpiValue = parseOptionalNumber(editKpiValue);
+    const kpiMin = parseOptionalNumber(editKpiMin);
+    const kpiMax = parseOptionalNumber(editKpiMax);
+    if (Number.isNaN(kpiValue) || Number.isNaN(kpiMin) || Number.isNaN(kpiMax)) {
+      setError("Inserire valori numerici validi per le stime KPI.");
+      return;
+    }
     await runMutation(async () => {
       await updateDesignBlocker(workspaceId, blockerId, {
         title: editTitle.trim(),
@@ -300,9 +314,9 @@ export default function BlockerCoveragePanel({
         residual_doubt_note: editDoubtNote.trim() || null,
         kpi_category: editKpiCategory,
         kpi_name: editKpiName.trim() || null,
-        kpi_estimate_value: parseOptionalNumber(editKpiValue),
-        kpi_estimate_min: parseOptionalNumber(editKpiMin),
-        kpi_estimate_max: parseOptionalNumber(editKpiMax),
+        kpi_estimate_value: kpiValue,
+        kpi_estimate_min: kpiMin,
+        kpi_estimate_max: kpiMax,
         kpi_estimate_unit: editKpiUnit.trim() || null,
       });
       setEditingBlockerId(null);

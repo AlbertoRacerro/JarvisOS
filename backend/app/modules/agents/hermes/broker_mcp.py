@@ -723,6 +723,8 @@ _BLOCKER_COVERAGE_ACT_TOOL = {
             "measurement_point": {"type": "string", "maxLength": 200},
             "duration_note": {"type": "string", "maxLength": 300},
             "rationale": {"type": "string", "maxLength": 1000},
+            "discriminating_score": {"type": "number"},
+            "discriminating_job_ids": {"type": "array", "items": {"type": "string", "maxLength": 128}},
         },
         "required": ["grant_id", "op"],
         "additionalProperties": False,
