@@ -1,0 +1,940 @@
+"""Spec 467: workspace-scoped background research jobs with source-verified evidence labels.
+
+Durable JSON persistence under ``data_root / "research_jobs" / workspace_id / <job_id>.json``.
+Every model synthesis call goes through ``run_ai_task`` (creating an ``ai_jobs`` ledger row)
+with existing provider, egress, sensitivity, and budget gates enforced at execution time.
+Evidence basis labels (``full_text``, ``abstract_only``, ``company_claim``) are assigned
+deterministically by code from the retrieval record, never from model assertions.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import sqlite3
+import threading
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+
+from app.core.paths import build_paths
+from app.modules.agents.hermes.paper_pdf_tool import execute_paper_pdf_read
+from app.modules.agents.hermes.paper_search_tool import execute_paper_search
+from app.modules.ai.execution import run_ai_task
+from app.modules.events.service import redact_event_payload
+from app.modules.memory.literature_search import search_literature_sources
+from app.modules.workspaces import service as workspace_service
+
+logger = logging.getLogger(__name__)
+
+JobStatus = Literal["queued", "running", "completed", "failed", "interrupted"]
+EvidenceBasis = Literal["full_text", "abstract_only", "company_claim"]
+RetrievedScope = Literal["full_text", "metadata_abstract", "page"]
+SectionKey = Literal[
+    "state_of_the_art",
+    "energy",
+    "cost",
+    "maturity",
+    "who_has_tried_it",
+    "open_gap",
+    "adjacent_fields",
+]
+
+SECTION_SPECS: tuple[tuple[SectionKey, str], ...] = (
+    ("state_of_the_art", "Stato dell'arte"),
+    ("energy", "Energia"),
+    ("cost", "Costi"),
+    ("maturity", "Maturità tecnologica"),
+    ("who_has_tried_it", "Chi lo ha provato"),
+    ("open_gap", "Gap aperti"),
+    ("adjacent_fields", "Settori adiacenti"),
+)
+
+_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+_PATH_TEXT = re.compile(r"(?:[A-Za-z]:[\\/][^\s'\"]+|\\\\[^\s'\"]+|(?<![A-Za-z0-9._-])/(?:[^\s'\"/]+/)+[^\s'\"]*)")
+_SECRET_KV_RE = re.compile(r"(?i)\b(api[_ -]?key|token|password|secret|bearer|authorization)\s*[:=]\s*\S+")
+_MAX_QUESTION_CHARS = 1200
+_MAX_WORKERS = 2
+_MAX_PUBLIC_PAPERS = 5
+_MAX_PDF_READS = 2
+_MAX_EXCERPT_CHARS = 900
+
+_lock = threading.RLock()
+_executor = ThreadPoolExecutor(max_workers=_MAX_WORKERS, thread_name_prefix="jarvis-research")
+_futures: dict[str, Future[None]] = {}
+
+
+class ResearchJobError(Exception):
+    def __init__(self, code: str, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+
+
+class EvidenceRecord(BaseModel):
+    evidence_id: str
+    source_id: str
+    title: str
+    url: str | None = None
+    locator: str | None = None
+    retrieved_scope: RetrievedScope
+    retrieval_method: str
+    evidence_basis: EvidenceBasis
+    company_name: str | None = None
+    excerpt: str | None = None
+    truncated: bool = False
+    error: str | None = None
+
+
+class BriefItem(BaseModel):
+    statement: str
+    evidence_id: str
+    source_title: str
+    source_ref: str
+    locator: str | None = None
+    retrieved_scope: RetrievedScope
+    retrieval_method: str
+    evidence_basis: EvidenceBasis
+    company_name: str | None = None
+    truncated: bool = False
+    uncertainty: str | None = None
+
+
+class BriefSection(BaseModel):
+    key: SectionKey
+    title: str
+    status: Literal["supported", "unavailable"]
+    summary: str
+    items: list[BriefItem] = Field(default_factory=list)
+
+
+class ResearchBrief(BaseModel):
+    advisory: bool = True
+    advisory_note: str = "Rapporto di ricerca esplorativo: non promosso automaticamente a conoscenza accettata."
+    sections: list[BriefSection]
+    coverage_limits: list[str] = Field(default_factory=list)
+    source_errors: dict[str, str] = Field(default_factory=dict)
+
+
+class ResearchJobNotice(BaseModel):
+    job_id: str
+    workspace_id: str
+    thread_id: str | None = None
+    question: str
+    status: Literal["completed", "failed", "interrupted"]
+    ended_at: str | None = None
+    summary: str
+
+
+class ResearchJobSummary(BaseModel):
+    job_id: str
+    workspace_id: str
+    thread_id: str | None = None
+    question: str
+    status: JobStatus
+    include_public_search: bool = True
+    route_class: str | None = None
+    created_at: str
+    started_at: str | None = None
+    ended_at: str | None = None
+    notice_created_at: str | None = None
+    notice_acknowledged_at: str | None = None
+    acknowledged: bool = False
+    ai_job_id: str | None = None
+    error: str | None = None
+    summary: str
+
+
+class ResearchJobDetail(ResearchJobSummary):
+    evidence_records: list[EvidenceRecord] = Field(default_factory=list)
+    brief: ResearchBrief | None = None
+    source_errors: dict[str, str] = Field(default_factory=dict)
+    coverage_limits: list[str] = Field(default_factory=list)
+
+
+class ResearchJobListResponse(BaseModel):
+    workspace_id: str
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+    unacknowledged_count: int
+    unacknowledged_notices: list[ResearchJobNotice]
+    items: list[ResearchJobSummary]
+
+
+class ResearchJobSubmitRequest(BaseModel):
+    question: str = Field(min_length=3, max_length=_MAX_QUESTION_CHARS)
+    thread_id: str | None = Field(default=None, max_length=128)
+    include_public_search: bool = True
+    route_class: str | None = Field(default=None, max_length=64)
+
+
+class ResearchJobAcknowledgeResponse(BaseModel):
+    workspace_id: str
+    job_id: str
+    acknowledged_at: str
+    already_acknowledged: bool
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _validate_id(value: str, code: str, label: str) -> str:
+    if not isinstance(value, str) or not _ID_RE.fullmatch(value) or value in {".", ".."}:
+        raise ResearchJobError(code, f"{label} was not found.", 404)
+    return value
+
+
+def _scrub(value: Any, limit: int = 400) -> str:
+    if value is None:
+        return ""
+    raw = str(redact_event_payload(str(value)))
+    raw = _SECRET_KV_RE.sub(r"\1=[redacted]", raw)
+    raw = _PATH_TEXT.sub("<path>", raw)
+    clean = " ".join(raw.split())
+    return clean if len(clean) <= limit else clean[: limit - 1] + "…"
+
+
+def _root_dir() -> Path:
+    return build_paths().data_root / "research_jobs"
+
+
+def _workspace_dir(workspace_id: str) -> Path:
+    return _root_dir() / workspace_id
+
+
+def _job_path(workspace_id: str, job_id: str) -> Path:
+    return _workspace_dir(workspace_id) / f"{job_id}.json"
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        with tmp.open("wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _ensure_workspace(workspace_id: str) -> None:
+    _validate_id(workspace_id, "workspace_not_found", "Workspace")
+    try:
+        ws = workspace_service.get_workspace(workspace_id)
+    except sqlite3.OperationalError:
+        ws = None
+    if ws is not None:
+        return
+    if _workspace_dir(workspace_id).is_dir() or (build_paths().workspaces_dir / workspace_id).is_dir():
+        return
+    raise ResearchJobError("workspace_not_found", "Workspace was not found.", 404)
+
+
+def assign_evidence_basis(
+    *,
+    retrieved_scope: RetrievedScope,
+    retrieval_method: str,
+    company_name: str | None = None,
+) -> EvidenceBasis:
+    """Deterministically assign evidence basis from actual retrieval record, never from model claims."""
+    if company_name or retrieval_method in {"company_page", "browser_company_claim", "workspace_vendor_claim"}:
+        return "company_claim"
+    if retrieved_scope == "full_text" and retrieval_method in {
+        "paper_pdf_read",
+        "workspace_literature_entry",
+        "workspace_literature_backing",
+    }:
+        return "full_text"
+    return "abstract_only"
+
+
+def _summary_from_record(rec: dict[str, Any]) -> str:
+    status = str(rec.get("status") or "queued")
+    if status == "queued":
+        return "In coda per la raccolta delle fonti."
+    if status == "running":
+        return "Raccolta fonti e sintesi in corso."
+    if status == "interrupted":
+        return _scrub(rec.get("error") or "Interrotta dal riavvio del backend.", limit=200)
+    if status == "failed":
+        return _scrub(rec.get("error") or "Ricerca non riuscita.", limit=200)
+    evidence = rec.get("evidence_records")
+    count = len(evidence) if isinstance(evidence, list) else 0
+    return f"Completata · {count} fonti verificate"
+
+
+def _to_summary(rec: dict[str, Any]) -> ResearchJobSummary:
+    ack_at = rec.get("notice_acknowledged_at")
+    return ResearchJobSummary(
+        job_id=str(rec["job_id"]),
+        workspace_id=str(rec["workspace_id"]),
+        thread_id=rec.get("thread_id") if isinstance(rec.get("thread_id"), str) else None,
+        question=str(rec.get("question") or ""),
+        status=rec.get("status", "queued"),
+        include_public_search=bool(rec.get("include_public_search", True)),
+        route_class=rec.get("route_class") if isinstance(rec.get("route_class"), str) else None,
+        created_at=str(rec.get("created_at") or ""),
+        started_at=rec.get("started_at") if isinstance(rec.get("started_at"), str) else None,
+        ended_at=rec.get("ended_at") if isinstance(rec.get("ended_at"), str) else None,
+        notice_created_at=rec.get("notice_created_at") if isinstance(rec.get("notice_created_at"), str) else None,
+        notice_acknowledged_at=ack_at if isinstance(ack_at, str) else None,
+        acknowledged=bool(ack_at),
+        ai_job_id=rec.get("ai_job_id") if isinstance(rec.get("ai_job_id"), str) else None,
+        error=rec.get("error") if isinstance(rec.get("error"), str) else None,
+        summary=_summary_from_record(rec),
+    )
+
+
+def _to_detail(rec: dict[str, Any]) -> ResearchJobDetail:
+    base = _to_summary(rec)
+    raw_evidence = rec.get("evidence_records")
+    evidence = [EvidenceRecord.model_validate(item) for item in raw_evidence] if isinstance(raw_evidence, list) else []
+    raw_brief = rec.get("brief")
+    brief = ResearchBrief.model_validate(raw_brief) if isinstance(raw_brief, dict) else None
+    raw_errors = rec.get("source_errors")
+    source_errors = {str(k): str(v) for k, v in raw_errors.items()} if isinstance(raw_errors, dict) else {}
+    raw_limits = rec.get("coverage_limits")
+    coverage_limits = [str(item) for item in raw_limits] if isinstance(raw_limits, list) else []
+    return ResearchJobDetail(
+        **base.model_dump(),
+        evidence_records=evidence,
+        brief=brief,
+        source_errors=source_errors,
+        coverage_limits=coverage_limits,
+    )
+
+
+def _gather_evidence(
+    workspace_id: str,
+    question: str,
+    *,
+    thread_id: str | None,
+    include_public_search: bool,
+    literature_searcher: Callable[[str, str], list[Any]] | None = None,
+    paper_searcher: Callable[..., dict[str, Any]] | None = None,
+    pdf_reader: Callable[..., dict[str, Any]] | None = None,
+) -> tuple[list[EvidenceRecord], dict[str, str], list[str]]:
+    records: list[EvidenceRecord] = []
+    source_errors: dict[str, str] = {}
+    coverage_limits: list[str] = []
+    search_lit = literature_searcher or search_literature_sources
+    search_pub = paper_searcher or execute_paper_search
+    read_pdf = pdf_reader or execute_paper_pdf_read
+
+    # 1. Existing workspace literature (read-only, never promotes/accepts entries)
+    try:
+        lit_sources = search_lit(workspace_id, question)
+    except Exception as exc:  # noqa: BLE001
+        source_errors["workspace_literature"] = _scrub(exc, limit=200)
+        lit_sources = []
+
+    for src in lit_sources[:5]:
+        src_id = str(getattr(src, "id", "") or getattr(src, "source_ref", "lit"))
+        title = _scrub(getattr(src, "title", src_id), limit=200)
+        source_kind = str(getattr(src, "source_kind", "") or "")
+        publisher = getattr(src, "publisher", None)
+        entries = getattr(src, "entries", None) or []
+        is_company = source_kind in {"vendor_datasheet", "company_claim", "manufacturer", "web_company"}
+        company_name = _scrub(publisher, limit=120) if is_company and publisher else None
+        if entries:
+            first = entries[0]
+            locator_parts = [
+                str(getattr(first, "locator_kind", "") or ""),
+                str(getattr(first, "locator_start", "") or ""),
+            ]
+            locator = " ".join(p for p in locator_parts if p).strip() or None
+            statement = _scrub(getattr(first, "statement", "") or getattr(first, "context_text", ""), limit=_MAX_EXCERPT_CHARS)
+            method = "workspace_vendor_claim" if is_company else "workspace_literature_entry"
+            scope: RetrievedScope = "page" if is_company else "full_text"
+            records.append(
+                EvidenceRecord(
+                    evidence_id=f"ev-{len(records) + 1}",
+                    source_id=f"literature_source:{src_id}",
+                    title=title,
+                    url=None,
+                    locator=locator,
+                    retrieved_scope=scope,
+                    retrieval_method=method,
+                    evidence_basis=assign_evidence_basis(
+                        retrieved_scope=scope,
+                        retrieval_method=method,
+                        company_name=company_name,
+                    ),
+                    company_name=company_name,
+                    excerpt=statement or None,
+                    truncated=False,
+                )
+            )
+        else:
+            citation = _scrub(getattr(src, "citation", ""), limit=300)
+            method = "workspace_vendor_claim" if is_company else "workspace_literature_metadata"
+            scope = "page" if is_company else "metadata_abstract"
+            records.append(
+                EvidenceRecord(
+                    evidence_id=f"ev-{len(records) + 1}",
+                    source_id=f"literature_source:{src_id}",
+                    title=title,
+                    url=None,
+                    locator=None,
+                    retrieved_scope=scope,
+                    retrieval_method=method,
+                    evidence_basis=assign_evidence_basis(
+                        retrieved_scope=scope,
+                        retrieval_method=method,
+                        company_name=company_name,
+                    ),
+                    company_name=company_name,
+                    excerpt=citation or None,
+                    truncated=False,
+                )
+            )
+
+    # 2. Bounded public paper search with existing egress/privacy guards
+    if include_public_search:
+        blocked_tokens = [tok for tok in (workspace_id, thread_id) if tok]
+        try:
+            pub = search_pub(question, limit=_MAX_PUBLIC_PAPERS, source="all", blocked_tokens=blocked_tokens)
+        except Exception as exc:  # noqa: BLE001
+            pub = {"error": _scrub(exc, limit=200), "papers": []}
+
+        if pub.get("error"):
+            err_msg = _scrub(pub.get("message") or pub.get("error"), limit=240)
+            source_errors["public_paper_search"] = err_msg
+            coverage_limits.append(f"Ricerca pubblica bloccata o non disponibile: {err_msg}")
+        raw_sub_errors = pub.get("source_errors")
+        if isinstance(raw_sub_errors, dict):
+            for k, v in raw_sub_errors.items():
+                source_errors[f"public:{k}"] = _scrub(v, limit=200)
+
+        pdf_attempts = 0
+        raw_papers = pub.get("papers")
+        papers: list[Any] = raw_papers if isinstance(raw_papers, list) else []
+        for paper in papers[:_MAX_PUBLIC_PAPERS]:
+            if not isinstance(paper, dict):
+                continue
+            title = _scrub(paper.get("title") or "Untitled paper", limit=200)
+            doi = str(paper.get("doi") or "").strip()
+            url = str(paper.get("oa_pdf_url") or paper.get("url") or "").strip() or None
+            source_id = f"doi:{doi}" if doi else (url or f"paper:{len(records) + 1}")
+            abstract = _scrub(paper.get("abstract") or "", limit=_MAX_EXCERPT_CHARS)
+            company_name = _scrub(paper.get("company_name"), limit=120) if paper.get("company_name") else None
+
+            scope = "metadata_abstract"
+            method = "public_paper_search"
+            paper_locator: str | None = None
+            excerpt = abstract or None
+            truncated = False
+            item_error: str | None = None
+
+            if company_name:
+                scope = "page"
+                method = "company_page"
+            elif paper.get("oa_pdf_url") and pdf_attempts < _MAX_PDF_READS:
+                pdf_attempts += 1
+                try:
+                    pdf_res = read_pdf(str(paper["oa_pdf_url"]))
+                except Exception as exc:  # noqa: BLE001
+                    pdf_res = {"error": _scrub(exc, limit=180)}
+                text_body = pdf_res.get("text") if isinstance(pdf_res, dict) else None
+                if isinstance(text_body, str) and text_body.strip() and not pdf_res.get("error"):
+                    scope = "full_text"
+                    method = "paper_pdf_read"
+                    excerpt = _scrub(text_body, limit=_MAX_EXCERPT_CHARS)
+                    truncated = bool(pdf_res.get("truncated")) or len(text_body) > _MAX_EXCERPT_CHARS
+                    pages = pdf_res.get("pages")
+                    paper_locator = f"p. 1–{pages}" if isinstance(pages, int) and pages > 0 else "full_text"
+                elif isinstance(pdf_res, dict) and pdf_res.get("error"):
+                    item_error = _scrub(pdf_res.get("error"), limit=160)
+
+            records.append(
+                EvidenceRecord(
+                    evidence_id=f"ev-{len(records) + 1}",
+                    source_id=source_id,
+                    title=title,
+                    url=url,
+                    locator=paper_locator,
+                    retrieved_scope=scope,
+                    retrieval_method=method,
+                    evidence_basis=assign_evidence_basis(
+                        retrieved_scope=scope,
+                        retrieval_method=method,
+                        company_name=company_name,
+                    ),
+                    company_name=company_name,
+                    excerpt=excerpt,
+                    truncated=truncated,
+                    error=item_error,
+                )
+            )
+
+    if not records:
+        coverage_limits.append("Nessuna fonte verificata recuperata per la domanda; le sezioni restano non supportate.")
+    return records, source_errors, coverage_limits
+
+
+def _parse_model_sections(raw_text: str) -> dict[str, list[dict[str, Any]]]:
+    """Extract optional JSON section proposals from model output; tolerate plain/fake text."""
+    text = raw_text.strip()
+    if not text:
+        return {}
+    if "```" in text:
+        match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
+        if match:
+            text = match.group(1)
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    sections = parsed.get("sections") if isinstance(parsed.get("sections"), dict) else parsed
+    out: dict[str, list[dict[str, Any]]] = {}
+    if isinstance(sections, dict):
+        for key, _title in SECTION_SPECS:
+            val = sections.get(key)
+            if isinstance(val, list):
+                out[key] = [item for item in val if isinstance(item, dict)]
+    return out
+
+
+def _build_brief(
+    question: str,
+    evidence_records: list[EvidenceRecord],
+    model_output_text: str,
+    source_errors: dict[str, str],
+    coverage_limits: list[str],
+) -> ResearchBrief:
+    by_id = {rec.evidence_id: rec for rec in evidence_records}
+    proposed = _parse_model_sections(model_output_text)
+    sections: list[BriefSection] = []
+
+    for key, title in SECTION_SPECS:
+        items: list[BriefItem] = []
+        for raw in proposed.get(key, []):
+            ev_id = str(raw.get("evidence_id") or "")
+            rec = by_id.get(ev_id)
+            if rec is None:
+                continue  # Never accept uncited or invented evidence IDs
+            statement = _scrub(raw.get("statement") or rec.excerpt or rec.title, limit=360)
+            if not statement:
+                continue
+            uncertainty = _scrub(raw.get("uncertainty"), limit=200) if raw.get("uncertainty") else None
+            items.append(
+                BriefItem(
+                    statement=statement,
+                    evidence_id=rec.evidence_id,
+                    source_title=rec.title,
+                    source_ref=rec.url or rec.source_id,
+                    locator=rec.locator,
+                    retrieved_scope=rec.retrieved_scope,
+                    retrieval_method=rec.retrieval_method,
+                    evidence_basis=rec.evidence_basis,
+                    company_name=rec.company_name,
+                    truncated=rec.truncated,
+                    uncertainty=uncertainty,
+                )
+            )
+
+        # Deterministic fallback for state_of_the_art when fake/non-JSON model output was used
+        # and verified evidence exists: ground directly in retrieved records with true basis labels.
+        if not items and key == "state_of_the_art" and evidence_records:
+            for rec in evidence_records[:3]:
+                stmt = _scrub(rec.excerpt or f"Fonte recuperata: {rec.title}", limit=320)
+                items.append(
+                    BriefItem(
+                        statement=stmt,
+                        evidence_id=rec.evidence_id,
+                        source_title=rec.title,
+                        source_ref=rec.url or rec.source_id,
+                        locator=rec.locator,
+                        retrieved_scope=rec.retrieved_scope,
+                        retrieval_method=rec.retrieval_method,
+                        evidence_basis=rec.evidence_basis,
+                        company_name=rec.company_name,
+                        truncated=rec.truncated,
+                        uncertainty="Sintesi da fonte recuperata; verifica tecnica richiesta." if rec.evidence_basis != "full_text" else None,
+                    )
+                )
+
+        if items:
+            sections.append(
+                BriefSection(
+                    key=key,
+                    title=title,
+                    status="supported",
+                    summary=f"{len(items)} elementi collegati a fonti verificate.",
+                    items=items,
+                )
+            )
+        else:
+            sections.append(
+                BriefSection(
+                    key=key,
+                    title=title,
+                    status="unavailable",
+                    summary=f"Nessuna evidenza verificata disponibile per '{title}' rispetto a: {_scrub(question, limit=100)}.",
+                    items=[],
+                )
+            )
+
+    return ResearchBrief(
+        sections=sections,
+        coverage_limits=list(coverage_limits),
+        source_errors=dict(source_errors),
+    )
+
+
+def _execute_job(
+    workspace_id: str,
+    job_id: str,
+    *,
+    literature_searcher: Callable[[str, str], list[Any]] | None = None,
+    paper_searcher: Callable[..., dict[str, Any]] | None = None,
+    pdf_reader: Callable[..., dict[str, Any]] | None = None,
+    ai_runner: Callable[..., Any] | None = None,
+) -> None:
+    path = _job_path(workspace_id, job_id)
+    with _lock:
+        rec = _read_json(path)
+        if rec is None or rec.get("status") != "queued":
+            return
+        # Durably claim running BEFORE any external search or model call
+        rec["status"] = "running"
+        rec["started_at"] = _now()
+        _atomic_write_json(path, rec)
+
+    question = str(rec.get("question") or "")
+    thread_id = rec.get("thread_id") if isinstance(rec.get("thread_id"), str) else None
+    include_public_search = bool(rec.get("include_public_search", True))
+    route_class = rec.get("route_class") if isinstance(rec.get("route_class"), str) else None
+
+    try:
+        evidence_records, source_errors, coverage_limits = _gather_evidence(
+            workspace_id,
+            question,
+            thread_id=thread_id,
+            include_public_search=include_public_search,
+            literature_searcher=literature_searcher,
+            paper_searcher=paper_searcher,
+            pdf_reader=pdf_reader,
+        )
+
+        # Build bounded evidence context for run_ai_task
+        evidence_lines = [
+            f"[{ev.evidence_id}] ({ev.evidence_basis}, {ev.retrieved_scope}) {ev.title}: {ev.excerpt or 'no excerpt'}"
+            for ev in evidence_records
+        ]
+        prompt = (
+            f"Research question: {question}\n"
+            "Produce a JSON object with key 'sections' mapping keys "
+            "state_of_the_art, energy, cost, maturity, who_has_tried_it, open_gap, adjacent_fields "
+            "to lists of {evidence_id, statement, uncertainty}. Cite only provided evidence_id values.\n"
+            + ("\n".join(evidence_lines) if evidence_lines else "No verified sources retrieved.")
+        )
+
+        runner = ai_runner or run_ai_task
+        outcome = runner(
+            user_prompt=prompt,
+            task_kind="research_brief",
+            route_class=route_class,
+            workspace_id=workspace_id,
+            metadata={"research_job_id": job_id, "thread_id": thread_id},
+        )
+        ai_job_id = getattr(outcome, "ledger_id", None) or getattr(outcome, "ai_job_id", None)
+        outcome_status = str(getattr(outcome, "status", "failed"))
+
+        if outcome_status not in {"success", "succeeded"}:
+            decision = getattr(outcome, "decision", None)
+            reason = (
+                getattr(outcome, "egress_reason_code", None)
+                or getattr(decision, "blocked_reason", None)
+                or getattr(outcome, "blocked_reason", None)
+                or getattr(outcome, "error_type", None)
+                or getattr(outcome, "error_message", None)
+                or getattr(decision, "decision_reason", None)
+                or f"AI execution blocked or failed ({outcome_status})"
+            )
+            now = _now()
+            with _lock:
+                cur = _read_json(path) or rec
+                cur["status"] = "failed"
+                cur["ended_at"] = now
+                cur["notice_created_at"] = cur.get("notice_created_at") or now
+                cur["ai_job_id"] = ai_job_id
+                cur["error"] = _scrub(reason, limit=300)
+                cur["evidence_records"] = [ev.model_dump(mode="json") for ev in evidence_records]
+                cur["source_errors"] = source_errors
+                cur["coverage_limits"] = coverage_limits
+                _atomic_write_json(path, cur)
+            return
+
+        resp = getattr(outcome, "response", None)
+        output_text = str(
+            getattr(resp, "text", None)
+            or getattr(resp, "output_text", None)
+            or getattr(resp, "content", None)
+            or getattr(outcome, "output_text", "")
+            or ""
+        )
+        brief = _build_brief(question, evidence_records, output_text, source_errors, coverage_limits)
+        now = _now()
+        with _lock:
+            cur = _read_json(path) or rec
+            cur["status"] = "completed"
+            cur["ended_at"] = now
+            cur["notice_created_at"] = cur.get("notice_created_at") or now
+            cur["ai_job_id"] = ai_job_id
+            cur["error"] = None
+            cur["evidence_records"] = [ev.model_dump(mode="json") for ev in evidence_records]
+            cur["brief"] = brief.model_dump(mode="json")
+            cur["source_errors"] = source_errors
+            cur["coverage_limits"] = coverage_limits
+            _atomic_write_json(path, cur)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Background research job %s failed", job_id)
+        now = _now()
+        with _lock:
+            cur = _read_json(path) or rec
+            cur["status"] = "failed"
+            cur["ended_at"] = now
+            cur["notice_created_at"] = cur.get("notice_created_at") or now
+            cur["error"] = _scrub(exc, limit=300) or "Ricerca in secondo piano fallita."
+            _atomic_write_json(path, cur)
+
+
+def submit_job(
+    workspace_id: str,
+    question: str,
+    *,
+    thread_id: str | None = None,
+    include_public_search: bool = True,
+    route_class: str | None = None,
+    dispatch: bool = True,
+    literature_searcher: Callable[[str, str], list[Any]] | None = None,
+    paper_searcher: Callable[..., dict[str, Any]] | None = None,
+    pdf_reader: Callable[..., dict[str, Any]] | None = None,
+    ai_runner: Callable[..., Any] | None = None,
+) -> ResearchJobDetail:
+    """Explicit user action: persist a queued research job before returning, then dispatch."""
+    _ensure_workspace(workspace_id)
+    cleaned = question.strip()
+    if len(cleaned) < 3 or len(cleaned) > _MAX_QUESTION_CHARS:
+        raise ResearchJobError("invalid_question", "Question must be between 3 and 1200 characters.", 422)
+    if thread_id is not None and thread_id.strip():
+        _validate_id(thread_id.strip(), "invalid_thread", "Thread")
+        thread_id = thread_id.strip()
+    else:
+        thread_id = None
+
+    job_id = f"res-{uuid4().hex[:16]}"
+    now = _now()
+    record: dict[str, Any] = {
+        "version": 1,
+        "job_id": job_id,
+        "workspace_id": workspace_id,
+        "thread_id": thread_id,
+        "question": cleaned,
+        "status": "queued",
+        "include_public_search": bool(include_public_search),
+        "route_class": route_class.strip() if isinstance(route_class, str) and route_class.strip() else None,
+        "created_at": now,
+        "started_at": None,
+        "ended_at": None,
+        "notice_created_at": None,
+        "notice_acknowledged_at": None,
+        "ai_job_id": None,
+        "error": None,
+        "evidence_records": [],
+        "brief": None,
+        "source_errors": {},
+        "coverage_limits": [],
+    }
+    with _lock:
+        _atomic_write_json(_job_path(workspace_id, job_id), record)
+        if dispatch:
+            _futures[job_id] = _executor.submit(
+                _execute_job,
+                workspace_id,
+                job_id,
+                literature_searcher=literature_searcher,
+                paper_searcher=paper_searcher,
+                pdf_reader=pdf_reader,
+                ai_runner=ai_runner,
+            )
+    return _to_detail(record)
+
+
+def wait_for_job(job_id: str, timeout: float = 10.0) -> None:
+    """Wait helper for offline tests."""
+    fut = _futures.get(job_id)
+    if fut is not None:
+        fut.result(timeout=timeout)
+
+
+def list_jobs(
+    workspace_id: str,
+    *,
+    limit: int = 20,
+    offset: int = 0,
+    thread_id: str | None = None,
+) -> ResearchJobListResponse:
+    _ensure_workspace(workspace_id)
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
+    ws_dir = _workspace_dir(workspace_id)
+    records: list[dict[str, Any]] = []
+    if ws_dir.is_dir():
+        for path in ws_dir.glob("*.json"):
+            rec = _read_json(path)
+            if rec is None or rec.get("workspace_id") != workspace_id:
+                continue
+            if thread_id and rec.get("thread_id") != thread_id:
+                continue
+            records.append(rec)
+
+    records.sort(key=lambda r: (str(r.get("created_at") or ""), str(r.get("job_id") or "")), reverse=True)
+    summaries = [_to_summary(r) for r in records]
+    notices: list[ResearchJobNotice] = []
+    for item in summaries:
+        if item.status in {"completed", "failed", "interrupted"} and not item.acknowledged:
+            notices.append(
+                ResearchJobNotice(
+                    job_id=item.job_id,
+                    workspace_id=item.workspace_id,
+                    thread_id=item.thread_id,
+                    question=item.question,
+                    status=item.status,
+                    ended_at=item.ended_at,
+                    summary=item.summary,
+                )
+            )
+    page = summaries[offset : offset + limit]
+    return ResearchJobListResponse(
+        workspace_id=workspace_id,
+        total=len(summaries),
+        limit=limit,
+        offset=offset,
+        has_more=offset + len(page) < len(summaries),
+        unacknowledged_count=len(notices),
+        unacknowledged_notices=notices,
+        items=page,
+    )
+
+
+def get_job(workspace_id: str, job_id: str) -> ResearchJobDetail:
+    _ensure_workspace(workspace_id)
+    _validate_id(job_id, "job_not_found", "Research job")
+    rec = _read_json(_job_path(workspace_id, job_id))
+    if rec is None or rec.get("workspace_id") != workspace_id:
+        raise ResearchJobError("job_not_found", "Research job was not found.", 404)
+    return _to_detail(rec)
+
+
+def acknowledge_notice(workspace_id: str, job_id: str) -> ResearchJobAcknowledgeResponse:
+    _ensure_workspace(workspace_id)
+    _validate_id(job_id, "job_not_found", "Research job")
+    path = _job_path(workspace_id, job_id)
+    with _lock:
+        rec = _read_json(path)
+        if rec is None or rec.get("workspace_id") != workspace_id:
+            raise ResearchJobError("job_not_found", "Research job was not found.", 404)
+        existing_ack = rec.get("notice_acknowledged_at")
+        if isinstance(existing_ack, str) and existing_ack:
+            return ResearchJobAcknowledgeResponse(
+                workspace_id=workspace_id,
+                job_id=job_id,
+                acknowledged_at=existing_ack,
+                already_acknowledged=True,
+            )
+        now = _now()
+        rec["notice_acknowledged_at"] = now
+        if rec.get("status") in {"completed", "failed", "interrupted"} and not rec.get("notice_created_at"):
+            rec["notice_created_at"] = rec.get("ended_at") or now
+        _atomic_write_json(path, rec)
+        return ResearchJobAcknowledgeResponse(
+            workspace_id=workspace_id,
+            job_id=job_id,
+            acknowledged_at=now,
+            already_acknowledged=False,
+        )
+
+
+def recover_interrupted(*, dispatch_queued: bool = True) -> dict[str, int]:
+    """Startup recovery: running -> interrupted (never replayed); untouched queued -> dispatched; terminal notices reconciled."""
+    root = _root_dir()
+    interrupted = 0
+    dispatched = 0
+    reconciled_notices = 0
+    if not root.is_dir():
+        return {"interrupted": 0, "dispatched": 0, "reconciled_notices": 0}
+
+    with _lock:
+        for path in sorted(root.glob("*/*.json")):
+            rec = _read_json(path)
+            if rec is None:
+                continue
+            ws_id = str(rec.get("workspace_id") or "")
+            job_id = str(rec.get("job_id") or "")
+            if not ws_id or not job_id:
+                continue
+            status = str(rec.get("status") or "")
+            if status == "running":
+                now = _now()
+                rec["status"] = "interrupted"
+                rec["ended_at"] = rec.get("ended_at") or now
+                rec["notice_created_at"] = rec.get("notice_created_at") or rec["ended_at"]
+                rec["error"] = (
+                    "Ricerca interrotta dal riavvio del backend; le chiamate esterne incerte "
+                    "non sono state ripetute automaticamente."
+                )
+                _atomic_write_json(path, rec)
+                interrupted += 1
+            elif status in {"completed", "failed", "interrupted"} and not rec.get("notice_created_at"):
+                rec["notice_created_at"] = rec.get("ended_at") or _now()
+                _atomic_write_json(path, rec)
+                reconciled_notices += 1
+            elif status == "queued" and rec.get("started_at") is None and dispatch_queued:
+                _futures[job_id] = _executor.submit(_execute_job, ws_id, job_id)
+                dispatched += 1
+
+    return {
+        "interrupted": interrupted,
+        "dispatched": dispatched,
+        "reconciled_notices": reconciled_notices,
+    }
+
+
+def list_recent_for_activity(limit: int = 50) -> list[dict[str, Any]]:
+    """Bounded recent scan for the global Attività panel (does not limit workspace Ricerche)."""
+    root = _root_dir()
+    if not root.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for path in root.glob("*/*.json"):
+        rec = _read_json(path)
+        if rec is not None and rec.get("job_id") and rec.get("workspace_id"):
+            out.append(rec)
+    out.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    return out[:limit]
