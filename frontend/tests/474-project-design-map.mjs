@@ -30,6 +30,24 @@ assert(surface.includes("mode={basisMode}"), "FinalOperatorReadSurface must pass
 assert(panel.includes("DesignMapView"), "ProjectKnowledgePanel must render DesignMapView");
 assert(panel.includes("updateProjectKnowledgeDraft"), "ProjectKnowledgePanel must append map operations to current draft");
 assert(panel.includes("dangling_couplings"), "ProjectKnowledgePanel must surface dangling couplings in impact details");
+assert(
+  panel.includes("stageOperations = (newOperations: ProjectKnowledgeOperation[]): Promise<boolean>"),
+  "ProjectKnowledgePanel stageOperations must return Promise<boolean>"
+);
+assert(
+  panel.includes("expected_revision_token: nextDraft.revision_token") && panel.includes("operations: priorOperations"),
+  "ProjectKnowledgePanel must roll back or synchronize draft revision token when preview fails"
+);
+assert(
+  mapView.includes("onStageOperations: (operations: ProjectKnowledgeOperation[]) => Promise<boolean>"),
+  "DesignMapView onStageOperations prop must return Promise<boolean>"
+);
+assert(
+  mapView.includes("const ok = await onStageOperations(") &&
+    mapView.includes("if (!ok) return;\n    setVarName") &&
+    mapView.includes("if (!ok) return;\n    setCouplingExplanation"),
+  "DesignMapView must only clear form inputs when onStageOperations succeeds"
+);
 
 // 4. DesignMapView labels: states, horizons (explicit unset), forms, path & per-hop effects
 for (const pattern of [

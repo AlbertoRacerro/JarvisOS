@@ -155,25 +155,29 @@ export default function ProjectKnowledgePanel({ workspaceId, readOnly = false, m
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Revalidation read failed"));
   }, [selectedWorking?.id, workspaceId]);
 
-  const act = async (operation: () => Promise<void>) => {
+  const act = async (operation: () => Promise<boolean | void>): Promise<boolean> => {
     setBusy(true);
     setError(null);
     try {
-      await operation();
+      const result = await operation();
+      return result !== false;
     } catch (cause: unknown) {
       setError(cause instanceof Error ? cause.message : "Project Knowledge transition failed");
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
-  const stageOperations = (newOperations: ProjectKnowledgeOperation[]) => act(async () => {
-    if (!workspaceId || readOnly || !newOperations.length) return;
-    const nextDraft = draft
-      ? await updateProjectKnowledgeDraft(draft.id, {
+  const stageOperations = (newOperations: ProjectKnowledgeOperation[]): Promise<boolean> => act(async () => {
+    if (!workspaceId || readOnly || !newOperations.length) return false;
+    const priorDraft = draft;
+    const priorOperations = priorDraft?.operations ?? [];
+    const nextDraft = priorDraft
+      ? await updateProjectKnowledgeDraft(priorDraft.id, {
           workspace_id: workspaceId,
-          expected_revision_token: draft.revision_token,
-          operations: [...draft.operations, ...newOperations]
+          expected_revision_token: priorDraft.revision_token,
+          operations: [...priorOperations, ...newOperations]
         })
       : await createProjectKnowledgeDraft({
           workspace_id: workspaceId,
@@ -181,13 +185,35 @@ export default function ProjectKnowledgePanel({ workspaceId, readOnly = false, m
           parent_revision_id: selectedParent?.id ?? currentReconciled?.id ?? null,
           operations: newOperations
         });
-    const nextImpact = await previewProjectKnowledgeImpact(workspaceId, nextDraft.id);
-    setDraft(nextDraft);
-    setImpact(nextImpact);
+    try {
+      const nextImpact = await previewProjectKnowledgeImpact(workspaceId, nextDraft.id);
+      setDraft(nextDraft);
+      setImpact(nextImpact);
+      return true;
+    } catch (previewError: unknown) {
+      try {
+        const rolledBack = await updateProjectKnowledgeDraft(nextDraft.id, {
+          workspace_id: workspaceId,
+          expected_revision_token: nextDraft.revision_token,
+          operations: priorOperations
+        });
+        setDraft(rolledBack);
+        if (priorOperations.length > 0) {
+          const restoredImpact = await previewProjectKnowledgeImpact(workspaceId, rolledBack.id).catch(() => null);
+          setImpact(restoredImpact);
+        } else {
+          setImpact(null);
+        }
+      } catch {
+        setDraft(nextDraft);
+        setImpact(null);
+      }
+      throw previewError;
+    }
   });
 
-  const stageRequirement = () => {
-    if (!workspaceId || readOnly || !statement.trim()) return Promise.resolve();
+  const stageRequirement = (): Promise<boolean> => {
+    if (!workspaceId || readOnly || !statement.trim()) return Promise.resolve(false);
     return stageOperations([{
       owner_kind: "requirement",
       operation_kind: "create",
@@ -200,8 +226,8 @@ export default function ProjectKnowledgePanel({ workspaceId, readOnly = false, m
     }]);
   };
 
-  const stageEdit = () => {
-    if (!workspaceId || readOnly || !editing || !editStatement.trim() || !Object.keys(editFields).length || (revisions.length > 0 && !selectedParent)) return Promise.resolve();
+  const stageEdit = (): Promise<boolean> => {
+    if (!workspaceId || readOnly || !editing || !editStatement.trim() || !Object.keys(editFields).length || (revisions.length > 0 && !selectedParent)) return Promise.resolve(false);
     return stageOperations([{ owner_kind: "requirement", operation_kind: "update", owner_id: editing.id, expected_updated_at: editing.updated_at, fields: editFields }]);
   };
 

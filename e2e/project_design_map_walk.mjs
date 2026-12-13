@@ -27,7 +27,7 @@ const backend = join(root, "backend");
 const localVenvPython = join(backend, ".venv/bin/python");
 const python =
   process.env.JARVISOS_PROOF_PYTHON ??
-  (existsSync(localVenvPython) ? localVenvPython : "/home/thera/src/JarvisOS/backend/.venv/bin/python");
+  (existsSync(localVenvPython) ? localVenvPython : "python3");
 const port = Number(process.env.JARVISOS_PROOF_PORT ?? 8474);
 const base = `http://127.0.0.1:${port}`;
 if (!Number.isInteger(port) || port < 1 || port > 65535 || port === 8000) {
@@ -109,8 +109,6 @@ try {
     rationale: "Avoid cell damage",
     status: "active",
     basis_kind: "stable_constraint",
-    horizon: "plant",
-    scope_note: "continuous plant operation",
   });
 
   browser = await chromium.launch({ headless: true });
@@ -143,6 +141,19 @@ try {
   await basis.getByRole("button", { name: "Mappa", exact: true }).click();
   await basis.getByRole("region", { name: "Mappa di progetto" }).waitFor();
   summary.steps.push("Opened Memory -> Project Basis -> Mappa via visible controls");
+
+  await basis
+    .getByLabel("Orizzonte requisito Maintain laminar shear limit", { exact: true })
+    .selectOption("plant");
+  await basis
+    .getByLabel("Nota ambito requisito Maintain laminar shear limit", { exact: true })
+    .fill("continuous plant operation");
+  await basis
+    .locator('[data-map-requirement-id]')
+    .filter({ hasText: "Maintain laminar shear limit" })
+    .getByRole("button", { name: "Aggiorna orizzonte", exact: true })
+    .click();
+  await basis.getByText("Impact complete", { exact: true }).waitFor();
 
   const newVar = basis.getByRole("region", { name: "Nuova variabile" });
   await newVar.getByLabel("Nome variabile", { exact: true }).fill("Diametro tubo");

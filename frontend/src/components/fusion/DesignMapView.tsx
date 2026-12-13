@@ -20,7 +20,7 @@ type Props = Readonly<{
   busy?: boolean;
   reloadNonce?: number;
   draftOperations: ProjectKnowledgeOperation[];
-  onStageOperations: (operations: ProjectKnowledgeOperation[]) => Promise<void> | void;
+  onStageOperations: (operations: ProjectKnowledgeOperation[]) => Promise<boolean>;
 }>;
 
 const HORIZON_OPTIONS: readonly HorizonKind[] = ["prototype", "pilot", "plant", "long_term"];
@@ -235,13 +235,14 @@ export default function DesignMapView({
     if (varState === "decided" && varDecisionId) fields.decision_id = varDecisionId;
     if (varNotes.trim()) fields.notes = varNotes.trim();
 
-    await onStageOperations([
+    const ok = await onStageOperations([
       {
         owner_kind: "design_variable",
         operation_kind: "create",
         fields,
       },
     ]);
+    if (!ok) return;
     setVarName("");
     setVarUnit("");
     setVarMin("");
@@ -262,13 +263,14 @@ export default function DesignMapView({
     };
     if (couplingSourceRef.trim()) fields.source_ref = couplingSourceRef.trim();
 
-    await onStageOperations([
+    const ok = await onStageOperations([
       {
         owner_kind: "design_coupling",
         operation_kind: "create",
         fields,
       },
     ]);
+    if (!ok) return;
     setCouplingExplanation("");
     setCouplingSourceRef("");
   };

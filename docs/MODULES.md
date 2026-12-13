@@ -135,7 +135,7 @@ Each item is declared in its module's `[backend_only]` table; the reason is the 
 | `backend/app/api` | live | System routes: health check, system info and storage initialization. | `/health`, `/system/info`, `/system/initialize` | 400 |
 | `backend/app/core` | live | Configuration, data-root paths, the SQLite database with additive schema (one `*_schema.py` per owner), the project-pack loader, the optional private vault overlay, bootstrap, errors and static serving of the built frontend. | `database.py`, `schema.py`, `packs.py`, `paths.py`, `config.py`, `theme_loader.py`, `appearance_profiles.py` | 5800 |
 | `backend/app/schemas` | backlog-candidate | One shared dataclass (ServiceStatus) with no consumer in the app; delete it or give it a purpose. | `common.py` | <100 |
-| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 186400 |
+| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 186600 |
 | `configs` | live | Declarative configuration: AI provider catalog, cloud escalation and egress policy, architecture-enforcement rules, BLUECAD tool registry, relay gateway. | `ai_providers.yaml`, `ai_egress_policy.json`, `architecture_enforcement.json` | <100 |
 | `e2e` | in-development | End-to-end browser walks (Playwright) over the built frontend; the required check for UI-changing PRs. Seed suite, to be developed (shared runner, CI, generated app path map). | `README.md`, `design_discovery_walk.mjs`, `case_walk.mjs` | 15800 |
 | `eval` | in-development | Local-model re-evaluation: classification and intake quality, latency, llama.cpp qualification and the second-brain retrieval benchmark. Everything here is marked to improve. | `local/README.md`, `local/llamacpp_qualification.py` | 1000 |
@@ -152,7 +152,7 @@ Each item is declared in its module's `[backend_only]` table; the reason is the 
 | `frontend/src/components/engineering` | live | Engineering properties panel, Jarvis engineering actions and previous-run loading. | `EngineeringProperties.tsx` | 1100 |
 | `frontend/src/components/engineering-data` | live | State logic for the Engineering Data page. | `engineeringDataState.ts` | 100 |
 | `frontend/src/components/environment` | live | Environment profile UI: site form, import wizard, generators, profile chart and table, provenance. | `ImportWizard.tsx`, `ProfileList.tsx` | 1200 |
-| `frontend/src/components/fusion` | live | Operator surfaces shared across workspaces: workspace header, settings surface, project archive, knowledge and search panels. | `FinalWorkspaceHeader.tsx`, `FinalSettingsSurface.tsx` | 2200 |
+| `frontend/src/components/fusion` | live | Operator surfaces shared across workspaces: workspace header, settings surface, project archive, knowledge and search panels. | `FinalWorkspaceHeader.tsx`, `FinalSettingsSurface.tsx` | 2300 |
 | `frontend/src/components/process` | live | Process workspace panels: PBR model picker, inspector and results, biology model library, reactor kinetics, dynamic runs and proposals. | `PbrInspector.tsx`, `ReactorKinetics.tsx`, `BiologyModelLibrary.tsx` | 4500 |
 | `frontend/src/components/review` | live | State logic for the Review stage. | `reviewState.ts` | 200 |
 | `frontend/src/components/runs` | live | State logic for the Runs workbench. | `state.ts` | <100 |

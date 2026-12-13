@@ -1173,3 +1173,143 @@ def test_ac10_legacy_pre_474_database_upgrades_with_prior_rows_intact(monkeypatc
         assert tuple(dec) == ("Old Dec", None, None)
         assert conn.execute("SELECT COUNT(*) FROM design_variables").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM design_couplings").fetchone()[0] == 0
+
+
+def test_direct_modeling_routes_reject_horizon_and_scope_note_bypass() -> None:
+    initialize_storage(seed_default=True)
+    client = TestClient(create_app())
+
+    base_req_resp = client.post(
+        "/workspaces/main/requirements",
+        json={"statement": "Direct base req", "status": "active"},
+    )
+    assert base_req_resp.status_code == 201
+    base_req = base_req_resp.json()
+
+    base_dec_resp = client.post(
+        "/workspaces/main/decisions",
+        json={"title": "Direct base dec", "decision_text": "Use baseline"},
+    )
+    assert base_dec_resp.status_code == 201
+    base_dec = base_dec_resp.json()
+
+    expected_detail = "horizon and scope_note must be written through a Project Knowledge draft and approval."
+
+    for field, value in (("horizon", "plant"), ("scope_note", "plant scope")):
+        req_create = client.post(
+            "/workspaces/main/requirements",
+            json={"statement": f"Bypass {field}", "status": "active", field: value},
+        )
+        assert req_create.status_code == 400
+        assert req_create.json()["detail"] == expected_detail
+
+        req_patch = client.patch(
+            f"/requirements/{base_req['id']}",
+            json={
+                "workspace_id": "main",
+                "expected_updated_at": base_req["updated_at"],
+                field: value,
+            },
+        )
+        assert req_patch.status_code == 400
+        assert req_patch.json()["detail"] == expected_detail
+
+        dec_create = client.post(
+            "/workspaces/main/decisions",
+            json={"title": f"Bypass {field}", "decision_text": "Skip approval", field: value},
+        )
+        assert dec_create.status_code == 400
+        assert dec_create.json()["detail"] == expected_detail
+
+    # Explicit null clear on PATCH is also rejected outside Project Knowledge approval.
+    req_patch_null = client.patch(
+        f"/requirements/{base_req['id']}",
+        json={
+            "workspace_id": "main",
+            "expected_updated_at": base_req["updated_at"],
+            "horizon": None,
+        },
+    )
+    assert req_patch_null.status_code == 400
+    assert req_patch_null.json()["detail"] == expected_detail
+
+    # Confirm nothing bypassed into canonical rows.
+    reqs_after = {r.id: r for r in list_requirements("main")}
+    decs_after = {d.id: d for d in list_decisions("main")}
+    assert reqs_after[base_req["id"]].horizon is None
+    assert reqs_after[base_req["id"]].scope_note is None
+    assert decs_after[base_dec["id"]].horizon is None
+    assert decs_after[base_dec["id"]].scope_note is None
+    assert len(reqs_after) == 1
+    assert len(decs_after) == 1
+
+    # Project Knowledge draft -> preview -> approve -> reconcile persists horizon and scope_note.
+    draft_resp = client.post(
+        "/project-knowledge/drafts",
+        json={
+            "workspace_id": "main",
+            "parent_kind": "reconciled",
+            "parent_revision_id": None,
+            "operations": [
+                {
+                    "owner_kind": "requirement",
+                    "operation_kind": "update",
+                    "owner_id": base_req["id"],
+                    "expected_updated_at": base_req["updated_at"],
+                    "fields": {"horizon": "plant", "scope_note": "continuous plant"},
+                },
+                {
+                    "owner_kind": "decision",
+                    "operation_kind": "update",
+                    "owner_id": base_dec["id"],
+                    "expected_updated_at": base_dec["updated_at"],
+                    "fields": {"horizon": "pilot", "scope_note": "pilot run"},
+                },
+            ],
+        },
+    )
+    assert draft_resp.status_code == 201
+    draft = draft_resp.json()
+
+    preview_resp = client.get(f"/project-knowledge/workspaces/main/drafts/{draft['id']}/impact")
+    assert preview_resp.status_code == 200
+    preview = preview_resp.json()
+    assert preview["complete"] is True
+
+    approve_resp = client.post(
+        "/project-knowledge/approvals",
+        json={
+            "workspace_id": "main",
+            "approval_request_key": "pk-horizon-approve",
+            "draft_id": draft["id"],
+            "expected_draft_revision_token": draft["revision_token"],
+            "expected_preview_digest": preview["digest"],
+            "origin": "operator",
+        },
+    )
+    assert approve_resp.status_code == 200
+    working_rev_id = approve_resp.json()["working_revision_id"]
+    assert working_rev_id
+
+    rev_resp = client.get(f"/project-knowledge/workspaces/main/revisions/{working_rev_id}")
+    reval_resp = client.get(f"/project-knowledge/workspaces/main/revisions/{working_rev_id}/revalidation")
+    reconcile_resp = client.post(
+        "/project-knowledge/reconcile",
+        json={
+            "workspace_id": "main",
+            "idempotency_key": "pk-horizon-reconcile",
+            "working_revision_id": working_rev_id,
+            "expected_target_snapshot_id": None,
+            "expected_target_digest": rev_resp.json()["projected_state_digest"],
+            "expected_selected_validation_set_digest": reval_resp.json()["selected_validation_set_digest"],
+        },
+    )
+    assert reconcile_resp.status_code == 200
+    assert reconcile_resp.json()["state"] == "success"
+
+    reqs_final = {r.id: r for r in list_requirements("main")}
+    decs_final = {d.id: d for d in list_decisions("main")}
+    assert reqs_final[base_req["id"]].horizon == "plant"
+    assert reqs_final[base_req["id"]].scope_note == "continuous plant"
+    assert decs_final[base_dec["id"]].horizon == "pilot"
+    assert decs_final[base_dec["id"]].scope_note == "pilot run"
