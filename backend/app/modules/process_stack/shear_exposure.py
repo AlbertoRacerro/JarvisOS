@@ -232,12 +232,12 @@ def resolve_coupled_culture_volume(
         and any(objects[uid].get("type") in {"PhotobioreactorT1", "HoldupTank"} for uid in group)
     ]
     if len(cyclic_culture_sccs) > 1:
-        containing = [group for group in cyclic_culture_sccs if unit["id"] in group]
-        if len(containing) != 1:
+        containing_sccs = [group for group in cyclic_culture_sccs if unit["id"] in group]
+        if len(containing_sccs) != 1:
             return None, None
         target_units = [
             objects[uid]
-            for uid in sorted(containing[0])
+            for uid in sorted(containing_sccs[0])
             if objects[uid].get("type") in {"PhotobioreactorT1", "HoldupTank"}
         ]
     else:
@@ -352,6 +352,33 @@ def _screening_validity_error(opts: dict[str, Any]) -> str | None:
     return None
 
 
+def _cfd_pipe_geometry_error(opts: dict[str, Any]) -> str | None:
+    if opts["source_kind"] != "cfd_pipe_run":
+        return None
+    geometry_family = opts["geometry_family"]
+    has_inserts = opts["has_inserts"]
+    if has_inserts or geometry_family != "smooth_circular_pipe":
+        return (
+            f"cfd_pipe_run (bluecad/cfd_pipe) only models developed smooth circular pipes without inserts "
+            f"(got geometry_family={geometry_family!r}, has_inserts={has_inserts}); "
+            "complex or insert-bearing geometries require a matching cfd_summary (Spec 477)."
+        )
+    return None
+
+
+def _cfd_summary_geometry_error(opts: dict[str, Any], summary_record: dict[str, Any]) -> str | None:
+    summary_kind = summary_record.get("summary_kind")
+    geometry_family = opts["geometry_family"]
+    has_inserts = opts["has_inserts"]
+    if summary_kind == "mrf_impeller" and (has_inserts or geometry_family != "bare_centrifugal_impeller"):
+        return (
+            f"cfd_summary summary_kind='mrf_impeller' models a bare centrifugal impeller without inserts "
+            f"(got geometry_family={geometry_family!r}, has_inserts={has_inserts}); "
+            "select a matching geometry_family or use field_summary / trajectory_exposure."
+        )
+    return None
+
+
 def document_validation_findings(document: dict[str, Any], workspace_id: str | None = None) -> list[dict[str, Any]]:
     """Instant non-blocking pre-run findings for ShearExposure units in a draft."""
     del workspace_id
@@ -364,6 +391,7 @@ def document_validation_findings(document: dict[str, Any], workspace_id: str | N
     for unit in units:
         opts = _options(unit)
         msg = _screening_validity_error(opts)
+        cfd_geom_msg = _cfd_pipe_geometry_error(opts)
         if msg:
             findings.append({
                 "severity": "warning",
@@ -371,6 +399,15 @@ def document_validation_findings(document: dict[str, Any], workspace_id: str | N
                 "object": unit["tag"],
                 "field": "has_inserts" if opts["has_inserts"] else "geometry_family",
                 "message": msg,
+                "source": "jarvis",
+            })
+        elif cfd_geom_msg:
+            findings.append({
+                "severity": "warning",
+                "code": "SHEAR_CFD_GEOMETRY_MISMATCH",
+                "object": unit["tag"],
+                "field": "has_inserts" if opts["has_inserts"] else "geometry_family",
+                "message": cfd_geom_msg,
                 "source": "jarvis",
             })
         elif opts["source_kind"] == "cfd_pipe_run" and (not opts["cfd_component_id"] or not opts["cfd_run_id"]):
@@ -494,13 +531,16 @@ def _evaluate_cfd_pipe_run_record(
     if quality_label == "usable_with_warnings":
         caveats.append("SHEAR_CFD_COVERAGE_WARNING: CFD run quality is usable_with_warnings.")
 
-    contract = run_record.get("contract") if isinstance(run_record.get("contract"), dict) else {}
+    raw_contract = run_record.get("contract")
+    contract: dict[str, Any] = raw_contract if isinstance(raw_contract, dict) else {}
     if contract:
-        inlet = contract.get("inlet") if isinstance(contract.get("inlet"), dict) else {}
+        raw_inlet = contract.get("inlet")
+        inlet: dict[str, Any] = raw_inlet if isinstance(raw_inlet, dict) else {}
         c_flow = _num(inlet.get("flow_rate_m3_s"))
         if c_flow is None:
             vel = _num(inlet.get("mean_velocity_m_s"))
-            dom = contract.get("domain") if isinstance(contract.get("domain"), dict) else {}
+            raw_dom = contract.get("domain")
+            dom: dict[str, Any] = raw_dom if isinstance(raw_dom, dict) else {}
             diam = _num(dom.get("inner_diameter_m"))
             if vel is not None and diam is not None and diam > 0:
                 c_flow = vel * math.pi * (diam**2) / 4.0
@@ -509,7 +549,8 @@ def _evaluate_cfd_pipe_run_record(
                 f"SHEAR_CFD_OPERATING_POINT_MISMATCH: Process flow {q_m3_s:.4g} m3/s differs from CFD contract "
                 f"{c_flow:.4g} m3/s by >10%."
             )
-        c_fluid = contract.get("fluid") if isinstance(contract.get("fluid"), dict) else {}
+        raw_fluid = contract.get("fluid")
+        c_fluid: dict[str, Any] = raw_fluid if isinstance(raw_fluid, dict) else {}
         c_rho = _num(c_fluid.get("density_kg_m3"))
         if c_rho is not None and c_rho > 0 and rho is not None and abs(rho - c_rho) / c_rho > 0.10:
             caveats.append(
@@ -596,11 +637,25 @@ def _evaluate_core(
             caveats=caveats,
         )
 
+    cfd_pipe_geom_error = _cfd_pipe_geometry_error(opts)
+    if cfd_pipe_geom_error is not None:
+        return _empty_result(
+            unit, opts,
+            status="refused",
+            ui_tone="danger",
+            refusal_code="SHEAR_CFD_GEOMETRY_MISMATCH",
+            message=cfd_pipe_geom_error,
+            settings_snapshot=settings_snapshot,
+            caveats=caveats,
+        )
+
     source_kind = opts["source_kind"]
     shear_stress_pa: float | None = None
     shear_stress_max_pa: float | None = None
     dissipation_p95_m2_s3: float | None = None
     reynolds: float | None = None
+    shear_quantity_kind = "wall_shear_stress"
+    wall_shear_observed: float | list[float] | None = None
     provenance: dict[str, Any] = {"source": source_kind}
     q_m3_h = q_m3_s * 3600.0 if q_m3_s is not None else None
 
@@ -651,7 +706,9 @@ def _evaluate_core(
         shear_stress_max_pa = extracted["shear_stress_max_pa"]
         dissipation_p95_m2_s3 = extracted["dissipation_p95_m2_s3"]
         reynolds = extracted["reynolds"]
-        provenance = extracted["provenance"]
+        shear_quantity_kind = "wall_shear_stress"
+        wall_shear_observed = shear_stress_pa
+        provenance = {**extracted["provenance"], "shear_quantity_kind": shear_quantity_kind}
 
     elif source_kind == "cfd_summary":
         cid, sid = opts["cfd_component_id"], opts["cfd_summary_id"]
@@ -689,14 +746,40 @@ def _evaluate_core(
                 settings_snapshot=settings_snapshot,
                 caveats=caveats,
             )
+        summary_geom_err = _cfd_summary_geometry_error(opts, cfd_summary_record)
+        if summary_geom_err is not None:
+            return _empty_result(
+                unit, opts,
+                status="refused",
+                ui_tone="danger",
+                refusal_code="SHEAR_CFD_GEOMETRY_MISMATCH",
+                message=summary_geom_err,
+                settings_snapshot=settings_snapshot,
+                caveats=caveats,
+            )
         if cfd_summary_record.get("coverage_verdict") == "usable_with_warnings":
             caveats.append("SHEAR_CFD_COVERAGE_WARNING: CFD summary coverage_verdict is usable_with_warnings.")
         shear_stress_pa = float(cfd_summary_record["representative_shear_pa"])
+        wall_shear_mean = _num(cfd_summary_record.get("wall_shear_mean_pa"))
         shear_stress_max_pa = _num(cfd_summary_record.get("wall_shear_max_pa"))
         dissipation_p95_m2_s3 = _num(cfd_summary_record.get("dissipation_p95_m2_s3"))
+        summary_kind = str(cfd_summary_record.get("summary_kind") or "")
+        wall_values = [val for val in (wall_shear_mean, shear_stress_max_pa) if val is not None]
+        if wall_values:
+            shear_quantity_kind = "wall_shear_stress"
+            wall_shear_observed = wall_values
+        else:
+            wall_shear_observed = None
+            if summary_kind == "mrf_impeller":
+                shear_quantity_kind = "impeller_tip_shear"
+            elif summary_kind == "trajectory_exposure":
+                shear_quantity_kind = "trajectory_passage_shear"
+            else:
+                shear_quantity_kind = "field_representative_shear"
         provenance = {
             "source": "cfd_summary",
-            "summary_kind": cfd_summary_record.get("summary_kind"),
+            "summary_kind": summary_kind,
+            "shear_quantity_kind": shear_quantity_kind,
             "component_id": cfd_summary_record.get("component_id"),
             "run_id": cfd_summary_record.get("run_id"),
             "geometry_digest": cfd_summary_record.get("geometry_digest"),
@@ -752,8 +835,11 @@ def _evaluate_core(
             )
         shear_stress_pa = pipe.wall_shear_s04_pa
         reynolds = pipe.reynolds
+        shear_quantity_kind = "wall_shear_stress"
+        wall_shear_observed = shear_stress_pa
         provenance = {
             "source": "screening_smooth_pipe",
+            "shear_quantity_kind": shear_quantity_kind,
             "correlation": "Blasius S04 (Michels et al. 2016)",
             "velocity_m_s": pipe.velocity_m_s,
             "straight_pressure_drop_s04_pa": pipe.straight_pressure_drop_s04_pa,
@@ -816,8 +902,11 @@ def _evaluate_core(
                 )
             shear_stress_pa = op.impeller_tip_shear_pa
             reynolds = op.impeller_reynolds
+            shear_quantity_kind = "impeller_tip_shear"
+            wall_shear_observed = None
             provenance = {
                 "source": "screening_bare_impeller",
+                "shear_quantity_kind": shear_quantity_kind,
                 "correlation": "Wichterle-Chisti + ARBO affinity operating point",
                 "pump_catalog_rpm": catalog_rpm_key,
                 "solved_rpm": op.rpm,
@@ -866,8 +955,11 @@ def _evaluate_core(
                 )
             shear_stress_pa = imp.tip_shear_pa
             reynolds = imp.reynolds_local
+            shear_quantity_kind = "impeller_tip_shear"
+            wall_shear_observed = None
             provenance = {
                 "source": "screening_bare_impeller",
+                "shear_quantity_kind": shear_quantity_kind,
                 "correlation": "Wichterle-Chisti (1996) / Chisti (2010)",
                 "rpm": imp.rpm,
                 "n_rev_s": imp.n_rev_s,
@@ -922,14 +1014,32 @@ def _evaluate_core(
             "parameter_set_digest": pset.get("digest"),
         }
 
-    limit_check = evaluate_quantity_limit(
-        "wall_shear_stress",
-        wall_limit,
-        shear_stress_pa,
-        scope="organism_card",
-        object_id=unit["id"],
-        object_tag=unit["tag"],
-    )
+    if wall_shear_observed is not None:
+        limit_check = evaluate_quantity_limit(
+            "wall_shear_stress",
+            wall_limit,
+            wall_shear_observed,
+            scope="organism_card",
+            object_id=unit["id"],
+            object_tag=unit["tag"],
+        )
+    else:
+        non_wall_reason = (
+            "Source measures impeller tip shear, not wall_shear_stress; wall_shear_stress limit not evaluated"
+            if shear_quantity_kind == "impeller_tip_shear"
+            else "Source measures trajectory passage shear, not wall_shear_stress; wall_shear_stress limit not evaluated"
+            if shear_quantity_kind == "trajectory_passage_shear"
+            else "Source does not report wall_shear_stress; wall_shear_stress limit not evaluated"
+        )
+        limit_check = evaluate_quantity_limit(
+            "wall_shear_stress",
+            wall_limit,
+            None,
+            scope="organism_card",
+            object_id=unit["id"],
+            object_tag=unit["tag"],
+            reason=non_wall_reason,
+        )
 
     missing_fields: list[str] = []
     if shear_pin is None:
@@ -946,6 +1056,20 @@ def _evaluate_core(
         missing_fields.append("exposure_hours")
 
     if missing_fields:
+        if limit_check["verdict"] == "within":
+            limit_check = evaluate_quantity_limit(
+                "wall_shear_stress",
+                wall_limit,
+                None,
+                scope="organism_card",
+                object_id=unit["id"],
+                object_tag=unit["tag"],
+                reason=(
+                    "Pass verdict withheld while required shear damage data is missing ("
+                    + ", ".join(missing_fields)
+                    + ")"
+                ),
+            )
         return {
             **_empty_result(
                 unit, opts,
@@ -1269,16 +1393,23 @@ def build_dynamic_pin(
         cfd_summary_error_code,
     ) = _resolve_shear_pin_and_cfd(unit, document, workspace_id)
 
+    duration_s = max(0.0, float(end_epoch) - float(start_epoch))
+    topology_flow_m3_s = _num((topology.get("flows") or {}).get(inlet_stream_id)) if inlet_stream_id else None
+
     return {
         "unit": unit,
         "inlet_stream_id": inlet_stream_id,
+        "topology_flow_m3_s": topology_flow_m3_s,
+        "duration_s": duration_s,
+        "start_epoch": float(start_epoch),
+        "end_epoch": float(end_epoch),
         "rho": rho,
         "rho_source": rho_source,
         "eta": eta,
         "eta_source": eta_source,
         "culture_volume_m3": culture_volume_m3,
         "volume_source": volume_source,
-        "exposure_hours": max(0.0, (end_epoch - start_epoch) / 3600.0),
+        "exposure_hours": duration_s / 3600.0,
         "exposure_source": "scenario",
         "shear_pin": shear_pin,
         "pin_error_code": pin_error_code,
@@ -1303,15 +1434,17 @@ def evaluate_pinned_dynamic(
     topology_flows: dict[str, float] | None,
     duration_s: float,
 ) -> dict[str, Any]:
-    """Evaluate a ShearExposure unit strictly from pinned manifest + input/flow_log data."""
+    """Evaluate a ShearExposure unit strictly from pinned manifest data (legacy input fallback only)."""
     unit = pin["unit"]
     opts = _options(unit)
     inlet_stream_id = pin.get("inlet_stream_id")
+    pinned_duration = _num(pin.get("duration_s"))
+    effective_duration_s = pinned_duration if pinned_duration is not None and pinned_duration >= 0 else duration_s
     exposure_hours = _num(pin.get("exposure_hours"))
     if exposure_hours is None:
-        exposure_hours = max(0.0, duration_s / 3600.0)
+        exposure_hours = max(0.0, effective_duration_s / 3600.0)
 
-    # Compute time-averaged Q over flow_log intervals if flow_log is available, else initial topology flows.
+    # Compute time-averaged Q over flow_log intervals if flow_log is available, else pinned manifest flow.
     q_m3_s: float | None = None
     q_source: str | None = None
     if inlet_stream_id and flow_log:
@@ -1324,7 +1457,11 @@ def evaluate_pinned_dynamic(
             total_vol = 0.0
             for idx, entry in enumerate(entries):
                 t0 = float(entry.get("time_s", 0.0))
-                t1 = float(entries[idx + 1].get("time_s", duration_s)) if idx + 1 < len(entries) else duration_s
+                t1 = (
+                    float(entries[idx + 1].get("time_s", effective_duration_s))
+                    if idx + 1 < len(entries)
+                    else effective_duration_s
+                )
                 dt = max(0.0, t1 - t0)
                 q_val = _num(entry["flows"].get(inlet_stream_id))
                 if q_val is not None and dt > 0:
@@ -1337,7 +1474,11 @@ def evaluate_pinned_dynamic(
                 q_m3_s = _num(entries[-1]["flows"].get(inlet_stream_id))
                 if q_m3_s is not None:
                     q_source = "flow_log"
-    if q_m3_s is None and inlet_stream_id and topology_flows:
+    if q_m3_s is None and "topology_flow_m3_s" in pin:
+        q_m3_s = _num(pin.get("topology_flow_m3_s"))
+        if q_m3_s is not None:
+            q_source = "manifest_topology"
+    elif q_m3_s is None and inlet_stream_id and topology_flows:
         q_m3_s = _num(topology_flows.get(inlet_stream_id))
         if q_m3_s is not None:
             q_source = "topology_flows"

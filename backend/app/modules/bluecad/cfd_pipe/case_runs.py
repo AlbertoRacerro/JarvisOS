@@ -519,7 +519,8 @@ def list_workspace_pipe_runs(workspace_id: str) -> list[dict[str, Any]]:
         if record.get("kind", "pipe") != "pipe":
             continue
         quality = _quality(workspace_id, component_id, record)
-        measurement = record.get("measurement") if isinstance(record.get("measurement"), dict) else {}
+        raw_measurement = record.get("measurement")
+        measurement: dict[str, Any] = raw_measurement if isinstance(raw_measurement, dict) else {}
         rows.append({
             "component_id": component_id,
             "run_id": run_id,

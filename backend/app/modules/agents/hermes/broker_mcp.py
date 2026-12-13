@@ -93,7 +93,7 @@ _REPO_READ_TOOL = {
 }
 _KNOWLEDGE_READ_TOOL = {
     "name": "jarvis_knowledge_read",
-    "description": "Read facts.",
+    "description": "Read facts. Prefer bench_run/paper_search or dated_research_summary.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -207,7 +207,7 @@ _REACTION = {"type": "object", "properties": {
     "additionalProperties": False}
 _PROCESS_READ_TOOL = {
     "name": "jarvis_process_read",
-    "description": "Read Process draft and results.",
+    "description": "Read the current Process flowsheet draft and results.",
     "inputSchema": {
         "type": "object", "properties": {
             "grant_id": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -216,7 +216,7 @@ _PROCESS_READ_TOOL = {
 }
 _PROCESS_ACT_TOOL = {
     "name": "jarvis_process_act",
-    "description": "Propose Process edits. Use exact tags and base_revision from jarvis_process_read; reactor reactions need confirmation.",
+    "description": "Propose typed Process edits. Use exact tags and base_revision from jarvis_process_read; reactor reactions need confirmation.",
     "inputSchema": {"type": "object", "properties": {
         "grant_id": {"type": "string", "maxLength": 128},
         "base_revision": {"type": "string", "maxLength": 64},
@@ -554,7 +554,7 @@ _TURN_PLAN_FINDING = {
 }
 _TURN_PLAN_TOOL = {
     "name": "jarvis_turn_plan",
-    "description": "Save plans and findings. Prefer bench_run for calculations and knowledge_read for facts.",
+    "description": "Save multi-step plans and sourced findings. Prefer bench_run for calculations and knowledge_read for facts.",
     "inputSchema": {
         "type": "object",
         "properties": {

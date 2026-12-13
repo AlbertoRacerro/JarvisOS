@@ -43,6 +43,8 @@ for (const pattern of [
   "screening_bare_impeller",
   "set_unit_model",
   "shear-insert-refusal",
+  "shear-cfd-geometry-mismatch-banner",
+  "SHEAR_CFD_GEOMETRY_MISMATCH",
   "setting_sources",
   "CFD",
 ]) {
@@ -57,6 +59,7 @@ for (const pattern of [
   "culture_viability_penalty_applied=false",
   "Provenienza impostazioni e fonte",
   "limit_check",
+  "verdetto di idoneità sospeso",
   "not_reported",
 ]) {
   assert.ok(resultsPanel.includes(pattern), `ShearExposureResultsPanel.tsx missing: ${pattern}`);

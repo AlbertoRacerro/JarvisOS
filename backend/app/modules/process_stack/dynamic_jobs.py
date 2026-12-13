@@ -522,15 +522,38 @@ def _evaluate_dynamic_channel_limit(
 
 
 def read_shear_exposure(workspace_id: str, draft_id: str, job_id: str) -> dict[str, Any]:
-    """Evaluate dynamic ShearExposure units strictly from the run's pinned manifest.json + input.json."""
+    """Evaluate dynamic ShearExposure units strictly from the run's digest-verified manifest.json."""
     from app.modules.process_stack import shear_exposure
 
     manifest = read_manifest(workspace_id, draft_id, job_id)
-    input_payload = read_input(workspace_id, draft_id, job_id)
+    pinned_map = manifest.get("shear_exposures") or {}
+    raw_duration = manifest.get("shear_exposure_duration_s")
+    if isinstance(raw_duration, (int, float)) and not isinstance(raw_duration, bool):
+        duration_s: float | None = max(0.0, float(raw_duration))
+    else:
+        pin_durations = [
+            float(pin["duration_s"])
+            for pin in pinned_map.values()
+            if isinstance(pin, dict)
+            and isinstance(pin.get("duration_s"), (int, float))
+            and not isinstance(pin.get("duration_s"), bool)
+        ]
+        duration_s = max(0.0, pin_durations[0]) if pin_durations else None
+
+    needs_legacy_input = (
+        duration_s is None
+        or not manifest.get("scenario_id")
+        or (
+            bool(pinned_map)
+            and any(not isinstance(pin, dict) or "topology_flow_m3_s" not in pin for pin in pinned_map.values())
+        )
+    )
+    input_payload = read_input(workspace_id, draft_id, job_id) if needs_legacy_input else {}
     scenario_id = str(manifest.get("scenario_id") or input_payload.get("scenario_id") or "")
-    start_epoch = float(input_payload.get("start_epoch") or 0.0)
-    end_epoch = float(input_payload.get("end_epoch") or start_epoch)
-    duration_s = max(0.0, end_epoch - start_epoch)
+    if duration_s is None:
+        start_epoch = float(input_payload.get("start_epoch") or 0.0)
+        end_epoch = float(input_payload.get("end_epoch") or start_epoch)
+        duration_s = max(0.0, end_epoch - start_epoch)
     exposure_hours = duration_s / 3600.0
 
     if "shear_exposures" not in manifest:
@@ -552,7 +575,6 @@ def read_shear_exposure(workspace_id: str, draft_id: str, job_id: str) -> dict[s
             },
         }
 
-    pinned_map = manifest.get("shear_exposures") or {}
     if not pinned_map:
         return {
             "job_id": job_id,

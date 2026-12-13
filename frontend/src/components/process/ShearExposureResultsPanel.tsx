@@ -119,7 +119,9 @@ export default function ShearExposureResultsPanel({
               <div>
                 <dt>Limite wall_shear_stress</dt>
                 <dd data-testid={`shear-limit-check-${tag}`}>
-                  {item.limit_check.verdict} — {item.limit_check.message}
+                  {item.status === "missing_data" && item.limit_check.verdict === "within"
+                    ? `dati incompleti (${item.missing_fields.join(", ") || "dati mancanti"}): verdetto di idoneità sospeso`
+                    : `${item.limit_check.verdict} — ${item.limit_check.message}`}
                 </dd>
               </div>
             )}

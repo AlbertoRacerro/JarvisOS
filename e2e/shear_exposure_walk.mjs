@@ -16,10 +16,10 @@
 //   node e2e/shear_exposure_walk.mjs <evidence-dir>
 
 import { createHash } from "node:crypto";
-import { existsSync, openSync } from "node:fs";
+import { existsSync, openSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
@@ -29,7 +29,21 @@ if (process.argv.includes("--help")) {
   process.exit(0);
 }
 
-const playwright = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
+const findPlaywrightModule = () => {
+  if (process.env.PLAYWRIGHT_MODULE) return process.env.PLAYWRIGHT_MODULE;
+  const npxRoot = join(homedir(), ".npm", "_npx");
+  if (existsSync(npxRoot)) {
+    for (const entry of readdirSync(npxRoot)) {
+      for (const candidate of ["index.mjs", "index.js"]) {
+        const modPath = join(npxRoot, entry, "node_modules", "playwright", candidate);
+        if (existsSync(modPath)) return modPath;
+      }
+    }
+  }
+  return "playwright";
+};
+
+const playwright = await import(findPlaywrightModule());
 const chromium = playwright.chromium ?? playwright.default.chromium;
 const root = resolve(new URL("../", import.meta.url).pathname);
 const backend = join(root, "backend");
@@ -216,9 +230,11 @@ try {
   await s1Patch;
 
   await page.getByRole("textbox", { name: "Pressure", exact: true }).fill("101325");
+  await page.getByLabel("Pressure unit", { exact: true }).selectOption("Pa");
   await page.getByRole("textbox", { name: "Temperature", exact: true }).fill("298.15");
   await page.getByLabel("Temperature unit", { exact: true }).selectOption("K");
   await page.getByRole("textbox", { name: "Mass flow", exact: true }).fill("0.56889");
+  await page.getByLabel("Mass flow unit", { exact: true }).selectOption("kg/s");
   const condPatch = waitPatch();
   await page.getByRole("button", { name: "Apply conditions" }).click();
   await condPatch;
@@ -352,7 +368,9 @@ try {
   // Pin initial no-phi / no-limit card onto PBR (SE1 inherits via connected loop)
   await selectFlowsheetObject(pbrTag);
   await pbrInspector.getByRole("tab", { name: "Biology", exact: true }).click();
+  const pinPatch = waitPatch();
   await pbrInspector.getByRole("button", { name: /Use model card Growth model/i }).click();
+  await pinPatch;
   await pbrInspector.getByRole("button", { name: /Pinned Growth model/i }).waitFor({ state: "visible" });
 
   // Generate Environment profile & run first Dynamic simulation (expect honest missing-data!)
@@ -470,7 +488,9 @@ try {
   // Re-pin updated card on PBR (latest card revision)
   await selectFlowsheetObject(pbrTag);
   await pbrInspector.getByRole("tab", { name: "Biology", exact: true }).click();
+  const repinPatch = waitPatch();
   await pbrInspector.getByRole("button", { name: /Use model card Growth model/i }).click();
+  await repinPatch;
   await pbrInspector.getByRole("button", { name: /Pinned Growth model/i }).waitFor({ state: "visible" });
 
   await page.getByRole("link", { name: "Design › Dynamic", exact: true }).click();

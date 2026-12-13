@@ -222,11 +222,11 @@ ANSWER_FORMAT_TEXT = (
     "then `Numbers:`, `Sources:` and `Caveats:`"
 )
 COMPACT_METHODOLOGY = (
-    "Do not calculate mentally; use jarvis_python and print results. "
+    "Do not calculate numbers mentally. Get every number and check from jarvis_python; print results. "
     "Read sources before citing; never invent a DOI or URL. "
-    "Use every input or explain omissions; fix check inconsistencies before answering. "
-    "For generic questions, do not pull workspace numbers unless asked. "
-    "If required solver, contact, or kinetic settings are missing, stop and name them. "
+    "Use every input; explain omissions. If checks find inconsistencies, fix them before answering. "
+    "For standalone generic engineering questions, do not pull active-workspace numbers unless the user refers to the project. "
+    "When required native solver, contact, or kinetic settings are absent, stop and hand off to the engineer naming the missing settings instead of looping or inventing a result. "
     f"Finish with {ANSWER_FORMAT_TEXT}."
 )
 CHAT_WRITE_AUTHORITY = (

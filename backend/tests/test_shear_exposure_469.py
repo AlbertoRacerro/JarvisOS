@@ -509,12 +509,15 @@ def test_screening_s04_parity_and_validity_refusals(env) -> None:
     imp_res = shear_exposure.evaluate_steady(imp_doc["objects"]["se"], inlet_stream, document=imp_doc, workspace_id=env.id)
     assert imp_res["status"] == "evaluated"
     assert imp_res["shear_stress_pa"] == pytest.approx(25.6952, abs=1e-2)
-    assert imp_res["limit_check"]["verdict"] == "exceeded"
+    assert imp_res["provenance"]["shear_quantity_kind"] == "impeller_tip_shear"
+    assert imp_res["limit_check"]["verdict"] == "not_evaluated"
+    assert "impeller tip shear" in (imp_res["limit_check"]["reason"] or "").lower()
 
     imp_cat_doc = json.loads(json.dumps(imp_doc))
     imp_cat_doc["objects"]["se"]["options"]["pump_catalog_rpm"] = "1450"
     imp_cat_res = shear_exposure.evaluate_steady(imp_cat_doc["objects"]["se"], inlet_stream, document=imp_cat_doc, workspace_id=env.id)
     assert imp_cat_res["status"] == "evaluated"
+    assert imp_cat_res["limit_check"]["verdict"] == "not_evaluated"
     expected_op = cps.solve_operating_point(
         cps.CATALOG_BY_RPM[1450],
         q_m3_h=2.0,
@@ -588,7 +591,7 @@ def test_stage_a_cfd_pipe_run_lookup_quality_gating_and_mismatch_caveat(env) -> 
                 "options": {
                     "source_kind": "cfd_pipe_run",
                     "geometry_family": "smooth_circular_pipe",
-                    "has_inserts": True,  # CFD explicitly handles inserts (no screening refusal!)
+                    "has_inserts": False,
                     "returns_to_culture": True,
                     "cfd_component_id": "comp_a",
                     "cfd_run_id": run_id,
@@ -627,6 +630,22 @@ def test_stage_a_cfd_pipe_run_lookup_quality_gating_and_mismatch_caveat(env) -> 
     assert bad_res["status"] == "refused"
     assert bad_res["refusal_code"] == "SHEAR_CFD_RUN_INVALID"
 
+    # cfd_pipe_run refuses incompatible geometry (has_inserts=True or non-smooth pipe) with SHEAR_CFD_GEOMETRY_MISMATCH
+    for bad_opts in ({"has_inserts": True}, {"geometry_family": "bend_or_valve"}):
+        mismatch_cfd_doc = json.loads(json.dumps(doc))
+        mismatch_cfd_doc["objects"]["se"]["options"].update(bad_opts)
+        mismatch_res = shear_exposure.evaluate_steady(
+            mismatch_cfd_doc["objects"]["se"],
+            {"volumetric_flow_m3_s": 2.0 / 3600.0, "density_kg_m3": 1024.0},
+            document=mismatch_cfd_doc,
+            workspace_id=env.id,
+        )
+        assert mismatch_res["status"] == "refused"
+        assert mismatch_res["refusal_code"] == "SHEAR_CFD_GEOMETRY_MISMATCH"
+        assert "cfd_summary" in mismatch_res["message"]
+        pre_findings = shear_exposure.document_validation_findings(mismatch_cfd_doc, workspace_id=env.id)
+        assert any(f["code"] == "SHEAR_CFD_GEOMETRY_MISMATCH" and f["severity"] == "warning" for f in pre_findings)
+
 
 # ------------------------------------------------------------------ 6 & 7. Stage B (cfd_summary) & missing-data honesty
 
@@ -651,7 +670,7 @@ def test_stage_b_cfd_summary_and_missing_data_honesty(env) -> None:
                 },
                 "options": {
                     "source_kind": "cfd_summary",
-                    "geometry_family": "tank_with_baffles",
+                    "geometry_family": "pipe_with_inserts",
                     "has_inserts": True,
                     "returns_to_culture": True,
                     "cfd_component_id": "comp_x",
@@ -680,11 +699,11 @@ def test_stage_b_cfd_summary_and_missing_data_honesty(env) -> None:
     sdir.mkdir(parents=True, exist_ok=True)
     summary_body: dict[str, Any] = {
         "schema_version": "cfd_shear_summary_v1",
-        "summary_kind": "mrf_impeller",
+        "summary_kind": "field_summary",
         "component_id": "comp_x",
         "run_id": "run_mrf_1",
         "geometry_digest": "sha256:geom1",
-        "solver_id": "openfoam_mrf",
+        "solver_id": "openfoam_field",
         "tool_versions": {"openfoam": "v2312"},
         "wall_shear_mean_pa": 4.2,
         "wall_shear_max_pa": 11.8,
@@ -703,7 +722,72 @@ def test_stage_b_cfd_summary_and_missing_data_honesty(env) -> None:
     assert res_valid["shear_stress_pa"] == pytest.approx(8.5)
     assert res_valid["shear_stress_max_pa"] == pytest.approx(11.8)
     assert res_valid["dissipation_p95_m2_s3"] == pytest.approx(14.3)
+    assert res_valid["provenance"]["shear_quantity_kind"] == "wall_shear_stress"
     assert res_valid["limit_check"]["verdict"] == "within"
+
+    # mrf_impeller summary refuses geometry mismatch (e.g. pipe_with_inserts / smooth_circular_pipe)
+    mrf_body: dict[str, Any] = {
+        "schema_version": "cfd_shear_summary_v1",
+        "summary_kind": "mrf_impeller",
+        "component_id": "comp_x",
+        "run_id": "run_mrf_2",
+        "geometry_digest": "sha256:geom_imp",
+        "solver_id": "openfoam_mrf",
+        "tool_versions": {"openfoam": "v2312"},
+        "wall_shear_mean_pa": None,
+        "wall_shear_max_pa": None,
+        "representative_shear_pa": 12.0,
+        "dissipation_p95_m2_s3": 20.0,
+        "trajectory_pass_shear_p95_pa": None,
+        "coverage_verdict": "usable",
+        "unmodeled_effects": [],
+    }
+    mrf_body["summary_digest"] = shear_exposure.compute_cfd_summary_digest(mrf_body)
+    (sdir / "sum_mrf.json").write_text(json.dumps(mrf_body), encoding="utf-8")
+    mrf_mismatch_doc = json.loads(json.dumps(base_doc))
+    mrf_mismatch_doc["objects"]["se"]["options"]["cfd_summary_id"] = "sum_mrf"
+    mrf_mismatch_res = shear_exposure.evaluate_steady(
+        mrf_mismatch_doc["objects"]["se"], inlet_sum, document=mrf_mismatch_doc, workspace_id=env.id,
+    )
+    assert mrf_mismatch_res["status"] == "refused"
+    assert mrf_mismatch_res["refusal_code"] == "SHEAR_CFD_GEOMETRY_MISMATCH"
+
+    # mrf_impeller on matching bare_centrifugal_impeller without wall shear -> not_evaluated limit_check
+    mrf_ok_doc = json.loads(json.dumps(mrf_mismatch_doc))
+    mrf_ok_doc["objects"]["se"]["options"]["geometry_family"] = "bare_centrifugal_impeller"
+    mrf_ok_doc["objects"]["se"]["options"]["has_inserts"] = False
+    mrf_ok_res = shear_exposure.evaluate_steady(
+        mrf_ok_doc["objects"]["se"], inlet_sum, document=mrf_ok_doc, workspace_id=env.id,
+    )
+    assert mrf_ok_res["status"] == "evaluated"
+    assert mrf_ok_res["provenance"]["shear_quantity_kind"] == "impeller_tip_shear"
+    assert mrf_ok_res["limit_check"]["verdict"] == "not_evaluated"
+
+    # trajectory_exposure without wall shear -> not_evaluated limit_check (never within/exceeded)
+    traj_body: dict[str, Any] = {
+        "schema_version": "cfd_shear_summary_v1",
+        "summary_kind": "trajectory_exposure",
+        "component_id": "comp_x",
+        "run_id": "run_traj_1",
+        "geometry_digest": "sha256:geom_traj",
+        "solver_id": "openfoam_lagrangian",
+        "tool_versions": {"openfoam": "v2312"},
+        "wall_shear_mean_pa": None,
+        "wall_shear_max_pa": None,
+        "representative_shear_pa": 3.5,
+        "dissipation_p95_m2_s3": None,
+        "trajectory_pass_shear_p95_pa": 4.1,
+        "coverage_verdict": "usable",
+        "unmodeled_effects": [],
+    }
+    traj_body["summary_digest"] = shear_exposure.compute_cfd_summary_digest(traj_body)
+    (sdir / "sum_traj.json").write_text(json.dumps(traj_body), encoding="utf-8")
+    traj_doc = json.loads(json.dumps(base_doc))
+    traj_doc["objects"]["se"]["options"]["cfd_summary_id"] = "sum_traj"
+    traj_res = shear_exposure.evaluate_steady(traj_doc["objects"]["se"], inlet_sum, document=traj_doc, workspace_id=env.id)
+    assert traj_res["status"] == "evaluated"
+    assert traj_res["provenance"]["shear_quantity_kind"] == "trajectory_passage_shear"
+    assert traj_res["limit_check"]["verdict"] == "not_evaluated"
 
     # Tampered digest refused
     tampered = dict(summary_body, representative_shear_pa=0.1)
@@ -749,7 +833,45 @@ def test_stage_b_cfd_summary_and_missing_data_honesty(env) -> None:
         assert miss_res["status"] == "missing_data"
         assert miss_res["refusal_code"] == "SHEAR_DATA_MISSING"
         assert miss_res["surviving_fraction"] is None
+        assert miss_res["limit_check"]["verdict"] != "within"
         assert shear_exposure.MISSING_DATA_MESSAGE in miss_res["message"]
+
+    # When phi is missing AND wall_shear_stress limit is actually exceeded, preserve exceeded verdict
+    card_no_phi_low_limit, _ = _create_bio_card(env.id, phi=None, wss_max=0.1)
+    exceeded_miss_doc = {
+        "objects": {
+            "se": {
+                "id": "se",
+                "kind": "unit",
+                "type": "ShearExposure",
+                "tag": "SE_EX",
+                "mode": "evaluate",
+                "params": {
+                    "pipe_diameter": {"si": 0.0436},
+                    "fluid_density": {"si": 1024.0},
+                    "fluid_viscosity": {"si": 1.8e-3},
+                    "culture_volume": {"si": 0.05},
+                    "exposure_hours": {"si": 3600.0},
+                },
+                "options": {
+                    "source_kind": "screening_smooth_pipe",
+                    "geometry_family": "smooth_circular_pipe",
+                    "has_inserts": False,
+                    "returns_to_culture": True,
+                },
+                "model": {
+                    "kind": "bio_model",
+                    "card_id": card_no_phi_low_limit["id"],
+                    "card_revision": card_no_phi_low_limit["revision"],
+                    "card_digest": card_no_phi_low_limit["digest"],
+                },
+                "setting_sources": {},
+            }
+        }
+    }
+    ex_res = shear_exposure.evaluate_steady(exceeded_miss_doc["objects"]["se"], inlet_sum, document=exceeded_miss_doc, workspace_id=env.id)
+    assert ex_res["status"] == "missing_data"
+    assert ex_res["limit_check"]["verdict"] == "exceeded"
 
 
 # ------------------------------------------------------------------ 8. Steady mixed_runtime pass-through, fingerprint, results_view
@@ -873,6 +995,7 @@ def test_dynamic_topology_manifest_pin_immutability_and_routes(env) -> None:
         },
         "object_limits_pin": {},
         "hydraulics": [{"time_s": 0.0, "flows": {"s_pbr_se": 2.0 / 3600.0, "s_out": 2.0 / 3600.0}}],
+        "shear_exposure_duration_s": 3600.0,
         "shear_exposures": pin,
     }
     (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -935,6 +1058,15 @@ def test_dynamic_topology_manifest_pin_immutability_and_routes(env) -> None:
     r2 = client.get(f"/workspaces/{env.id}/process/drafts/{stored['draft_id']}/dynamic/runs/job_dyn_469/shear-exposure")
     assert r2.status_code == 200
     assert r2.json() == body1
+
+    # Mutate unverified input.json afterwards -> /shear-exposure MUST still return manifest-pinned duration and flow!
+    (run_dir / "input.json").write_text(
+        json.dumps({"start_epoch": 0.0, "end_epoch": 72000.0, "topology": {"flows": {"s_pbr_se": 99.0, "s_out": 99.0}}}),
+        encoding="utf-8",
+    )
+    r_input_mut = client.get(f"/workspaces/{env.id}/process/drafts/{stored['draft_id']}/dynamic/runs/job_dyn_469/shear-exposure")
+    assert r_input_mut.status_code == 200
+    assert r_input_mut.json() == body1
 
     # If a returns_to_culture=True unit is refused/missing, combined_culture_surviving_fraction MUST be None
     manifest_refused = json.loads(json.dumps(manifest))

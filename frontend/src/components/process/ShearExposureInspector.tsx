@@ -150,6 +150,14 @@ export default function ShearExposureInspector({
     return null;
   }, [sourceKind, geometryFamily, hasInserts]);
 
+  const cfdPipeMismatchReason = useMemo(() => {
+    if (sourceKind !== "cfd_pipe_run") return null;
+    if (hasInserts || geometryFamily !== "smooth_circular_pipe") {
+      return `cfd_pipe_run (bluecad/cfd_pipe) modella solo tubi circolari lisci senza inserti (selezionato geometry_family=${geometryFamily}, has_inserts=${String(hasInserts)}); per geometrie complesse o con inserti usare cfd_summary (Spec 477).`;
+    }
+    return null;
+  }, [sourceKind, geometryFamily, hasInserts]);
+
   const setOption = (patch: Record<string, string | boolean | null>) => {
     setOptimisticOpts((old) => ({ ...old, ...patch }));
     void Promise.resolve(apply([{ op: "set_unit_params", unit: unit.id, options: patch }])).catch(() => {
@@ -222,10 +230,35 @@ export default function ShearExposureInspector({
           <strong>SHEAR_CORRELATION_OUTSIDE_VALIDITY:</strong> {screeningRefusalReason}{" "}
           <button
             type="button"
-            onClick={() => setOption({ source_kind: "cfd_pipe_run" })}
+            onClick={() => setOption({ source_kind: hasInserts || geometryFamily !== "smooth_circular_pipe" ? "cfd_summary" : "cfd_pipe_run" })}
             style={{ marginLeft: "6px" }}
           >
-            Passa a OpenFOAM CFD (cfd_pipe_run)
+            {hasInserts || geometryFamily !== "smooth_circular_pipe" ? "Passa a OpenFOAM CFD (cfd_summary)" : "Passa a OpenFOAM CFD (cfd_pipe_run)"}
+          </button>
+        </div>
+      )}
+
+      {cfdPipeMismatchReason && (
+        <div
+          role="alert"
+          data-testid="shear-cfd-geometry-mismatch-banner"
+          style={{
+            background: "#fffbeb",
+            border: "1px solid #fde68a",
+            color: "#92400e",
+            padding: "8px 10px",
+            borderRadius: "6px",
+            marginBottom: "10px",
+            fontSize: "0.85rem",
+          }}
+        >
+          <strong>SHEAR_CFD_GEOMETRY_MISMATCH:</strong> {cfdPipeMismatchReason}{" "}
+          <button
+            type="button"
+            onClick={() => setOption({ source_kind: "cfd_summary" })}
+            style={{ marginLeft: "6px" }}
+          >
+            Passa a cfd_summary (Spec 477)
           </button>
         </div>
       )}

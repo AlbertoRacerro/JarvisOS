@@ -3006,6 +3006,7 @@ def _manifest(
         "downstream_outcomes": downstream,
         "card_limits_pin": dict(p.get("card_limits_pin") or {}),
         "object_limits_pin": dict(p.get("object_limits_pin") or {}),
+        "shear_exposure_duration_s": max(0.0, float(p["end_epoch"]) - float(p["start_epoch"])),
         "shear_exposures": dict(p.get("shear_exposures") or {}),
     }
     if any("optics_t2" in item for item in p["units"]):
