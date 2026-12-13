@@ -552,11 +552,37 @@ def test_ai_actions_agent_view_surface_brief_and_undo(api: Any) -> None:
         )
         return dispatch_tool(tool_call, live_grants={"g1": grant}, interaction_id="i1")
 
+    # Group via jarvis.process_act and verify actions_service.undo on group_units
+    prop_group_tmp = call(
+        "jarvis.process_act",
+        {
+            "base_revision": state["revision"],
+            "rationale": "Group the train temporarily",
+            "actions": [
+                {
+                    "op": "group_units",
+                    "name": "TrainTmp",
+                    "members": ["P1", "H1", "V1"],
+                    "entry_unit": "P1",
+                    "exit_unit": "V1",
+                }
+            ],
+        },
+    )
+    assert prop_group_tmp.status == "succeeded" and prop_group_tmp.result["state"] == "proposed", prop_group_tmp.result
+    tmp_action_id = actions_service.list_for(ws_id, thread_id="t1")[-1].action_id
+    assert actions_service.apply(ws_id, tmp_action_id).state == "applied"
+    assert len(draft.agent_view(ws_id, draft_id)["groups"]) == 1
+    assert actions_service.undo(ws_id, tmp_action_id).state == "undone"
+    aview_undone_grp = draft.agent_view(ws_id, draft_id)
+    assert len(aview_undone_grp["groups"]) == 0
+    surface["base_revision"] = aview_undone_grp["revision"]
+
     # Group via jarvis.process_act
     prop_group = call(
         "jarvis.process_act",
         {
-            "base_revision": state["revision"],
+            "base_revision": aview_undone_grp["revision"],
             "rationale": "Group the train",
             "actions": [
                 {
@@ -604,6 +630,138 @@ def test_ai_actions_agent_view_surface_brief_and_undo(api: Any) -> None:
     aview2 = draft.agent_view(ws_id, draft_id)
     assert any(o["type"] == "Splitter" for o in aview2["objects"])
 
-    # Undo via draft.restore
-    restored = draft.restore(ws_id, draft_id, expected_revision=aview2["revision"], source_revision=rev_before_dup)
-    assert not any(o["type"] == "Splitter" for o in restored["objects"])
+    # Undo via actions_service.undo (duplicate_group)
+    undone_dup = actions_service.undo(ws_id, dup_action_id)
+    assert undone_dup.state == "undone"
+    aview_after_undo_dup = draft.agent_view(ws_id, draft_id)
+    assert not any(o["type"] == "Splitter" for o in aview_after_undo_dup["objects"])
+    assert len(aview_after_undo_dup["groups"]) == 1
+
+
+def test_parallel_wiring_counts_exact_2_to_9_and_max_objects_at_n5(api: Any) -> None:
+    from app.modules.process_stack.groups import parallel_wiring_counts
+
+    client, base, state, _ws_id = api
+    _patch(
+        client,
+        base,
+        state,
+        {"op": "add_unit", "id": "p1", "type": "Pump", "tag": "P1", "x": 100, "y": 100},
+        {"op": "add_stream", "id": "feed", "tag": "Feed", "x": 40, "y": 100},
+        {"op": "add_stream", "id": "prod", "tag": "Prod", "x": 200, "y": 100},
+        {"op": "connect", "stream": "feed", "end": "target", "unit": "p1", "port": 0},
+        {"op": "connect", "stream": "prod", "end": "source", "unit": "p1", "port": 0},
+        {
+            "op": "group_units",
+            "name": "Single",
+            "members": ["p1"],
+            "entry": {"unit": "p1", "port": 0, "kind": "material"},
+            "exit": {"unit": "p1", "port": 0, "kind": "material"},
+        },
+    )
+    gid = next(iter(state["groups"]))
+    base_rev = state["revision"]
+    base_count = len(state["objects"])
+
+    expected_wiring = {
+        2: (1, 1, 4),
+        3: (1, 1, 6),
+        4: (2, 2, 10),
+        5: (3, 3, 14),
+        6: (4, 4, 18),
+        7: (4, 4, 20),
+        8: (4, 4, 22),
+        9: (4, 4, 24),
+    }
+    for n in range(2, 10):
+        sp_n, mx_n, br_n = parallel_wiring_counts(n)
+        assert (sp_n, mx_n, br_n) == expected_wiring[n]
+        copies = n - 1
+        _patch(client, base, state, {"op": "duplicate_group", "source_group_id": gid, "mode": "parallel", "copies": copies})
+        splitters = [o for o in state["objects"] if o["type"] == "Splitter"]
+        mixers = [o for o in state["objects"] if o["type"] == "Mixer"]
+        pbr = [o for o in state["objects"] if o["id"].startswith("s_pbr_")]
+        assert len(splitters) == sp_n
+        assert len(mixers) == mx_n
+        assert len(pbr) == br_n
+        assert len(state["objects"]) - base_count == copies * 1 + sp_n + mx_n + br_n
+        restored = client.post(
+            f"{base}/{state['draft_id']}/restore",
+            json={"expected_revision": state["revision"], "source_revision": base_rev},
+        )
+        restored.raise_for_status()
+        state.update(restored.json())
+
+    # MAX_OBJECTS = 60 boundary refusal at N = 5 (copies = 4):
+    # 40 existing objects + (4 * 1 + 20) = 64 > 60 -> refused with draft_too_large (needed=24)
+    extra_ops = [
+        {"op": "add_stream", "id": f"ex_{i}", "tag": f"EX_{i}", "x": 100 + i * 10, "y": 400}
+        for i in range(40 - len(state["objects"]))
+    ]
+    _patch(client, base, state, *extra_ops)
+    assert len(state["objects"]) == 40
+    err = _patch(
+        client,
+        base,
+        state,
+        {"op": "duplicate_group", "source_group_id": gid, "mode": "parallel", "copies": 4},
+        status=422,
+    )
+    assert err["detail"]["code"] == "draft_too_large"
+    assert err["detail"]["needed"] == 24
+
+
+def test_duplicate_grouped_source_unit_id_and_internal_entry_exit_refusals(api: Any) -> None:
+    client, base, state, _ws_id = api
+    _build_train(client, base, state)
+    # Internal stream s1 (p1:0 -> h1:0) occupies h1 inlet 0 and p1 outlet 0
+    err_entry = _patch(
+        client,
+        base,
+        state,
+        {
+            "op": "group_units",
+            "name": "BadEntry",
+            "members": ["p1", "h1", "v1"],
+            "entry": {"unit": "h1", "port": 0, "kind": "material"},
+            "exit": {"unit": "v1", "port": 0, "kind": "material"},
+        },
+        status=422,
+    )
+    assert err_entry["detail"]["code"] == "group_boundary_stream"
+
+    err_exit = _patch(
+        client,
+        base,
+        state,
+        {
+            "op": "group_units",
+            "name": "BadExit",
+            "members": ["p1", "h1", "v1"],
+            "entry": {"unit": "p1", "port": 0, "kind": "material"},
+            "exit": {"unit": "p1", "port": 0, "kind": "material"},
+        },
+        status=422,
+    )
+    assert err_exit["detail"]["code"] == "group_boundary_stream"
+
+    _patch(
+        client,
+        base,
+        state,
+        {
+            "op": "group_units",
+            "name": "Train",
+            "members": ["p1", "h1", "v1"],
+            "entry": {"unit": "p1", "port": 0, "kind": "material"},
+            "exit": {"unit": "v1", "port": 0, "kind": "material"},
+        },
+    )
+    err_dup = _patch(
+        client,
+        base,
+        state,
+        {"op": "duplicate_group", "source_unit_id": "p1", "mode": "series", "copies": 1},
+        status=422,
+    )
+    assert err_dup["detail"]["code"] == "duplicate_source_invalid"

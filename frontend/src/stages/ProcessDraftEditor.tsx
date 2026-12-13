@@ -1744,7 +1744,20 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
                 <text x={l.cx} y={l.cy + 10} textAnchor="middle" className="draft-node__type">{l.grp.members.length} units (collapsed)</text>
                 <rect className="draft-port" data-port="group-entry" x={l.cx - GROUP_W / 2 - 2} y={l.cy - 3} width={4} height={6} />
                 <rect className="draft-port" data-port="group-exit" x={l.cx + GROUP_W / 2 - 2} y={l.cy - 3} width={4} height={6} />
-                <g role="button" tabIndex={0} aria-label={`Expand ${l.grp.name}`} onClick={() => void apply([{ op: "toggle_group_collapsed", group_id: l.grp.id, collapsed: false }])}>
+                <g
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Expand ${l.grp.name}`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => void apply([{ op: "toggle_group_collapsed", group_id: l.grp.id, collapsed: false }])}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void apply([{ op: "toggle_group_collapsed", group_id: l.grp.id, collapsed: false }]);
+                    }
+                  }}
+                >
                   <text x={l.cx} y={l.cy + 22} textAnchor="middle" className="draft-owner-badge">Expand</text>
                 </g>
               </g>
@@ -1835,6 +1848,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
         </div>
         {groupsOpen && (
           <GroupDuplicatePanel
+            key={draft.draft_id}
             objects={objects}
             groups={groups}
             registry={registry}

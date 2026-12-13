@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import math
 import re
 from typing import Any
 
@@ -13,6 +12,7 @@ from app.modules.process_stack.draft_models import (
     TAG_PATTERN,
     DuplicateGroup,
     GroupUnits,
+    StudioPinError,
     ToggleGroupCollapsed,
     UngroupUnits,
     spec_for,
@@ -32,8 +32,15 @@ def _stream_kind(stream: dict[str, Any]) -> str:
     return "energy" if stream.get("type") == "EnergyStream" else "material"
 
 
+def _unit_spec(unit: dict[str, Any]) -> Any:
+    try:
+        return spec_for(unit)
+    except StudioPinError as exc:
+        raise _draft_error("studio_pin_mismatch", str(exc)) from exc
+
+
 def _port_count(unit: dict[str, Any], role: str, kind: str) -> int:
-    spec = spec_for(unit)
+    spec = _unit_spec(unit)
     if role == "entry":
         return len(spec.energy_inlets if kind == "energy" else spec.inlets)
     return len(spec.energy_outlets if kind == "energy" else spec.outlets)
@@ -163,9 +170,23 @@ def group_units(document: dict[str, Any], op: GroupUnits) -> dict[str, Any]:
         tgt = item.get("target")
         src_in = src is not None and src["unit"] in member_set
         tgt_in = tgt is not None and tgt["unit"] in member_set
-        if src_in == tgt_in:
-            continue
         skind = _stream_kind(item)
+        if src_in and tgt_in:
+            if _matches_port(tgt, entry_dict, skind):
+                raise _draft_error(
+                    "group_boundary_stream",
+                    f"Internal stream {item['tag']} occupies the declared group entry port",
+                    field="entry",
+                )
+            if _matches_port(src, exit_dict, skind):
+                raise _draft_error(
+                    "group_boundary_stream",
+                    f"Internal stream {item['tag']} occupies the declared group exit port",
+                    field="exit",
+                )
+            continue
+        if not src_in and not tgt_in:
+            continue
         if src_in and tgt is not None and not _matches_port(src, exit_dict, skind):
             raise _draft_error(
                 "group_boundary_stream",
@@ -210,11 +231,20 @@ def toggle_group_collapsed(document: dict[str, Any], op: ToggleGroupCollapsed) -
     groups[op.group_id]["collapsed"] = bool(op.collapsed)
 
 
+def _cascade_node_count(k: int) -> int:
+    if k <= 1:
+        return 0
+    if k <= 3:
+        return 1
+    sizes = [k // 3 + (1 if i < k % 3 else 0) for i in range(3)]
+    return 1 + sum(_cascade_node_count(s) for s in sizes)
+
+
 def parallel_wiring_counts(branches: int) -> tuple[int, int, int]:
     """Return (num_splitters, num_mixers, num_header_branch_streams) for N parallel branches."""
-    num_splitters = math.ceil((branches - 1) / 2)
-    num_mixers = math.ceil((branches - 1) / 2)
-    num_header_branch_streams = 2 * branches + 2 * (num_splitters - 1)
+    num_splitters = _cascade_node_count(branches)
+    num_mixers = num_splitters
+    num_header_branch_streams = 2 * (branches + num_splitters - 1)
     return num_splitters, num_mixers, num_header_branch_streams
 
 
@@ -243,7 +273,14 @@ def duplicate_group(document: dict[str, Any], op: DuplicateGroup) -> dict[str, A
         unit = objects.get(op.source_unit_id)
         if unit is None or unit.get("kind") != "unit":
             raise _draft_error("object_not_found", f"unit {op.source_unit_id!r} is not in the draft", field="source_unit_id")
-        spec = spec_for(unit)
+        for grp in (document.get("groups") or {}).values():
+            if op.source_unit_id in grp["members"]:
+                raise _draft_error(
+                    "duplicate_source_invalid",
+                    f"Unit {unit['tag']} belongs to group {grp['name']!r}; duplicate the group or ungroup it first",
+                    field="source_unit_id",
+                )
+        spec = _unit_spec(unit)
         if len(spec.inlets) != 1 or len(spec.outlets) != 1 or spec.required_inlets > 1:
             raise _draft_error(
                 "duplicate_source_invalid",

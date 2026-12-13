@@ -32,6 +32,9 @@ for (const pattern of [
   "Parallel",
   "NumericInput",
   "parallelWiringCounts",
+  "cascadeNodeCount",
+  "2 * (branches + splitters - 1)",
+  "groupedUnitIds.has(u.id)",
   "computeDuplicateBudget",
   "group_units",
   "ungroup_units",
@@ -52,12 +55,14 @@ for (const method of ["POST", "PATCH", "PUT", "DELETE", "patchDraft"]) {
 
 for (const pattern of [
   "<GroupDuplicatePanel",
+  "key={draft.draft_id}",
   "Groups &amp; Duplicate",
   "collapsedByMember",
   'data-port="group-entry"',
   'data-port="group-exit"',
   "group-node-",
   "group-frame-",
+  "onPointerDown={(e) => e.stopPropagation()}",
 ]) {
   assert.ok(editor.includes(pattern), `ProcessDraftEditor.tsx missing: ${pattern}`);
 }

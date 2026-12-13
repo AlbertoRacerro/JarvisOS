@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   DraftGroup,
   DraftObject,
@@ -10,10 +10,17 @@ import NumericInput from "../ui/NumericInput";
 
 export const MAX_DRAFT_OBJECTS = 60;
 
+export function cascadeNodeCount(k: number): number {
+  if (k <= 1) return 0;
+  if (k <= 3) return 1;
+  const sizes = [0, 1, 2].map((i) => Math.floor(k / 3) + (i < k % 3 ? 1 : 0));
+  return 1 + sizes.reduce((acc, s) => acc + cascadeNodeCount(s), 0);
+}
+
 export function parallelWiringCounts(branches: number) {
-  const splitters = Math.ceil((branches - 1) / 2);
-  const mixers = Math.ceil((branches - 1) / 2);
-  const streams = 2 * branches + 2 * (splitters - 1);
+  const splitters = cascadeNodeCount(branches);
+  const mixers = splitters;
+  const streams = 2 * (branches + splitters - 1);
   return { splitters, mixers, streams, total: splitters + mixers + streams };
 }
 
@@ -142,11 +149,34 @@ export function GroupDuplicatePanel({ objects, groups, registry, onApply }: Grou
   const singleUnits = useMemo(
     () =>
       units.filter((u) => {
+        if (groupedUnitIds.has(u.id)) return false;
         const spec = specOf(u);
         return spec && spec.inlets.length === 1 && spec.outlets.length === 1 && (spec.required_inlets ?? 0) <= 1;
       }),
-    [units, registry],
+    [units, groupedUnitIds, registry],
   );
+
+  const prevGroupIdsRef = useRef<Set<string>>(new Set(Object.keys(groups)));
+  const pendingSelectNewGroupRef = useRef(false);
+
+  useEffect(() => {
+    setSelectedMembers((prev) => {
+      const next = prev.filter((id) => unitById.has(id) && !groupedUnitIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [unitById, groupedUnitIds]);
+
+  useEffect(() => {
+    const prevIds = prevGroupIdsRef.current;
+    if (pendingSelectNewGroupRef.current) {
+      const added = groupList.find((g) => !prevIds.has(g.id));
+      if (added) {
+        pendingSelectNewGroupRef.current = false;
+        setDupTarget(`group:${added.id}`);
+      }
+    }
+    prevGroupIdsRef.current = new Set(groupList.map((g) => g.id));
+  }, [groupList]);
 
   useEffect(() => {
     if (dupTarget) {
@@ -172,7 +202,7 @@ export function GroupDuplicatePanel({ objects, groups, registry, onApply }: Grou
 
   const handleGroupCreate = async () => {
     if (!canCreateGroup || !selectedEntry || !selectedExit) return;
-    await onApply([
+    const ok = await onApply([
       {
         op: "group_units",
         name: groupName.trim(),
@@ -182,8 +212,11 @@ export function GroupDuplicatePanel({ objects, groups, registry, onApply }: Grou
         collapsed: false,
       },
     ]);
-    setGroupName("");
-    setSelectedMembers([]);
+    if (ok) {
+      pendingSelectNewGroupRef.current = true;
+      setGroupName("");
+      setSelectedMembers([]);
+    }
   };
 
   const budgetInfo = useMemo(() => {

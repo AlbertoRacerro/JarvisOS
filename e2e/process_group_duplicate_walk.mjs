@@ -157,6 +157,48 @@ try {
   const initialNodes = await page.locator(".draft-node").count();
   check("units_added_from_palette", initialNodes >= 2, { initialNodes });
 
+  // Connect feed stream -> Pump, internal stream Pump -> Valve, and product stream Valve -> out
+  const unitTags = await page.locator(".draft-node__tag").allTextContents();
+  const pumpTag = unitTags.find((t) => t.trim().startsWith("P"))?.trim() ?? "P1";
+  const valveTag = unitTags.find((t) => t.trim().startsWith("V"))?.trim() ?? "V1";
+
+  const addAndConnectStream = async (srcTag, tgtTag) => {
+    const prevTitle = ((await page.locator(".draft-inspector__title h3").textContent()) ?? "").trim();
+    await palette.getByRole("button", { name: "Material stream", exact: true }).click();
+    await page.waitForFunction(
+      (prev) => {
+        const t = document.querySelector(".draft-inspector__title h3")?.textContent?.trim() ?? "";
+        return t !== prev && t.startsWith("Material stream ");
+      },
+      prevTitle,
+    );
+    const title = (await page.locator(".draft-inspector__title h3").innerText()).trim();
+    const streamTag = title.split(/\s+/).pop();
+    if (srcTag) {
+      const srcSelect = page.getByLabel("Stream source");
+      const srcVal = await srcSelect
+        .locator("option")
+        .evaluateAll((opts, tag) => opts.find((o) => o.value.endsWith(":0") && o.textContent?.includes(tag))?.value ?? "", srcTag);
+      await srcSelect.selectOption(srcVal);
+    }
+    if (tgtTag) {
+      const tgtSelect = page.getByLabel("Stream target");
+      const tgtVal = await tgtSelect
+        .locator("option")
+        .evaluateAll((opts, tag) => opts.find((o) => o.value.endsWith(":0") && o.textContent?.includes(tag))?.value ?? "", tgtTag);
+      await tgtSelect.selectOption(tgtVal);
+    }
+    return streamTag;
+  };
+
+  const feedTag = await addAndConnectStream(null, pumpTag);
+  const internalTag = await addAndConnectStream(pumpTag, valveTag);
+  const prodTag = await addAndConnectStream(valveTag, null);
+  await page.getByTestId(`route-${feedTag}`).waitFor({ state: "attached" });
+  await page.getByTestId(`route-${internalTag}`).waitFor({ state: "attached" });
+  await page.getByTestId(`route-${prodTag}`).waitFor({ state: "attached" });
+  check("streams_connected", true, { feedTag, internalTag, prodTag });
+
   // Open Groups & Duplicate panel
   await page.getByRole("button", { name: /Groups & Duplicate/i }).click();
   const panel = page.getByTestId("group-duplicate-panel");
@@ -170,13 +212,27 @@ try {
   for (let i = 0; i < 2; i += 1) {
     await checkboxes.nth(i).check();
   }
+  const exitSelect = panel.getByLabel("Exit port");
+  const exitOptVal = await exitSelect
+    .locator("option")
+    .evaluateAll((opts, tag) => opts.find((o) => o.textContent?.includes(tag))?.value ?? "", valveTag);
+  if (exitOptVal) await exitSelect.selectOption(exitOptVal);
   await panel.getByRole("button", { name: "Group into node" }).click();
   await page.getByTestId("group-frame-Train A").waitFor({ state: "visible" });
   check("group_created", true, { name: "Train A" });
 
-  // Collapse and expand
+  // Collapse and expand: boundary streams remain visible/anchored while internal stream is hidden
   await panel.getByRole("button", { name: "Collapse" }).click();
   await page.getByTestId("group-node-Train A").waitFor({ state: "visible" });
+  await page.getByTestId(`route-${feedTag}`).waitFor({ state: "attached" });
+  await page.getByTestId(`route-${prodTag}`).waitFor({ state: "attached" });
+  const internalVisibleCount = await page.getByTestId(`route-${internalTag}`).count();
+  check("collapsed_boundary_streams_anchored_internal_hidden", internalVisibleCount === 0, {
+    feedTag,
+    prodTag,
+    internalTag,
+    internalVisibleCount,
+  });
   check("group_collapsed", true, { name: "Train A" });
   const shot1 = join(evidence, "01-collapsed-group.png");
   await page.screenshot({ path: shot1, fullPage: true });
