@@ -157,3 +157,5 @@ class WorkspaceEconomicsResponse(BaseModel):
     model: EconomicsModelInput
     evaluation: EconomicsEvaluation
     updated_at: str | None = None
+    written_by: Literal["user", "assistant"] = "user"
+    undo_token: str | None = None

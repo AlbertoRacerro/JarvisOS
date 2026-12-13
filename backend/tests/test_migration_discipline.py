@@ -59,7 +59,9 @@ LEGACY_CREATE_ONLY_COLUMNS: dict[tuple[str, str], str] = {}
 # Reviewed for spec 410: design_kpi_preferences is a new CREATE IF NOT EXISTS table (migration 0041).
 # Reviewed for spec 478: design_component_mesh_setups is a new CREATE IF NOT EXISTS table (migration 0042).
 # Reviewed for spec 474: design_variables and design_couplings are new CREATE IF NOT EXISTS tables (migration 0044).
-BASE_CREATE_ONLY_SHA256 = "e6118edd7df32dc012f37391df62c6bd22d9a8243e922d4c693a29a1639548a2"
+# Reviewed for spec 479: design_blockers, blocker_coverage_links, blocker_measurements, and blocker_coverage_undo
+# are new CREATE IF NOT EXISTS tables (migration 0045).
+BASE_CREATE_ONLY_SHA256 = "6aff68ae6f6df8e89ad35b5d15e42e0b63b919e9f9516ab6dd2bb5b84526e2d3"
 
 # KNOWN DRIFT (spec 028, recorded not fixed): columns added by a migration
 # statement but absent from their owner's CREATE TABLE. A fresh database only has

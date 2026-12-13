@@ -1,6 +1,6 @@
 # 484 — ECON-PROFILES-1: V0 prototype vs V1 target should-cost on Design versions
 
-Status: planned
+Status: ready
 Depends on: 483
 
 ## Goal
@@ -21,7 +21,7 @@ Specifically:
        4. `specific_energy_kwh_per_kg` (specific energy per kg dry weight, kWh/kg, plus `electricity_price_per_kwh`)
      - **€/kg dry weight** (`cost_per_kg_dry_weight`) and deterministic **one-at-a-time sensitivity** to each of the four drivers (e.g., ±20% or declared low/high band per driver, reporting delta €/kg and tornado-ranked sensitivity). Missing drivers report `cost_per_kg_dry_weight = null` with explicit `missing_items` entries (never fabricated).
 3. **V0 vs V1 comparison via `design-versions/diff`** (`L20261210152929-a9d3` Q13):
-   - Extend `DesignVersionDiff` in `backend/app/modules/workspaces/version_diff.py` with an `economics: EconomicsDiffSummary | None` block comparing base vs target version's `profile_role`, CAPEX (purchased/installed/with contingency), annual OPEX, total annualized cost, total raw-material floor, and `cost_per_kg_dry_weight` (with numeric and percentage deltas).
+   - Extend `DesignVersionDiff` in `backend/app/modules/workspaces/version_diff.py` with an `economics: EconomicsDiffSummary | None` block comparing base vs target version's `profile_role`, CAPEX (purchased/installed/with contingency), annual OPEX, total annualized cost, total raw-material floor, and `cost_per_kg_dry_weight` (with numeric and percentage deltas; percentage delta is `null` when the base value is zero).
    - Wire `GET /workspaces/{project_id}/design-versions/diff` to the UI in `DesignEconomicsPanel.tsx` ("Confronta versioni") and to `jarvis_economics_read` (`op="compare_versions"`), clearing the Spec 480 `[backend_only]` entry for `GET /workspaces/{project_id}/design-versions/diff` in `backend/app/modules/workspaces/module.toml`.
 
 ## Why
@@ -42,13 +42,13 @@ Removes `"GET /workspaces/{project_id}/design-versions/diff" = "pending maintain
 - Nella sezione **Driver di produzione e €/kg**, inserisco i quattro driver (vita utile, ore manutenzione/mese, produttività areale, energia specifica per kg) ciascuno con provenienza esplicita (`assumed`, `literature`, `measured`), e vedo il costo in **€/kg di biomassa secca** insieme alla tabella di sensibilità ordinata sui quattro driver (o un avviso esplicito per ogni driver mancante).
 - Nel pannello **Confronta versioni (V0 / V1)** scelgo due versioni del progetto e vedo il diff deterministico (CAPEX, OPEX, costo annuo, raw-material floor, €/kg e delta percentuali) restituito da `GET /workspaces/{project_id}/design-versions/diff`.
 
-## Code facts checked at `df2b4949`
+## Code facts checked at `0a69b59a`
 
-- `backend/app/core/schema.py` defines `design_project_versions` (lines 184–197) and additive `ALTER TABLE design_project_versions ADD COLUMN source_mode TEXT` (line 817); `CURRENT_SCHEMA_MIGRATION_ID` is `0044_project_design_map` at line 51 (this spec uses the next sequential migration ID on top of `main` at merge time).
+- `backend/app/core/schema.py` defines `design_project_versions` (lines 191–203) and additive `ALTER TABLE design_project_versions ADD COLUMN source_mode TEXT` (line 824); `CURRENT_SCHEMA_MIGRATION_ID` is `0045_blocker_coverage_map` at line 53 (this spec uses the next sequential migration ID on top of `main` at merge time).
 - `backend/app/modules/workspaces/design_versions.py` defines `VersionCreate`, `DesignVersion`, `DesignVersionSet`, `_fork_content`, `list_design_versions`, `create_design_version`, `activate_design_version`, and `get_design_version_diff` (`GET /workspaces/{project_id}/design-versions/diff`).
 - `backend/app/modules/workspaces/version_diff.py` defines `DesignVersionDiff` and `diff_design_versions(connection, project_id, base_version_id, target_version_id)`.
 - `backend/app/modules/workspaces/module.toml` currently lists `"GET /workspaces/{project_id}/design-versions/diff" = "pending maintainer decision (480)"` under `[backend_only]`.
-- `backend/app/modules/bluecad/candidate_build.py` registers `bluecad_manifest` (`manifest.json`) in `bluecad_attempts.manifest_artifact_id`, and `backend/app/modules/bluecad/export.py` writes `manifest["assembly"]["total_volume_mm3"]`. `design_component_geometry` maps `component_id` → `candidate_id` (which on forked versions points to the parent's `bluecad_candidates.workspace_id`, exposed as `geometry_workspace_id` in `design_components.py`). `bluecad/evidence_verdict.py::_resolve_stored_path` confines artifact reads to `build_paths().data_root`.
+- `backend/app/modules/bluecad/candidate_build.py` registers `bluecad_manifest` (`manifest.json`) in `bluecad_attempts.manifest_artifact_id`, and `backend/app/modules/bluecad/export.py` writes `manifest["assembly"]["total_volume_mm3"]`. `design_component_geometry` maps `component_id` → `candidate_id` (which on forked versions points to the parent's `bluecad_candidates.workspace_id`, exposed as `geometry_workspace_id` in `design_components.py`). `backend/app/modules/bluecad/evidence_verdict.py::_resolve_stored_path` confines artifact reads to `build_paths().data_root`.
 - `backend/app/modules/economics/models.py` and `service.py` (extended by Spec 483) define `EconomicsAssumptions`, `CapexItem`, `OpexItem`, `CapexItemBreakdown`, `MissingCostItem`, `EconomicsModelInput`, `EconomicsEvaluation`, `WorkspaceEconomicsResponse`, `evaluate_economics` (pure, no DB/disk I/O), `get_workspace_economics_response(connection, workspace_id)`, `save_workspace_economics`, `save_assistant_workspace_economics`, and `resolve_economics_workspace_id`. `routes.py` defines the `get_workspace_economics` route handler.
 - `backend/app/modules/agents/hermes/broker_mcp.py` (Spec 483) registers `jarvis_economics_read` and `jarvis_economics_act`, and `backend/app/modules/agents/hermes/economics_tool.py` implements `dispatch_economics_read_tool` and `dispatch_economics_act_tool` (calling `save_assistant_workspace_economics`).
 - `frontend/src/api/designProject.ts` defines `DesignVersion`, `listDesignVersions`, `createDesignVersion`, and `activateDesignVersion`.
@@ -62,10 +62,10 @@ Removes `"GET /workspaces/{project_id}/design-versions/diff" = "pending maintain
 - Allowed values enforced in `design_versions.py` Pydantic models: `Literal["prototype", "target"] | None = None`. `profile_role` is an advisory label (multiple versions in a project may carry `prototype` or `target`).
 - Extend `VersionCreate` with optional `profile_role: Literal["prototype", "target"] | None = None`.
 - Extend `DesignVersion` with `profile_role: Literal["prototype", "target"] | None = None`.
-- Add `PATCH /workspaces/{project_id}/design-versions/{version_id}` (`VersionUpdate` with `expected_active_version_id: str`, optional `profile_role: Literal["prototype", "target"] | None = None`, and optional `label: str | None = Field(default=None, min_length=1, max_length=80)`) so existing versions can be labelled `prototype` / `target` / cleared without recreating them. Use Pydantic `model_fields_set` so omitting `profile_role` preserves the existing value (explicit `null` clears it) and omitting `label` preserves the existing label. Log `DesignVersionUpdated`.
+- Add `PATCH /workspaces/{project_id}/design-versions/{version_id}` (`VersionUpdate` with `expected_active_version_id: str`, optional `profile_role: Literal["prototype", "target"] | None = None`, and optional `label: str | None = Field(default=None, min_length=1, max_length=80)`) so existing versions can be labelled `prototype` / `target` / cleared without recreating them. Use Pydantic `model_fields_set` so omitting `profile_role` preserves the existing value (explicit `null` clears it) and omitting `label` preserves the existing label. Explicit `label: null` is invalid. Log `DesignVersionUpdated`.
 - When forking a version (`mode="fork"`):
   - `profile_role` defaults to the requested `payload.profile_role` (default `None`, not silently copied from parent, so forking a `prototype` into a new `target` version is explicit).
-  - If the parent version has an `economics/model.json`, copy it to the new version's `data_workspace_id`, remapping any `CapexItem.component_id` via the `old -> new` component ID map produced by `_fork_content`, resetting `written_by = "user"`, and excluding `economics_undo.json`. When `mode="empty"`, start with no `model.json`.
+  - If the parent version has an `economics/model.json`, copy it to the new version's `data_workspace_id`, remapping any `CapexItem.component_id` via the `old -> new` component ID map that `_fork_content` currently builds locally (change its return contract to expose that map), rewriting the payload `workspace_id` to the new data workspace, setting a fresh `updated_at`, resetting `written_by = "user"`, and excluding `economics_undo.json`. Validate the copied model, write it atomically, and remove the new workspace directory on any fork failure. When `mode="empty"`, start with no `model.json`.
 
 ### 2. Economics models & deterministic should-cost evaluation (`backend/app/modules/economics/`)
 
@@ -74,7 +74,7 @@ All new fields in `EconomicsModelInput` are optional with backward-compatible de
 - **`CapexQuoteTier`**:
   - `unit_cost: float = Field(..., ge=0.0)`
   - `source: str = Field(default="", max_length=200)`
-  - `quote_date: str | None = Field(default=None, max_length=32)` (ISO date string `YYYY-MM-DD` or `None`)
+  - `quote_date: str | None = Field(default=None, max_length=32)` (validate a real ISO date in exact `YYYY-MM-DD` form, or `None`)
 - **`CapexItem` additions**:
   - `sourcing_kind: Literal["off_the_shelf", "3d_printed", "custom_fabricated", "other"] | None = None`
   - `quote_1: CapexQuoteTier | None = None`
@@ -100,11 +100,13 @@ All new fields in `EconomicsModelInput` are optional with backward-compatible de
     - `raw_material_floor_total = raw_material_floor_unit * item.quantity`
   - If `material_density_kg_m3` or `material_price_per_kg` is set but `volume_mm3` is missing, append a `MissingCostItem(kind="missing_cad_volume", ...)` and keep `raw_material_floor_unit = None`.
   - Extend `MissingCostItem.kind` `Literal[...]` with `"missing_cad_volume"` and `"missing_production_driver"`.
+  - Compute the floor independently of whether a volume quote or unit cost is available, so the existing missing-cost early return does not hide a valid floor.
   - Extend `CapexItemBreakdown` with `sourcing_kind: str | None = None`, `active_volume_tier: str | None = None`, `volume_mm3: float | None = None`, `volume_source: Literal["cad_manifest", "manual_override", "missing"] | None = None`, `mass_kg_per_unit: float | None = None`, `raw_material_floor_unit: float | None = None`, and `raw_material_floor_total: float | None = None`.
   - Expose `total_raw_material_floor: float | None` on `EconomicsEvaluation` (sum across items that have a computed floor; `None` if no item has a floor).
 - **Four production drivers with provenance**:
   - `DriverProvenance = Literal["assumed", "literature", "measured"]`
   - `ProvenancedDriver`: `value: float | None = Field(default=None, ge=0.0)`, `provenance: DriverProvenance = "assumed"`, `source_note: str = Field(default="", max_length=300)`, `sensitivity_pct: float = Field(default=20.0, gt=0.0, le=90.0)`
+  - Reject non-finite numeric inputs and non-finite intermediate or final results for all new quote, volume, material, driver and sensitivity calculations; bound values where needed to prevent overflow.
   - `ProductionDrivers` on `EconomicsModelInput`:
     - `service_life_years: ProvenancedDriver` (`value` must be `> 0.0` when provided; when set, acts as `effective_default_life` for CAPEX items where `CapexItem.lifetime_years is None` and for contingency so baseline `annualized_capex` and sensitivity share the exact same basis; when `None`, `service_life_years` is reported as a missing production driver for €/kg while `annualized_capex` continues to use `assumptions.default_lifetime_years`).
     - `maintenance_hours_per_month: ProvenancedDriver` (`value >= 0.0`) + `maintenance_hourly_rate: float | None = Field(default=None, ge=0.0)` (adds `maintenance_hours_per_month * 12 * maintenance_hourly_rate` to `driver_maintenance_annual`; if `maintenance_hourly_rate` is `None`, report `missing_production_driver` instead of treating rate as `0`).
