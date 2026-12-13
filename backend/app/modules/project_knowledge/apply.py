@@ -301,12 +301,14 @@ class ProjectBasisApplyService:
             )
             update_requirement_in_transaction(connection, owner_id, payload)
         elif operation.owner_kind == "decision":
-            payload = DecisionProjectUpdate(
-                workspace_id=workspace_id,
-                expected_updated_at=expected,
-                **operation.fields,
+            decision_payload = DecisionProjectUpdate.model_validate(
+                {
+                    "workspace_id": workspace_id,
+                    "expected_updated_at": expected,
+                    **operation.fields,
+                }
             )
-            update_decision_in_transaction(connection, owner_id, payload)
+            update_decision_in_transaction(connection, owner_id, decision_payload)
         elif operation.owner_kind == "assumption":
             payload = AssumptionProjectUpdate(
                 workspace_id=workspace_id,

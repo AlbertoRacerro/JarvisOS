@@ -1223,7 +1223,11 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
     prefix = "mcp__jarvis__jarvis_"
     names = ["python"]
     words = set(re.findall(r"[a-z]+", question.lower()))
-    records_match = bool(words & _RECORDS_KEYWORDS)
+    explicit_retrieval = bool(
+        re.search(r"\bsecond[ -]brain\b", question.lower())
+        or words & {"retrieval", "retrieve", "memory", "memories"}
+    )
+    records_match = not explicit_retrieval and bool(words & _RECORDS_KEYWORDS)
     economics = _has_economics_keywords(question)
     local_scope = words & {"local", "saved", "project", "workspace", "our", "my"}
     record_terms = words & {
@@ -1231,8 +1235,7 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
         "literature", "paper", "papers", "study", "studies", "decision", "decisions",
     }
     retrieval = not economics and not records_match and bool(
-        re.search(r"\bsecond[ -]brain\b", question.lower())
-        or words & {"retrieval", "retrieve", "memory", "memories"}
+        explicit_retrieval
         or (words & {"project", "workspace"} and words & {"record", "records", "document", "documents"})
         or (local_scope and record_terms)
     )
