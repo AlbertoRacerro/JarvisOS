@@ -117,6 +117,7 @@ _KNOWLEDGE_READ_TOOL = {
                     "design_versions",
                     "kpi_preferences",
                     "version_diff",
+                    "version_primary_comparison",
                     "version_pareto",
                     "version_robustness",
                     "version_similarity",
@@ -146,6 +147,9 @@ _KNOWLEDGE_READ_TOOL = {
             "base_version_id": {"type": "string"},
             "target_version_id": {"type": "string"},
             "version_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+            "primary_kpi": {"type": "string", "maxLength": 300},
+            "sense": {"type": "string", "enum": ["maximize", "minimize"]},
+            "reference_unit": {"type": "string", "maxLength": 100},
             "objectives": {
                 "type": "array",
                 "maxItems": 8,

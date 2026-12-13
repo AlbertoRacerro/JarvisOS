@@ -58,6 +58,7 @@ from app.modules.workspaces import kpi_preferences
 from app.modules.workspaces.evidence_distance import evidence_distance_for_version
 from app.modules.workspaces.version_diff import diff_design_versions
 from app.modules.workspaces.version_pareto import ParetoRequest, pareto_for_project
+from app.modules.workspaces.version_primary_kpi import PrimaryKpiRequest, primary_kpi_for_project
 from app.modules.workspaces.version_robustness import RobustnessRequest, robustness_for_project
 from app.modules.workspaces.version_similarity import SimilarityRequest, compare_versions
 
@@ -78,6 +79,7 @@ _ALLOWED_VIEWS_ORDER: tuple[str, ...] = (
     "design_versions",
     "kpi_preferences",
     "version_diff",
+    "version_primary_comparison",
     "version_pareto",
     "version_robustness",
     "version_similarity",
@@ -128,6 +130,7 @@ _VIEW_GROUPS: dict[str, tuple[str, ...]] = {
         "design_versions",
         "kpi_preferences",
         "version_diff",
+        "version_primary_comparison",
         "version_pareto",
         "version_robustness",
         "version_similarity",
@@ -191,6 +194,7 @@ _VIEW_ALLOWED_KEYS = {
     "design_versions": {"view", "workspace_id", "limit"},
     "kpi_preferences": {"view", "workspace_id", "limit"},
     "version_diff": {"view", "workspace_id", "base_version_id", "target_version_id"},
+    "version_primary_comparison": {"view", "workspace_id", "version_ids", "primary_kpi", "sense", "reference_unit"},
     "version_pareto": {"view", "workspace_id", "version_ids", "objectives"},
     "version_robustness": {"view", "workspace_id", "version_ids", "query"},
     "version_similarity": {"view", "workspace_id", "reference_version_id", "candidate_version_id", "tolerance"},
@@ -302,6 +306,7 @@ _VIEW_EXAMPLES: dict[str, str] = {
     "design_versions": '{"view":"design_versions"}',
     "kpi_preferences": '{"view":"kpi_preferences"}',
     "version_diff": '{"view":"version_diff","base_version_id":"<id>","target_version_id":"<id>"}',
+    "version_primary_comparison": '{"view":"version_primary_comparison","primary_kpi":"<kpi_id>","sense":"maximize"}',
     "version_pareto": '{"view":"version_pareto","version_ids":["<id>"],"objectives":[{"kpi":"<kpi>","sense":"minimize"}]}',
     "version_robustness": '{"view":"version_robustness"}',
     "version_similarity": '{"view":"version_similarity","reference_version_id":"<id>","candidate_version_id":"<id>"}',
@@ -441,6 +446,16 @@ def knowledge_argument_problem(
                     invalid_target = True
                 if invalid_target:
                     problem = "`target_size` must be a positive finite number"
+            elif view == "version_primary_comparison":
+                try:
+                    PrimaryKpiRequest.model_validate({
+                        "version_ids": arguments.get("version_ids"),
+                        "primary_kpi": arguments.get("primary_kpi"),
+                        "sense": arguments.get("sense"),
+                        "reference_unit": arguments.get("reference_unit"),
+                    })
+                except ValidationError as exc:
+                    problem = _validation_problem(exc, view, "primary_kpi")
             elif view == "version_pareto":
                 try:
                     ParetoRequest.model_validate({
@@ -1648,6 +1663,18 @@ def dispatch_knowledge_read_tool(
         if not isinstance(target_v_arg, str) or not target_v_arg.strip():
             return None, "invalid_arguments"
 
+    primary_kpi_request: PrimaryKpiRequest | None = None
+    if view == "version_primary_comparison":
+        try:
+            primary_kpi_request = PrimaryKpiRequest.model_validate({
+                "version_ids": raw_args.get("version_ids"),
+                "primary_kpi": raw_args.get("primary_kpi"),
+                "sense": raw_args.get("sense"),
+                "reference_unit": raw_args.get("reference_unit"),
+            })
+        except ValidationError:
+            return None, "invalid_arguments"
+
     pareto_request: ParetoRequest | None = None
     if view == "version_pareto":
         try:
@@ -1958,6 +1985,20 @@ def dispatch_knowledge_read_tool(
                 return None, default_error
             result = diff_obj.model_dump(mode="json")
             result["view"] = "version_diff"
+            result["workspace_id"] = target_workspace
+            result["truncated"] = False
+        elif view == "version_primary_comparison":
+            resolved_proj = _resolve_project_id(connection, target_workspace)
+            if resolved_proj is None:
+                return None, "not_found"
+            assert primary_kpi_request is not None
+            try:
+                result = primary_kpi_for_project(connection, resolved_proj, primary_kpi_request)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return None, "not_found"
+                return None, "invalid_arguments" if exc.status_code == 422 else default_error
+            result["view"] = "version_primary_comparison"
             result["workspace_id"] = target_workspace
             result["truncated"] = False
         elif view == "version_pareto":
@@ -2320,7 +2361,8 @@ def dispatch_knowledge_read_tool(
         else:
             return None, "unknown_view"
 
-    if view in {"table_counts", "economics_summary", "kpi_preferences", "version_diff", "version_pareto", "version_robustness",
+    if view in {"table_counts", "economics_summary", "kpi_preferences", "version_diff", "version_primary_comparison",
+                "version_pareto", "version_robustness",
                 "version_similarity", "evidence_distance", "fmea_checklist", "regulation_impact",
                 "limiting_factors", "runtime_estimate", "parameter_elasticity", "flowsheet_profiles",
                 "balance_closure", "limiting_scan", "site_delta", "bio_models", "design_map",
