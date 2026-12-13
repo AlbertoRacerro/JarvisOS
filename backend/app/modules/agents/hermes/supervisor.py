@@ -113,6 +113,7 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_bluecad_read", "mcp__jarvis__jarvis_bluecad_act",
                                   "mcp__jarvis__jarvis_studio_read", "mcp__jarvis__jarvis_studio_act",
                                   "mcp__jarvis__jarvis_versions_read", "mcp__jarvis__jarvis_versions_act",
+                                  "mcp__jarvis__jarvis_economics_read", "mcp__jarvis__jarvis_economics_act",
                                   "mcp__jarvis__jarvis_blocker_coverage_act", "jarvis_blocker_coverage_act",
                                   "mcp__jarvis__jarvis_environment_fetch", "jarvis_environment_fetch",
                                   "mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run",
@@ -177,6 +178,14 @@ _HERMES_VERSIONS_READ_CAPABILITY = JarvisCapabilityDescriptor(
 _HERMES_VERSIONS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.versions_act", route_id="ai-threads", action_class="PROPOSE",
     label="Save or update the Design project's KPI preferences",
+)
+_HERMES_ECONOMICS_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.economics_read", route_id="ai-threads", action_class="READ",
+    label="Read the active Design version's economics model and TEA evaluation",
+)
+_HERMES_ECONOMICS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.economics_act", route_id="ai-threads", action_class="PROPOSE",
+    label="Evaluate or update the active Design version's economics model",
 )
 _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.blocker_coverage_act", route_id="ai-threads", action_class="PROPOSE",
@@ -274,6 +283,8 @@ _TOOL_CAPABILITIES = {
     "jarvis_studio_act": "jarvis.studio_act",
     "jarvis_versions_read": "jarvis.versions_read",
     "jarvis_versions_act": "jarvis.versions_act",
+    "jarvis_economics_read": "jarvis.economics_read",
+    "jarvis_economics_act": "jarvis.economics_act",
     "jarvis_blocker_coverage_act": "jarvis.blocker_coverage_act",
     "mcp__jarvis__jarvis_blocker_coverage_act": "jarvis.blocker_coverage_act",
     "jarvis_environment_fetch": "jarvis.environment_fetch",
@@ -286,7 +297,8 @@ for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABIL
                     _HERMES_BLUECAD_READ_CAPABILITY,
                     _HERMES_BLUECAD_ACT_CAPABILITY, _HERMES_STUDIO_READ_CAPABILITY,
                     _HERMES_STUDIO_ACT_CAPABILITY, _HERMES_VERSIONS_READ_CAPABILITY,
-                    _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
+                    _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_ECONOMICS_READ_CAPABILITY,
+                    _HERMES_ECONOMICS_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
                     _HERMES_DEV_READ_CAPABILITY, _HERMES_REPO_READ_CAPABILITY,
                     _HERMES_KNOWLEDGE_READ_CAPABILITY,
                     _HERMES_PAPER_SEARCH_CAPABILITY,
@@ -1217,6 +1229,14 @@ def dispatch_tool(
                                             "jarvis.versions_read", "jarvis.versions_act"}:
                     result, error = _workspace_action_tool(call, scope.workspace_id, error, interaction_id,
                                                            grant.constraints)
+                elif call.capability_id == "jarvis.economics_read":
+                    from app.modules.agents.hermes.economics_tool import dispatch_economics_read_tool
+
+                    result, error = dispatch_economics_read_tool(call, scope.workspace_id, error)
+                elif call.capability_id == "jarvis.economics_act":
+                    from app.modules.agents.hermes.economics_tool import dispatch_economics_act_tool
+
+                    result, error = dispatch_economics_act_tool(call, scope.workspace_id, error)
                 elif call.capability_id == "jarvis.blocker_coverage_act":
                     from app.modules.agents.hermes.blocker_coverage_tool import (
                         dispatch_blocker_coverage_act_tool,

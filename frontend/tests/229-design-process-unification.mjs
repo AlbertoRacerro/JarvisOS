@@ -64,7 +64,7 @@ for (const path of sources) {
   }
 }
 for (const [id, where] of placements) assert.equal(where.length, 1, `${id} is placed exactly once (found in: ${where.join(", ") || "nowhere"})`);
-const stages = ["Plant", "Dynamic", "CAD", "Motion/Mechanics", "CFD", "Optics", "Reduced model"];
+const stages = ["Plant", "Dynamic", "CAD", "Motion/Mechanics", "CFD", "Optics", "Reduced model", "Costi"];
 assert.deepEqual([...load("src/pages/designView.ts", { "../components/design/DesignComponentTree": { DESIGN_NODES: [] } }).STAGES], stages, "postconditions follow the stage bar order");
 assert.deepEqual(Object.keys(DESIGN_STAGE_POSTCONDITIONS), stages, "every stage declares postconditions");
 for (const stage of stages) {

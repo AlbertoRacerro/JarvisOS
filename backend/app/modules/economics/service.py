@@ -5,7 +5,8 @@ import json
 import os
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from uuid import uuid4
 
 from fastapi import HTTPException
 
@@ -20,7 +21,7 @@ from app.modules.economics.models import (
     OpexItemBreakdown,
     WorkspaceEconomicsResponse,
 )
-from app.modules.events.service import utc_now
+from app.modules.events.service import log_event, utc_now
 
 
 def _annualize_capital(
@@ -324,30 +325,198 @@ def _model_path(workspace_id: str) -> Path:
     return build_paths().economics_model_file(workspace_id)
 
 
-def load_workspace_economics(workspace_id: str) -> tuple[EconomicsModelInput, str | None]:
+def _undo_path(workspace_id: str) -> Path:
+    return _model_path(workspace_id).with_name("economics_undo.json")
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+def resolve_economics_workspace_id(connection: sqlite3.Connection, workspace_id: str) -> str:
+    """Resolve a Design project or version workspace ID to the active version's data workspace."""
+    ver_row = connection.execute(
+        "SELECT data_workspace_id FROM design_project_versions WHERE data_workspace_id = ? AND active = 1 LIMIT 1",
+        (workspace_id,),
+    ).fetchone()
+    if ver_row is not None and ver_row["data_workspace_id"]:
+        return str(ver_row["data_workspace_id"])
+    ver_row = connection.execute(
+        "SELECT data_workspace_id FROM design_project_versions WHERE project_id = ? AND active = 1 LIMIT 1",
+        (workspace_id,),
+    ).fetchone()
+    if ver_row is not None and ver_row["data_workspace_id"]:
+        return str(ver_row["data_workspace_id"])
+    ver_row = connection.execute(
+        "SELECT data_workspace_id FROM design_project_versions WHERE data_workspace_id = ? LIMIT 1",
+        (workspace_id,),
+    ).fetchone()
+    if ver_row is not None and ver_row["data_workspace_id"]:
+        return str(ver_row["data_workspace_id"])
+    return workspace_id
+
+
+def _read_undo_snapshot(workspace_id: str) -> dict[str, Any] | None:
+    undo_path = _undo_path(workspace_id)
+    if not undo_path.is_file():
+        return None
+    try:
+        raw = json.loads(undo_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def load_workspace_economics_state(
+    workspace_id: str,
+) -> tuple[EconomicsModelInput, str | None, Literal["user", "assistant"], str | None]:
     path = _model_path(workspace_id)
     if not path.is_file():
-        return EconomicsModelInput(), None
+        return EconomicsModelInput(), None, "user", None
     raw: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     updated_at = raw.get("updated_at")
     model_data = raw.get("model", raw)
-    return EconomicsModelInput.model_validate(model_data), (str(updated_at) if updated_at else None)
+    written_by: Literal["user", "assistant"] = "assistant" if raw.get("written_by") == "assistant" else "user"
+    undo_token: str | None = None
+    if written_by == "assistant":
+        snapshot = _read_undo_snapshot(workspace_id)
+        token = snapshot.get("undo_token") if snapshot is not None else None
+        if isinstance(token, str) and token:
+            undo_token = token
+    return (
+        EconomicsModelInput.model_validate(model_data),
+        (str(updated_at) if updated_at else None),
+        written_by,
+        undo_token,
+    )
 
 
-def save_workspace_economics(workspace_id: str, model: EconomicsModelInput) -> tuple[EconomicsModelInput, str]:
+def load_workspace_economics(workspace_id: str) -> tuple[EconomicsModelInput, str | None]:
+    model, updated_at, _written_by, _undo_token = load_workspace_economics_state(workspace_id)
+    return model, updated_at
+
+
+def save_workspace_economics(
+    workspace_id: str,
+    model: EconomicsModelInput,
+    *,
+    written_by: Literal["user", "assistant"] = "user",
+) -> tuple[EconomicsModelInput, str]:
     path = _model_path(workspace_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
     now = utc_now()
     payload = {
         "schema_version": 1,
         "workspace_id": workspace_id,
         "updated_at": now,
+        "written_by": written_by,
         "model": model.model_dump(mode="json"),
     }
-    tmp_path = path.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(tmp_path, path)
+    _write_json_atomic(path, payload)
+    if written_by == "user":
+        _undo_path(workspace_id).unlink(missing_ok=True)
     return model, now
+
+
+def save_assistant_workspace_economics(
+    connection: sqlite3.Connection,
+    workspace_id: str,
+    model: EconomicsModelInput,
+) -> WorkspaceEconomicsResponse:
+    """Persist an assistant economics edit with a single-step undo snapshot and audit event."""
+    target_ws = resolve_economics_workspace_id(connection, workspace_id)
+    ensure_workspace_exists(connection, target_ws)
+    model_path = _model_path(target_ws)
+    previous_exists = model_path.is_file()
+    previous_payload: dict[str, Any] | None = None
+    if previous_exists:
+        raw_prev = json.loads(model_path.read_text(encoding="utf-8"))
+        if isinstance(raw_prev, dict):
+            previous_payload = raw_prev
+    undo_token = uuid4().hex
+    now = utc_now()
+    undo_snapshot = {
+        "undo_token": undo_token,
+        "created_at": now,
+        "previous_exists": previous_exists,
+        "previous_payload": previous_payload,
+    }
+    _write_json_atomic(_undo_path(target_ws), undo_snapshot)
+    model_payload = {
+        "schema_version": 1,
+        "workspace_id": target_ws,
+        "updated_at": now,
+        "written_by": "assistant",
+        "model": model.model_dump(mode="json"),
+    }
+    _write_json_atomic(model_path, model_payload)
+    components = list_workspace_design_components(connection, target_ws)
+    evaluation = evaluate_economics(model, design_components=components)
+    log_event(
+        connection,
+        event_type="EconomicsModelUpdated",
+        actor="assistant",
+        target_type="WorkspaceEconomics",
+        target_id=target_ws,
+        workspace_id=target_ws,
+        payload={
+            "capex_count": len(model.capex_items),
+            "opex_count": len(model.opex_items),
+            "total_annualized_cost": evaluation.total_annualized_cost,
+            "is_complete": evaluation.is_complete,
+        },
+    )
+    connection.commit()
+    return WorkspaceEconomicsResponse(
+        workspace_id=target_ws,
+        model=model,
+        evaluation=evaluation,
+        updated_at=now,
+        written_by="assistant",
+        undo_token=undo_token,
+    )
+
+
+def undo_workspace_economics(
+    connection: sqlite3.Connection,
+    workspace_id: str,
+    undo_token: str,
+) -> WorkspaceEconomicsResponse:
+    """Atomically restore the previous economics model snapshot matching undo_token."""
+    ensure_workspace_exists(connection, workspace_id)
+    snapshot = _read_undo_snapshot(workspace_id)
+    if snapshot is None or not undo_token or snapshot.get("undo_token") != undo_token:
+        raise HTTPException(404, detail="Economics undo snapshot not found.")
+    model_path = _model_path(workspace_id)
+    previous_exists = bool(snapshot.get("previous_exists"))
+    if previous_exists:
+        previous_payload = snapshot.get("previous_payload")
+        if not isinstance(previous_payload, dict):
+            raise HTTPException(404, detail="Economics undo snapshot is invalid.")
+        _write_json_atomic(model_path, previous_payload)
+    else:
+        model_path.unlink(missing_ok=True)
+    _undo_path(workspace_id).unlink(missing_ok=True)
+    restored = get_workspace_economics_response(connection, workspace_id)
+    log_event(
+        connection,
+        event_type="EconomicsModelUndone",
+        actor="local-user",
+        target_type="WorkspaceEconomics",
+        target_id=workspace_id,
+        workspace_id=workspace_id,
+        payload={
+            "undone_token": undo_token,
+            "restored_exists": previous_exists,
+            "capex_count": len(restored.model.capex_items),
+            "opex_count": len(restored.model.opex_items),
+            "total_annualized_cost": restored.evaluation.total_annualized_cost,
+        },
+    )
+    connection.commit()
+    return restored
 
 
 def ensure_workspace_exists(connection: sqlite3.Connection, workspace_id: str) -> None:
@@ -381,7 +550,7 @@ def get_workspace_economics_response(
     connection: sqlite3.Connection, workspace_id: str
 ) -> WorkspaceEconomicsResponse:
     ensure_workspace_exists(connection, workspace_id)
-    model, updated_at = load_workspace_economics(workspace_id)
+    model, updated_at, written_by, undo_token = load_workspace_economics_state(workspace_id)
     components = list_workspace_design_components(connection, workspace_id)
     evaluation = evaluate_economics(model, design_components=components)
     return WorkspaceEconomicsResponse(
@@ -389,4 +558,6 @@ def get_workspace_economics_response(
         model=model,
         evaluation=evaluation,
         updated_at=updated_at,
+        written_by=written_by,
+        undo_token=undo_token,
     )

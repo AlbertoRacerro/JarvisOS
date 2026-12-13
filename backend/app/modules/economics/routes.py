@@ -15,6 +15,7 @@ from app.modules.economics.service import (
     get_workspace_economics_response,
     list_workspace_design_components,
     save_workspace_economics,
+    undo_workspace_economics,
 )
 from app.modules.events.service import log_event
 
@@ -36,7 +37,7 @@ def put_workspace_economics(
     """Persist the workspace's economics model atomically and return its TEA evaluation."""
     with open_sqlite_connection() as connection:
         ensure_workspace_exists(connection, workspace_id)
-        model, updated_at = save_workspace_economics(workspace_id, payload)
+        model, updated_at = save_workspace_economics(workspace_id, payload, written_by="user")
         components = list_workspace_design_components(connection, workspace_id)
         evaluation = evaluate_economics(model, design_components=components)
         log_event(
@@ -59,6 +60,8 @@ def put_workspace_economics(
             model=model,
             evaluation=evaluation,
             updated_at=updated_at,
+            written_by="user",
+            undo_token=None,
         )
 
 
@@ -72,3 +75,13 @@ def evaluate_workspace_economics(
         ensure_workspace_exists(connection, workspace_id)
         components = list_workspace_design_components(connection, workspace_id)
         return evaluate_economics(payload, design_components=components)
+
+
+@router.post("/undo/{undo_token}", response_model=WorkspaceEconomicsResponse)
+def post_undo_workspace_economics(
+    workspace_id: str,
+    undo_token: str,
+) -> WorkspaceEconomicsResponse:
+    """Restore the previous economics model snapshot matching undo_token."""
+    with open_sqlite_connection() as connection:
+        return undo_workspace_economics(connection, workspace_id, undo_token)
