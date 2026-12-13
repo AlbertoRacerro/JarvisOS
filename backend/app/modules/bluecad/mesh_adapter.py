@@ -45,6 +45,17 @@ def mesh_analysis_spec(
     step_path = Path(geometry["step_path"])
     manifest_path = Path(geometry["manifest_path"])
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    parts_manifest = manifest.get("parts") if isinstance(manifest, dict) else None
+    if isinstance(parts_manifest, dict):
+        draft_labels = [
+            str(entry.get("label") or part_id)
+            for part_id, entry in parts_manifest.items()
+            if isinstance(entry, dict) and entry.get("kind") == "draft_body"
+        ]
+        if draft_labels:
+            raise ValueError(
+                f"Cannot mesh geometry while draft_body placeholders remain: {', '.join(draft_labels)}."
+            )
     refs = _referenced_groups(analysis_spec)
     _validate_labels(refs)
     mesh_config = analysis_spec["mesh"]

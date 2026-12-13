@@ -25,10 +25,12 @@ SUPPORTED_PART_KINDS = frozenset(
         "float",
         "anchor_mount",
         "harvest_module",
+        "draft_body",
     }
 )
-_ALLOWED_TOP_LEVEL_KEYS = frozenset({"spec_version", "spec_id", "name", "parts", "connections", "declared"})
-_ALLOWED_PART_KEYS = frozenset({"part_id", "kind", "params", "frame"})
+_ALLOWED_TOP_LEVEL_KEYS = frozenset({"spec_version", "spec_id", "name", "parts", "connections", "declared", "draft"})
+_ALLOWED_PART_KEYS = frozenset({"part_id", "kind", "params", "frame", "label"})
+_ALLOWED_DRAFT_KEYS = frozenset({"note"})
 _ALLOWED_FRAME_KEYS = frozenset({"origin", "direction"})
 _ALLOWED_CONNECTION_KEYS = frozenset({"from", "to"})
 _ALLOWED_DECLARED_KEYS = frozenset({"total_volume_mm3", "bbox_mm", "min_wall_t"})
@@ -41,6 +43,11 @@ _ALLOWED_MANIFOLD_PARAMS = frozenset({"outer_d_main", "wall_t", "length", "n_out
 _ALLOWED_FLOAT_PARAMS = frozenset({"outer_d", "length", "n_mounts", "pad_d"})
 _ALLOWED_ANCHOR_MOUNT_PARAMS = frozenset({"base_w", "base_l", "base_t", "eye_d"})
 _ALLOWED_HARVEST_MODULE_PARAMS = frozenset({"outer_d", "height", "wall_t", "port_d"})
+_ALLOWED_DRAFT_BOX_PARAMS = frozenset({"shape", "size_x", "size_y", "size_z"})
+_ALLOWED_DRAFT_CYLINDER_PARAMS = frozenset({"shape", "diameter", "length"})
+_ALLOWED_DRAFT_SPHERE_PARAMS = frozenset({"shape", "diameter"})
+_DRAFT_DIM_MIN = 0.1
+_DRAFT_DIM_MAX = 100000.0
 
 
 @dataclass(frozen=True)
@@ -109,23 +116,26 @@ def validate_geometry_spec(spec: Mapping[str, Any]) -> None:
     if not isinstance(parts, list) or not parts:
         _invalid("$.parts", "parts must be a non-empty array.")
     seen_part_ids: set[str] = set()
+    draft_body_ids: set[str] = set()
     for index, part in enumerate(parts):
-        _validate_part(part, index, seen_part_ids)
+        _validate_part(part, index, seen_part_ids, draft_body_ids)
 
     connections = spec.get("connections", [])
     if not isinstance(connections, list):
         _invalid("$.connections", "connections must be an array when provided.")
     for index, connection in enumerate(connections):
-        _validate_connection(connection, index, seen_part_ids)
+        _validate_connection(connection, index, seen_part_ids, draft_body_ids)
 
     if "declared" in spec:
         _validate_declared(spec["declared"])
+    if "draft" in spec:
+        _validate_draft(spec["draft"])
 
     _assert_finite_json(spec)
     canonical_json(dict(spec))
 
 
-def _validate_part(part: Any, index: int, seen_part_ids: set[str]) -> None:
+def _validate_part(part: Any, index: int, seen_part_ids: set[str], draft_body_ids: set[str]) -> None:
     path = f"$.parts[{index}]"
     if not isinstance(part, Mapping):
         _invalid(path, "part must be an object.")
@@ -199,12 +209,56 @@ def _validate_part(part: Any, index: int, seen_part_ids: set[str]) -> None:
         _validate_wall(params, path)
         if params["port_d"] >= params["outer_d"]:
             _invalid(f"{path}.params.port_d", "port_d must be less than outer_d.")
+    elif kind == "draft_body":
+        draft_body_ids.add(part_id)
+        _validate_draft_body(part, params, path)
+
+    if kind != "draft_body" and "label" in part:
+        _invalid(f"{path}.label", "label is only allowed on draft_body parts.")
 
     if "frame" in part:
         _validate_frame(part["frame"], f"{path}.frame")
 
 
-def _validate_connection(connection: Any, index: int, part_ids: set[str]) -> None:
+def _validate_draft(draft: Any) -> None:
+    if not isinstance(draft, Mapping):
+        _invalid("$.draft", "draft must be an object when provided.")
+    _ensure_no_extra_keys(draft, _ALLOWED_DRAFT_KEYS, "$.draft")
+    _require(draft, "note", "$.draft")
+    note = draft["note"]
+    if not isinstance(note, str) or not (1 <= len(note) <= 400):
+        _invalid("$.draft.note", "draft.note must be a string between 1 and 400 characters.")
+
+
+def _validate_draft_body(part: Mapping[str, Any], params: Mapping[str, Any], path: str) -> None:
+    _require(part, "label", path)
+    label = part["label"]
+    if not isinstance(label, str) or not (1 <= len(label) <= 60) or not label.isprintable() or not label.strip():
+        _invalid(f"{path}.label", "label must be 1 to 60 printable non-whitespace characters.")
+    _require(params, "shape", f"{path}.params")
+    shape = params["shape"]
+    if shape == "box":
+        allowed = _ALLOWED_DRAFT_BOX_PARAMS
+    elif shape == "cylinder":
+        allowed = _ALLOWED_DRAFT_CYLINDER_PARAMS
+    elif shape == "sphere":
+        allowed = _ALLOWED_DRAFT_SPHERE_PARAMS
+    else:
+        _invalid(f"{path}.params.shape", "draft_body shape must be box, cylinder, or sphere.", shape=shape)
+        return
+    _ensure_no_extra_keys(params, allowed, f"{path}.params")
+    for key in allowed - {"shape"}:
+        _require(params, key, f"{path}.params")
+        val = params[key]
+        _require_finite_number(val, f"{path}.params.{key}")
+        if float(val) < _DRAFT_DIM_MIN or float(val) > _DRAFT_DIM_MAX:
+            _invalid(
+                f"{path}.params.{key}",
+                f"draft_body dimension must be between {_DRAFT_DIM_MIN} and {_DRAFT_DIM_MAX} mm.",
+            )
+
+
+def _validate_connection(connection: Any, index: int, part_ids: set[str], draft_body_ids: set[str]) -> None:
     path = f"$.connections[{index}]"
     if not isinstance(connection, Mapping):
         _invalid(path, "connection must be an object.")
@@ -217,6 +271,8 @@ def _validate_connection(connection: Any, index: int, part_ids: set[str]) -> Non
         part_id, port_name = endpoint.split(".", 1)
         if part_id not in part_ids:
             _invalid(f"{path}.{key}", "connection references an unknown part_id.", part_id=part_id)
+        if part_id in draft_body_ids:
+            _invalid(f"{path}.{key}", "connections cannot reference a draft_body placeholder.", part_id=part_id)
         if not port_name:
             _invalid(f"{path}.{key}", "connection endpoint must include a port name.")
 

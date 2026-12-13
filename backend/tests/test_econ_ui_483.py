@@ -448,6 +448,7 @@ def test_surface_grants_and_turn_tools_economics_precedence() -> None:
             _install_surface_grants(worker, "ws-1", "t-1", SurfaceRef(route_id=brief.route_id), brief, question="")
             assert {g.capability_id for g in worker.live_grants.values()} == {
                 "jarvis.calc_run",
+                "jarvis.bluecad_draft",
                 "jarvis.records_read",
                 "jarvis.records_act",
             }
