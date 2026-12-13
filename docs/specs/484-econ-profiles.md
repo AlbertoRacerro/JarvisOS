@@ -44,13 +44,13 @@ Removes `"GET /workspaces/{project_id}/design-versions/diff" = "pending maintain
 
 ## Code facts checked at `df2b4949`
 
-- `backend/app/core/schema.py` defines `design_project_versions` (lines 184–197) and additive `ALTER TABLE design_project_versions ADD COLUMN source_mode TEXT` (line 817); `CURRENT_SCHEMA_MIGRATION_ID` is at line 51 (Spec 479 adds `0045_blocker_coverage_map`; this spec uses the next sequential migration ID on top of `main`).
-- `backend/app/modules/workspaces/design_versions.py` defines `VersionCreate`, `DesignVersion`, `DesignVersionSet`, `list_design_versions`, `create_design_version`, `activate_design_version`, and `get_design_version_diff` (`GET /workspaces/{project_id}/design-versions/diff`).
+- `backend/app/core/schema.py` defines `design_project_versions` (lines 184–197) and additive `ALTER TABLE design_project_versions ADD COLUMN source_mode TEXT` (line 817); `CURRENT_SCHEMA_MIGRATION_ID` is `0044_project_design_map` at line 51 (this spec uses the next sequential migration ID on top of `main` at merge time).
+- `backend/app/modules/workspaces/design_versions.py` defines `VersionCreate`, `DesignVersion`, `DesignVersionSet`, `_fork_content`, `list_design_versions`, `create_design_version`, `activate_design_version`, and `get_design_version_diff` (`GET /workspaces/{project_id}/design-versions/diff`).
 - `backend/app/modules/workspaces/version_diff.py` defines `DesignVersionDiff` and `diff_design_versions(connection, project_id, base_version_id, target_version_id)`.
 - `backend/app/modules/workspaces/module.toml` currently lists `"GET /workspaces/{project_id}/design-versions/diff" = "pending maintainer decision (480)"` under `[backend_only]`.
-- `backend/app/modules/bluecad/candidate_build.py` registers `bluecad_manifest` (`manifest.json`) in `bluecad_attempts.manifest_artifact_id`, and `backend/app/modules/bluecad/export.py` writes `manifest["assembly"]["total_volume_mm3"]`. `design_component_geometry` maps `component_id` → `candidate_id`.
-- `backend/app/modules/economics/models.py` and `service.py` (extended by Spec 483) define `EconomicsAssumptions`, `CapexItem`, `OpexItem`, `EconomicsModelInput`, `EconomicsEvaluation`, `WorkspaceEconomicsResponse`, `evaluate_economics`, `get_workspace_economics`, `save_workspace_economics`, and `save_assistant_workspace_economics`.
-- `backend/app/modules/agents/hermes/economics_tool.py` (Spec 483) defines `jarvis_economics_read` and `jarvis_economics_act`.
+- `backend/app/modules/bluecad/candidate_build.py` registers `bluecad_manifest` (`manifest.json`) in `bluecad_attempts.manifest_artifact_id`, and `backend/app/modules/bluecad/export.py` writes `manifest["assembly"]["total_volume_mm3"]`. `design_component_geometry` maps `component_id` → `candidate_id` (which on forked versions points to the parent's `bluecad_candidates.workspace_id`, exposed as `geometry_workspace_id` in `design_components.py`). `bluecad/evidence_verdict.py::_resolve_stored_path` confines artifact reads to `build_paths().data_root`.
+- `backend/app/modules/economics/models.py` and `service.py` (extended by Spec 483) define `EconomicsAssumptions`, `CapexItem`, `OpexItem`, `CapexItemBreakdown`, `MissingCostItem`, `EconomicsModelInput`, `EconomicsEvaluation`, `WorkspaceEconomicsResponse`, `evaluate_economics` (pure, no DB/disk I/O), `get_workspace_economics_response(connection, workspace_id)`, `save_workspace_economics`, and `resolve_economics_workspace_id`. `routes.py` defines the `get_workspace_economics` route handler.
+- `backend/app/modules/agents/hermes/broker_mcp.py` (Spec 483) defines `jarvis_economics_read` and `jarvis_economics_act`.
 - `frontend/src/api/designProject.ts` defines `DesignVersion`, `listDesignVersions`, `createDesignVersion`, and `activateDesignVersion`.
 - `frontend/src/pages/DesignProject.tsx` renders the Design version selector dropdown and mounts `DesignEconomicsPanel` for the `"Costi"` stage (Spec 483).
 
@@ -58,12 +58,14 @@ Removes `"GET /workspaces/{project_id}/design-versions/diff" = "pending maintain
 
 ### 1. Additive SQLite migration for `design_project_versions.profile_role`
 
-- Add one nullable column `profile_role TEXT` to `design_project_versions` via additive `ALTER TABLE design_project_versions ADD COLUMN profile_role TEXT` in `backend/app/core/schema.py` (next migration ID after current `main`, e.g. `0046_econ_profiles_version_role`), with `BASE_CREATE_ONLY_SHA256` updated in `backend/tests/test_migration_discipline.py`.
-- Allowed values enforced in `design_versions.py` Pydantic models: `Literal["prototype", "target"] | None = None`.
+- Per `docs/MIGRATIONS.md` and `backend/tests/test_migration_discipline.py`, add nullable `profile_role TEXT` to **both** `CREATE TABLE IF NOT EXISTS design_project_versions` **and** `SCHEMA_MIGRATION_STATEMENTS` (`ALTER TABLE design_project_versions ADD COLUMN profile_role TEXT`) in `backend/app/core/schema.py`, along with the next sequential `CURRENT_SCHEMA_MIGRATION_ID` / `SCHEMA_MIGRATION_RECORDS` entry on top of `main`. Because the column is added to both `CREATE TABLE` and `SCHEMA_MIGRATION_STATEMENTS`, `_create_only_columns` and `MIGRATION_ONLY_COLUMNS` are unchanged; `BASE_CREATE_ONLY_SHA256` and `_MIGRATION_ONLY_BY_TABLE` in `backend/tests/test_migration_discipline.py` must **not** be modified.
+- Allowed values enforced in `design_versions.py` Pydantic models: `Literal["prototype", "target"] | None = None`. `profile_role` is an advisory label (multiple versions in a project may carry `prototype` or `target`).
 - Extend `VersionCreate` with optional `profile_role: Literal["prototype", "target"] | None = None`.
 - Extend `DesignVersion` with `profile_role: Literal["prototype", "target"] | None = None`.
-- Add `PATCH /workspaces/{project_id}/design-versions/{version_id}` (`VersionUpdate` with `profile_role` and optional `label`, guarded by `expected_active_version_id` or `expected_version_id`) so existing versions can be labelled `prototype` / `target` / cleared without recreating them. Log `DesignVersionUpdated`.
-- When forking a version (`mode="fork"`), `profile_role` defaults to the requested `payload.profile_role` (default `None`, not silently copied from parent, so forking a `prototype` into a new `target` version is explicit).
+- Add `PATCH /workspaces/{project_id}/design-versions/{version_id}` (`VersionUpdate` with `expected_active_version_id: str`, optional `profile_role: Literal["prototype", "target"] | None = None`, and optional `label: str | None = Field(default=None, min_length=1, max_length=80)`) so existing versions can be labelled `prototype` / `target` / cleared without recreating them. Use Pydantic `model_fields_set` so omitting `profile_role` preserves the existing value (explicit `null` clears it) and omitting `label` preserves the existing label. Log `DesignVersionUpdated`.
+- When forking a version (`mode="fork"`):
+  - `profile_role` defaults to the requested `payload.profile_role` (default `None`, not silently copied from parent, so forking a `prototype` into a new `target` version is explicit).
+  - If the parent version has an `economics/model.json`, copy it to the new version's `data_workspace_id`, remapping any `CapexItem.component_id` via the `old -> new` component ID map produced by `_fork_content`, resetting `written_by = "user"`, and excluding `economics_undo.json`. When `mode="empty"`, start with no `model.json`.
 
 ### 2. Economics models & deterministic should-cost evaluation (`backend/app/modules/economics/`)
 
@@ -86,8 +88,10 @@ All new fields in `EconomicsModelInput` are optional with backward-compatible de
   - If `active_volume_tier` is set (`"1"`, `"1k"`, or `"10k"`), use the corresponding `quote_*`'s `unit_cost`; if that tier quote is missing, record a `MissingCostItem(kind="missing_capex_unit_cost", ...)` instead of silently falling back to another tier.
   - Otherwise use `item.unit_cost` as in Spec 393.
 - **Raw-material floor resolution**:
+  - Keep `evaluate_economics(model, *, design_components=None, component_volumes_mm3: dict[str, float] | None = None)` pure (no `sqlite3.Connection` or disk I/O). Callers with a DB connection (`get_workspace_economics_response`, `PUT /economics`, `POST /economics/evaluate`) resolve `component_volumes_mm3` for the version and pass it in.
+  - DB helper `resolve_workspace_component_volumes(connection, workspace_id)` resolves the version's `version_id` (via `design_project_versions.data_workspace_id` or `project_id + active = 1`) and joins `design_components` (scoped to `version_id`) → `design_component_geometry` (`component_id`) → `bluecad_candidates` (`id = candidate_id`) → latest `bluecad_attempts` row (`candidate_id = bluecad_candidates.id AND manifest_artifact_id IS NOT NULL`, ordered by `attempt_no DESC LIMIT 1`) → `artifacts` (`id = manifest_artifact_id AND workspace_id = bluecad_candidates.workspace_id`, so forked versions sharing a parent's `geometry_workspace_id` resolve accurately without cross-workspace leaks), confining `stored_path` to `build_paths().data_root` (matching `evidence_verdict.py::_resolve_stored_path`) and reading positive finite `manifest["assembly"]["total_volume_mm3"]`.
   - For each `CapexItem`, resolve solid volume in mm³:
-    1. If `component_id` is linked to a Design component in this version that has an attached `bluecad_candidates` row with a `bluecad_attempts.manifest_artifact_id` containing positive finite `assembly.total_volume_mm3`, use that live CAD volume (`volume_source = "cad_manifest"`).
+    1. If `component_id` is present in `component_volumes_mm3` with a positive finite value, use it (`volume_source = "cad_manifest"`).
     2. Else if `cad_volume_mm3_override` is provided, use it (`volume_source = "manual_override"`).
     3. Else `volume_mm3 = None` (`volume_source = "missing"`).
   - When `volume_mm3`, `material_density_kg_m3`, and `material_price_per_kg` are all present:
@@ -95,37 +99,39 @@ All new fields in `EconomicsModelInput` are optional with backward-compatible de
     - `raw_material_floor_unit = mass_kg_per_unit * material_price_per_kg`
     - `raw_material_floor_total = raw_material_floor_unit * item.quantity`
   - If `material_density_kg_m3` or `material_price_per_kg` is set but `volume_mm3` is missing, append a `MissingCostItem(kind="missing_cad_volume", ...)` and keep `raw_material_floor_unit = None`.
+  - Extend `MissingCostItem.kind` `Literal[...]` with `"missing_cad_volume"` and `"missing_production_driver"`.
+  - Extend `CapexItemBreakdown` with `sourcing_kind: str | None = None`, `active_volume_tier: str | None = None`, `volume_mm3: float | None = None`, `volume_source: Literal["cad_manifest", "manual_override", "missing"] | None = None`, `mass_kg_per_unit: float | None = None`, `raw_material_floor_unit: float | None = None`, and `raw_material_floor_total: float | None = None`.
   - Expose `total_raw_material_floor: float | None` on `EconomicsEvaluation` (sum across items that have a computed floor; `None` if no item has a floor).
 - **Four production drivers with provenance**:
   - `DriverProvenance = Literal["assumed", "literature", "measured"]`
   - `ProvenancedDriver`: `value: float | None = Field(default=None, ge=0.0)`, `provenance: DriverProvenance = "assumed"`, `source_note: str = Field(default="", max_length=300)`, `sensitivity_pct: float = Field(default=20.0, gt=0.0, le=90.0)`
   - `ProductionDrivers` on `EconomicsModelInput`:
-    - `service_life_years: ProvenancedDriver` (overrides `assumptions.default_lifetime_years` for €/kg driver sensitivity; when `None`, falls back to `assumptions.default_lifetime_years` with `provenance="assumed"` or reports missing if explicitly cleared)
-    - `maintenance_hours_per_month: ProvenancedDriver` + `maintenance_hourly_rate: float | None` (adds `maintenance_hours_per_month * 12 * maintenance_hourly_rate` to driver-linked maintenance cost when provided)
-    - `areal_productivity_g_m2_day: ProvenancedDriver` + `culture_area_m2: float | None` + `operating_days_per_year: float = Field(default=300.0, gt=0.0, le=366.0)`
-    - `specific_energy_kwh_per_kg: ProvenancedDriver` + `electricity_price_per_kwh: float | None`
+    - `service_life_years: ProvenancedDriver` (`value` must be `> 0.0` when provided; when set, acts as `effective_default_life` for CAPEX items where `CapexItem.lifetime_years is None` and for contingency so baseline `annualized_capex` and sensitivity share the exact same basis; when `None`, `service_life_years` is reported as a missing production driver for €/kg while `annualized_capex` continues to use `assumptions.default_lifetime_years`).
+    - `maintenance_hours_per_month: ProvenancedDriver` (`value >= 0.0`) + `maintenance_hourly_rate: float | None = Field(default=None, ge=0.0)` (adds `maintenance_hours_per_month * 12 * maintenance_hourly_rate` to `driver_maintenance_annual`; if `maintenance_hourly_rate` is `None`, report `missing_production_driver` instead of treating rate as `0`).
+    - `areal_productivity_g_m2_day: ProvenancedDriver` (`value > 0.0` when provided) + `culture_area_m2: float | None = Field(default=None, gt=0.0)` + `operating_days_per_year: float = Field(default=300.0, gt=0.0, le=366.0)`
+    - `specific_energy_kwh_per_kg: ProvenancedDriver` (`value >= 0.0`) + `electricity_price_per_kwh: float | None = Field(default=None, ge=0.0)` (if `electricity_price_per_kwh` is `None`, report `missing_production_driver` instead of treating price as `0`).
 - **€/kg dry weight & sensitivity**:
-  - Annual dry biomass output: `annual_dry_kg = (areal_productivity_g_m2_day / 1000.0) * culture_area_m2 * operating_days_per_year`.
-  - Driver-linked annual costs (when provided):
+  - Annual dry biomass output (when `areal_productivity_g_m2_day.value > 0` and `culture_area_m2 > 0`): `annual_dry_kg = (areal_productivity_g_m2_day / 1000.0) * culture_area_m2 * operating_days_per_year`.
+  - Driver-linked annual costs (when drivers and their required rates are present):
     - `driver_maintenance_annual = maintenance_hours_per_month * 12.0 * maintenance_hourly_rate`
     - `driver_energy_annual = annual_dry_kg * specific_energy_kwh_per_kg * electricity_price_per_kwh`
-  - Total annual cost for €/kg: `effective_annual_cost = total_annualized_cost + driver_maintenance_annual + driver_energy_annual` (clearly itemized in `EconomicsEvaluation` so there is zero double-counting ambiguity with manual OPEX items).
-  - `cost_per_kg_dry_weight = effective_annual_cost / annual_dry_kg` (only computed when `annual_dry_kg > 0` and all required drivers are present; otherwise `None` with explicit `missing_items` entries of kind `"missing_production_driver"`).
+  - Total annual cost for €/kg: `effective_annual_cost = total_annualized_cost + driver_maintenance_annual + driver_energy_annual` (all three itemized on `EconomicsEvaluation` alongside `annual_dry_kg`, `cost_per_kg_dry_weight`, and `driver_sensitivities`; note `periodic_maintenance_pct` in `EconomicsAssumptions` defaults to `3.0`, so the UI surfaces a hint when both `periodic_maintenance_pct > 0` and `maintenance_hours_per_month > 0` are active).
+  - `cost_per_kg_dry_weight = effective_annual_cost / annual_dry_kg` (only computed when all four drivers and their required scale/rate fields—`service_life_years.value > 0`, `maintenance_hours_per_month.value >= 0`, `maintenance_hourly_rate >= 0`, `areal_productivity_g_m2_day.value > 0`, `culture_area_m2 > 0`, `specific_energy_kwh_per_kg.value >= 0`, `electricity_price_per_kwh >= 0`—are present; otherwise `None` with explicit `MissingCostItem(kind="missing_production_driver", ...)` entries).
   - **One-at-a-time sensitivity (`driver_sensitivities: list[DriverSensitivityRow]`)**:
-    - For each of the 4 drivers (`service_life_years`, `maintenance_hours_per_month`, `areal_productivity_g_m2_day`, `specific_energy_kwh_per_kg`), perturb by `-sensitivity_pct` and `+sensitivity_pct` around the baseline, recomputing `cost_per_kg_low`, `cost_per_kg_high`, `delta_cost_per_kg_spread = abs(cost_per_kg_high - cost_per_kg_low)`, and recording `provenance`. Sort descending by `delta_cost_per_kg_spread` (tornado order).
+    - Only computed when `cost_per_kg_dry_weight` is non-null. For each of the 4 drivers (`service_life_years`, `maintenance_hours_per_month`, `areal_productivity_g_m2_day`, `specific_energy_kwh_per_kg`), evaluate at `baseline * (1 - sensitivity_pct / 100)` (`cost_per_kg_at_minus_pct`) and `baseline * (1 + sensitivity_pct / 100)` (`cost_per_kg_at_plus_pct`). For `service_life_years`, perturb `effective_default_life` for CAPEX items with `CapexItem.lifetime_years is None` and contingency. Compute `cost_per_kg_min = min(at_minus, at_plus)`, `cost_per_kg_max = max(at_minus, at_plus)`, `delta_cost_per_kg_spread = cost_per_kg_max - cost_per_kg_min`, and record `provenance`. Sort descending by `delta_cost_per_kg_spread` (tornado order).
 
 ### 3. V0 vs V1 comparison via `GET /workspaces/{project_id}/design-versions/diff`
 
 - In `backend/app/modules/workspaces/version_diff.py`:
-  - Add `EconomicsDiffSummary` to `DesignVersionDiff` (`economics: EconomicsDiffSummary | None = None`), populated deterministically by evaluating both `base_version`'s and `target_version`'s economics models (using `get_workspace_economics` on each version's `data_workspace_id`).
-  - Include `base_profile_role`, `target_profile_role`, `base_total_capex_with_contingency`, `target_total_capex_with_contingency`, `capex_delta`, `capex_delta_pct`, `base_total_annual_opex`, `target_total_annual_opex`, `opex_delta`, `opex_delta_pct`, `base_total_annualized_cost`, `target_total_annualized_cost`, `annualized_delta`, `annualized_delta_pct`, `base_raw_material_floor`, `target_raw_material_floor`, `base_cost_per_kg`, `target_cost_per_kg`, `cost_per_kg_delta`, `cost_per_kg_delta_pct`, and `base_is_complete` / `target_is_complete`.
+  - Add `EconomicsDiffSummary` to `DesignVersionDiff` (`economics: EconomicsDiffSummary | None = None`), populated deterministically by evaluating both `base_version`'s and `target_version`'s economics models using `get_workspace_economics_response(connection, version.data_workspace_id)` on the existing `read_only=True` connection.
+  - Include `base_profile_role`, `target_profile_role`, `base_total_capex_with_contingency`, `target_total_capex_with_contingency`, `capex_delta`, `capex_delta_pct`, `base_total_annual_opex`, `target_total_annual_opex`, `opex_delta`, `opex_delta_pct`, `base_total_annualized_cost`, `target_total_annualized_cost`, `annualized_delta`, `annualized_delta_pct`, `base_effective_annual_cost`, `target_effective_annual_cost`, `effective_annual_delta`, `effective_annual_delta_pct`, `base_raw_material_floor`, `target_raw_material_floor`, `base_cost_per_kg`, `target_cost_per_kg`, `cost_per_kg_delta`, `cost_per_kg_delta_pct`, and `base_is_complete` / `target_is_complete`.
   - Count economics changes in `has_changes` and `summary` when base and target differ.
 - Clear `"GET /workspaces/{project_id}/design-versions/diff"` from `[backend_only]` in `backend/app/modules/workspaces/module.toml`.
 
-### 4. Hermes AI tool updates (`backend/app/modules/agents/hermes/economics_tool.py`)
+### 4. Hermes AI tool updates (`backend/app/modules/agents/hermes/broker_mcp.py`)
 
 - Extend `jarvis_economics_read` (no new top-level tool; stays within 7-tool budget):
-  - Support `op="get"` (default, returns full evaluation including volume quotes, raw-material floor, drivers, €/kg, and sensitivities) and `op="compare_versions"` (takes `base_version_id` and `target_version_id`, calls `diff_design_versions`, returns the deterministic `economics` diff).
+  - Support `op="get"` (default, returns full evaluation including volume quotes, raw-material floor, drivers, €/kg, and sensitivities) and `op="compare_versions"` (takes `base_version_id` and `target_version_id`, resolves `project_id` from `design_project_versions WHERE data_workspace_id = ?` when `workspace_id` is a version's `data_workspace_id` or uses `workspace_id` directly when it is already a project ID, calls `diff_design_versions(connection, project_id, base_version_id, target_version_id)`, and returns the deterministic `economics` diff).
 - Extend `jarvis_economics_act`:
   - Allow setting CAPEX `sourcing_kind`, `quote_1`/`quote_1k`/`quote_10k`, `active_volume_tier`, `material_density_kg_m3`, `material_price_per_kg`, `cad_volume_mm3_override`, and `set_production_drivers` (with provenance), preserving `"scritto dall'assistente"` provenance and one-click undo.
 
@@ -136,12 +142,12 @@ All new fields in `EconomicsModelInput` are optional with backward-compatible de
 - **`DesignEconomicsPanel.tsx`**:
   - Show the active version's `profile_role` badge (`V0 · prototype` / `V1 · target` / unlabeled) with quick role selector.
   - Per CAPEX item: optional sourcing kind, volume quotes (`1`, `1k`, `10k` with unit cost, source, date) + active volume tier selector, material density (kg/m³), material price (€/kg), and displayed live CAD volume + computed raw-material floor (or `"Volume CAD mancante"`).
-  - **Driver di produzione e €/kg** section: the 4 drivers with value, provenance (`assumed` | `literature` | `measured`), source note, auxiliary scale inputs (`culture_area_m2`, `operating_days_per_year`, `maintenance_hourly_rate`, `electricity_price_per_kwh`), computed **€/kg dry weight**, and tornado-ranked sensitivity table.
-  - **Confronta versioni (V0 / V1)** section: select any two versions of the project (defaulting to `prototype` vs `target` when present), call `GET /workspaces/{project_id}/design-versions/diff`, and display side-by-side CAPEX, OPEX, annualized cost, raw-material floor, and €/kg deltas.
+  - **Driver di produzione e €/kg** section: the 4 drivers with value, provenance (`assumed` | `literature` | `measured`), source note, auxiliary scale inputs (`culture_area_m2`, `operating_days_per_year`, `maintenance_hourly_rate`, `electricity_price_per_kwh`), UI hint when both `periodic_maintenance_pct > 0` and `maintenance_hours_per_month > 0` are active, computed **€/kg dry weight**, and tornado-ranked sensitivity table.
+  - **Confronta versioni (V0 / V1)** section: select any two versions of the project (defaulting to the latest `prototype` vs latest `target` when present, falling back to the two most recent versions), call `GET /workspaces/{project_id}/design-versions/diff`, and display side-by-side CAPEX, OPEX, annualized/effective annual cost, raw-material floor, and €/kg deltas.
 
 ## Acceptance criteria
 
-1. **Migration & version role**: additive SQLite migration adds `profile_role` to `design_project_versions`; legacy databases upgrade cleanly with existing versions intact (`profile_role = NULL`); `POST /design-versions` and `PATCH /design-versions/{version_id}` validate and persist `prototype | target | null`.
+1. **Migration, version role & fork**: additive SQLite migration adds `profile_role` to both `CREATE TABLE design_project_versions` and `SCHEMA_MIGRATION_STATEMENTS` (leaving `BASE_CREATE_ONLY_SHA256` unchanged); legacy databases upgrade cleanly with existing versions intact (`profile_role = NULL`); `POST /design-versions` and `PATCH /design-versions/{version_id}` (with `expected_active_version_id` and `model_fields_set` partial-update semantics) validate and persist `prototype | target | null`; `mode="fork"` copies parent `economics/model.json` with remapped `component_id`s, `written_by="user"`, and no `economics_undo.json`.
 2. **Volume quotes & sourcing kind**: CAPEX items accept `sourcing_kind`, `quote_1`/`quote_1k`/`quote_10k` (`unit_cost`, `source`, `quote_date`), and `active_volume_tier`; selecting a tier prices the item at that tier and flags missing tier quotes honestly.
 3. **CAD raw-material floor**: linking a CAPEX item to a Design component with an attached `bluecad` candidate manifest computes `mass_kg = volume_mm3 * 1e-9 * density` and `raw_material_floor = mass_kg * price_per_kg` deterministically; missing CAD volume produces `null` + `missing_cad_volume` alert.
 4. **Four drivers, €/kg, and sensitivity**: all four drivers store provenance (`assumed` | `literature` | `measured`); `cost_per_kg_dry_weight` and tornado-ordered sensitivity table compute deterministically; missing drivers keep `cost_per_kg_dry_weight = None` with explicit `missing_production_driver` items.
@@ -151,7 +157,7 @@ All new fields in `EconomicsModelInput` are optional with backward-compatible de
 
 ## Risk
 
-**High** — adds an additive SQLite migration (`design_project_versions.profile_role`). Requires `test_migration_discipline.py` update, legacy upgrade test, two independent full-diff reviews, CI green on exact head, and clean-profile browser walk before merge.
+**High** — adds an additive SQLite migration (`design_project_versions.profile_role`). Requires `test_migration_discipline.py` to pass (without modifying `BASE_CREATE_ONLY_SHA256`), legacy upgrade test, two independent full-diff reviews, CI green on exact head, and clean-profile browser walk before merge.
 
 ## Non-goals
 
