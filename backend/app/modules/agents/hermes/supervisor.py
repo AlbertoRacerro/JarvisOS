@@ -113,6 +113,7 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_bluecad_read", "mcp__jarvis__jarvis_bluecad_act",
                                   "mcp__jarvis__jarvis_studio_read", "mcp__jarvis__jarvis_studio_act",
                                   "mcp__jarvis__jarvis_versions_read", "mcp__jarvis__jarvis_versions_act",
+                                  "mcp__jarvis__jarvis_environment_fetch", "jarvis_environment_fetch",
                                   "mcp__jarvis__jarvis_bench_read", "mcp__jarvis__jarvis_bench_run",
                                   "mcp__jarvis__jarvis_python",
                                   "mcp__jarvis__paper_search", "mcp__jarvis__jarvis_paper_search",
@@ -175,6 +176,10 @@ _HERMES_VERSIONS_READ_CAPABILITY = JarvisCapabilityDescriptor(
 _HERMES_VERSIONS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.versions_act", route_id="ai-threads", action_class="PROPOSE",
     label="Save or update the Design project's KPI preferences",
+)
+_HERMES_ENVIRONMENT_FETCH_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.environment_fetch", route_id="ai-threads", action_class="PROPOSE",
+    label="Fetch real public weather or ocean profile for the workspace site",
 )
 _HERMES_BENCH_READ_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.bench_read", route_id="ai-threads", action_class="READ",
@@ -264,6 +269,8 @@ _TOOL_CAPABILITIES = {
     "jarvis_studio_act": "jarvis.studio_act",
     "jarvis_versions_read": "jarvis.versions_read",
     "jarvis_versions_act": "jarvis.versions_act",
+    "jarvis_environment_fetch": "jarvis.environment_fetch",
+    "mcp__jarvis__jarvis_environment_fetch": "jarvis.environment_fetch",
     "jarvis_bench_read": "jarvis.bench_read",
     "jarvis_bench_run": "jarvis.bench_run",
     "jarvis_python": "jarvis.calc_run",
@@ -272,7 +279,7 @@ for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABIL
                     _HERMES_BLUECAD_READ_CAPABILITY,
                     _HERMES_BLUECAD_ACT_CAPABILITY, _HERMES_STUDIO_READ_CAPABILITY,
                     _HERMES_STUDIO_ACT_CAPABILITY, _HERMES_VERSIONS_READ_CAPABILITY,
-                    _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
+                    _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
                     _HERMES_DEV_READ_CAPABILITY, _HERMES_REPO_READ_CAPABILITY,
                     _HERMES_KNOWLEDGE_READ_CAPABILITY,
                     _HERMES_PAPER_SEARCH_CAPABILITY,
@@ -1203,6 +1210,8 @@ def dispatch_tool(
                                             "jarvis.versions_read", "jarvis.versions_act"}:
                     result, error = _workspace_action_tool(call, scope.workspace_id, error, interaction_id,
                                                            grant.constraints)
+                elif call.capability_id == "jarvis.environment_fetch":
+                    result, error = _environment_fetch_tool(call, scope.workspace_id, error, interaction_id)
                 elif call.capability_id in {"jarvis.bench_read", "jarvis.bench_run"}:
                     from app.modules.engineering.bench import dispatch_bench_tool
 
@@ -1313,6 +1322,95 @@ def tool_response_schema(tools: list[dict[str, Any]]) -> dict[str, Any]:
          "items": {"anyOf": admitted_calls}}},
          "required": ["tool_calls"], "additionalProperties": False},
     ]}
+
+
+def _environment_fetch_tool(
+    call: StructuredToolCall,
+    workspace_id: str,
+    error: str,
+    interaction_id: str | None = None,
+    *,
+    fetcher: Any = None,
+) -> tuple[dict[str, Any] | None, str]:
+    from app.modules.environment import profiles as env_profiles
+    from app.modules.workspace_actions import service
+    from app.modules.workspace_actions.models import ActionOrigin, ActionRequest, FetchEnvironmentProfile
+
+    try:
+        args = dict(call.arguments or {})
+        raw_source = args.get("source")
+        raw_start = args.get("start_date")
+        raw_end = args.get("end_date")
+        raw_lat = args.get("latitude")
+        raw_lon = args.get("longitude")
+        raw_name = args.get("name")
+        if not isinstance(raw_source, str) or not isinstance(raw_start, str) or not isinstance(raw_end, str):
+            raise ValueError("source, start_date, and end_date must be strings.")
+        if raw_lat is not None and (isinstance(raw_lat, bool) or not isinstance(raw_lat, (int, float))):
+            raise ValueError("latitude must be a number.")
+        if raw_lon is not None and (isinstance(raw_lon, bool) or not isinstance(raw_lon, (int, float))):
+            raise ValueError("longitude must be a number.")
+        if raw_name is not None and not isinstance(raw_name, str):
+            raise ValueError("name must be a string.")
+        action = FetchEnvironmentProfile.model_validate(
+            {
+                "op": "environment.fetch_profile",
+                "source": raw_source,
+                "start_date": raw_start,
+                "end_date": raw_end,
+                "latitude": float(raw_lat) if raw_lat is not None else None,
+                "longitude": float(raw_lon) if raw_lon is not None else None,
+                "name": raw_name,
+            }
+        )
+        request = ActionRequest(
+            surface="environment",
+            base_revision="fetch",
+            actions=[action],
+        )
+        ref = call.session_ref
+        origin = ActionOrigin(
+            kind="local",
+            thread_id=ref.jarvis_thread_id if ref else "unknown",
+            interaction_id=interaction_id,
+            model="local-agent",
+        )
+        if fetcher is not None:
+            outcome = service._submit_environment(workspace_id, request, origin, fetcher=fetcher)
+        else:
+            outcome = service.submit(workspace_id, request, origin)
+        applied = outcome.state == "applied"
+        payload: dict[str, Any] = {
+            "action_id": outcome.action_id,
+            "state": outcome.state,
+            "applied": applied,
+            "undo_available": outcome.undo_available,
+            "profile_id": None,
+            "digest": None,
+            "name": None,
+            "channels": None,
+            "start": None,
+            "end": None,
+            "resolution_minutes": None,
+            "provenance": None,
+        }
+        if outcome.reason:
+            payload["reason"] = outcome.reason
+        if applied and outcome.result_revision:
+            profile = env_profiles._read(workspace_id, outcome.result_revision)
+            payload.update({
+                "profile_id": outcome.result_revision,
+                "digest": outcome.result_revision,
+                "name": profile.get("name"),
+                "channels": profile.get("units") or {k: env_profiles.CHANNELS[k][0] for k in profile.get("channels", {})},
+                "start": profile.get("start"),
+                "end": profile.get("end"),
+                "resolution_minutes": profile.get("resolution_minutes"),
+                "provenance": profile.get("provenance"),
+            })
+        return payload, error
+    except (KeyError, TypeError, ValueError, service.ActionError) as exc:
+        return None, f"invalid_or_unavailable_action: {exc}"
 
 
 def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: str,

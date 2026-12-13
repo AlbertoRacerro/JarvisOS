@@ -21,6 +21,15 @@ export function Provenance({ profile, onChooseParent }: Props) {
   const parent = profile.parent_digest ?? (typeof provenance.source_digest === "string" ? provenance.source_digest : null);
   const rows: Array<[string, unknown]> = [
     ["Source kind", provenance.kind],
+    ["Source", provenance.source_name ? `${String(provenance.source_name)} (${String(provenance.source ?? "")})` : provenance.source],
+    ["Source version", provenance.source_version],
+    ["Dataset", provenance.dataset],
+    ["License", provenance.license],
+    ["Grid cell", provenance.grid_cell],
+    ["Requested coordinates", provenance.requested_coordinates],
+    ["Date range", provenance.date_range],
+    ["Downloaded at", provenance.downloaded_at],
+    ["Raw response SHA-256", provenance.raw_sha256],
     ["Filename", provenance.filename],
     ["Parser", provenance.parser],
     ["Parser or generator version", provenance.pvlib_version ?? provenance.parser],

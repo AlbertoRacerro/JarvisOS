@@ -118,3 +118,22 @@ export type SiteProfileCompareResponse = {
   ranked_deltas: RankedDelta[];
   summary: string;
 };
+
+export type FetchSource = {
+  id: string;
+  label: string;
+  channels: string[];
+  resolution_minutes: number | null;
+  grid_step_deg: { lat: number; lon: number };
+  license: string;
+  notes: string;
+};
+
+export type WeatherFetchRequest = {
+  source: string;
+  start_date: string;
+  end_date: string;
+  latitude?: number;
+  longitude?: number;
+  name?: string;
+};

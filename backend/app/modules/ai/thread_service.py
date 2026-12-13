@@ -999,6 +999,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         return calc_line
     prefix = brief.surface
     capability_ids = [f"jarvis.{prefix}_read", f"jarvis.{prefix}_act"]
+    if brief.surface == "process":
+        capability_ids.append("jarvis.environment_fetch")
     if brief.surface == "bluecad":
         capability_ids.extend(["jarvis.bench_read", "jarvis.bench_run"])
     grant_ids: dict[str, str] = {}
@@ -1028,6 +1030,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
     lines = [f"Current surface: {brief.summary}",
              f"{read_name} grant_id={grant_ids[capability_ids[0]]};",
              f"{act_name} grant_id={grant_ids[capability_ids[1]]}."]
+    if brief.surface == "process":
+        lines.append(f"mcp__jarvis__jarvis_environment_fetch grant_id={grant_ids['jarvis.environment_fetch']}.")
     if brief.surface == "bluecad":
         bench_read_name = "mcp__jarvis__jarvis_bench_read"
         bench_run_name = "mcp__jarvis__jarvis_bench_run"
@@ -1692,6 +1696,7 @@ _TOOL_ACTIVITY = {
     "jarvis_studio_act": "Preparing Studio proposal…",
     "jarvis_versions_read": "Reading KPI preferences…",
     "jarvis_versions_act": "Updating KPI preferences…",
+    "jarvis_environment_fetch": "Fetching weather data…",
     "jarvis_retrieval_query": "Searching knowledge…",
     "jarvis_context_preview": "Searching knowledge…",
     "jarvis_decide": "Deciding route…",

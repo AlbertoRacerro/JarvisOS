@@ -607,10 +607,35 @@ _TOOL_DISCOVER_TOOL = {
         "additionalProperties": False,
     },
 }
+_ENVIRONMENT_FETCH_TOOL = {
+    "name": "jarvis_environment_fetch",
+    "description": (
+        "Fetch a real weather, solar irradiance, sea-surface temperature, or wave time series from a fixed "
+        "public source (pvgis_hourly, nasa_power_hourly, noaa_oisst, wavewatch3) and store it as an immutable "
+        "workspace environment profile."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "source": {
+                "type": "string",
+                "enum": ["pvgis_hourly", "nasa_power_hourly", "noaa_oisst", "wavewatch3"],
+            },
+            "start_date": {"type": "string", "minLength": 10, "maxLength": 10, "description": "YYYY-MM-DD (UTC)"},
+            "end_date": {"type": "string", "minLength": 10, "maxLength": 10, "description": "YYYY-MM-DD (UTC)"},
+            "latitude": {"type": "number", "minimum": -90, "maximum": 90},
+            "longitude": {"type": "number", "minimum": -180, "maximum": 180},
+            "name": {"type": "string", "maxLength": 200},
+        },
+        "required": ["grant_id", "source", "start_date", "end_date"],
+        "additionalProperties": False,
+    },
+}
 _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOOL, _KNOWLEDGE_READ_TOOL,
           _PROCESS_READ_TOOL, _PROCESS_ACT_TOOL,
           _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
-          _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL,
+          _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
           _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL]

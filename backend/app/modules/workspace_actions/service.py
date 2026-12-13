@@ -53,6 +53,7 @@ from app.modules.workspace_actions.models import (
     ActionRequest,
     BluecadAction,
     ChangeLine,
+    FetchEnvironmentProfile,
     ProcessAction,
     Quantity,
     SetCfdStudyTemplate,
@@ -1265,11 +1266,153 @@ def _apply_versions(workspace_id: str, outcome: ActionOutcome, request: ActionRe
     return outcome
 
 
+def _redact_environment_request(request: ActionRequest, action: FetchEnvironmentProfile) -> ActionRequest:
+    return request.model_copy(
+        update={
+            "base_revision": "[redacted]",
+            "draft_id": None,
+            "rationale": None,
+            "actions": [
+                action.model_copy(
+                    update={
+                        "source": "[redacted]" if _secret_like(action.source) else action.source,
+                        "start_date": "[redacted]" if _secret_like(action.start_date) else action.start_date,
+                        "end_date": "[redacted]" if _secret_like(action.end_date) else action.end_date,
+                        "name": "[redacted]" if action.name else None,
+                    }
+                )
+            ],
+        }
+    )
+
+
 def _safe_refusal_request(request: ActionRequest) -> ActionRequest:
     if request.surface == "versions" and request.actions and isinstance(request.actions[0], SetKpiPreferences):
         if _versions_has_sensitive_content(request, request.actions[0]):
             return _redact_versions_request(request, request.actions[0])
+    if request.surface == "environment" and request.actions and isinstance(request.actions[0], FetchEnvironmentProfile):
+        if _secret_like(_canonical(request.actions[0].model_dump(mode="json")), request.rationale):
+            return _redact_environment_request(request, request.actions[0])
     return request
+
+
+def _submit_environment(
+    workspace_id: str,
+    request: ActionRequest,
+    origin: ActionOrigin,
+    *,
+    fetcher: Any = None,
+) -> ActionOutcome:
+    from app.modules.environment import profiles as env_profiles
+    from app.modules.environment import weather_fetch
+
+    action = request.actions[0]
+    assert isinstance(action, FetchEnvironmentProfile)
+    if _secret_like(_canonical(action.model_dump(mode="json")), request.rationale):
+        stored = _safe_refusal_request(request)
+        return _store(
+            _outcome(
+                workspace_id,
+                stored,
+                origin,
+                "refused",
+                "none",
+                "Environment weather fetch refused.",
+                reason="Secret-like content cannot be stored in an environment profile.",
+                reason_code="secret_detected",
+            ),
+            stored,
+            origin,
+        )
+    if origin.kind == "relay":
+        try:
+            env_profiles.require_workspace(workspace_id)
+            weather_fetch._validate_source(action.source)
+            weather_fetch._parse_date_range(action.start_date, action.end_date)
+            if action.latitude is None or action.longitude is None:
+                if env_profiles.get_site(workspace_id) is None:
+                    raise weather_fetch.WeatherFetchError(
+                        "Coordinates are required: supply latitude and longitude or save a workspace site first."
+                    )
+        except env_profiles.EnvironmentProfileError as exc:
+            return _store(
+                _outcome(
+                    workspace_id,
+                    request,
+                    origin,
+                    "refused",
+                    "none",
+                    "Environment weather fetch refused.",
+                    reason=str(exc),
+                    reason_code="invalid_action",
+                ),
+                request,
+                origin,
+            )
+        changes = [
+            ChangeLine(
+                label=f"Fetch {action.source} ({action.start_date}..{action.end_date})",
+                before=None,
+                after=action.name or action.source,
+            )
+        ]
+        return _store(
+            _outcome(
+                workspace_id,
+                request,
+                origin,
+                "proposed",
+                "confirm",
+                f"Propose fetching {action.source} environment profile ({action.start_date} to {action.end_date}).",
+                changes=changes,
+            ),
+            request,
+            origin,
+        )
+    try:
+        profile = weather_fetch.fetch_weather_profile(
+            workspace_id,
+            source=action.source,
+            start_date=action.start_date,
+            end_date=action.end_date,
+            latitude=action.latitude,
+            longitude=action.longitude,
+            name=action.name,
+            fetcher=fetcher,
+        )
+    except env_profiles.EnvironmentProfileError as exc:
+        return _store(
+            _outcome(
+                workspace_id,
+                request,
+                origin,
+                "refused",
+                "none",
+                "Environment weather fetch refused.",
+                reason=str(exc),
+                reason_code="invalid_action",
+            ),
+            request,
+            origin,
+        )
+    outcome = _outcome(
+        workspace_id,
+        request,
+        origin,
+        "applied",
+        "immediate",
+        f"Fetched {action.source} profile {profile['name']}.",
+        changes=[
+            ChangeLine(
+                label=f"Environment profile ({profile['name']})",
+                before=None,
+                after=profile["digest"],
+            )
+        ],
+    )
+    outcome.result_revision = profile["digest"]
+    outcome.undo_available = True
+    return _store(outcome, request, origin)
 
 
 def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
@@ -1315,6 +1458,8 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
             return previous
     if request.surface == "versions":
         return _submit_versions(workspace_id, request, origin)
+    if request.surface == "environment":
+        return _submit_environment(workspace_id, request, origin)
     if request.surface == "studio":
         action = request.actions[0]
         if _secret_like(_canonical(action.model_dump(mode="json")), request.rationale):
@@ -1758,9 +1903,9 @@ def find_local_duplicate(workspace_id: str, interaction_id: str, request: Action
 
 def _unique_actions(
     request: ActionRequest,
-) -> list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences]:
+) -> list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences | FetchEnvironmentProfile]:
     """Drop repeated idempotent assignments, preserving repeated additive actions."""
-    actions: list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences] = []
+    actions: list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences | FetchEnvironmentProfile] = []
     seen: set[str] = set()
     for action in request.actions:
         if action.op not in {"set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_part_param"}:
@@ -2166,6 +2311,39 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
         connection.commit()
     if not claimed:
         raise ActionError("action_not_proposed", "Action is not proposed or is already being applied.", 409)
+    if outcome.surface == "environment":
+        from app.modules.environment import profiles as env_profiles
+        from app.modules.environment import weather_fetch
+
+        action = request.actions[0]
+        assert isinstance(action, FetchEnvironmentProfile)
+        try:
+            profile = weather_fetch.fetch_weather_profile(
+                workspace_id,
+                source=action.source,
+                start_date=action.start_date,
+                end_date=action.end_date,
+                latitude=action.latitude,
+                longitude=action.longitude,
+                name=action.name,
+            )
+            outcome.state = "applied"
+            outcome.result_revision = profile["digest"]
+            outcome.undo_available = True
+            outcome.summary = f"Fetched {action.source} profile {profile['name']}."
+            outcome.changes = [
+                ChangeLine(
+                    label=f"Environment profile ({profile['name']})",
+                    before=None,
+                    after=profile["digest"],
+                )
+            ]
+        except env_profiles.EnvironmentProfileError as exc:
+            outcome.state, outcome.reason_code, outcome.reason = "refused", "invalid_action", str(exc)[:500]
+        except Exception as exc:
+            outcome.state, outcome.reason_code, outcome.reason = "refused", "apply_failed", str(exc)[:500]
+        _save_outcome(outcome)
+        return outcome
     if outcome.surface == "bluecad":
         try:
             candidate = get_candidate(workspace_id, request.base_revision)
@@ -2456,7 +2634,15 @@ def undo(workspace_id: str, action_id: str) -> ActionOutcome:
         connection.commit()
     if not claimed:
         raise ActionError("undo_unavailable", "This action is already being undone.", 409)
-    if outcome.surface == "bluecad":
+    if outcome.surface == "environment":
+        from app.modules.environment import profiles as env_profiles
+
+        try:
+            env_profiles.delete_profile(workspace_id, outcome.result_revision or "")
+        except Exception as exc:
+            _save_outcome(outcome)
+            raise ActionError("undo_failed", str(exc)[:500], 409) from exc
+    elif outcome.surface == "bluecad":
         from app.modules.bluecad.ledger import archive_candidate
 
         try:
