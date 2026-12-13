@@ -2,6 +2,7 @@ import { request, StudioApiError } from "./studio";
 import { API_BASE_URL } from "./client";
 
 export type DesignVersion = {
+  profile_role: "prototype" | "target" | null;
   id: string; project_id: string; data_workspace_id: string;
   parent_version_id: string | null; label: string; active: boolean;
   starts_empty: boolean; source_mode: "fork" | "empty" | null; created_at: string;
@@ -44,8 +45,14 @@ const base = (projectId: string) => `/workspaces/${encodeURIComponent(projectId)
 const components = (projectId: string, versionId: string) => `${base(projectId)}/${encodeURIComponent(versionId)}/components`;
 
 export const listDesignVersions = (projectId: string) => request<DesignVersionSet>(base(projectId));
-export const createDesignVersion = (projectId: string, label: string, expected: string, mode: "fork" | "empty" = "fork") =>
-  request<DesignVersionSet>(base(projectId), "POST", { label, expected_active_version_id: expected, mode });
+export const createDesignVersion = (projectId: string, label: string, expected: string, mode: "fork" | "empty" = "fork", profileRole: "prototype" | "target" | null = null) =>
+  request<DesignVersionSet>(base(projectId), "POST", { label, expected_active_version_id: expected, mode, profile_role: profileRole });
+export const updateDesignVersion = (projectId: string, versionId: string, expected: string, profileRole: "prototype" | "target" | null) =>
+  request<DesignVersionSet>(`${base(projectId)}/${encodeURIComponent(versionId)}`, "PATCH", { expected_active_version_id: expected, profile_role: profileRole });
+export const diffDesignVersions = (projectId: string, baseVersionId: string, targetVersionId: string) => {
+  const query = new URLSearchParams({ base_version_id: baseVersionId, target_version_id: targetVersionId });
+  return request<{ economics: import("./economics").EconomicsDiffSummary }>(`${base(projectId)}/diff?${query}`);
+};
 export const activateDesignVersion = (projectId: string, versionId: string, expected: string) =>
   request<DesignVersionSet>(`${base(projectId)}/activate`, "POST", { version_id: versionId, expected_active_version_id: expected });
 export const listDesignComponents = (projectId: string, versionId: string) =>

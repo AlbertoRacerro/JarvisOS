@@ -50,7 +50,9 @@ SCHEMA_PROJECT_DESIGN_MAP_MIGRATION_ID = "0044_project_design_map"
 SCHEMA_PROJECT_DESIGN_MAP_MIGRATION_NAME = "Project design map variables, couplings, and horizon metadata"
 SCHEMA_BLOCKER_COVERAGE_MAP_MIGRATION_ID = "0045_blocker_coverage_map"
 SCHEMA_BLOCKER_COVERAGE_MAP_MIGRATION_NAME = "Blocker coverage map, linked evidence, proposed measurements, and assistant undo"
-SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_ID = "0046_assistant_records_writes"
+SCHEMA_ECON_PROFILES_MIGRATION_ID = "0046_econ_profiles"
+SCHEMA_ECON_PROFILES_MIGRATION_NAME = "Design version economics profile role"
+SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_ID = "0047_assistant_records_writes"
 SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_NAME = "Decision ledger state and reopen metadata"
 CURRENT_SCHEMA_MIGRATION_ID = SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_ID
 CURRENT_SCHEMA_MIGRATION_NAME = SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_NAME
@@ -167,6 +169,11 @@ SCHEMA_MIGRATION_RECORDS = [
         "checksum": None,
     },
     {
+        "migration_id": SCHEMA_ECON_PROFILES_MIGRATION_ID,
+        "name": SCHEMA_ECON_PROFILES_MIGRATION_NAME,
+        "checksum": None,
+    },
+    {
         "migration_id": SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_ID,
         "name": SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_NAME,
         "checksum": None,
@@ -204,6 +211,7 @@ SCHEMA_STATEMENTS = [
         active INTEGER NOT NULL CHECK (active IN (0, 1)),
         created_at TEXT NOT NULL,
         source_mode TEXT,
+        profile_role TEXT,
         FOREIGN KEY (project_id) REFERENCES workspaces(id),
         FOREIGN KEY (data_workspace_id) REFERENCES workspaces(id),
         FOREIGN KEY (parent_version_id) REFERENCES design_project_versions(id)
@@ -833,6 +841,7 @@ SCHEMA_MIGRATION_STATEMENTS = [
     "ALTER TABLE model_versions ADD COLUMN input_contract_sha256 TEXT",
     "ALTER TABLE parameters ADD COLUMN supersedes_parameter_id TEXT",
     "ALTER TABLE design_project_versions ADD COLUMN source_mode TEXT",
+    "ALTER TABLE design_project_versions ADD COLUMN profile_role TEXT",
     "ALTER TABLE decisions ADD COLUMN ledger_state TEXT",
     "ALTER TABLE decisions ADD COLUMN ledger_reason TEXT",
     "ALTER TABLE decisions ADD COLUMN reopen_condition TEXT",

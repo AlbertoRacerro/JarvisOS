@@ -964,11 +964,11 @@ def test_ac9_migration_0046_preserves_existing_decisions(
         )
         for col in ("ledger_state", "ledger_reason", "reopen_condition", "superseded_by_decision_id"):
             conn.execute(f"ALTER TABLE decisions DROP COLUMN {col}")
-        conn.execute("DELETE FROM schema_migrations WHERE migration_id = '0046_assistant_records_writes'")
+        conn.execute("DELETE FROM schema_migrations WHERE migration_id = '0047_assistant_records_writes'")
         conn.commit()
 
     info = initialize_database()
-    assert info.schema_current.migration_id == CURRENT_SCHEMA_MIGRATION_ID == "0046_assistant_records_writes"
+    assert info.schema_current.migration_id == CURRENT_SCHEMA_MIGRATION_ID == "0047_assistant_records_writes"
     decs = list_decisions("w-legacy")
     assert len(decs) == 1
     assert decs[0].id == "d-legacy"
