@@ -340,6 +340,13 @@ def _balances(run: dict[str, Any]) -> dict[str, Any]:
             "culture": culture, "unit_balances": unit_balances or None}
 
 
+def _first_non_none(*values: Any) -> Any:
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
 def _steady_limit_value(
     run: dict[str, Any],
     item: dict[str, Any],
@@ -351,8 +358,8 @@ def _steady_limit_value(
         culture_data = (run.get("culture") or {}).get(tag) or {}
         culture_values = culture_data.get("values") if isinstance(culture_data.get("values"), dict) else culture_data
         mapping = {
-            "temperature": stream_data.get("temperature_k"),
-            "pressure": stream_data.get("pressure_pa"),
+            "temperature": _first_non_none(stream_data.get("temperature_K"), stream_data.get("temperature_k")),
+            "pressure": _first_non_none(stream_data.get("pressure_Pa"), stream_data.get("pressure_pa")),
             "mass_flow": stream_data.get("mass_flow_kg_s"),
             "vapor_fraction": stream_data.get("vapor_fraction"),
             "dissolved_oxygen": (culture_values or {}).get("oxygen"),
@@ -366,21 +373,31 @@ def _steady_limit_value(
     raw_outputs = unit_data.get("outputs")
     outputs: dict[str, Any] = raw_outputs if isinstance(raw_outputs, dict) else {}
     mapping = {
-        "temperature": unit_data.get("temperature_k") if unit_data.get("temperature_k") is not None else outputs.get("temperature_k"),
-        "pressure": unit_data.get("pressure_pa") if unit_data.get("pressure_pa") is not None else outputs.get("pressure_pa"),
-        "mass_flow": unit_data.get("mass_flow_kg_s") if unit_data.get("mass_flow_kg_s") is not None else outputs.get("mass_flow_kg_s"),
-        "vapor_fraction": unit_data.get("vapor_fraction") if unit_data.get("vapor_fraction") is not None else outputs.get("vapor_fraction"),
-        "dissolved_oxygen": (
-            unit_data.get("dissolved_oxygen_kg_m3")
-            if unit_data.get("dissolved_oxygen_kg_m3") is not None
-            else unit_data.get("oxygen_kg_m3", outputs.get("oxygen"))
+        "temperature": _first_non_none(
+            unit_data.get("temperature_K"),
+            unit_data.get("temperature_k"),
+            outputs.get("temperature_K"),
+            outputs.get("temperature_k"),
         ),
-        "ph": unit_data.get("ph") if unit_data.get("ph") is not None else outputs.get("ph"),
-        "salinity": unit_data.get("salinity_g_kg") if unit_data.get("salinity_g_kg") is not None else outputs.get("salinity"),
+        "pressure": _first_non_none(
+            unit_data.get("pressure_Pa"),
+            unit_data.get("pressure_pa"),
+            outputs.get("pressure_Pa"),
+            outputs.get("pressure_pa"),
+        ),
+        "mass_flow": _first_non_none(unit_data.get("mass_flow_kg_s"), outputs.get("mass_flow_kg_s")),
+        "vapor_fraction": _first_non_none(unit_data.get("vapor_fraction"), outputs.get("vapor_fraction")),
+        "dissolved_oxygen": _first_non_none(
+            unit_data.get("dissolved_oxygen_kg_m3"),
+            unit_data.get("oxygen_kg_m3"),
+            outputs.get("oxygen"),
+        ),
+        "ph": _first_non_none(unit_data.get("ph"), outputs.get("ph")),
+        "salinity": _first_non_none(unit_data.get("salinity_g_kg"), outputs.get("salinity")),
     }
     raw = mapping.get(quantity)
     if raw is None:
-        raw = unit_data.get(quantity, outputs.get(quantity))
+        raw = _first_non_none(unit_data.get(quantity), outputs.get(quantity))
     return _number(raw.get("si") if isinstance(raw, dict) else raw)
 
 
@@ -388,10 +405,19 @@ def _steady_card_limit_value(run: dict[str, Any], document: dict[str, Any],
                              unit: dict[str, Any], quantity: str, limit: dict[str, Any]) -> float | None:
     result = (run.get("units") or {}).get(unit["tag"]) or {}
     if quantity == "dissolved_oxygen":
+        oxygen_max = (result.get("reported") or {}).get("oxygen_max") or {}
+        oxygen_max_val = _number(oxygen_max.get("value") if isinstance(oxygen_max, dict) else oxygen_max)
+        if oxygen_max_val is None:
+            return None
+        max_bound = _number(limit.get("canonical_max") if limit.get("canonical_max") is not None else limit.get("max"))
+        if max_bound is not None:
+            inc_max = limit.get("inclusive_max", True)
+            exceeds_max = oxygen_max_val > max_bound if inc_max else oxygen_max_val >= max_bound
+            if exceeds_max:
+                return oxygen_max_val
         if limit.get("min") is not None:
             return None  # The recorded maximum cannot establish the loop minimum.
-        oxygen_max = (result.get("reported") or {}).get("oxygen_max") or {}
-        return _number(oxygen_max.get("value") if isinstance(oxygen_max, dict) else oxygen_max)
+        return oxygen_max_val
     # The steady solver records outlet culture values; these are point observations.
     for stream in (document.get("objects") or {}).values():
         if stream.get("kind") == "stream" and (stream.get("source") or {}).get("unit") == unit["id"]:

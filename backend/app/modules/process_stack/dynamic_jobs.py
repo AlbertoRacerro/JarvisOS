@@ -425,6 +425,7 @@ def _evaluate_dynamic_channel_limit(
     thermal_mode: str,
     carbon_mode: str,
     salinity_g_kg: Any,
+    channel_units: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from app.modules.process_stack.quantity_limits import evaluate_quantity_limit
 
@@ -488,8 +489,30 @@ def _evaluate_dynamic_channel_limit(
 
     ch = f"{tag}_{quantity}"
     if ch in channels_data and times_s is not None:
+        values = channels_data[ch].tolist()
+        channel_unit = (channel_units or {}).get(ch)
+        if isinstance(channel_unit, str) and channel_unit.strip():
+            from pint import DimensionalityError, UndefinedUnitError
+
+            from app.modules.process_kernel.errors import ProcessKernelError
+            from app.modules.process_kernel.units import parse_unit_token, unit_registry
+
+            registry = unit_registry()
+            target_unit = limit_dict.get("canonical_unit")
+            try:
+                src_token = parse_unit_token(channel_unit.strip())
+                if isinstance(target_unit, str) and target_unit.strip():
+                    dst_token = parse_unit_token(target_unit.strip())
+                    values = registry.Quantity(channels_data[ch], src_token).to(dst_token).magnitude.tolist()
+                else:
+                    values = registry.Quantity(channels_data[ch], src_token).to_base_units().magnitude.tolist()
+            except (ProcessKernelError, UndefinedUnitError, DimensionalityError, ValueError, TypeError) as exc:
+                return evaluate_quantity_limit(
+                    quantity, limit_dict, None, scope=scope, object_id=object_id, object_tag=tag,  # type: ignore[arg-type]
+                    reason=f"Channel {ch} unit {channel_unit!r} incompatible with limit: {exc}",
+                )
         return evaluate_quantity_limit(
-            quantity, limit_dict, channels_data[ch].tolist(), times_s=times_s,
+            quantity, limit_dict, values, times_s=times_s,
             scope=scope, object_id=object_id, object_tag=tag,  # type: ignore[arg-type]
         )
     return evaluate_quantity_limit(
@@ -533,7 +556,8 @@ def evaluate_dynamic_limit_checks(workspace_id: str, draft_id: str, job_id: str)
     carbon_mode = str(scenario.get("carbon_mode", "off"))
     salinity_g_kg = scenario.get("salinity_g_kg")
 
-    available_channels = set((manifest.get("channels") or {}).keys())
+    channel_units: dict[str, Any] = manifest.get("channels") or {}
+    available_channels = set(channel_units.keys())
     candidate_channels: list[str] = []
     for tag in sorted(set(card_limits_pin) | set(object_limits_pin)):
         for suffix in ("_O2", "_T_K", "_temperature", "_pH"):
@@ -579,6 +603,7 @@ def evaluate_dynamic_limit_checks(workspace_id: str, draft_id: str, job_id: str)
                         thermal_mode=thermal_mode,
                         carbon_mode=carbon_mode,
                         salinity_g_kg=salinity_g_kg,
+                        channel_units=channel_units,
                     )
                 )
         for qty in sorted(set(q_limits) - set(EXPECTED_ORGANISM_LIMITS)):
@@ -594,6 +619,7 @@ def evaluate_dynamic_limit_checks(workspace_id: str, draft_id: str, job_id: str)
                     thermal_mode=thermal_mode,
                     carbon_mode=carbon_mode,
                     salinity_g_kg=salinity_g_kg,
+                    channel_units=channel_units,
                 )
             )
 
@@ -615,6 +641,7 @@ def evaluate_dynamic_limit_checks(workspace_id: str, draft_id: str, job_id: str)
                     thermal_mode=thermal_mode,
                     carbon_mode=carbon_mode,
                     salinity_g_kg=salinity_g_kg,
+                    channel_units=channel_units,
                 )
             )
 

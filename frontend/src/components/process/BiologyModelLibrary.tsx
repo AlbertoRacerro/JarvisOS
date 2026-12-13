@@ -206,6 +206,9 @@ export default function BiologyModelLibrary({ workspaceId, onClose }: { workspac
               <button type="button" onClick={() => void act(async () => {
                 const minVal = limitMin.trim() === "" ? null : Number(limitMin);
                 const maxVal = limitMax.trim() === "" ? null : Number(limitMax);
+                if ((minVal !== null && !Number.isFinite(minVal)) || (maxVal !== null && !Number.isFinite(maxVal))) {
+                  throw new Error("Enter finite numeric values for Min and Max.");
+                }
                 updateSet(await setBioQuantityLimit(workspaceId, currentSet, limitQty.trim(), {
                   min: minVal,
                   max: maxVal,

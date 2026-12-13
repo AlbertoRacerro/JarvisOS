@@ -62,6 +62,7 @@ class SurfaceBrief(BaseModel):
     text: str = Field(max_length=6000)  # model-facing brief incl. vocabulary and limits
     actions: list[str] = Field(default_factory=list)
     limits: list[str] = Field(default_factory=list)
+    limit_checks: list[dict[str, object]] = Field(default_factory=list)
     digest: str  # sha256:<hex> of canonical brief
 
 

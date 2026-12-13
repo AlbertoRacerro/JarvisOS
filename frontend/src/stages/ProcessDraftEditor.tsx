@@ -424,28 +424,40 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   }, [setupOpen]);
 
   const apply = useCallback(
-    (ops: DraftOp[]) => {
-      if (!draft) return Promise.resolve();
+    (ops: DraftOp[], options?: { rethrow?: boolean }) => {
+      if (!draft) return Promise.resolve(false);
       const draftId = draft.draft_id;
-      queue.current = queue.current.then(async () => {
+      let failureMessage: string | null = null;
+      const next = queue.current.then(async () => {
         try {
           accept(await patchDraft(workspaceId, draftId, revisionRef.current, ops));
           setNotice(null);
           return true;
         } catch (cause) {
+          const message = cause instanceof DraftApiError && cause.status === 409
+            ? "The draft changed elsewhere. It was reloaded; re-apply your edit."
+            : errorText(cause);
+          failureMessage = message;
           if (cause instanceof DraftApiError && cause.status === 409) {
             await loadDraft(draftId);
-            setNotice({ tone: "danger", text: "The draft changed elsewhere. It was reloaded; re-apply your edit." });
-          } else {
-            setNotice({ tone: "danger", text: errorText(cause) });
           }
+          setNotice({ tone: "danger", text: message });
           return false;
         } finally {
           setOverrides({});
           setRouteOverrides({});
         }
       });
-      return queue.current;
+      queue.current = next;
+      if (options?.rethrow) {
+        return next.then((ok) => {
+          if (!ok) {
+            throw new Error(failureMessage ?? "Failed to update draft");
+          }
+          return true;
+        });
+      }
+      return next;
     },
     [accept, draft, loadDraft, workspaceId],
   );
@@ -1733,13 +1745,14 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               stale={resultsView != null && resultsView.run_id === results.run_id && results.state === "stale"} onSelectTag={selectTag} />}
             {selected.kind === "stream" ? renderStreamInspector(selected) : renderUnitInspector(selected)}
             <QuantityLimitsEditor
+              key={selected.id}
               object={selected}
               disabled={Boolean(busy)}
               onSaveLimit={async (objectId, quantity, limit) => {
-                await apply([{ op: "set_quantity_limits", object_id: objectId, limits: { [quantity]: limit } }]);
+                await apply([{ op: "set_quantity_limits", object_id: objectId, limits: { [quantity]: limit } }], { rethrow: true });
               }}
               onDeleteLimit={async (objectId, quantity) => {
-                await apply([{ op: "set_quantity_limits", object_id: objectId, limits: { [quantity]: null } }]);
+                await apply([{ op: "set_quantity_limits", object_id: objectId, limits: { [quantity]: null } }], { rethrow: true });
               }}
             />
           </aside>

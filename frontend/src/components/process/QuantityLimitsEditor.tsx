@@ -101,6 +101,15 @@ export default function QuantityLimitsEditor({ object, disabled, onSaveLimit, on
     }
   };
 
+  const handleDelete = async (qty: string) => {
+    setError(null);
+    try {
+      await onDeleteLimit(object.id, qty);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to remove limit");
+    }
+  };
+
   return (
     <details className="inspector-section" data-testid="process-limits-section">
       <summary>Limits ({entries.length})</summary>
@@ -135,7 +144,7 @@ export default function QuantityLimitsEditor({ object, disabled, onSaveLimit, on
                 <button
                   type="button"
                   disabled={disabled}
-                  onClick={() => void onDeleteLimit(object.id, qty)}
+                  onClick={() => void handleDelete(qty)}
                 >
                   Remove
                 </button>

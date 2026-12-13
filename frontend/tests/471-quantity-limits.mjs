@@ -35,7 +35,10 @@ for (const pattern of [
 }
 
 assert.ok(editor.includes("QuantityLimitsEditor"), "ProcessDraftEditor.tsx must render QuantityLimitsEditor");
+assert.ok(editor.includes("key={selected.id}"), "ProcessDraftEditor.tsx must key QuantityLimitsEditor by selected.id");
+assert.ok(editor.includes("rethrow: true"), "ProcessDraftEditor.tsx must rethrow apply errors for QuantityLimitsEditor");
 assert.ok(editor.includes("set_quantity_limits"), "ProcessDraftEditor.tsx must dispatch set_quantity_limits");
+assert.ok(bioLib.includes("Number.isFinite"), "BiologyModelLibrary.tsx must reject non-finite limit inputs");
 assert.ok(limitsEditor.includes("process-limits-section"), "QuantityLimitsEditor.tsx must expose process-limits-section");
 assert.ok(limitsEditor.includes("NumericInput"), "QuantityLimitsEditor.tsx must use NumericInput");
 for (const [source, label] of [[limitsEditor, "Process"], [bioLib, "Biology"]]) {

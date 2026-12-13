@@ -2150,8 +2150,13 @@ def dispatch_knowledge_read_tool(
                 return None, "missing_workspace"
             raw_limit = raw_args.get("limit", 50)
             bio_limit = raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) and raw_limit > 0 else 50
-            sets = bio_service.list_sets(target_workspace)[:bio_limit]
-            cards = bio_service.list_cards(target_workspace)[:bio_limit]
+            try:
+                sets = bio_service.list_sets(target_workspace)[:bio_limit]
+                cards = bio_service.list_cards(target_workspace)[:bio_limit]
+            except bio_service.BioModelError as exc:
+                if exc.status == 404:
+                    return None, "not_found"
+                return None, "invalid_arguments" if exc.status == 422 else default_error
             result = {
                 "view": "bio_models",
                 "workspace_id": target_workspace,
