@@ -60,13 +60,16 @@ def dispatch_economics_read_tool(
         with open_sqlite_connection(read_only=True) as connection:
             if op == "compare_versions":
                 base_id, target_id = args.get("base_version_id"), args.get("target_version_id")
-                if not isinstance(base_id, str) or not isinstance(target_id, str):
+                if not isinstance(base_id, str) or not base_id.strip() or not isinstance(target_id, str) or not target_id.strip():
                     return None, "invalid_arguments"
                 row = connection.execute("SELECT project_id FROM design_project_versions WHERE data_workspace_id = ?",
                                          (workspace_id,)).fetchone()
                 project_id = str(row["project_id"]) if row else workspace_id
                 diff = diff_design_versions(connection, project_id, base_id, target_id)
-                return {"project_id": project_id, "economics": diff.economics.model_dump(mode="json")}, error
+                return {
+                    "project_id": project_id,
+                    "economics": diff.economics.model_dump(mode="json") if diff.economics is not None else None,
+                }, error
             target_ws = resolve_economics_workspace_id(connection, workspace_id)
             response = get_workspace_economics_response(connection, target_ws)
             payload = response.model_dump(mode="json")

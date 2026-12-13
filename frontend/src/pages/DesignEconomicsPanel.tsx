@@ -504,7 +504,9 @@ export default function DesignEconomicsPanel({
                 </tr>
               </thead>
               <tbody>
-                {model.capex_items.map((item, idx) => (
+                {model.capex_items.map((item, idx) => {
+                  const capexBreakdown = evaluation?.capex_breakdown.find((entry) => entry.id === item.id);
+                  return (
                   <tr key={item.id}>
                     <td>
                       <input
@@ -634,8 +636,8 @@ export default function DesignEconomicsPanel({
                         onChangeNumber={(value) => updateCapexRow(idx, { material_price_per_kg: value })} /></label>
                       <label>Volume manuale mm³ <NumberField ariaLabel={`CAPEX volume manuale ${idx + 1}`} nullable min={0} minExclusive value={item.cad_volume_mm3_override ?? null}
                         onChangeNumber={(value) => updateCapexRow(idx, { cad_volume_mm3_override: value })} /></label>
-                      <p>{evaluation?.capex_breakdown[idx]?.volume_mm3 != null ? `Volume ${evaluation.capex_breakdown[idx].volume_mm3} mm³ (${evaluation.capex_breakdown[idx].volume_source})` : "Volume CAD mancante"}</p>
-                      <p>Raw-material floor: {evaluation?.capex_breakdown[idx]?.raw_material_floor_total != null ? formatMoney(evaluation.capex_breakdown[idx].raw_material_floor_total!, currency) : "—"}</p>
+                      <p>{capexBreakdown?.volume_mm3 != null ? `Volume ${capexBreakdown.volume_mm3} mm³ (${capexBreakdown.volume_source})` : "Volume CAD mancante"}</p>
+                      <p>Raw-material floor: {capexBreakdown?.raw_material_floor_total != null ? formatMoney(capexBreakdown.raw_material_floor_total, currency) : "—"}</p>
                     </td>
                     <td>
                       <button
@@ -648,7 +650,8 @@ export default function DesignEconomicsPanel({
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -803,7 +806,9 @@ export default function DesignEconomicsPanel({
           "maintenance_hourly_rate", "Tariffa manutenzione €/h"], ["culture_area_m2", "Area coltura m²"],
           ["operating_days_per_year", "Giorni operativi/anno"], ["electricity_price_per_kwh", "Prezzo elettricità €/kWh"],
         ] as const).map(([name, label]) => <label key={name}>{label}<NumberField ariaLabel={label} nullable={name !== "operating_days_per_year"}
-          min={0} value={drivers[name]} onChangeNumber={(value) => setScale(name, value)} /></label>)}
+          min={0} minExclusive={name === "culture_area_m2" || name === "operating_days_per_year"}
+          max={name === "operating_days_per_year" ? 366 : undefined}
+          value={drivers[name]} onChangeNumber={(value) => setScale(name, value)} /></label>)}
         {model.assumptions.periodic_maintenance_pct > 0 && (drivers.maintenance_hours_per_month.value ?? 0) > 0 ?
           <p>La manutenzione periodica (%) e le ore di manutenzione sono entrambe attive.</p> : null}
         <p>€/kg dry weight: {evaluation?.cost_per_kg_dry_weight != null ? formatMoney(evaluation.cost_per_kg_dry_weight, currency) : "Driver mancanti"}</p>
@@ -823,14 +828,15 @@ export default function DesignEconomicsPanel({
         </select></label>
         <button type="button" disabled={busy || versions.length < 2} onClick={() => void diffDesignVersions(projectId, baseVersionId, targetVersionId)
           .then((result) => { setComparison(result.economics); setError(null); }).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Confronto non riuscito."))}>Confronta</button>
-        {comparison ? <table className="design-costs__table"><thead><tr><th>Voce</th><th>Base</th><th>Target</th><th>Delta</th></tr></thead><tbody>
-          {([ ["CAPEX", "total_capex_with_contingency", "capex_delta"], ["OPEX annuo", "total_annual_opex", "opex_delta"],
-            ["Costo annualizzato", "total_annualized_cost", "annualized_delta"], ["Costo annuo effettivo", "effective_annual_cost", "effective_annual_delta"],
-            ["Raw-material floor", "raw_material_floor", null], ["€/kg", "cost_per_kg", "cost_per_kg_delta"] ] as const).map(([label, key, deltaKey]) => {
+        {comparison ? <table className="design-costs__table"><thead><tr><th>Voce</th><th>Base</th><th>Target</th><th>Delta</th><th>Delta %</th></tr></thead><tbody>
+          {([ ["CAPEX", "total_capex_with_contingency", "capex_delta", "capex_delta_pct"], ["OPEX annuo", "total_annual_opex", "opex_delta", "opex_delta_pct"],
+            ["Costo annualizzato", "total_annualized_cost", "annualized_delta", "annualized_delta_pct"], ["Costo annuo effettivo", "effective_annual_cost", "effective_annual_delta", "effective_annual_delta_pct"],
+            ["Raw-material floor", "raw_material_floor", null, null], ["€/kg", "cost_per_kg", "cost_per_kg_delta", "cost_per_kg_delta_pct"] ] as const).map(([label, key, deltaKey, pctKey]) => {
               const base = comparison[`base_${key}` as keyof EconomicsDiffSummary] as number | null;
               const target = comparison[`target_${key}` as keyof EconomicsDiffSummary] as number | null;
               const delta = deltaKey ? comparison[deltaKey as keyof EconomicsDiffSummary] as number | null : base != null && target != null ? target - base : null;
-              return <tr key={label}><td>{label}</td><td>{base == null ? "—" : formatMoney(base, currency)}</td><td>{target == null ? "—" : formatMoney(target, currency)}</td><td>{delta == null ? "—" : formatMoney(delta, currency)}</td></tr>;
+              const pct = pctKey ? comparison[pctKey as keyof EconomicsDiffSummary] as number | null : (base != null && target != null && base !== 0 ? ((target - base) / base) * 100 : null);
+              return <tr key={label}><td>{label}</td><td>{base == null ? "—" : formatMoney(base, currency)}</td><td>{target == null ? "—" : formatMoney(target, currency)}</td><td>{delta == null ? "—" : formatMoney(delta, currency)}</td><td>{pct == null ? "—" : `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`}</td></tr>;
             })}</tbody></table> : null}
       </section>
       {evaluation ? (

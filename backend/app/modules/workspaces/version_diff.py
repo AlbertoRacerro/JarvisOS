@@ -41,19 +41,26 @@ class EconomicsDiffSummary(BaseModel):
     target_is_complete: bool
 
 
+def _opt_delta(a: float | None, b: float | None) -> tuple[float | None, float | None]:
+    if a is None or b is None:
+        return None, None
+    change = b - a
+    return change, (change / a * 100.0 if a != 0.0 else None)
+
+
+def _req_delta(a: float, b: float) -> tuple[float, float | None]:
+    change = b - a
+    return change, (change / a * 100.0 if a != 0.0 else None)
+
+
 def _economics_diff(connection: sqlite3.Connection, base_ver: sqlite3.Row, target_ver: sqlite3.Row) -> EconomicsDiffSummary:
     base = get_workspace_economics_response(connection, base_ver["data_workspace_id"]).evaluation
     target = get_workspace_economics_response(connection, target_ver["data_workspace_id"]).evaluation
-    def delta(a: float | None, b: float | None) -> tuple[float | None, float | None]:
-        if a is None or b is None:
-            return None, None
-        change = b - a
-        return change, change / a * 100 if a != 0 else None
-    cap, cap_pct = delta(base.total_capex_with_contingency, target.total_capex_with_contingency)
-    op, op_pct = delta(base.total_annual_opex, target.total_annual_opex)
-    ann, ann_pct = delta(base.total_annualized_cost, target.total_annualized_cost)
-    eff, eff_pct = delta(base.effective_annual_cost, target.effective_annual_cost)
-    kg, kg_pct = delta(base.cost_per_kg_dry_weight, target.cost_per_kg_dry_weight)
+    cap, cap_pct = _req_delta(base.total_capex_with_contingency, target.total_capex_with_contingency)
+    op, op_pct = _req_delta(base.total_annual_opex, target.total_annual_opex)
+    ann, ann_pct = _req_delta(base.total_annualized_cost, target.total_annualized_cost)
+    eff, eff_pct = _opt_delta(base.effective_annual_cost, target.effective_annual_cost)
+    kg, kg_pct = _opt_delta(base.cost_per_kg_dry_weight, target.cost_per_kg_dry_weight)
     return EconomicsDiffSummary(base_profile_role=base_ver["profile_role"], target_profile_role=target_ver["profile_role"],
         base_total_capex_with_contingency=base.total_capex_with_contingency,
         target_total_capex_with_contingency=target.total_capex_with_contingency, capex_delta=cap, capex_delta_pct=cap_pct,
@@ -412,6 +419,7 @@ def diff_design_versions(
         "validations_added": 0,
         "validations_removed": 0,
         "validations_changed": 0,
+        "economics_changed": 0,
     }
 
     if base_version_id == target_version_id:

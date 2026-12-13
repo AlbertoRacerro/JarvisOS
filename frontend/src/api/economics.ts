@@ -94,7 +94,9 @@ export type CapexItemBreakdown = {
   annual_depreciation: number | null;
   component_id: string | null;
   missing_cost: boolean;
-  volume_mm3?: number | null; volume_source?: "cad_manifest" | "manual_override" | "missing";
+  sourcing_kind?: string | null;
+  active_volume_tier?: string | null;
+  volume_mm3?: number | null; volume_source?: "cad_manifest" | "manual_override" | "missing" | null;
   mass_kg_per_unit?: number | null; raw_material_floor_unit?: number | null; raw_material_floor_total?: number | null;
 };
 

@@ -225,8 +225,18 @@ def create_design_version(project_id: str, payload: VersionCreate) -> DesignVers
                 parent_model_path = build_paths().economics_model_file(parent["data_workspace_id"])
                 if parent_model_path.is_file():
                     model, _ = load_workspace_economics(parent["data_workspace_id"])
-                    remapped = [item.model_copy(update={"component_id": component_ids.get(item.component_id, item.component_id)})
-                                for item in model.capex_items]
+                    remapped = [
+                        item.model_copy(
+                            update={
+                                "component_id": (
+                                    component_ids.get(item.component_id, item.component_id)
+                                    if item.component_id is not None
+                                    else None
+                                )
+                            }
+                        )
+                        for item in model.capex_items
+                    ]
                     copied = model.model_copy(update={"capex_items": remapped})
                     save_workspace_economics(workspace_id, copied, written_by="user")
             log_event(connection, event_type="DesignVersionCreated", actor="local-user",
@@ -246,8 +256,11 @@ def create_design_version(project_id: str, payload: VersionCreate) -> DesignVers
 
 @router.patch("/{version_id}", response_model=DesignVersionSet)
 def update_design_version(project_id: str, version_id: str, payload: VersionUpdate) -> DesignVersionSet:
-    if "label" in payload.model_fields_set and (payload.label is None or not payload.label.strip()):
-        raise HTTPException(422, detail="Version label cannot be empty.")
+    clean_label: str | None = None
+    if "label" in payload.model_fields_set:
+        if payload.label is None or not payload.label.strip():
+            raise HTTPException(422, detail="Version label cannot be empty.")
+        clean_label = payload.label.strip()
     with open_sqlite_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         _project(connection, project_id)
@@ -256,14 +269,14 @@ def update_design_version(project_id: str, version_id: str, payload: VersionUpda
             raise HTTPException(409, detail="Active Design version changed; reload before updating.")
         if not any(version.id == version_id for version in current.versions):
             raise HTTPException(404, detail="Design version not found in this project.")
-        fields = []
-        values = []
+        fields: list[str] = []
+        values: list[Any] = []
         if "profile_role" in payload.model_fields_set:
             fields.append("profile_role = ?")
             values.append(payload.profile_role)
         if "label" in payload.model_fields_set:
             fields.append("label = ?")
-            values.append(payload.label.strip())
+            values.append(clean_label)
         if fields:
             connection.execute(f"UPDATE design_project_versions SET {', '.join(fields)} WHERE id = ?", (*values, version_id))
             log_event(connection, event_type="DesignVersionUpdated", actor="local-user",
