@@ -19,6 +19,22 @@ export type OpexSubcategory =
   | "other";
 
 export type DepreciationMethod = "straight_line" | "crf";
+export type ProfileRole = "prototype" | "target" | null;
+export type QuoteTier = { unit_cost: number; source: string; quote_date: string | null };
+export type ProvenancedDriver = { value: number | null; provenance: "assumed" | "literature" | "measured"; source_note: string; sensitivity_pct: number };
+export type ProductionDrivers = {
+  service_life_years: ProvenancedDriver; maintenance_hours_per_month: ProvenancedDriver;
+  areal_productivity_g_m2_day: ProvenancedDriver; specific_energy_kwh_per_kg: ProvenancedDriver;
+  maintenance_hourly_rate: number | null; culture_area_m2: number | null;
+  operating_days_per_year: number; electricity_price_per_kwh: number | null;
+};
+export const DEFAULT_DRIVERS: ProductionDrivers = {
+  service_life_years: { value: null, provenance: "assumed", source_note: "", sensitivity_pct: 20 },
+  maintenance_hours_per_month: { value: null, provenance: "assumed", source_note: "", sensitivity_pct: 20 },
+  areal_productivity_g_m2_day: { value: null, provenance: "assumed", source_note: "", sensitivity_pct: 20 },
+  specific_energy_kwh_per_kg: { value: null, provenance: "assumed", source_note: "", sensitivity_pct: 20 },
+  maintenance_hourly_rate: null, culture_area_m2: null, operating_days_per_year: 300, electricity_price_per_kwh: null,
+};
 
 export type EconomicsAssumptions = {
   currency: string;
@@ -40,6 +56,11 @@ export type CapexItem = {
   lifetime_years: number | null;
   component_id: string | null;
   notes: string;
+  sourcing_kind?: "off_the_shelf" | "3d_printed" | "custom_fabricated" | "other" | null;
+  quote_1?: QuoteTier | null; quote_1k?: QuoteTier | null; quote_10k?: QuoteTier | null;
+  active_volume_tier?: "1" | "1k" | "10k" | null;
+  material_density_kg_m3?: number | null; material_price_per_kg?: number | null;
+  cad_volume_mm3_override?: number | null;
 };
 
 export type OpexItem = {
@@ -57,6 +78,7 @@ export type EconomicsModelInput = {
   assumptions: EconomicsAssumptions;
   capex_items: CapexItem[];
   opex_items: OpexItem[];
+  production_drivers?: ProductionDrivers;
 };
 
 export type CapexItemBreakdown = {
@@ -72,6 +94,8 @@ export type CapexItemBreakdown = {
   annual_depreciation: number | null;
   component_id: string | null;
   missing_cost: boolean;
+  volume_mm3?: number | null; volume_source?: "cad_manifest" | "manual_override" | "missing";
+  mass_kg_per_unit?: number | null; raw_material_floor_unit?: number | null; raw_material_floor_total?: number | null;
 };
 
 export type OpexItemBreakdown = {
@@ -92,7 +116,7 @@ export type CostHotspot = {
 };
 
 export type MissingCostItem = {
-  kind: "missing_capex_unit_cost" | "missing_opex_cost" | "uncosted_component" | "empty_model";
+  kind: "missing_capex_unit_cost" | "missing_opex_cost" | "uncosted_component" | "empty_model" | "missing_cad_volume" | "missing_production_driver";
   item_id: string | null;
   name: string;
   message: string;
@@ -122,6 +146,23 @@ export type EconomicsEvaluation = {
   is_complete: boolean;
   missing_items: MissingCostItem[];
   headline: string;
+  total_raw_material_floor?: number | null; annual_dry_kg?: number | null;
+  driver_maintenance_annual?: number | null; driver_energy_annual?: number | null;
+  effective_annual_cost?: number | null; cost_per_kg_dry_weight?: number | null;
+  driver_sensitivities?: { driver: string; provenance: string; sensitivity_pct: number;
+    cost_per_kg_at_minus_pct: number; cost_per_kg_at_plus_pct: number; cost_per_kg_min: number;
+    cost_per_kg_max: number; delta_cost_per_kg_spread: number }[];
+};
+
+export type EconomicsDiffSummary = {
+  base_profile_role: ProfileRole; target_profile_role: ProfileRole;
+  base_total_capex_with_contingency: number; target_total_capex_with_contingency: number; capex_delta: number; capex_delta_pct: number | null;
+  base_total_annual_opex: number; target_total_annual_opex: number; opex_delta: number; opex_delta_pct: number | null;
+  base_total_annualized_cost: number; target_total_annualized_cost: number; annualized_delta: number; annualized_delta_pct: number | null;
+  base_effective_annual_cost: number | null; target_effective_annual_cost: number | null; effective_annual_delta: number | null; effective_annual_delta_pct: number | null;
+  base_raw_material_floor: number | null; target_raw_material_floor: number | null;
+  base_cost_per_kg: number | null; target_cost_per_kg: number | null; cost_per_kg_delta: number | null; cost_per_kg_delta_pct: number | null;
+  base_is_complete: boolean; target_is_complete: boolean;
 };
 
 export type WorkspaceEconomicsResponse = {

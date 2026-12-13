@@ -8,7 +8,64 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.modules.economics.service import get_workspace_economics_response
 from app.modules.process_stack import draft
+
+
+class EconomicsDiffSummary(BaseModel):
+    base_profile_role: str | None = None
+    target_profile_role: str | None = None
+    base_total_capex_with_contingency: float
+    target_total_capex_with_contingency: float
+    capex_delta: float
+    capex_delta_pct: float | None = None
+    base_total_annual_opex: float
+    target_total_annual_opex: float
+    opex_delta: float
+    opex_delta_pct: float | None = None
+    base_total_annualized_cost: float
+    target_total_annualized_cost: float
+    annualized_delta: float
+    annualized_delta_pct: float | None = None
+    base_effective_annual_cost: float | None = None
+    target_effective_annual_cost: float | None = None
+    effective_annual_delta: float | None = None
+    effective_annual_delta_pct: float | None = None
+    base_raw_material_floor: float | None = None
+    target_raw_material_floor: float | None = None
+    base_cost_per_kg: float | None = None
+    target_cost_per_kg: float | None = None
+    cost_per_kg_delta: float | None = None
+    cost_per_kg_delta_pct: float | None = None
+    base_is_complete: bool
+    target_is_complete: bool
+
+
+def _economics_diff(connection: sqlite3.Connection, base_ver: sqlite3.Row, target_ver: sqlite3.Row) -> EconomicsDiffSummary:
+    base = get_workspace_economics_response(connection, base_ver["data_workspace_id"]).evaluation
+    target = get_workspace_economics_response(connection, target_ver["data_workspace_id"]).evaluation
+    def delta(a: float | None, b: float | None) -> tuple[float | None, float | None]:
+        if a is None or b is None:
+            return None, None
+        change = b - a
+        return change, change / a * 100 if a != 0 else None
+    cap, cap_pct = delta(base.total_capex_with_contingency, target.total_capex_with_contingency)
+    op, op_pct = delta(base.total_annual_opex, target.total_annual_opex)
+    ann, ann_pct = delta(base.total_annualized_cost, target.total_annualized_cost)
+    eff, eff_pct = delta(base.effective_annual_cost, target.effective_annual_cost)
+    kg, kg_pct = delta(base.cost_per_kg_dry_weight, target.cost_per_kg_dry_weight)
+    return EconomicsDiffSummary(base_profile_role=base_ver["profile_role"], target_profile_role=target_ver["profile_role"],
+        base_total_capex_with_contingency=base.total_capex_with_contingency,
+        target_total_capex_with_contingency=target.total_capex_with_contingency, capex_delta=cap, capex_delta_pct=cap_pct,
+        base_total_annual_opex=base.total_annual_opex, target_total_annual_opex=target.total_annual_opex,
+        opex_delta=op, opex_delta_pct=op_pct, base_total_annualized_cost=base.total_annualized_cost,
+        target_total_annualized_cost=target.total_annualized_cost, annualized_delta=ann, annualized_delta_pct=ann_pct,
+        base_effective_annual_cost=base.effective_annual_cost, target_effective_annual_cost=target.effective_annual_cost,
+        effective_annual_delta=eff, effective_annual_delta_pct=eff_pct,
+        base_raw_material_floor=base.total_raw_material_floor, target_raw_material_floor=target.total_raw_material_floor,
+        base_cost_per_kg=base.cost_per_kg_dry_weight, target_cost_per_kg=target.cost_per_kg_dry_weight,
+        cost_per_kg_delta=kg, cost_per_kg_delta_pct=kg_pct,
+        base_is_complete=base.is_complete, target_is_complete=target.is_complete)
 
 
 class ParameterDiffItem(BaseModel):
@@ -99,6 +156,7 @@ class DesignVersionDiff(BaseModel):
     validations_added: list[ValidationDiffItem] = Field(default_factory=list)
     validations_removed: list[ValidationDiffItem] = Field(default_factory=list)
     validations_changed: list[ValidationDiffItem] = Field(default_factory=list)
+    economics: EconomicsDiffSummary | None = None
 
 
 def _parse_float(val: Any) -> float | None:
@@ -325,14 +383,14 @@ def diff_design_versions(
 
     # 2. Validate both versions belong to project
     base_ver = connection.execute(
-        "SELECT id, data_workspace_id FROM design_project_versions WHERE id = ? AND project_id = ?",
+        "SELECT id, data_workspace_id, profile_role FROM design_project_versions WHERE id = ? AND project_id = ?",
         (base_version_id, project_id),
     ).fetchone()
     if base_ver is None:
         raise HTTPException(404, detail="Design version not found in this project.")
 
     target_ver = connection.execute(
-        "SELECT id, data_workspace_id FROM design_project_versions WHERE id = ? AND project_id = ?",
+        "SELECT id, data_workspace_id, profile_role FROM design_project_versions WHERE id = ? AND project_id = ?",
         (target_version_id, project_id),
     ).fetchone()
     if target_ver is None:
@@ -363,6 +421,7 @@ def diff_design_versions(
             target_version_id=target_version_id,
             has_changes=False,
             summary="No differences between versions.",
+            economics=_economics_diff(connection, base_ver, target_ver),
             counts=zero_counts,
         )
 
@@ -724,6 +783,16 @@ def diff_design_versions(
         "validations_changed": len(validations_changed),
     }
 
+    economics = _economics_diff(connection, base_ver, target_ver)
+    economics_changed = (economics.base_profile_role != economics.target_profile_role or
+                         economics.base_total_capex_with_contingency != economics.target_total_capex_with_contingency or
+                         economics.base_total_annual_opex != economics.target_total_annual_opex or
+                         economics.base_total_annualized_cost != economics.target_total_annualized_cost or
+                         economics.base_effective_annual_cost != economics.target_effective_annual_cost or
+                         economics.base_raw_material_floor != economics.target_raw_material_floor or
+                         economics.base_cost_per_kg != economics.target_cost_per_kg or
+                         economics.base_is_complete != economics.target_is_complete)
+    counts["economics_changed"] = int(economics_changed)
     total_changes = sum(counts.values())
     has_changes = total_changes > 0
 
@@ -780,6 +849,8 @@ def diff_design_versions(
         if counts["validations_changed"] > 0:
             n = counts["validations_changed"]
             parts.append(f"{n} validation{'s' if n != 1 else ''} changed")
+        if economics_changed:
+            parts.append("economics changed")
 
         summary = ", ".join(parts) if parts else "No differences between versions."
 
@@ -805,4 +876,5 @@ def diff_design_versions(
         validations_added=validations_added,
         validations_removed=validations_removed,
         validations_changed=validations_changed,
+        economics=economics,
     )

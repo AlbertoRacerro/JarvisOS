@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
+from app.modules.economics.service import load_workspace_economics, save_workspace_economics
 from app.modules.engineering.fmea_regulations import regulation_impact
 from app.modules.events.service import log_event, utc_now
 from app.modules.process_stack import draft
@@ -49,6 +50,13 @@ class VersionCreate(BaseModel):
     expected_active_version_id: str
     # "fork" derives the new version from the active one; "empty" starts a blank data context.
     mode: Literal["fork", "empty"] = "fork"
+    profile_role: Literal["prototype", "target"] | None = None
+
+
+class VersionUpdate(BaseModel):
+    expected_active_version_id: str
+    profile_role: Literal["prototype", "target"] | None = None
+    label: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class VersionActivate(BaseModel):
@@ -72,6 +80,7 @@ class DesignVersion(BaseModel):
     active: bool
     starts_empty: bool
     source_mode: Literal["fork", "empty"] | None = None
+    profile_role: Literal["prototype", "target"] | None = None
     created_at: str
 
 
@@ -90,7 +99,7 @@ def _project(connection, project_id: str):
     return project
 
 
-def _fork_content(connection, parent_id: str, drafts: dict[str, dict[str, str]], version_id: str, now: str) -> dict[str, int]:
+def _fork_content(connection, parent_id: str, drafts: dict[str, dict[str, str]], version_id: str, now: str) -> tuple[dict[str, int], dict[str, str]]:
     """Copy the parent version's rows into the new version by reference to shared artifacts.
 
     Components get new ids (hierarchy remapped); geometry keeps the same bluecad candidate_id and model
@@ -152,7 +161,7 @@ def _fork_content(connection, parent_id: str, drafts: dict[str, dict[str, str]],
                 (new, pin["model_version_id"], pin["node"], pin["category"], pin["source_sha256"],
                  pin["contract_sha256"], pin["attached_at"]))
             counts["models"] += 1
-    return counts
+    return counts, ids
 
 
 def _read(connection, project_id: str) -> DesignVersionSet:
@@ -164,7 +173,7 @@ def _read(connection, project_id: str) -> DesignVersionSet:
         parent_version_id=row["parent_version_id"], label=row["label"], active=bool(row["active"]),
         # Versions created before source_mode existed started empty; only the initial version has no parent.
         starts_empty=row["source_mode"] == "empty" or (row["source_mode"] is None and row["parent_version_id"] is not None),
-        source_mode=row["source_mode"], created_at=row["created_at"],
+        source_mode=row["source_mode"], profile_role=row["profile_role"], created_at=row["created_at"],
     ) for row in rows]
     active = next((version.id for version in versions if version.active), None)
     if active is None:
@@ -202,9 +211,9 @@ def create_design_version(project_id: str, payload: VersionCreate) -> DesignVers
         )
         connection.execute(
             "INSERT INTO design_project_versions "
-            "(id, project_id, data_workspace_id, parent_version_id, label, active, created_at, source_mode) "
-            "VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
-            (version_id, project_id, workspace_id, current.active_version_id, label, now, payload.mode),
+            "(id, project_id, data_workspace_id, parent_version_id, label, active, created_at, source_mode, profile_role) "
+            "VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)",
+            (version_id, project_id, workspace_id, current.active_version_id, label, now, payload.mode, payload.profile_role),
         )
         counts = {"components": 0, "units": 0, "geometry": 0, "models": 0, "drafts": 0}
         workspace_dir = build_paths().workspaces_dir / workspace_id
@@ -212,7 +221,14 @@ def create_design_version(project_id: str, payload: VersionCreate) -> DesignVers
             if payload.mode == "fork":
                 # Draft files go to a directory nothing references until commit; removed again on any failure.
                 drafts = draft.fork_drafts(parent["data_workspace_id"], workspace_id)
-                counts = _fork_content(connection, parent["id"], drafts, version_id, now)
+                counts, component_ids = _fork_content(connection, parent["id"], drafts, version_id, now)
+                parent_model_path = build_paths().economics_model_file(parent["data_workspace_id"])
+                if parent_model_path.is_file():
+                    model, _ = load_workspace_economics(parent["data_workspace_id"])
+                    remapped = [item.model_copy(update={"component_id": component_ids.get(item.component_id, item.component_id)})
+                                for item in model.capex_items]
+                    copied = model.model_copy(update={"capex_items": remapped})
+                    save_workspace_economics(workspace_id, copied, written_by="user")
             log_event(connection, event_type="DesignVersionCreated", actor="local-user",
                       target_type="DesignVersion", target_id=version_id, workspace_id=project_id,
                       payload={"parent_version_id": current.active_version_id, "mode": payload.mode,
@@ -225,6 +241,36 @@ def create_design_version(project_id: str, payload: VersionCreate) -> DesignVers
         except BaseException:
             shutil.rmtree(workspace_dir, ignore_errors=True)
             raise
+        return result
+
+
+@router.patch("/{version_id}", response_model=DesignVersionSet)
+def update_design_version(project_id: str, version_id: str, payload: VersionUpdate) -> DesignVersionSet:
+    if "label" in payload.model_fields_set and (payload.label is None or not payload.label.strip()):
+        raise HTTPException(422, detail="Version label cannot be empty.")
+    with open_sqlite_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        _project(connection, project_id)
+        current = _read(connection, project_id)
+        if current.active_version_id != payload.expected_active_version_id:
+            raise HTTPException(409, detail="Active Design version changed; reload before updating.")
+        if not any(version.id == version_id for version in current.versions):
+            raise HTTPException(404, detail="Design version not found in this project.")
+        fields = []
+        values = []
+        if "profile_role" in payload.model_fields_set:
+            fields.append("profile_role = ?")
+            values.append(payload.profile_role)
+        if "label" in payload.model_fields_set:
+            fields.append("label = ?")
+            values.append(payload.label.strip())
+        if fields:
+            connection.execute(f"UPDATE design_project_versions SET {', '.join(fields)} WHERE id = ?", (*values, version_id))
+            log_event(connection, event_type="DesignVersionUpdated", actor="local-user",
+                      target_type="DesignVersion", target_id=version_id, workspace_id=project_id,
+                      payload={key: getattr(payload, key) for key in payload.model_fields_set if key != "expected_active_version_id"})
+        result = _read(connection, project_id)
+        connection.commit()
         return result
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 from pathlib import Path
@@ -15,6 +16,7 @@ from app.modules.economics.models import (
     CapexItemBreakdown,
     CostHotspot,
     DepreciationMethod,
+    DriverSensitivityRow,
     EconomicsEvaluation,
     EconomicsModelInput,
     MissingCostItem,
@@ -66,11 +68,14 @@ def evaluate_economics(
     model: EconomicsModelInput,
     *,
     design_components: list[dict[str, str]] | None = None,
+    component_volumes_mm3: dict[str, float] | None = None,
+    _sensitivities: bool = True,
 ) -> EconomicsEvaluation:
     """Evaluate CAPEX, OPEX, annualized total, completeness, and cost hotspots deterministically."""
     assumptions = model.assumptions
     currency = assumptions.currency.strip() or "EUR"
-    default_life = assumptions.default_lifetime_years
+    drivers = model.production_drivers
+    default_life = drivers.service_life_years.value or assumptions.default_lifetime_years
     method = assumptions.depreciation_method
     rate = assumptions.discount_rate
 
@@ -87,6 +92,7 @@ def evaluate_economics(
 
     costed_component_ids: set[str] = set()
     costed_capex_names: set[str] = set()
+    raw_floors: list[float] = []
 
     for item in model.capex_items:
         life = item.lifetime_years if item.lifetime_years is not None else default_life
@@ -94,7 +100,29 @@ def evaluate_economics(
             costed_component_ids.add(item.component_id.strip())
         costed_capex_names.add(item.name.strip().lower())
 
-        if item.unit_cost is None:
+        cad_volume = (component_volumes_mm3 or {}).get(item.component_id or "")
+        if cad_volume is not None and math.isfinite(cad_volume) and cad_volume > 0:
+            volume, volume_source = cad_volume, "cad_manifest"
+        elif item.cad_volume_mm3_override is not None:
+            volume, volume_source = item.cad_volume_mm3_override, "manual_override"
+        else:
+            volume, volume_source = None, "missing"
+        mass = floor_unit = floor_total = None
+        if volume is not None and item.material_density_kg_m3 is not None and item.material_price_per_kg is not None:
+            mass = _finite(volume * 1e-9 * item.material_density_kg_m3)
+            floor_unit = _finite(mass * item.material_price_per_kg)
+            floor_total = _finite(floor_unit * item.quantity)
+            raw_floors.append(floor_total)
+        elif volume is None and (item.material_density_kg_m3 is not None or item.material_price_per_kg is not None):
+            missing_items.append(MissingCostItem(kind="missing_cad_volume", item_id=item.id, name=item.name,
+                                                 message=f"Missing CAD volume for '{item.name}'."))
+        extra = dict(sourcing_kind=item.sourcing_kind, active_volume_tier=item.active_volume_tier,
+                     volume_mm3=volume, volume_source=volume_source, mass_kg_per_unit=mass,
+                     raw_material_floor_unit=floor_unit, raw_material_floor_total=floor_total)
+        quote = getattr(item, {"1": "quote_1", "1k": "quote_1k", "10k": "quote_10k"}[item.active_volume_tier]) if item.active_volume_tier else None
+        unit_cost = quote.unit_cost if item.active_volume_tier and quote is not None else (item.unit_cost if item.active_volume_tier is None else None)
+
+        if unit_cost is None:
             missing_items.append(
                 MissingCostItem(
                     kind="missing_capex_unit_cost",
@@ -117,11 +145,12 @@ def evaluate_economics(
                     annual_depreciation=None,
                     component_id=item.component_id,
                     missing_cost=True,
+                    **extra,
                 )
             )
             continue
 
-        purchased = item.quantity * item.unit_cost
+        purchased = _finite(item.quantity * unit_cost)
         installed = purchased * item.installation_factor
         ann_dep = _annualize_capital(installed, life, method, rate)
 
@@ -138,7 +167,7 @@ def evaluate_economics(
                 name=item.name,
                 category=item.category,
                 quantity=item.quantity,
-                unit_cost=round(item.unit_cost, 4),
+                unit_cost=round(unit_cost, 4),
                 installation_factor=item.installation_factor,
                 lifetime_years=life,
                 purchased_cost=round(purchased, 2),
@@ -146,6 +175,7 @@ def evaluate_economics(
                 annual_depreciation=round(ann_dep, 2),
                 component_id=item.component_id,
                 missing_cost=False,
+                **extra,
             )
         )
 
@@ -231,6 +261,35 @@ def evaluate_economics(
     opex_by_subcategory = {k: round(v, 2) for k, v in sorted(opex_by_subcat_raw.items())}
     total_annual_opex = sum(opex_by_subcat_raw.values())
     total_annualized_cost = annualized_capex + total_annual_opex
+    for field in ("service_life_years", "maintenance_hours_per_month", "areal_productivity_g_m2_day", "specific_energy_kwh_per_kg"):
+        if getattr(drivers, field).value is None:
+            missing_items.append(MissingCostItem(kind="missing_production_driver", name=field, message=f"Missing production driver: {field}."))
+    for field in ("maintenance_hourly_rate", "culture_area_m2", "electricity_price_per_kwh"):
+        if getattr(drivers, field) is None:
+            missing_items.append(MissingCostItem(kind="missing_production_driver", name=field, message=f"Missing production driver scale/rate: {field}."))
+    productivity = drivers.areal_productivity_g_m2_day.value
+    annual_dry = _finite(productivity / 1000 * drivers.culture_area_m2 * drivers.operating_days_per_year) if productivity is not None and drivers.culture_area_m2 is not None else None
+    maintenance = _finite(drivers.maintenance_hours_per_month.value * 12 * drivers.maintenance_hourly_rate) if drivers.maintenance_hours_per_month.value is not None and drivers.maintenance_hourly_rate is not None else None
+    energy = _finite(annual_dry * drivers.specific_energy_kwh_per_kg.value * drivers.electricity_price_per_kwh) if annual_dry is not None and drivers.specific_energy_kwh_per_kg.value is not None and drivers.electricity_price_per_kwh is not None else None
+    effective = _finite(total_annualized_cost + maintenance + energy) if maintenance is not None and energy is not None else None
+    cost_per_kg = _finite(effective / annual_dry) if effective is not None and annual_dry is not None and drivers.service_life_years.value is not None else None
+    sensitivities: list[DriverSensitivityRow] = []
+    if _sensitivities and cost_per_kg is not None:
+        for field in ("service_life_years", "maintenance_hours_per_month", "areal_productivity_g_m2_day", "specific_energy_kwh_per_kg"):
+            driver = getattr(drivers, field)
+            values = []
+            for factor in (1 - driver.sensitivity_pct / 100, 1 + driver.sensitivity_pct / 100):
+                changed = drivers.model_copy(update={field: driver.model_copy(update={"value": driver.value * factor})})
+                scenario = evaluate_economics(model.model_copy(update={"production_drivers": changed}),
+                                              design_components=design_components, component_volumes_mm3=component_volumes_mm3,
+                                              _sensitivities=False)
+                values.append(scenario.cost_per_kg_dry_weight)
+            low, high = min(values), max(values)
+            sensitivities.append(DriverSensitivityRow(driver=field, provenance=driver.provenance,
+                sensitivity_pct=driver.sensitivity_pct, cost_per_kg_at_minus_pct=values[0],
+                cost_per_kg_at_plus_pct=values[1], cost_per_kg_min=low, cost_per_kg_max=high,
+                delta_cost_per_kg_spread=_finite(high - low)))
+        sensitivities.sort(key=lambda row: (-row.delta_cost_per_kg_spread, row.driver))
 
     # Component completeness check
     if design_components:
@@ -263,7 +322,7 @@ def evaluate_economics(
             ),
         )
 
-    is_complete = len(model.capex_items) > 0 and len(missing_items) == 0
+    is_complete = len(model.capex_items) > 0 and not any(m.kind != "missing_production_driver" for m in missing_items)
 
     capex_hotspots = _build_hotspots(capex_entries, total_capex_with_contingency)
     opex_hotspots = _build_hotspots(opex_entries, total_annual_opex)
@@ -318,7 +377,20 @@ def evaluate_economics(
         is_complete=is_complete,
         missing_items=missing_items,
         headline=headline,
+        total_raw_material_floor=round(_finite(sum(raw_floors)), 2) if raw_floors else None,
+        annual_dry_kg=annual_dry,
+        driver_maintenance_annual=maintenance,
+        driver_energy_annual=energy,
+        effective_annual_cost=effective,
+        cost_per_kg_dry_weight=cost_per_kg,
+        driver_sensitivities=sensitivities,
     )
+
+
+def _finite(value: float) -> float:
+    if not math.isfinite(value):
+        raise ValueError("Economics calculation exceeds finite range")
+    return value
 
 
 def _model_path(workspace_id: str) -> Path:
@@ -453,7 +525,8 @@ def save_assistant_workspace_economics(
     }
     _write_json_atomic(model_path, model_payload)
     components = list_workspace_design_components(connection, target_ws)
-    evaluation = evaluate_economics(model, design_components=components)
+    evaluation = evaluate_economics(model, design_components=components,
+                                    component_volumes_mm3=resolve_workspace_component_volumes(connection, target_ws))
     log_event(
         connection,
         event_type="EconomicsModelUpdated",
@@ -546,13 +619,50 @@ def list_workspace_design_components(
     return [{"id": str(r["id"]), "name": str(r["name"])} for r in rows]
 
 
+def resolve_workspace_component_volumes(connection: sqlite3.Connection, workspace_id: str) -> dict[str, float]:
+    """Read attached CAD manifest volumes for this Design version only."""
+    version = connection.execute(
+        "SELECT id FROM design_project_versions WHERE data_workspace_id = ? "
+        "UNION ALL SELECT id FROM design_project_versions WHERE project_id = ? AND active = 1 LIMIT 1",
+        (workspace_id, workspace_id),
+    ).fetchone()
+    if version is None:
+        return {}
+    rows = connection.execute(
+        """SELECT c.id AS component_id, a.stored_path FROM design_components c
+        JOIN design_component_geometry g ON g.component_id = c.id
+        JOIN bluecad_candidates b ON b.id = g.candidate_id
+        JOIN bluecad_attempts t ON t.id = (
+            SELECT t2.id FROM bluecad_attempts t2 WHERE t2.candidate_id = b.id
+            AND t2.manifest_artifact_id IS NOT NULL ORDER BY t2.attempt_no DESC LIMIT 1)
+        JOIN artifacts a ON a.id = t.manifest_artifact_id AND a.workspace_id = b.workspace_id
+        WHERE c.version_id = ?""", (version["id"],),
+    ).fetchall()
+    root = build_paths().data_root.resolve()
+    volumes: dict[str, float] = {}
+    for row in rows:
+        path = Path(row["stored_path"])
+        try:
+            resolved = (root / path if not path.is_absolute() else path).resolve()
+            if not resolved.is_relative_to(root):
+                continue
+            raw = json.loads(resolved.read_text(encoding="utf-8"))
+            volume = raw["assembly"]["total_volume_mm3"]
+            if isinstance(volume, (int, float)) and not isinstance(volume, bool) and math.isfinite(volume) and volume > 0:
+                volumes[str(row["component_id"])] = float(volume)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return volumes
+
+
 def get_workspace_economics_response(
     connection: sqlite3.Connection, workspace_id: str
 ) -> WorkspaceEconomicsResponse:
     ensure_workspace_exists(connection, workspace_id)
     model, updated_at, written_by, undo_token = load_workspace_economics_state(workspace_id)
     components = list_workspace_design_components(connection, workspace_id)
-    evaluation = evaluate_economics(model, design_components=components)
+    evaluation = evaluate_economics(model, design_components=components,
+                                    component_volumes_mm3=resolve_workspace_component_volumes(connection, workspace_id))
     return WorkspaceEconomicsResponse(
         workspace_id=workspace_id,
         model=model,
