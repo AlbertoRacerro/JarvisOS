@@ -33,7 +33,7 @@ const playwright = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const chromium = playwright.chromium ?? playwright.default.chromium;
 const root = resolve(new URL("../", import.meta.url).pathname);
 const backend = join(root, "backend");
-const python = process.env.JARVISOS_PROOF_PYTHON ?? "/home/thera/src/JarvisOS/backend/.venv/bin/python";
+const python = process.env.JARVISOS_PROOF_PYTHON ?? join(backend, ".venv/bin/python");
 const port = Number(process.env.JARVISOS_PROOF_PORT ?? 8473);
 const assert = (cond, msg) => {
   if (!cond) throw new Error(msg);
@@ -110,9 +110,7 @@ const screenshots = [];
 let browser;
 
 try {
-  const defaultExec = chromium.executablePath();
-  const fallbackExec = "/home/thera/.cache/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell";
-  const executablePath = process.env.PLAYWRIGHT_EXECUTABLE_PATH ?? (existsSync(defaultExec) ? undefined : existsSync(fallbackExec) ? fallbackExec : undefined);
+  const executablePath = process.env.PLAYWRIGHT_EXECUTABLE_PATH;
   browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, colorScheme: "light" });
   const page = await context.newPage();
@@ -145,12 +143,15 @@ try {
   assert(workspaceId, "guided question did not return workspace_id");
   await page.locator(".guided-flow-bar__question-card", { hasText: "Shear Exposure Walk" }).click();
 
-  const tools = page.getByRole("navigation", { name: "Design tools" });
-  if (!(await tools.getByRole("link", { name: "Process editor", exact: true }).isVisible())) {
-    await tools.getByText("More Design tools").click();
-  }
-  await tools.getByRole("link", { name: "Process editor", exact: true }).click();
-  await page.getByRole("heading", { name: "Process workspace" }).waitFor();
+  const openProcessEditor = async () => {
+    const tools = page.getByRole("navigation", { name: "Design tools" });
+    if (!(await tools.getByRole("link", { name: "Process editor", exact: true }).isVisible())) {
+      await tools.getByText("More Design tools").click();
+    }
+    await tools.getByRole("link", { name: "Process editor", exact: true }).click();
+    await page.getByRole("heading", { name: "Process workspace" }).waitFor();
+  };
+  await openProcessEditor();
 
   // 2. Create Process draft, set Thermo, add S1 -> PBR -> S2 -> SE -> S3
   const draftTab = page.getByRole("tab", { name: "Flowsheet draft" });
@@ -415,8 +416,7 @@ try {
   await shot("shear-missing-data-honesty");
 
   // 5. Return to Process editor -> set phi=0.02 and wall_shear_stress max=2.0 Pa in Biology, repin card -> re-run!
-  await page.getByRole("link", { name: "Design › Process", exact: true }).click();
-  await page.getByRole("heading", { name: "Process workspace" }).waitFor();
+  await openProcessEditor();
   await page.getByRole("button", { name: /Biology models/i }).click();
   await bioLib.waitFor({ state: "visible" });
 
@@ -458,8 +458,7 @@ try {
   await shot("shear-evaluated-survival");
 
   // 6. Toggle returns_to_culture=false (harvest path) -> re-run -> verify non-penalty badge
-  await page.getByRole("link", { name: "Design › Process", exact: true }).click();
-  await page.getByRole("heading", { name: "Process workspace" }).waitFor();
+  await openProcessEditor();
   await selectFlowsheetObject(seTag);
   await shearInspector.waitFor();
   const harvPatch = waitPatch();
