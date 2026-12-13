@@ -13,6 +13,7 @@ import {
   type HorizonKind,
   type ProjectKnowledgeOperation,
 } from "../../api/projectKnowledge";
+import BlockerCoveragePanel from "./BlockerCoveragePanel";
 
 type Props = Readonly<{
   workspaceId: string;
@@ -58,6 +59,7 @@ export default function DesignMapView({
   draftOperations,
   onStageOperations,
 }: Props) {
+  const [subView, setSubView] = useState<"variables" | "blockers">("variables");
   const [mapData, setMapData] = useState<DesignMapRead | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -327,12 +329,39 @@ export default function DesignMapView({
 
   return (
     <section className="design-map-view" aria-label="Mappa di progetto">
-      {error && (
-        <div className="final-fusion__source-empty" role="alert">
-          <strong>Design map error</strong>
-          <span>{error}</span>
-        </div>
-      )}
+      <div className="final-fusion__toolbar-line" role="tablist" aria-label="Vista mappa">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === "variables"}
+          onClick={() => setSubView("variables")}
+        >
+          Mappa variabili
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subView === "blockers"}
+          onClick={() => setSubView("blockers")}
+        >
+          Copertura blocchi
+        </button>
+      </div>
+
+      {subView === "blockers" ? (
+        <BlockerCoveragePanel
+          workspaceId={workspaceId}
+          readOnly={readOnly}
+          reloadNonce={reloadNonce}
+        />
+      ) : (
+        <>
+          {error && (
+            <div className="final-fusion__source-empty" role="alert">
+              <strong>Design map error</strong>
+              <span>{error}</span>
+            </div>
+          )}
 
       <section className="final-fusion__source-list" aria-label="Variabili di progetto">
         <div className="final-fusion__toolbar-line">
@@ -889,6 +918,8 @@ export default function DesignMapView({
               </button>
             </div>
           </section>
+        </>
+      )}
         </>
       )}
     </section>

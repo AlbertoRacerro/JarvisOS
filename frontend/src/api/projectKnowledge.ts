@@ -350,7 +350,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-function jsonInit(method: "POST" | "PUT", payload: unknown): RequestInit {
+function jsonInit(method: "POST" | "PUT" | "PATCH", payload: unknown): RequestInit {
   return {
     method,
     headers: { "Content-Type": "application/json" },
@@ -527,5 +527,358 @@ export function getDesignMapPropagation(
 ): Promise<DesignMapPropagationRead> {
   return requestJson<DesignMapPropagationRead>(
     `/project-knowledge/workspaces/${encodeURIComponent(workspaceId)}/design-map/propagation/${encodeURIComponent(variableId)}`
+  );
+}
+
+export type BlockerPriority = "fundamental" | "high" | "normal";
+export type BlockerStatus = "open" | "settled_by_test";
+export type KpiCategory = "productivity" | "resistance_durability" | "cost" | "other";
+export type ResidualDoubtKind =
+  | "none"
+  | "missing_data"
+  | "outside_validity"
+  | "unvalidated"
+  | "unmodeled_physics"
+  | "other";
+export type EvidenceKind =
+  | "cfd_pipe_run"
+  | "dynamic_run"
+  | "steady_run"
+  | "quick_bounds"
+  | "literature_note";
+export type EvidenceReliability =
+  | "usable"
+  | "partial"
+  | "missing_data"
+  | "not_usable"
+  | "literature_only";
+export type CoverageLevel =
+  | "uncovered"
+  | "missing_data"
+  | "partial"
+  | "covered"
+  | "settled_by_test";
+export type RecommendedNextAction =
+  | "run_simulation"
+  | "supply_missing_data"
+  | "attach_validation_case"
+  | "plan_physical_measurement"
+  | "settled";
+
+export type LiveEvidenceResolution = {
+  reliability: EvidenceReliability;
+  owner_state: string;
+  quality_label: string | null;
+  coverage_status: string | null;
+  unmodeled: string[];
+  case_manifest_digest: string | null;
+  binding_constraint: string | null;
+  utilisation: number | null;
+  missing_inputs: string[];
+  warnings: string[];
+  detail: string;
+};
+
+export type BlockerCoverageLinkRead = {
+  id: string;
+  workspace_id: string;
+  blocker_id: string;
+  evidence_kind: EvidenceKind;
+  component_id: string | null;
+  draft_id: string | null;
+  run_id: string | null;
+  validation_case_ref: string | null;
+  summary_note: string | null;
+  written_by: "user" | "assistant";
+  lifecycle_state: "live" | "retired";
+  active_undo_token: string | null;
+  created_at: string;
+  updated_at: string;
+  resolved: LiveEvidenceResolution;
+};
+
+export type BlockerMeasurementRead = {
+  id: string;
+  workspace_id: string;
+  blocker_id: string;
+  sensor_or_channel: string;
+  measurement_point: string | null;
+  duration_note: string | null;
+  rationale: string | null;
+  discriminating_score: number | null;
+  discriminating_job_ids: string[];
+  written_by: "user" | "assistant";
+  lifecycle_state: "live" | "retired";
+  active_undo_token: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type DesignBlockerRead = {
+  id: string;
+  workspace_id: string;
+  title: string;
+  description: string | null;
+  test_article: string;
+  priority: BlockerPriority;
+  status: BlockerStatus;
+  linked_variable_id: string | null;
+  linked_variable_name: string | null;
+  linked_requirement_id: string | null;
+  linked_requirement_statement: string | null;
+  kpi_category: KpiCategory;
+  kpi_name: string | null;
+  kpi_estimate_value: number | null;
+  kpi_estimate_min: number | null;
+  kpi_estimate_max: number | null;
+  kpi_estimate_unit: string | null;
+  kpi_estimate_source: string | null;
+  residual_doubt_kind: ResidualDoubtKind;
+  residual_doubt_note: string | null;
+  written_by: "user" | "assistant";
+  lifecycle_state: "live" | "retired";
+  active_undo_token: string | null;
+  created_at: string;
+  updated_at: string;
+  coverage_level: CoverageLevel;
+  recommended_next_action: RecommendedNextAction;
+  coverage_links: BlockerCoverageLinkRead[];
+  measurements: BlockerMeasurementRead[];
+};
+
+export type BlockerKpiEstimateRow = {
+  category: KpiCategory;
+  kpi_name: string;
+  state: "present" | "missing";
+  estimate_value: number | null;
+  estimate_min: number | null;
+  estimate_max: number | null;
+  unit: string | null;
+  source: string | null;
+  blocker_id: string | null;
+  blocker_title: string | null;
+  test_article: string | null;
+  linked_variable_id: string | null;
+  linked_requirement_id: string | null;
+  coverage_level: CoverageLevel | null;
+  from_workspace_preferences: boolean;
+};
+
+export type AvailableEvidenceRun = {
+  evidence_kind: EvidenceKind;
+  label: string;
+  component_id: string | null;
+  draft_id: string | null;
+  run_id: string | null;
+  status: string;
+};
+
+export type DesignMapRefItem = {
+  id: string;
+  label: string;
+};
+
+export type BlockerCoverageMapRead = {
+  workspace_id: string;
+  test_article_filter: string | null;
+  test_articles: string[];
+  blockers: DesignBlockerRead[];
+  kpis: BlockerKpiEstimateRow[];
+  available_evidence: AvailableEvidenceRun[];
+  variables: DesignMapRefItem[];
+  requirements: DesignMapRefItem[];
+};
+
+export type BlockerCreateRequest = {
+  title: string;
+  description?: string | null;
+  test_article?: string;
+  priority?: BlockerPriority;
+  status?: BlockerStatus;
+  linked_variable_id?: string | null;
+  linked_requirement_id?: string | null;
+  kpi_category?: KpiCategory;
+  kpi_name?: string | null;
+  kpi_estimate_value?: number | null;
+  kpi_estimate_min?: number | null;
+  kpi_estimate_max?: number | null;
+  kpi_estimate_unit?: string | null;
+  kpi_estimate_source?: string | null;
+  residual_doubt_kind?: ResidualDoubtKind;
+  residual_doubt_note?: string | null;
+};
+
+export type BlockerUpdateRequest = Partial<BlockerCreateRequest> & {
+  lifecycle_state?: "live" | "retired";
+};
+
+export type CoverageLinkCreateRequest = {
+  evidence_kind: EvidenceKind;
+  component_id?: string | null;
+  draft_id?: string | null;
+  run_id?: string | null;
+  validation_case_ref?: string | null;
+  summary_note?: string | null;
+};
+
+export type MeasurementCreateRequest = {
+  sensor_or_channel: string;
+  measurement_point?: string | null;
+  duration_note?: string | null;
+  rationale?: string | null;
+  discriminating_score?: number | null;
+  discriminating_job_ids?: string[];
+};
+
+export type MeasurementUpdateRequest = Partial<MeasurementCreateRequest> & {
+  lifecycle_state?: "live" | "retired";
+};
+
+export type SuggestedMeasurementProposal = {
+  sensor_or_channel: string;
+  measurement_point: string;
+  elapsed_h: number;
+  clock_h: number;
+  discriminating_score: number;
+  rationale: string;
+  discriminating_job_ids: string[];
+};
+
+export type SuggestFromDynamicResponse = {
+  status: "ok" | "refused";
+  code: string | null;
+  reason: string | null;
+  verdict: string | null;
+  message: string | null;
+  proposals: SuggestedMeasurementProposal[];
+  created_measurements: BlockerMeasurementRead[];
+};
+
+export type BlockerMutationResponse = {
+  blocker: DesignBlockerRead | null;
+  coverage_link: BlockerCoverageLinkRead | null;
+  measurement: BlockerMeasurementRead | null;
+  undo_token: string | null;
+};
+
+export type BlockerUndoResponse = {
+  undo_token: string;
+  entity_kind: "blocker" | "coverage_link" | "measurement";
+  entity_id: string;
+  action_kind: "create" | "update" | "retire";
+  undone_at: string;
+  retired_child_ids: string[];
+};
+
+export function getBlockerCoverageMap(
+  workspaceId: string,
+  testArticle?: string | null
+): Promise<BlockerCoverageMapRead> {
+  const qs = testArticle ? `?test_article=${encodeURIComponent(testArticle)}` : "";
+  return requestJson<BlockerCoverageMapRead>(
+    `/project-knowledge/workspaces/${encodeURIComponent(workspaceId)}/design-map/blocker-coverage${qs}`
+  );
+}
+
+export function createDesignBlocker(
+  workspaceId: string,
+  payload: BlockerCreateRequest
+): Promise<BlockerMutationResponse> {
+  return requestJson<BlockerMutationResponse>(
+    `/project-knowledge/workspaces/${encodeURIComponent(workspaceId)}/design-map/blockers`,
+    jsonInit("POST", payload)
+  );
+}
+
+export function updateDesignBlocker(
+  workspaceId: string,
+  blockerId: string,
+  payload: BlockerUpdateRequest
+): Promise<BlockerMutationResponse> {
+  return requestJson<BlockerMutationResponse>(
+    `/project-knowledge/workspaces/${encodeURIComponent(workspaceId)}/design-map/blockers/${encodeURIComponent(blockerId)}`,
+    jsonInit("PATCH", payload)
+  );
+}
+
+export function createBlockerCoverageLink(
+  workspaceId: string,
+  blockerId: string,
+  payload: CoverageLinkCreateRequest
+): Promise<BlockerMutationResponse> {
+  return requestJson<BlockerMutationResponse>(
+    `/project-knowledge/workspaces/${encodeURIComponent(workspaceId)}/design-map/blockers/${encodeURIComponent(blockerId)}/coverage-links`,
+    jsonInit("POST", payload)
+  );
+}
+
+export function deleteBlockerCoverageLink(
+  workspaceId: string,
+  blockerId: string,
+  linkId: string
+): Promise<BlockerMutationResponse> {
+  return requestJson<BlockerMutationResponse>(
+    `/project-knowledge/workspaces/${encodeURIComponent(workspaceId)}/design-map/blockers/${encodeURIComponent(blockerId)}/coverage-links/${encodeURIComponent(linkId)}`,
+    { method: "DELETE" }
+  );
+}
+
+export function createBlockerMeasurement(
+  workspaceId: string,
+  blockerId: string,
+  payload: MeasurementCreateRequest
+): Promise<BlockerMutationResponse> {
+  return requestJson<BlockerMutationResponse>(
+    `/project-knowledge/workspaces/${encodeURIComponent(workspaceId)}/design-map/blockers/${encodeURIComponent(blockerId)}/measurements`,
+    jsonInit("POST", payload)
+  );
+}
+
+export function updateBlockerMeasurement(
+  workspaceId: string,
+  blockerId: string,
+  measurementId: string,
+  payload: MeasurementUpdateRequest
+): Promise<BlockerMutationResponse> {
+  return requestJson<BlockerMutationResponse>(
+    `/project-knowledge/workspaces/${encodeURIComponent(workspaceId)}/design-map/blockers/${encodeURIComponent(blockerId)}/measurements/${encodeURIComponent(measurementId)}`,
+    jsonInit("PATCH", payload)
+  );
+}
+
+export function deleteBlockerMeasurement(
+  workspaceId: string,
+  blockerId: string,
+  measurementId: string
+): Promise<BlockerMutationResponse> {
+  return requestJson<BlockerMutationResponse>(
+    `/project-knowledge/workspaces/${encodeURIComponent(workspaceId)}/design-map/blockers/${encodeURIComponent(blockerId)}/measurements/${encodeURIComponent(measurementId)}`,
+    { method: "DELETE" }
+  );
+}
+
+export function suggestBlockerMeasurementsFromDynamic(
+  workspaceId: string,
+  blockerId: string,
+  payload: {
+    draft_id: string;
+    job_ids: string[];
+    default_rel?: number;
+    persist?: boolean;
+  }
+): Promise<SuggestFromDynamicResponse> {
+  return requestJson<SuggestFromDynamicResponse>(
+    `/project-knowledge/workspaces/${encodeURIComponent(workspaceId)}/design-map/blockers/${encodeURIComponent(blockerId)}/measurements/suggest-from-dynamic`,
+    jsonInit("POST", payload)
+  );
+}
+
+export function undoBlockerCoverageWrite(
+  workspaceId: string,
+  undoToken: string
+): Promise<BlockerUndoResponse> {
+  return requestJson<BlockerUndoResponse>(
+    `/project-knowledge/workspaces/${encodeURIComponent(workspaceId)}/design-map/blocker-coverage/undo/${encodeURIComponent(undoToken)}`,
+    { method: "POST" }
   );
 }
