@@ -85,7 +85,8 @@ def test_python_call_after_fifteen_minutes_succeeds_and_is_refused_with_a_reason
     worker = _worker()
     _install_surface_grants(worker, workspace_id, "thread-374", SurfaceRef(route_id="design-none"),
                             _brief("none", workspace_id))
-    (grant_id, grant), = worker.live_grants.items()
+    grant = next(g for g in worker.live_grants.values() if g.capability_id == "jarvis.calc_run")
+    grant_id = grant.grant_id
     deadline = turn_deadline(240, 10)
     assert deadline > 15 * 60
     record = runtime.RunRecord(
@@ -142,7 +143,7 @@ def test_unknown_grant_is_denied_with_a_message_and_python_without_code_names_it
     worker = _worker()
     _install_surface_grants(worker, workspace_id, "thread-374", SurfaceRef(route_id="design-none"),
                             _brief("none", workspace_id))
-    (grant_id, _), = worker.live_grants.items()
+    grant_id = next(g.grant_id for g in worker.live_grants.values() if g.capability_id == "jarvis.calc_run")
     bad = _call(workspace_id, grant_id, now, {})
     refused = dispatch_tool(bad, live_grants=worker.live_grants)
     assert (refused.status, refused.error_code) == ("refused", "invalid_arguments")
@@ -234,9 +235,10 @@ def test_turn_extends_grants_to_the_measured_turn_deadline(monkeypatch: pytest.M
     monkeypatch.setattr(supervisor, "_await", answer)
     before = datetime.now(UTC)
     assert supervisor.turn("question")["status"] == "success"
-    (grant,) = supervisor.live_grants.values()
-    assert grant.expires_at >= before + timedelta(seconds=3600 + 60)
-    assert grant.expires_at <= datetime.now(UTC) + timedelta(seconds=3600 + 60)
+    assert len(supervisor.live_grants) == 3
+    for grant in supervisor.live_grants.values():
+        assert grant.expires_at >= before + timedelta(seconds=3600 + 60)
+        assert grant.expires_at <= datetime.now(UTC) + timedelta(seconds=3600 + 60)
 
 
 # Criterion 6

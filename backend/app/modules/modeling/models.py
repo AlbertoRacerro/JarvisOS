@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ParameterLifecycleState = Literal["active", "inactive", "superseded", "archived", "deleted"]
+DecisionLedgerState = Literal["working", "discarded", "parked", "superseded"]
 HorizonKind = Literal["prototype", "pilot", "plant", "long_term"]
 DesignVariableState = Literal["open", "bounded", "decided"]
 CouplingTargetKind = Literal["design_variable", "requirement", "kpi"]
@@ -245,9 +246,28 @@ class DecisionCreate(BaseModel):
     linked_run_id: str | None = None
     notes: str | None = None
     case_verdict_id: str | None = None
+    origin: Literal["user", "assistant"] = "user"
+    source_ai_job_id: str | None = None
     basis_lifecycle_state: Literal["active", "retired"] = "active"
     horizon: HorizonKind | None = None
     scope_note: str | None = Field(default=None, max_length=500)
+    ledger_state: DecisionLedgerState | None = None
+    ledger_reason: str | None = Field(default=None, max_length=1000)
+    reopen_condition: str | None = Field(default=None, max_length=1000)
+    superseded_by_decision_id: str | None = None
+
+    @model_validator(mode="after")
+    def validate_ledger_metadata(self) -> "DecisionCreate":
+        if self.ledger_state == "discarded" and not (self.ledger_reason and self.ledger_reason.strip()):
+            raise ValueError("ledger_reason is required when ledger_state is discarded.")
+        if self.ledger_state == "parked" and not (self.reopen_condition and self.reopen_condition.strip()):
+            raise ValueError("reopen_condition is required when ledger_state is parked.")
+        if self.ledger_state == "superseded":
+            if not (self.ledger_reason and self.ledger_reason.strip()):
+                raise ValueError("ledger_reason is required when ledger_state is superseded.")
+            if not (self.superseded_by_decision_id and self.superseded_by_decision_id.strip()):
+                raise ValueError("superseded_by_decision_id is required when ledger_state is superseded.")
+        return self
 
 
 class DecisionRead(DecisionCreate):
@@ -268,6 +288,10 @@ class DecisionProjectUpdate(BaseModel):
     basis_lifecycle_state: Literal["active", "retired"] | None = None
     horizon: HorizonKind | None = None
     scope_note: str | None = Field(default=None, max_length=500)
+    ledger_state: DecisionLedgerState | None = None
+    ledger_reason: str | None = Field(default=None, max_length=1000)
+    reopen_condition: str | None = Field(default=None, max_length=1000)
+    superseded_by_decision_id: str | None = None
 
 
 def _check_finite_bound(value: float | None, field_name: str) -> float | None:

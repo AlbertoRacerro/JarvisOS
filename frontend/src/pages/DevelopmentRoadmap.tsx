@@ -191,6 +191,18 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
   }, [workspaceId]);
 
   useEffect(() => {
+    if (!workspaceId) return;
+    const onWorkspaceAction = (event: Event) => {
+      const detail = (event as CustomEvent<{ workspaceId?: string; surface?: string }>).detail;
+      if (detail?.workspaceId === workspaceId && detail.surface === "development") {
+        void refresh(workspaceId);
+      }
+    };
+    window.addEventListener("jarvis:workspace-action", onWorkspaceAction);
+    return () => window.removeEventListener("jarvis:workspace-action", onWorkspaceAction);
+  }, [workspaceId]);
+
+  useEffect(() => {
     if (mode !== "calendar" || eventItemId || items.length === 0) return;
     if (requestedRoadmapItemId && items.some((item) => item.id === requestedRoadmapItemId)) setEventItemId(requestedRoadmapItemId);
   }, [mode, eventItemId, items, requestedRoadmapItemId]);
@@ -325,7 +337,7 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
   const dateLabel = (key: string) => new Date(`${key}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
   function eventButton(allocation: CalendarAllocation) {
     return <button type="button" className="calendar-event" aria-pressed={selectedAllocationId === allocation.id} onClick={() => { setSelectedAllocationId(allocation.id); setEditingAllocationId(null); }} title={`${allocation.title} · ${formatAllocationInstant(allocation.start_instant, allocation.timezone)} (${allocation.timezone})`}>
-      <strong>{allocation.title}</strong><span>{new Date(allocation.start_instant).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", timeZone: displayTimezone })} – {new Date(allocation.end_instant).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", timeZone: displayTimezone })}</span>
+      <strong>{allocation.title}</strong>{allocation.created_by === "assistant" ? <span className="jarvis-assistant-badge">scritto dall&apos;assistente</span> : null}<span>{new Date(allocation.start_instant).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", timeZone: displayTimezone })} – {new Date(allocation.end_instant).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", timeZone: displayTimezone })}</span>
     </button>;
   }
   return (
@@ -385,7 +397,7 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
                   const left = timelineRange && start ? dayOffset(start, timelineRange.first) / timelineRange.days * 100 : 0;
                   const width = timelineRange && start && end ? (dayOffset(end, start) + 1) / timelineRange.days * 100 : 0;
                   return <div className="roadmap-lane" key={item.id} data-status={item.status}>
-                    <button type="button" className="roadmap-lane-label" aria-pressed={selectedItemId === item.id} onClick={() => {setSelectedItemId(item.id); setEditingItemId(null);}}><strong>{item.title}</strong><small>{item.status} · {allocationsByItem.get(item.id) ?? 0} scheduled blocks</small></button>
+                    <button type="button" className="roadmap-lane-label" aria-pressed={selectedItemId === item.id} onClick={() => {setSelectedItemId(item.id); setEditingItemId(null);}}><strong>{item.title}</strong><small>{item.status} · {allocationsByItem.get(item.id) ?? 0} scheduled blocks{item.created_by === "assistant" ? <> · <span className="jarvis-assistant-badge">scritto dall&apos;assistente</span></> : null}</small></button>
                     <div className="roadmap-track">{start && end ? <button className="roadmap-window" type="button" data-testid="roadmap-timeline-window" style={{ left: `${left}%`, width: `${width}%` }} title={`${item.title}: ${start} to ${end}`} onClick={() => {setSelectedItemId(item.id); setEditingItemId(null);}}><span>{item.title}</span><small>{dateLabel(start)} → {dateLabel(end)}</small></button> : <button type="button" className="roadmap-unscheduled" onClick={() => {setSelectedItemId(item.id); beginRoadmapEdit(item);}}>Set project window</button>}</div>
                   </div>;
                 })}
@@ -414,11 +426,14 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
               <button type="submit" disabled={busy || !editTitle.trim()}>Save work item</button>
               <button type="button" disabled={busy} onClick={() => setEditingItemId(null)}>Cancel</button>
             </form> : <>
-              <div><strong>{item.title}</strong><p>{item.item_type} · {item.priority}</p></div>
+              <div><strong>{item.title}</strong>{item.created_by === "assistant" ? <> <span className="jarvis-assistant-badge">scritto dall&apos;assistente</span></> : null}<p>{item.item_type} · {item.priority}</p></div>
               <p>Status: <strong>{item.status}</strong></p>
               <p>Project window: {item.window_start_date ?? "unset"} → {item.window_end_date ?? "unset"}</p>
+              {item.cannot_start_before ? <p>Cannot start before: {item.cannot_start_before}</p> : null}
+              {item.must_finish_before ? <p>Must finish before: {item.must_finish_before}</p> : null}
               <p>Scheduled blocks: {allocationsByItem.get(item.id) ?? 0}</p>
               {item.done_when ? <p>Done when: {item.done_when} · {item.done_when_satisfied ? "satisfied" : "not satisfied"}</p> : null}
+              {item.notes ? <p>Notes: {item.notes}</p> : null}
               <label>Lifecycle status <select value={item.status} disabled={busy} onChange={(event) => void run(async () => { await updateRoadmapItem(item, { status: event.target.value }); })}>{ROADMAP_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
               <div>
                 <button type="button" disabled={busy} onClick={() => beginRoadmapEdit(item)}>Edit work item</button>
@@ -484,8 +499,9 @@ export default function DevelopmentRoadmap({ mode, workspaceId, onWorkspaceChang
               <button type="submit" disabled={busy || !editEventTitle.trim() || !editEventStart || !editEventEnd || !editEventTimezone.trim()}>Save event</button>
               <button type="button" disabled={busy} onClick={() => setEditingAllocationId(null)}>Cancel</button>
             </form> : <>
-              <strong>{allocation.title}</strong>
+              <strong>{allocation.title}</strong>{allocation.created_by === "assistant" ? <> <span className="jarvis-assistant-badge">scritto dall&apos;assistente</span></> : null}
               <p>{formatAllocationInstant(allocation.start_instant, allocation.timezone)} → {formatAllocationInstant(allocation.end_instant, allocation.timezone)}</p>
+              {allocation.description ? <p>{allocation.description}</p> : null}
               <p>Time zone: {allocation.timezone}</p>
               <p>Roadmap item: {items.find((item) => item.id === allocation.roadmap_item_id)?.title ?? "None"}</p>
               <div>
