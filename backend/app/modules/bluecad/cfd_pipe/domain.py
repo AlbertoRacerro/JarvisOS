@@ -47,6 +47,12 @@ def derive_fluid_domain(geometry_spec: Mapping[str, Any]) -> FluidDomain:
     except SpecValidationError as exc:
         raise FluidDomainError("geometry_invalid", "GeometrySpec is not valid.") from exc
     parts = canonical["parts"]
+    draft_labels = [str(p.get("label") or p["part_id"]) for p in parts if p.get("kind") == "draft_body"]
+    if draft_labels:
+        raise FluidDomainError(
+            "draft_body_refused",
+            f"Cannot derive fluid domain while draft_body placeholders remain: {', '.join(draft_labels)}.",
+        )
     if len(parts) != 1 or canonical.get("connections"):
         raise FluidDomainError(
             "geometry_unsupported",

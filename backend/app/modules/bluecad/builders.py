@@ -32,6 +32,8 @@ def build_part(part: dict[str, Any]) -> BuiltPart:
         return _build_anchor_mount(part)
     if kind == "harvest_module":
         return _build_harvest_module(part)
+    if kind == "draft_body":
+        return _build_draft_body(part)
     raise BluecadError("SPEC_INVALID", {"part_id": part.get("part_id"), "kind": kind, "message": "unsupported part kind"})
 
 
@@ -231,3 +233,43 @@ def _build_harvest_module(part: dict[str, Any]) -> BuiltPart:
             "out_a": PortFrame((height, 0.0, 0.0), (1.0, 0.0, 0.0), port_d, wall_t),
             "drain_a": PortFrame((height / 2.0, 0.0, -radius), (0.0, 0.0, -1.0), port_d, wall_t),
         }, shape)
+
+
+def _build_draft_body(part: dict[str, Any]) -> BuiltPart:
+    p = part["params"]
+    shape_kind = p["shape"]
+    try:
+        import build123d as bd
+    except ImportError as exc:  # pragma: no cover
+        raise BluecadError("KERNEL_ERROR", {"message": "build123d is not installed"}) from exc
+    if shape_kind == "box":
+        sx = float(p["size_x"])
+        sy = float(p["size_y"])
+        sz = float(p["size_z"])
+        shape = bd.Box(sx, sy, sz)
+        volume = sx * sy * sz
+        bbox = ((-sx / 2.0, -sy / 2.0, -sz / 2.0), (sx / 2.0, sy / 2.0, sz / 2.0))
+    elif shape_kind == "cylinder":
+        diameter = float(p["diameter"])
+        length = float(p["length"])
+        radius = diameter / 2.0
+        shape = bd.Pos(-length / 2.0, 0.0, 0.0) * _solid_cylinder_x(diameter, length)
+        volume = math.pi * (radius**2) * length
+        bbox = ((-length / 2.0, -radius, -radius), (length / 2.0, radius, radius))
+    elif shape_kind == "sphere":
+        diameter = float(p["diameter"])
+        radius = diameter / 2.0
+        shape = bd.Sphere(radius=radius)
+        volume = (4.0 / 3.0) * math.pi * (radius**3)
+        bbox = ((-radius, -radius, -radius), (radius, radius, radius))
+    else:
+        raise BluecadError("SPEC_INVALID", {"part_id": part.get("part_id"), "shape": shape_kind, "message": "unsupported draft_body shape"})
+    return BuiltPart(
+        part_id=part["part_id"],
+        kind="draft_body",
+        volume_mm3=volume,
+        bbox_mm=bbox,
+        ports={},
+        shape=shape,
+        label=part.get("label"),
+    )

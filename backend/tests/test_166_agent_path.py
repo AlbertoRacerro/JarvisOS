@@ -91,7 +91,7 @@ def test_surface_grants_and_instructions_are_scoped_to_brief() -> None:
     text = _install_surface_grants(worker, "workspace-166", "thread-166",
                                    SurfaceRef(route_id="design-bluecad", candidate_id="candidate-1"), brief)
     assert {grant.capability_id for grant in worker.live_grants.values()} == {
-        "jarvis.bluecad_read", "jarvis.bluecad_act", "jarvis.bench_read", "jarvis.bench_run",
+        "jarvis.bluecad_read", "jarvis.bluecad_act", "jarvis.bluecad_draft", "jarvis.bench_read", "jarvis.bench_run",
         "jarvis.calc_run", "jarvis.records_read", "jarvis.records_act",
     }
     assert "mcp__jarvis__jarvis_bluecad_act" in text
@@ -102,7 +102,7 @@ def test_surface_grants_and_instructions_are_scoped_to_brief() -> None:
     assert all(grant.constraints["base_revision"] == "candidate-1" for grant in worker.live_grants.values()
                if grant.capability_id not in {
                    "jarvis.calc_run", "jarvis.economics_read", "jarvis.economics_act",
-                   "jarvis.records_read", "jarvis.records_act",
+                   "jarvis.records_read", "jarvis.records_act", "jarvis.bluecad_draft",
                })
     read_grant = next(grant for grant in worker.live_grants.values()
                       if grant.capability_id == "jarvis.bluecad_read")

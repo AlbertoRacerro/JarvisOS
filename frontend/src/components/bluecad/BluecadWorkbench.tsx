@@ -19,8 +19,10 @@ import {
   listWorkspaces,
   openBluecadArtifactInSlicer,
   promoteBluecadCandidate,
+  replaceBluecadPart,
   moveBluecadStudioReference,
   removeBluecadStudioReference,
+  useBluecadDraftAsStartingPoint,
   type BluecadCandidate,
   type BluecadStudioReference,
   type BluecadFreecadReference,
@@ -97,6 +99,10 @@ function BluecadWorkbench({ appWorkspaceId, onSelectionChange, onShellRegionsCha
   const [filterText, setFilterText] = useState("");
   const [briefText, setBriefText] = useState("");
   const [pendingAction, setPendingAction] = useState<"create" | "archive" | "promote" | null>(null);
+  const [draftBusy, setDraftBusy] = useState(false);
+  const [candidateSpec, setCandidateSpec] = useState<Record<string, unknown> | null>(null);
+  const [replacingPartId, setReplacingPartId] = useState<string | null>(null);
+  const [replaceKind, setReplaceKind] = useState<string>("tube_run");
   const [message, setMessage] = useState<string | null>(null);
   const [inspection, setInspection] = useState<GeometryInspectionSnapshot>(EMPTY_INSPECTION);
   const [inspectionCommand, setInspectionCommand] = useState<GeometryInspectionCommand | null>(null);
@@ -657,6 +663,63 @@ function BluecadWorkbench({ appWorkspaceId, onSelectionChange, onShellRegionsCha
     }
   };
 
+  const activeSpecArtifactId = aggregate?.candidate.id === selectedId ? aggregate.candidate.spec_artifact_id : null;
+  const activeSpecWorkspaceId = aggregate?.candidate.id === selectedId ? aggregate.candidate.workspace_id : null;
+  useEffect(() => {
+    if (!activeSpecWorkspaceId || !activeSpecArtifactId) {
+      setCandidateSpec(null);
+      return;
+    }
+    let cancelled = false;
+    void getBluecadArtifactJson<Record<string, unknown>>(activeSpecWorkspaceId, activeSpecArtifactId)
+      .then((spec) => { if (!cancelled) setCandidateSpec(spec); })
+      .catch(() => { if (!cancelled) setCandidateSpec(null); });
+    return () => { cancelled = true; };
+  }, [activeSpecWorkspaceId, activeSpecArtifactId]);
+
+  const onUseAsStartingPoint = async () => {
+    if (!selected || candidateState === "loading" || pendingAction !== null || draftBusy) return;
+    setDraftBusy(true);
+    setMessage(null);
+    try {
+      const child = await useBluecadDraftAsStartingPoint(selected.workspace_id, selected.id);
+      await loadCandidates(selected.workspace_id, child.id);
+      setMessage("Created ordinary design from draft.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not convert draft.");
+    } finally {
+      setDraftBusy(false);
+    }
+  };
+
+  const onReplacePlaceholder = async (partId: string, kind: string) => {
+    if (!selected || candidateState === "loading" || pendingAction !== null || draftBusy) return;
+    const defaultParamsByKind: Record<string, Record<string, unknown>> = {
+      tube_run: { outer_d: 60, wall_t: 4, length: 400 },
+      float: { outer_d: 200, length: 500, n_mounts: 2, pad_d: 30 },
+      anchor_mount: { base_w: 120, base_l: 120, base_t: 15, eye_d: 20 },
+      harvest_module: { outer_d: 180, height: 300, wall_t: 5, port_d: 40 },
+      joint: { joint_type: "socket", outer_d: 60, wall_t: 4, socket_len: 50 },
+      bend: { outer_d: 60, wall_t: 4, bend_radius: 100, angle: 1.57079632679 },
+    };
+    setDraftBusy(true);
+    setMessage(null);
+    try {
+      const child = await replaceBluecadPart(selected.workspace_id, selected.id, {
+        part: partId,
+        kind,
+        params: defaultParamsByKind[kind] ?? defaultParamsByKind.tube_run,
+      });
+      setReplacingPartId(null);
+      await loadCandidates(selected.workspace_id, child.id);
+      setMessage(`Replaced ${partId} with ${kind}.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not replace placeholder.");
+    } finally {
+      setDraftBusy(false);
+    }
+  };
+
   const onPromote = async () => {
     if (!selected || candidateState === "loading" || mutationConflicts(pendingAction, "promote")) return;
     const mutation: MutationContext = { generation: ++mutationGeneration.current, workspaceId: workspaceRef.current, candidateId: selected.id, kind: "promote" };
@@ -787,7 +850,14 @@ function BluecadWorkbench({ appWorkspaceId, onSelectionChange, onShellRegionsCha
           ? <p className="error-banner">Validation report unavailable: {validationMessage ?? "Request failed."}</p>
           : <ReportTable checks={checks} />;
     const eligibleRuns = studioRuns.filter((run) => studioLibrary.some((entry) => entry.id === run.model_version_id));
-    return <div className="bluecad-workbench__sidecar">{sceneBindingNotice && <p className={sceneBindingPresentation === "resolving" ? "panel-subtitle" : "warning-banner"} role="status">{sceneBindingNotice}</p>}<h3>Candidate inspector</h3><dl className="details"><div><dt>Lifecycle</dt><dd>{candidate.status}</dd></div><div><dt>Freshness</dt><dd>{aggregate.freshness}</dd></div><div><dt>Promotion</dt><dd>{candidate.promoted_decision_id ?? "Not promoted"}</dd></div></dl>{candidate.parked_reason && <p className="warning-banner">Parked reason: {candidate.parked_reason}</p>}<GeometryInspectionPanel snapshot={inspection} onSelect={requestInspection} /><h3>Studio visual components</h3><p>Published geometry generations appear in the assembly view in millimetres. They remain visual only and are excluded from BlueCad combined STEP/STL, port checks, FEM, CFD, and volume.</p><label>Published geometry generation<select value={selectedStudioRun} onChange={(event) => setSelectedStudioRun(event.target.value)}><option value="">Select a generation</option>{eligibleRuns.map((run) => <option value={run.id} key={run.id}>{studioLibrary.find((entry) => entry.id === run.model_version_id)?.name ?? "Geometry"} · {run.run_label || run.id.slice(0, 8)}</option>)}</select></label><button type="button" disabled={!selectedStudioRun || studioBusy} onClick={() => { if (!selectedStudioRun) return; setStudioBusy(true); void addBluecadStudioReference(candidate.workspace_id, candidate.id, selectedStudioRun).then(() => refreshStudioRefs(candidate.workspace_id, candidate.id)).then(() => { setSelectedStudioRun(""); setStudioFinding(null); }).catch((error: Error) => setStudioFinding(error.message)).finally(() => setStudioBusy(false)); }}>Add to view</button>{studioFinding && <p className="warning-banner" role="status">{studioFinding}</p>}{studioRefs.map((reference) => <StudioReferenceCard key={reference.id} reference={reference} repinRun={selectedStudioRun} busy={studioBusy} onChanged={() => refreshStudioRefs(candidate.workspace_id, candidate.id)} onBusy={setStudioBusy} onFinding={setStudioFinding} />)}<h3>Validation</h3>{validation}<h3>Artifacts</h3>{aggregate.artifacts.length === 0 ? <p>No aggregate-linked artifacts.</p> : <ul>{aggregate.artifacts.map((artifact) => <li key={artifact.id}><a href={`${API_BASE_URL}${artifact.content_url}`}>{artifact.filename}</a> · {artifact.roles.join(", ")} · {artifact.status}</li>)}</ul>}<h3>Canonical references</h3><p>{aggregate.evidence.length} evidence refs · {aggregate.runs.length} run refs</p>{aggregate.diagnostics.map((diagnostic, index) => <p className="warning-banner" key={`${diagnostic.code}-${index}`}>{diagnostic.message}</p>)}</div>;
+    const specParts = Array.isArray(candidateSpec?.parts) ? candidateSpec.parts.filter(isRecord) : [];
+    const draftNote = isRecord(candidateSpec?.draft) && typeof candidateSpec.draft.note === "string" ? candidateSpec.draft.note : null;
+    return <div className="bluecad-workbench__sidecar">{sceneBindingNotice && <p className={sceneBindingPresentation === "resolving" ? "panel-subtitle" : "warning-banner"} role="status">{sceneBindingNotice}</p>}<h3>Candidate inspector</h3><dl className="details"><div><dt>Lifecycle</dt><dd>{candidate.status}</dd></div><div><dt>Freshness</dt><dd>{aggregate.freshness}</dd></div><div><dt>Promotion</dt><dd>{candidate.promoted_decision_id ?? "Not promoted"}</dd></div></dl>{draftNote && <p className="panel-subtitle"><strong>Draft:</strong> {draftNote}</p>}{specParts.length > 0 && <section aria-label="CAD parts"><h4>Parts</h4><ul>{specParts.map((part) => {
+      const pid = String(part.part_id ?? "");
+      const pkind = String(part.kind ?? "");
+      const plabel = typeof part.label === "string" ? part.label : null;
+      return <li key={pid}><span>{plabel ? `${plabel} (${pkind})` : `${pid} (${pkind})`}</span>{pkind === "draft_body" && <>{" "}<button type="button" className="secondary-button" onClick={() => setReplacingPartId(replacingPartId === pid ? null : pid)}>Replace with…</button>{replacingPartId === pid && <div className="button-row"><select aria-label={`Replacement kind for ${pid}`} value={replaceKind} onChange={(e) => setReplaceKind(e.target.value)}><option value="tube_run">tube_run</option><option value="float">float</option><option value="anchor_mount">anchor_mount</option><option value="harvest_module">harvest_module</option><option value="joint">joint</option><option value="bend">bend</option></select><button type="button" className="primary-button" disabled={pendingAction !== null || draftBusy} onClick={() => void onReplacePlaceholder(pid, replaceKind)}>Confirm replace</button></div>}</>}</li>;
+    })}</ul></section>}{candidate.parked_reason && <p className="warning-banner">Parked reason: {candidate.parked_reason}</p>}<GeometryInspectionPanel snapshot={inspection} onSelect={requestInspection} /><h3>Studio visual components</h3><p>Published geometry generations appear in the assembly view in millimetres. They remain visual only and are excluded from BlueCad combined STEP/STL, port checks, FEM, CFD, and volume.</p><label>Published geometry generation<select value={selectedStudioRun} onChange={(event) => setSelectedStudioRun(event.target.value)}><option value="">Select a generation</option>{eligibleRuns.map((run) => <option value={run.id} key={run.id}>{studioLibrary.find((entry) => entry.id === run.model_version_id)?.name ?? "Geometry"} · {run.run_label || run.id.slice(0, 8)}</option>)}</select></label><button type="button" disabled={!selectedStudioRun || studioBusy} onClick={() => { if (!selectedStudioRun) return; setStudioBusy(true); void addBluecadStudioReference(candidate.workspace_id, candidate.id, selectedStudioRun).then(() => refreshStudioRefs(candidate.workspace_id, candidate.id)).then(() => { setSelectedStudioRun(""); setStudioFinding(null); }).catch((error: Error) => setStudioFinding(error.message)).finally(() => setStudioBusy(false)); }}>Add to view</button>{studioFinding && <p className="warning-banner" role="status">{studioFinding}</p>}{studioRefs.map((reference) => <StudioReferenceCard key={reference.id} reference={reference} repinRun={selectedStudioRun} busy={studioBusy} onChanged={() => refreshStudioRefs(candidate.workspace_id, candidate.id)} onBusy={setStudioBusy} onFinding={setStudioFinding} />)}<h3>Validation</h3>{validation}<h3>Artifacts</h3>{aggregate.artifacts.length === 0 ? <p>No aggregate-linked artifacts.</p> : <ul>{aggregate.artifacts.map((artifact) => <li key={artifact.id}><a href={`${API_BASE_URL}${artifact.content_url}`}>{artifact.filename}</a> · {artifact.roles.join(", ")} · {artifact.status}</li>)}</ul>}<h3>Canonical references</h3><p>{aggregate.evidence.length} evidence refs · {aggregate.runs.length} run refs</p>{aggregate.diagnostics.map((diagnostic, index) => <p className="warning-banner" key={`${diagnostic.code}-${index}`}>{diagnostic.message}</p>)}</div>;
   }, [aggregate, aggregateState, checks, inspection, refreshStudioRefs, requestInspection, sceneBindingNotice, sceneBindingPresentation, selectedId, selectedStudioRun, studioBusy, studioFinding, studioLibrary, studioRefs, studioRuns, validationMessage, validationState]);
 
   const dock = useMemo<ReactNode>(() => {
@@ -856,9 +926,12 @@ function BluecadWorkbench({ appWorkspaceId, onSelectionChange, onShellRegionsCha
   }, [onSelectionChange, onShellRegionsChange]);
 
   const candidate = aggregate?.candidate.id === selectedId ? aggregate.candidate : null;
+  const specParts = Array.isArray(candidateSpec?.parts) ? candidateSpec.parts.filter(isRecord) : [];
+  const draftPlaceholders = specParts.filter((part) => String(part.kind ?? "") === "draft_body");
+  const isDraft = Boolean(candidateSpec && isRecord(candidateSpec.draft));
   const canPromote = candidate?.status === "valid" && !candidate.promoted_decision_id;
   const exports = aggregate?.candidate.id === selectedId ? aggregate.exports ?? [] : [];
-  const busy = candidateState === "loading" || pendingAction !== null;
+  const busy = candidateState === "loading" || pendingAction !== null || draftBusy;
   const noCandidates = candidateState === "ready" && candidates.length === 0;
   const createPanel = <CreateGeometryPanel
     heading={noCandidates ? "No geometry yet" : "Create geometry"}
@@ -885,7 +958,11 @@ function BluecadWorkbench({ appWorkspaceId, onSelectionChange, onShellRegionsCha
             ? <div className="bluecad-workbench__empty-viewer"><h2>Geometry unavailable</h2><p>{candidate.parked_reason ? `Generation was parked: ${candidate.parked_reason}` : "No GLB artifact is available for this candidate yet."}</p><p><button type="button" className="secondary-button" onClick={() => setShowCreate(true)}>Create geometry</button></p></div>
             : <div className="bluecad-workbench__empty-viewer"><p>{selectedId && aggregateState === "error" ? "Candidate detail unavailable. Use Refresh to retry." : aggregateState === "loading" || candidateState === "loading" ? "Loading candidate geometry…" : "Select a candidate from the navigator."}</p>{candidateState === "ready" && aggregateState !== "loading" && <p className="button-row"><button type="button" className="secondary-button" onClick={() => requestShellRegionOpen("navigator")}>Open candidate list</button><button type="button" className="secondary-button" onClick={() => setShowCreate(true)}>Create geometry</button></p>}</div>;
 
-  return <section className="bluecad-workbench" aria-labelledby="bluecad-workbench-title"><header className="bluecad-workbench__chrome"><div style={{ minWidth: 0, flex: "1 1 18rem" }}><p className="eyebrow">BlueCad</p><h1 id="bluecad-workbench-title" ref={workbenchTitleRef} tabIndex={-1}>Model workbench</h1>{candidate && !showCreate && <div style={{ minWidth: 0, overflowWrap: "anywhere" }}><p className="panel-subtitle">{candidate.brief_text.slice(0, 180)}{candidate.brief_text.length > 180 ? "…" : ""}</p><details><summary>Candidate details</summary><dl><dt>Candidate ID</dt><dd>{candidate.id}</dd></dl><p style={{ maxHeight: "10rem", overflow: "auto", whiteSpace: "pre-wrap" }}>{candidate.brief_text}</p></details></div>}</div><div className="button-row"><FreecadPanel workspaceId={workspaceId} candidateId={selectedId} freecadRefs={freecadRefs} onFreecadRefsChange={setFreecadRefs} />{candidate && !showCreate && <><span className={`status-pill status-${candidate.status}`}>{candidate.status}</span>{exports.length > 0 && <ExportMenu exports={exports} workspaceId={candidate.workspace_id} />}<button type="button" className="secondary-button" onClick={() => requestShellRegionOpen("dock")}>Evidence references</button><button type="button" className="secondary-button" onClick={() => requestShellRegionOpen("sidecar")}>Inspect candidate</button><button type="button" className="secondary-button" onClick={duplicateSelectedBrief}>Duplicate brief</button>{candidate.status !== "archived" && <button type="button" className="secondary-button" onClick={() => void onArchive()} disabled={busy}>Archive</button>}{canPromote && <button type="button" className="primary-button" onClick={() => void onPromote()} disabled={busy}>Promote to Decision</button>}</>}{workspaceId && !noCandidates && !showCreate && <button type="button" className="secondary-button" onClick={() => setShowCreate(true)} disabled={busy}>New geometry</button>}</div></header>{message && <div className="panel-subtitle" role="status">{message}</div>}{sceneBindingNotice && <div className={sceneBindingPresentation === "resolving" ? "panel-subtitle" : "warning-banner"} role="status">{sceneBindingNotice}</div>}<div className="bluecad-workbench__viewport">{viewportContent}</div></section>;
+  return <section className="bluecad-workbench" aria-labelledby="bluecad-workbench-title"><header className="bluecad-workbench__chrome"><div style={{ minWidth: 0, flex: "1 1 18rem" }}><p className="eyebrow">BlueCad</p><h1 id="bluecad-workbench-title" ref={workbenchTitleRef} tabIndex={-1}>Model workbench</h1>{candidate && !showCreate && <div style={{ minWidth: 0, overflowWrap: "anywhere" }}><p className="panel-subtitle">{candidate.brief_text.slice(0, 180)}{candidate.brief_text.length > 180 ? "…" : ""}</p><details><summary>Candidate details</summary><dl><dt>Candidate ID</dt><dd>{candidate.id}</dd></dl><p style={{ maxHeight: "10rem", overflow: "auto", whiteSpace: "pre-wrap" }}>{candidate.brief_text}</p></details></div>}</div><div className="button-row"><FreecadPanel workspaceId={workspaceId} candidateId={selectedId} freecadRefs={freecadRefs} onFreecadRefsChange={setFreecadRefs} />{candidate && !showCreate && <><span className={`status-pill status-${candidate.status}`}>{candidate.status}</span>{isDraft && <span className="status-pill status-draft">Draft</span>}{isDraft && candidate.status === "valid" && <button type="button" className="secondary-button" onClick={() => void onUseAsStartingPoint()} disabled={busy}>Use as starting point</button>}{exports.length > 0 && <ExportMenu exports={exports} workspaceId={candidate.workspace_id} />}<button type="button" className="secondary-button" onClick={() => requestShellRegionOpen("dock")}>Evidence references</button><button type="button" className="secondary-button" onClick={() => requestShellRegionOpen("sidecar")}>Inspect candidate</button><button type="button" className="secondary-button" onClick={duplicateSelectedBrief}>Duplicate brief</button>{candidate.status !== "archived" && <button type="button" className="secondary-button" onClick={() => void onArchive()} disabled={busy}>Archive</button>}{canPromote && <button type="button" className="primary-button" onClick={() => void onPromote()} disabled={busy}>Promote to Decision</button>}</>}{workspaceId && !noCandidates && !showCreate && <button type="button" className="secondary-button" onClick={() => setShowCreate(true)} disabled={busy}>New geometry</button>}</div></header>{candidate && !showCreate && draftPlaceholders.length > 0 && <div className="panel-subtitle" role="region" aria-label="Draft placeholders"><strong>Placeholders to replace:</strong>{" "}{draftPlaceholders.map((part) => {
+    const pid = String(part.part_id ?? "");
+    const plabel = typeof part.label === "string" ? part.label : pid;
+    return <span key={pid} style={{ display: "inline-flex", alignItems: "center", gap: "6px", marginRight: "10px" }}><span>{plabel}</span><button type="button" className="secondary-button" onClick={() => setReplacingPartId(replacingPartId === pid ? null : pid)}>Replace with…</button>{replacingPartId === pid && <><select aria-label={`Replacement kind for ${pid}`} value={replaceKind} onChange={(e) => setReplaceKind(e.target.value)}><option value="tube_run">tube_run</option><option value="float">float</option><option value="anchor_mount">anchor_mount</option><option value="harvest_module">harvest_module</option><option value="joint">joint</option><option value="bend">bend</option></select><button type="button" className="primary-button" disabled={busy} onClick={() => void onReplacePlaceholder(pid, replaceKind)}>Confirm replace</button></>}</span>;
+  })}</div>}{message && <div className="panel-subtitle" role="status">{message}</div>}{sceneBindingNotice && <div className={sceneBindingPresentation === "resolving" ? "panel-subtitle" : "warning-banner"} role="status">{sceneBindingNotice}</div>}<div className="bluecad-workbench__viewport">{viewportContent}</div></section>;
 }
 
 const EXPORT_LABELS: Record<string, [string, string]> = {

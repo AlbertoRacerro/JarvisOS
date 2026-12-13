@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from pathlib import Path
@@ -39,6 +40,7 @@ from app.modules.bluecad.print_handoff import (
     capability as print_handoff_capability,
 )
 from app.modules.bluecad.read_model import BluecadCandidateAggregateRead, get_bluecad_candidate_aggregate
+from app.modules.bluecad.sketch_render import resolve_sketch_dir, validate_sketch_id
 from app.modules.bluecad.studio_references import (
     ReferenceCreate,
     ReferenceError,
@@ -484,6 +486,7 @@ def promote_candidate_endpoint(workspace_id: str, candidate_id: str) -> BluecadC
             status_code=409,
             detail={"error": "Only valid BLUECAD candidates may be promoted.", "status": candidate.status},
         )
+    _refuse_draft_or_placeholders(workspace_id, candidate.spec_artifact_id, action="promote")
     decision = create_decision(
         workspace_id,
         DecisionCreate(
@@ -523,7 +526,155 @@ def get_print_handoff_capability(workspace_id: str) -> PrintHandoffCapability:
 
 @router.post("/artifacts/{artifact_id}/open-in-slicer", response_model=PrintHandoffEventRead)
 def open_bluecad_artifact_in_slicer(workspace_id: str, artifact_id: str) -> PrintHandoffEventRead:
+    _require_workspace(workspace_id)
+    _refuse_draft_or_placeholders_for_artifact(workspace_id, artifact_id)
     try:
         return open_in_slicer(workspace_id, artifact_id)
     except PrintHandoffError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+def _load_spec_from_artifact(workspace_id: str, spec_artifact_id: str | None) -> dict[str, Any] | None:
+    if not spec_artifact_id:
+        return None
+    with open_sqlite_connection() as connection:
+        row = connection.execute(
+            "SELECT stored_path FROM artifacts WHERE id = ? AND workspace_id = ?",
+            (spec_artifact_id, workspace_id),
+        ).fetchone()
+    if row is None:
+        return None
+    path = Path(str(row["stored_path"]))
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _refuse_draft_or_placeholders(workspace_id: str, spec_artifact_id: str | None, *, action: str) -> None:
+    spec = _load_spec_from_artifact(workspace_id, spec_artifact_id)
+    if spec is None:
+        return
+    parts = spec.get("parts") or []
+    labels = [
+        str(p.get("label") or p.get("part_id") or "placeholder")
+        for p in parts
+        if isinstance(p, dict) and p.get("kind") == "draft_body"
+    ]
+    has_draft = bool(spec.get("draft"))
+    if not has_draft and not labels:
+        return
+    if labels:
+        msg = f"Cannot {action} a CAD candidate containing draft_body placeholders: {', '.join(labels)}."
+    else:
+        msg = f"Cannot {action} a CAD draft; use 'Use as starting point' first."
+    raise HTTPException(
+        status_code=409,
+        detail={"code": "DRAFT_REFUSED", "message": msg, "placeholders": labels},
+    )
+
+
+def _refuse_draft_or_placeholders_for_artifact(workspace_id: str, artifact_id: str) -> None:
+    with open_sqlite_connection() as connection:
+        row = connection.execute(
+            "SELECT source_ref FROM artifacts WHERE id = ? AND workspace_id = ?",
+            (artifact_id, workspace_id),
+        ).fetchone()
+    if row is None:
+        return
+    match = _CANDIDATE_SOURCE_REF.match(str(row["source_ref"] or ""))
+    if not match:
+        return
+    candidate = get_candidate(workspace_id, match.group(1))
+    if candidate is None:
+        return
+    _refuse_draft_or_placeholders(workspace_id, candidate.spec_artifact_id, action="send to slicer")
+
+
+def _resolve_sketch_file(workspace_id: str, sketch_id: str, filename: str) -> Path:
+    _require_workspace(workspace_id)
+    try:
+        validate_sketch_id(sketch_id)
+        sketch_dir = resolve_sketch_dir(workspace_id, sketch_id)
+        target = (sketch_dir / filename).resolve()
+        target.relative_to(sketch_dir)
+    except ValueError:
+        raise HTTPException(status_code=404, detail={"error": "Sketch not found."}) from None
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail={"error": "Sketch artifact not found."})
+    return target
+
+
+@router.get("/sketches/{sketch_id}/preview.svg")
+def get_bluecad_sketch_preview(workspace_id: str, sketch_id: str) -> FileResponse:
+    svg_path = _resolve_sketch_file(workspace_id, sketch_id, "preview.svg")
+    return FileResponse(
+        svg_path,
+        media_type="image/svg+xml",
+        headers={
+            "Content-Security-Policy": "sandbox",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/sketches/{sketch_id}/model.stl")
+def get_bluecad_sketch_stl(workspace_id: str, sketch_id: str) -> FileResponse:
+    stl_path = _resolve_sketch_file(workspace_id, sketch_id, "model.stl")
+    return FileResponse(
+        stl_path,
+        media_type="model/stl",
+        filename=f"sketch-{sketch_id[:8]}.stl",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/sketches/{sketch_id}/promote-draft", response_model=BluecadCandidateRead, status_code=201)
+def promote_sketch_to_draft_endpoint(workspace_id: str, sketch_id: str) -> BluecadCandidateRead:
+    _require_workspace(workspace_id)
+    try:
+        validate_sketch_id(sketch_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail={"error": "Sketch not found."}) from None
+    from app.modules.workspace_actions.bluecad_actions import create_draft_from_sketch
+
+    try:
+        return create_draft_from_sketch(workspace_id, sketch_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail={"error": "Sketch not found."}) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+
+
+@router.post("/candidates/{candidate_id}/use-as-starting-point", response_model=BluecadCandidateRead)
+def use_candidate_as_starting_point_endpoint(workspace_id: str, candidate_id: str) -> BluecadCandidateRead:
+    _require_workspace(workspace_id)
+    from app.modules.workspace_actions.bluecad_actions import use_draft_as_starting_point
+
+    try:
+        return use_draft_as_starting_point(workspace_id, candidate_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+
+
+class ReplacePartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    part: str
+    kind: str
+    params: dict[str, Any]
+
+
+@router.post("/candidates/{candidate_id}/replace-part", response_model=BluecadCandidateRead)
+def replace_part_endpoint(workspace_id: str, candidate_id: str, payload: ReplacePartRequest) -> BluecadCandidateRead:
+    _require_workspace(workspace_id)
+    from app.modules.workspace_actions.bluecad_actions import replace_part_in_candidate
+
+    try:
+        return replace_part_in_candidate(workspace_id, candidate_id, payload.part, payload.kind, payload.params)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
