@@ -1,6 +1,6 @@
 # 465 — ASSISTANT-RECORDS-WRITES-1
 
-Status: planned
+Status: ready
 Depends on: none
 
 ## Goal
@@ -32,19 +32,22 @@ updated to point here for that part.
 
 ## Ownership decisions
 
-- **Decisions are owned by Project Knowledge**, the authoritative project-basis owner
-  (`project_knowledge/service.py` → `modeling/project_knowledge_owner.py`). On submit of a `decisions` request, the
-  backend creates and approves a Project Knowledge draft in one `BEGIN IMMEDIATE` transaction (using an in-transaction
-  variant of `approve_draft` on the same connection that saves the `applied` `workspace_actions` outcome and
-  `undo_snapshot_json`, with the action id as approval key). Any failure rolls back both the approval and the outcome.
-  The Memory proposal path (`memory/service.py`) is not used: its statuses mean "AI proposal accepted or rejected", not
-  the ledger state of a decision.
+- **Decisions are owned by the Project Knowledge decision owner (`modeling/project_knowledge_owner.py`)**, the
+  authoritative owner of the `decisions` table (`create_decision_in_transaction`, `update_decision_in_transaction`,
+  `retire_decision_in_transaction`). On submit of a `decisions` request, the backend executes those canonical owner
+  functions sequentially in one `BEGIN IMMEDIATE` transaction on the same connection that saves the `applied`
+  `workspace_actions` outcome and `undo_snapshot_json`. It does **not** create an un-reconciled
+  `project_knowledge_revisions` `working` row (which `approve_draft` creates without mutating `decisions`, and which
+  would later duplicate creates or fail `reconcile()` with `stale`). Any failure rolls back both the decision mutations
+  and the outcome. The Memory proposal path (`memory/service.py`) is not used: its statuses mean "AI proposal accepted
+  or rejected", not the ledger state of a decision.
 - **Deterministic promotion rule (AGENTS.md rule 7) without a confirmation card.** Every assistant-written decision is
-  stored with `origin = "assistant"` and `source_ai_job_id` (plus `status = "accepted"` so Memory Review does not
-  duplicate it as a pending memory proposal); every assistant-written roadmap item and calendar reminder is stored with
-  `created_by = "assistant"`. Both the chat action card (`WorkspaceActionCards.tsx`) and the target screens
-  (Development → Roadmap / Calendar, Memory → Project Basis) display the **"scritto dall'assistente"** badge on these
-  records, and the action card offers one-click **Undo** backed by `undo_snapshot_json`.
+  stored with `origin = "assistant"` and `source_ai_job_id` (populated from `ActionOrigin.ai_job_id`, plus
+  `status = "accepted"` so Memory Review does not duplicate it as a pending memory proposal); every assistant-written
+  roadmap item and calendar reminder is stored with `created_by = "assistant"`. Both the chat action card
+  (`WorkspaceActionCards.tsx`) and the target screens (Development → Roadmap / Calendar, Memory → Project Basis)
+  display the **"scritto dall'assistente"** badge on these records, and the action card offers one-click **Undo**
+  backed by `undo_snapshot_json`.
 - **Ledger state is a separate field, not `status`.** Four nullable additive columns on `decisions`: `ledger_state`
   (`working`, `discarded`, `parked`, `superseded`), `ledger_reason`, `reopen_condition`, `superseded_by_decision_id`.
   `status` and `basis_lifecycle_state` keep their meaning for both owners.
@@ -71,9 +74,10 @@ updated to point here for that part.
 ## Code facts checked at `bcf71f22`
 
 - `backend/app/modules/workspace_actions/models.py::ActionRequest` is the typed request for assistant writes; its
-  `surface` is `process`, `bluecad`, `studio` or `versions`, and `actions_match_surface` enforces one action family per
-  surface. `ActionOutcome` carries `state` (`proposed`, `applied`, `undone`, …), `tier` (`immediate`, `confirm`,
-  `none`), `changes` and `undo_available`.
+  `surface` (`Surface`) is `process`, `bluecad`, `studio`, `versions`, or `environment`, and `actions_match_surface`
+  enforces one action family per surface. `ActionOrigin` carries `kind`, `thread_id`, `interaction_id`, `relay_run_id`,
+  and `model` (and gains optional `ai_job_id` here). `ActionOutcome` carries `state` (`proposed`, `applied`, `undone`,
+  …), `tier` (`immediate`, `confirm`, `none`), `changes` and `undo_available`.
 - `backend/app/modules/workspace_actions/service.py::submit` dispatches per surface and persists `undo_snapshot_json`
   on `workspace_actions` (`_store` / `_save_outcome`, added in Spec 464 slice 2).
 - `backend/app/modules/ai/thread_service.py::_install_surface_grants`, `backend/app/modules/ai/thread_service.py::_turn_tools`,
@@ -87,19 +91,27 @@ updated to point here for that part.
   `backend/app/modules/development/service.py::create_calendar_allocation`,
   `backend/app/modules/development/service.py::delete_roadmap_item`, and
   `backend/app/modules/development/service.py::delete_calendar_allocation` are the owner writes; deletes take
-  `expected_revision`. `backend/app/modules/development/models.py::CalendarEventType` already includes `reminder`.
+  `expected_revision` (and `delete_roadmap_item` must also check `roadmap_object_links` in `development_schema.py`
+  alongside `roadmap_dependencies` and `calendar_allocations` so Undo never hits a raw `IntegrityError`).
+  `backend/app/modules/development/models.py::CalendarEventType` already includes `reminder`.
 - `backend/app/core/schema.py` table `decisions` already has `origin TEXT NOT NULL DEFAULT 'user'`,
   `source_ai_job_id TEXT`, and `status TEXT NOT NULL DEFAULT 'draft'`, with no columns for `ledger_state`,
   `ledger_reason`, `reopen_condition`, or `superseded_by_decision_id`.
-- `backend/app/modules/project_knowledge/models.py::ProjectKnowledgeOperation` allows decision `create` with `status`
-  and decision `update`; `backend/app/modules/project_knowledge/service.py::approve_draft` approves a draft in one
-  `BEGIN IMMEDIATE` transaction and is idempotent by approval key.
-- `backend/app/modules/modeling/project_knowledge_owner.py::create_decision_in_transaction` writes `decisions` with
-  `status` and `basis_lifecycle_state` (`active`/`retired`).
+- `backend/app/modules/modeling/project_knowledge_owner.py::create_decision_in_transaction`,
+  `backend/app/modules/modeling/project_knowledge_owner.py::update_decision_in_transaction`, and
+  `backend/app/modules/modeling/project_knowledge_owner.py::retire_decision_in_transaction` write `decisions` in one
+  transaction with `status` and `basis_lifecycle_state` (`active`/`retired`).
+  `backend/app/modules/modeling/service.py::list_decisions` currently returns all `decisions` rows without filtering
+  `basis_lifecycle_state = 'active'`; it is updated here (`include_retired: bool = False`) so retired/undone decisions
+  are excluded from Memory → Project Basis, `jarvis_records_read`, and AI context.
 - `frontend/src/components/fusion/FinalOperatorReadSurface.tsx` renders Memory → Project Basis; its Decisions rows show
   title and `status` only.
 - `frontend/src/components/ai/WorkspaceActionCards.tsx` renders any outcome's `changes` and renders the one-click
   `Undo` button whenever `action.state === "applied" && action.undo_available`.
+- `frontend/src/api/workspaceActions.ts` manually types `surface`, `frontend/src/api/development.ts` types
+  `RoadmapItem` and `CalendarAllocation` (adding optional `created_by`), and
+  `frontend/src/components/ai/workspaceActionPresentation.ts` (`isToolCallShaped`) matches `jarvis_*_(act|read)` tool
+  names and `actionOps`.
 
 ## Scope
 
@@ -121,9 +133,9 @@ In scope:
       are reliably admitted within `len(names) <= 7` across all surfaces (`test_hermes_local_budget_368.py`).
 - `jarvis_records_read` returns three lists, each with `total` and `truncated`: roadmap items not Done or Cancelled
   (ordered by `must_finish_before` then `created_at`, at most 50); reminders from now to 30 days ahead (ordered by
-  `start_instant`, at most 50); decisions with `origin`, `ledger_state`, `ledger_reason`, `reopen_condition` and
-  `superseded_by_decision_id` (ordered by `updated_at` descending, at most 100). The tool text says a missing item may
-  lie beyond the bound when `truncated` is true.
+  `start_instant`, at most 50); active decisions (`basis_lifecycle_state = 'active'`) with `origin`, `ledger_state`,
+  `ledger_reason`, `reopen_condition` and `superseded_by_decision_id` (ordered by `updated_at` descending, at most
+  100). The tool text says a missing item may lie beyond the bound when `truncated` is true.
 - `jarvis_records_act`, up to 8 actions of one owner, **always `tier = "immediate"`** (saved immediately in one atomic
   transaction, `state = "applied"`, `undo_available = True`, `undo_snapshot_json` stored):
   - `add_roadmap_item`: `title`, `item_type`, optional `priority`, `description`, `cannot_start_before`,
@@ -135,8 +147,9 @@ In scope:
     and a reminder in the past are refused; sets `created_by = "assistant"`.
   - `record_decision`: `title`, `decision_text`, `rationale`, `ledger_state`, `ledger_reason` (required for `discarded`
     and `superseded`), `reopen_condition` (required for `parked`), `superseded_by` (required for `superseded`: an
-    existing decision id, or the index of a `record_decision` in the same request); sets `origin = "assistant"`,
-    `source_ai_job_id`, and `status = "accepted"`.
+    existing active decision id, or the 0-based index of an earlier `record_decision` in the same request, resolved to
+    its created `id` inside the transaction; out-of-range, self, or forward indices are refused before any write); sets
+    `origin = "assistant"`, `source_ai_job_id` (from `ActionOrigin.ai_job_id`), and `status = "accepted"`.
   - `set_decision_state`: `decision_id`, `expected_updated_at`, new `ledger_state` with the same rules; if the stored
     `updated_at` differs, refuses with `stale` and writes nothing.
 - The immediate action card lists every persisted field untruncated, with resolved references, resolved local start/end
@@ -147,12 +160,18 @@ In scope:
   `ledger_reason`, `reopen_condition`, `superseded_by_decision_id`); Project Knowledge decision create/update models
   and owner gain them (plus `origin` / `source_ai_job_id` passthrough).
 - One-click **Undo**: deletes the roadmap items and reminders created by the action (reminders first) when each is
-  still at `revision == 1` and nothing else references the roadmap item; for decisions, creates and approves a
-  reverting Project Knowledge draft in one transaction (retire created decisions, restore previous ledger fields) when
-  their `updated_at` is unchanged. Otherwise Undo is refused with a plain reason and nothing changes.
+  still at `revision == 1` and nothing else references the roadmap item (checking `roadmap_dependencies`,
+  `calendar_allocations`, and `roadmap_object_links`); for decisions, runs `retire_decision_in_transaction` (for
+  created decisions) and `update_decision_in_transaction` (to restore previous ledger fields) in one `BEGIN IMMEDIATE`
+  transaction when each decision's `updated_at` is unchanged, leaving retired decisions excluded from
+  `list_decisions` / Memory → Project Basis and `jarvis_records_read`. Otherwise Undo is refused with a plain reason
+  and nothing changes.
 - Frontend:
-  - `WorkspaceActionCards.tsx` / `workspaceActionPresentation.ts`: `"scritto dall'assistente"` badge and clear field
-    summary for `development` and `decisions` immediate outcomes, with one-click **Undo**.
+  - `frontend/src/api/workspaceActions.ts` (`surface` union gains `"development" | "decisions"`),
+    `frontend/src/api/development.ts` (`RoadmapItem` and `CalendarAllocation` declare `created_by?: string`).
+  - `WorkspaceActionCards.tsx` / `workspaceActionPresentation.ts`: `"scritto dall'assistente"` badge, clear field
+    summary for `development` and `decisions` immediate outcomes, `isToolCallShaped` updated for `records` and the new
+    ops, and one-click **Undo**.
   - `FinalOperatorReadSurface.tsx` (Memory → Project Basis): show `ledger_state`, `ledger_reason`, `reopen_condition`,
     `superseded_by_decision_id`, and `"scritto dall'assistente"` badge when `origin === "assistant"`.
   - Development Roadmap / Calendar items show `"scritto dall'assistente"` when `created_by === "assistant"`.
@@ -171,10 +190,13 @@ Out of scope (binding non-goals):
 - `backend/app/modules/agents/hermes/broker_mcp.py`, `tool_disclosure.py`, `supervisor.py`, `worker_shim.py`,
   `provenance.py`
 - `backend/app/modules/ai/thread_service.py`
-- `backend/app/modules/development/service.py` and `backend/app/modules/project_knowledge/service.py` (in-transaction
-  variants), `backend/app/modules/project_knowledge/models.py`, `backend/app/modules/modeling/project_knowledge_owner.py`,
-  `modeling/models.py`; `backend/app/core/schema.py`; `backend/tests/test_migration_discipline.py`
-- `frontend/src/components/ai/WorkspaceActionCards.tsx`, `workspaceActionPresentation.ts`,
+- `backend/app/modules/development/service.py` (in-transaction variants + `roadmap_object_links` check in
+  `delete_roadmap_item`), `backend/app/modules/modeling/project_knowledge_owner.py`,
+  `backend/app/modules/modeling/service.py` (`list_decisions` active filter), `backend/app/modules/modeling/models.py`,
+  `backend/app/modules/project_knowledge/models.py`; `backend/app/core/schema.py`;
+  `backend/tests/test_migration_discipline.py`
+- `frontend/src/api/workspaceActions.ts`, `frontend/src/api/development.ts`,
+  `frontend/src/components/ai/WorkspaceActionCards.tsx`, `workspaceActionPresentation.ts`,
   `frontend/src/components/fusion/FinalOperatorReadSurface.tsx`, Development roadmap/calendar item views,
   `frontend/src/api/generated`, `frontend/tests/`
 - `docs/specs/STATUS.md` (rows 465 and 122)
@@ -196,11 +218,13 @@ Out of scope (binding non-goals):
 1. A `development` request with an `add_roadmap_item` and an `add_reminder` referencing it executes immediately
    (`tier = "immediate"`, `state = "applied"`, `undo_available = True`), persisting both rows with
    `created_by = "assistant"` and listing every persisted field in the outcome.
-2. A `decisions` request with two `record_decision` (one superseding the other) and one `set_decision_state` on a
-   pre-existing decision executes immediately in one transaction, creating a new Project Knowledge working revision
-   holding all three changes, with `origin = "assistant"`, `source_ai_job_id`, and `status = "accepted"`.
-3. A failure injected after the first owner write (both surfaces; for decisions, after the draft approval and before
-   the outcome save) rolls back cleanly, leaving no row, event, working revision or applied outcome.
+2. A `decisions` request with two `record_decision` (the second superseding the first by intra-request index) and one
+   `set_decision_state` on a pre-existing decision executes immediately in one `BEGIN IMMEDIATE` transaction through
+   `modeling/project_knowledge_owner.py`, persisting all three changes to `decisions` with `origin = "assistant"`,
+   `source_ai_job_id`, and `status = "accepted"` (immediately visible in `list_decisions` / Memory → Project Basis and
+   `jarvis_records_read`, with no conflicting un-reconciled `working` revision).
+3. A failure injected after the first owner write (both surfaces; for decisions, after the decision owner writes and
+   before the outcome save) rolls back cleanly, leaving no row, event, or applied outcome.
 4. A `set_decision_state` whose decision's `updated_at` differs from `expected_updated_at` ends `stale` with nothing
    written.
 5. Missing `ledger_reason` or `reopen_condition`, a mixed-owner request, a past reminder, an ambiguous or non-existent
