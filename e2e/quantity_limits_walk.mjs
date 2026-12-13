@@ -344,11 +344,12 @@ try {
   await page.getByRole("button", { name: "Environment…" }).click();
   const envDialog = page.getByRole("dialog", { name: "Environment profiles" });
   await envDialog.waitFor({ state: "visible" });
-  await envDialog.getByLabel("Site name").fill("Walk Site");
-  await envDialog.getByLabel("Latitude (°)").fill("45");
-  await envDialog.getByLabel("Longitude (°)").fill("10");
-  await envDialog.getByLabel("Elevation (m)").fill("100");
-  await envDialog.getByRole("button", { name: "Save site", exact: true }).click();
+  const siteSection = envDialog.locator("section.environment-card").filter({ has: page.getByRole("heading", { name: "Site" }) });
+  await siteSection.getByLabel("Site name").fill("Walk Site");
+  await siteSection.getByLabel("Latitude (°)").fill("45");
+  await siteSection.getByLabel("Longitude (°)").fill("10");
+  await siteSection.getByLabel("Elevation (m)").fill("100");
+  await siteSection.getByRole("button", { name: "Save site", exact: true }).click();
   await envDialog.getByRole("status").filter({ hasText: "Site saved." }).waitFor({ state: "visible" });
   const genSection = envDialog.locator("section.environment-card").filter({ has: page.getByRole("heading", { name: "Create profile" }) });
   await genSection.getByLabel("First interval end (UTC)").fill("2026-01-01T00:00");
