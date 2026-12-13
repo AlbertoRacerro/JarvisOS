@@ -306,6 +306,16 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
                 factor = float(canonical_unit.get("params", {}).get("concentration_factor", {}).get("si", 0))
                 selected_info.append(f"SpecifiedSeparator biomass recovery {recovery:g}%; concentration factor {factor:g}; "
                                      f"derived concentrate carrier split {recovery / factor if factor else 0:g}%.")
+            if canonical_unit["type"] == "ShearExposure":
+                opts = canonical_unit.get("options") or {}
+                srcs = canonical_unit.get("setting_sources") or {}
+                selected_info.append(
+                    f"ShearExposure options: source_kind={opts.get('source_kind')}, "
+                    f"geometry_family={opts.get('geometry_family')}, "
+                    f"has_inserts={opts.get('has_inserts')}, "
+                    f"returns_to_culture={opts.get('returns_to_culture')}; "
+                    f"sources={json.dumps(srcs, sort_keys=True)}."
+                )
         if selected_stream and selected_stream.get("culture") is not None:
             fields = "; ".join(
                 f"{name} {value['value']} {value['unit']}"
@@ -343,6 +353,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
         pbr_rows = _pbr_brief_rows(workspace_id, pbr_units, last_run)
         reaction_rows = _reaction_brief_rows(document, last_run)
         limit_checks: list[dict[str, Any]] = []
+        run_result: dict[str, Any] | None = None
         if (
             projection["results"]["state"] == "current"
             and last_run is not None
@@ -352,6 +363,10 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             run_result = draft.run_results(workspace_id, draft_id, last_run["run_id"])
             if (run_result.get("outcome") or {}).get("results_available") == "converged":
                 limit_checks = run_result.get("limit_checks") or []
+        shear_rows = _shear_brief_rows(workspace_id, draft_id, document, run_result)
+        if shear_rows:
+            selected_info.extend(shear_rows)
+            selected_context = ("\n".join(selected_info) + "\n") if selected_info else ""
         limit_summary = ""
         if limit_checks:
             from app.modules.process_stack.quantity_limits import summarize_limit_checks
@@ -373,6 +388,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             "Action JSON examples (submit one or more objects in actions): "
             f'{{"op":"set_value","target":"{stream_tag}","property":"pressure","value":{{"value":2,"unit":"bar"}}}}; '
             f'{{"op":"set_unit_model","unit":"{unit_tag}","card":"model card name or id"}}; '
+            f'{{"op":"set_unit_options","unit":"{unit_tag}","options":{{"source_kind":"cfd_pipe_run","returns_to_culture":true}}}}; '
             f'{{"op":"set_unit_hydraulics","unit":"{unit_tag}","reduced_model":"studio version id or null for the literature correlation"}}; '
             f'{{"op":"set_cfd_study_template","unit":"{unit_tag}","regime":"turbulent_rans","inlet":{{"mean_velocity_m_s":0.3}},'
             '"turbulence_model":"kOmegaSST","wall_treatment":"low_re_resolved","mesh_level":1}; '
@@ -414,7 +430,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             pbr_rows=pbr_rows, reaction_rows=reaction_rows, run_summary=run_summary,
             selected_context=selected_context, limit_summary=limit_summary, tail=tail)
         bounded_text = text
-        actions = ["set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete", "group_units", "ungroup_units", "duplicate_group", "set_quantity_limits"]
+        actions = ["set_value", "set_unit_model", "set_unit_options", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete", "group_units", "ungroup_units", "duplicate_group", "set_quantity_limits"]
         limits = [f"One typed reaction per reactor; {kinetics_explanation()}", "DWSIM Run is operator-only"]
         payload = {
             "surface": "process",
@@ -639,6 +655,55 @@ def _pbr_brief_rows(workspace_id: str, pbr_units: list[dict], last_run: dict | N
     return rows
 
 
+def _shear_brief_rows(
+    workspace_id: str,
+    draft_id: str,
+    document: dict[str, Any],
+    run_result: dict[str, Any] | None,
+) -> list[str]:
+    shear_units = [
+        item for item in document.get("objects", {}).values()
+        if item.get("kind") == "unit" and item.get("type") == "ShearExposure"
+    ]
+    if not shear_units:
+        return []
+    rows: list[str] = []
+    steady_map = (run_result or {}).get("shear_exposure") or {}
+    for tag, res in sorted(steady_map.items())[:4]:
+        tau = res.get("shear_stress_pa")
+        surv = res.get("surviving_fraction")
+        rows.append(
+            f"Steady shear {tag}: {res.get('status')} ({res.get('source_kind')})"
+            + (f", tau={tau:.4g} Pa" if isinstance(tau, (int, float)) else "")
+            + (f", survival={surv:.4g}" if isinstance(surv, (int, float)) else "")
+            + (", harvest-only" if res.get("returns_to_culture") is False else "")
+            + (f" [{res.get('refusal_code')}]" if res.get("refusal_code") else "")
+            + "."
+        )
+    try:
+        from app.modules.process_stack import dynamic_jobs
+
+        for job in dynamic_jobs.list_jobs(workspace_id, draft_id, limit=5):
+            if job.get("status") != "succeeded":
+                continue
+            dyn = dynamic_jobs.read_shear_exposure(workspace_id, draft_id, job["job_id"])
+            if dyn.get("status") == "ok":
+                comb = (dyn.get("summary") or {}).get("combined_culture_surviving_fraction")
+                unit_bits = [
+                    f"{t}:{u.get('status')}"
+                    + (f"({u['shear_stress_pa']:.4g} Pa)" if isinstance(u.get("shear_stress_pa"), (int, float)) else "")
+                    for t, u in sorted((dyn.get("units") or {}).items())[:4]
+                ]
+                rows.append(
+                    f"Dynamic shear ({job['job_id'][:8]}): combined_culture_surviving_fraction={comb}, "
+                    + "; ".join(unit_bits) + "."
+                )
+            break
+    except Exception:  # noqa: BLE001 - brief stays readable if dynamic jobs are unreadable
+        pass
+    return rows
+
+
 _BRANCH_MEANING = {
     "washout": " Washout: Λ < D, so growth cannot outrun dilution and the biomass leaves the tube; a longer HRT "
                "(lower flow or more volume) or more light would raise Λ relative to D.",
@@ -720,7 +785,7 @@ def _process_object_brief(item: dict) -> dict:
         for param in unit_spec.params_for(item.get("mode"))
     }
     declaration = spec_for(item)
-    return {
+    brief: dict[str, Any] = {
         "kind": item["kind"],
         "type": item["type"],
         "id": item["id"],
@@ -731,6 +796,13 @@ def _process_object_brief(item: dict) -> dict:
         "properties": properties,
         "limits": dict(item.get("limits") or {}),
     }
+    if item.get("options") or declaration.options:
+        brief["options"] = dict(item.get("options") or {})
+    if item.get("model") is not None or item["type"] in {"PhotobioreactorT1", "ShearExposure"}:
+        brief["model"] = item.get("model")
+    if item.get("setting_sources") or item["type"] == "ShearExposure":
+        brief["setting_sources"] = dict(item.get("setting_sources") or {})
+    return brief
 
 
 def _property_brief(current: dict | None, kind: str) -> dict:
@@ -885,6 +957,8 @@ def _action_summary(request: ActionRequest, changes: list[ChangeLine]) -> str:
             line = next((item for item in changes if item.label == f"{action.unit} biological model card"), None)
             summaries.append(f"Pin model card {line.after} on {action.unit}" if line and line.after
                              else f"Pin a model card on {action.unit}")
+        elif action.op == "set_unit_options":
+            summaries.append(f"Set options on {action.unit}")
         elif action.op == "set_unit_hydraulics":
             summaries.append(f"Pin CFD reduced model {action.reduced_model} on {action.unit}" if action.reduced_model
                              else f"Return {action.unit} to the literature correlation")
@@ -1960,7 +2034,7 @@ def _unique_actions(
     actions: list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences | FetchEnvironmentProfile] = []
     seen: set[str] = set()
     for action in request.actions:
-        if action.op not in {"set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_part_param", "set_quantity_limits"}:
+        if action.op not in {"set_value", "set_unit_model", "set_unit_options", "set_unit_hydraulics", "set_cfd_study_template", "set_part_param", "set_quantity_limits"}:
             actions.append(action)
             continue
         encoded = _canonical(action.model_dump(mode="json", by_alias=False))
@@ -2054,8 +2128,10 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
             raise ValueError("BLUECAD actions cannot execute on the Process surface.")
         if action.op == "set_unit_model":
             target = _target(document, action.unit, "unit")
-            if target["type"] != "PhotobioreactorT1":
-                raise ValueError(f"{target['tag']} is a {target['type']}; only a Photobioreactor (T1) pins a model card.")
+            if target["type"] not in {"PhotobioreactorT1", "ShearExposure"}:
+                raise ValueError(
+                    f"{target['tag']} is a {target['type']}; only Photobioreactor (T1) and ShearExposure pin a model card."
+                )
             if workspace_id is None:
                 raise ValueError("Model cards require a workspace context.")
             card = _resolve_model_card(workspace_id, action.card)
@@ -2066,6 +2142,19 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
                 label=f"{target['tag']} biological model card",
                 before=_pinned_card_label(workspace_id, current),
                 after=_card_label(card)))
+        elif action.op == "set_unit_options":
+            target = _target(document, action.unit, "unit")
+            declaration = spec_for(target)
+            if not declaration.options:
+                raise ValueError(f"{target['tag']} ({target['type']}) has no configurable options.")
+            ops.append(SetUnitParams(op="set_unit_params", unit=target["id"], options=dict(action.options)))
+            current_opts = target.get("options") or {}
+            for key, val in sorted(action.options.items()):
+                changes.append(ChangeLine(
+                    label=f"{target['tag']} option {key}",
+                    before=str(current_opts.get(key)) if key in current_opts else None,
+                    after=str(val) if val is not None else "none",
+                ))
         elif action.op == "set_unit_hydraulics":
             target = _target(document, action.unit, "unit")
             if target["type"] != "PhotobioreactorT1":

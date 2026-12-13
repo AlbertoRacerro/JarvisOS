@@ -34,7 +34,7 @@ PROPERTY_PACKAGES: tuple[str, ...] = (
     "Steam Tables (IAPWS-IF97)",
 )
 
-QuantityKind = Literal["temperature", "temperature_difference", "pressure", "pressure_difference", "mass_flow", "percent", "power", "flow_ratio", "dimensionless", "length", "volume", "area", "heat_transfer_coefficient", "molar_flow", "specific_heat", "volume_flow", "mass_concentration", "molar_concentration", "molar_energy", "reaction_rate", "salinity", "ph", "velocity", "photon_flux_density", "time", "specific_rate", "inverse_length"]
+QuantityKind = Literal["temperature", "temperature_difference", "pressure", "pressure_difference", "mass_flow", "percent", "power", "flow_ratio", "dimensionless", "length", "volume", "area", "heat_transfer_coefficient", "molar_flow", "specific_heat", "volume_flow", "mass_concentration", "molar_concentration", "molar_energy", "reaction_rate", "salinity", "ph", "velocity", "photon_flux_density", "time", "specific_rate", "inverse_length", "density", "dynamic_viscosity", "rotational_speed"]
 
 # SI storage unit and the display units offered by inspectors, per quantity kind.
 QUANTITY_UNITS: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -67,6 +67,10 @@ QUANTITY_UNITS: dict[str, tuple[str, tuple[str, ...]]] = {
     "ph": ("pH", ("pH",)),
     # Spec 920: wall absorption coefficient; stored in 1/m.
     "inverse_length": ("1/m", ("1/m", "1/cm")),
+    # Spec 469: fluid density, dynamic viscosity, rotational speed for shear exposure.
+    "density": ("kg/m3", ("kg/m3", "g/cm3")),
+    "dynamic_viscosity": ("Pa*s", ("Pa*s", "mPa*s")),
+    "rotational_speed": ("1/s", ("rpm", "1/s")),
 }
 
 
@@ -86,6 +90,17 @@ class ParamSpec:
 
 
 @dataclass(frozen=True)
+class OptionSpec:
+    key: str
+    label: str
+    kind: Literal["enum", "boolean", "string"]
+    choices: tuple[str, ...] = ()
+    default: str | bool | None = None
+    modes: tuple[str, ...] = ()
+    nullable: bool = False
+
+
+@dataclass(frozen=True)
 class UnitSpec:
     type: str
     label: str
@@ -99,6 +114,7 @@ class UnitSpec:
     energy_outlets: tuple[str, ...] = ()
     modes: dict[str, str] = field(default_factory=dict)
     params: tuple[ParamSpec, ...] = ()
+    options: tuple[OptionSpec, ...] = ()
     owner: str = "dwsim"
     culture_rule: str = "pass_through"
 
@@ -342,6 +358,46 @@ UNIT_REGISTRY: dict[str, UnitSpec] = {
                       ("dynamic",), minimum_si=0.0, exclusive_minimum=True),
         ),
     ),
+    "ShearExposure": UnitSpec(
+        type="ShearExposure", label="Shear exposure", dwsim_type=None, native_types=(),
+        inlets=("inlet",), outlets=("outlet",), required_inlets=1,
+        modes={"evaluate": "evaluate"}, owner="jarvis_bio", culture_rule="pass_through",
+        params=(
+            ParamSpec("pipe_diameter", "Pipe diameter", "length", "", ("evaluate",),
+                      minimum_si=0.0, exclusive_minimum=True),
+            ParamSpec("pipe_length", "Pipe length", "length", "", ("evaluate",),
+                      default=1.0, minimum_si=0.0, exclusive_minimum=True),
+            ParamSpec("impeller_diameter", "Impeller diameter", "length", "", ("evaluate",),
+                      minimum_si=0.0, exclusive_minimum=True),
+            ParamSpec("impeller_rpm", "Impeller rotational speed", "rotational_speed", "", ("evaluate",),
+                      minimum_si=0.0, exclusive_minimum=True),
+            ParamSpec("k_minor", "Minor loss coefficient K", "dimensionless", "", ("evaluate",),
+                      default=0.0, minimum_si=0.0),
+            ParamSpec("fluid_density", "Fluid density override", "density", "", ("evaluate",),
+                      minimum_si=0.0, exclusive_minimum=True),
+            ParamSpec("fluid_viscosity", "Fluid dynamic viscosity override", "dynamic_viscosity", "", ("evaluate",),
+                      minimum_si=0.0, exclusive_minimum=True),
+            ParamSpec("culture_volume", "Culture volume override", "volume", "", ("evaluate",),
+                      minimum_si=0.0, exclusive_minimum=True),
+            ParamSpec("exposure_hours", "Exposure duration", "time", "", ("evaluate",),
+                      minimum_si=0.0),
+        ),
+        options=(
+            OptionSpec("source_kind", "Shear source", "enum",
+                       ("screening_smooth_pipe", "screening_bare_impeller", "cfd_pipe_run", "cfd_summary"),
+                       "screening_smooth_pipe", ("evaluate",)),
+            OptionSpec("geometry_family", "Geometry family", "enum",
+                       ("smooth_circular_pipe", "bare_centrifugal_impeller", "pipe_with_inserts",
+                        "bend_or_valve", "sparger_or_nozzle", "membrane_module", "other_complex"),
+                       "smooth_circular_pipe", ("evaluate",)),
+            OptionSpec("has_inserts", "Has internal inserts / baffles", "boolean", (), False, ("evaluate",)),
+            OptionSpec("returns_to_culture", "Returns to culture", "boolean", (), True, ("evaluate",)),
+            OptionSpec("cfd_component_id", "CFD component", "string", (), None, ("evaluate",), nullable=True),
+            OptionSpec("cfd_run_id", "CFD run", "string", (), None, ("evaluate",), nullable=True),
+            OptionSpec("cfd_summary_id", "CFD summary", "string", (), None, ("evaluate",), nullable=True),
+            OptionSpec("pump_catalog_rpm", "Pump catalog curve", "enum", ("none", "1450", "2950"), "none", ("evaluate",)),
+        ),
+    ),
 }
 
 def pbr_temperature_invalid(params: dict[str, dict]) -> bool:
@@ -550,7 +606,7 @@ class SetUnitParams(_Op):
     values: dict[str, DraftQuantity] = Field(default_factory=dict)
     # Bounded removal of optional params (PBR_T2_OPTIONAL_KEYS on PhotobioreactorT1 only); absent keys are a no-op.
     unset: list[str] = Field(default_factory=list, max_length=8)
-    options: dict[str, str | float | bool] = Field(default_factory=dict)
+    options: dict[str, str | float | bool | None] = Field(default_factory=dict)
     reactions: list[str] | None = None
 
 

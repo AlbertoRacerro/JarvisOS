@@ -378,6 +378,19 @@ def fingerprint(document: dict[str, Any], partition_value: dict[str, Any], works
         # Spec 190: the pinned version and both hashes are part of the process meaning; flowsheets without one are unchanged.
         payload["evaluators"]["StudioUnit"] = {"id": "studio_unit_v1", "host_checks": 1}
         payload["studio_unit_pins"] = dict(sorted(studio_pins.items()))
+    shear_units = {uid: item for uid, item in meaning["objects"].items()
+                   if item["kind"] == "unit" and item["type"] == "ShearExposure"}
+    if shear_units:
+        from app.modules.process_stack import shear_exposure
+
+        payload["evaluators"]["ShearExposure"] = {
+            "id": shear_exposure.EVALUATOR_ID,
+            "version": shear_exposure.MODEL_VERSION,
+        }
+        payload["shear_exposure_pins"] = {
+            uid: shear_exposure.fingerprint_pin(meaning, item, workspace_id)
+            for uid, item in sorted(shear_units.items())
+        }
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
 

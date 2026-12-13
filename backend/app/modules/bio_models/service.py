@@ -33,6 +33,7 @@ _SYMBOL_UNITS = {
     "E_a": "J/mol", "S": "kg/m**3", "S_j": "kg/m**3", "K": "kg/m**3", "K_j": "kg/m**3",
     "Q": "kg/kg", "Q_j": "kg/kg", "Q_min": "kg/kg", "Q_min,j": "kg/kg",
     "a": "1", "b": "1", "c": "1", "d": "1", "w_ash": "1",
+    "shear_damage_fraction_per_passage": "1",
 }
 _SYMBOL_RANGES = {
     "mu_max": "> 0", "k_d": "≥ 0", "m_L": "≥ 0", "m_D": "≥ 0", "I": "≥ 0", "I0": "≥ 0",
@@ -41,6 +42,7 @@ _SYMBOL_RANGES = {
     "T_ref": "> 0", "E_a": "≥ 0", "S": "≥ 0", "S_j": "≥ 0", "K": "> 0", "K_j": "> 0", "Q": "≥ 0",
     "Q_j": "≥ 0", "Q_min": "> 0", "Q_min,j": "> 0", "a": "≥ 0", "b": "≥ 0", "c": "≥ 0", "d": "≥ 0",
     "w_ash": "[0, 1)",
+    "shear_damage_fraction_per_passage": "[0, 1]",
 }
 
 
@@ -370,6 +372,12 @@ def edit_set_value(workspace_id: str, set_id: str, symbol: str, payload: dict[st
         raise BioModelError("unit_invalid", f"{symbol}: unsupported unit {unit!r}", field=symbol) from exc
     if canonical_unit == "1":
         unit = "dimensionless"
+    if symbol == "shear_damage_fraction_per_passage" and not (0.0 <= canonical_value <= 1.0):
+        raise BioModelError(
+            "value_out_of_range",
+            "shear_damage_fraction_per_passage must be between 0 and 1",
+            field=symbol,
+        )
     basis_ref = _validate_basis_ref(workspace_id, payload.get("basis_ref")) if "basis_ref" in payload else None
     if "basis_ref" not in payload:
         basis_ref = _validate_basis_ref(workspace_id, get_set(workspace_id, set_id)["values"].get(symbol, {}).get("basis_ref"))
@@ -586,8 +594,8 @@ def list_cards(workspace_id: str) -> list[dict[str, Any]]:
     return output
 
 
-def resolve_growth_model(workspace_id: str, card_id: str, revision: str, digest: str) -> dict[str, Any]:
-    """Resolve one immutable PBR model pin without changing the library head."""
+def _resolve_pinned_card_and_set(workspace_id: str, card_id: str, revision: str, digest: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Resolve an immutable card revision and its pinned parameter set revision."""
     if not isinstance(revision, str) or not re.fullmatch(r"r-[0-9a-f]{16}", revision):
         raise BioModelError("PBR_MODEL_CARD_UNAVAILABLE", "Pinned card revision is invalid; select the card again.", 409)
     path = _path(workspace_id, "cards", card_id)
@@ -600,6 +608,33 @@ def resolve_growth_model(workspace_id: str, card_id: str, revision: str, digest:
     parameter_set = _get_set_revision(workspace_id, card["parameter_set_id"], card["parameter_set_revision"])
     if parameter_set["digest"] != card["parameter_set_digest"]:
         raise BioModelError("PBR_MODEL_CARD_UNAVAILABLE", "Pinned parameter set digest changed; select a valid card revision.", 409)
+    return card, parameter_set
+
+
+def resolve_shear_parameters(workspace_id: str, card_id: str, revision: str, digest: str) -> dict[str, Any]:
+    """Resolve pinned organism shear parameters (phi and wall_shear_stress limit) without requiring growth completeness."""
+    card, parameter_set = _resolve_pinned_card_and_set(workspace_id, card_id, revision, digest)
+    phi_row = (parameter_set.get("values") or {}).get("shear_damage_fraction_per_passage")
+    phi: dict[str, Any] | None = None
+    if isinstance(phi_row, dict) and phi_row.get("canonical_value") is not None:
+        phi = {
+            "value": float(phi_row["canonical_value"]),
+            "state": str(phi_row.get("display_state", phi_row.get("state", "candidate"))),
+            "basis_ref": phi_row.get("basis_ref"),
+            "verification": phi_row.get("verification"),
+        }
+    wall_shear_stress_limit = (parameter_set.get("quantity_limits") or {}).get("wall_shear_stress")
+    return {
+        "card": card,
+        "set": parameter_set,
+        "phi": phi,
+        "wall_shear_stress_limit": wall_shear_stress_limit,
+    }
+
+
+def resolve_growth_model(workspace_id: str, card_id: str, revision: str, digest: str) -> dict[str, Any]:
+    """Resolve one immutable PBR model pin without changing the library head."""
+    card, parameter_set = _resolve_pinned_card_and_set(workspace_id, card_id, revision, digest)
     for form_id, version in card["form_versions"].items():
         if forms.form_card(form_id)["version"] != version:
             raise BioModelError("PBR_MODEL_CARD_UNAVAILABLE", f"Pinned form {form_id} version {version} is unavailable; revise the model card.", 409)

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, cast
 
 # pbr_unit is imported eagerly on purpose (spec 170): an import inside a Run counts against the 168 wall budget.
-from app.modules.process_stack import culture, draft_compiler, mixed, pbr_unit, studio_unit, tear_solver
+from app.modules.process_stack import culture, draft_compiler, mixed, pbr_unit, shear_exposure, studio_unit, tear_solver
 from app.modules.process_stack.draft_models import spec_for
 from app.modules.process_stack.dwsim_mcp import DwsimMcpClient
 
@@ -121,6 +121,7 @@ class JarvisUnitContext:
     # Spec 190: every incoming material stream by port name, and the draft compounds; built-ins use `inlet` only.
     inlets: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
     compounds: list[str] = dataclass_field(default_factory=list)
+    document: dict[str, Any] | None = None
 
     def remaining_s(self) -> float:
         return max(0.0, self.deadline - time.monotonic())
@@ -169,9 +170,45 @@ def _evaluate_studio_unit(unit: dict[str, Any], inlet: dict[str, Any],
         culture_generation_units={name: GENERATION_UNITS[name] for name in evaluation.culture_generation})
 
 
+def _evaluate_shear_exposure(unit: dict[str, Any], inlet: dict[str, Any],
+                             context: JarvisUnitContext) -> JarvisUnitEvaluation:
+    outlet = copy.deepcopy(inlet)
+    if context.validation or inlet.get("density_kg_m3") is None:
+        opts = shear_exposure._options(unit)
+        shear_result = shear_exposure._empty_result(
+            unit,
+            opts,
+            status="not_evaluated",
+            ui_tone="neutral",
+            message="Pass-through during validation or un-flashed tear iteration.",
+        )
+    else:
+        shear_result = shear_exposure.evaluate_steady(
+            unit,
+            inlet,
+            document=context.document,
+            workspace_id=context.workspace_id,
+        )
+    return JarvisUnitEvaluation(
+        outlets={"outlet": outlet},
+        culture_generation={},
+        culture_generation_allowance={},
+        result={
+            "owner": "jarvis_bio",
+            "calculated": True,
+            "evaluator": shear_exposure.EVALUATOR_ID,
+            "version": shear_exposure.MODEL_VERSION,
+            "fidelity": f"shear exposure ({shear_result['source_kind']})",
+            "caveats": shear_result.get("caveats") or [],
+            "shear_exposure": shear_result,
+            "reported": shear_exposure.reported_quantities(shear_result),
+        },
+    )
+
+
 JARVIS_EVALUATORS: dict[str, JarvisEvaluator] = {
     "SpecifiedSeparator": _evaluate_separator, "PhotobioreactorT1": pbr_unit.evaluate_pbr,
-    "StudioUnit": _evaluate_studio_unit,
+    "StudioUnit": _evaluate_studio_unit, "ShearExposure": _evaluate_shear_exposure,
 }
 
 
@@ -561,7 +598,7 @@ def _validation_states(document: dict[str, Any], part: dict[str, Any], workspace
         evaluation = _call_evaluator(unit, inlet, JarvisUnitContext(
             inlet_density_kg_m3=float(inlet.get("density_kg_m3") or 1000.0),
             deadline=time.monotonic() + mixed.WALL_BUDGET_S, cache={}, validation=True,
-            workspace_id=workspace_id, inlets=inlets, compounds=list(compounds)))
+            workspace_id=workspace_id, inlets=inlets, compounds=list(compounds), document=document))
         outgoing = sorted((stream for stream in document["objects"].values() if stream["kind"] == "stream"
                            and (stream.get("source") or {}).get("unit") == unit_id),
                           key=lambda stream: stream["source"]["port"])
@@ -1077,8 +1114,8 @@ def _evaluate(document: dict[str, Any], part: dict[str, Any], tear: dict[str, di
                 # (the separator) get NaN, and one that needs it must fail on the NaN itself.
                 density = math.nan
             elif density is None or not math.isfinite(float(density)) or float(density) <= 0:
-                if unit["type"] == "PhotobioreactorT1":
-                    # Let the PBR return its operator-facing typed density failure.
+                if unit["type"] in {"PhotobioreactorT1", "ShearExposure"}:
+                    # Let the PBR return its typed failure and ShearExposure pass through cleanly.
                     density = math.nan
                 else:
                     raise SegmentFailure(unit["tag"], "Jarvis inlet has no solved liquid DWSIM density")
@@ -1086,7 +1123,7 @@ def _evaluate(document: dict[str, Any], part: dict[str, Any], tear: dict[str, di
                 inlet_density_kg_m3=float(density), deadline=deadline,
                 cache=run_cache if run_cache is not None else {}, workspace_id=workspace_id,
                 inlets={ports[stream["target"]["port"]]: known[stream["tag"]] for stream in gathered}
-                if studio else {}, compounds=list(compounds)))
+                if studio else {}, compounds=list(compounds), document=document))
             culture_generation[unit["tag"]] = evaluation.culture_generation
             culture_generation_allowance[unit["tag"]] = evaluation.culture_generation_allowance
             inlet_biomass = (inlet.get("culture") or {}).get("biomass")

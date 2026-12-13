@@ -4,6 +4,7 @@ import { unitLabel, type BalanceClosureCheck, type BalanceRow, type FlowsheetSeg
 import { outcomeHeadline, type ResultsLayout } from "./resultsLayout";
 import { stopReasonText } from "./solverSettings";
 import QuantityLimitsPanel from "./QuantityLimitsPanel";
+import ShearExposureResultsPanel from "./ShearExposureResultsPanel";
 import "./RunResults.css";
 
 /** Spec 181 toolbar state. Only `converged` uses a success colour; `ready` is an editor state, not a result. */
@@ -415,6 +416,9 @@ export function ResultsWorkspace({ view, layout, stale, staleNote, compounds, on
             ))}</ul>
           ) : <p className="draft-hint">{view ? "none" : <Empty />}</p>}
         </div>
+      )}
+      {view?.shear_exposure && Object.keys(view.shear_exposure).length > 0 && (
+        <ShearExposureResultsPanel units={view.shear_exposure} title="Esposizione meccanica e sopravvivenza cellulare" testId="steady-shear-exposure" />
       )}
       {view?.profiles && <FlowsheetProfilesSection profiles={view.profiles} onSelectTag={onSelectTag} />}
     </section>

@@ -25,6 +25,7 @@ const keyLabel: Record<string, string> = {
   a: "Biomass formula coefficient a, H per C-mol — PBR input", b: "Biomass formula coefficient b, O per C-mol — PBR input",
   c: "Biomass formula coefficient c, N per C-mol — PBR input", d: "Biomass formula coefficient d, P per C-mol — PBR input",
   w_ash: "Ash mass fraction w_ash — PBR input",
+  shear_damage_fraction_per_passage: "Per-passage shear damage fraction φ",
 };
 const symbolKeys = (symbol: BioForm["symbols"][number], index = 0) => {
   if (symbol.key === "formula_coefficients") return ["a", "b", "c", "d"];
@@ -90,6 +91,7 @@ export default function BiologyModelLibrary({ workspaceId, onClose }: { workspac
     selected.set("w_ash", { unit: "dimensionless", range: "[0, 1)" });
     selected.set("mu_max", { unit: "h⁻¹", range: "> 0" });
     selected.set("k_X", { unit: "m**2/kg", range: "≥ 0" });
+    selected.set("shear_damage_fraction_per_passage", { unit: "dimensionless", range: "[0, 1]" });
     return [...selected.entries()];
   }, [forms, cardLight, cardTemperature, cardNutrients, cardCombination, cardLoss]);
   const reload = async () => { const [f, s, c] = await Promise.all([listBioForms(workspaceId), listBioSets(workspaceId), listBioCards(workspaceId)]); setForms(f); setSets(s); setCards(c); setSetId((current) => current || s[0]?.id || ""); };
