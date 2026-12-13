@@ -179,6 +179,34 @@ class DeleteObject(BaseModel):
     target: Tag
 
 
+class GroupUnitsAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["group_units"]
+    name: str = Field(min_length=1, max_length=60)
+    members: list[Tag] = Field(min_length=1, max_length=12)
+    entry_unit: Tag
+    entry_port: int = Field(default=0, ge=0, le=7)
+    entry_kind: Literal["material", "energy"] = "material"
+    exit_unit: Tag
+    exit_port: int = Field(default=0, ge=0, le=7)
+    exit_kind: Literal["material", "energy"] = "material"
+    collapsed: bool = False
+
+
+class UngroupUnitsAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["ungroup_units"]
+    group: str = Field(min_length=1, max_length=60)
+
+
+class DuplicateGroupAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["duplicate_group"]
+    target: str = Field(min_length=1, max_length=60)
+    mode: Literal["series", "parallel"] = "series"
+    copies: int = Field(default=1, ge=1, le=20)
+
+
 class SetQuantityLimitsAction(BaseModel):
     model_config = _STRICT
     op: Literal["set_quantity_limits"]
@@ -187,7 +215,7 @@ class SetQuantityLimitsAction(BaseModel):
 
 
 ProcessAction = Annotated[
-    SetValue | SetUnitModel | SetUnitHydraulics | SetCfdStudyTemplate | SetReaction | AddUnit | InsertUnitAfter | Connect | Disconnect | Mirror | MoveUnit | Rename | DeleteObject | SetQuantityLimitsAction,
+    SetValue | SetUnitModel | SetUnitHydraulics | SetCfdStudyTemplate | SetReaction | AddUnit | InsertUnitAfter | Connect | Disconnect | Mirror | MoveUnit | Rename | DeleteObject | GroupUnitsAction | UngroupUnitsAction | DuplicateGroupAction | SetQuantityLimitsAction,
     Field(discriminator="op"),
 ]
 
