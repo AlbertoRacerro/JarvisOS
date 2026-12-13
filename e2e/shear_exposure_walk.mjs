@@ -424,9 +424,12 @@ try {
     await page.getByRole("button", { name: "Start run" }).click();
     const startRunRes = await startRunResPromise;
     assert(startRunRes.ok(), `Start run failed with HTTP ${startRunRes.status()}: ${await startRunRes.text()}`);
-    const runRow = page.locator('ul[aria-label="Dynamic runs"] li').first();
-    await runRow.locator("[data-run-status]", { hasText: /succeeded|failed|cancelled/ }).waitFor({ timeout: 240_000 });
-    const runStatus = (await runRow.locator("[data-run-status]").innerText()).trim();
+    const { job_id: jobId } = await startRunRes.json();
+    assert(jobId, "Start run response did not return job_id");
+    const runRow = page.locator(`ul[aria-label="Dynamic runs"] li[data-job="${jobId}"]`);
+    await runRow.waitFor({ state: "visible", timeout: 30_000 });
+    await page.locator(`ul[aria-label="Dynamic runs"] li[data-job="${jobId}"][data-status="succeeded"], ul[aria-label="Dynamic runs"] li[data-job="${jobId}"][data-status="failed"], ul[aria-label="Dynamic runs"] li[data-job="${jobId}"][data-status="cancelled"]`).waitFor({ state: "visible", timeout: 240_000 });
+    const runStatus = await runRow.getAttribute("data-status");
     assert(runStatus === "succeeded", `dynamic run ended with status: ${runStatus}`);
     await runRow.getByRole("button", { name: /View results of run/ }).click();
     const results = page.locator("section.dyn-results");
