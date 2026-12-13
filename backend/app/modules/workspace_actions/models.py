@@ -20,6 +20,7 @@ from app.modules.bluecad.cfd_pipe.contract import (
     TurbulenceModel,
     WallTreatment,
 )
+from app.modules.process_stack.quantity_limits import QuantityLimitInput
 
 _STRICT = ConfigDict(extra="forbid", allow_inf_nan=False)
 Tag = Annotated[str, Field(min_length=1, max_length=64)]
@@ -61,6 +62,7 @@ class SurfaceBrief(BaseModel):
     text: str = Field(max_length=6000)  # model-facing brief incl. vocabulary and limits
     actions: list[str] = Field(default_factory=list)
     limits: list[str] = Field(default_factory=list)
+    limit_checks: list[dict[str, object]] = Field(default_factory=list)
     digest: str  # sha256:<hex> of canonical brief
 
 
@@ -177,8 +179,15 @@ class DeleteObject(BaseModel):
     target: Tag
 
 
+class SetQuantityLimitsAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["set_quantity_limits"]
+    target: Tag
+    limits: dict[str, QuantityLimitInput | None] = Field(min_length=1, max_length=32)
+
+
 ProcessAction = Annotated[
-    SetValue | SetUnitModel | SetUnitHydraulics | SetCfdStudyTemplate | SetReaction | AddUnit | InsertUnitAfter | Connect | Disconnect | Mirror | MoveUnit | Rename | DeleteObject,
+    SetValue | SetUnitModel | SetUnitHydraulics | SetCfdStudyTemplate | SetReaction | AddUnit | InsertUnitAfter | Connect | Disconnect | Mirror | MoveUnit | Rename | DeleteObject | SetQuantityLimitsAction,
     Field(discriminator="op"),
 ]
 

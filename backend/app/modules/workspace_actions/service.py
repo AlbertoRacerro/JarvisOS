@@ -32,6 +32,7 @@ from app.modules.process_stack.draft_models import (
     Move,
     Rename,
     SetOrientation,
+    SetQuantityLimits,
     SetReactorReaction,
     SetStreamCulture,
     SetStreamSpec,
@@ -331,6 +332,32 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             last_run = None
         pbr_rows = _pbr_brief_rows(workspace_id, pbr_units, last_run)
         reaction_rows = _reaction_brief_rows(document, last_run)
+        limit_checks: list[dict[str, Any]] = []
+        if (
+            projection["results"]["state"] == "current"
+            and last_run is not None
+            and last_run.get("action") == "run"
+            and last_run.get("status") == "completed"
+        ):
+            run_result = draft.run_results(workspace_id, draft_id, last_run["run_id"])
+            if (run_result.get("outcome") or {}).get("results_available") == "converged":
+                limit_checks = run_result.get("limit_checks") or []
+        limit_summary = ""
+        if limit_checks:
+            from app.modules.process_stack.quantity_limits import summarize_limit_checks
+
+            counts = summarize_limit_checks(limit_checks)
+            exceeded_labels = [
+                f"{item.get('object_tag')}:{item.get('quantity')}"
+                for item in limit_checks
+                if item.get("verdict") == "exceeded"
+            ][:3]
+            exceeded_detail = f" ({', '.join(exceeded_labels)})" if exceeded_labels else ""
+            limit_summary = (
+                f"Quantity limits: {counts['exceeded']} exceeded{exceeded_detail}, "
+                f"{counts['within']} within, {counts['missing']} missing, "
+                f"{counts['not_evaluated']} not_evaluated.\n"
+            )
         # Variable parts first; the fixed vocabulary tail is never cut, so the brief shrinks its lists to fit.
         tail = (
             "Action JSON examples (submit one or more objects in actions): "
@@ -372,9 +399,9 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
                     f"Results: {projection['results']['state']}\n"),
             objects=objects, document=document, selected_line=f"Selected: {selected_names or 'none'}\n",
             pbr_rows=pbr_rows, reaction_rows=reaction_rows, run_summary=run_summary,
-            selected_context=selected_context, tail=tail)
+            selected_context=selected_context, limit_summary=limit_summary, tail=tail)
         bounded_text = text
-        actions = ["set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete"]
+        actions = ["set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete", "set_quantity_limits"]
         limits = [f"One typed reaction per reactor; {kinetics_explanation()}", "DWSIM Run is operator-only"]
         payload = {
             "surface": "process",
@@ -388,6 +415,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             "text": bounded_text,
             "actions": actions,
             "limits": limits,
+            "limit_checks": limit_checks,
         }
         return SurfaceBrief(
             surface="process",
@@ -400,6 +428,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             text=bounded_text,
             actions=actions,
             limits=limits,
+            limit_checks=limit_checks,
             digest=_digest(payload),
         )
 
@@ -623,20 +652,26 @@ def _reaction_brief_rows(document: dict, last_run: dict | None) -> list[str]:
 
 def _fit_process_brief(*, header: str, objects: list[dict], document: dict, selected_line: str,
                        pbr_rows: list[str], reaction_rows: list[str], run_summary: str,
-                       selected_context: str, tail: str) -> str:
+                       selected_context: str, tail: str, limit_summary: str = "") -> str:
     """Assemble the Process brief within the model-facing cap; the vocabulary tail is never truncated."""
-    def build(limit: int, compact: bool, rows: list[str], reactions: list[str]) -> str:
+    def build(limit: int, compact: bool, rows: list[str], reactions: list[str], limits_line: str) -> str:
         return (f"{header}Objects ({len(objects)}): {_compact_objects(objects, document, limit)}\n{selected_line}"
                 f"Unit owners: {_owner_rows(objects, compact=compact)}\n"
                 f"{chr(10).join(rows) + chr(10) if rows else ''}"
                 f"{chr(10).join(reactions) + chr(10) if reactions else ''}"
+                f"{limits_line}"
                 f"{run_summary}\n{selected_context}{tail}")
 
     text = ""
-    for limit, compact, count, reaction_count in ((35, False, 6, 12), (35, True, 6, 12),
-                                                   (20, True, 6, 8), (10, True, 4, 5),
-                                                   (5, True, 2, 2), (0, True, 1, 0)):
-        text = build(limit, compact, pbr_rows[:count], reaction_rows[:reaction_count])
+    for limit, compact, count, reaction_count, include_limits in (
+        (35, False, 6, 12, True),
+        (35, True, 6, 12, True),
+        (20, True, 6, 8, True),
+        (10, True, 4, 5, True),
+        (5, True, 2, 2, True),
+        (0, True, 1, 0, False),
+    ):
+        text = build(limit, compact, pbr_rows[:count], reaction_rows[:reaction_count], limit_summary if include_limits else "")
         if len(text) <= BRIEF_TEXT_LIMIT:
             return text
     return text[:BRIEF_TEXT_LIMIT]
@@ -664,6 +699,7 @@ def _process_object_brief(item: dict) -> dict:
             "tag": item["tag"],
             "properties": properties,
             "culture": item.get("spec", {}).get("culture"),
+            "limits": dict(item.get("limits") or {}),
         }
     unit_spec = spec_for(item)
     properties = {
@@ -680,6 +716,7 @@ def _process_object_brief(item: dict) -> dict:
         "culture_rule": declaration.culture_rule,
         "mode": item.get("mode"),
         "properties": properties,
+        "limits": dict(item.get("limits") or {}),
     }
 
 
@@ -842,6 +879,8 @@ def _action_summary(request: ActionRequest, changes: list[ChangeLine]) -> str:
             summaries.append(f"Set CFD {action.regime} study template on {action.unit}")
         elif action.op == "set_reaction":
             summaries.append(f"Set reaction {action.reaction_id} on {action.unit}")
+        elif action.op == "set_quantity_limits":
+            summaries.append(f"Set quantity limits on {action.target}")
         elif action.op == "add_unit":
             tag = action.tag
             if tag is None:
@@ -1908,7 +1947,7 @@ def _unique_actions(
     actions: list[ProcessAction | BluecadAction | StudioDraftAction | SetKpiPreferences | FetchEnvironmentProfile] = []
     seen: set[str] = set()
     for action in request.actions:
-        if action.op not in {"set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_part_param"}:
+        if action.op not in {"set_value", "set_unit_model", "set_unit_hydraulics", "set_cfd_study_template", "set_part_param", "set_quantity_limits"}:
             actions.append(action)
             continue
         encoded = _canonical(action.model_dump(mode="json", by_alias=False))
@@ -2132,6 +2171,17 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
                     after=_display(after) or str(after),
                 )
             )
+        elif action.op == "set_quantity_limits":
+            target = _target(document, action.target)
+            if target["kind"] not in {"unit", "stream"}:
+                raise ValueError("Quantity limits can only be set on units or streams.")
+            ops.append(SetQuantityLimits(op="set_quantity_limits", object_id=target["id"], limits=action.limits))
+            existing_limits = target.get("limits") or {}
+            for qty, lim in sorted(action.limits.items()):
+                before_lim = existing_limits.get(qty)
+                before_text = f"{before_lim.get('min')}..{before_lim.get('max')} {before_lim.get('unit')}" if before_lim else "none"
+                after_text = "removed" if lim is None else f"{lim.min}..{lim.max} {lim.unit}"
+                changes.append(ChangeLine(label=f"{target['tag']} limit {qty}", before=before_text, after=after_text))
         elif action.op == "add_unit":
             action = action.model_copy(update={"type": _registry_unit_type(action.type)})
             near = _target(document, action.near, "unit") if action.near else None

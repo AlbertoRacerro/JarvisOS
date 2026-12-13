@@ -360,6 +360,94 @@ def test_cloud_route_no_cloud_knowledge_read_withholds_s2_s3_s4(
     assert any(e["tool"] == "jarvis_knowledge_read" and e["withheld_count"] == 4 for e in events)
 
 
+def test_bio_models_view_local_and_cloud_egress(
+    fake_zephyr_pack: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.bio_models import service as bio_service
+
+    parameter_set = {
+        "id": "set-1", "name": "Public set", "species": "Public species",
+        "strain": "zephyr geometry", "revision": 2, "digest": "set-digest",
+        "quantity_limits": {"ph": {"source": "zephyr geometry"}},
+        "values": {"growth": {"value": 1.0, "unit": "1"}},
+    }
+    card = {
+        "id": "card-1", "name": "Public card", "revision": 1,
+        "digest": "card-digest", "parameter_set_id": "set-1",
+        "parameter_set_revision": 2, "parameter_set_digest": "set-digest",
+        "n_source": "public", "factors": {},
+    }
+    monkeypatch.setattr(bio_service, "list_sets", lambda _workspace: [parameter_set])
+    monkeypatch.setattr(bio_service, "list_cards", lambda _workspace: [card])
+    call = _make_call({"view": "bio_models"}, "jarvis.knowledge_read")
+
+    local = _make_grant("jarvis.knowledge_read", is_local=True)
+    result, err = dispatch_knowledge_read_tool(call, "ws-345", "err", grant=local)
+    assert err == "err" and result is not None
+    assert result["parameter_sets"][0]["strain"] == "zephyr geometry"
+    assert result["parameter_sets"][0]["quantity_limits"]["ph"]["source"] == "zephyr geometry"
+    assert "withheld_count" not in result and "sanitized" not in result
+
+    cloud = _make_grant("jarvis.knowledge_read", route_class="cloud:openai", is_local=False,
+                        cloud_ip_mode="no_cloud")
+    result, err = dispatch_knowledge_read_tool(call, "ws-345", "err", grant=cloud)
+    assert result is None and err == "egress_pack_blocked"
+    assert _audit_events()[-1] == {
+        "tool": "jarvis_knowledge_read", "op": "bio_models", "mode": "no_cloud",
+        "withheld_count": 1, "reason_code": "egress_pack_blocked",
+    }
+
+    monkeypatch.setenv("JARVIS_CLOUD_IP_MODE", "sanitized")
+    result, err = dispatch_knowledge_read_tool(call, "ws-345", "err", grant=cloud)
+    assert err == "err" and result is not None
+    assert result["egress_mode"] == "sanitized"
+    assert result["withheld_count"] == 0 and result["sanitized"] is True
+    assert result["parameter_sets"][0]["strain"] == "[REDACTED_IP]"
+    assert result["cards"][0]["parameter_set_id"] == result["parameter_sets"][0]["id"]
+    assert "zephyr" not in json.dumps(result).lower()
+
+
+def test_bio_models_view_refuses_sensitive_map_key(
+    fake_zephyr_pack: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.bio_models import service as bio_service
+
+    monkeypatch.setattr(bio_service, "list_sets", lambda _workspace: [{
+        "id": "set-1", "name": "Public set", "species": "Public species",
+        "strain": "public", "revision": 1, "digest": "set-digest",
+        "quantity_limits": {}, "values": {"zephyr": {"value": 1.0}},
+    }])
+    monkeypatch.setattr(bio_service, "list_cards", lambda _workspace: [])
+    call = _make_call({"view": "bio_models"}, "jarvis.knowledge_read")
+    cloud = _make_grant("jarvis.knowledge_read", route_class="cloud:openai", is_local=False,
+                        cloud_ip_mode="sanitized")
+    result, err = dispatch_knowledge_read_tool(call, "ws-345", "err", grant=cloud)
+    assert result is None and err == "egress_sanitization_required"
+    assert _audit_events()[-1]["withheld_count"] == 1
+
+
+def test_bio_models_view_keeps_egress_metadata_when_size_truncated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.bio_models import service as bio_service
+
+    monkeypatch.setattr(bio_service, "list_sets", lambda _workspace: [
+        {"id": f"set-{index}", "name": "Public " + "a" * 250,
+         "species": "Public species", "strain": "public", "revision": 1,
+         "digest": f"digest-{index}", "quantity_limits": {}, "values": {}}
+        for index in range(100)
+    ])
+    monkeypatch.setattr(bio_service, "list_cards", lambda _workspace: [])
+    call = _make_call({"view": "bio_models"}, "jarvis.knowledge_read")
+    cloud = _make_grant("jarvis.knowledge_read", route_class="cloud:openai", is_local=False,
+                        cloud_ip_mode="sanitized")
+    result, err = dispatch_knowledge_read_tool(call, "ws-345", "err", grant=cloud)
+    assert err == "err" and result is not None
+    assert result["truncated"] is True
+    assert result["egress_mode"] == "sanitized"
+    assert result["withheld_count"] == 0 and result["sanitized"] is True
+
+
 def test_cloud_route_no_cloud_retrieval_query_withholds_s2_s3(
     fake_zephyr_pack: Path,
 ) -> None:

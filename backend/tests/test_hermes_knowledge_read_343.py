@@ -235,6 +235,7 @@ def test_knowledge_read_tool_registered_in_allowlists_and_broker() -> None:
     assert schema["required"] == ["grant_id", "view"]
     assert set(schema["properties"]["view"]["enum"]) == {
         "workspaces",
+        "bio_models",
         "memory_records",
         "literature_sources",
         "literature_entries",
@@ -913,6 +914,7 @@ def test_no_absolute_host_path_in_any_view(isolated_db) -> None:
 
     all_views = [
         "workspaces",
+        "bio_models",
         "memory_records",
         "literature_sources",
         "literature_entries",
