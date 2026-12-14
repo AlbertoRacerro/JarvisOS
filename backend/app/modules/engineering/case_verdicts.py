@@ -21,7 +21,13 @@ from app.modules.engineering.process_run_values import (
     resolve_dynamic_run_reference,
     resolve_process_run_reference,
 )
-from app.modules.engineering.readiness_board import _convert, _run_output
+from app.modules.engineering.readiness_board import (
+    StepResult,
+    _convert,
+    _run_output,
+    load_case_definitions,
+    resolve_case_published_datum,
+)
 from app.modules.events.service import utc_now
 
 
@@ -99,6 +105,34 @@ def list_verdicts(workspace_id: str) -> list[CaseVerdictRead]:
         ]
 
 
+def _require_literature_datum(workspace_id: str, payload: CreateCaseVerdictRequest) -> None:
+    """For a literature-bound case the published value, unit, quantity and tolerance must be the board's (spec 485).
+
+    The client sends them, so they are re-resolved here from the accepted source datum; any difference is refused.
+    """
+    definitions, _errors = load_case_definitions()
+    case = next((c for c in definitions if c.id == payload.case_id.strip()), None)
+    if case is None or case.compare is None or case.compare.published != "literature":
+        return
+    with open_sqlite_connection(read_only=True) as connection:
+        datum = resolve_case_published_datum(connection, workspace_id, case)
+    if isinstance(datum, StepResult):
+        raise HTTPException(
+            422,
+            detail={"code": datum.reason or "missing_datum", "message": datum.detail or "No published datum."},
+        )
+    _entry_id, value, unit = datum
+    if (payload.quantity.strip() != case.compare.quantity or payload.published_value != value
+            or payload.published_unit.strip() != unit or payload.rel_tol != case.compare.rel_tol):
+        raise HTTPException(
+            409,
+            detail={
+                "code": "published_mismatch",
+                "message": "Quantity, published value, unit or tolerance differ from the case's accepted source datum.",
+            },
+        )
+
+
 def create_verdict(workspace_id: str, payload: CreateCaseVerdictRequest) -> CaseVerdictRead:
     """Deterministically computes deviation and verdict, recording a new case_verdict row."""
     _require_workspace(workspace_id)
@@ -133,6 +167,8 @@ def create_verdict(workspace_id: str, payload: CreateCaseVerdictRequest) -> Case
             422,
             detail={"code": "rel_tol_invalid", "message": "rel_tol must satisfy 0 < rel_tol <= 1.0."},
         )
+
+    _require_literature_datum(workspace_id, payload)
 
     run_ref = payload.run_id.strip()
     if run_ref.startswith(("process:", "dynamic:")):

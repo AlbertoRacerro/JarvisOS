@@ -127,3 +127,45 @@ def test_literature_mode_refuses_typed_numbers_and_unjustified_tolerance(tmp_pat
     definitions, errors = load_case_definitions((_case_file(tmp_path, compare),))
     assert definitions == []
     assert len(errors) == 1 and message in errors[0].message
+
+
+def _verdict_payload(**overrides) -> dict:
+    payload = {"case_id": "lit-bound-1", "run_id": "run-1", "quantity": "density", "published_value": 1000.0,
+               "published_unit": "kg/m^3", "rel_tol": 0.05}
+    payload.update(overrides)
+    return payload
+
+
+@pytest.fixture
+def verdict_client(seeded, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+    from app.modules.engineering import case_verdicts
+
+    case_file = _case_file(tmp_path, LITERATURE_COMPARE)
+    monkeypatch.setattr(case_verdicts, "load_case_definitions", lambda: load_case_definitions((case_file,)))
+    with TestClient(create_app()) as client:
+        yield client, seeded
+
+
+def test_verdict_takes_the_published_value_only_from_the_accepted_datum(verdict_client) -> None:
+    client, (ws_id, source_id) = verdict_client
+    url = f"/workspaces/{ws_id}/engineering/case-verdicts"
+    missing = client.post(url, json=_verdict_payload())
+    assert missing.status_code == 422 and missing.json()["detail"]["code"] == REASON_MISSING_DATUM
+    _create_datum(ws_id, source_id, "density", 1000.0, "kg/m^3", 2, 2)
+    for override in ({"published_value": 998.0}, {"published_unit": "g/cm^3"}, {"rel_tol": 0.5}):
+        refused = client.post(url, json=_verdict_payload(**override))
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "published_mismatch", override
+    recorded = client.post(url, json=_verdict_payload())
+    assert recorded.status_code in (200, 201), recorded.text
+    assert recorded.json()["published_value"] == 1000.0 and recorded.json()["verdict"] == "pass"
+
+
+def test_verdict_on_an_ambiguous_datum_is_refused(verdict_client) -> None:
+    client, (ws_id, source_id) = verdict_client
+    _create_datum(ws_id, source_id, "density", 1000.0, "kg/m^3", 2, 2)
+    _create_datum(ws_id, source_id, "density", 1010.0, "kg/m^3", 3, 3)
+    res = client.post(f"/workspaces/{ws_id}/engineering/case-verdicts", json=_verdict_payload())
+    assert res.status_code == 422 and res.json()["detail"]["code"] == REASON_AMBIGUOUS_DATUM

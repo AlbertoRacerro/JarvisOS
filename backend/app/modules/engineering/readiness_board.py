@@ -349,6 +349,19 @@ def _published_datum(connection, workspace_id: str, source_id: str | None, lines
     return entry_id, value, unit
 
 
+def resolve_case_published_datum(connection, workspace_id: str, case: CaseDefinition) -> tuple[str, float, str] | StepResult:
+    """Resolve the published datum of a literature-bound case from its source, as the board does (spec 485)."""
+    src_row = connection.execute(
+        "SELECT id, artifact_id, title FROM literature_sources WHERE workspace_id = ? AND title = ? ORDER BY created_at DESC LIMIT 1",
+        (workspace_id, case.source_title),
+    ).fetchone()
+    quantity = case.compare.quantity if case.compare is not None else ""
+    if src_row is None:
+        return _published_datum(connection, workspace_id, None, None, "", quantity)
+    lines, reason = BackingText(connection, workspace_id, src_row).get()
+    return _published_datum(connection, workspace_id, str(src_row["id"]), lines, reason, quantity)
+
+
 def _compare_step(compare: CaseCompare | None, workspace_id: str, runs: list[dict[str, Any]],
                   datum: tuple[str, float, str] | StepResult | None = None) -> StepResult:
     if compare is None:
