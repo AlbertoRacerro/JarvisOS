@@ -72,15 +72,41 @@ def _get_opener(custom_opener: Any = None) -> Any:
 
 
 def _clean_abstract(raw: str | None) -> str | None:
+    return _clean_abstract_with_truncation(raw)[0]
+
+
+def _clean_abstract_with_truncation(raw: str | None) -> tuple[str | None, bool]:
     if not raw or not isinstance(raw, str):
-        return None
+        return None, False
     cleaned = _XML_TAG_RE.sub(" ", raw)
     normalized = " ".join(cleaned.split())
     if not normalized:
-        return None
+        return None, False
     if len(normalized) > MAX_ABSTRACT_CHARS:
-        return normalized[:MAX_ABSTRACT_CHARS] + "..."
-    return normalized
+        return normalized[:MAX_ABSTRACT_CHARS] + "...", True
+    return normalized, False
+
+
+def _provider_source_id(source: str, item: dict[str, Any]) -> str | None:
+    """Use only identifiers actually supplied by a public metadata provider."""
+    if source == "europe_pmc":
+        kind = item.get("source")
+        identifier = item.get("id")
+        if kind in {"MED", "PMC"} and isinstance(identifier, str) and re.fullmatch(r"(?:PMC)?[0-9]+", identifier):
+            return f"europe_pmc:{kind}:{identifier}"
+    elif source == "openalex":
+        identifier = item.get("id")
+        if isinstance(identifier, str) and re.fullmatch(r"https://openalex\.org/W[0-9]+", identifier):
+            return f"openalex:{identifier.rsplit('/', 1)[-1]}"
+    elif source == "semantic_scholar":
+        identifier = item.get("paperId")
+        if isinstance(identifier, str) and re.fullmatch(r"[0-9a-fA-F]{40}", identifier):
+            return f"semantic_scholar:{identifier.lower()}"
+    elif source == "crossref":
+        landing = item.get("URL")
+        if isinstance(landing, str) and re.fullmatch(r"https://(?:dx\.)?doi\.org/10\.[^\s/?#]+/[^\s?#]+", landing):
+            return landing
+    return None
 
 
 def _normalize_doi(doi: str | None) -> str | None:
@@ -186,7 +212,7 @@ def search_europe_pmc(
         doi = item.get("doi")
         doi_str = str(doi).strip() if doi else None
 
-        abstract = _clean_abstract(item.get("abstractText"))
+        abstract, abstract_truncated = _clean_abstract_with_truncation(item.get("abstractText"))
 
         records.append({
             "title": title,
@@ -195,6 +221,8 @@ def search_europe_pmc(
             "journal": journal,
             "doi": doi_str,
             "abstract": abstract,
+            "abstract_truncated": abstract_truncated,
+            "source_id": _provider_source_id("europe_pmc", item),
             "oa_pdf_url": None,
             "source": "europe_pmc",
         })
@@ -271,7 +299,7 @@ def search_crossref(
         doi = item.get("DOI")
         doi_str = str(doi).strip() if doi else None
 
-        abstract = _clean_abstract(item.get("abstract"))
+        abstract, abstract_truncated = _clean_abstract_with_truncation(item.get("abstract"))
 
         records.append({
             "title": title,
@@ -280,6 +308,8 @@ def search_crossref(
             "journal": journal,
             "doi": doi_str,
             "abstract": abstract,
+            "abstract_truncated": abstract_truncated,
+            "source_id": _provider_source_id("crossref", item),
             "oa_pdf_url": None,
             "source": "crossref",
         })
@@ -369,7 +399,7 @@ def search_openalex(
         elif isinstance(item.get("abstract"), str):
             abstract_raw = item["abstract"]
 
-        abstract = _clean_abstract(abstract_raw)
+        abstract, abstract_truncated = _clean_abstract_with_truncation(abstract_raw)
 
         # oa_pdf_url from best_oa_location.pdf_url or open_access.oa_url when HTTPS
         oa_pdf_url: str | None = None
@@ -390,6 +420,8 @@ def search_openalex(
             "journal": journal,
             "doi": doi_str,
             "abstract": abstract,
+            "abstract_truncated": abstract_truncated,
+            "source_id": _provider_source_id("openalex", item),
             "oa_pdf_url": oa_pdf_url,
             "source": "openalex",
         })
@@ -457,7 +489,7 @@ def search_semantic_scholar(
             clean = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi_str, flags=re.IGNORECASE)
             doi_str = re.sub(r"^doi:", "", clean, flags=re.IGNORECASE).strip() or None
 
-        abstract = _clean_abstract(item.get("abstract"))
+        abstract, abstract_truncated = _clean_abstract_with_truncation(item.get("abstract"))
 
         oa_pdf_url: str | None = None
         oa_pdf = item.get("openAccessPdf")
@@ -473,6 +505,8 @@ def search_semantic_scholar(
             "journal": journal,
             "doi": doi_str,
             "abstract": abstract,
+            "abstract_truncated": abstract_truncated,
+            "source_id": _provider_source_id("semantic_scholar", item),
             "oa_pdf_url": oa_pdf_url,
             "source": "semantic_scholar",
         })
