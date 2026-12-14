@@ -351,3 +351,8 @@ Adversarial review (terra, job j-20261208T183010Z-f54561, NO-GO with five major 
 7. Workflow too rigid: partly. Horizons only "when it matters", questions only those that would change the answer;
    the capability-gap and question rules are the maintainer's own (6c4c §2.12, 3247 §1.2) and stay.
 8. STATUS overstated: accepted; the row records the revision.
+
+Amendment 2 adversarial reviews (sonnet, jobs j-20261214T060512Z-e65dd1, j-20261214T060726Z-7aafdf,
+j-20261214T061140Z-ad0434), NO-GO each round, all findings accepted: base branch named, finished-reply check and
+continuation seam added, worker frame flag with per-turn reset, final-reply pattern pinned, call-level identity tests,
+revision allowance superseded.
