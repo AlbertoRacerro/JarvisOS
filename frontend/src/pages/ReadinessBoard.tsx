@@ -42,6 +42,8 @@ export const REASON_WORKSPACE_MISSING = "Il workspace del caso non esiste";
 export const REASON_NOT_DECLARED = "Il caso non dichiara un valore pubblicato da confrontare";
 export const REASON_UNIT_MISMATCH = "Le unità del risultato e del valore pubblicato non sono confrontabili";
 export const REASON_OUT_OF_TOLERANCE = "Il risultato è fuori dalla tolleranza del caso";
+export const REASON_MISSING_DATUM = "Manca un dato pubblicato accettato, localizzato e con unità sulla fonte per:";
+export const REASON_AMBIGUOUS_DATUM = "La fonte ha più dati accettati per questa grandezza: tienine accettato uno solo";
 
 export const MISSING_RECORD_SENTENCES: Record<StepId, string> = {
   paper: "Manca la fonte di letteratura o il file allegato:",
@@ -80,6 +82,8 @@ export function getReasonText(step: StepId, reason: string | null): string {
   if (reason === "not_declared") return REASON_NOT_DECLARED;
   if (reason === "unit_mismatch") return REASON_UNIT_MISMATCH;
   if (reason === "out_of_tolerance") return REASON_OUT_OF_TOLERANCE;
+  if (reason === "ambiguous_datum") return REASON_AMBIGUOUS_DATUM;
+  if (reason === "missing_datum") return REASON_MISSING_DATUM;
   if (reason === "missing_record") {
     return MISSING_RECORD_SENTENCES[step] ?? "Elemento mancante per questo passaggio:";
   }
@@ -224,14 +228,22 @@ export default function ReadinessBoard({ navigate, onWorkspaceChange }: Props) {
     stepResult?.status === "red" &&
     (stepResult.reason === "missing_record" ||
       stepResult.reason === "out_of_tolerance" ||
-      stepResult.reason === "unit_mismatch");
+      stepResult.reason === "unit_mismatch" ||
+      stepResult.reason === "ambiguous_datum" ||
+      stepResult.reason === "missing_datum");
 
   const isOtherLinked =
     selectedStepId !== "compare" &&
     stepResult?.status === "red" &&
     stepResult.reason !== "workspace_missing";
 
-  const targetLink = isCompareLinked || isOtherLinked ? STEP_LINKS[selectedStepId] : null;
+  // A missing or ambiguous published datum is fixed in Literature, where the source data live.
+  const targetLink =
+    stepResult?.reason === "ambiguous_datum" || stepResult?.reason === "missing_datum"
+      ? STEP_LINKS.facts
+      : isCompareLinked || isOtherLinked
+        ? STEP_LINKS[selectedStepId]
+        : null;
 
   return (
     <div className="readiness-board">
@@ -327,7 +339,10 @@ export default function ReadinessBoard({ navigate, onWorkspaceChange }: Props) {
                   </tr>
                   <tr>
                     <th>Pubblicato</th>
-                    <td>{`${stepResult.comparison.published.value} ${stepResult.comparison.published.unit}`}</td>
+                    <td>
+                      {`${stepResult.comparison.published.value} ${stepResult.comparison.published.unit}`}
+                      {stepResult.comparison.published_entry_id ? " (dato accettato della fonte)" : " (dal file del caso)"}
+                    </td>
                   </tr>
                   <tr>
                     <th>Scarto</th>
@@ -339,7 +354,10 @@ export default function ReadinessBoard({ navigate, onWorkspaceChange }: Props) {
                   </tr>
                   <tr>
                     <th>Tolleranza</th>
-                    <td>{`${Number((stepResult.comparison.rel_tol * 100).toPrecision(4))}%`}</td>
+                    <td>
+                      {`${Number((stepResult.comparison.rel_tol * 100).toPrecision(4))}%`}
+                      {stepResult.comparison.rel_tol_reason ? ` — ${stepResult.comparison.rel_tol_reason}` : ""}
+                    </td>
                   </tr>
                   <tr>
                     <th>Run</th>

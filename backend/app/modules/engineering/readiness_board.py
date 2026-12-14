@@ -42,6 +42,8 @@ REASON_MISSING_RECORD = "missing_record"
 REASON_NOT_DECLARED = "not_declared"
 REASON_UNIT_MISMATCH = "unit_mismatch"
 REASON_OUT_OF_TOLERANCE = "out_of_tolerance"
+REASON_AMBIGUOUS_DATUM = "ambiguous_datum"
+REASON_MISSING_DATUM = "missing_datum"
 
 
 class ComparisonValue(BaseModel):
@@ -56,8 +58,11 @@ class Comparison(BaseModel):
     computed: ComparisonValue
     computed_in_published_unit: float | None = None
     published: ComparisonValue
+    # Set when the published value is the accepted, located datum of the case source (spec 485).
+    published_entry_id: str | None = None
     deviation: float | None = None
     rel_tol: float
+    rel_tol_reason: str | None = None
 
 
 class StoredVerdictSummary(BaseModel):
@@ -81,9 +86,13 @@ class StepResult(BaseModel):
 
 class CaseCompare(BaseModel):
     quantity: str
-    value: float
-    unit: str
+    # "case": value and unit are typed in the case file. "literature": they come from the single accepted, located
+    # datum of the case source for this quantity, and the case file may not carry a number (spec 485).
+    published: Literal["case", "literature"] = "case"
+    value: float | None = None
+    unit: str | None = None
     rel_tol: float
+    rel_tol_reason: str | None = None
 
 
 class CaseDefinition(BaseModel):
@@ -158,6 +167,34 @@ def _validate_case_entry(raw: Any) -> tuple[CaseDefinition | None, str | None]:
         qty = raw_compare.get("quantity")
         if not isinstance(qty, str) or not qty.strip():
             return None, f"case '{case_id}': compare.quantity must be a non-empty string"
+        published = raw_compare.get("published", "case")
+        if published not in ("case", "literature"):
+            return None, f"case '{case_id}': compare.published must be 'case' or 'literature'"
+        if published == "literature":
+            if "value" in raw_compare or "unit" in raw_compare:
+                return None, (f"case '{case_id}': compare.value and compare.unit come from the accepted datum "
+                              "when compare.published = 'literature'")
+            rel_tol = raw_compare.get("rel_tol")
+            if isinstance(rel_tol, bool) or not isinstance(rel_tol, (int, float)):
+                return None, f"case '{case_id}': compare.rel_tol must be a number"
+            reason = raw_compare.get("rel_tol_reason")
+            if not isinstance(reason, str) or not reason.strip():
+                return None, f"case '{case_id}': compare.rel_tol_reason must justify the tolerance"
+            ftol = float(rel_tol)
+            if not (0.0 < ftol <= 1.0) or not math.isfinite(ftol):
+                compare_err = f"case '{case_id}': compare.rel_tol must be in (0, 1]"
+            else:
+                compare = CaseCompare(quantity=qty.strip(), published="literature", rel_tol=ftol,
+                                      rel_tol_reason=reason.strip())
+            return CaseDefinition(
+                id=case_id.strip(),
+                title=title.strip(),
+                workspace=workspace.strip(),
+                source_title=source_title.strip(),
+                facts=[f.strip() for f in facts],
+                inputs=[inp.strip() for inp in inputs],
+                compare=compare,
+            ), compare_err
         val = raw_compare.get("value")
         if isinstance(val, bool) or not isinstance(val, (int, float)):
             return None, f"case '{case_id}': compare.value must be a number"
@@ -274,10 +311,58 @@ def _convert(value: float, unit: str, target: str) -> float | None:
     return magnitude if math.isfinite(magnitude) else None
 
 
-def _compare_step(compare: CaseCompare | None, workspace_id: str, runs: list[dict[str, Any]]) -> StepResult:
+def _published_datum(connection, workspace_id: str, source_id: str | None, lines: list[str] | None,
+                     unavailable: str, quantity: str) -> tuple[str, float, str] | StepResult:
+    """The single accepted, located and checked datum of the case source for ``quantity``, or a red step."""
+    if source_id is None:
+        return StepResult(step="compare", status="red", reason=REASON_MISSING_DATUM, missing=[quantity],
+                          detail="Case source not found, so there is no published datum to compare with")
+    rows = connection.execute(
+        """
+        SELECT id, value_number, value_text, unit, locator_kind, locator_start, locator_end
+        FROM literature_entries
+        WHERE workspace_id = ? AND source_id = ? AND entry_kind = 'datum' AND status = 'accepted' AND quantity = ?
+        ORDER BY id
+        """,
+        (workspace_id, source_id, quantity),
+    ).fetchall()
+    usable: list[tuple[str, float, str]] = []
+    for row in rows:
+        _, verdict = check_datum(
+            value_number=row["value_number"], value_text=row["value_text"], unit=row["unit"],
+            locator_kind=row["locator_kind"], locator_start=row["locator_start"], locator_end=row["locator_end"],
+            lines=lines, unavailable=unavailable if lines is None else "",
+        )
+        value = row["value_number"]
+        if verdict in ("usable", "usable_with_warnings") and value is not None and row["unit"]:
+            usable.append((str(row["id"]), float(value), str(row["unit"])))
+    if not usable:
+        return StepResult(step="compare", status="red", reason=REASON_MISSING_DATUM, missing=[quantity],
+                          detail=f"No accepted, located datum '{quantity}' with a number and unit on the case source")
+    if len(usable) > 1:
+        return StepResult(step="compare", status="red", reason=REASON_AMBIGUOUS_DATUM, missing=[quantity],
+                          detail=f"{len(usable)} accepted data '{quantity}' on the case source; keep one accepted")
+    entry_id, value, unit = usable[0]
+    if value == 0.0 or not math.isfinite(value):
+        return StepResult(step="compare", status="red", reason=REASON_MISSING_DATUM, missing=[quantity],
+                          detail="Published datum is zero or not finite; a relative tolerance cannot be applied")
+    return entry_id, value, unit
+
+
+def _compare_step(compare: CaseCompare | None, workspace_id: str, runs: list[dict[str, Any]],
+                  datum: tuple[str, float, str] | StepResult | None = None) -> StepResult:
     if compare is None:
         return StepResult(step="compare", status="red", reason=REASON_NOT_DECLARED,
                           detail="Case does not declare a published comparison value")
+    if isinstance(datum, StepResult):
+        return datum
+    if datum is not None:
+        published_entry_id, published_value, published_unit = datum
+    elif compare.value is not None and compare.unit is not None:
+        published_entry_id, published_value, published_unit = None, compare.value, compare.unit
+    else:
+        return StepResult(step="compare", status="red", reason=REASON_MISSING_RECORD, missing=[compare.quantity],
+                          detail="No published value resolved for the comparison")
     root = bench_root(workspace_id)
     found: tuple[str, float, str, str | None] | None = None
     for run in runs:
@@ -302,21 +387,23 @@ def _compare_step(compare: CaseCompare | None, workspace_id: str, runs: list[dic
         return StepResult(step="compare", status="red", reason=REASON_MISSING_RECORD, missing=[compare.quantity],
                           detail=f"No usable bench run or converged process run with output '{compare.quantity}'")
     run_id, value, unit, run_label = found
-    converted = _convert(value, unit, compare.unit)
-    deviation = None if converted is None else abs(converted - compare.value) / abs(compare.value)
+    converted = _convert(value, unit, published_unit)
+    deviation = None if converted is None else abs(converted - published_value) / abs(published_value)
     comparison = Comparison(
         quantity=compare.quantity,
         run_id=run_id,
         run_label=run_label,
         computed=ComparisonValue(value=value, unit=unit),
         computed_in_published_unit=converted,
-        published=ComparisonValue(value=compare.value, unit=compare.unit),
+        published=ComparisonValue(value=published_value, unit=published_unit),
+        published_entry_id=published_entry_id,
         deviation=deviation,
         rel_tol=compare.rel_tol,
+        rel_tol_reason=compare.rel_tol_reason,
     )
     if deviation is None:
         return StepResult(step="compare", status="red", reason=REASON_UNIT_MISMATCH, comparison=comparison,
-                          detail=f"Unit '{unit}' cannot be converted to '{compare.unit}'")
+                          detail=f"Unit '{unit}' cannot be converted to '{published_unit}'")
     if deviation <= compare.rel_tol:
         return StepResult(step="compare", status="green", comparison=comparison)
     return StepResult(step="compare", status="red", reason=REASON_OUT_OF_TOLERANCE, comparison=comparison,
@@ -494,7 +581,11 @@ def _compute_case(connection, case: CaseDefinition) -> CaseResult:
         )
 
     # 5. compare
-    step_compare = _compare_step(case.compare, workspace_id, runs)
+    datum = None
+    if case.compare is not None and case.compare.published == "literature":
+        datum = _published_datum(connection, workspace_id, source_id, backing_lines, backing_reason,
+                                 case.compare.quantity)
+    step_compare = _compare_step(case.compare, workspace_id, runs, datum)
     if step_compare.comparison is not None and step_compare.comparison.run_id:
         v_row = connection.execute(
             """

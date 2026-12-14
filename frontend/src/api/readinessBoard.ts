@@ -25,8 +25,10 @@ export type Comparison = {
   computed: ComparisonValue;
   computed_in_published_unit: number | null;
   published: ComparisonValue;
+  published_entry_id?: string | null;
   deviation: number | null;
   rel_tol: number;
+  rel_tol_reason?: string | null;
 };
 
 export type StepResult = {
