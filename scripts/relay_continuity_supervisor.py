@@ -32,6 +32,7 @@ if "relay_continuity_common" not in sys.modules:
     _SPEC.loader.exec_module(_MOD)
 from relay_continuity_common import (  # noqa: E402
     AGENTS,
+    CATALOG_DETAIL,
     CI_POLL_INTERVAL_SECONDS,
     DEFAULT_CONTROL,
     HOLD_REASONS,
@@ -45,6 +46,7 @@ from relay_continuity_common import (  # noqa: E402
     PREFERRED_AGENTS,
     RESUME_CONTEXT_CAP_TOKENS,
     SAME_AGENT_CAUSES,
+    SPECIALIST_PREFERRED_AGENTS,
     WAIT_TIMEOUT_SECONDS,
     Limits,
     UnmeasurableContextTokens,
@@ -1143,6 +1145,8 @@ class Supervisor:
                 until, source = now + min(self.limits.recheck * 2 ** strikes, self.limits.recheck_cap), "estimate"
         self.state["cooldowns"][agent] = {"until": iso(until), "source": source, "reason": report.outcome,
                                           "since": iso(now), "turn": report.turn_id}
+        if (report.detail or "").startswith(CATALOG_DETAIL):
+            self.state["cooldowns"][agent]["catalog"] = report.detail.removeprefix(CATALOG_DETAIL)
         if report.outcome == "transient":
             self.host.log(f"{agent} transient failure; retry after {iso(until)}")
             return
@@ -1555,7 +1559,8 @@ class Supervisor:
         try:
             first_available = None
             spend_down_applied = False
-            if current in PREFERRED_AGENTS and self.available(current):
+            order = self._preferred_agents()
+            if current in order and self.available(current):
                 first_available = current
                 room = self.free_room(current)
                 if room is None or room >= self.limits.min_free_percent:
@@ -1567,17 +1572,16 @@ class Supervisor:
 
             if agent is None:
                 spend_down = self.is_hydrogen_spend_down()
-                remaining = [a for a in PREFERRED_AGENTS if a != current] if current in PREFERRED_AGENTS else list(PREFERRED_AGENTS)
+                remaining = [a for a in order if a != current]
                 avail = {a: self.available(a) for a in remaining}
                 rooms = {a: self.free_room(a) for a in remaining}
                 sorted_remaining = sorted(
                     remaining,
                     key=lambda a: ((0, -rooms[a]) if rooms[a] is not None else (1, 0.0)),
                 )
-                if spend_down:
-                    candidates = ["hydrogen", *sorted_remaining, "codex"]
-                else:
-                    candidates = [*sorted_remaining, "codex", "hydrogen"]
+                fallbacks = [a for a in ("codex",) if a not in order]
+                candidates = (["hydrogen", *sorted_remaining, *fallbacks] if spend_down
+                              else [*sorted_remaining, *fallbacks, "hydrogen"])
 
                 for candidate in candidates:
                     is_avail = avail[candidate] if candidate in avail else self.available(candidate)
@@ -1601,12 +1605,33 @@ class Supervisor:
                     self.notify("provider_switched", session=self.state["head_session"], from_agent=current,
                                 agent=agent, outcome=self.state.get("last_outcome") or "success")
                     spend_tag = " (gemini_spend_down)" if (agent == "hydrogen" and spend_down_applied) else ""
+                    why = f" ({self._unavailable_reason(current)})" if current == order[0] != PREFERRED else ""
                     self.record("decision", f"relay-continuity: switched coordinator {current} -> {agent}{spend_tag} "
-                                            f"after {self.state.get('last_outcome')} on {self.state['head_session']}.")
+                                            f"after {self.state.get('last_outcome')} on {self.state['head_session']}{why}.")
                 return agent
             return None
         finally:
             self._snapshot = prev
+
+    def _preferred_agents(self) -> tuple[str, ...]:
+        """Spec 486: a specialist (roadmap) mission puts Codex on Astra first; other missions keep the old order."""
+        profile = self.mission.get("coordinator_profile", "standard") if self.mission else "standard"
+        return SPECIALIST_PREFERRED_AGENTS if profile == "specialist" else PREFERRED_AGENTS
+
+    def _unavailable_reason(self, agent: str) -> str:
+        """Spec 486: why the first coordinator was passed over, as one reason class for the decision record."""
+        cooldown = self.state["cooldowns"].get(agent) or {}
+        catalog = cooldown.get("catalog")
+        if catalog == "catalog_no_match":
+            return "no_astra_in_catalog"
+        if catalog:
+            return "catalog_unavailable"
+        if cooldown:
+            return "cooldown"
+        room = self.free_room(agent)
+        if room is not None and room < self.limits.min_free_percent:
+            return "low_room"
+        return str(self.state.get("last_outcome") or "unavailable")
 
     def _wait_or_hold(self, make_prompt: Callable[[str], str]) -> tuple[str, str] | str:
         """No agent can run now: sleep until the earliest cooldown ends (at most one recheck interval at a time),
@@ -2099,7 +2124,7 @@ class Supervisor:
                 self.state["wait"] = prior_wait
             self.store.journal({"event": "settle", "nonce": nonce, "session": None, "outcome": "not_started"})
             self.save()
-            return TurnReport(outcome="quota", agent=agent, detail=str(exc), terminal=True)
+            return TurnReport(outcome="quota", agent=agent, detail=f"{CATALOG_DETAIL}{exc}", terminal=True)
         except OSError:
             # Relay could not be executed at all: nothing started, so the attempt settles as not started.
             self.state["pending"] = None

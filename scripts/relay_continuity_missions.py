@@ -33,6 +33,7 @@ from relay_continuity_common import (  # noqa: E402
     PREFERRED_AGENTS,
     SANDBOX_HOSTNAME,
     SPEC_ID_RE,
+    SPECIALIST_PREFERRED_AGENTS,
     WEBHOOK_FILE,
     devctx,
     host_ops,
@@ -338,7 +339,12 @@ def serve_step(root: Path, factory: Callable[[Store, dict[str, Any]], Supervisor
                 return f"waiting:{mission_id}:{'repl_active' if 'repl_active' in found else 'legacy_autopilot'}"
             if state is None and last_completed_agent:
                 state = default_state()
-                state["agent"] = last_completed_agent if last_completed_agent in PREFERRED_AGENTS else PREFERRED
+                # Spec 486: a roadmap (specialist) mission starts on the first coordinator; `_choose` passes over
+                # it when it is unavailable. Other missions keep the spec 269 stickiness.
+                sticky = mission.get("coordinator_profile") != "specialist" and last_completed_agent in PREFERRED_AGENTS
+                state["agent"] = (last_completed_agent if sticky else
+                                  SPECIALIST_PREFERRED_AGENTS[0] if mission.get("coordinator_profile") == "specialist"
+                                  else PREFERRED)
             state = init_mission_state(store, mission, state, now)
             if not state.get("pending") and (reopened := reopen_unverified(state)):
                 store.save(state, now())
