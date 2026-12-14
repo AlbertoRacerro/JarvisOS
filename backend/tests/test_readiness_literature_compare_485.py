@@ -15,6 +15,7 @@ from app.core.bootstrap import initialize_storage
 from app.modules.engineering.readiness_board import (
     REASON_AMBIGUOUS_DATUM,
     REASON_MISSING_DATUM,
+    REASON_MISSING_RECORD,
     REASON_OUT_OF_TOLERANCE,
     compute_readiness_board,
     load_case_definitions,
@@ -169,3 +170,51 @@ def test_verdict_on_an_ambiguous_datum_is_refused(verdict_client) -> None:
     _create_datum(ws_id, source_id, "density", 1010.0, "kg/m^3", 3, 3)
     res = client.post(f"/workspaces/{ws_id}/engineering/case-verdicts", json=_verdict_payload())
     assert res.status_code == 422 and res.json()["detail"]["code"] == REASON_AMBIGUOUS_DATUM
+
+
+def _identity(path: Path, content_digest: str) -> None:
+    import json
+
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["identity"] = {"content_digest": content_digest}
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_literature_bound_compare_skips_a_stale_dynamic_run(isolated_data_root: None, tmp_path: Path,
+                                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.core.paths import build_paths
+    from app.main import create_app
+    from app.modules.engineering import case_verdicts
+    from app.modules.process_stack import draft
+    from app.modules.process_stack.draft_models import AddStream
+    from tests.test_case_dynamic_compare_441 import _process_draft, _record_dynamic_job
+
+    initialize_storage(seed_default=True)
+    ws_id = _seed_workspace("zephyr")
+    source_id = _create_source(ws_id, SOURCE, _create_backing_artifact(ws_id, "Line 1: productivity 0.5 g/(L*d)\n"))
+    _create_datum(ws_id, source_id, "volumetric_productivity", 0.5, "g/(L*d)", 1, 1)
+    compare = ('quantity = "volumetric_productivity"\npublished = "literature"\nrel_tol = 0.05\n'
+               'rel_tol_reason = "reported to one significant figure"')
+    case_file = _case_file(tmp_path, compare)
+    state = _process_draft(ws_id)
+    job_id = _record_dynamic_job(ws_id, state["draft_id"], manifest={"productivity": {"volumetric_kg_m3_day": 0.5}})
+    job_path = build_paths().data_root / "process_dynamic" / ws_id / job_id / "job.json"
+
+    # A run without a recorded draft digest cannot be shown current, so it is not compared.
+    assert compute_readiness_board((case_file,)).cases[0].steps["compare"].reason == REASON_MISSING_RECORD
+
+    _identity(job_path, draft.current_digest(ws_id, state["draft_id"]))
+    step = compute_readiness_board((case_file,)).cases[0].steps["compare"]
+    assert step.status == "green" and step.comparison.run_id == f"dynamic:{state['draft_id']}:{job_id}"
+
+    monkeypatch.setattr(case_verdicts, "load_case_definitions", lambda: load_case_definitions((case_file,)))
+    payload = {"case_id": "lit-bound-1", "run_id": step.comparison.run_id, "quantity": "volumetric_productivity",
+               "published_value": 0.5, "published_unit": "g/(L*d)", "rel_tol": 0.05}
+    draft.patch(ws_id, state["draft_id"], state["revision"],
+                [AddStream(op="add_stream", id="extra", tag="Extra", x=0, y=200)])
+    assert compute_readiness_board((case_file,)).cases[0].steps["compare"].reason == REASON_MISSING_RECORD
+    with TestClient(create_app()) as client:
+        res = client.post(f"/workspaces/{ws_id}/engineering/case-verdicts", json=payload)
+    assert res.status_code == 409 and res.json()["detail"]["code"] == "run_stale"

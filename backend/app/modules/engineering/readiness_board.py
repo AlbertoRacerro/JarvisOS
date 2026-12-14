@@ -392,7 +392,9 @@ def _compare_step(compare: CaseCompare | None, workspace_id: str, runs: list[dic
             proc_run_id, proc_run_label, value, unit = process_value
             found = (proc_run_id, value, unit, proc_run_label)
     if found is None:
-        dynamic_value = newest_dynamic_run_value(workspace_id, compare.quantity)
+        # A literature-bound comparison only takes a dynamic run whose inputs are unchanged since it ran (spec 485).
+        dynamic_value = newest_dynamic_run_value(workspace_id, compare.quantity,
+                                                 current_only=compare.published == "literature")
         if dynamic_value is not None:
             dyn_run_id, dyn_run_label, value, unit = dynamic_value
             found = (dyn_run_id, value, unit, dyn_run_label)

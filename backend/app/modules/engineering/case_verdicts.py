@@ -18,6 +18,8 @@ from app.modules.engineering import bench_runs_view
 from app.modules.engineering.operator_models import CaseVerdictRead
 from app.modules.engineering.operator_service import SAFE_ID
 from app.modules.engineering.process_run_values import (
+    dynamic_run_is_current,
+    parse_dynamic_reference,
     resolve_dynamic_run_reference,
     resolve_process_run_reference,
 )
@@ -105,7 +107,12 @@ def list_verdicts(workspace_id: str) -> list[CaseVerdictRead]:
         ]
 
 
-def _require_literature_datum(workspace_id: str, payload: CreateCaseVerdictRequest) -> None:
+def _dynamic_reference_is_current(workspace_id: str, reference: str) -> bool:
+    parsed = parse_dynamic_reference(reference)
+    return parsed is not None and dynamic_run_is_current(workspace_id, *parsed)
+
+
+def _require_literature_datum(workspace_id: str, payload: CreateCaseVerdictRequest) -> bool:
     """For a literature-bound case the published value, unit, quantity and tolerance must be the board's (spec 485).
 
     The client sends them, so they are re-resolved here from the accepted source datum; any difference is refused.
@@ -113,7 +120,7 @@ def _require_literature_datum(workspace_id: str, payload: CreateCaseVerdictReque
     definitions, _errors = load_case_definitions()
     case = next((c for c in definitions if c.id == payload.case_id.strip()), None)
     if case is None or case.compare is None or case.compare.published != "literature":
-        return
+        return False
     with open_sqlite_connection(read_only=True) as connection:
         datum = resolve_case_published_datum(connection, workspace_id, case)
     if isinstance(datum, StepResult):
@@ -131,6 +138,7 @@ def _require_literature_datum(workspace_id: str, payload: CreateCaseVerdictReque
                 "message": "Quantity, published value, unit or tolerance differ from the case's accepted source datum.",
             },
         )
+    return True
 
 
 def create_verdict(workspace_id: str, payload: CreateCaseVerdictRequest) -> CaseVerdictRead:
@@ -168,7 +176,7 @@ def create_verdict(workspace_id: str, payload: CreateCaseVerdictRequest) -> Case
             detail={"code": "rel_tol_invalid", "message": "rel_tol must satisfy 0 < rel_tol <= 1.0."},
         )
 
-    _require_literature_datum(workspace_id, payload)
+    literature_bound = _require_literature_datum(workspace_id, payload)
 
     run_ref = payload.run_id.strip()
     if run_ref.startswith(("process:", "dynamic:")):
@@ -192,6 +200,11 @@ def create_verdict(workspace_id: str, payload: CreateCaseVerdictRequest) -> Case
             raise HTTPException(
                 422,
                 detail={"code": "run_lacks_quantity", "message": f"Run '{payload.run_id}' lacks quantity '{payload.quantity}'."},
+            )
+        if literature_bound and run_ref.startswith("dynamic:") and not _dynamic_reference_is_current(workspace_id, run_ref):
+            raise HTTPException(
+                409,
+                detail={"code": "run_stale", "message": f"Run '{payload.run_id}' inputs changed since it ran; run it again."},
             )
     else:
         try:

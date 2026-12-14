@@ -303,9 +303,23 @@ def has_usable_dynamic_run(workspace_id: str) -> bool:
     return False
 
 
-def newest_dynamic_run_value(workspace_id: str, quantity: str) -> tuple[str, str, float, str] | None:
-    """(reference, label, value, unit) of the newest usable dynamic run carrying quantity, or None."""
+def dynamic_run_is_current(workspace_id: str, draft_id: str, job_id: str) -> bool:
+    """Whether the dynamic job is current by its owner's rule (draft content unchanged since it ran); unknown is not."""
+    try:
+        return dynamic_jobs.status(workspace_id, draft_id, job_id).get("current") is True
+    except _READ_ERRORS:
+        return False
+
+
+def newest_dynamic_run_value(workspace_id: str, quantity: str,
+                             current_only: bool = False) -> tuple[str, str, float, str] | None:
+    """(reference, label, value, unit) of the newest usable dynamic run carrying quantity, or None.
+
+    With ``current_only`` a run whose inputs changed since it ran is skipped.
+    """
     for _timestamp, job_id, draft_id, label, _job in _succeeded_dynamic_jobs(workspace_id):
+        if current_only and not dynamic_run_is_current(workspace_id, draft_id, job_id):
+            continue
         try:
             manifest = dynamic_jobs.read_manifest(workspace_id, draft_id, job_id)
         except _READ_ERRORS:
