@@ -286,6 +286,29 @@ def test_directives_relay_provenance_and_unrecorded_prompts(world) -> None:
     assert "relay-verified" in rendered and "unverified source" in rendered
 
 
+def test_directive_answers_closes_open_questions_and_refuses_others(world, capsys, monkeypatch) -> None:
+    # Directive 3a25: a directive that answers open questions must close them.
+    env = world["env"]
+    monkeypatch.setenv("JARVIS_CONTROL_DIR", str(world["control"]))
+    first = devctx.append_entry(env, devctx.make_entry(env, "question", "Q1? 1. a 2. b", author="test"))
+    env.now = env.now + timedelta(seconds=1)
+    second = devctx.append_entry(env, devctx.make_entry(env, "question", "Q2? 1. a 2. b", author="test"))
+    note = devctx.append_entry(env, devctx.make_entry(env, "note", "not a question", author="test"))
+    assert devctx.open_question_ids(devctx.read_ledger(env)) == [first["id"], second["id"]]
+    with pytest.raises(ValueError, match="not an open question"):
+        devctx.record_directive(env, "Answers.", source=None, supersedes=None, answers=[note["id"]])
+    env.now = env.now + timedelta(seconds=1)
+    assert devctx.main(["--repo", str(env.repo), "directive", "Answer to Q1: option 1.",
+                        "--answers", first["id"]]) == 0
+    captured = capsys.readouterr()
+    recorded = devctx.read_ledger(env)[-1]
+    assert recorded["kind"] == "directive" and recorded["supersedes"] == [first["id"]]
+    assert devctx.open_question_ids(devctx.read_ledger(env)) == [second["id"]]
+    assert "1 question(s) still open" in captured.err and second["id"] in captured.err
+    with pytest.raises(ValueError, match="not an open question"):
+        devctx.record_directive(env, "Again.", source=None, supersedes=None, answers=[first["id"]])
+
+
 def test_directive_provenance_ignores_supervisor_attempts_and_strips_injected_blocks(world) -> None:
     env, relay = world["env"], world["relay"]
 
