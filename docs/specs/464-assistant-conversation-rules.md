@@ -274,10 +274,12 @@ Change, on default-role turns only; other roles and light turns stay byte-identi
    otherwise {ANSWER_FORMAT_TEXT}." This sentence lives in the methodology, not in `CONVERSATION_RULES`; criterion 2's
    word cap applies to `CONVERSATION_RULES` only.
 2. **Finished-reply check accepts the rules format.** The supervisor computes `self.turn_format_by_rules` once,
-   next to the `CONVERSATION_RULES` condition, and resets it with the other per-turn state. `run_governed_inference`,
+   next to the `CONVERSATION_RULES` condition, and resets it in `_cleanup_after_turn` with `turn_light`. `run_governed_inference`,
    `missing_final_answer` and `_record_step_measurement` gain a keyword `format_by_rules: bool = False`, passed from
    that attribute at the supervisor's call site; existing callers keep the default. When it is true, a reply counts as
-   final if its first non-empty line starts with `Understood:` **and** it contains a `Questions:` line; a bare
+   final if, after the existing `{"answer": ...}` unwrapping and `strip_empty_template`, its first non-empty line
+   matches `^[\s*#>_-]*understood[\s*_]*:` and a later line matches `^[\s*#>_-]*questions[\s*_]*:` (case-insensitive,
+   the `_ANSWER_LINE` style) followed by at least one line starting with a number and `.` or `)`; a bare
    `Understood:` followed by an announcement is still unfinished. The continuation text and `CONTINUATION_REQUEST` on
    these turns say "no tool call and no final answer" and "give the final answer in the format your instructions set".
    With the flag false, the check and texts are unchanged. P1 is graded on the transcript, never on the guard's
@@ -312,9 +314,14 @@ Tests added:
 - `format_by_rules` is in the turn frame only on default-role non-light turns, and the worker relay loop's stall and
   empty-stall notices on such turns do not contain `ANSWER_FORMAT_TEXT`.
 - `format_by_rules` is false or absent in the turn frame and in the supervisor attribute for `gregor`, `q`, `alfred`
-  and every light turn (parametrised), and the worker resets it between turns.
-- `missing_final_answer` with the flag on: an `Understood:` reply with `Questions:` is final; `Understood:` followed
-  only by an announcement is not. With the flag off, an `Understood:` reply is still unfinished.
+  and every light turn (parametrised); on those turns the step-cap message the supervisor appends and the
+  continuation prompt built by `run_governed_inference` equal the current strings, exercised through the call, not
+  only as constants.
+- Worker reset: two consecutive turns on one worker, the first frame with `format_by_rules` true, the second
+  without the key; the second turn's stall notice is the current text.
+- `missing_final_answer` with the flag on: an `Understood:` reply with a numbered `Questions:` list is final, plain,
+  markdown-bold (`**Questions:**`) and JSON-wrapped; `Understood:` followed only by an announcement, or with
+  `Questions:` but no numbered item, is not. With the flag off, an `Understood:` reply is still unfinished.
 - The goldens include `CONTINUATION_REQUEST` and the full continuation prompt string, for the flag off and on.
 
 ## Required tests
