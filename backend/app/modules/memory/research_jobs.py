@@ -527,13 +527,21 @@ def _gather_evidence(
         pdf_attempts = 0
         raw_papers = pub.get("papers")
         papers: list[Any] = raw_papers if isinstance(raw_papers, list) else []
+        untraceable_count = 0
         for paper in papers[:_MAX_PUBLIC_PAPERS]:
             if not isinstance(paper, dict):
                 continue
             title = _scrub(paper.get("title") or "Untitled paper", limit=200)
             doi = sanitize_text(str(paper.get("doi") or "").strip())
             url = sanitize_text(str(paper.get("oa_pdf_url") or paper.get("url") or "").strip()) or None
-            source_id = f"doi:{doi}" if doi else (url or f"paper:{len(records) + 1}")
+            if not doi and not url:
+                untraceable_count += 1
+                continue
+            if doi:
+                source_id = f"doi:{doi}"
+            else:
+                assert url is not None
+                source_id = url
             abstract = _scrub(paper.get("abstract") or "", limit=_MAX_EXCERPT_CHARS)
             company_name = _scrub(paper.get("company_name"), limit=120) if paper.get("company_name") else None
 
@@ -604,6 +612,11 @@ def _gather_evidence(
                     error=item_error,
                 )
             )
+
+        if untraceable_count:
+            message = f"{untraceable_count} paper result(s) omitted without DOI or URL"
+            source_errors["public:missing_source"] = message
+            coverage_limits.append(f"Ricerca pubblica: {message}.")
 
     if not records:
         coverage_limits.append("Nessuna fonte recuperata per la domanda; le sezioni restano non supportate.")

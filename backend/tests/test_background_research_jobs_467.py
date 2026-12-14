@@ -76,18 +76,39 @@ def test_workspace_vendor_without_retrieved_page_is_stored_claim() -> None:
     assert {record.company_name for record in records} == {"Example Vendor", None}
 
 
-def test_title_only_sources_are_metadata_only() -> None:
-    records, _, _ = research_jobs._gather_evidence(
+def test_title_only_public_source_is_omitted() -> None:
+    records, errors, limits = research_jobs._gather_evidence(
         "workspace", "pilot", thread_id=None, include_public_search=True,
         literature_searcher=lambda _ws, _q: [SimpleNamespace(
             id="lit-1", title="Pilot title", source_kind="paper", entries=[],
         )],
         paper_searcher=lambda _q, **_kw: {"papers": [{"title": "Public title"}]},
     )
-    assert len(records) == 2
+    assert len(records) == 1
     assert all(record.excerpt is None for record in records)
     assert all(record.retrieved_scope == "metadata_only" for record in records)
     assert all(record.evidence_basis == "metadata_only" for record in records)
+    assert "public:missing_source" in errors
+    assert any("without DOI or URL" in limit for limit in limits)
+
+
+def test_public_abstract_without_source_is_not_citeable() -> None:
+    records, errors, limits = research_jobs._gather_evidence(
+        "workspace", "pilot", thread_id=None, include_public_search=True,
+        literature_searcher=lambda _ws, _q: [],
+        paper_searcher=lambda _q, **_kw: {"papers": [
+            {"title": "Untraceable study", "abstract": "Untraceable abstract claim."},
+            {"title": "Traceable study", "doi": "10.1000/traceable", "abstract": "Traceable abstract claim."},
+        ]},
+    )
+
+    assert len(records) == 1
+    assert records[0].source_id == "doi:10.1000/traceable"
+    assert records[0].excerpt == "Traceable abstract claim."
+    assert records[0].evidence_basis == "abstract_only"
+    assert errors["public:missing_source"] == "1 paper result(s) omitted without DOI or URL"
+    assert any("without DOI or URL" in limit for limit in limits)
+    assert "Untraceable" not in str((records, errors, limits))
 
 
 def test_retrieved_secrets_do_not_reach_prompt_result_or_log(caplog: pytest.LogCaptureFixture) -> None:
