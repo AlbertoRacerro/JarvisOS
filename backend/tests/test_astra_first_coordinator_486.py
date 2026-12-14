@@ -69,6 +69,20 @@ def test_roadmap_mission_starts_on_codex_specialist_after_a_claude_cycle(tmp_pat
     assert not any("switched coordinator" in text for _, text in env.ledger)
 
 
+def test_first_roadmap_mission_without_history_starts_on_codex(tmp_path: Path) -> None:
+    env = profiled(Env(tmp_path, [("codex", CODEX_SUCCESS)]))
+    env.relay.readings = {"claude": reading("claude", 5, T0 + ROOMY, T0), "codex": reading("codex", 5, T0 + ROOMY, T0)}
+    root = tmp_path / "control"
+    definition = specialist(mission_def("cycle", mid="m-20261018T080002Z-aabbc2", submitted=T0))
+    _write_mission(root, definition)
+
+    def factory(store: Any, _m: Any) -> rc.Supervisor:
+        return rc.Supervisor(store, env.host, env.limits, sender=env.sender)
+
+    assert rc.serve_step(root, factory, conflicts=lambda: [], now=lambda: T0) == f"ran:{definition['id']}:idle"
+    assert [launch["agent"] for launch in env.relay.launches] == ["codex"]
+
+
 def test_standard_mission_keeps_spec_269_stickiness(tmp_path: Path) -> None:
     env = Env(tmp_path, [("claude", SUCCESS, "propose_done")])
     env.relay.readings = {"claude": reading("claude", 5, T0 + ROOMY, T0), "codex": reading("codex", 5, T0 + ROOMY, T0)}
