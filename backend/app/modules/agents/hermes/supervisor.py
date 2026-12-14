@@ -45,11 +45,14 @@ from app.modules.agents.hermes.worker_shim import (
     ANSWER_FORMAT_TEXT,
     CHAT_WRITE_AUTHORITY,
     COMPACT_METHODOLOGY,
+    CONVERSATION_RULES,
     DEFAULT_LOCAL_OUTPUT_CAP,
     FINAL_TOOL_RESULT_RULES,
     PRESENTATION_INSTRUCTIONS,
     RESEARCH_BUDGET_NOTICE,
+    RULES_METHODOLOGY,
     STEP_CAP_MESSAGE,
+    STEP_CAP_MESSAGE_BY_RULES,
     bench_intermediate_prose_enabled,
     bench_preserve_context_enabled,
     completion_message,
@@ -457,7 +460,8 @@ def bench_input_capacity(route: str, requested_output: Any) -> tuple[int | None,
 
 
 def _record_step_measurement(record_event: Callable[[str, dict[str, object]], None],
-                             outcome: AiTaskOutcome, step: int, kind_hint: str | None = None) -> None:
+                             outcome: AiTaskOutcome, step: int, kind_hint: str | None = None,
+                             *, format_by_rules: bool = False) -> None:
     """Record only provider-reported counts and timing; unknown values stay null."""
     response = outcome.response
     usage = getattr(response, "usage", None)
@@ -481,6 +485,7 @@ def _record_step_measurement(record_event: Callable[[str, dict[str, object]], No
         proposal = None
     kind = kind_hint or ("final" if (isinstance(proposal, dict) and isinstance(proposal.get("answer"), str))
             or (isinstance(text, str) and text.lstrip().startswith("Answer:"))
+            or (format_by_rules and isinstance(text, str) and _is_rules_final(strip_empty_template(text)))
             else "intermediate" if isinstance(proposal, dict) and isinstance(proposal.get("tool_calls"), list)
             else "unknown")
     record_event("hermes.step_measurement", {
@@ -576,9 +581,15 @@ CONTINUATION_REQUEST = (
     "Continue. If you need a tool, call it now in this message; "
     f"otherwise give the final answer: {ANSWER_FORMAT_TEXT}."
 )
+CONTINUATION_REQUEST_BY_RULES = (
+    "Continue. If you need a tool, call it now in this message; "
+    "otherwise give the final answer in the format your instructions set."
+)
 MAX_CONTINUATIONS = 2  # per turn, on local routes (spec 372 item 3)
 _CONTINUATION_REPLY_CHARS = 2000  # echo of the unfinished reply, kept short for the step budget
 _ANSWER_LINE = re.compile(r"(?im)^[\s*#>_-]*answer[\s*_]*:")
+_UNDERSTOOD_LINE = re.compile(r"(?i)^[\s*#>_-]*understood[\s*_]*:")
+_QUESTIONS_THEN_NUMBERED = re.compile(r"(?im)^[\s*#>_-]*questions[\s*_]*:.*(?:\n[ \t]*[*_]*[ \t]*)*\n[ \t]*\d+[.)]")
 _ANNOUNCE_STARTS = ("let me", "i'll", "i will", "now i", "next, i", "i am going to", "i'm going to")
 
 
@@ -630,8 +641,16 @@ def strip_template_from_reply(text: str) -> str:
     return text
 
 
-def missing_final_answer(text: str | None) -> str | None:
-    """Spec 372 item 3: the step's text when it has neither a tool call nor an `Answer:`; otherwise None."""
+def _is_rules_final(text: str) -> bool:
+    """Spec 464 amendment 2: `Understood:` first, then a `Questions:` line followed by a numbered line."""
+    lines = text.strip().split("\n", 1)
+    return bool(_UNDERSTOOD_LINE.match(lines[0]) and len(lines) > 1 and _QUESTIONS_THEN_NUMBERED.search(lines[1]))
+
+
+def missing_final_answer(text: str | None, *, format_by_rules: bool = False) -> str | None:
+    """Spec 372 item 3: the step's text when it has neither a tool call nor an `Answer:`; otherwise None.
+
+    With `format_by_rules` (spec 464 amendment 2) a reply in the conversation-rules format also counts as final."""
     if is_dead_turn(text) or not isinstance(text, str):
         return None
     try:
@@ -647,7 +666,10 @@ def missing_final_answer(text: str | None) -> str | None:
         value = value.get("answer", "")
     if not isinstance(value, str):
         return None
-    return None if _ANSWER_LINE.search(strip_empty_template(value)) else value
+    stripped = strip_empty_template(value)
+    if _ANSWER_LINE.search(stripped) or (format_by_rules and _is_rules_final(stripped)):
+        return None
+    return value
 
 
 def _tool_call_proposal(text: str) -> dict[str, Any] | None:
@@ -931,6 +953,7 @@ def run_governed_inference(
     reasoning_effort: str | None = None,
     allow_tool_call_finalization: bool = True,
     pre_answer_check: Callable[[str], str | None] | None = None,
+    format_by_rules: bool = False,
 ) -> dict[str, Any]:
     if envelope.agent_session is None:
         return {"status": "refused"}
@@ -1037,15 +1060,19 @@ def run_governed_inference(
         if local:
             # Spec 372 item 3: no announcement detector; a step without a tool call or `Answer:` is asked to continue.
             kind = "empty" if is_dead_turn(response_text) else None
-            unfinished = missing_final_answer(response_text) if kind is None and offered and not capped else None
+            unfinished = missing_final_answer(response_text, format_by_rules=format_by_rules) if kind is None and offered and not capped else None
             if unfinished is not None and continuations_left > 0:
                 continuations_left -= 1
                 if on_guard:
                     on_guard("continue", None)
                 previous = unfinished[:_CONTINUATION_REPLY_CHARS]
+                if format_by_rules:
+                    missing, request = "no final answer", CONTINUATION_REQUEST_BY_RULES
+                else:
+                    missing, request = "no `Answer:`", CONTINUATION_REQUEST
                 current = envelope.model_copy(update={
-                    "prompt": f"{envelope.prompt}\n\nYour previous reply had no tool call and no `Answer:`:\n"
-                              f"{previous}\n\n{CONTINUATION_REQUEST}"})
+                    "prompt": f"{envelope.prompt}\n\nYour previous reply had no tool call and {missing}:\n"
+                              f"{previous}\n\n{request}"})
                 continue
         else:
             kind = turn_guard_kind(response_text, tools_offered=offered, capped=capped)
@@ -1763,6 +1790,7 @@ class HermesSupervisor:
         self.turn_step_count: int = 0
         self.turn_runaway_ceiling_hit: bool = False
         self.turn_light: bool = False
+        self.turn_format_by_rules: bool = False
         self.step_overhead: int = DEFAULT_STEP_OVERHEAD
         self.turn_cap: int = DEFAULT_TURN_CAP
         self.step_deadline_seconds: int = 240
@@ -1936,7 +1964,8 @@ class HermesSupervisor:
                 frame["tools"] = []
                 frame["allowed_tools"] = []
                 if isinstance(frame.get("messages"), list):
-                    frame["messages"] = [*frame["messages"], {"role": "user", "content": STEP_CAP_MESSAGE}]
+                    cap_message = STEP_CAP_MESSAGE_BY_RULES if self.turn_format_by_rules else STEP_CAP_MESSAGE
+                    frame["messages"] = [*frame["messages"], {"role": "user", "content": cap_message}]
             elif is_stall_final:
                 frame["tools"] = []
                 frame["allowed_tools"] = []
@@ -2133,6 +2162,7 @@ class HermesSupervisor:
                     reasoning_effort="low" if self.turn_light else None,
                     allow_tool_call_finalization=not self.turn_tool_call_finalization_used,
                     pre_answer_check=pre_answer_check if not self.turn_light and tools else None,
+                    format_by_rules=self.turn_format_by_rules,
                 )
                 if result.pop("_tool_call_finalization_used", False):
                     self.turn_tool_call_finalization_used = True
@@ -2143,7 +2173,8 @@ class HermesSupervisor:
                         kind_hint = "intermediate"
                     elif result.get("status") == "success" and (is_capped or not tools):
                         kind_hint = "final"
-                    _record_step_measurement(record_event, outcome, self.turn_step_count, kind_hint)
+                    _record_step_measurement(record_event, outcome, self.turn_step_count, kind_hint,
+                                             format_by_rules=self.turn_format_by_rules)
                 if is_capped:
                     result["admitted_tools"] = []
         except (ValueError, KeyError):
@@ -2477,6 +2508,7 @@ class HermesSupervisor:
         self.active_interaction_id = None
         self.active_role_route = None
         self.turn_light = False
+        self.turn_format_by_rules = False
         self.active_turn_prompt = ""
         self.active_knowledge_views = None
         self.turn_unlocked_tools.clear()
@@ -2566,11 +2598,17 @@ class HermesSupervisor:
         prompt = _assemble_turn_prompt(prompt, context_blocks or [], include_rules=False)
         with self.evidence_lock:
             self.turn_evidence_ledger = extract_prompt_numeric_evidence(prompt)
-        from app.modules.agents.hermes.roles import get_role_instructions
+        from app.modules.agents.hermes.roles import DEFAULT_ROLE_ID, get_role_instructions
 
         role_instructions = get_role_instructions(self.session.profile_id, sheldon_mode=sheldon_mode)
+        # get_role maps a missing or "default" profile_id to the default role, so do the same here.
+        self.turn_format_by_rules = (not self.turn_light
+                                     and self.session.profile_id in (None, "default", DEFAULT_ROLE_ID))
+        methodology = RULES_METHODOLOGY if self.turn_format_by_rules else COMPACT_METHODOLOGY
         self.compact_system_prompt = (LIGHT_ROLE_LINE if self.turn_light
-                                      else f"{role_instructions}\n\n{COMPACT_METHODOLOGY}")
+                                      else f"{role_instructions}\n\n{methodology}")
+        if self.turn_format_by_rules:
+            self.compact_system_prompt += "\n\n" + CONVERSATION_RULES
         if self.bench_intermediate_prose:
             self.compact_system_prompt += "\n\n" + INTERMEDIATE_PROSE_INSTRUCTIONS
         if not self.turn_light:
@@ -2584,6 +2622,8 @@ class HermesSupervisor:
         }
         if ephemeral_attempt:
             turn_frame["ephemeral_attempt"] = True
+        if self.turn_format_by_rules:
+            turn_frame["format_by_rules"] = True
         self._send(turn_frame)
         try:
             response = self._await(request_id, timeout=turn_timeout)
