@@ -244,6 +244,46 @@ solvers directly". The same chat is granted `jarvis_process_act`, `jarvis_blueca
   Undo, and the draft shows the prior source; an Undo after a manual edit shows the stale reason on the card.
   Transcript and screenshots attached.
 
+## Amendment 2: one format source (after criterion 3, runs 1–2)
+
+Criterion 3 failed twice on PR #565 (runs at `85f4030a` and `0a3f2d81`): P1 opened with `Answer:` both times; P2 passed
+on run 2; P3 hit the 60-minute turn deadline; G1–G3 were not reached. The rules text was already revised once, so a
+further text-only revision is not allowed. The cause is in the code, checked at `a42aee64`:
+
+- `worker_shim.py::COMPACT_METHODOLOGY` ends with `Finish with {ANSWER_FORMAT_TEXT}`, i.e. "`Answer:` first", on
+  every non-light turn, before `CONVERSATION_RULES`.
+- The same instruction is repeated mid-turn by `worker_shim.py::STEP_CAP_MESSAGE`, `STALL_NOTICE_MESSAGE`,
+  `EMPTY_TOOL_STALL_NOTICE_MESSAGE` and `supervisor.py::CONTINUATION_REQUEST`, each embedding `ANSWER_FORMAT_TEXT`.
+- `CONVERSATION_RULES` counters all of these with one "Format override" sentence; the local model follows the
+  repeated instruction.
+
+Change, for non-light turns of the default role only (the same test `supervisor.py` already uses to append
+`CONVERSATION_RULES`); other roles and light turns stay byte-identical, so criterion 1 is unchanged for them:
+
+1. **Format named once.** Build the default-role methodology from `COMPACT_METHODOLOGY` with its final sentence
+   replaced by: "Finish with a final answer without tool calls, in the format the conversation rules set for project
+   questions; otherwise {ANSWER_FORMAT_TEXT}." Keep the other sentences of `COMPACT_METHODOLOGY` in one place (one
+   constant for the shared part, not two copies).
+2. **Mid-turn notices follow the same source.** On these turns the step-cap, stall, empty-stall and continuation
+   messages say "give your final answer in the format your instructions set" instead of embedding
+   `ANSWER_FORMAT_TEXT`. The supervisor and worker already know the role at the point each message is built; if a
+   message is built where the role is not known, pass a boolean in the existing turn frame, not a new channel.
+3. **Remove the override sentence** from `CONVERSATION_RULES` ("Format override: …"); replace it with
+   "On the first project question and whenever the configuration changes, start with `Understood:`." Criterion 2
+   (word cap, literal markers) stays.
+4. **P3 timeout is diagnosed, not graded away.** Run 2's P3 ended with `capture_failed` and
+   `assistant_snapshot_persistence_failed:RuntimeError` after a `ReadTimeout` and a `jarvis_python` literal-scan
+   `SyntaxError`. Before run 3, reproduce it on a data-root copy and name its cause. A defect outside the prompt
+   (snapshot persistence, the literal scan) is fixed in its own PR or recorded as a blocker with the job id; it is not
+   folded into this slice. A timeout never counts as a P3 pass.
+5. **Run 3.** One more live run of criterion 3 at the new head, all checks including G1–G3, transcripts attached. A
+   failure is reported as failed, the PR stays draft, and any further change needs another spec amendment.
+
+Tests added: on a default-role non-light turn the system prompt contains `ANSWER_FORMAT_TEXT` exactly once (inside the
+generic-question clause) and no "Format override"; the four mid-turn messages on such turns do not contain
+`` `Answer:` first ``; on `gregor`, `q`, `alfred` and light turns the system prompt and the four messages are
+byte-identical to `a42aee64`.
+
 ## Required tests
 
 - Prompt order, role restriction and light-turn byte identity (criterion 1) in `test_final_prompt_layer_427.py`.
