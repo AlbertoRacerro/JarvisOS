@@ -21,7 +21,14 @@ from app.modules.engineering.process_run_values import (
     resolve_dynamic_run_reference,
     resolve_process_run_reference,
 )
-from app.modules.engineering.readiness_board import _convert, _run_output
+from app.modules.engineering.readiness_board import (
+    StepResult,
+    _convert,
+    _run_output,
+    load_case_definitions,
+    resolve_case_published_datum,
+    select_literature_run,
+)
 from app.modules.events.service import utc_now
 
 
@@ -99,6 +106,42 @@ def list_verdicts(workspace_id: str) -> list[CaseVerdictRead]:
         ]
 
 
+def _require_literature_datum(workspace_id: str, payload: CreateCaseVerdictRequest) -> bool:
+    """For a literature-bound case the published value, unit, quantity and tolerance must be the board's (spec 485).
+
+    The client sends them, so they are re-resolved here from the accepted source datum; any difference is refused.
+    """
+    definitions, errors = load_case_definitions()
+    if any(error.case_id == payload.case_id.strip() for error in errors):
+        raise HTTPException(
+            422,
+            detail={"code": "case_invalid", "message": f"Case '{payload.case_id}' has an invalid definition."},
+        )
+    case = next((c for c in definitions if c.id == payload.case_id.strip()), None)
+    if case is None or case.compare is None or case.compare.published != "literature":
+        return False
+    with open_sqlite_connection(read_only=True) as connection:
+        datum = resolve_case_published_datum(connection, workspace_id, case)
+    if isinstance(datum, StepResult):
+        raise HTTPException(
+            422,
+            detail={"code": datum.reason or "missing_datum", "message": datum.detail or "No published datum."},
+        )
+    _entry_id, value, unit = datum
+    if (payload.quantity.strip() != case.compare.quantity
+            or not math.isclose(payload.published_value, value, rel_tol=1e-12)
+            or payload.published_unit.strip() != unit
+            or not math.isclose(payload.rel_tol, case.compare.rel_tol, rel_tol=1e-12)):
+        raise HTTPException(
+            409,
+            detail={
+                "code": "published_mismatch",
+                "message": "Quantity, published value, unit or tolerance differ from the case's accepted source datum.",
+            },
+        )
+    return True
+
+
 def create_verdict(workspace_id: str, payload: CreateCaseVerdictRequest) -> CaseVerdictRead:
     """Deterministically computes deviation and verdict, recording a new case_verdict row."""
     _require_workspace(workspace_id)
@@ -133,6 +176,18 @@ def create_verdict(workspace_id: str, payload: CreateCaseVerdictRequest) -> Case
             422,
             detail={"code": "rel_tol_invalid", "message": "rel_tol must satisfy 0 < rel_tol <= 1.0."},
         )
+
+    if _require_literature_datum(workspace_id, payload):
+        selected = select_literature_run(workspace_id, payload.quantity.strip())
+        if isinstance(selected, StepResult) or selected[0] != payload.run_id.strip():
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "run_not_selected",
+                    "message": "A literature-bound case takes only the one current dynamic run the board selects; "
+                               "this run is stale, unrelated or ambiguous.",
+                },
+            )
 
     run_ref = payload.run_id.strip()
     if run_ref.startswith(("process:", "dynamic:")):

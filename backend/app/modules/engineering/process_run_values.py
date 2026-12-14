@@ -303,6 +303,14 @@ def has_usable_dynamic_run(workspace_id: str) -> bool:
     return False
 
 
+def dynamic_run_is_current(workspace_id: str, draft_id: str, job_id: str) -> bool:
+    """Whether the dynamic job is current by its owner's rule (draft content unchanged since it ran); unknown is not."""
+    try:
+        return dynamic_jobs.status(workspace_id, draft_id, job_id).get("current") is True
+    except _READ_ERRORS:
+        return False
+
+
 def newest_dynamic_run_value(workspace_id: str, quantity: str) -> tuple[str, str, float, str] | None:
     """(reference, label, value, unit) of the newest usable dynamic run carrying quantity, or None."""
     for _timestamp, job_id, draft_id, label, _job in _succeeded_dynamic_jobs(workspace_id):
@@ -316,6 +324,28 @@ def newest_dynamic_run_value(workspace_id: str, quantity: str) -> tuple[str, str
         if resolved is not None:
             return f"dynamic:{draft_id}:{job_id}", label, *resolved
     return None
+
+
+def current_dynamic_run_values(workspace_id: str, quantity: str) -> list[tuple[str, str, float, str]]:
+    """(reference, label, value, unit) of the newest current dynamic run per (draft, scenario) carrying quantity.
+
+    A run is current by its owner's rule (draft content unchanged since it ran); unknown is not current (spec 485).
+    """
+    seen: set[tuple[str, str]] = set()
+    values: list[tuple[str, str, float, str]] = []
+    for _timestamp, job_id, draft_id, label, job in _succeeded_dynamic_jobs(workspace_id):
+        key = (draft_id, str(job.get("scenario_id")))
+        if key in seen or not dynamic_run_is_current(workspace_id, draft_id, job_id):
+            continue
+        try:
+            manifest = dynamic_jobs.read_manifest(workspace_id, draft_id, job_id)
+        except _READ_ERRORS:
+            continue
+        resolved = _quantity_from_dynamic_manifest(manifest, quantity) if isinstance(manifest, dict) else None
+        if resolved is not None:
+            seen.add(key)
+            values.append((f"dynamic:{draft_id}:{job_id}", label, *resolved))
+    return values
 
 
 def resolve_dynamic_run_reference(
