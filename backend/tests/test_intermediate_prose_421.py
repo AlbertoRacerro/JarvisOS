@@ -23,6 +23,7 @@ from app.modules.agents.hermes.worker_shim import (
     COMPACT_METHODOLOGY,
     CONVERSATION_RULES,
     FINAL_TOOL_RESULT_RULES,
+    RULES_METHODOLOGY,
     compact_history,
     compact_tool_payload,
     inject_saved_plan,
@@ -112,13 +113,14 @@ def test_off_prompt_parity_and_on_all_roles(monkeypatch: pytest.MonkeyPatch) -> 
         monkeypatch.setattr(supervisor, "_await", lambda _id, **_kw: {"status": "failed"})
         supervisor.bench_intermediate_prose = False
         supervisor.turn(original_user)
+        methodology = RULES_METHODOLOGY if role == "isaac" else COMPACT_METHODOLOGY
         rules = f"\n\n{CONVERSATION_RULES}" if role == "isaac" else ""
         assert supervisor.compact_system_prompt == (
-            f"{get_role_instructions(role)}\n\n{COMPACT_METHODOLOGY}{rules}\n\n"
+            f"{get_role_instructions(role)}\n\n{methodology}{rules}\n\n"
             f"{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}")
         supervisor.bench_intermediate_prose = True
         supervisor.turn(original_user)
-        assert supervisor.compact_system_prompt.startswith(f"{get_role_instructions(role)}\n\n{COMPACT_METHODOLOGY}")
+        assert supervisor.compact_system_prompt.startswith(f"{get_role_instructions(role)}\n\n{methodology}")
         assert supervisor.compact_system_prompt.endswith(f"{CHAT_WRITE_AUTHORITY}\n\n{FINAL_TOOL_RESULT_RULES}")
         assert INTERMEDIATE_PROSE_INSTRUCTIONS in supervisor.compact_system_prompt
     off_sent, off_calls, _ = _relay(monkeypatch, False, messages)

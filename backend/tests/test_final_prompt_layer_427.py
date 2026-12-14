@@ -18,6 +18,7 @@ from app.modules.agents.hermes.worker_shim import (
     CONVERSATION_RULES,
     FINAL_TOOL_RESULT_RULES,
     PRESENTATION_INSTRUCTIONS,
+    RULES_METHODOLOGY,
     Worker,
 )
 from app.modules.ai.agent_contracts import AgentSessionRef
@@ -146,7 +147,7 @@ def _prompt_for(monkeypatch: pytest.MonkeyPatch, profile_id: str | None, *, ligh
 def test_conversation_rules_sit_after_methodology_on_default_role_turn(
     monkeypatch: pytest.MonkeyPatch, profile_id: str, prose: bool
 ) -> None:
-    expected = f"{get_role_instructions('isaac')}\n\n{COMPACT_METHODOLOGY}\n\n{CONVERSATION_RULES}"
+    expected = f"{get_role_instructions('isaac')}\n\n{RULES_METHODOLOGY}\n\n{CONVERSATION_RULES}"
     if prose:
         expected += "\n\n" + supervisor_module.INTERMEDIATE_PROSE_INSTRUCTIONS
     expected += "\n\n" + CHAT_WRITE_AUTHORITY + "\n\n" + FINAL_TOOL_RESULT_RULES
@@ -178,6 +179,8 @@ def test_conversation_rules_absent_on_light_turns(
 
 
 def test_conversation_rules_word_cap_and_markers() -> None:
-    assert len(CONVERSATION_RULES.split()) <= 220
+    # Measured after amendment 2 (override sentence replaced by the short `Understood:` sentence): 209 words.
+    assert len(CONVERSATION_RULES.split()) == 209 <= 220
+    assert "Format override" not in CONVERSATION_RULES
     for marker in ("Understood:", "Assumptions:", "Questions:", "from the project:", "exists", "to connect", "missing"):
         assert marker in CONVERSATION_RULES

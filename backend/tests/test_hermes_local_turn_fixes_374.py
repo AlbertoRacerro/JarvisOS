@@ -28,6 +28,8 @@ from app.modules.agents.hermes.supervisor import (
 )
 from app.modules.agents.hermes.worker_shim import (
     COMPACT_METHODOLOGY,
+    METHODOLOGY_BODY,
+    RULES_METHODOLOGY,
     STEP_CAP_MESSAGE,
     compact_tool_payload,
 )
@@ -168,13 +170,14 @@ def test_refusal_message_reaches_the_worker_frame(monkeypatch: pytest.MonkeyPatc
 
 # Criterion 4
 def test_format_is_described_in_words_and_methodology_has_the_two_rules() -> None:
-    for text in (COMPACT_METHODOLOGY, STEP_CAP_MESSAGE, CONTINUATION_REQUEST):
+    for text in (COMPACT_METHODOLOGY, RULES_METHODOLOGY, STEP_CAP_MESSAGE, CONTINUATION_REQUEST):
         lines = [line.strip() for line in text.splitlines()]
         assert not {"Numbers:", "Sources:", "Caveats:"} & set(lines)
         assert "Answer: 1-3 sentences" not in text
         assert "`Answer:`" in text and "`Numbers:`" in text and "`Sources:`" in text and "`Caveats:`" in text
     assert "Use every input; explain omissions." in COMPACT_METHODOLOGY
     assert "If checks find inconsistencies, fix them before answering." in COMPACT_METHODOLOGY
+    assert RULES_METHODOLOGY.startswith(METHODOLOGY_BODY) and COMPACT_METHODOLOGY.startswith(METHODOLOGY_BODY)
 
 
 # Criterion 5
