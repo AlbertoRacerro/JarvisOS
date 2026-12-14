@@ -273,25 +273,33 @@ Change, on default-role turns only; other roles and light turns stay byte-identi
    "Finish with a final answer without tool calls, in the format the conversation rules set for project questions;
    otherwise {ANSWER_FORMAT_TEXT}." This sentence lives in the methodology, not in `CONVERSATION_RULES`; criterion 2's
    word cap applies to `CONVERSATION_RULES` only.
-2. **Finished-reply check accepts the rules format.** On default-role turns `missing_final_answer` and the step
-   measurement count a reply whose first non-empty line starts with `Understood:` as final, like `Answer:`. The
-   continuation text and `CONTINUATION_REQUEST` on these turns say "no tool call and no final answer" and "give the
-   final answer in the format your instructions set". Other roles keep the current check and text.
+2. **Finished-reply check accepts the rules format.** The supervisor computes `self.turn_format_by_rules` once,
+   next to the `CONVERSATION_RULES` condition, and resets it with the other per-turn state. `run_governed_inference`,
+   `missing_final_answer` and `_record_step_measurement` gain a keyword `format_by_rules: bool = False`, passed from
+   that attribute at the supervisor's call site; existing callers keep the default. When it is true, a reply counts as
+   final if its first non-empty line starts with `Understood:` **and** it contains a `Questions:` line; a bare
+   `Understood:` followed by an announcement is still unfinished. The continuation text and `CONTINUATION_REQUEST` on
+   these turns say "no tool call and no final answer" and "give the final answer in the format your instructions set".
+   With the flag false, the check and texts are unchanged. P1 is graded on the transcript, never on the guard's
+   acceptance.
 3. **Mid-turn notices follow the same source.** On default-role turns the step-cap, stall and empty-stall notices
    say "give your final answer in the format your instructions set" instead of embedding `ANSWER_FORMAT_TEXT`. The
    supervisor knows the role and `turn_light` where it builds the step-cap and continuation messages. The worker does
    not know either: add one boolean, `format_by_rules`, to the existing turn frame in `supervisor.py`, set only on
-   default-role non-light turns; the worker's turn handler stores it for the turn and the relay loop selects the
-   notice variant from it, never from `profile_id`.
+   default-role non-light turns. The worker defaults it to false in its constructor; the turn handler sets it from
+   the frame (`frame.get`) before starting the turn and resets it on every turn, so a stale true cannot leak. The
+   relay loop selects the notice variant from it, never from `profile_id`.
 4. **Remove the override sentence** from `CONVERSATION_RULES` ("Format override: …") and replace it with "On the
-   first project question and whenever the configuration changes, start with `Understood:`." Criterion 2 stays.
+   first project question and whenever the configuration changes, start with `Understood:`." Criterion 2 stays and
+   is re-measured by its test.
 5. **P3 timeout is diagnosed, not graded away.** Run 2's P3 ended with `capture_failed` and
    `assistant_snapshot_persistence_failed:RuntimeError` after a `ReadTimeout` and a `jarvis_python` literal-scan
    `SyntaxError`. Before run 3, reproduce it on a data-root copy and name its cause. A defect outside the prompt
    (snapshot persistence, the literal scan) is fixed in its own PR before run 3; if it cannot be fixed, run 3 still
    runs and P3 is reported as failed with the cause, never as blocked or skipped. A timeout never counts as a P3 pass.
-6. **Run 3.** One more live run of criterion 3 at the new head, all checks including G1–G3, transcripts attached. A
-   failure is reported as failed, the PR stays draft, and any further change needs another spec amendment.
+6. **Run 3.** One more live run of criterion 3 at the new head, all checks including G1–G3; the head SHA and all
+   transcripts, including those of failed checks, are attached. A failure is reported as failed, the PR stays draft,
+   and neither a rerun nor any further change happens without another spec amendment.
 
 Tests added:
 - Golden strings taken from the #565 branch base for the system prompt and for the step-cap, stall, empty-stall and
@@ -303,7 +311,11 @@ Tests added:
   generic-question clause, and no "Format override".
 - `format_by_rules` is in the turn frame only on default-role non-light turns, and the worker relay loop's stall and
   empty-stall notices on such turns do not contain `ANSWER_FORMAT_TEXT`.
-- On a default-role turn an `Understood:` reply is not sent back for continuation; on other roles it still is.
+- `format_by_rules` is false or absent in the turn frame and in the supervisor attribute for `gregor`, `q`, `alfred`
+  and every light turn (parametrised), and the worker resets it between turns.
+- `missing_final_answer` with the flag on: an `Understood:` reply with `Questions:` is final; `Understood:` followed
+  only by an announcement is not. With the flag off, an `Understood:` reply is still unfinished.
+- The goldens include `CONTINUATION_REQUEST` and the full continuation prompt string, for the flag off and on.
 
 ## Required tests
 
