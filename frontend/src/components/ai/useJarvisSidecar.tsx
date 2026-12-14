@@ -48,6 +48,7 @@ import { SidecarChrome } from "../shell/ContextualSidecar";
 import { ContextMenu, MenuButton, useContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
 import JarvisMessageText from "./JarvisMessageText";
 import WorkspaceActionCards from "./WorkspaceActionCards";
+import { ResearchJobsControls } from "./ResearchJobsPanel";
 import { buildSurfaceRef, isToolCallShaped, relayFailureMessage, type ProcessSurface } from "./workspaceActionPresentation";
 import { modelDisplayName } from "./modelDisplayName";
 import { cloudFailureMessage, formatMoney, sortCreatedChronologically } from "./sidecarPresentation";
@@ -1313,6 +1314,8 @@ export function useJarvisSidecar(
         <SidecarChromeActions />
       </div>
     </header>
+
+    <ResearchJobsControls workspaceId={workspaceId} threadId={selectedThreadId} initialQuestion={prompt} />
 
     <ol className="jarvis-sidecar__transcript" aria-label="Jarvis conversation" aria-live="polite" ref={transcriptRef}>
       {!workspaceId ? <li className="jarvis-sidecar__welcome">Select a workspace to talk to Jarvis.</li>

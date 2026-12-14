@@ -39,6 +39,7 @@ from app.modules.local_ai.runtime.llama_cpp import get_llama_cpp_runtime_owner
 from app.modules.local_ai.runtime.routes import models_router as local_ai_models_router
 from app.modules.local_ai.runtime.routes import router as local_ai_runtime_router
 from app.modules.memory.literature_routes import router as literature_router
+from app.modules.memory.research_routes import router as research_jobs_router
 from app.modules.memory.routes import router as memory_router
 from app.modules.modeling.routes import router as modeling_router
 from app.modules.process_stack.draft_routes import router as process_draft_router
@@ -133,12 +134,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.runtime_startup_snapshot = startup_snapshot_unavailable()
         await lifecycle.startup()
         from app.modules.bluecad.cfd_pipe.case_runs import recover_interrupted as recover_cfd_runs
+        from app.modules.memory.research_jobs import recover_interrupted as recover_research_jobs
         from app.modules.process_stack.dynamic_jobs import recover_interrupted
         from app.modules.process_stack.solve_jobs import recover_interrupted as recover_process_solves
 
         await asyncio.to_thread(recover_interrupted)
         await asyncio.to_thread(recover_process_solves)
         await asyncio.to_thread(recover_cfd_runs)
+        await asyncio.to_thread(recover_research_jobs)
         await asyncio.to_thread(_warm_pbr_imports)
         from app.modules.local_ai.runtime.model_registry import start_configured_model
 
@@ -211,6 +214,7 @@ def create_app() -> FastAPI:
     app.include_router(modeling_router)
     app.include_router(memory_router)
     app.include_router(literature_router)
+    app.include_router(research_jobs_router)
     app.include_router(project_search_router)
     app.include_router(runner_router)
     app.include_router(studio_runtime_router)

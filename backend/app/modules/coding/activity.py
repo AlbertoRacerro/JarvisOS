@@ -37,6 +37,7 @@ ActivityKind = Literal[
     "worker",
     "job",
     "dynamic",
+    "research",
     "script",
     "generation",
     "ai_error",
@@ -338,10 +339,53 @@ def _ai_error_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[Acti
         links=[]) for index, record in enumerate(found)]
 
 
+def _research_rows(now: datetime, _registry: dict[str, RegistryRow]) -> list[ActivityRow]:
+    from app.modules.memory import research_jobs
+
+    rows: list[ActivityRow] = []
+    for rec in research_jobs.list_recent_for_activity(MAX_ROWS):
+        status = str(rec.get("status") or "")
+        started = rec.get("started_at") or rec.get("created_at")
+        ended = rec.get("ended_at")
+        if status not in {"queued", "running"} and not _recent(ended or started, now):
+            continue
+        if status in {"queued", "running"}:
+            state: State = "running"
+            state_word = "in coda" if status == "queued" else "in corso"
+            outcome: str | None = None
+        elif status == "completed":
+            state = "done"
+            state_word = "completata"
+            outcome = "rapporto pronto"
+        else:
+            state = "failed"
+            state_word = "interrotta" if status == "interrupted" else "non riuscita"
+            outcome = state_word
+        question = _visible(str(rec.get("question") or ""), "Ricerca in secondo piano")
+        rows.append(
+            ActivityRow(
+                key=f"research:{rec['job_id']}",
+                kind="research",
+                title=f"Ricerca: {question[:90]}",
+                runner="motore locale",
+                started_at=started if isinstance(started, str) else None,
+                ended_at=ended if isinstance(ended, str) else None,
+                state=state,
+                state_word=state_word,
+                progress=None,
+                step="raccolta fonti" if status == "running" else None,
+                outcome=outcome,
+                links=[],
+            )
+        )
+    return rows
+
+
 SOURCES: list[tuple[str, str, Callable[[datetime, dict[str, RegistryRow]], list[ActivityRow]]]] = [
     ("supervisor", "Supervisione", _supervisor_rows),
     ("jobs", "Lavori registrati", _job_rows),
     ("dynamic", "Simulazioni dinamiche", _dynamic_rows),
+    ("research", "Ricerche in secondo piano", _research_rows),
     ("scripts", "Esecuzioni di script", _script_rows),
     ("flows", "Generazioni locali", _flow_rows),
     ("ai_errors", "Chiamate AI non riuscite", _ai_error_rows),
