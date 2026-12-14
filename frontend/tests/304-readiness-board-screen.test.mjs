@@ -86,6 +86,7 @@ assert.equal(getReasonText("compare", "not_declared"), "Il caso non dichiara un 
 assert.equal(getReasonText("compare", "unit_mismatch"), "Le unità del risultato e del valore pubblicato non sono confrontabili");
 assert.equal(getReasonText("compare", "out_of_tolerance"), "Il risultato è fuori dalla tolleranza del caso");
 assert.equal(getReasonText("compare", "ambiguous_datum"), "La fonte ha più dati accettati per questa grandezza: tienine accettato uno solo");
+assert.equal(getReasonText("compare", "ambiguous_run"), "Più calcoli dinamici attuali riportano questa grandezza: tienine uno solo");
 assert.equal(getReasonText("compare", "missing_datum"), "Manca un dato pubblicato accettato, localizzato e con unità sulla fonte per:");
 assert.equal(getReasonText("compare", "missing_record"), "Nessun risultato utilizzabile riporta la grandezza confrontata:");
 assert.equal(getReasonText("facts", "missing_record"), "Mancano dati accettati e verificati per:");

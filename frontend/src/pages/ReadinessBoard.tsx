@@ -43,6 +43,7 @@ export const REASON_NOT_DECLARED = "Il caso non dichiara un valore pubblicato da
 export const REASON_UNIT_MISMATCH = "Le unità del risultato e del valore pubblicato non sono confrontabili";
 export const REASON_OUT_OF_TOLERANCE = "Il risultato è fuori dalla tolleranza del caso";
 export const REASON_MISSING_DATUM = "Manca un dato pubblicato accettato, localizzato e con unità sulla fonte per:";
+export const REASON_AMBIGUOUS_RUN = "Più calcoli dinamici attuali riportano questa grandezza: tienine uno solo";
 export const REASON_AMBIGUOUS_DATUM = "La fonte ha più dati accettati per questa grandezza: tienine accettato uno solo";
 
 export const MISSING_RECORD_SENTENCES: Record<StepId, string> = {
@@ -84,6 +85,7 @@ export function getReasonText(step: StepId, reason: string | null): string {
   if (reason === "out_of_tolerance") return REASON_OUT_OF_TOLERANCE;
   if (reason === "ambiguous_datum") return REASON_AMBIGUOUS_DATUM;
   if (reason === "missing_datum") return REASON_MISSING_DATUM;
+  if (reason === "ambiguous_run") return REASON_AMBIGUOUS_RUN;
   if (reason === "missing_record") {
     return MISSING_RECORD_SENTENCES[step] ?? "Elemento mancante per questo passaggio:";
   }
@@ -230,7 +232,8 @@ export default function ReadinessBoard({ navigate, onWorkspaceChange }: Props) {
       stepResult.reason === "out_of_tolerance" ||
       stepResult.reason === "unit_mismatch" ||
       stepResult.reason === "ambiguous_datum" ||
-      stepResult.reason === "missing_datum");
+      stepResult.reason === "missing_datum" ||
+      stepResult.reason === "ambiguous_run");
 
   const isOtherLinked =
     selectedStepId !== "compare" &&

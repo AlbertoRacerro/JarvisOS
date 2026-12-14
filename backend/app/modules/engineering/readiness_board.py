@@ -20,6 +20,7 @@ from app.core.database import get_database_path, open_sqlite_connection
 from app.core.packs import readiness_case_files
 from app.modules.engineering.bench_runs_view import bench_root, list_runs
 from app.modules.engineering.process_run_values import (
+    current_dynamic_run_values,
     has_usable_dynamic_run,
     has_usable_process_run,
     newest_dynamic_run_value,
@@ -44,6 +45,7 @@ REASON_UNIT_MISMATCH = "unit_mismatch"
 REASON_OUT_OF_TOLERANCE = "out_of_tolerance"
 REASON_AMBIGUOUS_DATUM = "ambiguous_datum"
 REASON_MISSING_DATUM = "missing_datum"
+REASON_AMBIGUOUS_RUN = "ambiguous_run"
 
 
 class ComparisonValue(BaseModel):
@@ -376,31 +378,63 @@ def _compare_step(compare: CaseCompare | None, workspace_id: str, runs: list[dic
     else:
         return StepResult(step="compare", status="red", reason=REASON_MISSING_RECORD, missing=[compare.quantity],
                           detail="No published value resolved for the comparison")
+    if compare.published == "literature":
+        selected = select_literature_run(workspace_id, compare.quantity)
+        if isinstance(selected, StepResult):
+            return selected
+        run_id, run_label, value, unit = selected
+        found: tuple[str, float, str, str | None] | None = (run_id, value, unit, run_label)
+    else:
+        found = _newest_run(workspace_id, compare.quantity, runs)
+    if found is None:
+        return StepResult(step="compare", status="red", reason=REASON_MISSING_RECORD, missing=[compare.quantity],
+                          detail=f"No usable bench run or converged process run with output '{compare.quantity}'")
+    return _compared(compare, found, published_entry_id, published_value, published_unit)
+
+
+def select_literature_run(workspace_id: str, quantity: str) -> tuple[str, str, float, str] | StepResult:
+    """The one current dynamic run carrying ``quantity`` for a literature-bound case, or a red step (spec 485).
+
+    Bench and steady runs are not taken: only a dynamic run has an owner rule that proves it current. Several
+    current runs from different drafts or scenarios are ambiguous; reruns of one draft and scenario count once.
+    """
+    values = current_dynamic_run_values(workspace_id, quantity)
+    if not values:
+        return StepResult(step="compare", status="red", reason=REASON_MISSING_RECORD, missing=[quantity],
+                          detail=f"No current dynamic run with output '{quantity}'")
+    if len(values) > 1:
+        return StepResult(step="compare", status="red", reason=REASON_AMBIGUOUS_RUN, missing=[quantity],
+                          detail=f"{len(values)} current dynamic runs carry '{quantity}'; keep one draft and scenario")
+    return values[0]
+
+
+def _newest_run(workspace_id: str, quantity: str,
+                runs: list[dict[str, Any]]) -> tuple[str, float, str, str | None] | None:
     root = bench_root(workspace_id)
     found: tuple[str, float, str, str | None] | None = None
     for run in runs:
         run_id = run.get("run_id")
         if run.get("verdict") not in ("usable", "usable_with_warnings") or not isinstance(run_id, str):
             continue
-        output = _run_output(root, run_id, compare.quantity)
+        output = _run_output(root, run_id, quantity)
         if output is not None:
             found = (run_id, *output, None)
             break
     if found is None:
-        process_value = newest_process_run_value(workspace_id, compare.quantity)
+        process_value = newest_process_run_value(workspace_id, quantity)
         if process_value is not None:
             proc_run_id, proc_run_label, value, unit = process_value
             found = (proc_run_id, value, unit, proc_run_label)
     if found is None:
-        # A literature-bound comparison only takes a dynamic run whose inputs are unchanged since it ran (spec 485).
-        dynamic_value = newest_dynamic_run_value(workspace_id, compare.quantity,
-                                                 current_only=compare.published == "literature")
+        dynamic_value = newest_dynamic_run_value(workspace_id, quantity)
         if dynamic_value is not None:
             dyn_run_id, dyn_run_label, value, unit = dynamic_value
             found = (dyn_run_id, value, unit, dyn_run_label)
-    if found is None:
-        return StepResult(step="compare", status="red", reason=REASON_MISSING_RECORD, missing=[compare.quantity],
-                          detail=f"No usable bench run or converged process run with output '{compare.quantity}'")
+    return found
+
+
+def _compared(compare: CaseCompare, found: tuple[str, float, str, str | None], published_entry_id: str | None,
+              published_value: float, published_unit: str) -> StepResult:
     run_id, value, unit, run_label = found
     converted = _convert(value, unit, published_unit)
     deviation = None if converted is None else abs(converted - published_value) / abs(published_value)

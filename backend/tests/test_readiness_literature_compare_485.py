@@ -1,52 +1,66 @@
-"""Spec 485 slice 1: the published comparison value comes from the accepted, located datum of the case source.
+"""Spec 485 criterion 5: a literature-bound comparison uses the accepted source datum and one current run.
 
 With `compare.published = "literature"` the case file names the quantity and a justified tolerance but no number.
-The board resolves exactly one accepted, checked datum on the case source, records its entry id, and stays red
-when the datum is missing, unlocated, ambiguous or zero. Cases that type the value keep their path.
+The board resolves exactly one accepted, checked datum on the case source and exactly one current dynamic run
+(bench and steady runs are never taken), and stays red when either is missing, ambiguous or stale. Recording a
+verdict re-resolves both on the server. Cases that type the value keep their path.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app.core.bootstrap import initialize_storage
+from app.core.paths import build_paths
+from app.main import create_app
+from app.modules.engineering import case_verdicts
 from app.modules.engineering.readiness_board import (
     REASON_AMBIGUOUS_DATUM,
+    REASON_AMBIGUOUS_RUN,
     REASON_MISSING_DATUM,
     REASON_MISSING_RECORD,
     REASON_OUT_OF_TOLERANCE,
     compute_readiness_board,
     load_case_definitions,
 )
+from app.modules.process_stack import draft
+from app.modules.process_stack.draft_models import AddStream
+from tests.test_case_dynamic_compare_441 import _process_draft, _record_dynamic_job
 from tests.test_readiness_board_303 import _create_backing_artifact, _create_datum, _create_source, _seed_workspace
 from tests.test_readiness_compare_305 import _create_bench_run
 
 SOURCE = "Literature Bound Study"
-PAPER = "Line 1: Header\nLine 2: density is 1000 kg/m^3\nLine 3: density is 1010 kg/m^3\nLine 4: zero is 0 kg/m^3\n"
+QTY = "volumetric_productivity"
+PAPER = "Line 1: Header\nLine 2: productivity 0.5 g/(L*d)\nLine 3: productivity 0.6 g/(L*d)\nLine 4: zero 0 g/(L*d)\n"
+MANIFEST = {"productivity": {"volumetric_kg_m3_day": 0.49}}
+LITERATURE_COMPARE = (f'quantity = "{QTY}"\npublished = "literature"\nrel_tol = 0.05\n'
+                      'rel_tol_reason = "paper reports one significant figure"')
 
 
-def _case_file(tmp_path: Path, compare: str) -> Path:
+def _case_file(tmp_path: Path, compare: str = LITERATURE_COMPARE) -> Path:
     path = tmp_path / "cases.toml"
     path.write_text(
-        f"""
-[[cases]]
-id = "lit-bound-1"
-title = "Literature bound case"
-workspace = "zephyr"
-source_title = "{SOURCE}"
-facts = ["density"]
-
-[cases.compare]
-{compare}
-""",
+        f'[[cases]]\nid = "lit-bound-1"\ntitle = "Literature bound case"\nworkspace = "zephyr"\n'
+        f'source_title = "{SOURCE}"\nfacts = ["{QTY}"]\n\n[cases.compare]\n{compare}\n',
         encoding="utf-8",
     )
     return path
 
 
-LITERATURE_COMPARE = 'quantity = "density"\npublished = "literature"\nrel_tol = 0.05\nrel_tol_reason = "paper reports two significant figures"'
+def _dynamic_run(ws_id: str, *, name: str = "Linea 1", scenario_id: str = "scenario-1",
+                 current: bool = True) -> tuple[dict, str]:
+    state = _process_draft(ws_id, name)
+    job_id = _record_dynamic_job(ws_id, state["draft_id"], scenario_id=scenario_id, manifest=MANIFEST)
+    if current:
+        path = build_paths().data_root / "process_dynamic" / ws_id / job_id / "job.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["identity"] = {"content_digest": draft.current_digest(ws_id, state["draft_id"])}
+        path.write_text(json.dumps(record), encoding="utf-8")
+    return state, f"dynamic:{state['draft_id']}:{job_id}"
 
 
 @pytest.fixture
@@ -54,7 +68,9 @@ def seeded(isolated_data_root: None) -> tuple[str, str]:
     initialize_storage(seed_default=True)
     ws_id = _seed_workspace("zephyr")
     source_id = _create_source(ws_id, SOURCE, _create_backing_artifact(ws_id, PAPER))
-    _create_bench_run(ws_id, "run-1", "fluid.props", "usable", outputs=[{"name": "density", "value": {"value": 998.0, "unit": "kg/m^3"}}])
+    # A usable bench run carrying the quantity: never taken for a literature-bound case.
+    _create_bench_run(ws_id, "bench-1", "any.card", "usable",
+                      outputs=[{"name": QTY, "value": {"value": 0.5, "unit": "g/(L*d)"}}])
     return ws_id, source_id
 
 
@@ -64,64 +80,102 @@ def _compare(tmp_path: Path, compare: str = LITERATURE_COMPARE):
     return board.cases[0].steps["compare"]
 
 
-def test_published_value_and_identity_come_from_the_accepted_datum(seeded, tmp_path: Path) -> None:
+def test_published_value_and_run_come_from_the_datum_and_the_current_run(seeded, tmp_path: Path) -> None:
     ws_id, source_id = seeded
-    entry_id = _create_datum(ws_id, source_id, "density", 1000.0, "kg/m^3", 2, 2)
+    entry_id = _create_datum(ws_id, source_id, QTY, 0.5, "g/(L*d)", 2, 2)
+    _, run_ref = _dynamic_run(ws_id)
     step = _compare(tmp_path)
-    assert step.status == "green"
-    assert step.comparison.published.value == 1000.0
-    assert step.comparison.published.unit == "kg/m^3"
+    assert step.status == "green", step
+    assert (step.comparison.published.value, step.comparison.published.unit) == (0.5, "g/(L*d)")
     assert step.comparison.published_entry_id == entry_id
-    assert step.comparison.rel_tol_reason == "paper reports two significant figures"
+    assert step.comparison.run_id == run_ref
+    assert step.comparison.rel_tol_reason == "paper reports one significant figure"
+
+
+def test_bench_run_alone_never_satisfies_a_literature_bound_case(seeded, tmp_path: Path) -> None:
+    ws_id, source_id = seeded
+    _create_datum(ws_id, source_id, QTY, 0.5, "g/(L*d)", 2, 2)
+    step = _compare(tmp_path)
+    assert step.status == "red" and step.reason == REASON_MISSING_RECORD and step.comparison is None
 
 
 def test_missing_unaccepted_or_unlocated_datum_keeps_compare_red(seeded, tmp_path: Path) -> None:
     ws_id, source_id = seeded
+    _dynamic_run(ws_id)
     assert _compare(tmp_path).reason == REASON_MISSING_DATUM
-    _create_datum(ws_id, source_id, "density", 1000.0, "kg/m^3", 2, 2, status="review")
+    _create_datum(ws_id, source_id, QTY, 0.5, "g/(L*d)", 2, 2, status="review")
     assert _compare(tmp_path).reason == REASON_MISSING_DATUM
     # Accepted, but the located line does not carry the number: check_datum rejects it.
-    _create_datum(ws_id, source_id, "density", 1000.0, "kg/m^3", 1, 1)
+    _create_datum(ws_id, source_id, QTY, 0.5, "g/(L*d)", 1, 1)
     step = _compare(tmp_path)
-    assert step.status == "red" and step.reason == REASON_MISSING_DATUM and step.comparison is None
+    assert step.reason == REASON_MISSING_DATUM and step.comparison is None
 
 
 def test_two_accepted_data_are_ambiguous(seeded, tmp_path: Path) -> None:
     ws_id, source_id = seeded
-    _create_datum(ws_id, source_id, "density", 1000.0, "kg/m^3", 2, 2)
-    _create_datum(ws_id, source_id, "density", 1010.0, "kg/m^3", 3, 3)
+    _dynamic_run(ws_id)
+    _create_datum(ws_id, source_id, QTY, 0.5, "g/(L*d)", 2, 2)
+    _create_datum(ws_id, source_id, QTY, 0.6, "g/(L*d)", 3, 3)
     step = _compare(tmp_path)
-    assert step.status == "red" and step.reason == REASON_AMBIGUOUS_DATUM and step.comparison is None
+    assert step.reason == REASON_AMBIGUOUS_DATUM and step.comparison is None
 
 
 def test_zero_datum_cannot_take_a_relative_tolerance(seeded, tmp_path: Path) -> None:
     ws_id, source_id = seeded
-    _create_datum(ws_id, source_id, "density", 0.0, "kg/m^3", 4, 4)
+    _dynamic_run(ws_id)
+    _create_datum(ws_id, source_id, QTY, 0.0, "g/(L*d)", 4, 4)
     step = _compare(tmp_path)
-    assert step.status == "red" and step.reason == REASON_MISSING_DATUM and step.comparison is None
+    assert step.reason == REASON_MISSING_DATUM and step.comparison is None
+
+
+def test_stale_unknown_and_ambiguous_runs_are_not_compared(seeded, tmp_path: Path) -> None:
+    ws_id, source_id = seeded
+    _create_datum(ws_id, source_id, QTY, 0.5, "g/(L*d)", 2, 2)
+    _dynamic_run(ws_id, current=False)  # no recorded draft digest: currency unknown
+    assert _compare(tmp_path).reason == REASON_MISSING_RECORD
+    state, _ = _dynamic_run(ws_id, name="Linea 2")
+    assert _compare(tmp_path).status == "green"
+    _dynamic_run(ws_id, name="Linea 3")
+    assert _compare(tmp_path).reason == REASON_AMBIGUOUS_RUN
+    draft.patch(ws_id, state["draft_id"], state["revision"], [AddStream(op="add_stream", id="x", tag="X", x=0, y=200)])
+    step = _compare(tmp_path)
+    assert step.status == "green" and "Linea 3" in (step.comparison.run_label or "")
+
+
+def test_rerun_of_the_same_draft_and_scenario_is_not_ambiguous(seeded, tmp_path: Path) -> None:
+    ws_id, source_id = seeded
+    _create_datum(ws_id, source_id, QTY, 0.5, "g/(L*d)", 2, 2)
+    state, _ = _dynamic_run(ws_id)
+    job_id = _record_dynamic_job(ws_id, state["draft_id"], manifest=MANIFEST, finished_at="2026-12-06T02:00:00Z")
+    path = build_paths().data_root / "process_dynamic" / ws_id / job_id / "job.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["identity"] = {"content_digest": draft.current_digest(ws_id, state["draft_id"])}
+    path.write_text(json.dumps(record), encoding="utf-8")
+    step = _compare(tmp_path)
+    assert step.status == "green" and step.comparison.run_id.endswith(job_id)
 
 
 def test_out_of_band_against_the_datum_is_red(seeded, tmp_path: Path) -> None:
     ws_id, source_id = seeded
-    _create_datum(ws_id, source_id, "density", 1000.0, "kg/m^3", 2, 2)
+    _dynamic_run(ws_id)
+    _create_datum(ws_id, source_id, QTY, 0.5, "g/(L*d)", 2, 2)
     step = _compare(tmp_path, LITERATURE_COMPARE.replace("0.05", "0.001"))
-    assert step.reason == REASON_OUT_OF_TOLERANCE
-    assert step.comparison.published_entry_id is not None
+    assert step.reason == REASON_OUT_OF_TOLERANCE and step.comparison.published_entry_id is not None
 
 
 def test_case_typed_value_keeps_its_path(seeded, tmp_path: Path) -> None:
-    step = _compare(tmp_path, 'quantity = "density"\nvalue = 1000.0\nunit = "kg/m^3"\nrel_tol = 0.05')
-    assert step.status == "green"
+    step = _compare(tmp_path, f'quantity = "{QTY}"\nvalue = 0.5\nunit = "g/(L*d)"\nrel_tol = 0.05')
+    assert step.status == "green" and step.comparison.run_id == "bench-1"
     assert step.comparison.published_entry_id is None
 
 
 @pytest.mark.parametrize(
     ("compare", "message"),
     [
-        (LITERATURE_COMPARE + "\nvalue = 1000.0", "come from the accepted datum"),
-        (LITERATURE_COMPARE + '\nunit = "kg/m^3"', "come from the accepted datum"),
-        ('quantity = "density"\npublished = "literature"\nrel_tol = 0.05', "rel_tol_reason"),
-        ('quantity = "density"\npublished = "paper"\nrel_tol = 0.05', "compare.published"),
+        (LITERATURE_COMPARE + "\nvalue = 0.5", "come from the accepted datum"),
+        (LITERATURE_COMPARE + '\nunit = "g/(L*d)"', "come from the accepted datum"),
+        (f'quantity = "{QTY}"\npublished = "literature"\nrel_tol = 0.05', "rel_tol_reason"),
+        (f'quantity = "{QTY}"\npublished = "paper"\nrel_tol = 0.05', "compare.published"),
     ],
 )
 def test_literature_mode_refuses_typed_numbers_and_unjustified_tolerance(tmp_path: Path, compare: str, message: str) -> None:
@@ -130,91 +184,53 @@ def test_literature_mode_refuses_typed_numbers_and_unjustified_tolerance(tmp_pat
     assert len(errors) == 1 and message in errors[0].message
 
 
-def _verdict_payload(**overrides) -> dict:
-    payload = {"case_id": "lit-bound-1", "run_id": "run-1", "quantity": "density", "published_value": 1000.0,
-               "published_unit": "kg/m^3", "rel_tol": 0.05}
+@pytest.fixture
+def verdict_client(seeded, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    case_file = _case_file(tmp_path)
+    monkeypatch.setattr(case_verdicts, "load_case_definitions", lambda: load_case_definitions((case_file,)))
+    with TestClient(create_app()) as client:
+        yield client, seeded, case_file
+
+
+def _payload(run_id: str, **overrides) -> dict:
+    payload = {"case_id": "lit-bound-1", "run_id": run_id, "quantity": QTY, "published_value": 0.5,
+               "published_unit": "g/(L*d)", "rel_tol": 0.05}
     payload.update(overrides)
     return payload
 
 
-@pytest.fixture
-def verdict_client(seeded, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from fastapi.testclient import TestClient
-
-    from app.main import create_app
-    from app.modules.engineering import case_verdicts
-
-    case_file = _case_file(tmp_path, LITERATURE_COMPARE)
-    monkeypatch.setattr(case_verdicts, "load_case_definitions", lambda: load_case_definitions((case_file,)))
-    with TestClient(create_app()) as client:
-        yield client, seeded
-
-
-def test_verdict_takes_the_published_value_only_from_the_accepted_datum(verdict_client) -> None:
-    client, (ws_id, source_id) = verdict_client
+def test_verdict_takes_the_datum_and_the_selected_run_only(verdict_client) -> None:
+    client, (ws_id, source_id), _ = verdict_client
     url = f"/workspaces/{ws_id}/engineering/case-verdicts"
-    missing = client.post(url, json=_verdict_payload())
+    state, run_ref = _dynamic_run(ws_id)
+    missing = client.post(url, json=_payload(run_ref))
     assert missing.status_code == 422 and missing.json()["detail"]["code"] == REASON_MISSING_DATUM
-    _create_datum(ws_id, source_id, "density", 1000.0, "kg/m^3", 2, 2)
-    for override in ({"published_value": 998.0}, {"published_unit": "g/cm^3"}, {"rel_tol": 0.5}):
-        refused = client.post(url, json=_verdict_payload(**override))
+    _create_datum(ws_id, source_id, QTY, 0.5, "g/(L*d)", 2, 2)
+    for override in ({"published_value": 0.49}, {"published_unit": "kg/(m^3*d)"}, {"rel_tol": 0.5}):
+        refused = client.post(url, json=_payload(run_ref, **override))
         assert refused.status_code == 409 and refused.json()["detail"]["code"] == "published_mismatch", override
-    recorded = client.post(url, json=_verdict_payload())
+    bench = client.post(url, json=_payload("bench-1"))
+    assert bench.status_code == 409 and bench.json()["detail"]["code"] == "run_not_selected"
+    # A value that survived a JSON round trip still matches.
+    recorded = client.post(url, json=_payload(run_ref, published_value=json.loads(json.dumps(0.5))))
     assert recorded.status_code in (200, 201), recorded.text
-    assert recorded.json()["published_value"] == 1000.0 and recorded.json()["verdict"] == "pass"
+    assert recorded.json()["published_value"] == 0.5 and recorded.json()["verdict"] == "pass"
+    draft.patch(ws_id, state["draft_id"], state["revision"], [AddStream(op="add_stream", id="x", tag="X", x=0, y=200)])
+    stale = client.post(url, json=_payload(run_ref))
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "run_not_selected"
 
 
-def test_verdict_on_an_ambiguous_datum_is_refused(verdict_client) -> None:
-    client, (ws_id, source_id) = verdict_client
-    _create_datum(ws_id, source_id, "density", 1000.0, "kg/m^3", 2, 2)
-    _create_datum(ws_id, source_id, "density", 1010.0, "kg/m^3", 3, 3)
-    res = client.post(f"/workspaces/{ws_id}/engineering/case-verdicts", json=_verdict_payload())
+def test_verdict_on_an_ambiguous_datum_or_invalid_case_is_refused(verdict_client, tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    client, (ws_id, source_id), _ = verdict_client
+    url = f"/workspaces/{ws_id}/engineering/case-verdicts"
+    _, run_ref = _dynamic_run(ws_id)
+    _create_datum(ws_id, source_id, QTY, 0.5, "g/(L*d)", 2, 2)
+    _create_datum(ws_id, source_id, QTY, 0.6, "g/(L*d)", 3, 3)
+    res = client.post(url, json=_payload(run_ref))
     assert res.status_code == 422 and res.json()["detail"]["code"] == REASON_AMBIGUOUS_DATUM
-
-
-def _identity(path: Path, content_digest: str) -> None:
-    import json
-
-    record = json.loads(path.read_text(encoding="utf-8"))
-    record["identity"] = {"content_digest": content_digest}
-    path.write_text(json.dumps(record), encoding="utf-8")
-
-
-def test_literature_bound_compare_skips_a_stale_dynamic_run(isolated_data_root: None, tmp_path: Path,
-                                                             monkeypatch: pytest.MonkeyPatch) -> None:
-    from fastapi.testclient import TestClient
-
-    from app.core.paths import build_paths
-    from app.main import create_app
-    from app.modules.engineering import case_verdicts
-    from app.modules.process_stack import draft
-    from app.modules.process_stack.draft_models import AddStream
-    from tests.test_case_dynamic_compare_441 import _process_draft, _record_dynamic_job
-
-    initialize_storage(seed_default=True)
-    ws_id = _seed_workspace("zephyr")
-    source_id = _create_source(ws_id, SOURCE, _create_backing_artifact(ws_id, "Line 1: productivity 0.5 g/(L*d)\n"))
-    _create_datum(ws_id, source_id, "volumetric_productivity", 0.5, "g/(L*d)", 1, 1)
-    compare = ('quantity = "volumetric_productivity"\npublished = "literature"\nrel_tol = 0.05\n'
-               'rel_tol_reason = "reported to one significant figure"')
-    case_file = _case_file(tmp_path, compare)
-    state = _process_draft(ws_id)
-    job_id = _record_dynamic_job(ws_id, state["draft_id"], manifest={"productivity": {"volumetric_kg_m3_day": 0.5}})
-    job_path = build_paths().data_root / "process_dynamic" / ws_id / job_id / "job.json"
-
-    # A run without a recorded draft digest cannot be shown current, so it is not compared.
-    assert compute_readiness_board((case_file,)).cases[0].steps["compare"].reason == REASON_MISSING_RECORD
-
-    _identity(job_path, draft.current_digest(ws_id, state["draft_id"]))
-    step = compute_readiness_board((case_file,)).cases[0].steps["compare"]
-    assert step.status == "green" and step.comparison.run_id == f"dynamic:{state['draft_id']}:{job_id}"
-
-    monkeypatch.setattr(case_verdicts, "load_case_definitions", lambda: load_case_definitions((case_file,)))
-    payload = {"case_id": "lit-bound-1", "run_id": step.comparison.run_id, "quantity": "volumetric_productivity",
-               "published_value": 0.5, "published_unit": "g/(L*d)", "rel_tol": 0.05}
-    draft.patch(ws_id, state["draft_id"], state["revision"],
-                [AddStream(op="add_stream", id="extra", tag="Extra", x=0, y=200)])
-    assert compute_readiness_board((case_file,)).cases[0].steps["compare"].reason == REASON_MISSING_RECORD
-    with TestClient(create_app()) as client:
-        res = client.post(f"/workspaces/{ws_id}/engineering/case-verdicts", json=payload)
-    assert res.status_code == 409 and res.json()["detail"]["code"] == "run_stale"
+    invalid = _case_file(tmp_path / "bad" if (tmp_path / "bad").mkdir() is None else tmp_path,
+                         LITERATURE_COMPARE.replace("rel_tol = 0.05", "rel_tol = 2.0"))
+    monkeypatch.setattr(case_verdicts, "load_case_definitions", lambda: load_case_definitions((invalid,)))
+    res = client.post(url, json=_payload(run_ref))
+    assert res.status_code == 422 and res.json()["detail"]["code"] == "case_invalid"
