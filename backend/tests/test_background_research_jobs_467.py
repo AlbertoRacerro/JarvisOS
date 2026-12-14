@@ -89,7 +89,7 @@ def test_title_only_public_source_is_omitted() -> None:
     assert all(record.retrieved_scope == "metadata_only" for record in records)
     assert all(record.evidence_basis == "metadata_only" for record in records)
     assert "public:missing_source" in errors
-    assert any("without DOI or URL" in limit for limit in limits)
+    assert any("without DOI, URL or verified provider ID" in limit for limit in limits)
 
 
 def test_public_abstract_without_source_is_not_citeable() -> None:
@@ -106,8 +106,8 @@ def test_public_abstract_without_source_is_not_citeable() -> None:
     assert records[0].source_id == "doi:10.1000/traceable"
     assert records[0].excerpt == "Traceable abstract claim."
     assert records[0].evidence_basis == "abstract_only"
-    assert errors["public:missing_source"] == "1 paper result(s) omitted without DOI or URL"
-    assert any("without DOI or URL" in limit for limit in limits)
+    assert errors["public:missing_source"] == "1 paper result(s) omitted without DOI, URL or verified provider ID"
+    assert any("without DOI, URL or verified provider ID" in limit for limit in limits)
     assert "Untraceable" not in str((records, errors, limits))
 
 

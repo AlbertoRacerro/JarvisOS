@@ -67,6 +67,11 @@ _MAX_OUTSTANDING = 6
 _MAX_PUBLIC_PAPERS = 5
 _MAX_PDF_READS = 2
 _MAX_EXCERPT_CHARS = 900
+_PUBLIC_SOURCE_ID_RE = re.compile(
+    r"(?:europe_pmc:(?:MED|PMC):(?:PMC)?[0-9]+|openalex:W[0-9]+|semantic_scholar:[0-9a-f]{40}"
+    r"|https://(?:dx\.)?doi\.org/10\.[^\s/?#]+/[^\s?#]+)"
+)
+_LEGACY_POSITION_ID_RE = re.compile(r"paper:[0-9]+")
 
 _lock = threading.RLock()
 _executor = ThreadPoolExecutor(max_workers=_MAX_WORKERS, thread_name_prefix="jarvis-research")
@@ -351,8 +356,18 @@ def _to_detail(rec: dict[str, Any]) -> ResearchJobDetail:
     brief = ResearchBrief.model_validate(raw_brief) if isinstance(raw_brief, dict) else None
     # Older durable jobs used inflated labels and saved model prose. Rebuild the
     # presentation from retrieved evidence without changing the saved record.
+    legacy_untraceable = 0
     for item in evidence:
         _correct_legacy_basis(item)
+        if item.retrieval_method == "public_paper_search":
+            if not item.truncated and item.excerpt and len(item.excerpt) == 503 and item.excerpt.endswith("..."):
+                item.truncated = True
+            if _LEGACY_POSITION_ID_RE.fullmatch(item.source_id) and not item.url:
+                item.retrieved_scope = "metadata_only"
+                item.evidence_basis = "metadata_only"
+                item.excerpt = None
+                item.error = "Legacy public result has no traceable source reference."
+                legacy_untraceable += 1
     if brief:
         by_id = {item.evidence_id: item for item in evidence}
         for section in brief.sections:
@@ -371,6 +386,13 @@ def _to_detail(rec: dict[str, Any]) -> ResearchJobDetail:
     source_errors = {str(k): str(v) for k, v in raw_errors.items()} if isinstance(raw_errors, dict) else {}
     raw_limits = rec.get("coverage_limits")
     coverage_limits = [str(item) for item in raw_limits] if isinstance(raw_limits, list) else []
+    if legacy_untraceable:
+        message = f"{legacy_untraceable} legacy public result(s) have no traceable source reference"
+        source_errors["public:legacy_missing_source"] = message
+        coverage_limits.append(f"Ricerca pubblica: {message}.")
+        if brief:
+            brief.source_errors["public:legacy_missing_source"] = message
+            brief.coverage_limits.append(f"Ricerca pubblica: {message}.")
     return ResearchJobDetail(
         **base.model_dump(),
         evidence_records=evidence,
@@ -534,14 +556,21 @@ def _gather_evidence(
             title = _scrub(paper.get("title") or "Untitled paper", limit=200)
             doi = sanitize_text(str(paper.get("doi") or "").strip())
             url = sanitize_text(str(paper.get("oa_pdf_url") or paper.get("url") or "").strip()) or None
-            if not doi and not url:
+            provider_id = paper.get("source_id")
+            source_id_from_provider = (
+                provider_id if isinstance(provider_id, str) and _PUBLIC_SOURCE_ID_RE.fullmatch(provider_id)
+                and sanitize_text(provider_id) == provider_id else None
+            )
+            if not doi and not url and not source_id_from_provider:
                 untraceable_count += 1
                 continue
             if doi:
                 source_id = f"doi:{doi}"
-            else:
-                assert url is not None
+            elif url:
                 source_id = url
+            else:
+                assert source_id_from_provider is not None
+                source_id = source_id_from_provider
             abstract = _scrub(paper.get("abstract") or "", limit=_MAX_EXCERPT_CHARS)
             company_name = _scrub(paper.get("company_name"), limit=120) if paper.get("company_name") else None
 
@@ -549,7 +578,9 @@ def _gather_evidence(
             method = "public_paper_search"
             paper_locator: str | None = None
             excerpt = abstract or None
-            truncated = False
+            truncated = bool(abstract) and (
+                bool(paper.get("abstract_truncated")) or len(str(paper.get("abstract") or "")) > _MAX_EXCERPT_CHARS
+            )
             item_error: str | None = None
 
             if not company_name and doi and validate_doi(doi) and paper.get("oa_pdf_url") and pdf_attempts < _MAX_PDF_READS:
@@ -614,7 +645,7 @@ def _gather_evidence(
             )
 
         if untraceable_count:
-            message = f"{untraceable_count} paper result(s) omitted without DOI or URL"
+            message = f"{untraceable_count} paper result(s) omitted without DOI, URL or verified provider ID"
             source_errors["public:missing_source"] = message
             coverage_limits.append(f"Ricerca pubblica: {message}.")
 
