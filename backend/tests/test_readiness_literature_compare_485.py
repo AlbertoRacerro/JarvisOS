@@ -234,3 +234,32 @@ def test_verdict_on_an_ambiguous_datum_or_invalid_case_is_refused(verdict_client
     monkeypatch.setattr(case_verdicts, "load_case_definitions", lambda: load_case_definitions((invalid,)))
     res = client.post(url, json=_payload(run_ref))
     assert res.status_code == 422 and res.json()["detail"]["code"] == "case_invalid"
+
+
+def test_current_dynamic_run_wins_over_a_bench_run_and_units_convert(seeded, tmp_path: Path) -> None:
+    ws_id, source_id = seeded
+    _create_datum(ws_id, source_id, QTY, 0.5, "g/(L*d)", 2, 2)
+    _, run_ref = _dynamic_run(ws_id)
+    step = _compare(tmp_path)
+    assert step.comparison.run_id == run_ref
+    # The run reports kg/(m^3*d); the deviation is taken in the datum's unit.
+    assert step.comparison.computed_in_published_unit == pytest.approx(0.49)
+    assert step.comparison.deviation == pytest.approx(0.02)
+
+
+def test_duplicate_case_ids_are_board_errors(tmp_path: Path) -> None:
+    path = _case_file(tmp_path)
+    path.write_text(path.read_text(encoding="utf-8") * 2, encoding="utf-8")
+    definitions, errors = load_case_definitions((path,))
+    assert [d.id for d in definitions] == ["lit-bound-1"]
+    assert any("duplicate case id" in e.message for e in errors)
+
+
+def test_case_typed_verdict_keeps_its_path(seeded, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws_id, _ = seeded
+    case_file = _case_file(tmp_path, f'quantity = "{QTY}"\nvalue = 0.5\nunit = "g/(L*d)"\nrel_tol = 0.05')
+    monkeypatch.setattr(case_verdicts, "load_case_definitions", lambda: load_case_definitions((case_file,)))
+    with TestClient(create_app()) as client:
+        res = client.post(f"/workspaces/{ws_id}/engineering/case-verdicts", json=_payload("bench-1", published_value=0.51))
+    assert res.status_code in (200, 201), res.text
+    assert res.json()["published_value"] == 0.51

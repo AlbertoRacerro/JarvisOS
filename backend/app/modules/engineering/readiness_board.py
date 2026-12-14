@@ -252,7 +252,9 @@ def load_case_definitions(case_files: tuple[Path, ...] | None = None) -> tuple[l
             if err:
                 cid = raw.get("id") if isinstance(raw, dict) else None
                 errors.append(BoardError(case_id=str(cid) if cid is not None else None, message=err))
-            if case_def is not None:
+            if case_def is not None and any(existing.id == case_def.id for existing in definitions):
+                errors.append(BoardError(case_id=case_def.id, message=f"case '{case_def.id}': duplicate case id"))
+            elif case_def is not None:
                 definitions.append(case_def)
     if len(definitions) > MAX_CASES:
         errors.append(BoardError(message=f"Total cases ({len(definitions)}) exceeds maximum of {MAX_CASES}"))
