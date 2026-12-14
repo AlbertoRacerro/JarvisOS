@@ -188,8 +188,7 @@ def test_legacy_untraceable_candidate_removed_without_rewriting_history() -> Non
     detail = research_jobs._to_detail(saved)
     assert detail.brief is not None
     assert detail.brief.sections[0].items == []
-    assert detail.evidence_records[0].excerpt is None
-    assert detail.evidence_records[0].error
+    assert detail.evidence_records == []
     assert "public:legacy_missing_source" in detail.source_errors
     assert detail.coverage_limits
     assert saved == original

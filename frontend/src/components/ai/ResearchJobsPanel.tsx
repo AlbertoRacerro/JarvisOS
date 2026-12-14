@@ -5,6 +5,7 @@ import {
   listResearchJobs,
   submitResearchJob,
   type ResearchEvidenceBasis,
+  type ResearchRetrievedScope,
   type ResearchJobDetail,
   type ResearchJobListResponse,
   type ResearchJobStatus,
@@ -22,6 +23,15 @@ export function evidenceBasisLabel(basis: ResearchEvidenceBasis): string {
   if (basis === "stored_claim") return "Affermazione archiviata";
   if (basis === "metadata_only") return "Solo metadati";
   return "Solo abstract";
+}
+
+export function retrievedScopeLabel(scope: ResearchRetrievedScope): string {
+  if (scope === "full_text") return "testo completo";
+  if (scope === "page") return "pagina letta";
+  if (scope === "metadata_abstract") return "abstract";
+  if (scope === "stored_claim") return "affermazione archiviata";
+  if (scope === "metadata_only") return "metadati";
+  return scope;
 }
 
 export function researchStatusLabel(status: ResearchJobStatus): string {
@@ -247,6 +257,7 @@ export function ResearchJobsControls({
                                 {item.locator ? ` · ${item.locator}` : ""}
                                 {" · "}
                                 <span className="jarvis-research__basis">{evidenceBasisLabel(item.evidence_basis)}</span>
+                                {" · "}recuperato: {retrievedScopeLabel(item.retrieved_scope)}
                                 {" · "}metodo: {item.retrieval_method}
                                 {item.company_name ? ` · azienda: ${item.company_name}` : ""}
                                 {item.truncated ? " · testo troncato" : ""}

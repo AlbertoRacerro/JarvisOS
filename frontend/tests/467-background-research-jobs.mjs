@@ -27,6 +27,11 @@ assert.match(panelSrc, /Solo metadati/);
 assert.match(panelSrc, /da verificare/);
 assert.match(panelSrc, /item\.uncertainty/);
 assert.match(panelSrc, /Pagine PDF lette/);
+assert.match(panelSrc, /export function retrievedScopeLabel\(scope: ResearchRetrievedScope\)/);
+for (const scope of ["full_text", "page", "metadata_abstract", "stored_claim", "metadata_only"]) {
+  assert.match(panelSrc, new RegExp(`scope === "${scope}"`));
+}
+assert.match(panelSrc, /recuperato: \{retrievedScopeLabel\(item\.retrieved_scope\)\}/);
 assert.match(apiSrc, /"partial_text"/);
 assert.match(panelSrc, /Object\.entries\(selectedJob\.source_errors\)/);
 assert.match(panelSrc, /Limite di copertura: \{lim\}/);

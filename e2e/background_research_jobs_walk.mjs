@@ -183,6 +183,8 @@ try {
   const detailText = await detail.textContent();
   assert(detailText.includes("Stato dell'arte"), "missing state_of_the_art section");
   assert(detailText.includes("Testo completo"), "missing full_text evidence basis badge");
+  assert(detailText.includes("recuperato: testo completo"), "missing retrieved scope on candidate");
+  assert(detailText.includes("metodo: paper_pdf_read"), "missing retrieval method on candidate");
   assert(detailText.includes("da verificare"), "candidate section was presented as supported");
   assert(detailText.includes("workspace_literature: index unavailable"), "missing workspace source failure");
   assert(detailText.includes("Limite di copertura: Letteratura del workspace non disponibile"), "missing coverage limit");

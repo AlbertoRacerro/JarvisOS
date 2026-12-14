@@ -72,7 +72,6 @@ _PUBLIC_SOURCE_ID_RE = re.compile(
     r"(?:europe_pmc:(?:MED|PMC):(?:PMC)?[0-9]+|openalex:W[0-9]+|semantic_scholar:[0-9a-f]{40}"
     r"|https://(?:dx\.)?doi\.org/10\.[^\s/?#]+/[^\s?#]+)"
 )
-_LEGACY_POSITION_ID_RE = re.compile(r"paper:[0-9]+")
 
 _lock = threading.RLock()
 _executor = ThreadPoolExecutor(max_workers=_MAX_WORKERS, thread_name_prefix="jarvis-research")
@@ -235,10 +234,12 @@ def _valid_source_url(value: Any) -> str | None:
     url = value.strip()
     try:
         parsed = urlsplit(url)
+        port = parsed.port
     except ValueError:
         return None
     if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username
-            or parsed.password or any(char.isspace() for char in url) or sanitize_text(url) != url):
+            or parsed.password or parsed.netloc.endswith(":") or port == 0
+            or any(char.isspace() for char in url) or sanitize_text(url) != url):
         return None
     if parsed.hostname.lower() in {"doi.org", "dx.doi.org"} and not _canonical_doi(parsed.path.lstrip("/")):
         return None
@@ -389,21 +390,33 @@ def _to_detail(rec: dict[str, Any]) -> ResearchJobDetail:
     # Older durable jobs used inflated labels and saved model prose. Rebuild the
     # presentation from retrieved evidence without changing the saved record.
     legacy_untraceable = 0
+    traceable_evidence: list[EvidenceRecord] = []
     for item in evidence:
         _correct_legacy_basis(item)
         # Older jobs saved bounded excerpts without recording the bound. At the
         # boundary, the original length cannot be recovered, so mark it partial.
         if item.excerpt and len(item.excerpt) >= _MAX_EXCERPT_CHARS:
             item.truncated = True
-        if item.retrieval_method == "public_paper_search":
+        if item.retrieval_method in {"public_paper_search", "paper_pdf_read"}:
             if not item.truncated and item.excerpt and len(item.excerpt) == 503 and item.excerpt.endswith("..."):
                 item.truncated = True
-            if _LEGACY_POSITION_ID_RE.fullmatch(item.source_id) and not item.url:
-                item.retrieved_scope = "metadata_only"
-                item.evidence_basis = "metadata_only"
-                item.excerpt = None
-                item.error = "Legacy public result has no traceable source reference."
+            doi = _canonical_doi(item.source_id) if item.source_id.lower().startswith("doi:") else None
+            url = _valid_source_url(item.url)
+            source_url = _valid_source_url(item.source_id)
+            provider_id = (
+                item.source_id if _PUBLIC_SOURCE_ID_RE.fullmatch(item.source_id)
+                and sanitize_text(item.source_id) == item.source_id
+                and (not item.source_id.startswith("https://") or source_url) else None
+            )
+            if not doi and not url and not source_url and not provider_id:
                 legacy_untraceable += 1
+                continue
+            item.url = url
+            if not doi and not source_url and not provider_id:
+                assert url is not None
+                item.source_id = url
+        traceable_evidence.append(item)
+    evidence = traceable_evidence
     if brief:
         by_id = {item.evidence_id: item for item in evidence}
         for section in brief.sections:

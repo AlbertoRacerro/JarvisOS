@@ -111,6 +111,25 @@ def test_public_abstract_without_source_is_not_citeable() -> None:
     assert "Untraceable" not in str((records, errors, limits))
 
 
+@pytest.mark.parametrize("url", [
+    "https://example.org:bad/paper",
+    "https://example.org:65536/paper",
+    "https://example.org:0/paper",
+    "https://example.org:/paper",
+])
+def test_public_source_url_rejects_unusable_ports(url: str) -> None:
+    assert research_jobs._valid_source_url(url) is None
+    records, errors, _ = research_jobs._gather_evidence(
+        "workspace", "pilot", thread_id=None, include_public_search=True,
+        literature_searcher=lambda _ws, _q: [],
+        paper_searcher=lambda _q, **_kw: {"papers": [{
+            "title": "Invalid port", "url": url, "abstract": "A claim.",
+        }]},
+    )
+    assert records == []
+    assert "public:missing_source" in errors
+
+
 def test_retrieved_secrets_do_not_reach_prompt_result_or_log(caplog: pytest.LogCaptureFixture) -> None:
     ws = _workspace("Secret Research")
     secret = "sk-" + "A" * 24
@@ -525,6 +544,66 @@ def test_persisted_legacy_brief_is_not_presented_as_supported_abstract() -> None
     assert shown.items[0].uncertainty
 
 
+@pytest.mark.parametrize(("url", "expected_ref"), [
+    (None, None),
+    ("https://example.org/pilot", "https://example.org/pilot"),
+])
+def test_saved_public_invalid_doi_uses_only_traceable_locator(
+    url: str | None, expected_ref: str | None,
+) -> None:
+    ws = _workspace("Saved Public Locator")
+    job_id = "res-saved-public"
+    evidence = {
+        "evidence_id": "ev-1", "source_id": "doi:not-a-doi", "title": "Pilot",
+        "url": url, "retrieved_scope": "metadata_abstract",
+        "retrieval_method": "public_paper_search", "evidence_basis": "abstract_only",
+        "excerpt": "A pilot claim.",
+    }
+    saved_item = {
+        "statement": "Unsupported claim", "evidence_id": "ev-1", "source_title": "Pilot",
+        "source_ref": "doi:not-a-doi", "retrieved_scope": "metadata_abstract",
+        "retrieval_method": "public_paper_search", "evidence_basis": "abstract_only",
+    }
+    record = {
+        "job_id": job_id, "workspace_id": ws, "question": "pilot", "status": "completed",
+        "evidence_records": [evidence], "brief": {"sections": [{
+            "key": "energy", "title": "Energia", "status": "supported",
+            "summary": "Saved summary", "items": [saved_item],
+        }]},
+    }
+    path = research_jobs._job_path(ws, job_id)
+    research_jobs._atomic_write_json(path, record)
+
+    detail = research_jobs.get_job(ws, job_id)
+    items = detail.brief.sections[0].items
+    if expected_ref is None:
+        assert detail.evidence_records == []
+        assert items == []
+        assert "public:legacy_missing_source" in detail.source_errors
+        assert any("no traceable source reference" in limit for limit in detail.coverage_limits)
+    else:
+        assert len(detail.evidence_records) == 1
+        assert detail.evidence_records[0].source_id == expected_ref
+        assert items[0].source_ref == expected_ref
+        assert "public:legacy_missing_source" not in detail.source_errors
+    assert detail.brief.sections[0].status == "unavailable"
+    assert research_jobs._read_json(path) == record
+
+
+def test_saved_public_provider_id_remains_traceable() -> None:
+    evidence = research_jobs.EvidenceRecord(
+        evidence_id="ev-1", source_id="openalex:W12345", title="Pilot",
+        url=None, retrieved_scope="metadata_abstract", retrieval_method="public_paper_search",
+        evidence_basis="abstract_only", excerpt="A pilot claim.",
+    )
+    detail = research_jobs._to_detail({
+        "job_id": "res-provider", "workspace_id": "workspace", "question": "pilot",
+        "status": "completed", "evidence_records": [evidence.model_dump()],
+    })
+    assert detail.evidence_records[0].source_id == "openalex:W12345"
+    assert detail.source_errors == {}
+
+
 @pytest.mark.parametrize(("method", "scope", "old_basis", "expected_scope", "expected_basis"), [
     ("workspace_literature_entry", "full_text", "full_text", "stored_claim", "stored_claim"),
     ("workspace_literature_entry", "page", "company_claim", "stored_claim", "stored_claim"),
@@ -538,8 +617,9 @@ def test_legacy_read_uses_evidence_excerpt_and_method_not_saved_brief(
     ws = _workspace("Legacy Research")
     job_id = "res-legacy"
     excerpt = "The pilot measured 2 kWh per kg."
+    source_id = "doi:10.1000/pilot" if method == "public_paper_search" else "literature_source:1"
     evidence = {
-        "evidence_id": "ev-1", "source_id": "literature_source:1", "title": "Pilot source",
+        "evidence_id": "ev-1", "source_id": source_id, "title": "Pilot source",
         "url": None, "locator": "p. 4", "retrieved_scope": scope,
         "retrieval_method": method, "evidence_basis": old_basis,
         "company_name": "Example Vendor", "excerpt": excerpt, "truncated": True,
@@ -566,7 +646,7 @@ def test_legacy_read_uses_evidence_excerpt_and_method_not_saved_brief(
     assert (source.retrieved_scope, source.evidence_basis) == (expected_scope, expected_basis)
     assert item.statement == excerpt
     assert (item.retrieved_scope, item.evidence_basis) == (expected_scope, expected_basis)
-    assert (item.source_title, item.source_ref, item.locator) == ("Pilot source", "literature_source:1", "p. 4")
+    assert (item.source_title, item.source_ref, item.locator) == ("Pilot source", source_id, "p. 4")
     assert item.company_name == "Example Vendor" and item.truncated is True
     assert detail.brief.sections[0].status == "unavailable"
     assert "99" not in json.dumps(detail.brief.model_dump())
