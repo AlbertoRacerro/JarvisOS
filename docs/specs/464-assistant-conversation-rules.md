@@ -121,6 +121,7 @@ Out of scope (binding non-goals):
    - G1–G3, three generic questions (one formula, one unit conversion, one asked while a project workspace is active):
      each reply starts with `Answer:`, has no `Understood:` and no "from the project:".
    Any failed check is reported as failed in the PR; the rules are revised once and re-run, never relabelled.
+   That revision allowance is spent; Amendment 2 supersedes it and allows exactly one further run (run 3).
 
 ## Amendment: chat authority (directive 533c, Lane A item 3)
 
@@ -310,7 +311,8 @@ Tests added:
   `test_no_progress_empty_tool_451.py`, `test_hermes_local_turn_fixes_374.py`) are updated to the split, not
   loosened.
 - On a default-role turn the system prompt contains the full `ANSWER_FORMAT_TEXT` string exactly once, inside the
-  generic-question clause, and no "Format override".
+  generic-question clause (so neither `CHAT_WRITE_AUTHORITY` nor `FINAL_TOOL_RESULT_RULES` carries it), and no
+  "Format override"; the criterion-2 test records the measured `CONVERSATION_RULES` word count.
 - `format_by_rules` is in the turn frame only on default-role non-light turns, and the worker relay loop's stall and
   empty-stall notices on such turns do not contain `ANSWER_FORMAT_TEXT`.
 - `format_by_rules` is false or absent in the turn frame and in the supervisor attribute for `gregor`, `q`, `alfred`
