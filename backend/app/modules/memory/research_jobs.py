@@ -20,6 +20,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -213,6 +214,37 @@ def _scrub(value: Any, limit: int = 400) -> str:
     return clean if len(clean) <= limit else clean[: limit - 1] + "…"
 
 
+def _scrub_with_truncation(value: Any, limit: int) -> tuple[str, bool]:
+    # Compare against the same sanitized text, before the display bound is applied.
+    clean = _scrub(value, limit=1_000_000)
+    return _scrub(clean, limit=limit), len(clean) > limit
+
+
+def _canonical_doi(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    doi = value.strip()
+    doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi, flags=re.IGNORECASE)
+    doi = re.sub(r"^doi:", "", doi, flags=re.IGNORECASE).strip()
+    return doi if sanitize_text(doi) == doi and validate_doi(doi) else None
+
+
+def _valid_source_url(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    url = value.strip()
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username
+            or parsed.password or any(char.isspace() for char in url) or sanitize_text(url) != url):
+        return None
+    if parsed.hostname.lower() in {"doi.org", "dx.doi.org"} and not _canonical_doi(parsed.path.lstrip("/")):
+        return None
+    return url
+
+
 def _validate_question(question: str) -> str:
     cleaned = question.strip()
     if len(cleaned) < 3 or len(cleaned) > _MAX_QUESTION_CHARS:
@@ -359,6 +391,10 @@ def _to_detail(rec: dict[str, Any]) -> ResearchJobDetail:
     legacy_untraceable = 0
     for item in evidence:
         _correct_legacy_basis(item)
+        # Older jobs saved bounded excerpts without recording the bound. At the
+        # boundary, the original length cannot be recovered, so mark it partial.
+        if item.excerpt and len(item.excerpt) >= _MAX_EXCERPT_CHARS:
+            item.truncated = True
         if item.retrieval_method == "public_paper_search":
             if not item.truncated and item.excerpt and len(item.excerpt) == 503 and item.excerpt.endswith("..."):
                 item.truncated = True
@@ -426,8 +462,9 @@ def _correct_legacy_basis(item: EvidenceRecord) -> None:
 
 
 def _brief_item_from_record(rec: EvidenceRecord, uncertainty: str) -> BriefItem:
+    statement, display_truncated = _scrub_with_truncation(rec.excerpt, 360)
     return BriefItem(
-        statement=_scrub(rec.excerpt, limit=360),
+        statement=statement,
         evidence_id=rec.evidence_id,
         source_title=rec.title,
         source_ref=rec.url or rec.source_id,
@@ -436,7 +473,7 @@ def _brief_item_from_record(rec: EvidenceRecord, uncertainty: str) -> BriefItem:
         retrieval_method=rec.retrieval_method,
         evidence_basis=rec.evidence_basis,
         company_name=rec.company_name,
-        truncated=rec.truncated,
+        truncated=rec.truncated or display_truncated,
         uncertainty=uncertainty,
     )
 
@@ -481,7 +518,9 @@ def _gather_evidence(
                 str(getattr(first, "locator_start", "") or ""),
             ]
             locator = _scrub(" ".join(p for p in locator_parts if p).strip()) or None
-            statement = _scrub(getattr(first, "statement", "") or getattr(first, "context_text", ""), limit=_MAX_EXCERPT_CHARS)
+            statement, statement_truncated = _scrub_with_truncation(
+                getattr(first, "statement", "") or getattr(first, "context_text", ""), _MAX_EXCERPT_CHARS,
+            )
             method = "workspace_literature_entry"
             scope: RetrievedScope = "stored_claim"
             records.append(
@@ -500,7 +539,7 @@ def _gather_evidence(
                     ),
                     company_name=company_name,
                     excerpt=statement or None,
-                    truncated=False,
+                    truncated=statement_truncated,
                 )
             )
         else:
@@ -554,12 +593,13 @@ def _gather_evidence(
             if not isinstance(paper, dict):
                 continue
             title = _scrub(paper.get("title") or "Untitled paper", limit=200)
-            doi = sanitize_text(str(paper.get("doi") or "").strip())
-            url = sanitize_text(str(paper.get("oa_pdf_url") or paper.get("url") or "").strip()) or None
+            doi = _canonical_doi(paper.get("doi"))
+            url = _valid_source_url(paper.get("oa_pdf_url")) or _valid_source_url(paper.get("url"))
             provider_id = paper.get("source_id")
             source_id_from_provider = (
                 provider_id if isinstance(provider_id, str) and _PUBLIC_SOURCE_ID_RE.fullmatch(provider_id)
-                and sanitize_text(provider_id) == provider_id else None
+                and sanitize_text(provider_id) == provider_id
+                and (not provider_id.startswith("https://") or _valid_source_url(provider_id)) else None
             )
             if not doi and not url and not source_id_from_provider:
                 untraceable_count += 1
@@ -583,7 +623,7 @@ def _gather_evidence(
             )
             item_error: str | None = None
 
-            if not company_name and doi and validate_doi(doi) and paper.get("oa_pdf_url") and pdf_attempts < _MAX_PDF_READS:
+            if not company_name and doi and paper.get("oa_pdf_url") and pdf_attempts < _MAX_PDF_READS:
                 pdf_attempts += 1
                 try:
                     pdf_res = read_pdf(doi, pages="1-8")
@@ -699,7 +739,7 @@ def _build_brief(
                 continue  # Never accept uncited or invented evidence IDs
             # The model may choose a section, but source identity cannot validate its prose.
             # Display only text actually retrieved from the cited record.
-            statement = _scrub(rec.excerpt, limit=360)
+            statement, display_truncated = _scrub_with_truncation(rec.excerpt, 360)
             if not statement:
                 continue
             uncertainty = "Candidato selezionato dal modello; pertinenza e affermazione da verificare sulla fonte."
@@ -714,7 +754,7 @@ def _build_brief(
                     retrieval_method=rec.retrieval_method,
                     evidence_basis=rec.evidence_basis,
                     company_name=rec.company_name,
-                    truncated=rec.truncated,
+                    truncated=rec.truncated or display_truncated,
                     uncertainty=uncertainty,
                 )
             )
@@ -723,7 +763,7 @@ def _build_brief(
         # and retrieved excerpts exist: show candidates with their actual retrieval labels.
         if not items and key == "state_of_the_art":
             for rec in (rec for rec in evidence_records if rec.excerpt):
-                stmt = _scrub(rec.excerpt, limit=320)
+                stmt, display_truncated = _scrub_with_truncation(rec.excerpt, 320)
                 if not stmt:
                     continue
                 items.append(
@@ -737,7 +777,7 @@ def _build_brief(
                         retrieval_method=rec.retrieval_method,
                         evidence_basis=rec.evidence_basis,
                         company_name=rec.company_name,
-                        truncated=rec.truncated,
+                        truncated=rec.truncated or display_truncated,
                         uncertainty="Candidato dalla fonte recuperata; pertinenza e affermazione da verificare.",
                     )
                 )
