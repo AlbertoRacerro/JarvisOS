@@ -196,14 +196,11 @@ def _ledger(repo: Path) -> list[dict[str, Any]]:
 
 def parse_open_questions(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Extract unsettled structured maintainer questions and their bounded, cleaned choices from the ledger."""
-    superseded = {ref for item in entries for ref in item.get("supersedes") or []}
+    still_open = set(devctx.open_question_ids(entries))
     result = []
-    for pos, entry in enumerate(entries):
+    for entry in entries:
         qid = entry.get("id")
-        if entry.get("kind") != "question" or not isinstance(qid, str) or qid in superseded:
-            continue
-        if any(item.get("kind") == "decision" and qid in str(item.get("text") or "")
-               for item in entries[pos + 1:]):
+        if entry.get("kind") != "question" or qid not in still_open:
             continue
         prompt_lines = []
         options = []
@@ -536,6 +533,10 @@ def digest_text(snap: dict[str, Any], *, since: str | None, merges: list[tuple[s
     if isinstance(next_step, str) and not machine_marker(next_step) and not _ISSUE_REF_RE.search(next_step):
         lines.append(f"*Prossimo:* {next_step}")
     asks = list(incidents(snap, rc.parse_ts(snap["at"]) or rc.now_utc()).values())
+    if questions := len(snap.get("open_questions") or []):
+        # An open question is always a need for the maintainer, whether or not the work is paused (directive 3a25).
+        asks.append(("una domanda aperta per te" if questions == 1 else f"{questions} domande aperte per te")
+                    + ": rispondi nel thread della domanda o a Claude in chat")
     if delivery_failures:
         asks.append(f"{delivery_failures} invii Slack falliti dall'ultimo aggiornamento")
     lines.append("*Serve il tuo intervento:* " + ("; ".join(asks) if asks else "no."))

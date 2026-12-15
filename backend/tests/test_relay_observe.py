@@ -206,6 +206,24 @@ def test_digest_answers_what_delivered_next_problem(tmp_path: Path) -> None:
     assert "nessuna novità" in quiet
 
 
+def test_digest_counts_open_questions_as_a_need_even_while_running(tmp_path: Path) -> None:
+    # Directive 3a25: questions stayed open for days while the digest said no intervention was needed.
+    root, repo = tmp_path / "c", tmp_path / "r"
+    mission(root, M1, [ROADMAP_TASK])
+    store_state(root, M1)
+    question = {"kind": "question", "id": "L20261210150729-86f0", "ts": rc.iso(T0),
+                "text": "Economia? 1. (consigliata) Collegare — conseguenza: visibile\n2. Eliminare — conseguenza: perso"}
+    s = snap(root, repo, ledger=[question, {**question, "id": "L20261210150729-c91f"}])
+    assert len(s["open_questions"]) == 2
+    text = ro.digest_text(s, since=rc.iso(T0), merges=[])
+    assert "*Serve il tuo intervento:* 2 domande aperte per te: rispondi nel thread della domanda o a Claude in chat" in text
+    answered = {"kind": "directive", "id": "L20261214234341-3a25", "ts": rc.iso(T0 + timedelta(minutes=5)),
+                "text": "answers", "supersedes": ["L20261210150729-86f0", "L20261210150729-c91f"]}
+    closed = snap(root, repo, ledger=[question, {**question, "id": "L20261210150729-c91f"}, answered])
+    assert closed["open_questions"] == []
+    assert "*Serve il tuo intervento:* no." in ro.digest_text(closed, since=rc.iso(T0), merges=[])
+
+
 @pytest.mark.parametrize(("update", "expected"), [
     ("Sto facendo: migliorare il riepilogo.", "migliorare il riepilogo."),
     ("  * sto FACENDO: *  migliorare il riepilogo.  ", "migliorare il riepilogo."),
