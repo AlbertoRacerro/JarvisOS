@@ -409,6 +409,7 @@ export function readCapabilityProvenance(q: string, limit = 10): Promise<Capabil
 
 export type SimulationKind = "cfd_pipe" | "process_steady" | "process_dynamic";
 export type SimulationNormalizedState = "running" | "finished" | "failed" | "stopped" | "interrupted" | "unknown";
+export type SimulationCauseClass = "result" | "computation" | "user_stopped" | "undetermined" | "running";
 export type SimulationEvidenceStatus = "available" | "truncated" | "missing" | "unreadable" | "inapplicable";
 
 export type SimulationReportLink = Readonly<{
@@ -449,6 +450,8 @@ export type SimulationReportSummary = Readonly<{
   acknowledged: boolean;
   acknowledged_at: string | null;
   summary: string;
+  cause_class: SimulationCauseClass;
+  cause_reason: string;
   links: readonly SimulationReportLink[];
 }>;
 

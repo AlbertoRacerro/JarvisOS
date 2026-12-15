@@ -109,6 +109,7 @@ _KNOWLEDGE_READ_TOOL = {
                     "design_map",
                     "blocker_coverage",
                     "calc_runs",
+                    "simulation_reports",
                     "ai_jobs_recent",
                     "table_counts",
                     "change_impact",
