@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -41,6 +42,8 @@ from app.modules.engineering.evaluator_contracts import (
     result_verdict,
 )
 from app.modules.engineering.refs import EvaluationRequestRef, EvaluationResultRef, Quantity
+from app.modules.memory.pdf_text import PdfTextError, read_pdf_pages
+from app.modules.memory.structured_pdf import structured_file_document
 
 
 def retrieval_eval_descriptor() -> EvaluatorDescriptor:
@@ -117,7 +120,57 @@ def _inline_documents(raw: object) -> list[IndexDocument]:
     return documents
 
 
-def _corpus_documents(corpus_dir: Path) -> list[IndexDocument]:
+def _pdf_passage(relative: str, page: int, title: str, text: str) -> IndexDocument:
+    return IndexDocument(
+        source_ref=SourceRef(
+            authority_owner="workspace_documents", object_type="passage",
+            object_id=f"{relative}#p{page}", content_digest=_digest(text),
+        ),
+        title=title, text=text,
+    )
+
+
+def _structured_pages(path: Path, relative: str) -> list[tuple[int, str, str]]:
+    document = structured_file_document(path)
+    heading = ""
+    pages: list[tuple[int, str, str]] = []
+    for page in document["pages"]:
+        parts: list[str] = []
+        page_heading = ""
+        for block in page["blocks"]:
+            if block.get("heading"):
+                heading = block["text"].strip()
+                page_heading = page_heading or heading
+            if block["kind"] == "table":
+                parts.append("\n".join([block["text"], *("\t".join(row) for row in block["rows"])]).strip())
+            else:
+                parts.append(block["text"])
+        text = "\n".join(part for part in parts if part)
+        if text.strip():
+            pages.append((page["page"], page_heading or heading, text))
+    if not pages:
+        raise ValueError(f"structured PDF arm produced no text for {relative}")
+    return pages
+
+
+def _pdf_documents(corpus_dir: Path, relative: str, mode: str, count: int) -> list[IndexDocument]:
+    path = corpus_dir / relative
+    if mode == "structured":
+        entries = _structured_pages(path, relative)
+    else:
+        try:
+            entries = [(number, "", text) for number, text in enumerate(read_pdf_pages(path), 1) if text.strip()]
+        except PdfTextError as exc:
+            raise ValueError(f"corpus PDF {relative} text could not be read") from exc
+    if count + len(entries) > MAX_PASSAGES:
+        raise ValueError("corpus passage limit exceeded")
+    return [
+        _pdf_passage(relative, number, f"{relative} — {heading}" if heading else relative, text)
+        for number, heading, text in entries
+    ]
+
+
+def _corpus_documents(corpus_dir: Path, pdf_passages: str = "pages") -> list[IndexDocument]:
     documents: list[IndexDocument] = []
     candidates: list[Path] = []
     for count, (directory, dirs, files) in enumerate(os.walk(corpus_dir, followlinks=False), 1):
@@ -129,12 +182,15 @@ def _corpus_documents(corpus_dir: Path) -> list[IndexDocument]:
             path = Path(directory) / name
             if path.is_symlink():
                 raise ValueError("corpus symlinks are not allowed")
-            if path.suffix.lower() in {".md", ".txt"}:
+            if path.suffix.lower() in {".md", ".txt", ".pdf"}:
                 candidates.append(path.relative_to(corpus_dir))
                 if len(candidates) > MAX_FILES:
                     raise ValueError("corpus file limit exceeded")
     for relative_path in sorted(candidates):
         relative = relative_path.as_posix()
+        if relative_path.suffix.lower() == ".pdf":
+            documents.extend(_pdf_documents(corpus_dir, relative, pdf_passages, len(documents)))
+            continue
         raw = _read_file(corpus_dir, relative_path)
         if raw is None:
             raise ValueError("corpus file is unreadable, too large, or a symlink")
@@ -168,6 +224,8 @@ def _matches(expected: str, hit: RetrievalHit, title: str | None) -> bool:
     values = {source_id, title or "", f"{hit.source_ref.authority_owner}:{source_id}"}
     if "#L" in source_id:
         values.add(source_id.split("#L", 1)[0])
+    elif "#p" in source_id and source_id.rsplit("#p", 1)[1].isdigit():
+        values.add(source_id.rsplit("#p", 1)[0])
     # Document passages: also the file path, fragment and heading the Memory search screen shows.
     if hit.source_ref.authority_owner == "workspace_documents":
         values.add(source_id.split("::", 1)[0])
@@ -215,8 +273,12 @@ def evaluate_retrieval_request(
     if len(questions) > 1000:
         raise ValueError("question limit exceeded")
     inline = _inline_documents(request_data.get("documents"))
-    corpus = _corpus_documents(corpus_dir) if corpus_dir is not None else []
+    pdf_passages = request_data.get("pdf_passages", "pages")
+    if pdf_passages not in {"pages", "structured"}:
+        raise ValueError("pdf_passages must be pages or structured")
+    corpus = _corpus_documents(corpus_dir, pdf_passages) if corpus_dir is not None else []
     documents = [*inline, *corpus]
+    index_build_seconds: float | None = None
     errors: list[dict[str, str]] = []
     per_question: list[dict[str, Any]] = []
 
@@ -274,8 +336,10 @@ def evaluate_retrieval_request(
             if index_path is not None:
                 with source._open_connection() as src, open_sqlite_connection(db_path) as dst:
                     src.backup(dst)
+            build_started = time.perf_counter()
             store = SQLiteIndexStore(db_path=db_path, documents=lambda: (), **store_kwargs)
             store.upsert(documents)
+            index_build_seconds = time.perf_counter() - build_started
         else:
             store = source
         document_count = store.document_count()
@@ -302,7 +366,9 @@ def evaluate_retrieval_request(
                 if q_ws is not None and not isinstance(q_ws, str):
                     raise ValueError("question workspace_id must be a string")
                 search = getattr(store, f"search_{mode}")
+                search_started = time.perf_counter()
                 hits = search(question["query"], limit=limit, workspace_id=q_ws)
+                wall_seconds = time.perf_counter() - search_started
                 rank, via_accepted = next(
                     ((position, not any(_matches(item, hit, title) for item in expected))
                      for position, hit in enumerate(hits, 1)
@@ -318,6 +384,7 @@ def evaluate_retrieval_request(
                     "first_matching_rank": rank,
                     "matched_accepted": via_accepted,
                     "hit_count": len(hits),
+                    "wall_seconds": wall_seconds,
                 })
             except Exception as exc:
                 question_id = str(question.get("id", "")) if isinstance(question, dict) else ""
@@ -409,6 +476,7 @@ def evaluate_retrieval_request(
         {
             "questions": per_question,
             "errors": errors,
+            "index_build_seconds": index_build_seconds,
             "embedder_identity": embedder_identity,
             "reranker_identity": reranker_identity,
         },

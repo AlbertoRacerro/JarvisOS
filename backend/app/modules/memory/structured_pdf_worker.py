@@ -58,6 +58,8 @@ def main(path: Path, artifacts: Path) -> None:
             if not text:
                 continue
             block = {"kind": "text", "text": text}
+            if str(getattr(item, "label", "")) in {"section_header", "title"}:
+                block["heading"] = True
         provenance = getattr(item, "prov", None) or []
         page = getattr(provenance[0], "page_no", None) if provenance else None
         if isinstance(page, int) and 1 <= page <= 200:
