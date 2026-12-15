@@ -35,6 +35,7 @@ from relay_continuity_common import (  # noqa: E402
     load_sibling,
     now_utc,
     parse_ts,
+    relay_connectors,
     relay_jobs,
 )
 
@@ -512,6 +513,11 @@ def command_serve(args: argparse.Namespace) -> int:
     relay_env = {"AGENT_RELAY_CLAUDE_PERMISSION_MODE": "bypassPermissions", **provider_env,
                  "JARVISOS_MISSION_PROFILE": "1", "RELAY_CLAUDE_REAL_BIN": claude,
                  "PATH": str(mission_bin) + os.pathsep + os.environ["PATH"]}
+    if codex := shutil.which("codex"):
+        relay_env["RELAY_CODEX_REAL_BIN"] = codex
+    # Spec 487: the connector selection is decided once here, inside the sandbox; the shims and the launch record
+    # read these same variables. A switch change takes an owner restart.
+    relay_env.update(relay_connectors.to_env(relay_connectors.select(os.environ)))
     serve_store = Store(root / "serve")
     curr_sha = release_sha()
 

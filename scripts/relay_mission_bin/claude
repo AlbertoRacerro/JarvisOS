@@ -6,6 +6,9 @@ import socket
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import relay_connectors  # noqa: E402
+
 
 def main() -> int:
     if (socket.gethostname() != "jarvis-sandbox" or Path("/mnt/c").exists()
@@ -23,7 +26,8 @@ def main() -> int:
             next(source, None)
         elif not arg.startswith("--permission-mode="):
             args.append(arg)
-    os.execv(real, [real, *args, "--permission-mode", "bypassPermissions"])
+    connectors = relay_connectors.claude_args(relay_connectors.from_env(os.environ)["active"])
+    os.execv(real, [real, *args, *connectors, "--permission-mode", "bypassPermissions"])
     return 1
 
 
