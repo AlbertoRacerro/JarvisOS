@@ -8,6 +8,7 @@ import {
   type ActivityDetailRead,
   type ActivityRead,
   type ActivityRow,
+  type SimulationCauseClass,
   type SimulationKind,
   type SimulationReportDetail,
   type SimulationReportListResponse,
@@ -89,6 +90,20 @@ export function ActivityView({ data, now, onOpen }: Readonly<{ data: ActivityRea
   </div>;
 }
 
+export const CAUSE_CLASS_LABELS: Readonly<Record<SimulationCauseClass, string>> = {
+  result: "Risultato",
+  computation: "Errore di calcolo",
+  user_stopped: "Fermata dall'utente",
+  undetermined: "Causa non determinata",
+  running: "In corso",
+};
+
+export function CauseClassBadge({ causeClass, reason }: Readonly<{ causeClass: SimulationCauseClass; reason: string }>) {
+  return <span className="activity-report-cause" data-cause-class={causeClass} title={reason || undefined}>
+    {CAUSE_CLASS_LABELS[causeClass] ?? CAUSE_CLASS_LABELS.undetermined}
+  </span>;
+}
+
 export function ReportDetailView({
   report,
   loading,
@@ -108,12 +123,13 @@ export function ReportDetailView({
       : <>
         <h3>{report.kind_label} · {report.owner_label}</h3>
         <p className="activity-row__meta" data-report-state={report.state}>
-          Stato: <strong>{report.state_label}</strong> ({report.owner_state}) · ID: <code>{report.run_id}</code>
+          Stato: <strong>{report.state_label}</strong> · <CauseClassBadge causeClass={report.cause_class} reason={report.cause_reason} /> ({report.owner_state}) · ID: <code>{report.run_id}</code>
         </p>
         <p className="activity-row__meta">
           Avvio: {formatTimestamp(report.started_at)} · Fine: {report.is_running ? "in corso" : formatTimestamp(report.ended_at)}
         </p>
         {report.acknowledged_at ? <p className="activity-row__meta">Presa visione: {formatTimestamp(report.acknowledged_at)}</p> : null}
+        {report.cause_reason ? <p className="activity-row__meta" data-cause-reason>{report.cause_reason}</p> : null}
         {report.explanation ? <p className="activity-report-explanation" role="note">{report.explanation}</p> : null}
         {report.error ? <p className="activity-report-error" role="alert">Errore: {report.error}</p> : null}
 
@@ -239,7 +255,7 @@ export function ReportsView({
               <button type="button" className="activity-row__open" onClick={() => onOpenReport(item)}>
                 <strong>{item.kind_label} · {item.owner_label}</strong>
                 <span className="activity-row__meta">
-                  {item.state_label} · avvio {formatTimestamp(item.started_at)}
+                  {item.state_label} · <CauseClassBadge causeClass={item.cause_class} reason={item.cause_reason} /> · avvio {formatTimestamp(item.started_at)}
                   {item.ended_at ? ` · fine ${formatTimestamp(item.ended_at)}` : ""}
                 </span>
                 <span className="activity-row__step">{item.summary}</span>

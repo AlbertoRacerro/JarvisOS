@@ -34,6 +34,15 @@ English PR titles. Directive 8329 (plain Italian for the maintainer) still appli
 - Event emitters: `relay_continuity_supervisor.py` `notify()`, `relay_continuity.py` (`master_advanced`,
   `repl_*`), `relay_continuity_roadmap.py` (`roadmap_paused`).
 
+## What you will see
+
+- Su Slack arriva un messaggio da solo solo quando devi fare o decidere qualcosa: una domanda, una pausa, un arresto,
+  il supervisore spento, un login scaduto.
+- Ogni due ore, solo se c'è lavoro in corso o qualcosa è cambiato, un riepilogo dice "Sto facendo" e "Fatto" con una
+  frase che spiega a cosa serve ogni lavoro, senza numeri, codici o titoli in inglese.
+- Se scrivi su Slack quando non c'è nessuna domanda aperta, la risposta ti indica di parlarne con il coordinatore
+  dall'app Claude.
+
 ## Removes or replaces
 
 - The Slack post for events that ask nothing: `supervisor_started`, `provider_switched`, `provider_exhausted`,
