@@ -37,6 +37,7 @@ _RELAY_CONTINUITY_SIBLINGS = (
     "relay_continuity_supervisor.py",
     "relay_continuity_missions.py",
     "relay_continuity_roadmap.py",
+    "relay_connectors.py",
 )
 _RELEASE_SCRIPTS = (
     "host_ops.py",
