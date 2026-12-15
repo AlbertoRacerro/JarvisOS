@@ -311,8 +311,9 @@ def _transition(kind: str, record_id: str, target_status: str) -> MemoryRecordRe
         current_status = _normalize_status(record.status)
         if current_status != "proposed":
             raise ValueError(f"Cannot transition {current_status} record to {target_status}.")
-        if kind == "assumption" and target_status == "accepted" and (record.source_ref or "").startswith(_RUN_REF_PREFIX):
-            _require_run_result(record.workspace_id, record.source_ref[len(_RUN_REF_PREFIX):])
+        source_ref = record.source_ref or ""
+        if kind == "assumption" and target_status == "accepted" and source_ref.startswith(_RUN_REF_PREFIX):
+            _require_run_result(record.workspace_id, source_ref[len(_RUN_REF_PREFIX):])
         if kind == "parameter" and target_status == "accepted" and record.supersedes_parameter_id:
             raise ParameterReplacementError(
                 "parameter_replacement_promotion_required",
