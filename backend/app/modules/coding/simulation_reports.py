@@ -1131,9 +1131,9 @@ def classify_cause(report: SimulationReportDetail) -> tuple[CauseClass, str]:
         return "running", "Esecuzione in corso."
     if state == "interrupted":
         return "computation", "Interrotta dal riavvio del backend."
-    detail_text = " ".join(
-        str(v) for v in (report.error, report.explanation, report.outputs.get("reason")) if v
-    )
+    # Only the owner's own error text: the explanation falls back to fixed copy ("fermato prima della
+    # convergenza") that would turn a user stop into a non-convergence.
+    detail_text = " ".join(str(v) for v in (report.error, report.outputs.get("reason")) if v)
     if state == "finished":
         outputs = report.outputs
         converged = (
