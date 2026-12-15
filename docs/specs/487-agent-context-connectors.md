@@ -32,7 +32,7 @@ where necessary to attribute a turn to the configuration it actually received.
   only turn-log parsing in `scripts/relay_continuity_turns.py` mentions MCP).
 - `scripts/worker_routing.py::candidate_measured_cost` already computes a median quota per accepted task from worker
   outcome records; it is the measure reused for workers.
-- Installed `agent-relay` 0.7.7 forwards no MCP configuration: `agent_relay/converse.py::_build_agent_command` runs
+- Installed `agent-relay` 0.7.7 forwards no MCP configuration: the installed package's `_build_agent_command` (module `agent_relay.converse`, outside this repository) runs
   `claude -p … --output-format stream-json --verbose` plus model and hook flags, and `codex … exec --json …`; `relay
   run` has no flag for extra CLI arguments (checked on the installed package, 2026-12-15).
 - Mission turns already reach Claude through an in-repo shim: `scripts/relay_continuity_roadmap.py` puts
@@ -41,7 +41,7 @@ where necessary to attribute a turn to the configuration it actually received.
   take per-run MCP servers: `claude --mcp-config <file>` and `codex -c mcp_servers.<name>.command=…` (checked with
   `--help` on the installed CLIs).
 - Mission turns run inside the JarvisOS sandbox with their own `CLAUDE_CONFIG_DIR`
-  (`relay_continuity_roadmap.py::sandbox_provider_env`), so a connector must be installed where the sandbox can run it;
+  (`scripts/relay_continuity_roadmap.py::sandbox_provider_env`), so a connector must be installed where the sandbox can run it;
   a host-only install counts as `missing`.
 
 ## Capability map entries touched
