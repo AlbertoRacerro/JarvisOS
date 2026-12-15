@@ -56,11 +56,15 @@ In scope:
    program is found inside the sandbox, the mission shim adds that MCP server to the CLI call: `scripts/relay_mission_bin/claude`
    appends `--mcp-config <generated file>`, and a new `scripts/relay_mission_bin/codex` shim (same guards, real binary in
    `RELAY_CODEX_REAL_BIN`) inserts `-c mcp_servers.<name>.…` before `exec`. When the program is missing, the turn runs
-   without it and the record says `missing`. No change to `agent-relay` itself.
+   without it and the record says `missing`. The launcher must determine the effective selection before starting the
+   turn and persist that exact selection in its pending record; the shim must consume the same selection, never make an
+   unreported independent choice. No change to `agent-relay` itself.
 2. **Record.** Persist connector selection with the launch intent, then copy it into the `settle` event as the sorted
    list of connectors actually configured for that turn (empty list when none). Record unavailable or failed connectors
    separately, with the reason; never count them as active. Worker outcome records gain the same fields only when their
-   launch path actually configures the connectors. A resumed turn inherits its original selection.
+   launch path actually configures the connectors. Worker launch paths outside the mission shim need their own
+   attribution; an unsupported worker is reported as such and excluded from connector comparisons. A resumed turn
+   inherits its original selection.
 3. **Report.** `python3 scripts/connector_report.py [--since DATE]` groups settled turns and worker records by agent and
    connector set and prints, per group: turns, median and mean coordinator tokens per turn, quota per accepted task,
    task-level rework and failed-review share when a stable task or PR key exists. Report the sample count and missing
