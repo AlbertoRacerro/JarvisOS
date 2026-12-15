@@ -44,6 +44,7 @@
         "scope": {"$ref": "#/$defs/nullable_string"},
         "confidence": {"type": ["string", "number", "null"]},
         "source_ref": {"$ref": "#/$defs/nullable_string"},
+        "source_run": {"$ref": "#/$defs/nullable_string"},
         "notes": {"$ref": "#/$defs/nullable_string"}
       }
     },
