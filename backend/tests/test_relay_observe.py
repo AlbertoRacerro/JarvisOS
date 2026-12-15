@@ -194,11 +194,11 @@ def test_digest_answers_what_delivered_next_problem(tmp_path: Path) -> None:
     s = snap(root, repo, ledger=[{"kind": "note", "ts": rc.iso(T0 + timedelta(minutes=5)),
                                   "refs": {"lane": "maintainer"},
                                   "text": "Sto migliorando il riepilogo Slack. Prossimo: verificare la consegna."}])
-    text = ro.digest_text(s, since=rc.iso(T0), merges=[("871", "feat(205): semantic digest (Spec 205)")])
+    text = ro.digest_text(s, since=rc.iso(T0), merges=["un riepilogo Slack che dice a cosa serve il lavoro"])
     assert "*Sto facendo:* Sto migliorando il riepilogo Slack." in text
     assert "*Fatto:*" in text and "*Prossimo:* verificare la consegna." in text
     assert "*Serve il tuo intervento:* no." in text
-    assert "pull/871|Semantic digest>" in text and "Implement issue" in text
+    assert "  • Un riepilogo Slack che dice a cosa serve il lavoro" in text and "Implement issue" in text
     assert "hooks.slack.com" not in text and "ghp_" not in text and "CI green" not in text
     assert len(text.splitlines()) <= 14 and len(text) <= ro.MAX_MESSAGE
     # Nothing new since the last digest: said plainly.
@@ -308,11 +308,10 @@ def test_realistic_visible_digest_and_alerts_have_no_machine_markers(tmp_path: P
     s["delivered"] = [{"at": rc.iso(T0 + timedelta(minutes=10)), "label": "Riepilogo delle quote",
                        "outcome": "verified"}]
     s["jobs"] = [{"id": "j-20261104T120000Z-aabbcc", "status": "running", "exit_code": None}]
-    merged = [("871", "feat(quotes): add quote panel (Spec 241)"),
-              ("872", "fix: improve #872 alerts (Spec 241) (#872)"),
-              ("873", "docs: tidy notes #873")]
+    merged = ["il pannello delle quote", "piano pronto: avvisi più chiari", "2 correzioni"]
     visible = _visible(ro.digest_text(s, since=None, merges=merged))
-    assert "<Add quote panel>" in visible and "<Improve alerts>" in visible and "<Tidy notes>" in visible
+    assert "Il pannello delle quote" in visible and "Piano pronto: avvisi più chiari" in visible
+    assert "2 correzioni" in visible
     # Settled roadmap cycles are not listed as deliveries; repeated labels appear once.
     cycles = [{"at": rc.iso(T0 + timedelta(minutes=n)), "label": ro.ROADMAP_LABEL, "outcome": "cycle_settled"}
               for n in (11, 12)]
@@ -459,11 +458,80 @@ def test_watch_notifier_send_text_dedupes_and_never_raises(tmp_path: Path) -> No
 
 
 def test_merges_since_reads_merge_commits() -> None:
-    log = ("Merge pull request #871 from a/b\x1ffeat(205): digest\n\x1e\n"
-           "Merge pull request #870 from a/c\x1fdocs: x\x1e\nplain commit\x1f\x1e")
+    log = ("a1\x1fMerge pull request #871 from a/impl/205-digest\x1ffeat(205): digest\n\x1e\n"
+           "a0\x1fMerge pull request #870 from a/c\x1fdocs: x\x1e\nb0\x1fplain commit\x1f\x1e")
     found = ro.merges_since(Path("."), rc.iso(T0), run=lambda *a, **k: (0, log))
-    assert found == [("870", "docs: x"), ("871", "feat(205): digest")]
+    assert found == [("870", "c", "docs: x", "a0"), ("871", "impl/205-digest", "feat(205): digest", "a1")]
     assert ro.merges_since(Path("."), None, run=lambda *a, **k: (0, log)) == []
+
+
+SENTINEL_TITLE = "feat(999): SENTINEL English title (Spec 999) #999"
+STATUS_FIXTURE = """| ID | State | Deps | Name | PRs | Summary |
+| --- | --- | --- | --- | --- | --- |
+| 205 | merged | — | DIGEST | 871 | [Spec](205-digest.md): x |
+| 206 | ready | — | ALERTS | — | [Spec](206-alerts.md): x |
+| 207a | planned | — | SUP | — | [Spec](207a-sup.md): x |
+| 208 | planned | — | NOLINE | — | [Spec](208-noline.md): x |
+| 209 | planned | — | BAD | — | [Spec](209-bad.md): x |
+"""
+SPEC_FILES = {
+    "205-digest.md": "# 205\n\nStatus: merged\nPer il maintainer: un riepilogo che dice a cosa serve\nil lavoro.\n\n## Goal\n",
+    "206-alerts.md": "# 206\n\nPer il maintainer: avvisi solo quando serve una tua decisione.\n",
+    "207a-sup.md": "# 207a\n\nPer il maintainer: il supervisore riprende da solo dopo un errore.\n",
+    "208-noline.md": "# 208\n\n## Goal\n",
+    "209-bad.md": "# 209\n\nPer il maintainer: vedi #871 in scripts/relay_observe.py.\n",
+}
+
+
+def fake_git(merges: list[tuple[str, str, str, list[str]]]) -> Any:
+    """`run` for done_lines: (pr, branch, sha, changed files) merges, the STATUS fixture and the spec files."""
+    def run(cmd: list[str], **_kw: Any) -> tuple[int, str]:
+        if cmd[1] == "log":
+            return 0, "".join(f"{sha}\x1fMerge pull request #{pr} from owner/{branch}\x1f{SENTINEL_TITLE}\n\x1e\n"
+                              for pr, branch, sha, _ in reversed(merges))
+        if cmd[1] == "diff":
+            return 0, "\n".join(next(files for _, _, sha, files in merges if sha == cmd[-1]))
+        if cmd[1] == "show":
+            name = cmd[2].split("/")[-1]
+            if name == "STATUS.md":
+                return 0, STATUS_FIXTURE
+            return (0, SPEC_FILES[name]) if name in SPEC_FILES else (128, "")
+        raise AssertionError(cmd)
+    return run
+
+
+def test_done_lines_say_what_the_work_is_for() -> None:
+    merges = [
+        ("871", "impl/205-digest", "a1", ["scripts/relay_observe.py", "frontend/src/x.ts"]),
+        ("872", "spec/206-alerts", "a2", ["docs/specs/206-alerts.md", "docs/specs/STATUS.md"]),
+        ("873", "docs/205-reconcile", "a3", ["docs/specs/STATUS.md"]),
+        ("874", "fix/207a-sup", "a4", ["scripts/relay_continuity.py", "backend/tests/test_relay_continuity.py"]),
+        ("875", "impl/207a-sup", "a5", ["scripts/devctx.py"]),
+        ("876", "chore/cleanup", "a6", ["README.md"]),
+        ("877", "impl/208-noline", "a7", ["backend/app/x.py"]),
+        ("878", "impl/209-bad", "a8", ["backend/app/y.py"]),
+        ("879", "impl/205-digest-2", "a9", ["backend/app/z.py"]),
+    ]
+    lines = ro.done_lines(Path("."), rc.iso(T0), run=fake_git(merges))
+    assert lines == ["un riepilogo che dice a cosa serve il lavoro.",
+                     "piano pronto: avvisi solo quando serve una tua decisione.",
+                     "Supervisore: il supervisore riprende da solo dopo un errore.",
+                     "3 correzioni"]
+    text = ro.digest_text({"at": rc.iso(T0), "state": "running", "problems": []}, since=None, merges=lines)
+    assert "SENTINEL" not in text and "owner/" not in text and "impl/" not in text
+    assert not ro.machine_marker(_visible(text)) and "#" not in text and "Spec " not in text
+
+
+def test_done_lines_cap_the_supervisor_line_and_many_merges() -> None:
+    long = "il supervisore " + "x" * 140 + "."
+    SPEC_FILES["207a-sup.md"] = f"Per il maintainer: {long}\n"
+    try:
+        merges = [(str(900 + n), "impl/207a-sup", f"b{n}", ["scripts/relay_observe.py"]) for n in range(25)]
+        lines = ro.done_lines(Path("."), rc.iso(T0), run=fake_git(merges))
+    finally:
+        SPEC_FILES["207a-sup.md"] = "# 207a\n\nPer il maintainer: il supervisore riprende da solo dopo un errore.\n"
+    assert lines[-1] == "e altre 5 modifiche"
+    assert lines[0].startswith("Supervisore: ") and len(lines[0]) <= ro.SUPERVISOR_LINE_MAX
 
 
 # ---------------------------------------------------------------------------
