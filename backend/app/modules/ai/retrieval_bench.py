@@ -226,6 +226,8 @@ def _matches(expected: str, hit: RetrievalHit, title: str | None) -> bool:
         values.add(source_id.split("#L", 1)[0])
     elif "#p" in source_id and source_id.rsplit("#p", 1)[1].isdigit():
         values.add(source_id.rsplit("#p", 1)[0])
+        if title and " — " in title:
+            values.add(title.split(" — ", 1)[1])
     # Document passages: also the file path, fragment and heading the Memory search screen shows.
     if hit.source_ref.authority_owner == "workspace_documents":
         values.add(source_id.split("::", 1)[0])

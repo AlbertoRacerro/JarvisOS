@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
-from scripts.benchmarks import pageindex_bench as bench
 
-from tests.fixtures.synthetic_pdf import write_pdf
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.benchmarks import pageindex_bench as bench  # noqa: E402
+
+from tests.fixtures.synthetic_pdf import write_pdf  # noqa: E402
 
 TREE = {"structure": [{"node_id": "0001", "title": "Creep", "start_index": 2, "end_index": 3}]}
 

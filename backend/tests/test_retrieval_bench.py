@@ -317,6 +317,9 @@ def test_structured_arm_uses_docling_blocks_with_headings(tmp_path: Path, monkey
     request = _pdf_request(_pdf_corpus(tmp_path), "manual.pdf — Creep behaviour", pdf_passages="structured")
     _, _, payload = evaluate_retrieval_request(request, root=tmp_path, out_dir=tmp_path)
     assert payload["questions"][0]["first_matching_rank"] == 1  # page 2 inherits the heading from page 1
+    request["questions"][0]["expected_ids"] = ["Creep behaviour"]  # type: ignore[index]
+    _, _, payload = evaluate_retrieval_request(request, root=tmp_path, out_dir=tmp_path)
+    assert payload["questions"][0]["first_matching_rank"] == 1  # a bare section heading names it too
     request["questions"][0]["expected_ids"] = ["manual.pdf#p2"]  # type: ignore[index]
     _, _, payload = evaluate_retrieval_request(request, root=tmp_path, out_dir=tmp_path)
     assert payload["questions"][0]["first_matching_rank"] == 1
