@@ -281,3 +281,13 @@ Sessions run `scripts/devctx.py` and other repository scripts from the main chec
 - If the checkout is dirty, on another branch, or history has diverged (non-fast-forward), the checkout is left untouched.
 - A refused or failed fast-forward is logged once per `origin/master` sha and is non-fatal.
 - Fast-forward never runs during an active provider turn.
+
+## Context connectors (spec 487)
+
+Three optional MCP servers can be given to mission turns, each off by default:
+`JARVISOS_CONNECTOR_CODEBASE_MEMORY`, `JARVISOS_CONNECTOR_HEADROOM`, `JARVISOS_CONNECTOR_CONTEXT_MODE`. Set one to `1`
+for its default command, or to the whole server command line, in the mission owner's environment, then restart the
+owner: the selection is decided once at owner start, inside the sandbox, and a connector whose program is not found
+there is recorded as missing. Each `settle` event lists the `connectors` the turn ran with. Compare with
+`python3 scripts/connector_report.py [--since DATE]`; a group with fewer than 10 tasks is `insufficient`. Workers
+launched inside a turn carry no connector record and are excluded from the comparison.

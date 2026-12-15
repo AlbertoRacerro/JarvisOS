@@ -1,6 +1,6 @@
 # 487 — Context connectors for coordinator and worker turns, measured before adoption
 
-Status: ready
+Status: in_review
 Depends on: none
 
 ## Goal
