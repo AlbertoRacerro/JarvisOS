@@ -1,6 +1,6 @@
 # 487 — Context connectors for coordinator and worker turns, measured before adoption
 
-Status: planned
+Status: ready
 Depends on: none
 
 ## Goal
@@ -58,7 +58,12 @@ In scope:
    `RELAY_CODEX_REAL_BIN`) inserts `-c mcp_servers.<name>.…` before `exec`. When the program is missing, the turn runs
    without it and the record says `missing`. The launcher must determine the effective selection before starting the
    turn and persist that exact selection in its pending record; the shim must consume the same selection, never make an
-   unreported independent choice. No change to `agent-relay` itself.
+   unreported independent choice. Concretely: the mission owner (`command_serve`, which already runs inside the sandbox)
+   reads the switches once at start, resolves each switched-on connector's command with `shutil.which`, and passes the
+   resolved list to the shims through one variable, `JARVISOS_CONNECTORS_ACTIVE` (absent when empty); the shims add
+   exactly that list and check nothing themselves. Changing a switch therefore takes an owner restart, which is
+   acceptable because each trial runs for many turns. A connector that offers no stdio MCP server mode is out of this
+   spec: the trial records it as `unsupported` and skips it. No change to `agent-relay` itself.
 2. **Record.** Persist connector selection with the launch intent, then copy it into the `settle` event as the sorted
    list of connectors actually configured for that turn (empty list when none). Record unavailable or failed connectors
    separately, with the reason; never count them as active. Worker outcome records gain the same fields only when their
@@ -78,8 +83,8 @@ In scope:
    inconclusive. The decision and its numbers go in a ledger note, not in the repository.
 
 Out of scope (binding non-goals):
-- No connector code, binary or configuration copied into this repository; installation is on the host, by its own
-  installer.
+- No connector code, binary or configuration copied into this repository; installation is by the connector's own
+  installer, in a location the sandbox can run (a host-only install is `missing`).
 - No change to Jarvis runtime (item 2b), worker routing order, cooldowns or the turn prompt.
 - No connector on by default in code; no saving claimed from a README or another assistant.
 
@@ -103,11 +108,12 @@ Out of scope (binding non-goals):
 
 ## Acceptance criteria
 
-1. With every switch off, launch arguments and the turn prompt are byte-identical to today, and `settle` records
+1. With every switch off, launch arguments and the turn prompt are byte-identical to today (the new Codex shim is a
+   pure pass-through), and `settle` records
    `connectors: []`.
 2. With one switch on and its program present, the launch carries that server and `settle` records it; with the program
    absent, the turn launches without it and records `missing` separately from the active connector list.
-3. The report on a fixture journal prints the documented columns, marks groups under 10 turns `insufficient`, and
+3. The report on a fixture journal prints the documented columns, marks groups under 10 comparable tasks `insufficient`, and
    never divides by zero.
 4. After merge, one real owner turn shows `connectors` in its `settle` event.
 
