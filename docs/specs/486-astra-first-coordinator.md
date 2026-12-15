@@ -48,9 +48,10 @@ none
 ## Scope
 
 In scope:
-1. **Order.** `PREFERRED_AGENTS` becomes `("codex", "claude", "neon", "argon", "agy_opus")` and `PREFERRED` becomes
-   `"codex"`. `_choose` no longer lists `codex` separately among the fallbacks; `hydrogen` stays the last fallback
-   (first under spend-down, as today).
+1. **Order.** Under `specialist` the order is `("codex", "claude", "neon", "argon", "agy_opus")`, and `_choose` does
+   not list `codex` again among the fallbacks; `hydrogen` stays the last fallback (first under spend-down, as today).
+   Amendment 1 (implementation): `PREFERRED_AGENTS` and `PREFERRED` stay unchanged for `standard` missions, so a
+   mission without the Astra role never puts Codex on Sol first; the new order is `SPECIALIST_PREFERRED_AGENTS`.
 2. **Seeding.** A new roadmap mission starts on `PREFERRED` whenever Codex is available with room; spec 269
    stickiness to the last completed agent applies only when Codex is not available. Non-roadmap missions keep spec 269
    seeding unchanged.

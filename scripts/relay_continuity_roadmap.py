@@ -622,7 +622,8 @@ def command_serve(args: argparse.Namespace) -> int:
             if outcome == "empty":
                 outcome = roadmap_step(root, repo, fingerprint=lambda: remote_fingerprint(repo),
                                        submit=lambda authority, tasks, mid: submit_mission(root, repo, authority, tasks,
-                                                                                           mission_id=mid),
+                                                                                           mission_id=mid,
+                                                                                           coordinator_profile="specialist"),
                                        ) or outcome
             if outcome != previous:
                 log(f"owner: {outcome}")
