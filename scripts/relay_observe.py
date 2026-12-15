@@ -491,7 +491,7 @@ def _local(ts: str | None) -> str:
 
 
 def digest_text(snap: dict[str, Any], *, since: str | None, merges: list[str],
-                delivery_failures: int = 0) -> str:
+                delivery_failures: int = 0, doing: list[str] | None = None) -> str:
     """Plain Italian progress, delivery, next action and intervention need."""
     lines = [f"*JarvisOS — aggiornamento delle {_local(snap['at'])}*"]
     mission = snap.get("mission") or {}
@@ -511,6 +511,8 @@ def digest_text(snap: dict[str, Any], *, since: str | None, merges: list[str],
                else fallback)
     if current is update:
         current = re.sub(r"^\s*\**\s*Sto facendo:\s*\**\s*", "", current, flags=re.IGNORECASE).strip() or fallback
+    if doing:  # the purpose of the specs being worked on (spec 490); the notes above stay the fallback
+        current = "; ".join(line.rstrip(". ") for line in doing)
     lines.append(f"*Sto facendo:* {current}" + (f" ({state_word})" if state_word else ""))
     done = [d for d in snap.get("delivered") or [] if not since or (d.get("at") or "") > since]
     lines.append("*Fatto:*")
@@ -560,6 +562,7 @@ SUPERVISOR_PATH_RE = re.compile(r"^(?:scripts/(?:relay_[^/]*|devctx\.py|worker_r
 _BRANCH_SPEC_RE = re.compile(r"^[a-z]+/(\d{3}[a-z]?)-")
 _SPEC_TOKEN_RE = re.compile(r"(?i)\bspec\s*\d")
 MAX_MERGES = 20
+DIGEST_ACTIVE_STATES = ("running", "checkpointed", "queued", "waiting")
 SUPERVISOR_LINE_MAX = 300
 
 
@@ -599,6 +602,36 @@ def spec_purpose(repo: Path, spec: str, run: Callable[..., tuple[int, str]] = de
             or _SPEC_TOKEN_RE.search(sentence)
         cache[name] = None if unsafe else sentence
     return cache[name], state
+
+
+_CLAIM_SPEC_RE = re.compile(r"(?i)^\s*(?:spec\s*)?(\d{3}[a-z]?)\b")
+OPEN_STATES = ("planned", "ready", "in_progress", "in_review", "blocked")
+
+
+def doing_lines(repo: Path, now: datetime, run: Callable[..., tuple[int, str]] = devctx.run,
+                entries: list[dict[str, Any]] | None = None) -> list[str]:
+    """"Sto facendo": the purpose sentences of the open specs named by current ledger claims (devctx's rule: TTL not
+    passed, holder pid alive), newest claim first, at most three."""
+    cache: dict[str, Any] = {}
+    found: list[str] = []
+    seen: set[str] = set()
+    for entry in reversed(_ledger(repo) if entries is None else entries):
+        if entry.get("kind") != "claim" or len(found) >= 3:
+            continue
+        claim = entry.get("claim") or {}
+        expires = rc.parse_ts(claim.get("expires") or entry.get("ts"))
+        pid = claim.get("pid")
+        if expires is None or now > expires or (pid is not None and (
+                claim.get("pid_start") is None or devctx.pid_start(pid) != claim.get("pid_start"))):
+            continue
+        m = _CLAIM_SPEC_RE.match(str((entry.get("refs") or {}).get("spec") or ""))
+        if not m or m.group(1).lower() in seen:
+            continue
+        seen.add(m.group(1).lower())
+        sentence, state = spec_purpose(repo, m.group(1).lower(), run, cache)
+        if sentence and state in OPEN_STATES:
+            found.append(sentence)
+    return found
 
 
 def done_lines(repo: Path, since: str | None, run: Callable[..., tuple[int, str]] = devctx.run) -> list[str]:
@@ -644,7 +677,8 @@ def done_lines(repo: Path, since: str | None, run: Callable[..., tuple[int, str]
 
 def observe_step(obs: dict[str, Any], snap: dict[str, Any], now: datetime, *, send: Callable[[str, str], bool],
                  digest_every: timedelta, merges: Callable[[str | None], list[str]],
-                 failures: int = 0, question_send: Callable[[str, str], str | None] | None = None) -> None:
+                 failures: int = 0, question_send: Callable[[str, str], str | None] | None = None,
+                 doing: Callable[[], list[str]] | None = None) -> None:
     """Send alerts for incidents that appeared since the last step, and the digest when due. `obs` is the
     watcher's durable record (`active` incidents, `last_digest`, `failures_reported`); an incident is announced
     once until it clears, also across watcher restarts. `send(kind, text)` must never raise."""
@@ -675,14 +709,27 @@ def observe_step(obs: dict[str, Any], snap: dict[str, Any], now: datetime, *, se
     for key in [k for k in onsets if k not in current]:
         del onsets[key]
     last = rc.parse_ts(obs.get("last_digest"))
-    if last is None or now - last >= digest_every:
+    checked = rc.parse_ts(obs.get("digest_checked_at"))
+    reference = max((t for t in (last, checked) if t is not None), default=None)
+    if reference is None or now - reference >= digest_every:
         failed = max(0, failures - int(obs.get("failures_reported") or 0))
         since = obs.get("last_digest") or rc.iso(now - digest_every)  # a first digest covers one interval
-        text = digest_text(snap, since=since, merges=merges(since),
-                           delivery_failures=failed)
-        if send(f"digest|{rc.iso(now)}", text):
-            obs["last_digest"] = rc.iso(now)
-            obs["failures_reported"] = failures
+        done = merges(since)
+        delivered = [d for d in snap.get("delivered") or [] if (d.get("at") or "") > since]
+        asks = set(current) | {f"question|{q['id']}" for q in snap.get("open_questions") or []}
+        new_asks = asks - set(obs.get("digest_asks") or [])
+        # Spec 490: sent only while work is under way or when something changed; an ask already reported in an
+        # earlier digest does not trigger another. A quiet interval keeps `last_digest`, so nothing is lost.
+        if snap["state"] in DIGEST_ACTIVE_STATES or done or delivered or new_asks or failed:
+            text = digest_text(snap, since=since, merges=done, delivery_failures=failed,
+                               doing=doing() if doing is not None else None)
+            if send(f"digest|{rc.iso(now)}", text):
+                obs["last_digest"] = rc.iso(now)
+                obs["failures_reported"] = failures
+                obs["digest_asks"] = sorted(asks)
+                obs.pop("digest_checked_at", None)
+        else:
+            obs["digest_checked_at"] = rc.iso(now)
 
 
 # ---------------------------------------------------------------------------

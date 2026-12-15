@@ -743,3 +743,72 @@ def test_job_wait_with_unknown_record_preserves_uncertainty_and_reports_owner_do
     assert down["state"] == "stopped" and "owner_down|-" in ro.incidents(down, T0)
     unknown = snap(root, repo, alive=None)
     assert unknown["state"] == "unknown" and "unknown|owner" in ro.incidents(unknown, T0)
+
+
+def _bare(state: str, now: datetime, questions: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    return {"at": rc.iso(now), "state": state, "problems": [], "open_questions": questions or [], "delivered": []}
+
+
+def test_quiet_digest_is_sent_only_while_work_runs_or_something_changed() -> None:
+    every = timedelta(hours=2)
+    obs: dict[str, Any] = {"last_digest": rc.iso(T0)}
+    send = Sender()
+    seen_since: list[str | None] = []
+
+    def merges(since: str | None) -> list[str]:
+        seen_since.append(since)
+        return []
+    now = T0 + every
+    ro.observe_step(obs, _bare("idle", now), now, send=send, digest_every=every, merges=merges)
+    assert send.sent == [] and obs["last_digest"] == rc.iso(T0) and obs["digest_checked_at"] == rc.iso(now)
+    # Not evaluated again until the next interval; the next digest still covers everything since the last one.
+    ro.observe_step(obs, _bare("idle", now + timedelta(minutes=5)), now + timedelta(minutes=5), send=send,
+                    digest_every=every, merges=merges)
+    assert len(seen_since) == 1
+    later = now + every
+    ro.observe_step(obs, _bare("idle", later), later, send=send, digest_every=every, merges=lambda _s: ["una correzione"])
+    assert len(send.sent) == 1 and "Una correzione" in send.sent[0][1] and obs["last_digest"] == rc.iso(later)
+    assert seen_since == [rc.iso(T0)]
+    for state in ("running", "checkpointed", "queued", "waiting"):
+        obs, send = {"last_digest": rc.iso(T0)}, Sender()
+        ro.observe_step(obs, _bare(state, T0 + every), T0 + every, send=send, digest_every=every, merges=lambda _s: [])
+        assert len(send.sent) == 1, state
+
+
+def test_an_open_question_triggers_one_digest_not_one_per_interval() -> None:
+    every = timedelta(hours=2)
+    question = {"id": "L20261104120000-abcd", "text": "Vuoi procedere?", "options": []}
+    obs: dict[str, Any] = {"last_digest": rc.iso(T0), "sent_questions": {question["id"]: "webhook"}}
+    send = Sender()
+    now = T0 + every
+    ro.observe_step(obs, _bare("idle", now, [question]), now, send=send, digest_every=every, merges=lambda _s: [])
+    assert [k.split("|")[0] for k, _ in send.sent] == ["digest"] and "una domanda aperta" in send.sent[0][1]
+    later = now + every
+    ro.observe_step(obs, _bare("idle", later, [question]), later, send=send, digest_every=every, merges=lambda _s: [])
+    assert len(send.sent) == 1  # the same open question does not re-send the digest
+    ro.observe_step(obs, _bare("idle", later + every), later + every, send=send, digest_every=every,
+                    merges=lambda _s: [], failures=1)
+    assert len(send.sent) == 2 and "1 invii Slack falliti" in send.sent[-1][1]
+
+
+def test_doing_lines_name_the_open_specs_of_current_claims(monkeypatch) -> None:
+    now = T0 + timedelta(hours=1)
+    monkeypatch.setattr(ro.devctx, "pid_start", lambda pid: 7 if pid == 100 else None)
+
+    def claim(spec: Any, minutes: int, *, expires: timedelta = timedelta(hours=6), pid: int | None = None) -> dict[str, Any]:
+        return {"kind": "claim", "ts": rc.iso(T0 + timedelta(minutes=minutes)), "refs": {"spec": spec} if spec else {},
+                "claim": {"expires": rc.iso(T0 + expires), "pid": pid, "pid_start": 7 if pid else None}}
+    entries = [
+        claim("206", 1),                                   # current, open
+        claim("Spec 207A", 2, pid=100),                    # current, holder alive, lettered id
+        claim("205", 3),                                   # merged spec
+        claim("208", 4, expires=timedelta(minutes=30)),    # expired
+        claim("209", 5, pid=200),                          # holder pid gone
+        claim(None, 6),                                    # no spec
+        {"kind": "note", "ts": rc.iso(T0), "refs": {"spec": "208"}},
+    ]
+    lines = ro.doing_lines(Path("."), now, run=fake_git([]), entries=entries)
+    assert lines == ["il supervisore riprende da solo dopo un errore.",
+                     "avvisi solo quando serve una tua decisione."]
+    text = ro.digest_text(_bare("running", now), since=None, merges=[], doing=lines)
+    assert "*Sto facendo:* il supervisore riprende da solo dopo un errore; avvisi solo quando serve una tua decisione\n" in text

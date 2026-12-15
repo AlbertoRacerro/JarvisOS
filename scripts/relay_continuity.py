@@ -503,7 +503,8 @@ def command_notify_test(args: argparse.Namespace) -> int:
         observe, root, repo, now = load_observe(), control_root(), repo_root(), now_utc()
         snap = observe.snapshot(root, repo, now)
         since = iso(now - timedelta(hours=args.hours))
-        text = (observe.digest_text(snap, since=since, merges=observe.done_lines(repo, since)) if args.digest else
+        text = (observe.digest_text(snap, since=since, merges=observe.done_lines(repo, since),
+                                    doing=observe.doing_lines(repo, now)) if args.digest else
                 observe.alert_text("prova di allerta (nessun incidente reale): questo è il formato degli avvisi urgenti", snap))
     else:
         text = render("test", {}) or ""
@@ -594,6 +595,7 @@ def command_watch(args: argparse.Namespace) -> int:
                                          n.send_text(kind, mention_urgent(kind, text, b), t),
                                      digest_every=timedelta(hours=args.digest_hours),
                                      merges=lambda since: observe.done_lines(repo, since),
+                                     doing=lambda t=now: observe.doing_lines(repo, t),
                                      failures=int(state["notify"].get("failures") or 0),
                                      question_send=send_question if bot or webhook else None)
                 if bot:
