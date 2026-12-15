@@ -28,7 +28,6 @@ if "relay_continuity_common" not in sys.modules:
 from relay_continuity_common import (  # noqa: E402
     EXIT_RESTART,
     MISSION_SCHEMA,
-    PREFERRED,
     devctx,
     host_ops,
     iso,
@@ -627,21 +626,7 @@ def command_serve(args: argparse.Namespace) -> int:
                                        ) or outcome
             if outcome != previous:
                 log(f"owner: {outcome}")
-                if outcome.startswith("roadmap:paused:"):
-                    state = load_serve_state()
-                    Notifier(state, sender=sender, log=log).send("roadmap_paused", now_utc(), owner="control-plane",
-                                                                 reason=outcome.split(":", 2)[2])
-                    serve_store.save(state, now_utc())
-                if outcome.startswith("waiting:"):
-                    _, mission_id, reason = outcome.split(":")
-                    state = load_serve_state()
-                    Notifier(state, sender=sender, log=log).send(
-                        "mission_waiting", now_utc(), dedupe_key=f"wait|{mission_id}|{reason}",
-                        owner="control-plane", mission=mission_id,
-                        task="0/0" if not (st := mission_status(mission_store(root, mission_id))[1])
-                        else f"{st['mission']['next'] + 1}/{st['mission']['total']}",
-                        agent=(st or {}).get("agent") or PREFERRED, reason=reason, next_check_at="none")
-                    serve_store.save(state, now_utc())
+                # Pauses and waits are not posted (spec 490): the observer pages a pause, the digest reports a wait.
             previous = outcome
             if outcome.endswith((":stopped", ":signal")) or args.once:
                 break

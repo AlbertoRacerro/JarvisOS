@@ -89,6 +89,7 @@ from relay_continuity_state import (  # noqa: E402
 load_sibling("relay_continuity_notify", "relay_continuity_notify.py")
 from relay_continuity_notify import (  # noqa: E402
     Notifier,
+    render,
 )
 
 load_sibling("relay_continuity_adapters", "relay_continuity_adapters.py")
@@ -811,13 +812,24 @@ class Supervisor:
     def save(self) -> None:
         self.store.save(self.state, self.host.now())
 
-    def notify(self, event: str, **fields: Any) -> None:
+    def notify(self, event: str, *, quiet: bool = False, **fields: Any) -> None:
         if "session" in fields and fields["session"] is None:
             fields["session"] = "none"  # a mission before its first launch has no session yet
+        posted = False
+        if not quiet:
+            try:
+                posted = self.notifier.send(event, self.host.now(), **fields)
+            except Exception as exc:  # noqa: BLE001 - notification can never interrupt supervision
+                self.host.log(f"notify: internal error {type(exc).__name__}")
         try:
-            self.notifier.send(event, self.host.now(), **fields)
-        except Exception as exc:  # noqa: BLE001 - notification can never interrupt supervision
-            self.host.log(f"notify: internal error {type(exc).__name__}")
+            # Every announcement is journaled after the page, posted or not: the quiet ones reach the maintainer only
+            # through the digest (spec 490), and the record keeps what the supervisor announced auditable.
+            shown = {k: v for k, v in fields.items() if k != "dedupe_key"}
+            if render(event, shown) is not None:  # only validated fields reach the journal
+                self.store.journal({"event": "notify", "at": iso(self.host.now()), "name": event,
+                                    "fields": shown, "posted": bool(posted)})
+        except Exception as exc:  # noqa: BLE001 - a journal failure never blocks or undoes a page
+            self.host.log(f"notify: journal error {type(exc).__name__}")
 
     def record(self, kind: str, text: str) -> str | None:
         try:
@@ -864,8 +876,11 @@ class Supervisor:
         fields = {"session": self.state["head_session"], "reason": reason}
         if event == "hold":
             fields["attempt"] = str(attempt or 0)
-        self.notify(event, **fields)
-        if (rec := self.state.get("mission")) is not None and self.mission is not None:
+        rec = self.state.get("mission")
+        # With an active mission the observer's held incident is the single page (spec 490); without one the
+        # observer reports no held state, so the supervisor's own post is the page.
+        self.notify(event, quiet=rec is not None and self.mission is not None, **fields)
+        if rec is not None and self.mission is not None:
             self.notify("mission_held", owner="control-plane", mission=self.mission["id"],
                         task=f"{min(rec['next'] + 1, rec['total'])}/{rec['total']}",
                         agent=self.state.get("agent") or PREFERRED, session=self.state["head_session"], reason=reason)

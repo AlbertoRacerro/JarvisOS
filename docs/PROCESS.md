@@ -62,7 +62,9 @@ anything in section 7.
 
 A spec is an outcome contract. It freezes the user-visible outcome, scope and non-goals, hard boundaries, acceptance
 criteria, and any evidence that cannot be inferred from the code. It does not freeze the implementation method unless the
-mechanism is part of the outcome. Start from `docs/specs/SPEC_TEMPLATE.md`.
+mechanism is part of the outcome. Start from `docs/specs/SPEC_TEMPLATE.md`. Every spec carries its `Per il maintainer:`
+sentence (what the work is for, in plain Italian), written once when the spec is created; `scripts/check_spec_status.py`
+checks it.
 
 `docs/specs/STATUS.md` lists the open specs with status, dependencies and implementation PR:
 
