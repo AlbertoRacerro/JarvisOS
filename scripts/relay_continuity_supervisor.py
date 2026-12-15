@@ -89,6 +89,8 @@ from relay_continuity_state import (  # noqa: E402
 load_sibling("relay_continuity_notify", "relay_continuity_notify.py")
 from relay_continuity_notify import (  # noqa: E402
     Notifier,
+    pages,
+    render,
 )
 
 load_sibling("relay_continuity_adapters", "relay_continuity_adapters.py")
@@ -815,6 +817,12 @@ class Supervisor:
         if "session" in fields and fields["session"] is None:
             fields["session"] = "none"  # a mission before its first launch has no session yet
         try:
+            # Every announcement is journaled, paged or not: the quiet ones reach the maintainer only through the
+            # digest (spec 490), and the record keeps what the supervisor announced auditable.
+            shown = {k: v for k, v in fields.items() if k != "dedupe_key"}
+            if render(event, shown) is not None:  # only validated fields reach the journal
+                self.store.journal({"event": "notify", "at": iso(self.host.now()), "name": event,
+                                    "fields": shown, "paged": pages(event, shown)})
             self.notifier.send(event, self.host.now(), **fields)
         except Exception as exc:  # noqa: BLE001 - notification can never interrupt supervision
             self.host.log(f"notify: internal error {type(exc).__name__}")

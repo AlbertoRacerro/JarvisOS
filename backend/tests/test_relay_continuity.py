@@ -241,7 +241,13 @@ class Env:
         return sup.run(sid, task=task), sup
 
     def events(self) -> list[str]:
-        return [text.splitlines()[0] for text in self.sent]
+        """What the supervisor announced, paged or quiet (spec 490), from its journal; `sent` holds the Slack posts."""
+        announced = []
+        for line in self.store.journal_path.read_text(encoding="utf-8").splitlines() if self.store.journal_path.exists() else []:
+            record = json.loads(line)
+            if record.get("event") == "notify":
+                announced.append(rc.render(record["name"], record["fields"]).splitlines()[0])
+        return announced
 
 
 def reading(agent: str, used: float, resets_at: datetime, as_of: datetime) -> dict[str, Any]:
