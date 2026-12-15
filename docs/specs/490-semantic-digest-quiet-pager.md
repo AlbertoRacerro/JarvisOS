@@ -1,6 +1,6 @@
 # 490 — Slack digest that says what the work is for; a pager only for what needs the maintainer
 
-Status: planned
+Status: ready
 Depends on: none
 Per il maintainer: avvisi su Slack solo quando devi fare o decidere qualcosa, e un riepilogo ogni due ore che dice a
 cosa serve il lavoro.
@@ -57,6 +57,9 @@ In scope:
    `False` before rendering, with no new counter or state key. The allowlist lives only in `Notifier.send`:
    `send_text`, `_post`, the question path and `retry_pending` are unchanged (a quiet event is never queued, so a
    retry cannot post one). A test asserts every `EVENTS` key is classified exactly once.
+   Accepted gaps, stated: a hold while the maintainer's stop is active shows as `stopped` and is paged only by the
+   observer's 30-minute `stopped` incident (the stop is his own action); all observer pages need the watcher process
+   running, and a watcher that is down is out of scope here (`supervisor_stopped` with `reason=error` still pages).
 
    | Event | Class | Reason |
    | --- | --- | --- |
@@ -66,8 +69,9 @@ In scope:
    | `repl_claude_dont_ask` | pager | the interactive session cannot run commands until he changes its permission |
    | `supervisor_stopped` | pager only when `reason=error` | `idle`, `waiting`, `held`, `stop_requested`, `signal` are normal or his own action; a stop that lasts is already paged by the observer (`owner_down`, `stopped` after 30 min) |
    | `test` | pager | explicit test |
-   | `hold`, `circuit_open`, `mission_held` | quiet | one hold today emits two of these plus the observer's `held` incident; the observer incident (edge-triggered, survives restarts) stays the single pager message for a hold |
-   | `roadmap_paused` | quiet | the observer's `paused` incident pages the same state |
+   | `hold`, `circuit_open` | pager, but `Supervisor.hold` calls it only when no mission is active | with a mission, one hold today posts `hold`/`circuit_open`, `mission_held` and the observer's `held` incident; the observer incident (edge-triggered, survives restarts) becomes the single page. Without a mission `snapshot` never reports `held`, so the supervisor's own post stays the page |
+   | `mission_held` | quiet | duplicate of the above, emitted in the same call |
+   | `roadmap_paused` | quiet | the observer's `paused` incident pages the same state; a pause on job waits (`jobs_recoverable`, `job_observation_uncertain`) is reported as `waiting` on jobs and is not paged on purpose: a lost or uncertain job returns to the coordinator for diagnosis, not to the maintainer |
    | `repl_turn_failed` | quiet | he is already in that chat and sees the failure there |
    | `effects_parked` | quiet | the parked operation is in the ledger for the next coordinator turn; if it blocks the work, a hold follows and pages |
    | `all_exhausted`, `mission_waiting`, `provider_exhausted`, `provider_switched`, `turn_failed` | quiet | the work resumes by itself; a wait over six hours is paged by the observer's `waiting` incident |
@@ -83,7 +87,9 @@ In scope:
    already shown in his own wording (`_task_label`, unchanged) and the roadmap cycle label is already silent.
 3. **Digest content.**
    - **Fatto.** `merges_since` returns `(pr, branch, title)` (branch from `Merge pull request #N from owner/<branch>`);
-     its test and every caller change with it. The spec number is read from the branch by `^[a-z]+/(\d{3,4})-` (any
+     callers `relay_continuity.py` (two), `relay_observe.py` `main`, the `observe_step` `merges` type, `digest_text`'s
+     signature and `test_merges_since_reads_merge_commits` change with it. The spec id is read from the branch by
+     `^[a-z]+/(\d{3}[a-z]?)-` (the registry's id form, so lettered specs map too; any
      prefix: `impl/`, `spec/`, `docs/`, `fix/`). The changed files of each merge come from
      `git diff --name-only <merge>^1 <merge>` (timeout 10 s, at most 20 merges per digest; the rest become "e altre
      N modifiche"). A merge that changes only `docs/specs/STATUS.md` is dropped. A merge whose branch names a spec
@@ -92,19 +98,22 @@ In scope:
      sentence, are counted in one line "N correzioni". Merges whose changed files are all supervisor paths
      (`scripts/relay_*`, `scripts/devctx.py`, `scripts/worker_routing.py` and their tests
      `backend/tests/test_relay_*`, `backend/tests/test_devctx*`, `backend/tests/test_worker_routing*`) are grouped
-     into one line "Supervisore: <frasi>", capped at 300 characters. Lines are deduplicated.
+     into one line "Supervisore: <frasi>"; sentences that would push it past 300 characters are dropped whole and the
+     line ends with "e altro". Lines are deduplicated.
    - **Merge-method dependency.** The mapping reads first-parent merge commits; this repository merges with merge
      commits. If the merge method changed, such PRs would be silently missing from "Fatto", as they are today.
-   - **Sto facendo.** The distinct specs named (`refs.spec`) by ledger claims whose `claim.expires` is in the future
-     and whose STATUS row on `origin/master` is still open, newest claim first, at most three, each shown by its
-     sentence. This holds with or without an active mission, so it also works in roadmap mode, where the mission
+   - **Sto facendo.** The distinct specs named by ledger claims that devctx's own freshness rule reports `current`
+     (TTL not passed and holder pid alive, the same verdict `devctx.py recover` prints) and whose STATUS row on
+     `origin/master` is still open, newest claim first, at most three, each shown by its sentence. `refs.spec` is
+     free text: it is normalised with `^\s*(?:spec\s*)?(\d{3}[a-z]?)\b` (case-insensitive); a claim without a match
+     is ignored. This holds with or without an active mission, so it also works in roadmap mode, where the mission
      label is generic. With none, the current fallback (maintainer-lane note, queued task label, roadmap label).
    - The digest builder never receives PR titles for its text; no spec or PR number, SHA, id, file name or English
      title reaches it.
 4. **Quiet digest.** Every `--digest-hours` (already default 2, unchanged) the watcher evaluates the digest. It is
    sent only when the owner state is `running`, `checkpointed`, `queued` or `waiting`, or something was delivered or
    merged since the last digest, or an ask is new since the last digest (an incident key or an open question not
-   present at the last digest). Otherwise nothing is sent; `last_digest` (the `since` of the next digest) is not
+   present at the last digest), or a Slack delivery failed since the last digest. Otherwise nothing is sent; `last_digest` (the `since` of the next digest) is not
    advanced, and a new `digest_checked_at` in the observer record stops the evaluation from running on every loop
    step until the next interval.
 5. **Free message reply.** With no open question, the reply to a free message is "Non ci sono domande aperte. Per
@@ -121,6 +130,8 @@ Out of scope (binding non-goals):
 ## Files likely touched
 
 - `scripts/relay_continuity_notify.py` (pager set, free-message reply)
+- `scripts/relay_continuity_supervisor.py` (`Supervisor.hold`: no `hold`/`circuit_open` post with an active mission)
+- `scripts/relay_continuity.py` (`merges_since` callers only)
 - `scripts/relay_observe.py` (digest content, quiet rule, `merges_since`, merge-to-spec mapping)
 - `scripts/check_spec_status.py` (purpose line rule), `docs/specs/*.md` (backfill), `docs/specs/SPEC_TEMPLATE.md`
 - `docs/PROCESS.md` (one line: a new spec carries its purpose sentence)
@@ -137,18 +148,20 @@ Out of scope (binding non-goals):
 
 1. A merge produces no Slack post; the next digest lists its purpose sentence, "piano pronto: …", or counts it in
    "N correzioni"; a STATUS-only merge is absent.
-2. One hold produces exactly one Slack post (the observer's); `provider_auth_expired`, `supervisor_stopped` with
-   `reason=error` and an open question produce an immediate post; `supervisor_stopped` with any other reason,
-   `turn_completed`, `task_completed`, `provider_switched`, `supervisor_started` produce none.
+2. Notifier: `provider_auth_expired`, `supervisor_stopped` with `reason=error` and `hold` post; `mission_held`,
+   `supervisor_stopped` with any other reason, `turn_completed`, `task_completed`, `provider_switched`,
+   `supervisor_started` do not. Supervisor: a hold with an active mission sends no `hold`/`circuit_open`, a hold
+   without one sends it. Observer: a held mission snapshot pages once through `observe_step`; an open question posts
+   immediately.
 3. Driven through `observe_step` with a clock: with the owner `idle` and nothing new, no digest is sent and the next
    digest's `since` is unchanged; with `running`, `checkpointed`, `queued` or `waiting`, one digest per interval; an
    open question already reported does not by itself trigger another digest.
 4. With a unique sentinel title and branch on every merge, the digest output contains neither, and no line matches
-   the existing `_MACHINE_RE`, `#<n>` or `Spec <n>` patterns (table test over real subjects from master: `impl/`,
-   `spec/`, `docs/`, `fix/`).
+   the existing `_MACHINE_RE`, `#<n>` or `Spec <n>` patterns (fixed fixture of merge subjects in the shape master uses:
+   `impl/`, `spec/`, `docs/`, `fix/`, a lettered spec id).
 5. Two supervisor-only PRs in one interval produce one "Supervisore:" line.
-6. "Sto facendo" with two unexpired claims on different open specs shows both sentences; an expired claim, or one on
-   a merged spec, is ignored.
+6. "Sto facendo" with two current claims on different open specs shows both sentences; an expired claim, a claim
+   whose holder pid is gone, one on a merged spec, or one without a spec is ignored.
 7. `check_spec_status.py` fails an open spec without the purpose line or with a forbidden token; every open spec on
    master has one.
 8. A free Slack message with no open question gets the new reply; with two open questions, the old one.
