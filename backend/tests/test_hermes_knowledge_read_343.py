@@ -243,6 +243,7 @@ def test_knowledge_read_tool_registered_in_allowlists_and_broker() -> None:
         "design_map",
         "blocker_coverage",
         "calc_runs",
+        "simulation_reports",
         "ai_jobs_recent",
         "table_counts",
         "change_impact",
