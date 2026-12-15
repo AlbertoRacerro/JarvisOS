@@ -3,6 +3,8 @@
 Status: planned
 Depends on: none
 
+Per il maintainer: il percorso dalla geometria disegnata da te alle simulazioni di flusso controllate, confrontate e usate nel processo.
+
 ## Goal
 
 Plan one staged path from user-authored CAD geometry to checked OpenFOAM studies, comparison and Process use. The path covers the nineteen direct alpha capabilities selected for the installed OpenFOAM environment. This is a definition, not an implementation contract: each stage needs its own accepted spec, public validation cases and evidence before code changes.

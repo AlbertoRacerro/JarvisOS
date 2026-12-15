@@ -85,3 +85,35 @@ def test_implementation_fails_when_row_is_ready() -> None:
     rows = css.parse_registry(text)
     with pytest.raises(css.GateError, match=r"spec 042: expected in_review or merged, found ready"):
         css.implementation(rows, 100, "042")
+
+
+def test_open_specs_carry_a_plain_maintainer_sentence(tmp_path: Path) -> None:
+    files = {
+        "100-ok.md": "# 100\n\nStatus: ready\nPer il maintainer: avvisi solo quando serve una tua\ndecisione.\n\n## Goal\n",
+        "101-missing.md": "# 101\n\n## Goal\n",
+        "102-ref.md": "# 102\n\nPer il maintainer: segue il lavoro di #871.\n",
+        "103-file.md": "# 103\n\nPer il maintainer: cambia scripts/relay_observe.py per il riepilogo.\n",
+        "104-long.md": "# 104\n\nPer il maintainer: " + "parola " * 30 + "\n",
+        "105-merged.md": "# 105\n\n## Goal\n",
+        "106-spec.md": "# 106\n\nPer il maintainer: completa la Spec 490 sul riepilogo.\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    rows = css.parse_registry(make_registry(
+        "| 100 | ready | — | OK | — | [Spec](100-ok.md): x |",
+        "| 101 | planned | — | MISSING | — | [Spec](101-missing.md): x |",
+        "| 102 | blocked | — | REF | — | [Spec](102-ref.md): x |",
+        "| 103 | in_progress | — | FILE | — | [Spec](103-file.md): x |",
+        "| 104 | planned | — | LONG | — | [Spec](104-long.md): x |",
+        "| 105 | merged | — | MERGED | — | [Spec](105-merged.md): x |",
+        "| 106 | planned | — | SPEC | — | [Spec](106-spec.md): x |",
+        "| 107 | planned | — | NOFILE | — | no spec file yet |",
+    ))
+    problems = css.purpose_problems(rows, tmp_path)
+    assert [p.split(":")[0] for p in problems] == ["spec 101", "spec 102", "spec 103", "spec 104", "spec 106"]
+    assert "missing" in problems[0] and "longer than 160" in problems[3]
+
+
+def test_every_open_spec_on_this_branch_has_its_sentence() -> None:
+    registry = Path(__file__).resolve().parents[2] / "docs" / "specs" / "STATUS.md"
+    assert css.purpose_problems(css.parse_registry(registry.read_text(encoding="utf-8")), registry.parent) == []

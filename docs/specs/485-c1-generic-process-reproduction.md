@@ -3,6 +3,8 @@
 Status: ready
 Depends on: none
 
+Per il maintainer: rifare un caso pubblicato con i dati estratti dall'articolo, il meteo reale e le unità di processo generiche.
+
 ## Goal
 
 Redo the existing public C1 literature acceptance case as a traceable reproduction using Jarvis-extracted PDF facts, real weather for the paper's year and place, and generic Process units. A frontier model performs the first walk through the product's screens and tools. Completion requires an executed model and a comparison with an accepted, located source datum. A diagnostic walk that finds missing evidence or physics is recorded but does not close the reproduction.
