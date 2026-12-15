@@ -89,7 +89,6 @@ from relay_continuity_state import (  # noqa: E402
 load_sibling("relay_continuity_notify", "relay_continuity_notify.py")
 from relay_continuity_notify import (  # noqa: E402
     Notifier,
-    pages,
     render,
 )
 
@@ -816,17 +815,21 @@ class Supervisor:
     def notify(self, event: str, *, quiet: bool = False, **fields: Any) -> None:
         if "session" in fields and fields["session"] is None:
             fields["session"] = "none"  # a mission before its first launch has no session yet
+        posted = False
+        if not quiet:
+            try:
+                posted = self.notifier.send(event, self.host.now(), **fields)
+            except Exception as exc:  # noqa: BLE001 - notification can never interrupt supervision
+                self.host.log(f"notify: internal error {type(exc).__name__}")
         try:
-            # Every announcement is journaled, paged or not: the quiet ones reach the maintainer only through the
-            # digest (spec 490), and the record keeps what the supervisor announced auditable.
+            # Every announcement is journaled after the page, posted or not: the quiet ones reach the maintainer only
+            # through the digest (spec 490), and the record keeps what the supervisor announced auditable.
             shown = {k: v for k, v in fields.items() if k != "dedupe_key"}
             if render(event, shown) is not None:  # only validated fields reach the journal
                 self.store.journal({"event": "notify", "at": iso(self.host.now()), "name": event,
-                                    "fields": shown, "paged": not quiet and pages(event, shown)})
-            if not quiet:
-                self.notifier.send(event, self.host.now(), **fields)
-        except Exception as exc:  # noqa: BLE001 - notification can never interrupt supervision
-            self.host.log(f"notify: internal error {type(exc).__name__}")
+                                    "fields": shown, "posted": bool(posted)})
+        except Exception as exc:  # noqa: BLE001 - a journal failure never blocks or undoes a page
+            self.host.log(f"notify: journal error {type(exc).__name__}")
 
     def record(self, kind: str, text: str) -> str | None:
         try:

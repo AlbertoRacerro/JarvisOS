@@ -1726,6 +1726,18 @@ def test_pager_posts_only_what_needs_the_maintainer() -> None:
     assert len(sent) == 2
 
 
+def test_a_journal_failure_never_blocks_a_page(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    sup = env.supervisor()
+
+    def full_disk(_record: dict[str, Any]) -> None:
+        raise OSError("no space left on device")
+    sup.store.journal = full_disk  # type: ignore[method-assign]
+    sup.notify("provider_auth_expired", agent="claude")
+    assert len(env.sent) == 1 and env.sent[0].startswith("Autenticazione scaduta per claude")
+    assert any("notify: journal error OSError" in line for line in env.logs)
+
+
 def test_a_hold_is_paged_by_the_supervisor_only_without_an_active_mission(tmp_path: Path) -> None:
     hold_text = rc.EVENTS["hold"][0]
     env = Env(tmp_path, [("codex", CODEX_SUCCESS)])

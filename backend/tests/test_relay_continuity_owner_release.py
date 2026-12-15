@@ -852,6 +852,11 @@ def test_command_serve_later_saves_preserve_notify_state(tmp_path, monkeypatch):
 
     monkeypatch.setattr(rc_roadmap, "fast_forward_main_checkout", fake_ff)
 
+    # Notify state written earlier (no roadmap pause posts any more, spec 490) must survive the later saves.
+    seeded = rc.default_state()
+    seeded["notify"]["sent"] = {"seededkey": rc.iso(datetime.now(UTC))}
+    rc.Store(root / "serve").save(seeded, datetime.now(UTC))
+
     args = argparse.Namespace(clear_stop=True, no_notify=False, turns=1, interval=1, once=False)
     res = rc.command_serve(args)
     assert res == 0
@@ -862,6 +867,7 @@ def test_command_serve_later_saves_preserve_notify_state(tmp_path, monkeypatch):
 
     # Verify that later save updated last_ff_logged_sha
     assert state.get("last_ff_logged_sha") == "commit_sha_123"
+    assert "seededkey" in state["notify"]["sent"]
 
 
 
