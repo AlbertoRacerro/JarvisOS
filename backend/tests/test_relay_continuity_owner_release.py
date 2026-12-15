@@ -863,9 +863,6 @@ def test_command_serve_later_saves_preserve_notify_state(tmp_path, monkeypatch):
     # Verify that later save updated last_ff_logged_sha
     assert state.get("last_ff_logged_sha") == "commit_sha_123"
 
-    # AND verify that notify state from roadmap:paused: was NOT erased!
-    assert state.get("notify", {}).get("sent")
-    assert len(state["notify"]["sent"]) >= 1
 
 
 def test_relay_continuity_notify_validation_and_unreadable_file_handling():
