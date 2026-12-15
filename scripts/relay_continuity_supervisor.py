@@ -864,8 +864,11 @@ class Supervisor:
         fields = {"session": self.state["head_session"], "reason": reason}
         if event == "hold":
             fields["attempt"] = str(attempt or 0)
-        self.notify(event, **fields)
-        if (rec := self.state.get("mission")) is not None and self.mission is not None:
+        rec = self.state.get("mission")
+        if rec is None or self.mission is None:
+            # With an active mission the observer's held incident is the single page (spec 490).
+            self.notify(event, **fields)
+        if rec is not None and self.mission is not None:
             self.notify("mission_held", owner="control-plane", mission=self.mission["id"],
                         task=f"{min(rec['next'] + 1, rec['total'])}/{rec['total']}",
                         agent=self.state.get("agent") or PREFERRED, session=self.state["head_session"], reason=reason)
