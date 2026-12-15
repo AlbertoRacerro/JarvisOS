@@ -34,6 +34,17 @@ English PR titles. Directive 8329 (plain Italian for the maintainer) still appli
 - Event emitters: `relay_continuity_supervisor.py` `notify()`, `relay_continuity.py` (`master_advanced`,
   `repl_*`), `relay_continuity_roadmap.py` (`roadmap_paused`).
 
+## Code facts
+
+- `scripts/relay_continuity_notify.py::EVENTS`, `scripts/relay_continuity_notify.py::Notifier.send`,
+  `scripts/relay_continuity_notify.py::poll_slack_questions`
+- `scripts/relay_observe.py::snapshot`, `scripts/relay_observe.py::incidents`,
+  `scripts/relay_observe.py::digest_text`, `scripts/relay_observe.py::merges_since`,
+  `scripts/relay_observe.py::observe_step`
+- `scripts/relay_continuity_supervisor.py::Supervisor.hold`
+- `scripts/devctx.py::_freshness` (claim verdict: TTL and holder pid)
+- `scripts/check_spec_status.py::parse_registry`
+
 ## What you will see
 
 - Su Slack arriva un messaggio da solo solo quando devi fare o decidere qualcosa: una domanda, una pausa, un arresto,
