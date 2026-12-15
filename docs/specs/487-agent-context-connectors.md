@@ -22,7 +22,7 @@ results; without a per-turn record of what was active, no comparison is possible
 Nothing. The connectors are separate programs configured outside this repository; this spec adds only the record and
 the report.
 
-## Code facts checked at `ef37f793`
+## Code facts checked at `ab7c688d`
 
 - `scripts/relay_continuity_supervisor.py::Supervisor._settle` writes one `settle` journal event per turn with
   `agent`, `outcome`, `usage` and `coordinator_tokens` (the turn's `total_tokens` when the agent reports it).
@@ -32,9 +32,17 @@ the report.
   only turn-log parsing in `scripts/relay_continuity_turns.py` mentions MCP).
 - `scripts/worker_routing.py::candidate_measured_cost` already computes a median quota per accepted task from worker
   outcome records; it is the measure reused for workers.
-- Not checked: how `agent-relay` forwards MCP configuration to Claude Code and Codex (`--mcp-config`, settings file or
-  `config.toml`). The implementation verifies it on the installed binary first and reports the result before writing
-  the switch.
+- Installed `agent-relay` 0.7.7 forwards no MCP configuration: `agent_relay/converse.py::_build_agent_command` runs
+  `claude -p … --output-format stream-json --verbose` plus model and hook flags, and `codex … exec --json …`; `relay
+  run` has no flag for extra CLI arguments (checked on the installed package, 2026-12-15).
+- Mission turns already reach Claude through an in-repo shim: `scripts/relay_continuity_roadmap.py` puts
+  `scripts/relay_mission_bin/` first on the relay `PATH` and passes the real binary in `RELAY_CLAUDE_REAL_BIN`;
+  `scripts/relay_mission_bin/claude` rewrites the arguments and `execv`s the real CLI. Codex has no shim yet. Both CLIs
+  take per-run MCP servers: `claude --mcp-config <file>` and `codex -c mcp_servers.<name>.command=…` (checked with
+  `--help` on the installed CLIs).
+- Mission turns run inside the JarvisOS sandbox with their own `CLAUDE_CONFIG_DIR`
+  (`relay_continuity_roadmap.py::sandbox_provider_env`), so a connector must be installed where the sandbox can run it;
+  a host-only install counts as `missing`.
 
 ## Capability map entries touched
 
@@ -45,8 +53,10 @@ none
 In scope:
 1. **Switches.** One environment switch per connector (`JARVISOS_CONNECTOR_CONTEXT_MODE`,
    `JARVISOS_CONNECTOR_CODEBASE_MEMORY`, `JARVISOS_CONNECTOR_HEADROOM`), default off. When a switch is on and its
-   program is found on the host, the launch adds that MCP server to the turn through the mechanism verified above; when
-   the program is missing, the turn runs without it and the record says `missing`.
+   program is found inside the sandbox, the mission shim adds that MCP server to the CLI call: `scripts/relay_mission_bin/claude`
+   appends `--mcp-config <generated file>`, and a new `scripts/relay_mission_bin/codex` shim (same guards, real binary in
+   `RELAY_CODEX_REAL_BIN`) inserts `-c mcp_servers.<name>.…` before `exec`. When the program is missing, the turn runs
+   without it and the record says `missing`. No change to `agent-relay` itself.
 2. **Record.** The `settle` event gains `connectors`: the sorted list of connectors actually configured for that turn
    (empty list when none). Worker outcome records gain the same field.
 3. **Report.** `python3 scripts/connector_report.py [--since DATE]` groups settled turns and worker records by agent and
@@ -67,6 +77,8 @@ Out of scope (binding non-goals):
 
 ## Files likely touched
 
+- `scripts/relay_mission_bin/claude`, `scripts/relay_mission_bin/codex` (new)
+- `scripts/relay_continuity_roadmap.py` (`RELAY_CODEX_REAL_BIN`)
 - `scripts/relay_continuity_adapters.py`
 - `scripts/relay_continuity_supervisor.py`
 - `scripts/worker_routing.py` (worker outcome record field only)
