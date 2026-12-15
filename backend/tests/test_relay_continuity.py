@@ -7776,6 +7776,23 @@ def test_launch_and_settle_record_the_connector_selection_spec_487(tmp_path: Pat
     assert settles[0]["connectors_missing"] == [{"name": "codebase_memory", "reason": "not found"}]
 
 
+def test_native_agent_turn_never_records_connectors_as_active_spec_487(tmp_path: Path) -> None:
+    neon_success = [
+        {"event": "init", "conversation_id": "c1", "init": {"model": rc.relay_argon.model_for("neon", {})}},
+        {"event": "result", "result": {"conversation_id": "c1", "status": "SUCCESS", "response": "ok"}},
+    ]
+    env = Env(tmp_path, [("neon", neon_success)])
+    env.relay.argon_limits = lambda a: {"windows": [{"used_percent": 10.0, "disabled": False}]} if a == "neon" else None
+    env.relay.env = rc.relay_connectors.to_env({"active": {"headroom": ["/opt/bin/headroom", "mcp"]}, "missing": []})
+    env.head(QUOTA)
+    env.run(task="do next step {nonce}")
+    launches = [r for r in journal(env) if r.get("event") == "launch" and r.get("agent") == "neon"]
+    assert launches, [r.get("agent") for r in journal(env) if r.get("event") == "launch"]
+    assert launches[0]["connectors"] == []
+    assert launches[0]["connectors_missing"] == [{"name": "headroom",
+                                                  "reason": "neon does not launch through the mission shims"}]
+
+
 def test_claude_zero_token_auth_failure_fails_over_to_neon_without_circuit_trip(tmp_path: Path) -> None:
     neon_model = rc.relay_argon.model_for("neon", {})
     neon_success = [

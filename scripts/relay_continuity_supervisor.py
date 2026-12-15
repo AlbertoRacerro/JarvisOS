@@ -2068,10 +2068,17 @@ class Supervisor:
                    "pid": None, "pid_start": None, "fingerprint": self.host.fingerprint(), "attempt": self.attempts,
                    "coordinator_profile": self.mission.get("coordinator_profile", "standard") if self.mission else "standard"}
         # Spec 487: the connectors this launch is given, read from the same variables the CLI shims apply.
+        # Native agents do not launch through those shims: a selection is recorded as not applied, never as active.
         connectors = relay_connectors.from_env(getattr(self.host.relay, "env", None))
-        pending["connectors"] = sorted(connectors["active"])
-        if connectors["missing"]:
-            pending["connectors_missing"] = connectors["missing"]
+        missing = list(connectors["missing"])
+        if agent in NATIVE_AGENTS:
+            missing += [{"name": name, "reason": f"{agent} does not launch through the mission shims"}
+                        for name in sorted(connectors["active"])]
+            pending["connectors"] = []
+        else:
+            pending["connectors"] = sorted(connectors["active"])
+        if missing:
+            pending["connectors_missing"] = missing
         if (rec := self.state.get("mission")) is not None and self.mission is not None:
             # Every launch until the task completes (recoveries and failovers included) serves that task.
             pending["task"] = rec["next"]
