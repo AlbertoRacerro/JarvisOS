@@ -38,9 +38,11 @@ def test_other_provider_keys_refused(env: dict[str, str]) -> None:
 
 
 def test_prepare_environment_pins_dummy_key_and_cost_map() -> None:
-    env = {"OPENAI_BASE_URL": "http://localhost:1/v1", "OPENAI_API_KEY": bench.DUMMY_KEY}
+    env = {"OPENAI_BASE_URL": "http://localhost:1/v1", "OPENAI_API_KEY": bench.DUMMY_KEY,
+           "_PAGEINDEX_LOCAL_MODEL_MAP": "True", "LITELLM_MODEL_COST_MAP_URL": "https://example.invalid/map.json"}
     assert bench.prepare_environment(env) == "localhost"
     assert env["LITELLM_LOCAL_MODEL_COST_MAP"] == "True"
+    assert "_PAGEINDEX_LOCAL_MODEL_MAP" not in env and "LITELLM_MODEL_COST_MAP_URL" not in env
     assert env["OPENAI_API_KEY"] == bench.DUMMY_KEY
 
 

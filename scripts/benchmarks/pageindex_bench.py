@@ -76,6 +76,9 @@ def prepare_environment(env: dict[str, str] | None = None) -> str:
     host = check_environment(dict(target))
     target["OPENAI_API_KEY"] = DUMMY_KEY
     target["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+    # pageindex downloads LiteLLM's published model map unless the local map was set by the caller (not by its marker)
+    target.pop("_PAGEINDEX_LOCAL_MODEL_MAP", None)
+    target.pop("LITELLM_MODEL_COST_MAP_URL", None)
     return host
 
 
@@ -191,19 +194,26 @@ class _UsageMeter:
     def __enter__(self) -> _UsageMeter:
         import litellm  # type: ignore[import-not-found]
 
-        self._litellm, self._original = litellm, litellm.completion
+        # indexing calls litellm.acompletion, the selection prompt litellm.completion; both are looked up per call
+        self._litellm, self._original = litellm, (litellm.completion, litellm.acompletion)
+        completion, acompletion = self._original
 
-        def counted(*args: Any, **kwargs: Any) -> Any:
-            response = self._original(*args, **kwargs)
+        def count(response: Any) -> Any:
             self.calls += 1
             self.tokens += int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0)
             return response
 
-        litellm.completion = counted
+        def counted(*args: Any, **kwargs: Any) -> Any:
+            return count(completion(*args, **kwargs))
+
+        async def acounted(*args: Any, **kwargs: Any) -> Any:
+            return count(await acompletion(*args, **kwargs))
+
+        litellm.completion, litellm.acompletion = counted, acounted
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self._litellm.completion = self._original
+        self._litellm.completion, self._litellm.acompletion = self._original
 
     def usage(self) -> dict[str, int | None]:
         return {"calls": self.calls or None, "tokens": self.tokens or None}
@@ -214,6 +224,8 @@ def _real_functions(model: str) -> tuple[IndexFn, SelectFn, str | None]:
     from importlib.metadata import PackageNotFoundError, version
 
     pageindex = importlib.import_module("pageindex")
+    # the library loads a .env found from the working directory at import; refuse anything it added
+    check_environment(dict(os.environ))
     try:
         library_version: str | None = version("pageindex")
     except PackageNotFoundError:
@@ -322,10 +334,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         host = prepare_environment()
+        index_fn, select_fn, library_version = _real_functions(args.model)
     except GuardError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
-    index_fn, select_fn, library_version = _real_functions(args.model)
     payload = json.loads(args.questions.read_text(encoding="utf-8"))
     questions = payload["questions"] if isinstance(payload, dict) else payload
     result = run_questions(questions, args.pdf_dir, index_fn=index_fn, select_fn=select_fn, model=args.model,
