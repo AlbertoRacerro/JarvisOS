@@ -5,9 +5,9 @@ Depends on: none
 
 ## Goal
 
-Each coordinator or worker turn records which optional context connectors it ran with, and one report compares turns
-with and without a connector on the measures the supervisor already keeps (coordinator tokens per turn, quota per
-accepted task, rework and failed reviews). Three externally installed MCP servers can then be tried one at a time,
+Each coordinator or worker turn records which optional context connectors it ran with. One report compares turns
+with and without a connector on measures that can be attributed to the same task: coordinator tokens per turn, quota
+per accepted task, rework and failed reviews. Three externally installed MCP servers can then be tried one at a time,
 each behind its own off switch, and adopted only if the report shows a saving without a quality loss.
 
 ## Why
@@ -19,8 +19,8 @@ results; without a per-turn record of what was active, no comparison is possible
 
 ## Removes or replaces
 
-Nothing. The connectors are separate programs configured outside this repository; this spec adds only the record and
-the report.
+Nothing is replaced: the connectors are separate programs. The existing launch and outcome records are extended only
+where necessary to attribute a turn to the configuration it actually received.
 
 ## Code facts checked at `ab7c688d`
 
@@ -57,17 +57,21 @@ In scope:
    appends `--mcp-config <generated file>`, and a new `scripts/relay_mission_bin/codex` shim (same guards, real binary in
    `RELAY_CODEX_REAL_BIN`) inserts `-c mcp_servers.<name>.…` before `exec`. When the program is missing, the turn runs
    without it and the record says `missing`. No change to `agent-relay` itself.
-2. **Record.** The `settle` event gains `connectors`: the sorted list of connectors actually configured for that turn
-   (empty list when none). Worker outcome records gain the same field.
+2. **Record.** Persist connector selection with the launch intent, then copy it into the `settle` event as the sorted
+   list of connectors actually configured for that turn (empty list when none). Record unavailable or failed connectors
+   separately, with the reason; never count them as active. Worker outcome records gain the same fields only when their
+   launch path actually configures the connectors. A resumed turn inherits its original selection.
 3. **Report.** `python3 scripts/connector_report.py [--since DATE]` groups settled turns and worker records by agent and
    connector set and prints, per group: turns, median and mean coordinator tokens per turn, quota per accepted task,
-   share of turns followed by a rework or a failed review on the same PR. A group with fewer than 10 turns is printed as
-   `insufficient`, never as a saving.
+   task-level rework and failed-review share when a stable task or PR key exists. Report the sample count and missing
+   observations for each measure; do not convert missing usage or an unjoinable review to zero. A group with fewer than
+   10 comparable tasks is printed as `insufficient`, never as a saving.
 4. **Trial order.** codebase-memory-mcp (MIT), then headroom (Apache-2.0), then context-mode (Elastic License 2.0, only
    if its licence permits this internal use; the check and its result are written in the PR). One connector on at a
    time, for at least 10 coordinator turns each, against the same period's turns with all off.
-5. **Adoption.** A connector stays on only if the report shows lower median tokens per turn or quota per accepted task
-   and no higher rework or failed-review share; the decision and its numbers go in a ledger note, not in the repository.
+5. **Adoption.** A connector stays on only if comparable work shows lower median tokens per turn or quota per accepted
+   task and no higher rework or failed-review share. If attribution or sample size is insufficient, the result stays
+   inconclusive. The decision and its numbers go in a ledger note, not in the repository.
 
 Out of scope (binding non-goals):
 - No connector code, binary or configuration copied into this repository; installation is on the host, by its own
@@ -98,7 +102,7 @@ Out of scope (binding non-goals):
 1. With every switch off, launch arguments and the turn prompt are byte-identical to today, and `settle` records
    `connectors: []`.
 2. With one switch on and its program present, the launch carries that server and `settle` records it; with the program
-   absent, the turn launches without it and records `missing`.
+   absent, the turn launches without it and records `missing` separately from the active connector list.
 3. The report on a fixture journal prints the documented columns, marks groups under 10 turns `insufficient`, and
    never divides by zero.
 4. After merge, one real owner turn shows `connectors` in its `settle` event.
