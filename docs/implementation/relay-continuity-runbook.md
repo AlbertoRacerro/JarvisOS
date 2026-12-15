@@ -164,6 +164,9 @@ python3 scripts/devctx.py directive "<the maintainer's message>" --source "relay
 $RC roadmap start --authority L...
 ```
 
+A directive that answers open questions closes them with `--answers <question id>` (repeatable); after recording,
+the command lists on stderr any question still open, and the digest counts open questions as a need for the maintainer.
+
 The maintainer then exits the REPL: the owner starts only once the coordinator lease is free. While roadmap mode is on and every mission has finished, the owner queues one cycle at a time. Each cycle is a one-task mission, and its turn runs the Generic Frontier Builder Contract against fresh GitHub, `STATUS.md` and the ledger. Missions you submit yourself go first. A cycle carries the `coordinator_cycle` contract. It settles when its turn ends `propose_done` or `blocked` while the remote heads are readable, and is recorded `cycle_settled`. That says the cycle ran, not that the work it chose is delivered: a later cycle recovers that work from fresh PR and `STATUS.md` state. A cycle that checkpoints (`continue`) stays pending.
 
 - **Pauses.** Roadmap mode pauses, and sends a Slack `roadmap_paused` notification, in three cases:

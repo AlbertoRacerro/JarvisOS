@@ -284,8 +284,23 @@ def make_entry(env: Env, kind: str, text: str, *, status: str | None = None, ref
     }
 
 
+def open_question_ids(entries: list[dict[str, Any]]) -> list[str]:
+    """Questions not yet settled: neither superseded by a later entry nor named by a later decision."""
+    superseded = {ref for item in entries for ref in item.get("supersedes") or []}
+    return [qid for pos, entry in enumerate(entries)
+            if entry.get("kind") == "question" and isinstance(qid := entry.get("id"), str) and qid not in superseded
+            and not any(item.get("kind") == "decision" and qid in str(item.get("text") or "")
+                        for item in entries[pos + 1:])]
+
+
 def record_directive(env: Env, content: str, *, source: str | None, supersedes: list[str] | None,
-                     author: str | None = None) -> dict[str, Any]:
+                     author: str | None = None, answers: list[str] | None = None) -> dict[str, Any]:
+    """Record a directive verbatim. `answers` names open questions it settles: they are closed by superseding."""
+    if answers:
+        still_open = set(open_question_ids(read_ledger(env)))
+        if stray := [qid for qid in answers if qid not in still_open]:
+            raise ValueError(f"not an open question: {', '.join(stray)}")
+        supersedes = list(dict.fromkeys([*(supersedes or []), *answers]))
     raw = content.encode("utf-8")
     if not raw.strip() or len(raw) > MAX_DIRECTIVE_BYTES:
         raise ValueError(f"directive must be 1..{MAX_DIRECTIVE_BYTES} bytes")
@@ -1053,6 +1068,8 @@ def main(argv: list[str] | None = None) -> int:
     dire.add_argument("--file", type=Path)
     dire.add_argument("--source", help="where the directive came from (e.g. Relay session id)")
     dire.add_argument("--supersedes", action="append", default=[])
+    dire.add_argument("--answers", action="append", default=[],
+                      help="id of an open question this directive answers; closes it (repeatable)")
     show = sub.add_parser("show", help="show one ledger entry with its current freshness")
     show.add_argument("id")
     show.add_argument("--max-chars", type=int, default=20_000)
@@ -1073,7 +1090,16 @@ def main(argv: list[str] | None = None) -> int:
             if bool(args.file) == bool(args.text):
                 raise ValueError("give either TEXT or --file")
             content = args.file.read_text(encoding="utf-8") if args.file else args.text
-            print(record_directive(env, content, source=args.source, supersedes=args.supersedes)["id"])
+            print(record_directive(env, content, source=args.source, supersedes=args.supersedes,
+                                   answers=args.answers)["id"])
+            ledger = read_ledger(env)
+            texts = {item.get("id"): str(item.get("text") or "") for item in ledger}
+            if remaining := open_question_ids(ledger):
+                # A directive that answers an open question must close it (directive 3a25): say which stay open.
+                print(f"{len(remaining)} question(s) still open; if this directive answers one, record a decision "
+                      "with --supersedes <id>:", file=sys.stderr)
+                for qid in remaining:
+                    print(f"  {qid}: {' '.join(texts[qid].split())[:120]}", file=sys.stderr)
         elif args.action == "show":
             command_show(env, args)
         elif args.action == "lanes":
