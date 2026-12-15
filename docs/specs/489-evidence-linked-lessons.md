@@ -1,6 +1,6 @@
 # 489 — Lessons tied to the run that taught them; computation failures kept apart from results
 
-Status: planned
+Status: ready
 Depends on: none
 
 ## Goal
@@ -52,13 +52,21 @@ reference to the simulation report key; other `source_ref` values are unchanged.
   `backend/app/modules/memory/service.py::create_proposal`, with `source_ai_job_id` set to the AI job.
 - `backend/app/modules/memory/service.py::_transition` promotes any `proposed` record to `accepted` with no evidence
   check (only parameter replacements have their own path, `promote_parameter_replacement`).
+- `backend/app/modules/ai/record_capture.py::_validate_record_with_schema` accepts only the keys declared for each kind
+  in `schemas/jarvis_records_v0.schema.json` (an assumption has `statement`, `scope`, `confidence`, `source_ref`,
+  `notes`); capture runs only for task kinds in `backend/app/modules/ai/execution.py::RECORD_CAPTURE_TASK_KINDS`
+  (`decision_support`).
+- `backend/app/modules/agents/hermes/knowledge_read_tool.py::scope_knowledge_views` lists the assistant's read views
+  (`calc_runs` among them); no view lists simulation reports, so today the assistant cannot see or cite a CFD or
+  Process run.
 - `backend/app/modules/ai/temporal_graph_memory.py` expands retrieval over flowsheet lineage; it is not changed here.
 - `frontend/src/stages/ReviewStage.tsx` lists and promotes proposals; `frontend/src/components/ActivityPanel.tsx`
   shows the simulation reports.
 
 ## Capability map entries touched
 
-none (fields added to existing routes; no new route, module or AI capability)
+- `knowledge_read` (AI capability, wired): gains the read-only `simulation_reports` view; stays wired.
+- Existing simulation report and memory proposal routes gain fields; no new route or module.
 
 ## Scope
 
@@ -72,12 +80,16 @@ In scope:
    The class is added to summary and detail and shown in `ActivityPanel` next to the state.
 2. **Checked run link.** A proposal may carry `source_run` (`<kind>:<run_id>`); creation checks that the report exists in
    the proposal's workspace and stores it in `source_ref` as `simulation_run:<kind>:<run_id>`. An unknown run refuses the
-   proposal with a reason. The records block the assistant writes accepts the same field.
+   proposal with a reason. The assumption definition in `schemas/jarvis_records_v0.schema.json` gains the optional
+   `source_run` key, so the records block the assistant writes accepts it.
 3. **Promotion gate.** Promoting an assumption whose `source_ref` names a run re-reads that report at promotion time:
    `result` promotes; `computation`, `user_stopped`, `undetermined` or a missing report refuses with a stated reason
    ("l'esecuzione da cui viene non ha prodotto un risultato: …"). The record stays `proposed`, so it can be promoted
    later from a run that succeeds; it is never auto-rejected.
-4. **Review view.** `ReviewStage` shows, for a proposal with a run link, the run's label, cause class and a link that
+4. **The assistant can see runs.** `knowledge_read` gains a read-only `simulation_reports` view (workspace-scoped,
+   bounded like `calc_runs`): per run the report key, kind, owner label, state, cause class and reason, newest first.
+   No logs, no raw payloads; the existing scrubbing applies.
+5. **Review view.** `ReviewStage` shows, for a proposal with a run link, the run's label, cause class and a link that
    opens its report; the refusal reason is shown inline. Copy in Italian, empty states as usual.
 
 Out of scope (binding non-goals):
@@ -91,7 +103,8 @@ Out of scope (binding non-goals):
 
 - `backend/app/modules/coding/simulation_reports.py`
 - `backend/app/modules/memory/models.py`, `backend/app/modules/memory/service.py`
-- `backend/app/modules/ai/record_capture.py` (records block field)
+- `schemas/jarvis_records_v0.schema.json` (assumption `source_run`)
+- `backend/app/modules/agents/hermes/knowledge_read_tool.py` (`simulation_reports` view)
 - `frontend/src/api/coding.ts`, `frontend/src/api/memory.ts` (regenerated contracts where generated)
 - `frontend/src/components/ActivityPanel.tsx`, `frontend/src/stages/ReviewStage.tsx`
 - `backend/tests/` (cause class table, link check, promotion gate), `frontend/tests/` (copy and source patterns)
@@ -109,14 +122,17 @@ Out of scope (binding non-goals):
    mesh failure, solver non-convergence, timeout, user stop, failed-without-signal and finished-with-outputs.
 2. A proposal with an unknown or cross-workspace `source_run` is refused with a reason; a valid one stores
    `simulation_run:<kind>:<run_id>`.
-3. Promoting an assumption linked to a `computation` run is refused and the record stays `proposed`; the same record
+3. `knowledge_read` with view `simulation_reports` returns the runs of the calling workspace only, with their cause
+   class, and refuses another workspace.
+4. Promoting an assumption linked to a `computation` run is refused and the record stays `proposed`; the same record
    linked to a `result` run is promoted.
-4. A browser walk from `/` (clean profile) shows the cause class in the activity reports and the run link and refusal
+5. A browser walk from `/` (clean profile) shows the cause class in the activity reports and the run link and refusal
    reason in Review.
 
 ## Required tests
 
-- Offline table test of the cause class over fake owner records; proposal link validation; promotion gate both ways;
+- Offline table test of the cause class over fake owner records; proposal link validation (API and records block);
+  the `simulation_reports` view (scope, bounds); promotion gate both ways;
   frontend `.mjs` tests for the new copy; one `e2e/` walk.
 
 ## Definition of done
