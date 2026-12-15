@@ -45,90 +45,125 @@ English PR titles. Directive 8329 (plain Italian for the maintainer) still appli
 
 ## Removes or replaces
 
-- The Slack post for events that ask nothing: `supervisor_started`, `provider_switched`, `provider_exhausted`,
-  `all_exhausted`, `turn_failed`, `effects_parked`, `turn_completed`, `master_advanced`, `task_completed`,
-  `mission_completed`, `mission_waiting`, `provider_model_invalid`. The digest already covers
-  them through delivered tasks, merges and the owner state; no new event store.
+- The Slack post for events that ask nothing, or that duplicate an observer alert: see the pager table in Scope 1.
+  The digest covers them through delivered tasks, merges and the owner state; no new event store.
 - The PR links and English titles in the digest's "Fatto" list, replaced by purpose sentences.
-- The free-text "Sto facendo" from maintainer-lane notes, replaced by the purpose sentence of the spec being worked on;
-  the free text stays only as fallback when no spec is named.
+- The free-text "Sto facendo" from maintainer-lane notes as first source; it stays as fallback.
 
 ## Scope
 
 In scope:
-1. **Pager allowlist.** `Notifier.send` posts only events in a fixed `PAGER_EVENTS` set: `hold`, `circuit_open`,
-   `supervisor_stopped`, `mission_held`, `roadmap_paused`, `release_withheld`, `provider_auth_expired`,
-   `repl_turn_failed`, `repl_claude_dont_ask`, `test`. Questions and observer incidents (held, stopped, owner down,
-   long wait, unreadable state) keep their current path. Any other event returns without posting and increments a
-   `quiet` counter in the notifier state; a test asserts every `EVENTS` key is classified exactly once (pager or
-   quiet), so a new event cannot slip into the pager unnoticed.
+1. **Pager allowlist.** `Notifier.send` posts only events in a fixed `PAGER_EVENTS` set; every other event returns
+   `False` before rendering, with no new counter or state key. The allowlist lives only in `Notifier.send`:
+   `send_text`, `_post`, the question path and `retry_pending` are unchanged (a quiet event is never queued, so a
+   retry cannot post one). A test asserts every `EVENTS` key is classified exactly once.
+
+   | Event | Class | Reason |
+   | --- | --- | --- |
+   | `provider_auth_expired` | pager | only the maintainer can log in again |
+   | `provider_model_invalid` | pager | a wrong model name in his configuration; the agent stays paused for hours |
+   | `release_withheld` | pager | an update waits for his decision |
+   | `repl_claude_dont_ask` | pager | the interactive session cannot run commands until he changes its permission |
+   | `supervisor_stopped` | pager only when `reason=error` | `idle`, `waiting`, `held`, `stop_requested`, `signal` are normal or his own action; a stop that lasts is already paged by the observer (`owner_down`, `stopped` after 30 min) |
+   | `test` | pager | explicit test |
+   | `hold`, `circuit_open`, `mission_held` | quiet | one hold today emits two of these plus the observer's `held` incident; the observer incident (edge-triggered, survives restarts) stays the single pager message for a hold |
+   | `roadmap_paused` | quiet | the observer's `paused` incident pages the same state |
+   | `repl_turn_failed` | quiet | he is already in that chat and sees the failure there |
+   | `effects_parked` | quiet | the parked operation is in the ledger for the next coordinator turn; if it blocks the work, a hold follows and pages |
+   | `all_exhausted`, `mission_waiting`, `provider_exhausted`, `provider_switched`, `turn_failed` | quiet | the work resumes by itself; a wait over six hours is paged by the observer's `waiting` incident |
+   | `supervisor_started`, `turn_completed`, `task_completed`, `mission_completed`, `master_advanced` | quiet | progress, reported in the digest |
+
 2. **Purpose sentence.** Each spec file carries a header line `Per il maintainer: <frase>` (one sentence, Italian,
-   ≤ 160 characters, no digits-with-#, no file names). `scripts/check_spec_status.py` fails a spec whose registry row
-   is open (`planned`, `ready`, `in_review`, `blocked`) without that line, or whose sentence matches the existing
-   `machine_marker` / issue-reference rules. This spec adds the line to every open spec in the registry (backfill).
+   at most 160 characters). `scripts/check_spec_status.py` fails a spec whose registry row is open (`planned`,
+   `ready`, `in_progress`, `in_review`, `blocked`; `merged` and `cancelled` are exempt) without that line, or whose
+   sentence contains `#<digits>`, `Spec <digits>`, a hex run of 7+ characters or a path/file name. The gate stays
+   stdlib-only and self-contained: it copies these small regexes and imports nothing from the relay scripts. This
+   spec backfills the line on every open spec (about 38). The format rule is not a quality check: the second-session
+   reviewer reads every backfilled sentence. Queue items without a spec need nothing new: a maintainer-queued task is
+   already shown in his own wording (`_task_label`, unchanged) and the roadmap cycle label is already silent.
 3. **Digest content.**
-   - "Fatto": each PR merged since the last digest is mapped to its spec by the branch in the merge subject
-     (`impl/<NNN>-…`, `spec/<NNN>-…`); the line is that spec's purpose sentence read from `origin/master`
-     (`git show`), deduplicated; a spec PR reads "piano pronto: <frase>". A PR with no spec, or a spec without the
-     line, becomes "una correzione". PRs whose changed files are all under the supervisor's own paths
-     (`scripts/relay_*`, `scripts/devctx.py`, `scripts/worker_routing.py`) are grouped into one line
-     "Supervisore: <frasi>".
-   - "Sto facendo": the purpose sentence of the spec named (`spec=`) by the latest coordinator claim or note; else the
-     current fallback.
-   - No spec or PR number, SHA, id, file name or English title reaches the text; a test feeds titles, branches and
-     sentences with such content and asserts the output has none.
-4. **Quiet digest.** The digest is sent at most every `--digest-hours` (default 2), and only when the owner state is
-   running or waiting, or something was delivered or merged since the last digest, or an ask (incident, open
-   question, delivery failure) is present. Otherwise the interval passes silently and `last_digest` is not advanced.
+   - **Fatto.** `merges_since` returns `(pr, branch, title)` (branch from `Merge pull request #N from owner/<branch>`);
+     its test and every caller change with it. The spec number is read from the branch by `^[a-z]+/(\d{3,4})-` (any
+     prefix: `impl/`, `spec/`, `docs/`, `fix/`). The changed files of each merge come from
+     `git diff --name-only <merge>^1 <merge>` (timeout 10 s, at most 20 merges per digest; the rest become "e altre
+     N modifiche"). A merge that changes only `docs/specs/STATUS.md` is dropped. A merge whose branch names a spec
+     shows that spec's sentence, read once per distinct spec per digest with `git show origin/master:<spec file>`
+     (timeout 10 s); a `spec/` branch reads "piano pronto: <frase>". Merges with no spec, or with an unreadable
+     sentence, are counted in one line "N correzioni". Merges whose changed files are all supervisor paths
+     (`scripts/relay_*`, `scripts/devctx.py`, `scripts/worker_routing.py` and their tests
+     `backend/tests/test_relay_*`, `backend/tests/test_devctx*`, `backend/tests/test_worker_routing*`) are grouped
+     into one line "Supervisore: <frasi>", capped at 300 characters. Lines are deduplicated.
+   - **Merge-method dependency.** The mapping reads first-parent merge commits; this repository merges with merge
+     commits. If the merge method changed, such PRs would be silently missing from "Fatto", as they are today.
+   - **Sto facendo.** The distinct specs named (`refs.spec`) by ledger claims whose `claim.expires` is in the future
+     and whose STATUS row on `origin/master` is still open, newest claim first, at most three, each shown by its
+     sentence. This holds with or without an active mission, so it also works in roadmap mode, where the mission
+     label is generic. With none, the current fallback (maintainer-lane note, queued task label, roadmap label).
+   - The digest builder never receives PR titles for its text; no spec or PR number, SHA, id, file name or English
+     title reaches it.
+4. **Quiet digest.** Every `--digest-hours` (already default 2, unchanged) the watcher evaluates the digest. It is
+   sent only when the owner state is `running`, `checkpointed`, `queued` or `waiting`, or something was delivered or
+   merged since the last digest, or an ask is new since the last digest (an incident key or an open question not
+   present at the last digest). Otherwise nothing is sent; `last_digest` (the `since` of the next digest) is not
+   advanced, and a new `digest_checked_at` in the observer record stops the evaluation from running on every loop
+   step until the next interval.
 5. **Free message reply.** With no open question, the reply to a free message is "Non ci sono domande aperte. Per
-   parlarne, scrivi al coordinatore dall'app Claude." Everything else in `poll_slack_questions` is unchanged.
+   parlarne, scrivi al coordinatore dall'app Claude." With two or more open questions the reply stays "Rispondi nel
+   thread della domanda." The reply is posted directly, once per free message, outside the alert rate window, as today.
 
 Out of scope (binding non-goals):
 - No Socket Mode listener, no model call per message, no new inbox (directive §1).
 - No model call to write or translate sentences at digest time; sentences are written by the coordinator when a spec is
   created and read as text.
 - No change to the question path, answer recording, rate limit, dedupe, secret checks or the webhook/bot transport.
-- No new state file; the quiet counter lives in the existing notifier state.
+- No new state file. PARK: carrying the sentence in the merge commit body instead of reading the spec file.
 
 ## Files likely touched
 
 - `scripts/relay_continuity_notify.py` (pager set, free-message reply)
-- `scripts/relay_observe.py` (digest content and quiet rule, merge-to-spec mapping)
-- `scripts/relay_continuity.py` (default `--digest-hours` 2)
+- `scripts/relay_observe.py` (digest content, quiet rule, `merges_since`, merge-to-spec mapping)
 - `scripts/check_spec_status.py` (purpose line rule), `docs/specs/*.md` (backfill), `docs/specs/SPEC_TEMPLATE.md`
 - `docs/PROCESS.md` (one line: a new spec carries its purpose sentence)
-- `backend/tests/test_relay_observe.py`, `backend/tests/test_relay_notify.py` (existing observer and notifier tests)
+- `backend/tests/test_relay_observe.py`, `backend/tests/test_relay_notify.py`, the `check_spec_status` test
 
 ## Design constraints
 
 - Deterministic: the same ledger, master history and spec files give the same digest text.
 - The allowlist is closed: an unclassified event fails a test, not production.
-- The digest never fails because a spec file or line is missing; it falls back to "una correzione" / the current
-  fallback.
+- The digest never fails because a spec file, a line or a git call is missing or times out; it falls back.
 - Fixed templates and existing secret checks still guard every outgoing text.
 
 ## Acceptance criteria
 
-1. A merge produces no Slack post; the next digest lists its purpose sentence (or "una correzione").
-2. `hold`, `mission_held`, `supervisor_stopped`, `provider_auth_expired` and an open question still produce an
-   immediate post; `turn_completed`, `task_completed`, `provider_switched`, `supervisor_started` produce none.
-3. With the owner idle and nothing merged or delivered since the last digest, no digest is sent; with work running,
-   one is sent per interval.
-4. Digest text contains no `#<n>`, `Spec <n>`, hex SHA, file name or English PR title (table test).
+1. A merge produces no Slack post; the next digest lists its purpose sentence, "piano pronto: …", or counts it in
+   "N correzioni"; a STATUS-only merge is absent.
+2. One hold produces exactly one Slack post (the observer's); `provider_auth_expired`, `supervisor_stopped` with
+   `reason=error` and an open question produce an immediate post; `supervisor_stopped` with any other reason,
+   `turn_completed`, `task_completed`, `provider_switched`, `supervisor_started` produce none.
+3. Driven through `observe_step` with a clock: with the owner `idle` and nothing new, no digest is sent and the next
+   digest's `since` is unchanged; with `running`, `checkpointed`, `queued` or `waiting`, one digest per interval; an
+   open question already reported does not by itself trigger another digest.
+4. With a unique sentinel title and branch on every merge, the digest output contains neither, and no line matches
+   the existing `_MACHINE_RE`, `#<n>` or `Spec <n>` patterns (table test over real subjects from master: `impl/`,
+   `spec/`, `docs/`, `fix/`).
 5. Two supervisor-only PRs in one interval produce one "Supervisore:" line.
-6. `check_spec_status.py` fails an open spec without the purpose line; every open spec on master has one.
-7. A free Slack message with no open question gets the new reply.
-8. Done for the maintainer (directive §1): he reads one digest and one question notification on the phone and
+6. "Sto facendo" with two unexpired claims on different open specs shows both sentences; an expired claim, or one on
+   a merged spec, is ignored.
+7. `check_spec_status.py` fails an open spec without the purpose line or with a forbidden token; every open spec on
+   master has one.
+8. A free Slack message with no open question gets the new reply; with two open questions, the old one.
+9. Done for the maintainer (directive §1): he reads one digest and one question notification on the phone and
    understands both without opening the PC. This is his confirmation after merge, asked through the normal question
    path; it is not a merge gate.
 
 ## Required tests
 
-- Pager classification (every `EVENTS` key exactly once; quiet events do not call the sender).
-- Digest table tests: purpose mapping, spec-PR wording, fallback, supervisor grouping, forbidden-content scan, quiet
-  rule both ways.
+- Pager classification (every `EVENTS` key exactly once; quiet events do not call the sender; `supervisor_stopped` per
+  reason).
+- Digest table tests: purpose mapping by prefix, STATUS-only drop, spec-PR wording, fallback count, supervisor grouping,
+  sentinel scan, "Sto facendo" claim rule, quiet rule both ways with `since` kept.
 - `check_spec_status.py` purpose-line rule.
-- Free-message reply.
+- Free-message reply (zero and two open questions).
 
 ## Risk
 
@@ -137,4 +172,4 @@ watcher: one real digest and one real question received on Slack.
 
 ## Definition of done
 
-Test gate green, acceptance criteria 1–7 met with the live proof above, STATUS row updated; criterion 8 asked.
+Test gate green, acceptance criteria 1–8 met with the live proof above, STATUS row updated; criterion 9 asked.
