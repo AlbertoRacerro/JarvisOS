@@ -155,6 +155,9 @@ Out of scope (binding non-goals):
 - The allowlist is closed: an unclassified event fails a test, not production.
 - The digest never fails because a spec file, a line or a git call is missing or times out; it falls back.
 - Fixed templates and existing secret checks still guard every outgoing text.
+- Each announcement is also journaled as an `"event": "notify"` record in the supervisor's attempt journal (rendered
+  fields only, after the post), so the digest and tests can read what was announced; it is an audit line, not a new
+  event store, and existing journal readers filter it out by event name.
 
 ## Acceptance criteria
 

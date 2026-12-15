@@ -591,9 +591,16 @@ def spec_purpose(repo: Path, spec: str, run: Callable[..., tuple[int, str]] = de
         code, out = run(["git", "show", "origin/master:docs/specs/STATUS.md"], cwd=repo, timeout=10)
         cache["status"] = out if code == 0 else ""
     row = re.search(rf"^\|\s*{re.escape(spec)}\s*\|\s*([a-z_]+)\s*\|.*?\]\(([\w.-]+\.md)\)", cache["status"], re.M)
-    if not row:
-        return None, None
-    state, name = row.group(1), row.group(2)
+    if row:
+        state, name = row.group(1), row.group(2)
+    else:  # a merged spec's row is pruned at reconciliation; its file stays
+        if "spec_files" not in cache:
+            code, out = run(["git", "ls-tree", "--name-only", "origin/master", "docs/specs/"], cwd=repo, timeout=10)
+            cache["spec_files"] = [Path(line).name for line in out.splitlines()] if code == 0 else []
+        name = next((f for f in cache["spec_files"] if f.startswith(f"{spec}-") and f.endswith(".md")), None)
+        if name is None:
+            return None, None
+        state = None
     if name not in cache:
         code, out = run(["git", "show", f"origin/master:docs/specs/{name}"], cwd=repo, timeout=10)
         paragraph = re.search(r"^Per il maintainer:[ \t]*(.+?)(?:\n[ \t]*\n|\Z)", out, re.M | re.S) if code == 0 else None
@@ -611,12 +618,14 @@ OPEN_STATES = ("planned", "ready", "in_progress", "in_review", "blocked")
 def doing_lines(repo: Path, now: datetime, run: Callable[..., tuple[int, str]] = devctx.run,
                 entries: list[dict[str, Any]] | None = None) -> list[str]:
     """"Sto facendo": the purpose sentences of the open specs named by current ledger claims (devctx's rule: TTL not
-    passed, holder pid alive), newest claim first, at most three."""
+    passed, holder pid alive, not superseded), newest claim first, at most three."""
     cache: dict[str, Any] = {}
     found: list[str] = []
     seen: set[str] = set()
-    for entry in reversed(_ledger(repo) if entries is None else entries):
-        if entry.get("kind") != "claim" or len(found) >= 3:
+    ledger = _ledger(repo) if entries is None else entries
+    superseded = {ref for item in ledger for ref in item.get("supersedes") or []}  # as devctx recover
+    for entry in reversed(ledger):
+        if entry.get("kind") != "claim" or entry.get("id") in superseded or len(found) >= 3:
             continue
         claim = entry.get("claim") or {}
         expires = rc.parse_ts(claim.get("expires") or entry.get("ts"))
@@ -713,7 +722,7 @@ def observe_step(obs: dict[str, Any], snap: dict[str, Any], now: datetime, *, se
     reference = max((t for t in (last, checked) if t is not None), default=None)
     if reference is None or now - reference >= digest_every:
         failed = max(0, failures - int(obs.get("failures_reported") or 0))
-        since = obs.get("last_digest") or rc.iso(now - digest_every)  # a first digest covers one interval
+        since = obs.get("last_digest") or obs.get("digest_checked_at") or rc.iso(now - digest_every)  # a first digest covers one interval
         done = merges(since)
         delivered = [d for d in snap.get("delivered") or [] if (d.get("at") or "") > since]
         asks = set(current) | {f"question|{q['id']}" for q in snap.get("open_questions") or []}
@@ -1125,7 +1134,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({**snap, "incidents": incidents(snap, now)}, indent=1, ensure_ascii=False))
     elif args.action == "digest":
         since = rc.iso(now - timedelta(hours=2))
-        print(digest_text(snapshot(root, repo, now), since=since, merges=done_lines(repo, since)))
+        print(digest_text(snapshot(root, repo, now), since=since, merges=done_lines(repo, since),
+                          doing=doing_lines(repo, now)))
     else:
         try:
             follow(root, repo, write=lambda line: print(line, flush=True), poll=args.poll, replay=not args.no_replay)

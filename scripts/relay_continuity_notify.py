@@ -103,7 +103,10 @@ EVENTS: dict[str, tuple[str, tuple[str, ...]]] = {
 # him through the digest; holds with an active mission and roadmap pauses are paged once by the observer's incidents.
 PAGER_EVENTS = frozenset({"hold", "circuit_open", "release_withheld", "provider_auth_expired",
                           "provider_model_invalid", "repl_claude_dont_ask", "supervisor_stopped", "test"})
-QUIET_EVENTS = frozenset(EVENTS) - PAGER_EVENTS
+# Written out, not derived: a new event must be classified here or the pager test fails.
+QUIET_EVENTS = frozenset({"all_exhausted", "effects_parked", "master_advanced", "mission_completed", "mission_held",
+                          "mission_waiting", "provider_exhausted", "provider_switched", "repl_turn_failed",
+                          "roadmap_paused", "supervisor_started", "task_completed", "turn_completed", "turn_failed"})
 
 
 def pages(event: str, fields: dict[str, Any]) -> bool:

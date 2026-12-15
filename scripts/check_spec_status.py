@@ -199,9 +199,9 @@ def purpose_problems(rows, specs_dir: Path) -> list[str]:
 
 def run(registry: Path, event: Path | None) -> str:
     rows = parse_registry(registry.read_text(encoding="utf-8"))
+    if problems := purpose_problems(rows, registry.parent):
+        raise GateError("; ".join(problems))
     if event is None:
-        if problems := purpose_problems(rows, registry.parent):
-            raise GateError("; ".join(problems))
         return f"spec-status: registry OK ({len(rows)} rows)"
     return check_event(rows, json.loads(event.read_text(encoding="utf-8")))
 

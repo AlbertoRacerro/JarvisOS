@@ -480,6 +480,7 @@ SPEC_FILES = {
     "207a-sup.md": "# 207a\n\nPer il maintainer: il supervisore riprende da solo dopo un errore.\n",
     "208-noline.md": "# 208\n\n## Goal\n",
     "209-bad.md": "# 209\n\nPer il maintainer: vedi #871 in scripts/relay_observe.py.\n",
+    "210-pruned.md": "# 210\n\nPer il maintainer: il calcolo resta leggibile anche dopo la riconciliazione.\n",
 }
 
 
@@ -496,6 +497,8 @@ def fake_git(merges: list[tuple[str, str, str, list[str]]]) -> Any:
             if name == "STATUS.md":
                 return 0, STATUS_FIXTURE
             return (0, SPEC_FILES[name]) if name in SPEC_FILES else (128, "")
+        if cmd[1] == "ls-tree":
+            return 0, "\n".join(f"docs/specs/{name}" for name in ["STATUS.md", *SPEC_FILES])
         raise AssertionError(cmd)
     return run
 
@@ -812,3 +815,22 @@ def test_doing_lines_name_the_open_specs_of_current_claims(monkeypatch) -> None:
                      "avvisi solo quando serve una tua decisione."]
     text = ro.digest_text(_bare("running", now), since=None, merges=[], doing=lines)
     assert "*Sto facendo:* il supervisore riprende da solo dopo un errore; avvisi solo quando serve una tua decisione\n" in text
+
+
+def test_done_lines_read_a_spec_whose_status_row_was_pruned() -> None:
+    # Reconciliation removes a merged spec's row before the digest; its sentence must still be found.
+    lines = ro.done_lines(Path("."), rc.iso(T0), run=fake_git([("880", "impl/210-pruned", "b1", ["backend/app/w.py"])]))
+    assert lines == ["il calcolo resta leggibile anche dopo la riconciliazione."]
+    assert ro.spec_purpose(Path("."), "211", run=fake_git([])) == (None, None)
+
+
+def test_doing_lines_skip_superseded_claims() -> None:
+    now = T0 + timedelta(hours=1)
+    entries = [
+        {"id": "L1", "kind": "claim", "ts": rc.iso(T0), "refs": {"spec": "206"},
+         "claim": {"expires": rc.iso(T0 + timedelta(hours=6)), "pid": None}},
+        {"id": "L2", "kind": "note", "ts": rc.iso(T0 + timedelta(minutes=5)), "refs": {}, "supersedes": ["L1"]},
+    ]
+    assert ro.doing_lines(Path("."), now, run=fake_git([]), entries=entries) == []
+    assert ro.doing_lines(Path("."), now, run=fake_git([]), entries=entries[:1]) == [
+        "avvisi solo quando serve una tua decisione."]
