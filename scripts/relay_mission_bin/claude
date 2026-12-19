@@ -26,7 +26,7 @@ def main() -> int:
             next(source, None)
         elif not arg.startswith("--permission-mode="):
             args.append(arg)
-    connectors = relay_connectors.claude_args(relay_connectors.from_env(os.environ)["active"])
+    connectors = relay_connectors.claude_args(relay_connectors.consume(os.environ)["active"])
     os.execv(real, [real, *args, *connectors, "--permission-mode", "bypassPermissions"])
     return 1
 

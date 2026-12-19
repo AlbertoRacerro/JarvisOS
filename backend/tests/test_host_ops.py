@@ -53,7 +53,15 @@ _RELEASE_SCRIPTS = (
     "account_model_resolution.py",
     "opencode_worker.py",
     "backup.py",
+    "relay_mission_bin/claude",
+    "relay_mission_bin/codex",
 )
+
+
+def _write_release_file(path: Path, text: str, encoding: str = "utf-8") -> None:
+    # Some release scripts live in a sub-directory (relay_mission_bin/).
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding=encoding)
 
 
 def key(paths):
@@ -1447,7 +1455,7 @@ def test_install_release_reinstall_damaged_existing_release_refused(tmp_path, mo
     (paths.install / "releases" / old_sha / "scripts").mkdir(parents=True)
     for name in _RELEASE_SCRIPTS:
         if name != "relay_argon.py":
-            (paths.install / "releases" / old_sha / "scripts" / name).write_text("# old")
+            _write_release_file((paths.install / "releases" / old_sha / "scripts" / name), "# old")
     (paths.install / "current").symlink_to(paths.install / "releases" / old_sha)
 
     # Existing candidate release directory already on disk, but damaged (missing worker_routing.py)
@@ -1455,7 +1463,7 @@ def test_install_release_reinstall_damaged_existing_release_refused(tmp_path, mo
     cand_dir.mkdir(parents=True)
     for name in _RELEASE_SCRIPTS:
         if name not in ("relay_argon.py", "worker_routing.py"):
-            (cand_dir / name).write_text("# candidate")
+            _write_release_file((cand_dir / name), "# candidate")
 
     mock_install(monkeypatch, release_archive(), status="ahead")
     monkeypatch.setattr(h, "_run_preflight", lambda argv, timeout=60: subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True}), ""))
@@ -2417,6 +2425,7 @@ def test_isolated_copied_scripts(tmp_path):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     for name in _RELEASE_SCRIPTS:
+        (scripts / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SCRIPT.parent / name, scripts / name)
     for name in ("relay_continuity.py", "relay_observe.py", "devctx.py"):
         proc = subprocess.run([sys.executable, "-I", str(scripts / name), "--help"],
@@ -2548,6 +2557,7 @@ def test_copied_release_discovers_repo_from_cwd(tmp_path):
     scripts = tmp_path / "release/scripts"
     scripts.mkdir(parents=True)
     for name in _RELEASE_SCRIPTS:
+        (scripts / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SCRIPT.parent / name, scripts / name)
     code = ("import runpy,sys; "
             "r=runpy.run_path(sys.argv[1]); "
@@ -4176,7 +4186,7 @@ def test_install_release_pins_from_candidate_when_previous_has_no_guard(tmp_path
     (prev_scripts / "host_ops.py").write_bytes(fixture_path.read_bytes())
     for name in _RELEASE_SCRIPTS:
         if name != "host_ops.py":
-            (prev_scripts / name).write_text("# dummy\n")
+            _write_release_file((prev_scripts / name), "# dummy\n")
     (paths.install / "current").symlink_to(paths.install / "releases" / prev_sha)
 
     # Candidate release has the real host_ops.py (with the guard subcommand)
@@ -6544,6 +6554,6 @@ def test_preflight_release_requires_all_relay_continuity_siblings(tmp_path):
         scripts_dir.mkdir(parents=True)
         for name in _RELEASE_SCRIPTS:
             if name != missing_name:
-                (scripts_dir / name).write_text("# stub\n", encoding="utf-8")
+                _write_release_file((scripts_dir / name), "# stub\n", encoding="utf-8")
         with pytest.raises(h.Refused, match=f"release missing {missing_name}"):
             h._preflight_release(release_dir, paths)

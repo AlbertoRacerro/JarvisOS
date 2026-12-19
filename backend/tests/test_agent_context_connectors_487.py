@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import runpy
 import sys
 from pathlib import Path
@@ -34,7 +35,9 @@ def _which(present: set[str]):
 def test_all_switches_off_selects_nothing_and_adds_no_variables() -> None:
     selection = conn.select({}, _which({"codebase-memory-mcp", "headroom", "context-mode"}))
     assert selection == {"active": {}, "missing": []}
-    assert conn.to_env(selection) == {}
+    # Both variables are set even when empty, so an inherited value is overridden (full-diff review, finding 2).
+    assert conn.to_env(selection) == {conn.ACTIVE_VAR: "{}", conn.MISSING_VAR: "[]"}
+    assert conn.from_env(conn.to_env(selection)) == selection
     assert conn.from_env({}) == {"active": {}, "missing": []}
     assert conn.claude_args({}) == [] and conn.codex_args({}) == []
 
@@ -114,6 +117,26 @@ def test_shims_add_the_selected_connector(tmp_path: Path, monkeypatch: pytest.Mo
     claude = _run_shim("claude", tmp_path, monkeypatch, env, ["-p", "task"])
     assert claude[:2] == ["-p", "task"] and claude[2] == "--mcp-config"
     assert claude[-2:] == ["--permission-mode", "bypassPermissions"]
+
+
+def test_shims_do_not_pass_connectors_to_what_the_turn_starts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A worker or probe started inside the turn runs the same shim through PATH; it must get no connector.
+    env = conn.to_env({"active": {"headroom": ["/opt/bin/headroom", "mcp"]}, "missing": []})
+    for name, argv in (("codex", ["exec", "task"]), ("claude", ["-p", "task"])):
+        first = _run_shim(name, tmp_path, monkeypatch, env, argv)
+        assert any("headroom" in arg for arg in first)
+        assert conn.ACTIVE_VAR not in os.environ and conn.MISSING_VAR not in os.environ
+        nested: list[list[str]] = []
+
+        def execv(path: str, args: list[str], nested: list[list[str]] = nested) -> None:
+            nested.append(args[1:])
+            raise RuntimeError("captured exec")
+
+        monkeypatch.setattr("os.execv", execv)
+        monkeypatch.setattr("sys.argv", [name, *argv])
+        with pytest.raises(RuntimeError, match="captured exec"):
+            runpy.run_path(str(SCRIPTS / "relay_mission_bin" / name))["main"]()
+        assert not any("headroom" in arg or arg == "--mcp-config" for arg in nested[0])
 
 
 def test_claude_shim_unchanged_when_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

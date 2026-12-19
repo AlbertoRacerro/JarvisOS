@@ -20,7 +20,7 @@ def main() -> int:
     if not real or not Path(real).is_absolute() or not Path(real).is_file() or Path(real).resolve() == Path(__file__).resolve():
         print("mission Codex entrypoint has no real Codex binary", file=sys.stderr)
         return 2
-    connectors = relay_connectors.codex_args(relay_connectors.from_env(os.environ)["active"])
+    connectors = relay_connectors.codex_args(relay_connectors.consume(os.environ)["active"])
     os.execv(real, [real, *connectors, *sys.argv[1:]])
     return 1
 

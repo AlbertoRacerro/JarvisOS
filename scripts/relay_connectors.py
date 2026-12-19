@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import shlex
 import shutil
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, MutableMapping
 from typing import Any
 
 # name -> (switch variable, default command line)
@@ -46,13 +46,10 @@ def select(environ: Mapping[str, str], which: Callable[[str], str | None] = shut
 
 
 def to_env(selection: dict[str, Any]) -> dict[str, str]:
-    """Variables for the relay environment; nothing at all when every switch is off."""
-    env = {}
-    if selection["active"]:
-        env[ACTIVE_VAR] = json.dumps(selection["active"], sort_keys=True)
-    if selection["missing"]:
-        env[MISSING_VAR] = json.dumps(selection["missing"], sort_keys=True)
-    return env
+    """Variables for the relay environment. Both are always set, empty when every switch is off, so a value inherited
+    from the shell that started the owner can never reach a shim while the launch record says none."""
+    return {ACTIVE_VAR: json.dumps(selection["active"], sort_keys=True),
+            MISSING_VAR: json.dumps(selection["missing"], sort_keys=True)}
 
 
 def from_env(environ: Mapping[str, str] | None) -> dict[str, Any]:
@@ -67,6 +64,15 @@ def from_env(environ: Mapping[str, str] | None) -> dict[str, Any]:
                                                for v in active.values()):
         return {"active": {}, "missing": [{"name": "*", "reason": "unreadable connector selection"}]}
     return {"active": active, "missing": missing if isinstance(missing, list) else []}
+
+
+def consume(environ: MutableMapping[str, str]) -> dict[str, Any]:
+    """The selection for this one CLI call, removed from `environ` so that nothing the turn starts (a delegated worker,
+    a catalog probe) inherits connectors the launch record does not list."""
+    selection = from_env(environ)
+    for var in (ACTIVE_VAR, MISSING_VAR):
+        environ.pop(var, None)
+    return selection
 
 
 def claude_args(active: dict[str, list[str]]) -> list[str]:
