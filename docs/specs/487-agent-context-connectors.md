@@ -75,6 +75,11 @@ In scope:
    task-level rework and failed-review share when a stable task or PR key exists. Report the sample count and missing
    observations for each measure; do not convert missing usage or an unjoinable review to zero. A group with fewer than
    10 comparable tasks is printed as `insufficient`, never as a saving.
+   *Implementation note (2026-12-20, answering the full-diff review):* the journal joins turns to a stable
+   (mission, task) key, so task-level rework is the share of a group's tasks that needed more than one settled turn.
+   It holds no per-task quota reading or review outcome, so quota per accepted task and failed-review share are
+   printed as not observable and compared by task in the ledger. Workers started inside a turn run without
+   connectors (the shims give them only to the relay's own call), so they carry no connector field and are excluded.
 4. **Trial order.** codebase-memory-mcp (MIT), then headroom (Apache-2.0), then context-mode (Elastic License 2.0, only
    if its licence permits this internal use; the check and its result are written in the PR). One connector on at a
    time, for at least 10 coordinator turns each, against the same period's turns with all off.

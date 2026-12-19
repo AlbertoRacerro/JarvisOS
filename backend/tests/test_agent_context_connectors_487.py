@@ -167,6 +167,18 @@ def test_report_groups_marks_insufficient_and_keeps_missing(tmp_path: Path) -> N
     lines = report.render(groups).splitlines()
     assert lines[1].endswith("comparable") and "\tnone\t" in lines[1]
     assert lines[2].split("\t")[4] == "-" and lines[2].endswith("insufficient")
+    assert lines[1].split("\t")[-2] == "0.00" and lines[2].split("\t")[-2] == "0.00"
+
+
+def test_report_counts_task_level_rework(tmp_path: Path) -> None:
+    # Task 1 needed two settled turns, task 2 one: half of the group's tasks were reworked.
+    events: list[dict[str, Any]] = []
+    for nonce, task in (("a", 1), ("b", 1), ("c", 2)):
+        events += [{"event": "launch", "nonce": nonce, "agent": "codex", "task": task, "connectors": []},
+                   {"event": "settle", "nonce": nonce, "session": nonce, "agent": "codex", "outcome": "success",
+                    "at": "2026-12-15T00:00:00Z", "coordinator_tokens": 10, "connectors": []}]
+    _journal(tmp_path / "missions" / "m1" / "attempts.jsonl", events)
+    assert report.render(report.collect(tmp_path)).splitlines()[1].split("\t")[-2] == "0.50"
 
 
 def test_report_on_empty_root(tmp_path: Path) -> None:

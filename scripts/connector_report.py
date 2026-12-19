@@ -4,8 +4,9 @@
 Reads the supervisor journals (`attempts.jsonl` under the control root and each mission directory), joins each
 `settle` event to its `launch` by nonce, and groups by agent and connector set. Missing observations stay missing:
 a turn without a token reading is counted as missing, never as zero. A group with fewer than MIN_TASKS distinct
-tasks is printed as `insufficient`, never as a saving. Workers launched inside a turn carry no connector record
-and are excluded."""
+tasks is printed as `insufficient`, never as a saving. Task-level rework is the share of a group's (mission, task)
+keys that needed more than one settled turn. Workers launched inside a turn run without connectors (the shims give
+them only to the relay's own call) and are excluded."""
 
 from __future__ import annotations
 
@@ -54,7 +55,7 @@ def collect(root: Path, since: str | None = None) -> dict[tuple[str, tuple[str, 
             raw = event.get("connectors", launch.get("connectors", []))
             connectors = tuple(sorted(raw)) if isinstance(raw, list) else ()
             group = groups.setdefault((str(event.get("agent", "?")), connectors),
-                                      {"turns": 0, "tokens": [], "tokens_missing": 0, "success": 0, "tasks": set()})
+                                      {"turns": 0, "tokens": [], "tokens_missing": 0, "success": 0, "tasks": {}})
             group["turns"] += 1
             tokens = event.get("coordinator_tokens")
             if isinstance(tokens, int) and not isinstance(tokens, bool):
@@ -64,22 +65,24 @@ def collect(root: Path, since: str | None = None) -> dict[tuple[str, tuple[str, 
             if event.get("outcome") == "success":
                 group["success"] += 1
             if "task" in launch:
-                group["tasks"].add((mission, launch["task"]))
+                key = (mission, launch["task"])
+                group["tasks"][key] = group["tasks"].get(key, 0) + 1
     return groups
 
 
 def render(groups: dict[tuple[str, tuple[str, ...]], dict[str, Any]]) -> str:
-    lines = ["agent\tconnectors\tturns\ttasks\tmedian_tokens\tmean_tokens\ttokens_n\ttokens_missing\tsuccess_share\tverdict"]
+    lines = ["agent\tconnectors\tturns\ttasks\tmedian_tokens\tmean_tokens\ttokens_n\ttokens_missing\tsuccess_share\trework_share\tverdict"]
     for (agent, connectors), g in sorted(groups.items()):
         tokens = g["tokens"]
         median = f"{statistics.median(tokens):.0f}" if tokens else "-"
         mean = f"{statistics.fmean(tokens):.0f}" if tokens else "-"
         share = f"{g['success'] / g['turns']:.2f}" if g["turns"] else "-"
+        rework = f"{sum(n > 1 for n in g['tasks'].values()) / len(g['tasks']):.2f}" if g["tasks"] else "-"
         verdict = "comparable" if len(g["tasks"]) >= MIN_TASKS else "insufficient"
         lines.append("\t".join([agent, ",".join(connectors) or "none", str(g["turns"]), str(len(g["tasks"])), median,
-                                mean, str(len(tokens)), str(g["tokens_missing"]), share, verdict]))
-    lines.append("quota per accepted task, rework and failed-review share: not observable from the journal "
-                 "(no stable PR key per turn); compare them by task in the ledger before adopting a connector.")
+                                mean, str(len(tokens)), str(g["tokens_missing"]), share, rework, verdict]))
+    lines.append("quota per accepted task and failed-review share: not observable from the journal (no per-task "
+                 "quota reading or review outcome); compare them by task in the ledger before adopting a connector.")
     return "\n".join(lines)
 
 
