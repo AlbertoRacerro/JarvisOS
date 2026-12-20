@@ -1,3 +1,8 @@
 purpose = "Deterministic techno-economic analysis (TEA): equipment CAPEX, subcategory OPEX, annualized depreciation/allowances, completeness tracking, and ranked cost hotspots."
 status = "live"
 owner = "maintainer"
+
+[audit]
+public_case = "n/a"
+alpha_target = "meets"
+note = "Deterministic TEA (CAPEX, OPEX, annualized allowances, and cost hotspots)."

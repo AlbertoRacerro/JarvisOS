@@ -1,3 +1,8 @@
 purpose = "Revisioned biological parameter sets, version-pinned growth model forms with their presentation cards, and the cylindrical Beer-Lambert light kernel."
 status = "live"
 owner = "maintainer"
+
+[audit]
+public_case = "validated"
+alpha_target = "meets"
+note = "Revisioned growth forms and cylindrical Beer-Lambert light kernel covered by offline tests."

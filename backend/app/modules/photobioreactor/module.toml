@@ -5,3 +5,8 @@ owner = "maintainer"
 # Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
 [backend_only]
 "airlift.py" = "pending maintainer decision (480)"
+
+[audit]
+public_case = "validated"
+alpha_target = "meets"
+note = "Validated against independent SciPy reference ledger (pbr_unit.v1.ledger.json); airlift.py is orphan."

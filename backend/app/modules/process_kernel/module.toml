@@ -1,3 +1,8 @@
 purpose = "Semantic unit registry (Pint) and the error type shared by the calculation stack."
 status = "live"
 owner = "maintainer"
+
+[audit]
+public_case = "n/a"
+alpha_target = "meets"
+note = "Semantic unit registry (Pint) and shared calculation error type."

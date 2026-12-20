@@ -1,3 +1,8 @@
 purpose = "Expert consult (spec 380): maintainer-owned zone and mode config, the digest-approved pack brief, the deterministic zone-A gate over the text the local executor writes, and the append-only attempt ledger with ask/auto approval."
 status = "in-development"
 owner = "maintainer"
+
+[audit]
+public_case = "n/a"
+alpha_target = "partial"
+note = "In-development (Spec 380): zone/mode config, pack brief, zone-A gate, and attempt ledger."
