@@ -669,6 +669,8 @@ def done_lines(repo: Path, since: str | None, run: Callable[..., tuple[int, str]
         kept: list[str] = []
         for sentence in dict.fromkeys(supervisor):
             if len("Supervisore: " + "; ".join([*kept, sentence])) > SUPERVISOR_LINE_MAX:
+                while kept and len("Supervisore: " + "; ".join([*kept, "e altro"])) > SUPERVISOR_LINE_MAX:
+                    kept.pop()
                 kept.append("e altro")
                 break
             kept.append(sentence)

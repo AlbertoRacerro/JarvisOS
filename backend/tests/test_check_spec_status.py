@@ -117,3 +117,15 @@ def test_open_specs_carry_a_plain_maintainer_sentence(tmp_path: Path) -> None:
 def test_every_open_spec_on_this_branch_has_its_sentence() -> None:
     registry = Path(__file__).resolve().parents[2] / "docs" / "specs" / "STATUS.md"
     assert css.purpose_problems(css.parse_registry(registry.read_text(encoding="utf-8")), registry.parent) == []
+
+
+def test_purpose_gate_is_at_least_as_strict_as_the_digest_filter() -> None:
+    ro_spec = importlib.util.spec_from_file_location("relay_observe", SCRIPT.parent / "relay_observe.py")
+    relay_observe = importlib.util.module_from_spec(ro_spec)
+    sys.modules["relay_observe"] = relay_observe
+    ro_spec.loader.exec_module(relay_observe)
+    for sentence in ("migliora backend/app senza blocchi.", "il codice ABCDEF1 cambia.", "vedi il file run.log.",
+                     "lo script avvio.ps1 parte.", "la missione m-20261215 riparte."):
+        assert relay_observe.machine_marker(sentence)
+        assert css.PURPOSE_FORBIDDEN.search(sentence), sentence
+    assert not css.PURPOSE_FORBIDDEN.search("il lavoro accadde senza intoppi.")

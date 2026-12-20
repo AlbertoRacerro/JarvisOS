@@ -537,6 +537,20 @@ def test_done_lines_cap_the_supervisor_line_and_many_merges() -> None:
     assert lines[0].startswith("Supervisore: ") and len(lines[0]) <= ro.SUPERVISOR_LINE_MAX
 
 
+def test_supervisor_line_ends_in_e_altro_within_the_cap() -> None:
+    names = ("207b-sup", "207c-sup", "207d-sup")
+    for n, name in enumerate(names):
+        SPEC_FILES[f"{name}.md"] = f"Per il maintainer: il supervisore {'abc'[n]} " + "x" * 125 + ".\n"
+    try:
+        merges = [(str(950 + n), f"impl/{name}", f"c{n}", ["scripts/relay_observe.py"]) for n, name in enumerate(names)]
+        lines = ro.done_lines(Path("."), rc.iso(T0), run=fake_git(merges))
+    finally:
+        for name in names:
+            del SPEC_FILES[f"{name}.md"]
+    assert lines[0].startswith("Supervisore: il supervisore a ") and lines[0].endswith("; e altro")
+    assert len(lines[0]) <= ro.SUPERVISOR_LINE_MAX
+
+
 # ---------------------------------------------------------------------------
 # Terminal monitor
 

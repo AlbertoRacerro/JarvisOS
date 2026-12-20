@@ -36,9 +36,11 @@ OPEN = {"planned", "ready", "in_progress", "in_review", "blocked"}
 SPEC_LINK_RE = re.compile(r"\]\(([\w.-]+\.md)\)")
 PURPOSE_RE = re.compile(r"^Per il maintainer:[ \t]*(.+?)(?:\n[ \t]*\n|\Z)", re.M | re.S)
 PURPOSE_MAX = 160
+# At least as strict as relay_observe.machine_marker, so a sentence that passes here is never dropped at digest time.
 PURPOSE_FORBIDDEN = re.compile(
-    r"#\d|(?i:\bspec\s*\d)|\b(?=[0-9a-f]*\d)[0-9a-f]{7,}\b|`"
-    r"|\b[\w-]+\.(?:py|md|tsx?|mjs|json|toml|ya?ml|sh|txt)\b|\b[\w.-]+/[\w.-]+/"
+    r"(?i)#\d|\bspec\s*\d|\b(?!(?:accadde|decadde)\b)[0-9a-f]{7,}\b|\b[mj]-20\d\d\w*|\bL20\d\d\w*|`"
+    r"|(?<!\w)(?:[a-z_][\w.-]*[/\\])+[\w.-]+|(?<!\w)/(?:[\w.-]+/)*[a-z_][\w.-]*"
+    r"|\b[\w-]+\.(?:py|mjs|js|tsx?|json|md|toml|ya?ml|sh|ps1|cmd|log|txt)\b"
 )
 TITLE_RE = re.compile(rf"implement(?:ation of)?\s+spec\s+({SPEC})\b", re.I)
 
