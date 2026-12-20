@@ -8111,6 +8111,74 @@ def test_default_auth_probe_and_cred_fingerprint(monkeypatch: pytest.MonkeyPatch
     assert rc.default_auth_probe("neon") is False
 
 
+def test_settle_unresolved_preserves_bounded_redacted_diagnostics(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.head(EAI)
+    sup = env.supervisor()
+    sup.state["permissions_digest"] = env.host.permissions_digest()
+    pending = {
+        "nonce": "rc-20261018T080000Z-deadbeef",
+        "agent": "codex",
+        "parent": HEAD,
+        "started_at": rc.iso(T0),
+        "pid": None,
+        "pid_start": None,
+        "fingerprint": "fp0",
+        "attempt": 1,
+    }
+    prefix = "noise-" * 500
+    diagnostics = (
+        f"{prefix}\n"
+        "Traceback (most recent call last):\n"
+        "  File 'permissions.py', line 271, in save\n"
+        "OSError: [Errno 16] Device or resource busy: '/repo/.agent-relay/permissions.toml'\n"
+        "env: token=abc123 api_key=key456 PASSWORD=pass789 Bearer bearer999 sk-secret001 ghp_secret002\n"
+    )
+    result = sup._settle(pending, session_id=None, diagnostics=diagnostics)
+    assert result == "held"
+    hold = sup.state["hold"]
+    assert hold["reason"] == "attempt_unresolved"
+    detail = hold["detail"]
+    assert "Device or resource busy" in detail
+    assert "[redacted]" in detail
+    for secret in ("abc123", "key456", "pass789", "bearer999", "sk-secret001", "ghp_secret002"):
+        assert secret not in detail
+    assert len(detail) <= 2000
+
+    entries = journal(env)
+    hold_entries = [e for e in entries if e.get("event") == "hold"]
+    settle_entries = [e for e in entries if e.get("event") == "settle"]
+    assert hold_entries and hold_entries[-1]["detail"] == detail
+    assert settle_entries and settle_entries[-1]["detail"] == detail
+    assert all("Device or resource busy" not in msg for msg in env.sent)
+
+
+def test_settle_unresolved_with_empty_diagnostics_omits_detail(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.head(EAI)
+    sup = env.supervisor()
+    sup.state["permissions_digest"] = env.host.permissions_digest()
+    pending = {
+        "nonce": "rc-20261018T080000Z-empty",
+        "agent": "codex",
+        "parent": HEAD,
+        "started_at": rc.iso(T0),
+        "pid": None,
+        "pid_start": None,
+        "fingerprint": "fp0",
+        "attempt": 1,
+    }
+    result = sup._settle(pending, session_id=None, diagnostics="   \n")
+    assert result == "held"
+    assert "detail" not in sup.state["hold"]
+    entries = journal(env)
+    hold_entries = [e for e in entries if e.get("event") == "hold"]
+    settle_entries = [e for e in entries if e.get("event") == "settle"]
+    assert hold_entries and "detail" not in hold_entries[-1]
+    assert settle_entries and "detail" not in settle_entries[-1]
+
+
+
 
 
 
