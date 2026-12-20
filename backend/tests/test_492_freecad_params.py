@@ -1268,3 +1268,47 @@ def test_hermes_ordinary_turn_tools_grants_and_confirm_tier_apply(freecad_peer) 
 
     # Guard against stale unused import warning
     assert supervisor_module.HERMES_TOOL_ALLOWLIST is HERMES_TOOL_ALLOWLIST
+
+
+def test_spreadsheet_error_sanitizer_rejects_host_paths_in_expression_and_unit() -> None:
+    """Host paths in before_parameters.expression or unit are rejected; legitimate ratio units/expressions survive."""
+    from app.modules.bluecad.freecad_relay import sanitize_spreadsheet_error_details
+
+    sanitized = sanitize_spreadsheet_error_details(
+        "FREECAD_ROLLBACK_FAILED",
+        {
+            "mutation_outcome": "rolled_back",
+            "before_parameters": [
+                {
+                    "alias": "leaked_expr",
+                    "cell": "B1",
+                    "expression": "/opt/private/model.FCStd",
+                    "value": 1.0,
+                    "unit": "mm",
+                },
+                {
+                    "alias": "leaked_unit",
+                    "cell": "B2",
+                    "expression": "10 m/s",
+                    "value": 10.0,
+                    "unit": "/home/user/private",
+                },
+                {
+                    "alias": "clean_ratio",
+                    "cell": "B3",
+                    "expression": "=length / 2",
+                    "value": 2.5,
+                    "unit": "kg/m^3",
+                },
+            ],
+        },
+    )
+    assert sanitized["mutation_outcome"] == "unknown"
+    by_alias = {item["alias"]: item for item in sanitized["before_parameters"]}
+    assert "leaked_expr" not in by_alias
+    assert by_alias["leaked_unit"]["unit"] is None
+    assert by_alias["clean_ratio"]["expression"] == "=length / 2"
+    assert by_alias["clean_ratio"]["unit"] == "kg/m^3"
+    serialized = json.dumps(sanitized)
+    assert "/opt/private" not in serialized
+    assert "/home/user" not in serialized

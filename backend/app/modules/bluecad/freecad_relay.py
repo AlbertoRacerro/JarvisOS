@@ -688,6 +688,15 @@ def _is_safe_text(value: Any, *, max_len: int, allow_slash: bool = False) -> boo
     return True
 
 
+def _has_host_path(value: str) -> bool:
+    """Return True if value looks like an absolute, home-relative, URI, or Windows filesystem path."""
+    if "\\" in value or "://" in value:
+        return True
+    if re.search(r"(?:^|[\s=\"'(\[,])(?:/|~/|[A-Za-z]:/)[^\s/]", value):
+        return True
+    return bool(re.search(r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value))
+
+
 def sanitize_spreadsheet_error_details(code: str, raw: dict[str, Any]) -> dict[str, Any]:
     """Extract only bounded, path-free, allowlisted diagnostics from a spreadsheet error payload."""
     if not isinstance(raw, dict):
@@ -717,6 +726,7 @@ def sanitize_spreadsheet_error_details(code: str, raw: dict[str, Any]) -> dict[s
                 or not _is_safe_text(cell, max_len=32)
                 or not cell
                 or not _is_safe_text(expression, max_len=1024, allow_slash=True)
+                or (isinstance(expression, str) and _has_host_path(expression))
             ):
                 continue
             val = item.get("value")
@@ -729,7 +739,10 @@ def sanitize_spreadsheet_error_details(code: str, raw: dict[str, Any]) -> dict[s
             unit = item.get("unit")
             unit_clean = (
                 unit
-                if isinstance(unit, str) and unit and _is_safe_text(unit, max_len=64, allow_slash=True) and "\\" not in unit
+                if isinstance(unit, str)
+                and unit
+                and _is_safe_text(unit, max_len=64, allow_slash=True)
+                and not _has_host_path(unit)
                 else None
             )
             internal_val = item.get("internal_value")
