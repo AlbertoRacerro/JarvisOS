@@ -338,6 +338,7 @@ def test_every_surface_holds_one_calc_grant(workspace_id: str, surface: str, com
     if surface == "none":
         assert {g.capability_id for g in worker.live_grants.values()} == {
             "jarvis.calc_run", "jarvis.records_read", "jarvis.records_act", "jarvis.bluecad_draft",
+            "jarvis.freecad_params_read", "jarvis.freecad_params_act",
         }
     else:
         assert any(g.capability_id == f"jarvis.{surface}_read" for g in worker.live_grants.values())

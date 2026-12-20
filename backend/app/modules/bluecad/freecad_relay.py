@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded loopback MCP client for five fixed FreeCAD scripts."""
+"""Bounded loopback MCP client for eight fixed FreeCAD scripts."""
 
 from __future__ import annotations
 
@@ -11,7 +11,16 @@ import sys
 import time
 from typing import Any
 
-FREECAD_ALLOWLIST = ("ping", "list_documents", "get_objects", "get_object", "edit_object")
+FREECAD_ALLOWLIST = (
+    "ping",
+    "list_documents",
+    "get_objects",
+    "get_object",
+    "edit_object",
+    "list_spreadsheets",
+    "get_spreadsheet_params",
+    "set_spreadsheet_params",
+)
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _HOST = "127.0.0.1"
 _PORT = 39280
@@ -98,6 +107,328 @@ else:
         else:
             _emit({"success": True, "mutation_outcome": "applied", "applied_value": applied})
 ''',
+    "list_spreadsheets": '''# Jarvis FreeCAD: list_spreadsheets
+def _run():
+    doc = _document()
+    if doc is None:
+        _emit({"success": False, "code": "FREECAD_DOCUMENT_NOT_FOUND"})
+        return
+    sheets = []
+    for obj in getattr(doc, "Objects", ()):
+        if getattr(obj, "TypeId", None) != "Spreadsheet::Sheet":
+            continue
+        aliases_by_cell = {}
+        for cell in obj.getUsedCells():
+            try:
+                alias = obj.getAlias(cell)
+            except Exception:
+                alias = None
+            if isinstance(alias, str) and alias:
+                aliases_by_cell[cell] = alias
+        for prop in getattr(obj, "PropertiesList", ()):
+            try:
+                cell = obj.getCellFromAlias(prop)
+            except Exception:
+                cell = None
+            if isinstance(cell, str) and cell and cell not in aliases_by_cell:
+                aliases_by_cell[cell] = prop
+        sheets.append({
+            "Name": str(obj.Name),
+            "Label": str(getattr(obj, "Label", obj.Name)),
+            "TypeId": str(obj.TypeId),
+            "alias_count": len(aliases_by_cell),
+        })
+    _emit(sheets)
+_run()
+''',
+    "get_spreadsheet_params": '''# Jarvis FreeCAD: get_spreadsheet_params
+import math
+def _run():
+    doc = _document()
+    if doc is None:
+        _emit({"success": False, "code": "FREECAD_DOCUMENT_NOT_FOUND"})
+        return
+    sheet = doc.getObject(_params["sheet_name"])
+    if sheet is None or getattr(sheet, "TypeId", None) != "Spreadsheet::Sheet":
+        _emit({"success": False, "code": "FREECAD_SHEET_NOT_FOUND"})
+        return
+    aliases_by_cell = {}
+    for cell in sheet.getUsedCells():
+        try:
+            alias = sheet.getAlias(cell)
+        except Exception:
+            alias = None
+        if isinstance(alias, str) and alias:
+            aliases_by_cell[cell] = alias
+    for prop in getattr(sheet, "PropertiesList", ()):
+        try:
+            cell = sheet.getCellFromAlias(prop)
+        except Exception:
+            cell = None
+        if isinstance(cell, str) and cell and cell not in aliases_by_cell:
+            aliases_by_cell[cell] = prop
+    rows = []
+    for cell, alias in sorted(aliases_by_cell.items(), key=lambda item: (item[1], item[0])):
+        raw_expr = sheet.getContents(cell)
+        expression = "" if raw_expr is None else str(raw_expr)
+        value = None
+        unit = None
+        internal_value = None
+        unit_signature = None
+        recompute_error = None
+        try:
+            evaluated = sheet.get(cell)
+        except Exception:
+            evaluated = None
+            recompute_error = "FREECAD_CELL_EVAL_ERROR"
+        else:
+            if evaluated is None or (expression == "" and evaluated == ""):
+                recompute_error = "FREECAD_CELL_EVAL_ERROR"
+            elif hasattr(evaluated, "Value") and hasattr(evaluated, "getUserPreferred") and hasattr(evaluated, "Unit"):
+                try:
+                    _user_str, factor, unit_str = evaluated.getUserPreferred()
+                    raw_val = float(evaluated.Value)
+                    fac = float(factor)
+                    val = raw_val / fac if fac != 0.0 else raw_val
+                    if not (math.isfinite(val) and math.isfinite(raw_val)):
+                        recompute_error = "FREECAD_CELL_EVAL_ERROR"
+                    else:
+                        value = val
+                        unit = str(unit_str)
+                        internal_value = raw_val
+                        unit_signature = str(evaluated.Unit.Signature)
+                except Exception:
+                    recompute_error = "FREECAD_CELL_EVAL_ERROR"
+            elif isinstance(evaluated, bool):
+                value = evaluated
+            elif isinstance(evaluated, (int, float)):
+                num = float(evaluated) if isinstance(evaluated, float) else evaluated
+                if isinstance(num, float) and not math.isfinite(num):
+                    recompute_error = "FREECAD_CELL_EVAL_ERROR"
+                else:
+                    value = num
+            elif isinstance(evaluated, str):
+                value = evaluated
+            else:
+                value = str(evaluated)
+        rows.append({
+            "alias": str(alias),
+            "cell": str(cell),
+            "expression": expression,
+            "value": value,
+            "unit": unit,
+            "internal_value": internal_value,
+            "unit_signature": unit_signature,
+            "recompute_error": recompute_error,
+        })
+    _emit(rows)
+_run()
+''',
+    "set_spreadsheet_params": '''# Jarvis FreeCAD: set_spreadsheet_params
+import math
+import time
+def _is_invalid(obj):
+    invalid_fn = getattr(obj, "isValid", None)
+    try:
+        valid = bool(invalid_fn()) if callable(invalid_fn) else True
+    except Exception:
+        valid = False
+    states = getattr(obj, "State", ()) or ()
+    return (not valid) or ("Invalid" in states) or ("Error" in states)
+def _read_cell(sheet, cell, alias):
+    raw_expr = sheet.getContents(cell)
+    expression = "" if raw_expr is None else str(raw_expr)
+    value = None
+    unit = None
+    internal_value = None
+    unit_signature = None
+    recompute_error = None
+    try:
+        evaluated = sheet.get(cell)
+    except Exception:
+        recompute_error = "FREECAD_CELL_EVAL_ERROR"
+    else:
+        if evaluated is None or (expression == "" and evaluated == ""):
+            recompute_error = "FREECAD_CELL_EVAL_ERROR"
+        elif hasattr(evaluated, "Value") and hasattr(evaluated, "getUserPreferred") and hasattr(evaluated, "Unit"):
+            try:
+                _user_str, factor, unit_str = evaluated.getUserPreferred()
+                raw_val = float(evaluated.Value)
+                fac = float(factor)
+                val = raw_val / fac if fac != 0.0 else raw_val
+                if not (math.isfinite(val) and math.isfinite(raw_val)):
+                    recompute_error = "FREECAD_CELL_EVAL_ERROR"
+                else:
+                    value = val
+                    unit = str(unit_str)
+                    internal_value = raw_val
+                    unit_signature = str(evaluated.Unit.Signature)
+            except Exception:
+                recompute_error = "FREECAD_CELL_EVAL_ERROR"
+        elif isinstance(evaluated, bool):
+            value = evaluated
+        elif isinstance(evaluated, (int, float)):
+            num = float(evaluated) if isinstance(evaluated, float) else evaluated
+            if isinstance(num, float) and not math.isfinite(num):
+                recompute_error = "FREECAD_CELL_EVAL_ERROR"
+            else:
+                value = num
+        elif isinstance(evaluated, str):
+            value = evaluated
+        else:
+            value = str(evaluated)
+    return {
+        "alias": str(alias),
+        "cell": str(cell),
+        "expression": expression,
+        "value": value,
+        "unit": unit,
+        "internal_value": internal_value,
+        "unit_signature": unit_signature,
+        "recompute_error": recompute_error,
+    }
+def _run():
+    if time.time() > _params["expires_at"]:
+        _emit({"success": False, "code": "FREECAD_EDIT_EXPIRED", "mutation_outcome": "unchanged"})
+        return
+    doc = _document()
+    if doc is None:
+        _emit({"success": False, "code": "FREECAD_DOCUMENT_NOT_FOUND", "mutation_outcome": "unchanged"})
+        return
+    sheet = doc.getObject(_params["sheet_name"])
+    if sheet is None or getattr(sheet, "TypeId", None) != "Spreadsheet::Sheet":
+        _emit({"success": False, "code": "FREECAD_SHEET_NOT_FOUND", "mutation_outcome": "unchanged"})
+        return
+    prior_invalid = {o.Name for o in getattr(doc, "Objects", ()) if _is_invalid(o)}
+    units_mod = globals().get("FreeCAD")
+    units_mod = getattr(units_mod, "Units", None) if units_mod is not None else None
+    if units_mod is None:
+        units_mod = getattr(App, "Units", None)
+    plan = []
+    for edit in _params["edits"]:
+        alias = edit["alias"]
+        expected_expr = edit["expected_expression"]
+        new_expr = edit["expression"]
+        if (not isinstance(new_expr, str)) or (not new_expr.strip()) or len(new_expr) > 256 or any(ord(c) < 32 or ord(c) == 127 for c in new_expr) or new_expr.lstrip().startswith("'"):
+            _emit({"success": False, "code": "FREECAD_INVALID_EXPRESSION", "mutation_outcome": "unchanged", "failed_aliases": [{"alias": str(alias), "cell": None, "error_code": "FREECAD_INVALID_EXPRESSION"}]})
+            return
+        if "#" in new_expr or "<<" in new_expr or ">>" in new_expr:
+            _emit({"success": False, "code": "FREECAD_CROSS_DOCUMENT_REFUSED", "mutation_outcome": "unchanged", "failed_aliases": [{"alias": str(alias), "cell": None, "error_code": "FREECAD_CROSS_DOCUMENT_REFUSED"}]})
+            return
+        try:
+            cell = sheet.getCellFromAlias(alias)
+        except Exception:
+            cell = None
+        if not isinstance(cell, str) or not cell:
+            _emit({"success": False, "code": "FREECAD_ALIAS_NOT_FOUND", "mutation_outcome": "unchanged", "failed_aliases": [{"alias": str(alias), "cell": None, "error_code": "FREECAD_ALIAS_NOT_FOUND"}]})
+            return
+        raw_prior = sheet.getContents(cell)
+        prior_expr = "" if raw_prior is None else str(raw_prior)
+        if prior_expr != expected_expr:
+            _emit({"success": False, "code": "FREECAD_STALE_PREVIEW", "mutation_outcome": "unchanged", "failed_aliases": [{"alias": str(alias), "cell": str(cell), "error_code": "FREECAD_STALE_PREVIEW"}]})
+            return
+        prior_unit = None
+        try:
+            prior_val = sheet.get(cell)
+        except Exception:
+            prior_val = None
+        if prior_val is not None and hasattr(prior_val, "Unit"):
+            prior_unit = prior_val.Unit
+        if prior_unit is not None and not new_expr.lstrip().startswith("=") and units_mod is not None:
+            try:
+                cand_qty = units_mod.Quantity(new_expr)
+                unit_ok = cand_qty.Unit == prior_unit
+            except Exception:
+                unit_ok = False
+            if not unit_ok:
+                _emit({"success": False, "code": "FREECAD_PROPERTY_UNIT_MISMATCH", "mutation_outcome": "unchanged", "failed_aliases": [{"alias": str(alias), "cell": str(cell), "error_code": "FREECAD_PROPERTY_UNIT_MISMATCH"}]})
+                return
+        plan.append((alias, cell, prior_expr, prior_unit, new_expr))
+    written = []
+    failed_aliases = []
+    failure_code = None
+    try:
+        for alias, cell, prior_expr, _prior_unit, new_expr in plan:
+            written.append((alias, cell, prior_expr))
+            sheet.set(cell, new_expr)
+        doc.recompute()
+    except Exception:
+        failure_code = "FREECAD_RECOMPUTE_FAILED"
+    if failure_code is None:
+        for alias, cell, _prior_expr, prior_unit, _new_expr in plan:
+            try:
+                evaluated = sheet.get(cell)
+            except Exception:
+                failed_aliases.append({"alias": str(alias), "cell": str(cell), "error_code": "FREECAD_CELL_EVAL_ERROR"})
+                if failure_code is None:
+                    failure_code = "FREECAD_CELL_EVAL_ERROR"
+                continue
+            if evaluated is None or (isinstance(evaluated, str) and evaluated == ""):
+                failed_aliases.append({"alias": str(alias), "cell": str(cell), "error_code": "FREECAD_CELL_EVAL_ERROR"})
+                if failure_code is None:
+                    failure_code = "FREECAD_CELL_EVAL_ERROR"
+                continue
+            if isinstance(evaluated, float) and not math.isfinite(evaluated):
+                failed_aliases.append({"alias": str(alias), "cell": str(cell), "error_code": "FREECAD_CELL_EVAL_ERROR"})
+                if failure_code is None:
+                    failure_code = "FREECAD_CELL_EVAL_ERROR"
+                continue
+            if prior_unit is not None:
+                if not hasattr(evaluated, "Unit") or evaluated.Unit != prior_unit:
+                    failed_aliases.append({"alias": str(alias), "cell": str(cell), "error_code": "FREECAD_PROPERTY_UNIT_MISMATCH"})
+                    if failure_code is None:
+                        failure_code = "FREECAD_PROPERTY_UNIT_MISMATCH"
+    post_invalid_objs = [o for o in getattr(doc, "Objects", ()) if _is_invalid(o) and o.Name not in prior_invalid]
+    invalid_objects_diag = [
+        {"name": str(o.Name), "type_id": str(getattr(o, "TypeId", "")), "state": [str(s) for s in (getattr(o, "State", ()) or ())]}
+        for o in post_invalid_objs
+    ]
+    if post_invalid_objs and failure_code is None:
+        failure_code = "FREECAD_RECOMPUTE_FAILED"
+    if failure_code is not None:
+        rollback_ok = True
+        try:
+            for _alias, cell, prior_expr in reversed(written):
+                sheet.set(cell, prior_expr)
+            doc.recompute()
+            for _alias, cell, prior_expr in written:
+                raw_restored = sheet.getContents(cell)
+                restored_expr = "" if raw_restored is None else str(raw_restored)
+                if restored_expr != prior_expr:
+                    rollback_ok = False
+            post_rb_invalid = {o.Name for o in getattr(doc, "Objects", ()) if _is_invalid(o)}
+            if not (post_rb_invalid <= prior_invalid):
+                rollback_ok = False
+        except Exception:
+            rollback_ok = False
+        if rollback_ok:
+            _emit({
+                "success": False,
+                "mutation_outcome": "rolled_back",
+                "error_code": failure_code,
+                "invalid_objects": invalid_objects_diag,
+                "failed_aliases": failed_aliases,
+            })
+        else:
+            _emit({
+                "success": False,
+                "code": "FREECAD_ROLLBACK_FAILED",
+                "mutation_outcome": "unknown",
+                "error_code": failure_code,
+                "invalid_objects": invalid_objects_diag,
+                "failed_aliases": failed_aliases,
+            })
+        return
+    applied_params = [_read_cell(sheet, cell, alias) for alias, cell, _p, _u, _n in plan]
+    _emit({
+        "success": True,
+        "mutation_outcome": "applied",
+        "parameters": applied_params,
+        "invalid_objects": [],
+        "failed_aliases": [],
+    })
+_run()
+''',
 }
 
 
@@ -105,15 +436,31 @@ def _identifier(value: Any) -> bool:
     return isinstance(value, str) and len(value) <= 128 and _IDENTIFIER.fullmatch(value) is not None
 
 
+def _validate_expression(value: Any) -> None:
+    if not isinstance(value, str) or not value.strip() or len(value) > 256:
+        raise ValueError("FREECAD_INVALID_EXPRESSION")
+    if any(ord(char) < 32 or ord(char) == 127 for char in value) or value.lstrip().startswith("'"):
+        raise ValueError("FREECAD_INVALID_EXPRESSION")
+    if "#" in value or "<<" in value or ">>" in value:
+        raise ValueError("FREECAD_CROSS_DOCUMENT_REFUSED")
+
+
 def _validate(method: str, params: dict[str, Any]) -> None:
     if method not in FREECAD_ALLOWLIST:
         raise ValueError("FREECAD_METHOD_NOT_ALLOWED")
-    required = {"ping": (), "list_documents": (), "get_objects": ("doc_name",),
-                "get_object": ("doc_name", "obj_name"),
-                "edit_object": ("doc_name", "obj_name", "property", "old_value", "value")}[method]
+    required = {
+        "ping": (),
+        "list_documents": (),
+        "get_objects": ("doc_name",),
+        "get_object": ("doc_name", "obj_name"),
+        "edit_object": ("doc_name", "obj_name", "property", "old_value", "value"),
+        "list_spreadsheets": ("doc_name",),
+        "get_spreadsheet_params": ("doc_name", "sheet_name"),
+        "set_spreadsheet_params": ("doc_name", "sheet_name", "edits"),
+    }[method]
     if set(params) != set(required):
         raise ValueError("FREECAD_INVALID_REQUEST")
-    for key in ("doc_name", "obj_name", "property"):
+    for key in ("doc_name", "obj_name", "property", "sheet_name"):
         if key in params and not _identifier(params[key]):
             raise ValueError("FREECAD_INVALID_IDENTIFIER")
     if method == "edit_object":
@@ -122,11 +469,29 @@ def _validate(method: str, params: dict[str, Any]) -> None:
                 raise ValueError("FREECAD_INVALID_EDIT")
             if isinstance(params[key], float) and not math.isfinite(params[key]):
                 raise ValueError("FREECAD_INVALID_EDIT")
+    elif method == "set_spreadsheet_params":
+        edits = params["edits"]
+        if not isinstance(edits, list) or not (1 <= len(edits) <= 50):
+            raise ValueError("FREECAD_INVALID_EDIT")
+        seen_aliases: set[str] = set()
+        for item in edits:
+            if not isinstance(item, dict) or set(item) != {"alias", "expected_expression", "expression"}:
+                raise ValueError("FREECAD_INVALID_EDIT")
+            alias = item["alias"]
+            if not _identifier(alias):
+                raise ValueError("FREECAD_INVALID_IDENTIFIER")
+            if alias in seen_aliases:
+                raise ValueError("FREECAD_INVALID_EDIT")
+            seen_aliases.add(alias)
+            expected = item["expected_expression"]
+            if not isinstance(expected, str) or len(expected) > 1024 or any(ord(c) < 32 or ord(c) == 127 for c in expected):
+                raise ValueError("FREECAD_INVALID_EXPRESSION")
+            _validate_expression(item["expression"])
 
 
 def _script(method: str, params: dict[str, Any], expires_at: float | None = None) -> str:
     _validate(method, params)
-    if method == "edit_object":
+    if method in ("edit_object", "set_spreadsheet_params"):
         if expires_at is None:
             raise ValueError("FREECAD_INVALID_EDIT")
         params = {**params, "expires_at": expires_at}
@@ -221,8 +586,10 @@ def _call(method: str, params: dict[str, Any], token: str) -> Any:
     for line in reversed(output.splitlines()):
         if line.startswith(_PREFIX):
             result = json.loads(line[len(_PREFIX):])
-            if isinstance(result, dict) and result.get("code") in ("FREECAD_STALE_PREVIEW", "FREECAD_ROLLBACK_FAILED", "FREECAD_EDIT_EXPIRED"):
-                raise ValueError(result["code"])
+            if isinstance(result, dict):
+                code = result.get("code")
+                if isinstance(code, str) and code.startswith("FREECAD_"):
+                    raise ValueError(code)
             return result
     raise ValueError("FREECAD_BRIDGE_PROTOCOL_ERROR")
 

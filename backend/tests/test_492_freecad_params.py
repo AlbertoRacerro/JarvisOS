@@ -1,0 +1,845 @@
+"""Offline contract, route, rollback, and Hermes tool tests for Spec 492 (FREECAD-PARAMS-1)."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import stat
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.bootstrap import initialize_storage
+from app.main import app as fastapi_app
+from app.modules.agents.hermes import broker_mcp
+from app.modules.agents.hermes import supervisor as supervisor_module
+from app.modules.agents.hermes.provenance import _READ_TOOL_NAMES, extract_tool_numeric_evidence
+from app.modules.agents.hermes.supervisor import (
+    _TOOL_CAPABILITIES,
+    HERMES_TOOL_ALLOWLIST,
+    UPSTREAM_REVISION,
+    dispatch_tool,
+)
+from app.modules.agents.hermes.tool_disclosure import TOOL_AREAS
+from app.modules.agents.hermes.worker_shim import ADMITTED_TOOLS, pinned_config
+from app.modules.ai.agent_contracts import AgentSessionRef, StructuredToolCall
+from app.modules.ai.thread_service import _TOOL_ACTIVITY, _install_surface_grants, _turn_tools
+from app.modules.bluecad import freecad_bridge, freecad_relay
+from app.modules.bluecad.freecad_bridge import FreecadBridge, FreecadBridgeError
+from app.modules.workspace_actions import service as wa_service
+from app.modules.workspace_actions.models import SurfaceBrief, SurfaceRef
+from app.modules.workspaces.service import list_workspaces
+
+
+class FakeUnit:
+    def __init__(self, signature: str) -> None:
+        self.Signature = signature
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, FakeUnit) and self.Signature == other.Signature
+
+
+class FakeQuantity:
+    def __init__(self, value_mm_or_internal: float, factor: float, user_unit: str, signature: str) -> None:
+        self.Value = value_mm_or_internal
+        self._factor = factor
+        self._user_unit = user_unit
+        self.Unit = FakeUnit(signature)
+
+    def getUserPreferred(self) -> tuple[str, float, str]:
+        display = self.Value / self._factor if self._factor != 0 else self.Value
+        return (f"{display:g} {self._user_unit}", self._factor, self._user_unit)
+
+
+class FakeUnitsModule:
+    _UNITS: dict[str, tuple[float, float, str, str]] = {
+        "mm": (1.0, 1.0, "mm", "(1,0,0,0,0,0,0,0)"),
+        "m": (1000.0, 1000.0, "m", "(1,0,0,0,0,0,0,0)"),
+        "cm": (10.0, 10.0, "cm", "(1,0,0,0,0,0,0,0)"),
+        "kg": (1.0, 1.0, "kg", "(0,1,0,0,0,0,0,0)"),
+        "deg": (1.0, 1.0, "deg", "(0,0,0,0,0,0,0,1)"),
+    }
+
+    @classmethod
+    def Quantity(cls, expr: str) -> FakeQuantity:
+        text = expr.strip()
+        if text.startswith("="):
+            raise ValueError("not a literal")
+        parts = text.split()
+        if len(parts) == 1:
+            try:
+                num = float(parts[0])
+            except ValueError:
+                for unit_name, (scale, factor, user_unit, sig) in cls._UNITS.items():
+                    if parts[0].endswith(unit_name):
+                        val = float(parts[0][: -len(unit_name)])
+                        return FakeQuantity(val * scale, factor, user_unit, sig)
+                raise
+            return FakeQuantity(num, 1.0, "", "(0,0,0,0,0,0,0,0)")
+        if len(parts) == 2 and parts[1] in cls._UNITS:
+            val = float(parts[0])
+            scale, factor, user_unit, sig = cls._UNITS[parts[1]]
+            return FakeQuantity(val * scale, factor, user_unit, sig)
+        raise ValueError(f"unsupported quantity {expr!r}")
+
+
+class FakeSpreadsheet:
+    TypeId = "Spreadsheet::Sheet"
+
+    def __init__(self, name: str = "Params", label: str = "Params") -> None:
+        self.Name = name
+        self.Label = label
+        # cell -> {"alias": str | None, "contents": str, "value": Any}
+        self._cells: dict[str, dict[str, Any]] = {
+            "A1": {"alias": None, "contents": "Width label", "value": "Width label"},
+            "B1": {"alias": "width", "contents": "1 m", "value": FakeQuantity(1000.0, 1000.0, "m", "(1,0,0,0,0,0,0,0)")},
+            "B2": {"alias": "height", "contents": "200 mm", "value": FakeQuantity(200.0, 1.0, "mm", "(1,0,0,0,0,0,0,0)")},
+            "B3": {"alias": "empty_param", "contents": "", "value": None},
+            "B4": {"alias": "zero_factor_len", "contents": "42 mm", "value": FakeQuantity(42.0, 0.0, "mm", "(1,0,0,0,0,0,0,0)")},
+            "B5": {"alias": "count", "contents": "4", "value": 4},
+            "B6": {"alias": "mass", "contents": "2 kg", "value": FakeQuantity(2.0, 1.0, "kg", "(0,1,0,0,0,0,0,0)")},
+        }
+        self.fail_on_cell: dict[str, str] = {}
+        self.coerce_restore_cell: str | None = None
+        self.last_set_calls: list[tuple[str, str]] = []
+
+    @property
+    def PropertiesList(self) -> list[str]:
+        aliases = [info["alias"] for info in self._cells.values() if info["alias"]]
+        return ["Label", "ExpressionEngine", *aliases]
+
+    def getUsedCells(self) -> list[str]:
+        # Intentionally omit empty aliased cell B3 to prove PropertiesList + getCellFromAlias catches it.
+        return [cell for cell, info in self._cells.items() if info["contents"] != ""]
+
+    def getAlias(self, cell: str) -> str | None:
+        info = self._cells.get(cell)
+        return info["alias"] if info else None
+
+    def getCellFromAlias(self, alias: str) -> str | None:
+        for cell, info in self._cells.items():
+            if info["alias"] == alias:
+                return cell
+        return None
+
+    def getContents(self, cell: str) -> str:
+        return self._cells[cell]["contents"]
+
+    def get(self, cell: str) -> Any:
+        info = self._cells[cell]
+        if info.get("eval_error"):
+            raise RuntimeError("/opt/fake-host/secret-doc.FCStd: eval error")
+        return info["value"]
+
+    def set(self, cell: str, expr: str) -> None:
+        # Must always receive a cell coordinate (e.g. "B1"), never an alias name!
+        assert cell in self._cells, f"sheet.set must be called with resolved cell coordinate, got {cell!r}"
+        self.last_set_calls.append((cell, expr))
+        if self.coerce_restore_cell == cell and expr != self.fail_on_cell.get(cell):
+            self.coerce_restore_cell = None
+            self._cells[cell]["contents"] = expr + " /* coerced */"
+            return
+        if cell in self.fail_on_cell and expr == self.fail_on_cell[cell]:
+            self._cells[cell]["contents"] = expr
+            raise RuntimeError("simulated set error")
+        self._cells[cell]["contents"] = expr
+        if expr == "=broken_formula":
+            self._cells[cell]["eval_error"] = True
+            return
+        self._cells[cell]["eval_error"] = False
+        if expr.lstrip().startswith("="):
+            if expr.strip() == "=mass":
+                self._cells[cell]["value"] = self._cells["B6"]["value"]
+            elif expr.strip() == "=height * 2":
+                self._cells[cell]["value"] = FakeQuantity(400.0, 1.0, "mm", "(1,0,0,0,0,0,0,0)")
+            else:
+                self._cells[cell]["value"] = 123.0
+        else:
+            try:
+                qty = FakeUnitsModule.Quantity(expr)
+                if qty.Unit.Signature == "(0,0,0,0,0,0,0,0)" and "." not in expr:
+                    self._cells[cell]["value"] = int(float(expr))
+                elif qty.Unit.Signature == "(0,0,0,0,0,0,0,0)":
+                    self._cells[cell]["value"] = float(expr)
+                else:
+                    self._cells[cell]["value"] = qty
+            except Exception:
+                self._cells[cell]["value"] = expr
+
+
+class FakeBodyObject:
+    def __init__(self, name: str, type_id: str = "PartDesign::Body", valid: bool = True, state: list[str] | None = None) -> None:
+        self.Name = name
+        self.Label = name
+        self.TypeId = type_id
+        self._valid = valid
+        self.State = state or []
+
+    def isValid(self) -> bool:
+        return self._valid
+
+    def getStatusString(self) -> str:
+        return "/opt/fake-host/secret-doc.FCStd: sensitive kernel message"
+
+
+class FakeDocument:
+    def __init__(self) -> None:
+        self.Name = "Demo"
+        self.sheet = FakeSpreadsheet()
+        self.body = FakeBodyObject("Body")
+        self.pre_broken = FakeBodyObject("PreBroken", valid=False, state=["Invalid"])
+        self.Objects: list[Any] = [self.body, self.pre_broken, self.sheet]
+        self.recompute_should_break_body = False
+        self.recompute_leaves_body_broken_on_rollback = False
+        self.recompute_count = 0
+
+    def getObject(self, name: str) -> Any:
+        for obj in self.Objects:
+            if obj.Name == name:
+                return obj
+        return None
+
+    def recompute(self) -> None:
+        self.recompute_count += 1
+        width_expr = self.sheet.getContents("B1")
+        if self.recompute_should_break_body and width_expr == "999 mm":
+            self.body._valid = False
+            self.body.State = ["Invalid", "Error"]
+        elif not self.recompute_leaves_body_broken_on_rollback:
+            self.body._valid = True
+            self.body.State = []
+
+    def getErrorDescription(self, _obj: object) -> str:
+        return r"C:\secret\user\path.FCStd: error description"
+
+
+class FakeApp:
+    Units = FakeUnitsModule
+
+    def __init__(self) -> None:
+        self.doc = FakeDocument()
+
+    def getDocument(self, name: str) -> FakeDocument | None:
+        return self.doc if name == "Demo" else None
+
+    def listDocuments(self) -> dict[str, FakeDocument]:
+        return {"Demo": self.doc}
+
+
+@pytest.fixture
+def freecad_peer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    fake_app = FakeApp()
+    calls: list[dict[str, Any]] = []
+    token = "secret-mcp-token-492"
+
+    class FakeResponse:
+        status = 200
+
+        def __init__(self, body: bytes, content_type: str = "application/json", status: int = 200) -> None:
+            self.body = body
+            self.content_type = content_type
+            self.status = status
+
+        def getheader(self, name: str, default: str = "") -> str:
+            return self.content_type if name == "Content-Type" else default
+
+        def read(self, size: int) -> bytes:
+            return self.body[:size]
+
+    class FakeConnection:
+        def __init__(self, host: str, port: int, timeout: float) -> None:
+            assert (host, port) == ("127.0.0.1", 39280)
+
+        def request(self, verb: str, path: str, body: bytes, headers: dict[str, str]) -> None:
+            req = json.loads(body)
+            calls.append({"verb": verb, "path": path, "headers": headers, "request": req})
+            self.req = req
+
+        def getresponse(self) -> FakeResponse:
+            args = self.req["params"]["arguments"]
+            name = self.req["params"]["name"]
+            assert name == "execute_python"
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                exec(args["code"], {"App": fake_app, "FreeCAD": fake_app})
+            payload = {"has_more": False, "page": [{"stream": "stdout", "text": output.getvalue()}]}
+            envelope = {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": json.dumps(payload)}]}}
+            return FakeResponse(json.dumps(envelope).encode("utf-8"))
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(freecad_relay.http.client, "HTTPConnection", FakeConnection)
+
+    class FakeProcess:
+        def __init__(self, argv: list[str], **_kwargs: object) -> None:
+            assert token not in json.dumps(argv)
+
+        def communicate(self, request_line: str, timeout: float) -> tuple[str, None]:
+            req = json.loads(request_line)
+            try:
+                result = freecad_relay._call(req["method"], req["params"], req["token"])
+                resp = {"id": req["id"], "ok": True, "result": result}
+            except ValueError as exc:
+                resp = {"id": req["id"], "ok": False, "error": {"code": str(exc)}}
+            return json.dumps(resp) + "\n", None
+
+    monkeypatch.setattr(freecad_bridge.subprocess, "Popen", FakeProcess)
+    executable = tmp_path / "fake-python"
+    executable.write_text("#!/bin/sh\nexec python3 \"$1\"\n", encoding="utf-8")
+    executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
+    token_file = tmp_path / "token"
+    token_file.write_text(token, encoding="utf-8")
+    token_file.chmod(0o600)
+    monkeypatch.setenv("JARVISOS_FREECAD_PYTHON_PATH", str(executable))
+    monkeypatch.setenv("JARVISOS_FREECAD_PYTHON_SHA256", hashlib.sha256(executable.read_bytes()).hexdigest())
+    monkeypatch.setenv("JARVISOS_FREECAD_MCP_TOKEN_FILE", str(token_file))
+    yield fake_app, calls, token
+
+
+def test_allowlist_script_structure_and_common_recompute_invariant() -> None:
+    expected = (
+        "ping",
+        "list_documents",
+        "get_objects",
+        "get_object",
+        "edit_object",
+        "list_spreadsheets",
+        "get_spreadsheet_params",
+        "set_spreadsheet_params",
+    )
+    assert freecad_relay.FREECAD_ALLOWLIST == expected
+    assert freecad_bridge.FREECAD_ALLOWLIST == expected
+    assert "eight fixed FreeCAD scripts" in (freecad_relay.__doc__ or "")
+    assert "recompute(" not in freecad_relay._COMMON
+    for original in ("ping", "list_documents", "get_objects", "get_object", "edit_object"):
+        assert "recompute(" not in freecad_relay._TEMPLATES[original]
+    set_script = freecad_relay._script(
+        "set_spreadsheet_params",
+        {
+            "doc_name": "Demo",
+            "sheet_name": "Params",
+            "edits": [{"alias": "width", "expected_expression": "1 m", "expression": "2 m"}],
+        },
+        expires_at=9999999999.0,
+    )
+    assert "sheet.getCellFromAlias(" in set_script
+    assert "sheet.set(cell," in set_script
+    assert "doc.recompute()" in set_script
+    assert set_script.count("json.loads(") == 1
+
+
+def test_validation_rejects_bad_identifiers_expressions_cross_doc_and_duplicates(freecad_peer) -> None:
+    _, calls, _ = freecad_peer
+    bridge = FreecadBridge()
+
+    for bad_method in ("run_macro", "execute_python"):
+        with pytest.raises(FreecadBridgeError) as err:
+            bridge.request(bad_method, {})
+        assert err.value.code == "FREECAD_METHOD_NOT_ALLOWED"
+
+    for bad_id in ("Bad Name", "123abc", "Sheet\nX", "a" * 129, ""):
+        with pytest.raises(FreecadBridgeError) as err:
+            bridge.request("get_spreadsheet_params", {"doc_name": "Demo", "sheet_name": bad_id})
+        assert err.value.code == "FREECAD_INVALID_IDENTIFIER"
+        with pytest.raises(FreecadBridgeError) as err2:
+            bridge.request(
+                "set_spreadsheet_params",
+                {
+                    "doc_name": "Demo",
+                    "sheet_name": "Params",
+                    "edits": [{"alias": bad_id, "expected_expression": "1", "expression": "2"}],
+                },
+            )
+        assert err2.value.code == "FREECAD_INVALID_IDENTIFIER"
+
+    # Batch bounds 0 and 51, duplicate aliases
+    for bad_edits in ([], [{"alias": f"a{i}", "expected_expression": "1", "expression": "2"} for i in range(51)]):
+        with pytest.raises(FreecadBridgeError) as err:
+            bridge.request("set_spreadsheet_params", {"doc_name": "Demo", "sheet_name": "Params", "edits": bad_edits})
+        assert err.value.code == "FREECAD_INVALID_EDIT"
+    with pytest.raises(FreecadBridgeError) as dup:
+        bridge.request(
+            "set_spreadsheet_params",
+            {
+                "doc_name": "Demo",
+                "sheet_name": "Params",
+                "edits": [
+                    {"alias": "width", "expected_expression": "1 m", "expression": "2 m"},
+                    {"alias": "width", "expected_expression": "1 m", "expression": "3 m"},
+                ],
+            },
+        )
+    assert dup.value.code == "FREECAD_INVALID_EDIT"
+
+    # Bad expressions: control chars, newline, leading single-quote, >256 chars, empty
+    for bad_expr in ("", "   ", "10\nmm", "10\x00mm", "10\x7fmm", "'text", " 'text", "1" * 257):
+        with pytest.raises(FreecadBridgeError) as err:
+            bridge.request(
+                "set_spreadsheet_params",
+                {
+                    "doc_name": "Demo",
+                    "sheet_name": "Params",
+                    "edits": [{"alias": "width", "expected_expression": "1 m", "expression": bad_expr}],
+                },
+            )
+        assert err.value.code == "FREECAD_INVALID_EXPRESSION"
+
+    # Cross-document refs refused
+    for cross_doc in ("=OtherDoc#Params.width", "=<<OtherDoc>>#Box.Length", "=<<Box>>.Length"):
+        with pytest.raises(FreecadBridgeError) as err:
+            bridge.request(
+                "set_spreadsheet_params",
+                {
+                    "doc_name": "Demo",
+                    "sheet_name": "Params",
+                    "edits": [{"alias": "width", "expected_expression": "1 m", "expression": cross_doc}],
+                },
+            )
+        assert err.value.code == "FREECAD_CROSS_DOCUMENT_REFUSED"
+
+    # None of the pre-flight rejections touched the FreeCAD MCP peer
+    assert calls == []
+
+
+def test_list_spreadsheets_and_get_params_quantity_and_empty_alias(freecad_peer) -> None:
+    bridge = FreecadBridge()
+    sheets = bridge.request("list_spreadsheets", {"doc_name": "Demo"})
+    assert sheets == [{"Name": "Params", "Label": "Params", "TypeId": "Spreadsheet::Sheet", "alias_count": 6}]
+
+    with pytest.raises(FreecadBridgeError) as missing_doc:
+        bridge.request("list_spreadsheets", {"doc_name": "Missing"})
+    assert missing_doc.value.code == "FREECAD_DOCUMENT_NOT_FOUND"
+
+    with pytest.raises(FreecadBridgeError) as missing_sheet:
+        bridge.request("get_spreadsheet_params", {"doc_name": "Demo", "sheet_name": "MissingSheet"})
+    assert missing_sheet.value.code == "FREECAD_SHEET_NOT_FOUND"
+
+    params = bridge.request("get_spreadsheet_params", {"doc_name": "Demo", "sheet_name": "Params"})
+    aliases = [item["alias"] for item in params]
+    # Sorted by (alias, cell); unaliased A1 ("Width label") is never exposed; empty aliased B3 is included.
+    assert aliases == ["count", "empty_param", "height", "mass", "width", "zero_factor_len"]
+    by_alias = {item["alias"]: item for item in params}
+    assert by_alias["width"]["value"] == 1.0
+    assert by_alias["width"]["unit"] == "m"
+    assert by_alias["width"]["internal_value"] == 1000.0
+    assert by_alias["width"]["unit_signature"] == "(1,0,0,0,0,0,0,0)"
+    assert by_alias["width"]["recompute_error"] is None
+
+    assert by_alias["zero_factor_len"]["value"] == 42.0
+    assert by_alias["zero_factor_len"]["recompute_error"] is None
+
+    assert by_alias["empty_param"]["cell"] == "B3"
+    assert by_alias["empty_param"]["value"] is None
+    assert by_alias["empty_param"]["recompute_error"] == "FREECAD_CELL_EVAL_ERROR"
+
+
+def test_unit_mismatch_preexisting_invalid_stale_expired_and_verified_rollback(
+    freecad_peer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_app, _, token = freecad_peer
+    bridge = FreecadBridge()
+
+    # 1. Literal unit mismatch refused before write
+    with pytest.raises(FreecadBridgeError) as mismatch:
+        bridge.request(
+            "set_spreadsheet_params",
+            {
+                "doc_name": "Demo",
+                "sheet_name": "Params",
+                "edits": [{"alias": "width", "expected_expression": "1 m", "expression": "10 kg"}],
+            },
+        )
+    assert mismatch.value.code == "FREECAD_PROPERTY_UNIT_MISMATCH"
+    assert fake_app.doc.sheet.getContents("B1") == "1 m"
+
+    # 2. Compatible unit conversion (500 mm for 1 m) succeeds even with pre-existing invalid PreBroken
+    ok = bridge.request(
+        "set_spreadsheet_params",
+        {
+            "doc_name": "Demo",
+            "sheet_name": "Params",
+            "edits": [{"alias": "width", "expected_expression": "1 m", "expression": "500 mm"}],
+        },
+    )
+    assert ok["success"] is True
+    assert ok["mutation_outcome"] == "applied"
+    assert ok["parameters"][0]["value"] == 500.0
+    assert ok["parameters"][0]["unit"] == "mm"
+    assert fake_app.doc.sheet.last_set_calls[-1] == ("B1", "500 mm")
+
+    # 3. Single-doc formula unit mismatch post-recompute triggers verified rollback
+    rb_formula = bridge.request(
+        "set_spreadsheet_params",
+        {
+            "doc_name": "Demo",
+            "sheet_name": "Params",
+            "edits": [{"alias": "width", "expected_expression": "500 mm", "expression": "=mass"}],
+        },
+    )
+    assert rb_formula["success"] is False
+    assert rb_formula["mutation_outcome"] == "rolled_back"
+    assert rb_formula["error_code"] == "FREECAD_PROPERTY_UNIT_MISMATCH"
+    assert rb_formula["failed_aliases"] == [{"alias": "width", "cell": "B1", "error_code": "FREECAD_PROPERTY_UNIT_MISMATCH"}]
+    assert fake_app.doc.sheet.getContents("B1") == "500 mm"
+
+    # 4. Newly invalid object during doc.recompute() triggers verified rollback without leaking paths
+    fake_app.doc.recompute_should_break_body = True
+    rb_body = bridge.request(
+        "set_spreadsheet_params",
+        {
+            "doc_name": "Demo",
+            "sheet_name": "Params",
+            "edits": [{"alias": "width", "expected_expression": "500 mm", "expression": "999 mm"}],
+        },
+    )
+    assert rb_body["success"] is False
+    assert rb_body["mutation_outcome"] == "rolled_back"
+    assert rb_body["error_code"] == "FREECAD_RECOMPUTE_FAILED"
+    assert rb_body["invalid_objects"] == [{"name": "Body", "type_id": "PartDesign::Body", "state": ["Invalid", "Error"]}]
+    assert fake_app.doc.sheet.getContents("B1") == "500 mm"
+    dumped = json.dumps(rb_body)
+    assert "/opt/fake-host" not in dumped
+    assert "secret-doc" not in dumped
+    assert token not in dumped
+    fake_app.doc.recompute_should_break_body = False
+
+    # 5. Stale preview and unknown alias
+    with pytest.raises(FreecadBridgeError) as stale:
+        bridge.request(
+            "set_spreadsheet_params",
+            {
+                "doc_name": "Demo",
+                "sheet_name": "Params",
+                "edits": [{"alias": "width", "expected_expression": "1 m", "expression": "2 m"}],
+            },
+        )
+    assert stale.value.code == "FREECAD_STALE_PREVIEW"
+
+    with pytest.raises(FreecadBridgeError) as missing_alias:
+        bridge.request(
+            "set_spreadsheet_params",
+            {
+                "doc_name": "Demo",
+                "sheet_name": "Params",
+                "edits": [{"alias": "nonexistent", "expected_expression": "1 m", "expression": "2 m"}],
+            },
+        )
+    assert missing_alias.value.code == "FREECAD_ALIAS_NOT_FOUND"
+
+    # 6. Expired edit window
+    monkeypatch.setattr(freecad_relay, "_EDIT_WINDOW_S", -1.0)
+    with pytest.raises(FreecadBridgeError) as expired:
+        bridge.request(
+            "set_spreadsheet_params",
+            {
+                "doc_name": "Demo",
+                "sheet_name": "Params",
+                "edits": [{"alias": "width", "expected_expression": "500 mm", "expression": "600 mm"}],
+            },
+        )
+    assert expired.value.code == "FREECAD_EDIT_EXPIRED"
+    assert fake_app.doc.sheet.getContents("B1") == "500 mm"
+    monkeypatch.setattr(freecad_relay, "_EDIT_WINDOW_S", 30.0)
+
+    # 7. Unconfirmed rollback (contents coercion OR post-rollback invalid object remains) emits FREECAD_ROLLBACK_FAILED
+    fake_app.doc.sheet.fail_on_cell["B1"] = "888 mm"
+    fake_app.doc.sheet.coerce_restore_cell = "B1"
+    with pytest.raises(FreecadBridgeError) as rb_failed:
+        bridge.request(
+            "set_spreadsheet_params",
+            {
+                "doc_name": "Demo",
+                "sheet_name": "Params",
+                "edits": [{"alias": "width", "expected_expression": "500 mm", "expression": "888 mm"}],
+            },
+        )
+    assert rb_failed.value.code == "FREECAD_ROLLBACK_FAILED"
+
+    # Reset B1, verify post-rollback invalid object remaining also emits FREECAD_ROLLBACK_FAILED
+    fake_app.doc.sheet._cells["B1"]["contents"] = "500 mm"
+    fake_app.doc.recompute_should_break_body = True
+    fake_app.doc.recompute_leaves_body_broken_on_rollback = True
+    with pytest.raises(FreecadBridgeError) as rb_invalid_remains:
+        bridge.request(
+            "set_spreadsheet_params",
+            {
+                "doc_name": "Demo",
+                "sheet_name": "Params",
+                "edits": [{"alias": "width", "expected_expression": "500 mm", "expression": "999 mm"}],
+            },
+        )
+    assert rb_invalid_remains.value.code == "FREECAD_ROLLBACK_FAILED"
+
+
+def test_http_routes_source_user_enforcement_single_call_and_history(freecad_peer) -> None:
+    fake_app, calls, token = freecad_peer
+    initialize_storage()
+    workspace_id = list_workspaces()[0].id
+    client = TestClient(fastapi_app)
+
+    # Unknown workspace returns 404
+    assert client.get("/workspaces/missing-ws/bluecad/freecad/documents/Demo/spreadsheets").status_code == 404
+
+    sheets_resp = client.get(f"/workspaces/{workspace_id}/bluecad/freecad/documents/Demo/spreadsheets")
+    assert sheets_resp.status_code == 200
+    assert sheets_resp.json()[0]["Name"] == "Params"
+
+    params_resp = client.get(f"/workspaces/{workspace_id}/bluecad/freecad/documents/Demo/spreadsheets/Params/parameters")
+    assert params_resp.status_code == 200
+    params_body = params_resp.json()
+    assert params_body["snapshot_digest"].startswith("sha256:")
+    assert len(params_body["parameters"]) == 6
+
+    # Preview returns diff + snapshot_digest, and rejects literal unit mismatch
+    bad_preview = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/preview",
+        json={"document": "Demo", "sheet": "Params", "edits": [{"alias": "width", "expression": "10 kg"}]},
+    )
+    assert bad_preview.status_code == 409
+    assert bad_preview.json()["detail"]["code"] == "FREECAD_PROPERTY_UNIT_MISMATCH"
+
+    preview_resp = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/preview",
+        json={"document": "Demo", "sheet": "Params", "edits": [{"alias": "width", "expression": "=height * 2"}]},
+    )
+    assert preview_resp.status_code == 200
+    preview = preview_resp.json()
+    assert preview["edits"][0]["old_expression"] == "1 m"
+    assert preview["edits"][0]["old_value"] == 1.0
+    assert preview["edits"][0]["unit"] == "m"
+    assert preview["edits"][0]["new_expression"] == "=height * 2"
+
+    # HTTP apply forbids client-supplied source
+    forged_source = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/apply",
+        json={
+            "document": "Demo",
+            "sheet": "Params",
+            "edits": [{"alias": "width", "expected_expression": "1 m", "expression": "=height * 2"}],
+            "source": "chat",
+        },
+    )
+    assert forged_source.status_code == 422
+
+    # Valid apply makes ONE single set_spreadsheet_params MCP call (no extra get_spreadsheet_params call)
+    before_calls = len(calls)
+    apply_resp = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/apply",
+        json={
+            "document": "Demo",
+            "sheet": "Params",
+            "snapshot_digest": preview["snapshot_digest"],
+            "edits": [{"alias": "width", "expected_expression": "1 m", "expression": "=height * 2"}],
+        },
+    )
+    assert apply_resp.status_code == 200
+    apply_body = apply_resp.json()
+    assert len(calls) - before_calls == 1
+    assert "set_spreadsheet_params" in calls[-1]["request"]["params"]["arguments"]["code"]
+    assert apply_body["source"] == "user"
+    assert apply_body["outcome"] == {"success": True, "mutation_outcome": "applied"}
+    assert apply_body["parameters"][0]["value"] == 400.0
+    assert fake_app.doc.sheet.getContents("B1") == "=height * 2"
+
+    # History route returns the logged FreecadSpreadsheetParamsApplied event without host paths or tokens
+    history_resp = client.get(f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/history")
+    assert history_resp.status_code == 200
+    history = history_resp.json()
+    assert len(history) == 1
+    assert history[0]["source"] == "user"
+    assert history[0]["document"] == "Demo"
+    assert history[0]["sheet"] == "Params"
+    assert history[0]["outcome"]["mutation_outcome"] == "applied"
+    assert token not in json.dumps(history)
+    assert "/opt/fake-host" not in json.dumps(history)
+
+
+def test_hermes_ordinary_turn_tools_grants_and_confirm_tier_apply(freecad_peer) -> None:
+    fake_app, _, token = freecad_peer
+    initialize_storage()
+    workspace_id = list_workspaces()[0].id
+
+    # 1. Tool admission across broker, supervisor, worker_shim, tool_disclosure, provenance, thread_service
+    tool_names = {tool["name"] for tool in broker_mcp._TOOLS}
+    assert {"jarvis_freecad_params_read", "jarvis_freecad_params_act"} <= tool_names
+    assert {"mcp__jarvis__jarvis_freecad_params_read", "mcp__jarvis__jarvis_freecad_params_act"} <= HERMES_TOOL_ALLOWLIST
+    assert {"mcp__jarvis__jarvis_freecad_params_read", "mcp__jarvis__jarvis_freecad_params_act"} <= ADMITTED_TOOLS
+    assert _TOOL_CAPABILITIES["jarvis_freecad_params_read"] == "jarvis.freecad_params_read"
+    assert _TOOL_CAPABILITIES["jarvis_freecad_params_act"] == "jarvis.freecad_params_act"
+    assert "jarvis_freecad_params_read" in TOOL_AREAS["cad_fem"]["tools"]
+    assert "jarvis_freecad_params_act" in TOOL_AREAS["cad_fem"]["tools"]
+    assert "jarvis_freecad_params_read" in _READ_TOOL_NAMES
+    assert "jarvis_freecad_params_read" in _TOOL_ACTIVITY
+    assert "jarvis_freecad_params_act" in _TOOL_ACTIVITY
+    cfg = pinned_config("http://127.0.0.1:1", "token")
+    assert "jarvis_freecad_params_read" in cfg["mcp_servers"]["jarvis"]["tools"]["include"]
+    assert "jarvis_freecad_params_act" in cfg["mcp_servers"]["jarvis"]["tools"]["include"]
+
+    # _turn_tools exposes both tools when FreeCAD parameter keywords appear
+    turn_tools = _turn_tools("none", "Leggi e modifica i parametri FreeCAD nello spreadsheet")
+    assert "mcp__jarvis__jarvis_freecad_params_read" in turn_tools
+    assert "mcp__jarvis__jarvis_freecad_params_act" in turn_tools
+    assert len(turn_tools) <= 7
+
+    # _install_surface_grants issues grants across surfaces (including surface='none')
+    worker = SimpleNamespace(live_grants={}, step_deadline_seconds=240, turn_cap=10)
+    brief = SurfaceBrief(
+        surface="none",
+        route_id="home",
+        workspace_id=workspace_id,
+        summary="Home",
+        text="",
+        digest="sha256:" + "0" * 64,
+    )
+    grant_text = _install_surface_grants(worker, workspace_id, "thread-492", SurfaceRef(route_id="home"), brief)
+    assert "jarvis_freecad_params_read" in grant_text
+    assert "jarvis_freecad_params_act" in grant_text
+    read_grant = next(g for g in worker.live_grants.values() if g.capability_id == "jarvis.freecad_params_read")
+    act_grant = next(g for g in worker.live_grants.values() if g.capability_id == "jarvis.freecad_params_act")
+
+    session = AgentSessionRef(
+        jarvis_thread_id="thread-492",
+        hermes_session_id="hermes-492",
+        profile_id="default",
+        workspace_id=workspace_id,
+        generation=1,
+        upstream_revision=UPSTREAM_REVISION,
+    )
+    now = datetime.now(UTC)
+
+    def _call(call_id: str, cap_id: str, grant_id: str, args: dict[str, Any]) -> StructuredToolCall:
+        return StructuredToolCall(
+            call_id=call_id,
+            capability_id=cap_id,
+            grant_id=grant_id,
+            arguments=args,
+            correlation_id=f"corr-{call_id}",
+            requested_at=now,
+            deadline_at=now + timedelta(seconds=30),
+            session_ref=session,
+        )
+
+    # 2. Dispatch read ops via supervisor.dispatch_tool
+    status_res = dispatch_tool(
+        _call("c1", "jarvis.freecad_params_read", read_grant.grant_id, {"op": "status"}),
+        live_grants=worker.live_grants,
+        interaction_id="int-492",
+    )
+    assert status_res.status == "succeeded" and status_res.result["connected"] is True
+
+    docs_res = dispatch_tool(
+        _call("c2", "jarvis.freecad_params_read", read_grant.grant_id, {"op": "list_documents"}),
+        live_grants=worker.live_grants,
+        interaction_id="int-492",
+    )
+    assert docs_res.status == "succeeded" and docs_res.result == {"documents": ["Demo"]}
+
+    params_res = dispatch_tool(
+        _call(
+            "c3",
+            "jarvis.freecad_params_read",
+            read_grant.grant_id,
+            {"op": "get_parameters", "document": "Demo", "sheet": "Params"},
+        ),
+        live_grants=worker.live_grants,
+        interaction_id="int-492",
+    )
+    assert params_res.status == "succeeded"
+    assert params_res.result["snapshot_digest"].startswith("sha256:")
+    ev = extract_tool_numeric_evidence(
+        tool_name="jarvis_freecad_params_read",
+        call_id="c3",
+        arguments={"op": "get_parameters", "document": "Demo", "sheet": "Params"},
+        result=params_res.result,
+    )
+    assert any(item.value == 1.0 for item in ev)
+
+    # 3. Preview via jarvis_freecad_params_act
+    preview_res = dispatch_tool(
+        _call(
+            "c4",
+            "jarvis.freecad_params_act",
+            act_grant.grant_id,
+            {
+                "op": "preview",
+                "document": "Demo",
+                "sheet": "Params",
+                "edits": [{"alias": "width", "expression": "2 m"}],
+            },
+        ),
+        live_grants=worker.live_grants,
+        interaction_id="int-492",
+    )
+    assert preview_res.status == "succeeded"
+    assert preview_res.result["dry_run"] is True
+    assert fake_app.doc.sheet.getContents("B1") == "1 m"
+
+    # 4. Apply without expected_expression is refused
+    missing_expected = dispatch_tool(
+        _call(
+            "c5",
+            "jarvis.freecad_params_act",
+            act_grant.grant_id,
+            {
+                "op": "apply",
+                "document": "Demo",
+                "sheet": "Params",
+                "edits": [{"alias": "width", "expression": "2 m"}],
+            },
+        ),
+        live_grants=worker.live_grants,
+        interaction_id="int-492",
+    )
+    assert missing_expected.status == "refused"
+    assert missing_expected.error_code == "invalid_arguments"
+
+    # 5. Apply with expected_expression creates a confirm-tier proposal (does NOT mutate until confirmed)
+    propose_res = dispatch_tool(
+        _call(
+            "c6",
+            "jarvis.freecad_params_act",
+            act_grant.grant_id,
+            {
+                "op": "apply",
+                "document": "Demo",
+                "sheet": "Params",
+                "snapshot_digest": params_res.result["snapshot_digest"],
+                "edits": [{"alias": "width", "expected_expression": "1 m", "expression": "2 m"}],
+            },
+        ),
+        live_grants=worker.live_grants,
+        interaction_id="int-492",
+    )
+    assert propose_res.status == "succeeded"
+    assert propose_res.result["state"] == "proposed"
+    assert propose_res.result["tier"] == "confirm"
+    assert propose_res.result["applied"] is False
+    assert fake_app.doc.sheet.getContents("B1") == "1 m"
+
+    # Confirm via workspace_actions.apply -> applies with source="chat" fixed server-side and logs history
+    applied = wa_service.apply(workspace_id, propose_res.result["action_id"])
+    assert applied.state == "applied"
+    assert fake_app.doc.sheet.getContents("B1") == "2 m"
+
+    history_res = dispatch_tool(
+        _call("c7", "jarvis.freecad_params_read", read_grant.grant_id, {"op": "history"}),
+        live_grants=worker.live_grants,
+        interaction_id="int-492",
+    )
+    assert history_res.status == "succeeded"
+    hist = history_res.result["history"]
+    assert len(hist) == 1
+    assert hist[0]["source"] == "chat"
+    assert hist[0]["outcome"]["mutation_outcome"] == "applied"
+    assert token not in json.dumps(hist)
+    assert "/opt/fake-host" not in json.dumps(hist)
+
+    # Guard against stale unused import warning
+    assert supervisor_module.HERMES_TOOL_ALLOWLIST is HERMES_TOOL_ALLOWLIST

@@ -30,8 +30,15 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
         "tools": ("jarvis_bench_read", "jarvis_bench_run"),
     },
     "cad_fem": {
-        "description": "BLUECAD geometry inspection and CAD/FEM candidate actions.",
-        "tools": ("jarvis_bluecad_read", "jarvis_bluecad_act", "jarvis_cad_draft_read", "jarvis_cad_draft"),
+        "description": "BLUECAD geometry inspection, FreeCAD named-parameter spreadsheets, and CAD/FEM candidate actions.",
+        "tools": (
+            "jarvis_bluecad_read",
+            "jarvis_bluecad_act",
+            "jarvis_freecad_params_read",
+            "jarvis_freecad_params_act",
+            "jarvis_cad_draft_read",
+            "jarvis_cad_draft",
+        ),
     },
     "process": {
         "description": "Process flowsheet drafts, unit operations, and Studio drafts.",

@@ -1613,6 +1613,55 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
                                    reason_code="secret_detected"), redacted, origin)
         return _store(_studio_proposal(workspace_id, request, origin), request, origin)
     if request.surface == "bluecad":
+        if request.actions[0].op == "freecad_set_params":
+            from app.modules.bluecad import freecad_params
+            from app.modules.bluecad.freecad_bridge import FreecadBridgeError
+
+            fc_action = request.actions[0]
+            try:
+                freecad_params.require_workspace(workspace_id)
+                cleaned_edits = freecad_params.validate_apply_inputs(
+                    fc_action.document,
+                    fc_action.sheet,
+                    [item.model_dump() for item in fc_action.edits],
+                    snapshot_digest=fc_action.snapshot_digest,
+                )
+            except FreecadBridgeError as exc:
+                return _store(
+                    _outcome(
+                        workspace_id,
+                        request,
+                        origin,
+                        "refused",
+                        "none",
+                        "FreeCAD parameter edit was refused.",
+                        reason=str(exc),
+                        reason_code=exc.code,
+                    ),
+                    request,
+                    origin,
+                )
+            changes = [
+                ChangeLine(
+                    label=f"{fc_action.document}.{fc_action.sheet}.{item['alias']}",
+                    before=item["expected_expression"],
+                    after=item["expression"],
+                )
+                for item in cleaned_edits
+            ]
+            return _store(
+                _outcome(
+                    workspace_id,
+                    request,
+                    origin,
+                    "proposed",
+                    "confirm",
+                    f"Apply {len(cleaned_edits)} FreeCAD parameter edit(s) on {fc_action.document}.{fc_action.sheet}.",
+                    changes=changes,
+                ),
+                request,
+                origin,
+            )
         is_new_draft = request.base_revision == "new" and request.actions[0].op in {"render_sketch", "create_draft"}
         if not is_new_draft:
             base_candidate = get_candidate(workspace_id, request.base_revision)
@@ -2583,6 +2632,36 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
         _save_outcome(outcome)
         return outcome
     if outcome.surface == "bluecad":
+        if request.actions[0].op == "freecad_set_params":
+            from app.modules.bluecad import freecad_params
+            from app.modules.bluecad.freecad_bridge import FreecadBridgeError
+
+            fc_action = request.actions[0]
+            try:
+                res = freecad_params.apply_spreadsheet_params(
+                    workspace_id,
+                    fc_action.document,
+                    fc_action.sheet,
+                    [item.model_dump() for item in fc_action.edits],
+                    source="chat",
+                    snapshot_digest=fc_action.snapshot_digest,
+                )
+            except FreecadBridgeError as exc:
+                if exc.code == "FREECAD_STALE_PREVIEW":
+                    outcome.state, outcome.reason_code, outcome.reason = "stale", exc.code, str(exc)
+                else:
+                    outcome.state, outcome.reason_code, outcome.reason = "refused", exc.code, str(exc)
+            else:
+                if res["outcome"].get("success") is True:
+                    outcome.state = "applied"
+                    outcome.result_revision = fc_action.snapshot_digest or f"{fc_action.document}.{fc_action.sheet}"
+                    outcome.undo_available = False
+                else:
+                    outcome.state = "refused"
+                    outcome.reason_code = res["outcome"].get("error_code") or "FREECAD_RECOMPUTE_FAILED"
+                    outcome.reason = res.get("message") or "FreeCAD recompute failed."
+            _save_outcome(outcome)
+            return outcome
         try:
             is_new_draft = request.base_revision == "new" and request.actions[0].op in {"render_sketch", "create_draft"}
             if not is_new_draft:

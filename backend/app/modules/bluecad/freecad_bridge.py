@@ -13,7 +13,16 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-FREECAD_ALLOWLIST = ("ping", "list_documents", "get_objects", "get_object", "edit_object")
+FREECAD_ALLOWLIST = (
+    "ping",
+    "list_documents",
+    "get_objects",
+    "get_object",
+    "edit_object",
+    "list_spreadsheets",
+    "get_spreadsheet_params",
+    "set_spreadsheet_params",
+)
 _DIGEST_RE = re.compile(r"[0-9a-f]{64}")
 _RELAY = Path(__file__).with_name("freecad_relay.py")
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -102,6 +111,100 @@ def _validate_identifier(value: Any) -> None:
         raise FreecadBridgeError("FREECAD_INVALID_IDENTIFIER", "Nome FreeCAD non valido.", 400)
 
 
+def validate_spreadsheet_expression(value: Any) -> str:
+    """Validate a FreeCAD spreadsheet parameter expression against injection and cross-doc links."""
+    if not isinstance(value, str) or not value.strip() or len(value) > 256:
+        raise FreecadBridgeError(
+            "FREECAD_INVALID_EXPRESSION",
+            "Espressione non valida: usa una stringa non vuota fino a 256 caratteri.",
+            400,
+        )
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise FreecadBridgeError(
+            "FREECAD_INVALID_EXPRESSION",
+            "Espressione non valida: i caratteri di controllo e le nuove righe non sono consentiti.",
+            400,
+        )
+    if value.lstrip().startswith("'"):
+        raise FreecadBridgeError(
+            "FREECAD_INVALID_EXPRESSION",
+            "Espressione non valida: il prefisso apice singolo non è consentito.",
+            400,
+        )
+    if "#" in value or "<<" in value or ">>" in value:
+        raise FreecadBridgeError(
+            "FREECAD_CROSS_DOCUMENT_REFUSED",
+            "I riferimenti tra documenti FreeCAD (# o <<...>>) non sono consentiti.",
+            400,
+        )
+    return value
+
+
+def validate_spreadsheet_edits(edits: Any, *, require_expected: bool) -> list[dict[str, str]]:
+    """Validate a batch of FreeCAD spreadsheet alias edits (1..50, unique aliases)."""
+    if not isinstance(edits, list) or not (1 <= len(edits) <= 50):
+        raise FreecadBridgeError(
+            "FREECAD_INVALID_EDIT",
+            "Specifica tra 1 e 50 modifiche di parametri.",
+            400,
+        )
+    expected_keys = {"alias", "expected_expression", "expression"} if require_expected else {"alias", "expression"}
+    seen_aliases: set[str] = set()
+    cleaned: list[dict[str, str]] = []
+    for item in edits:
+        if not isinstance(item, dict) or set(item) != expected_keys:
+            raise FreecadBridgeError("FREECAD_INVALID_EDIT", "Formato modifica parametro non valido.", 400)
+        alias = item["alias"]
+        _validate_identifier(alias)
+        if alias in seen_aliases:
+            raise FreecadBridgeError("FREECAD_INVALID_EDIT", f"Alias duplicato nel batch: {alias}.", 400)
+        seen_aliases.add(alias)
+        expr = validate_spreadsheet_expression(item["expression"])
+        if require_expected:
+            expected = item["expected_expression"]
+            if (
+                not isinstance(expected, str)
+                or len(expected) > 1024
+                or any(ord(char) < 32 or ord(char) == 127 for char in expected)
+            ):
+                raise FreecadBridgeError(
+                    "FREECAD_INVALID_EXPRESSION",
+                    "Espressione attesa non valida.",
+                    400,
+                )
+            cleaned.append({"alias": alias, "expected_expression": expected, "expression": expr})
+        else:
+            cleaned.append({"alias": alias, "expression": expr})
+    return cleaned
+
+
+_ERROR_RESPONSES: dict[str, tuple[str, int]] = {
+    "FREECAD_ADDON_NOT_RUNNING": ("L'add-on MCP Bridge è spento: attiva MCP On in FreeCAD e riprova.", 503),
+    "FREECAD_MCP_UNAUTHORIZED": ("Il token MCP non è stato accettato da FreeCAD.", 401),
+    "FREECAD_MCP_DECLINED": ("Lo script Jarvis è stato rifiutato in FreeCAD.", 409),
+    "FREECAD_MCP_PENDING": (
+        "Lo script Jarvis attende ancora conferma in FreeCAD: se lo confermi ora non modificherà il documento.",
+        504,
+    ),
+    "FREECAD_STALE_PREVIEW": ("Il valore in FreeCAD è cambiato dopo l'anteprima: rifai l'anteprima.", 409),
+    "FREECAD_EDIT_EXPIRED": (
+        "La conferma in FreeCAD è arrivata troppo tardi: il documento non è stato modificato.",
+        409,
+    ),
+    "FREECAD_ROLLBACK_FAILED": ("FreeCAD non ha confermato il ripristino del valore precedente.", 502),
+    "FREECAD_DOCUMENT_NOT_FOUND": ("Documento FreeCAD non trovato.", 404),
+    "FREECAD_SHEET_NOT_FOUND": ("Foglio Spreadsheet FreeCAD non trovato nel documento.", 404),
+    "FREECAD_ALIAS_NOT_FOUND": ("Alias parametro non trovato nel foglio FreeCAD.", 404),
+    "FREECAD_INVALID_IDENTIFIER": ("Nome FreeCAD non valido.", 400),
+    "FREECAD_INVALID_EDIT": ("Richiesta di modifica parametro non valida.", 400),
+    "FREECAD_INVALID_EXPRESSION": ("Espressione parametro non valida.", 400),
+    "FREECAD_CROSS_DOCUMENT_REFUSED": ("I riferimenti tra documenti FreeCAD (# o <<...>>) non sono consentiti.", 400),
+    "FREECAD_PROPERTY_UNIT_MISMATCH": ("Il nuovo valore deve mantenere la stessa unità di misura.", 409),
+    "FREECAD_CELL_EVAL_ERROR": ("Errore nella valutazione della cella nel foglio FreeCAD.", 409),
+    "FREECAD_RECOMPUTE_FAILED": ("Il ricalcolo del documento FreeCAD non è riuscito.", 409),
+}
+
+
 def _property_info(obj: dict[str, Any], name: str) -> tuple[bool, Any, bool]:
     properties = obj.get("Properties", obj.get("properties", {}))
     if not isinstance(properties, dict) or name not in properties:
@@ -157,9 +260,11 @@ class FreecadBridge:
         if method not in FREECAD_ALLOWLIST:
             raise FreecadBridgeError("FREECAD_METHOD_NOT_ALLOWED", "Operazione non consentita verso FreeCAD.", 400)
         params = params or {}
-        for key in ("doc_name", "obj_name", "property"):
+        for key in ("doc_name", "obj_name", "property", "sheet_name"):
             if key in params:
                 _validate_identifier(params[key])
+        if method == "set_spreadsheet_params":
+            validate_spreadsheet_edits(params.get("edits"), require_expected=True)
         executable, _, reason = _configured_runtime()
         if reason or executable is None:
             raise FreecadBridgeError(reason or "FREECAD_BRIDGE_UNAVAILABLE", "Il collegamento a FreeCAD non è configurato.")
@@ -192,24 +297,9 @@ class FreecadBridge:
         if response.get("ok") is not True:
             error = response.get("error") if isinstance(response.get("error"), dict) else {}
             code = str(error.get("code") or "FREECAD_ADDON_ERROR")
-            if code == "FREECAD_ADDON_NOT_RUNNING":
-                raise FreecadBridgeError(
-                    code, "L'add-on MCP Bridge è spento: attiva MCP On in FreeCAD e riprova.", 503
-                )
-            if code == "FREECAD_MCP_UNAUTHORIZED":
-                raise FreecadBridgeError(code, "Il token MCP non è stato accettato da FreeCAD.", 401)
-            if code == "FREECAD_MCP_DECLINED":
-                raise FreecadBridgeError(code, "Lo script Jarvis è stato rifiutato in FreeCAD.")
-            if code == "FREECAD_MCP_PENDING":
-                raise FreecadBridgeError(code, "Lo script Jarvis attende ancora conferma in FreeCAD: se lo confermi ora non modificherà il documento.", 504)
-            if code == "FREECAD_STALE_PREVIEW":
-                raise FreecadBridgeError(code, "Il valore in FreeCAD è cambiato dopo l'anteprima: rifai l'anteprima.")
-            if code == "FREECAD_EDIT_EXPIRED":
-                raise FreecadBridgeError(
-                    code, "La conferma in FreeCAD è arrivata troppo tardi: il documento non è stato modificato.", 409
-                )
-            if code == "FREECAD_ROLLBACK_FAILED":
-                raise FreecadBridgeError(code, "FreeCAD non ha confermato il ripristino del valore precedente.", 502)
+            if code in _ERROR_RESPONSES:
+                message, status_code = _ERROR_RESPONSES[code]
+                raise FreecadBridgeError(code, message, status_code)
             raise FreecadBridgeError(code, "FreeCAD ha rifiutato la richiesta.", 502)
         return response.get("result")
 
