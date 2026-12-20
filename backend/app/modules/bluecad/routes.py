@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
+from app.modules.bluecad import freecad_params
 from app.modules.bluecad.freecad_bridge import FreecadBridge, FreecadBridgeError, validate_request
 from app.modules.bluecad.freecad_references import (
     MAX_FILE_BYTES,
@@ -71,7 +72,37 @@ class FreecadApplyRequest(FreecadEditRequest):
     old_value: Any
 
 
+class FreecadSpreadsheetEditPreviewItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    alias: str
+    expression: str
+
+
+class FreecadSpreadsheetPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    document: str
+    sheet: str
+    edits: list[FreecadSpreadsheetEditPreviewItem]
+
+
+class FreecadSpreadsheetEditApplyItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    alias: str
+    expected_expression: str
+    expression: str
+
+
+class FreecadSpreadsheetApplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    document: str
+    sheet: str
+    edits: list[FreecadSpreadsheetEditApplyItem]
+    snapshot_digest: str | None = None
+
+
 def _freecad_error(exc: FreecadBridgeError) -> HTTPException:
+    if exc.code == "WORKSPACE_NOT_FOUND":
+        return HTTPException(status_code=404, detail={"error": "Workspace not found."})
     return HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": str(exc)})
 
 
@@ -198,6 +229,76 @@ def freecad_edit_apply_endpoint(workspace_id: str, payload: FreecadApplyRequest)
         result["message"] = "FreeCAD non ha confermato l'esito: controlla il documento."
     _log_freecad_edit(workspace_id, payload, outcome)
     return result
+
+
+@router.get("/freecad/documents/{doc}/spreadsheets")
+def freecad_spreadsheets_endpoint(workspace_id: str, doc: str) -> list[dict[str, Any]]:
+    _require_workspace(workspace_id)
+    try:
+        return freecad_params.list_spreadsheets(workspace_id, doc, bridge=_freecad_bridge())
+    except FreecadBridgeError as exc:
+        raise _freecad_error(exc) from exc
+
+
+@router.get("/freecad/documents/{doc}/spreadsheets/{sheet}/parameters")
+def freecad_spreadsheet_parameters_endpoint(workspace_id: str, doc: str, sheet: str) -> dict[str, Any]:
+    _require_workspace(workspace_id)
+    try:
+        return freecad_params.get_spreadsheet_params(workspace_id, doc, sheet, bridge=_freecad_bridge())
+    except FreecadBridgeError as exc:
+        raise _freecad_error(exc) from exc
+
+
+@router.post("/freecad/spreadsheets/preview")
+def freecad_spreadsheet_preview_endpoint(
+    workspace_id: str,
+    payload: FreecadSpreadsheetPreviewRequest,
+) -> dict[str, Any]:
+    _require_workspace(workspace_id)
+    try:
+        edits = [item.model_dump() for item in payload.edits]
+        return freecad_params.preview_spreadsheet_params(
+            workspace_id,
+            payload.document,
+            payload.sheet,
+            edits,
+            bridge=_freecad_bridge(),
+        )
+    except FreecadBridgeError as exc:
+        raise _freecad_error(exc) from exc
+
+
+@router.post("/freecad/spreadsheets/apply")
+def freecad_spreadsheet_apply_endpoint(
+    workspace_id: str,
+    payload: FreecadSpreadsheetApplyRequest,
+) -> dict[str, Any]:
+    _require_workspace(workspace_id)
+    try:
+        edits = [item.model_dump() for item in payload.edits]
+        return freecad_params.apply_spreadsheet_params(
+            workspace_id,
+            payload.document,
+            payload.sheet,
+            edits,
+            source="user",
+            snapshot_digest=payload.snapshot_digest,
+            bridge=_freecad_bridge(),
+        )
+    except FreecadBridgeError as exc:
+        raise _freecad_error(exc) from exc
+
+
+@router.get("/freecad/spreadsheets/history")
+def freecad_spreadsheet_history_endpoint(
+    workspace_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[dict[str, Any]]:
+    _require_workspace(workspace_id)
+    try:
+        return freecad_params.list_spreadsheet_history(workspace_id, limit=limit)
+    except FreecadBridgeError as exc:
+        raise _freecad_error(exc) from exc
 
 
 def _log_freecad_edit(workspace_id: str, payload: FreecadApplyRequest, outcome: dict[str, Any]) -> None:

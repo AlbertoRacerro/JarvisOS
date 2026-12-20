@@ -42,7 +42,7 @@ _OWN_CONSTANT_CALC_TOOL = "jarvis_python"
 _READ_TOOL_NAMES = frozenset({
     "jarvis_context_preview", "context_preview", "jarvis_retrieval_query", "retrieval_query",
     "jarvis_knowledge_read", "knowledge_read", "jarvis_dev_read", "jarvis_repo_read",
-    "jarvis_process_read", "jarvis_bluecad_read", "jarvis_cad_draft_read", "jarvis_studio_read", "jarvis_versions_read",
+    "jarvis_process_read", "jarvis_bluecad_read", "jarvis_freecad_params_read", "jarvis_cad_draft_read", "jarvis_studio_read", "jarvis_versions_read",
     "jarvis_economics_read",
     "jarvis_generic_cfd_read",
     "jarvis_records_read",
@@ -362,6 +362,10 @@ def derive_source_ref_and_route(
     if norm_name in {"jarvis_records_read", "jarvis_records_act"}:
         return f"records:{call_id}"[:MAX_SOURCE_REF_LEN], "/development/roadmap/timeline"
 
+    # FreeCAD spreadsheet tools -> /design/bluecad
+    if norm_name in {"jarvis_freecad_params_read", "jarvis_freecad_params_act"}:
+        return f"freecad:{call_id}"[:MAX_SOURCE_REF_LEN], "/design/bluecad"
+
     # Default fallback
     return f"tool:{call_id}"[:MAX_SOURCE_REF_LEN], None
 
@@ -404,6 +408,8 @@ def extract_tool_numeric_evidence(
         "jarvis_generic_cfd_act",
         "jarvis_records_read",
         "jarvis_records_act",
+        "jarvis_freecad_params_read",
+        "jarvis_freecad_params_act",
     }
     if norm_name not in admitted:
         return []
