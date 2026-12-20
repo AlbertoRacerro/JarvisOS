@@ -41,17 +41,20 @@ why; if it wins, a follow-up spec wires it behind the existing literature reader
 
 Host-ops amendment facts checked at `0875c39c`:
 - `scripts/host_ops.py::OPERATIONS` and `scripts/host_ops.py::DEFAULT_POLICY` register and gate host operations;
-  `scripts/host_ops.py::op_local_eval_run` reads host-only keys via `scripts/host_ops.py::_eval_credential`, checks
-  loopback `/v1` bases via `scripts/host_ops.py::_loopback_base`, and disables redirects via
-  `scripts/host_ops.py::_RejectRedirects`, while `scripts/host_ops.py::_run_benchmark` runs sandboxed/cgroup-bounded
-  commands.
+  `scripts/host_ops.py::op_local_eval_run` reads host-only keys via `scripts/host_ops.py::_eval_credential` (which
+  checks `Path(value).parent == paths.config`, `follow_symlinks=False`, `st.st_uid == os.getuid()`, `st.st_mode & 0o077`
+  for no group/other bits, and calls `.strip()` before checking `[\x00-\x20\x7f]`), checks loopback `/v1` bases via
+  `scripts/host_ops.py::_loopback_base`, and disables redirects via `scripts/host_ops.py::_RejectRedirects`, while
+  `scripts/host_ops.py::_run_benchmark` runs `systemd-run --user --scope` cgroup-bounded commands.
 - `scripts/host_ops.py::install_release` installs `scripts/` from merged CI-green `master` commits into host-only
   `Paths.install` outside sandbox mounts.
 - `scripts/benchmarks/pageindex_bench.py::check_environment` and
   `scripts/benchmarks/pageindex_bench.py::prepare_environment` require `OPENAI_BASE_URL` to be loopback and pin
   `OPENAI_API_KEY` to `scripts/benchmarks/pageindex_bench.py::DUMMY_KEY` (`sk-local-dummy`).
+  `scripts/benchmarks/pageindex_bench.py::run_questions` walks `pdf_dir.rglob("*.pdf")` and checks `pdf.is_symlink()`.
 - `backend/app/modules/relay_gateway/sandbox.py::build_bwrap_args` runs `bwrap --unshare-all` (including network
-  isolation), so a sandboxed child reaches host services only through an explicitly bridged Unix socket.
+  isolation) and `backend/app/modules/relay_gateway/sandbox.py::EgressProxy` handles `CONNECT <host>:443` to public
+  hosts only (rejecting loopback/private IPs); it does not forward plain HTTP to loopback `127.0.0.1:18081`.
 
 ## External library facts checked 2026-12-15 (upstream repository, to be re-checked at install)
 
@@ -139,7 +142,7 @@ Out of scope (binding non-goals):
 
 Test gate green, acceptance criteria met, the real comparison recorded in the ledger, STATUS row updated.
 
-## Amendment (pending review): Dedicated host-ops operation via narrow loopback proxy
+## Amendment (pending review): Dedicated host-ops operation via narrow Unix-bridged proxy
 
 Status: draft amendment, pending review. Preserves all prior Scope, Design constraints, and Acceptance criteria 1–4;
 closes the gap where the live local model on `127.0.0.1:18081` requires a host-only bearer token that neither
@@ -160,46 +163,78 @@ closes the gap where the live local model on `127.0.0.1:18081` requires a host-o
   in host `policy.json`; unknown arguments (including any `base_url`, `host`, `port`, `model`, `script`, `argv`,
   `command`, `python`, `questions`, `pdf_dir`, `out`, `worktree`, or `credential_file`) are refused.
 
-### Key isolation and fixed narrow host proxy
+### Key isolation, dedicated Unix-socket bridge, and narrow host proxy
 
-- **Host-only key:** read solely inside `host_ops.py` via `_eval_credential` (absolute regular non-symlink file
-  directly under `Paths.config`, owned by host UID, mode `0600`, non-empty, no control/whitespace characters). Never
-  passed to `jarvis-sandbox`, `pageindex`, `litellm`, child `env`, child `argv`, child-visible files, executor logs,
-  proxy responses, or signed receipts (`detail` / `error`). Before signing, verify the credential string does not
-  appear anywhere in serialized `detail` or `error` (fail closed otherwise).
-- **Ephemeral narrow proxy:** `host_ops.py` starts a request-scoped HTTP server bound to `127.0.0.1:0` (torn down
-  unconditionally in `finally` on completion, error, cancel, or timeout).
+- **Host-only key:** read solely inside `host_ops.py` via `_eval_credential` (which currently enforces
+  `Path(value).parent == paths.config`, `follow_symlinks=False`, `st.st_uid == os.getuid()`, `st.st_mode & 0o077 == 0`,
+  and `.strip()` before checking `[\x00-\x20\x7f]`). `op_pageindex_bench_run` adds stricter checks if required (exact
+  `0600` mode via `stat.S_IMODE(st.st_mode) == 0o600`, and rejecting raw leading/trailing whitespace before `.strip()`).
+  The credential is never passed to `jarvis-sandbox`, `pageindex`, `litellm`, child `env`, child `argv`, child-visible
+  files, executor logs, proxy responses, or signed receipts (`detail` / `error`). Before signing, verify the credential
+  string does not appear anywhere in serialized `detail` or `error` (fail closed otherwise).
+- **Dedicated Unix-socket bridge (distinct from `relay_gateway/sandbox.py::EgressProxy`):** `relay_gateway/sandbox.py::EgressProxy`
+  is a port-3128 `CONNECT :443` proxy for public hosts only and is **not** used here. Instead, `host_ops.py` creates a
+  request-scoped Unix domain socket inside a host-owned `0700` runtime directory (e.g. `sock/proxy.sock`), bind-mounted
+  read-write into the `bwrap --unshare-net` sandbox, and starts a host-side narrow HTTP proxy listening on that Unix
+  socket (torn down unconditionally in `finally` on completion, error, cancel, or timeout). Inside the sandbox, a tiny
+  stdlib loopback bridge helper binds `127.0.0.1:0` (an ephemeral loopback port), forwards TCP connections on
+  `127.0.0.1:<ephemeral>` to the bind-mounted Unix domain socket, sets `OPENAI_BASE_URL=http://127.0.0.1:<ephemeral>/v1`,
+  and `exec`s `pageindex_bench.py`.
   - **Ingress auth:** requires `Authorization: Bearer sk-local-dummy` (`DUMMY_KEY`), rejects missing/other auth with
     HTTP 401 without contacting upstream, and strips incoming `Authorization` before forwarding.
   - **Allowlisted surface:** accepts only `POST /v1/chat/completions` (and `GET /v1/models` if required by the client);
     refuses `CONNECT`, absolute-form URIs, query strings, `..` traversal, non-JSON bodies, oversized payloads, and all
     other paths/methods (including `/load`, `/unload`, `/slots`, `/props`) with HTTP 403/404.
+  - **Header allowlists & byte caps:**
+    - *Request header allowlist:* forwards only `Content-Type`, `Accept`, and `Content-Length` (rewriting `Host` to
+      upstream and injecting `Authorization: Bearer <host_credential>` only on the host-to-upstream request); strips all
+      other incoming headers (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-Forwarded-*`, etc.). Enforces an
+      explicit max request body byte cap (rejecting oversized payloads with HTTP 413).
+    - *Response header allowlist:* forwards only `Content-Type` and `Content-Length` from upstream; drops all other
+      upstream response headers (`Set-Cookie`, `Location`, custom headers, etc.). Enforces an explicit max response body
+      byte cap (rejecting oversized or unbounded responses with HTTP 502).
   - **Model & body pinning:** parses JSON request body, refuses if `model` differs from the policy-pinned `model`,
     rejects or overrides `stream: true` to `false` (bounded response body), and enforces per-request and overall run
     deadlines.
-  - **Fixed upstream, no redirect, sanitized errors:** forwards only to the policy-pinned `http://127.0.0.1:18081/v1`
-    (validated strictly as `http://127.0.0.1:<port>/v1`, no `localhost` DNS, no `https`, no credentials/query/fragment),
-    injecting `Authorization: Bearer <host_credential>` only on the host-to-upstream request, with `ProxyHandler({})`
-    and `_RejectRedirects()` (never follows 3xx redirects or env proxies). Upstream errors return status code only,
-    never upstream headers or error bodies.
+  - **Fixed upstream, no redirect, fail-closed response credential scan:** forwards only to the policy-pinned
+    `http://127.0.0.1:18081/v1` (validated strictly via `_loopback_base` as `http://127.0.0.1:<port>/v1`, no `localhost`
+    DNS, no `https`, no credentials/query/fragment), with `ProxyHandler({})` and `_RejectRedirects()` (never follows 3xx
+    redirects or env proxies). On **every** upstream response (both `2xx` and non-`2xx`, inspecting both response headers
+    and body) **before** forwarding any byte to the child, scan for the real credential string; if it appears anywhere,
+    abort immediately and return a generic `502 Bad Gateway` without forwarding any upstream byte. Non-2xx upstream
+    errors that pass the scan return status code only, never upstream headers or error bodies.
 
-### Trusted pinned code, controlled inputs, and constrained egress
+### Enforced network isolation, staged inputs, and output projection
 
+- **Single mandatory network-isolated execution path:** child execution runs unconditionally inside `bwrap --unshare-net`
+  (with `--die-with-parent`, `--new-session`, `--clearenv`, read-only system/install/staging binds, writable output bind,
+  and the read-write Unix socket bind) wrapped inside `systemd-run --user --scope` (`MemoryMax`, `CPUQuota`, `TasksMax`,
+  `timeout` bounds). There is **no** unisolated host fallback ("otherwise a traced run" is removed); the child
+  (`pageindex_bench.py` + third-party `pageindex` / `litellm`) cannot open any non-loopback or non-bridged socket at the
+  kernel level, even before `check_environment` runs or inside third-party imports.
 - **Trusted pinned code:** runs only the host-installed `Paths.install / "current" / "scripts" / "benchmarks" / "pageindex_bench.py"`
   (from a merged CI-green `master` release, outside sandbox-writable trees) using a host-owned, policy-pinned Python
   interpreter outside sandbox-writable paths (ownership/mode verified; never an agent-writable worktree or `.venv`).
-- **Controlled inputs:** `questions_file` and `pdf_dir` come strictly from host `policy.json` under an allowlisted
-  host benchmark/data root, verified without following symlinks (`O_NOFOLLOW`, regular files only, no `.env` files,
-  bounded file count, PDF bytes, and question count/schema). Output goes to a host-created `0700` `--out` path, read
-  back via `read_regular` under a byte cap, schema-validated, and returned in the receipt `detail` without raw PDF
-  text, prompts, or secrets.
-- **Constrained egress:** child executes in an empty `0700` `cwd` (preventing `.env` discovery), scrubbed `env`
-  (`PATH`, `LANG=C.UTF-8`, empty `HOME`/`TMPDIR`, `OPENAI_BASE_URL` pinned to the host proxy, `OPENAI_API_KEY=sk-local-dummy`,
-  `LITELLM_LOCAL_MODEL_COST_MAP=True`, `NO_PROXY=127.0.0.1`, `PYTHONDONTWRITEBYTECODE=1`; no `HTTP_PROXY`/`HTTPS_PROXY`,
-  cloud keys, or `LITELLM_MODEL_COST_MAP_URL`), bounded by `systemd-run --user --scope` (`MemoryMax`, `CPUQuota`,
-  `TasksMax`, `timeout_s`). Where executed inside a network-isolated sandbox (`--unshare-net` / `bwrap --unshare-all`),
-  the proxy is exposed exclusively through a bind-mounted Unix domain socket bridged to loopback inside the sandbox;
-  otherwise a traced run verifies zero non-loopback socket connections.
+- **End-to-end input staging:** because `run_questions` walks `pdf_dir.rglob("*.pdf")` on live paths, `host_ops.py`
+  does not pass live `pdf_dir` or `questions_file` into the sandbox. Instead, `host_ops.py` validates every directory
+  component and file under the policy-configured `pdf_dir` and `questions_file` without following symlinks (`open_dir` /
+  `follow_symlinks=False`, regular files only, no `.env` files, bounded file count, bounded total PDF bytes, and bounded
+  question count/schema), and copies the exact validated flat PDF list and `questions.json` into a fresh host-owned
+  `0700` staging directory mounted read-only (`--ro-bind`) into the sandbox.
+- **Output isolation & allowlisted receipt projection:** `--out` writes to a separate host-created writable `0700` output
+  directory mounted into the sandbox. After exit, `host_ops.py` reads `--out` via `read_regular` under a byte cap,
+  schema-validates it, and projects **only** an explicit allowlist of numeric/structural fields into the signed receipt
+  `detail`:
+  - Top-level: `arm`, `model`, `library_version`, `retrieval_path`, `prompt_version`, `index_build_seconds`,
+    `index_calls`, `index_tokens`
+  - Per-question: `id`, `hit`, `first_matching_rank`, `range_width`, `calls`, `tokens`, `wall_seconds`, `error_type`
+    (exception class name only)
+  - Explicitly **excluded** from receipt `detail`: raw `query`, raw `selections` excerpts/titles, PDF text, prompts, and
+    raw exception strings.
+- **Scrubbed child environment:** child executes in an empty `0700` `cwd` (preventing `.env` discovery), scrubbed `env`
+  (`PATH`, `LANG=C.UTF-8`, empty `HOME`/`TMPDIR`, `OPENAI_BASE_URL` pinned to `http://127.0.0.1:<ephemeral>/v1`,
+  `OPENAI_API_KEY=sk-local-dummy`, `LITELLM_LOCAL_MODEL_COST_MAP=True`, `NO_PROXY=127.0.0.1`,
+  `PYTHONDONTWRITEBYTECODE=1`; no `HTTP_PROXY`/`HTTPS_PROXY`, cloud keys, or `LITELLM_MODEL_COST_MAP_URL`).
 
 ### Real host activation and verification (post-merge)
 
@@ -211,30 +246,42 @@ closes the gap where the live local model on `127.0.0.1:18081` requires a host-o
 3. Host session adds `pageindex_bench.run` to `~/.config/jarvisos-hostops/policy.json` (mode `0600`) with pinned
    `base_url` (`http://127.0.0.1:18081/v1`), `credential_file`, `model`, `python`, `questions_file`, `pdf_dir`, and
    resource/timeout bounds; re-check `host_ops.py health`.
-4. Run `host_ops.py request pageindex_bench.run --args '{"bench":"pageindex-488"}'` (under a registered job wrapper if
-   long-running) and verify `host_ops.py verify <id> --op pageindex_bench.run` returns `outcome: "ok"`, no model
-   load/unload or unit restart occurred, no secret appears in receipt/logs, one traced run shows only loopback
-   connections, and the 3-arm comparison + adoption decision are recorded in the ledger.
+4. Before and after running, record `systemctl --user show -p MainPID,ActiveEnterTimestamp <local-model-unit>`.
+   Run `host_ops.py request pageindex_bench.run --args '{"bench":"pageindex-488"}'` (under a registered job wrapper if
+   long-running) and verify `host_ops.py verify <id> --op pageindex_bench.run` returns `outcome: "ok"`, `MainPID` and
+   `ActiveEnterTimestamp` of the local model unit are unchanged (proving no load/unload or restart occurred), no secret
+   appears in receipt/logs, the mandatory `bwrap --unshare-net` + Unix-socket bridge + proxy logs confirm only
+   bridged/loopback connections occurred, and the 3-arm comparison + adoption decision are recorded in the ledger.
 
 ### Additional acceptance criteria and offline regression tests (preserving 1–4)
 
 5. `scripts/host_ops.py` defines `pageindex_bench.run` (excluded from `DEFAULT_POLICY`) enforcing no load/unload,
-   host-only credential isolation, an ephemeral narrow `127.0.0.1` proxy with `sk-local-dummy`, no redirects, pinned
-   code/inputs, and zero user-controlled hosts, scripts, paths, or commands.
-6. Offline regression tests (fake `127.0.0.1:0` `ThreadingHTTPServer` upstream + fake `pageindex_bench.py`/library
-   fixture, never calling live `18081` or real keys) pass for:
+   host-only credential isolation, mandatory `bwrap --unshare-net` isolation, a dedicated Unix-socket bridge to a narrow
+   host HTTP proxy with `sk-local-dummy`, header allowlists, byte caps, fail-closed response credential scanning,
+   no redirects, staged read-only inputs, allowlisted receipt projection, and zero user-controlled hosts, scripts,
+   paths, or commands.
+6. Offline regression tests (using an injectable upstream base / test-only loopback port override against a fake
+   `127.0.0.1:0` `ThreadingHTTPServer` upstream and fake `pageindex_bench.py`/library fixture, while production pins
+   `http://127.0.0.1:18081/v1` via `_loopback_base`, never calling live `18081` or real keys) pass for:
    - **Refusal:** unconfigured policy op; unknown request args; unregistered bench; non-`127.0.0.1` / `https` /
-     `localhost` upstream URL; missing/symlink/insecure-mode/empty/outside-config credential; untrusted or symlinked
-     `python`, `pdf_dir`, `questions_file`, or `.env` presence; concurrent lock; proxy rejecting `GET /slots`,
-     `POST /unload`, `CONNECT`, `..`, wrong/missing dummy key, model mismatch, oversized body, and 3xx upstream
-     redirects; unreachable upstream or missing model failing without any `systemctl` load/unload/start/stop calls.
-   - **Secrecy:** real credential absent from child `env`, `argv`, temp files, proxy requests seen by child, upstream
-     error propagation, logs, and signed receipt JSON; upstream receives real `Bearer` key only from the host proxy;
-     injected key echo in fake child output/error is caught/redacted and never reaches the receipt.
-   - **Traced loopback:** end-to-end proxy -> fake `127.0.0.1:0` upstream succeeds and socket-connect tracing/hooks
-     confirm only loopback (`127.0.0.1`) connections occur while non-loopback destinations fail closed.
-7. Live host activation and verification steps above complete with a signed `ok` receipt and recorded comparison.
+     `localhost` upstream URL; missing/symlink/insecure-mode/empty/whitespace/outside-config credential; untrusted or
+     symlinked `python`, `pdf_dir`, `questions_file`, intermediate symlinked directory component, or `.env` presence;
+     concurrent lock; proxy rejecting `GET /slots`, `POST /unload`, `CONNECT`, `..`, wrong/missing dummy key, model
+     mismatch, oversized request/response body, and 3xx upstream redirects; unreachable upstream or missing model
+     failing without any `systemctl` load/unload/start/stop calls.
+   - **Secrecy & header/response isolation:** real credential absent from child `env`, `argv`, staged/temp files, proxy
+     requests seen by child, upstream error propagation, logs, and signed receipt JSON; disallowed request/response
+     headers (`Authorization`, `Cookie`, `Set-Cookie`, `Location`, etc.) stripped; upstream receives real `Bearer` key
+     only from the host proxy; real credential echoed in fake upstream 2xx or non-2xx response headers or body is
+     caught before forwarding and turned into a generic `502`; raw `query`, `selections`, PDF text, and exception
+     messages are excluded from receipt `detail`.
+   - **Unix-socket bridge + narrow proxy & sandboxed loopback:** end-to-end test exercising the actual stdlib loopback
+     listener -> Unix domain socket -> host-side narrow proxy -> fake `127.0.0.1:0` upstream succeeds, and `bwrap
+     --unshare-net` (or socket-connect hooks where unprivileged `bwrap` is unavailable in unit-test sandboxes) confirms
+     non-loopback/non-bridged destinations fail closed.
+7. Live host activation and verification steps above complete with a signed `ok` receipt, unchanged `MainPID` and
+   `ActiveEnterTimestamp`, and recorded comparison.
 
 Files touched by this amendment (when implemented): `scripts/host_ops.py`, `backend/tests/test_host_ops.py` (or a
-dedicated `host_ops` PageIndex test file), and `scripts/benchmarks/pageindex_bench.py` only if proxy/Unix-bridge flags
-are required.
+dedicated `host_ops` PageIndex test file), and `scripts/benchmarks/pageindex_bench.py` only if `--out` schema or
+sandbox bridge helper flags are required.
