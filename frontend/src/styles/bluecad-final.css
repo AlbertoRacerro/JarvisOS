@@ -186,3 +186,72 @@
 .bluecad-tree__item--level-4 > .bluecad-tree__row.is-selected .bluecad-tree__meta { color: var(--color-accent-foreground); font-weight: 600; }
 /* Spec 213 audit: the navigator workspace is BlueCad-local; say so instead of implying a shared project/version. */
 .bluecad-navigator__toolbar .bluecad-navigator__scope { grid-column: 1 / -1; margin-top: -2px; font-size: var(--font-size-caption); color: var(--color-text-muted); }
+
+/* Spec 492: FreeCAD named-parameter spreadsheet panel and edit history. */
+.bluecad-freecad__panel {
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+  background: var(--color-bg-surface-raised);
+  display: grid;
+  gap: 10px;
+  max-width: 100%;
+}
+.bluecad-freecad__spreadsheets,
+.bluecad-freecad__history {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+.bluecad-freecad__params-table input {
+  width: 100%;
+  min-width: 7rem;
+}
+.bluecad-freecad__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bluecad-freecad__preview,
+.bluecad-freecad__result {
+  padding: 8px 10px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 5px;
+  background: var(--color-bg-subtle);
+  display: grid;
+  gap: 4px;
+}
+.bluecad-freecad__history-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.bluecad-freecad__history-item {
+  padding: 8px 10px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 5px;
+  display: grid;
+  gap: 4px;
+}
+.bluecad-freecad__history-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.bluecad-freecad__source-badge--user {
+  background: var(--color-status-info-bg);
+  color: var(--color-status-info-text);
+}
+.bluecad-freecad__source-badge--chat {
+  background: var(--color-status-warning-bg);
+  color: var(--color-status-warning-text);
+}
+.bluecad-freecad__cell-error {
+  color: var(--color-status-danger-text);
+  font-size: var(--font-size-caption);
+}

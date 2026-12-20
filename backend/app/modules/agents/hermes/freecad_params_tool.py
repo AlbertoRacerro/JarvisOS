@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
@@ -12,6 +13,14 @@ from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
 
 _READ_OPS = frozenset({"status", "list_documents", "list_spreadsheets", "get_parameters", "history"})
 _ACT_OPS = frozenset({"preview", "apply"})
+
+
+def _tool_error_code(code: str) -> str:
+    """Normalize FreecadBridgeError codes to StructuredToolResult ReasonCode (^[a-z][a-z0-9_]{0,63}$)."""
+    lowered = re.sub(r"[^a-z0-9_]", "_", code.lower())
+    if not lowered or not ("a" <= lowered[0] <= "z"):
+        lowered = f"freecad_{lowered}"
+    return lowered[:64]
 
 
 def _check_grant(call: StructuredToolCall, workspace_id: str, grant: CapabilityGrantRef | None) -> str | None:
@@ -68,7 +77,7 @@ def dispatch_freecad_params_read_tool(
             return None, "invalid_arguments"
         return {"history": freecad_params.list_spreadsheet_history(workspace_id, limit=limit)}, error
     except FreecadBridgeError as exc:
-        return None, exc.code
+        return None, _tool_error_code(exc.code)
 
 
 def dispatch_freecad_params_act_tool(
@@ -110,7 +119,7 @@ def dispatch_freecad_params_act_tool(
             preview = freecad_params.preview_spreadsheet_params(workspace_id, document, sheet, edits)
             return {"dry_run": True, **preview}, error
         except FreecadBridgeError as exc:
-            return None, exc.code
+            return None, _tool_error_code(exc.code)
 
     # op == "apply": requires per-edit expected_expression and runs at confirm tier.
     snapshot_digest = args.get("snapshot_digest")
@@ -130,7 +139,7 @@ def dispatch_freecad_params_act_tool(
             snapshot_digest=snapshot_digest,
         )
     except FreecadBridgeError as exc:
-        return None, exc.code
+        return None, _tool_error_code(exc.code)
 
     action_payload: dict[str, Any] = {
         "op": "freecad_set_params",
