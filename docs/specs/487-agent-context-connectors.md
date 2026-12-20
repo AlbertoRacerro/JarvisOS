@@ -1,6 +1,6 @@
 # 487 — Context connectors for coordinator and worker turns, measured before adoption
 
-Status: in_review
+Status: merged
 Depends on: none
 
 Per il maintainer: misurare se strumenti di contesto aggiuntivi fanno risparmiare lavoro agli assistenti senza peggiorarne la qualità.
