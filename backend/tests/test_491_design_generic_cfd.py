@@ -686,3 +686,48 @@ def test_generic_cfd_log_sanitizer_covers_dot_numeric_paths_and_escaped_quotes()
         out = _sanitize_log_line(raw)
         assert "alpha" not in out and "beta" not in out, out
     assert _sanitize_log_line("Time = 1 U 1.2 m/s ratio 1/2") == "Time = 1 U 1.2 m/s ratio 1/2"
+
+
+def test_generic_cfd_setup_get_exposes_active_undo_token_for_one_click_ui(
+    isolated_data_root,
+    monkeypatch,
+) -> None:
+    """GET generic-cfd-setup returns active_undo_token for unconsumed assistant writes and clears it after Undo."""
+    from app.modules.workspaces.design_generic_cfd import GenericCfdSetupSet, record_generic_cfd_setup
+
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id, mesh_run_id = _setup_component_with_mesh(client, monkeypatch, "gcfd-undo-get")
+        version_id = base.split("/design-versions/")[1].split("/")[0]
+        assert _put_generic_setup(client, base, project_id, component_id, mesh_run_id).status_code == 200
+        user_view = client.get(f"{base}/{component_id}/generic-cfd-setup").json()
+        assert user_view["active_undo_token"] is None
+
+        # Simulate assistant write with create_undo=True
+        rev = next(c["revision"] for c in client.get(base).json() if c["id"] == component_id)
+        written = record_generic_cfd_setup(
+            project_id,
+            version_id,
+            component_id,
+            GenericCfdSetupSet(
+                expected_revision=rev,
+                expected_active_version_id=project_id,
+                mesh_run_id=mesh_run_id,
+                settings={"values": {"inlet_velocity_m_s": 0.4}, "sources": {"inlet_velocity_m_s": "chat"}},
+            ),
+            actor="agent:local:hermes",
+            create_undo=True,
+        )
+        token = written["undo_token"]
+        assert isinstance(token, str) and token
+
+        after_chat = client.get(f"{base}/{component_id}/generic-cfd-setup").json()
+        assert after_chat["source"] == "agent"
+        assert after_chat["active_undo_token"] == token
+
+        undo_res = client.post(f"{base}/{component_id}/generic-cfd-setup/undo/{token}")
+        assert undo_res.status_code == 200
+        assert undo_res.json()["undone"] is True
+
+        after_undo = client.get(f"{base}/{component_id}/generic-cfd-setup").json()
+        assert after_undo["active_undo_token"] is None
