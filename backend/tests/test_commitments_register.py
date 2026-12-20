@@ -1152,3 +1152,229 @@ def test_repair_4_reject_invalid_schema_numeric_lane_and_secrets_in_all_fields(r
                 "requirement": {"kind": "task", "text": "Replace normal task with updated task", "lane": "alpha"},
             }],
         )
+
+
+def test_regression_req_7ed542cb_overflow_preserves_mandatory_sections_in_order(reg_env) -> None:
+    """When rules alone (or open tasks) exceed default budget, preserve handoff, all live rules,
+    first 3 open tasks per lane, new since last cycle, and all pending directive IDs in original order."""
+    env, control, repo, gh = reg_env["env"], reg_env["control"], reg_env["repo"], reg_env["gh"]
+
+    # 1. Record 12 pending directives (>10)
+    pending_ids: list[str] = []
+    for i in range(12):
+        d = devctx.record_directive(
+            env, f"Synthetic pending directive {i:02d}", source="test", supersedes=None, author="test",
+        )
+        pending_ids.append(d["id"])
+        env.now = env.now + timedelta(seconds=10)
+
+    # 2. Add 65 live rules whose text alone exceeds DEFAULT_BUDGET_CHARS (12,000)
+    rule_ids: list[str] = []
+    for i in range(65):
+        ev, _ = commitments.add_requirement(
+            control,
+            kind="rule",
+            text=f"Overflow rule {i:02d}: " + ("preserve deterministic invariants " * 6),
+            origins=[pending_ids[0]],
+            now=env.now,
+        )
+        rule_ids.append(ev["id"])
+
+    # 3. Add tasks across two lanes: lane alpha has 5 tasks (one unverified), lane beta has 2 tasks
+    alpha_ids: list[str] = []
+    for i in range(5):
+        ev, _ = commitments.add_requirement(
+            control,
+            kind="task",
+            text=f"Alpha lane task {i + 1}",
+            origins=[pending_ids[1]],
+            lane="alpha",
+            now=env.now,
+        )
+        alpha_ids.append(ev["id"])
+    gh.views[501] = {
+        "number": 501,
+        "state": "MERGED",
+        "title": f"Complete {alpha_ids[1]}",
+        "headRefName": "impl/alpha-2",
+        "files": [{"path": "backend/tests/test_synth_unit.py"}],
+    }
+    commitments.mark_done(
+        control,
+        alpha_ids[1],
+        pr=501,
+        test_ref="backend/tests/test_synth_unit.py::test_synth_task",
+        guard="backend/tests/test_synth_unit.py::test_synth_task",
+        repo=repo,
+        gh=gh,
+    )
+    with open(commitments.events_path(control), "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"schema": commitments.SCHEMA, "op": "unverify", "id": alpha_ids[1]}) + "\n")
+
+    beta_ids: list[str] = []
+    for i in range(2):
+        ev, _ = commitments.add_requirement(
+            control,
+            kind="task",
+            text=f"Beta lane task {i + 1}",
+            origins=[pending_ids[2]],
+            lane="beta",
+            now=env.now,
+        )
+        beta_ids.append(ev["id"])
+
+    # 4. Record coordinator cycle handoff note, then add a new requirement after it, plus noisy findings
+    env.now = env.now + timedelta(minutes=2)
+    handoff_entry = devctx.append_entry(
+        env, devctx.make_entry(env, "note", "Coordinator handoff marker req-7ed542cb", author="coordinator"),
+    )
+    env.now = env.now + timedelta(minutes=2)
+    new_req_ev, _ = commitments.add_requirement(
+        control,
+        kind="task",
+        text="Fresh post-handoff synthetic task",
+        origins=[pending_ids[3]],
+        lane="beta",
+        now=env.now,
+    )
+    for i in range(20):
+        devctx.append_entry(
+            env, devctx.make_entry(env, "finding", f"Noisy finding {i:02d} " + "detail " * 25, author="test"),
+        )
+
+    packet = devctx.build_packet(env, fetch=True)
+    rendered = devctx.render(packet)  # default 12,000 budget
+
+    # All 5 mandatory sections preserved, in original order, without duplication
+    headings = [
+        "## Last cycle handoff (latest coordinator entry; a claim, not authority)",
+        "## Live rules",
+        "## Open tasks",
+        "## New since last cycle",
+        "## Unintaken directives (pending intake)",
+    ]
+    positions = [rendered.index(h) for h in headings]
+    assert positions == sorted(positions)
+    for h in headings:
+        assert rendered.count(h) == 1
+
+    # Handoff preserved
+    assert handoff_entry["id"] in rendered
+    assert "Coordinator handoff marker req-7ed542cb" in rendered
+
+    # All live rules preserved, no duplication
+    for i, rid in enumerate(rule_ids):
+        assert f"Overflow rule {i:02d}:" in rendered
+        assert rendered.count(rid) == 1
+
+    # First 3 open tasks per lane preserved (with [UNVERIFIED] and overflow count), 4th/5th omitted
+    for tid in alpha_ids[:3]:
+        assert tid in rendered
+    assert f"{alpha_ids[1]} [UNVERIFIED]" in rendered
+    assert alpha_ids[3] not in rendered
+    assert alpha_ids[4] not in rendered
+    assert "(+2 more open in alpha)" in rendered
+    for tid in beta_ids:
+        assert tid in rendered
+
+    # New since last cycle preserved
+    assert "Fresh post-handoff synthetic task" in rendered
+    assert rendered.count(new_req_ev["id"]) == 2  # once in Open tasks (beta #3) and once in New since last cycle
+
+    # All pending directive IDs preserved
+    for did in pending_ids:
+        assert did in rendered
+
+    # Non-mandatory sections omitted when mandatory sections exceed budget, honest notice
+    assert "## Authority" not in rendered
+    assert "## Findings, failed attempts, notes" not in rendered
+    assert "other sections omitted, mandatory sections exceed 12000 chars" in rendered
+    assert "all live rules preserved" in rendered
+    assert "all pending directive IDs preserved" in rendered
+    assert "non-rule sections truncated" not in rendered
+
+    # Untruncated behavior unchanged when budget is large enough
+    untruncated = devctx.render(packet, budget=1_000_000)
+    assert "## Authority" in untruncated
+    assert "## Findings, failed attempts, notes" in untruncated
+    assert "use --max-chars or --json" not in untruncated
+
+
+def test_regression_req_7ed542cb_zero_rules_open_tasks_overflow_and_bounded_tail(reg_env) -> None:
+    """With 0 rules and 0 pending directives, overflowing Open tasks preserves all mandatory sections
+    and gives an honest notice without falsely claiming pending directive IDs; smaller registers
+    keep other sections bounded within budget."""
+    env, control = reg_env["env"], reg_env["control"]
+
+    d1 = devctx.record_directive(env, "1. Queue across many lanes.", source="test", supersedes=None, author="test")
+    commitments.intake_directive(
+        control,
+        d1["id"],
+        [{"point": "1", "link": "new", "requirement": {"kind": "task", "text": "Queue across many lanes", "lane": "lane-000"}}],
+    )
+    env.now = env.now + timedelta(minutes=1)
+    devctx.append_entry(env, devctx.make_entry(env, "note", "Zero-rule handoff note", author="coordinator"))
+    env.now = env.now + timedelta(minutes=1)
+
+    # First check bounded tail when mandatory sections fit within budget
+    for i in range(40):
+        devctx.append_entry(
+            env, devctx.make_entry(env, "finding", f"Tail finding {i:02d} " + "payload " * 25, author="test"),
+        )
+    small_packet = devctx.build_packet(env, fetch=True)
+    bounded = devctx.render(small_packet, budget=3_500)
+    assert len(bounded) <= 3_500
+    assert "## Authority" in bounded
+    assert "## Last cycle handoff" in bounded
+    assert "## Live rules" in bounded
+    assert "## Open tasks" in bounded
+    assert "## New since last cycle" in bounded
+    assert "other sections truncated at 3500 chars" in bounded
+    assert "all pending directive IDs preserved" not in bounded
+
+    # Bounded Authority when Authority + mandatory exceeds budget, but out[0] + mandatory fits
+    big_auth_packet = dict(small_packet)
+    big_auth_packet["status_ready"] = [
+        {"spec": f"9{i:02d}", "name": f"SYNTH-{i:02d}", "deps_merged": True, "deps": []}
+        for i in range(80)
+    ]
+    bounded_auth = devctx.render(big_auth_packet, budget=3_500)
+    assert len(bounded_auth) <= 3_500
+    assert bounded_auth.index("## Last cycle handoff") < bounded_auth.index("## Live rules")
+    assert bounded_auth.index("## Live rules") < bounded_auth.index("## Open tasks")
+    assert bounded_auth.index("## Open tasks") < bounded_auth.index("## New since last cycle")
+    assert "Zero-rule handoff note" in bounded_auth
+    assert "other sections truncated at 3500 chars" in bounded_auth
+
+    # Now add 110 lanes so Open tasks alone exceeds DEFAULT_BUDGET_CHARS with 0 rules & 0 pending directives
+    for idx in range(1, 111):
+        commitments.add_requirement(
+            control,
+            kind="task",
+            text=f"Many-lane synthetic task {idx:03d} " + ("detail " * 8),
+            origins=[d1["id"]],
+            lane=f"lane-{idx:03d}",
+            now=env.now,
+        )
+    new_after, _ = commitments.add_requirement(
+        control,
+        kind="task",
+        text="Newest synthetic task after handoff",
+        origins=[d1["id"]],
+        lane="lane-zzz",
+        now=env.now,
+    )
+
+    overflow_packet = devctx.build_packet(env, fetch=True)
+    overflow_rendered = devctx.render(overflow_packet)
+    assert overflow_rendered.index("## Last cycle handoff") < overflow_rendered.index("## Live rules")
+    assert overflow_rendered.index("## Live rules") < overflow_rendered.index("## Open tasks")
+    assert overflow_rendered.index("## Open tasks") < overflow_rendered.index("## New since last cycle")
+    assert "## Unintaken directives (pending intake)" not in overflow_rendered
+    assert "Zero-rule handoff note" in overflow_rendered
+    assert "lane-001 #1" in overflow_rendered
+    assert "lane-110 #1" in overflow_rendered
+    assert new_after["id"] in overflow_rendered
+    assert "other sections omitted, mandatory sections exceed 12000 chars" in overflow_rendered
+    assert "all live rules preserved" in overflow_rendered
+    assert "all pending directive IDs preserved" not in overflow_rendered

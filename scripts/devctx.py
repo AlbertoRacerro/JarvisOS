@@ -872,6 +872,7 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
         deps = "deps merged" if row["deps_merged"] else f"deps NOT merged ({', '.join(row['deps'])})"
         out.append(f"- STATUS {row['spec']} ready {row['name']} ({deps})")
     ledger = packet["ledger"]
+    handoff_start = len(out)
     out += ["", "## Last cycle handoff (latest coordinator entry; a claim, not authority)"]
     if hand := packet.get("handoff"):
         hrefs = fmt_refs(hand["refs"])
@@ -880,10 +881,8 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
                    + (f" ({hrefs})" if hrefs else "") + f" -- {hand['freshness']['why']}")
     else:
         out.append("- none recorded")
-    rules_span: tuple[int, int] | None = None
-    unintaken_span: tuple[int, int] | None = None
+    reg_end = handoff_start
     if (reg := packet.get("commitments")) is not None:
-        rules_start = len(out)
         out += ["", "## Live rules"]
         for rule in reg["live_rules"]:
             origins = ",".join(rule.get("origins") or [])
@@ -891,7 +890,6 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
             out.append(f"- {rule['id']} ({origins}) {text_line}")
         if not reg["live_rules"]:
             out.append("- none")
-        rules_span = (rules_start, len(out))
         out += ["", "## Open tasks"]
         for lane_group in reg["open_tasks_by_lane"]:
             for task in lane_group["tasks"]:
@@ -911,7 +909,6 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
         if not reg["new_since_last_cycle"]:
             out.append("- none")
         if unintaken := reg.get("unintaken_directives"):
-            unintaken_start = len(out)
             out += ["", "## Unintaken directives (pending intake)"]
             for entry in reversed(unintaken[-10:]):
                 meta = entry.get("directive") or {}
@@ -925,7 +922,7 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
                 out.append(f"- (+{len(older)} older pending intake; all IDs):")
                 for idx in range(0, len(older), 8):
                     out.append("  " + ", ".join(entry["id"] for entry in older[idx:idx + 8]))
-            unintaken_span = (unintaken_start, len(out))
+        reg_end = len(out)
     else:
         directives = [e for e in ledger if e["kind"] == "directive"]
         out += ["", "## Maintainer directives (latest first)"]
@@ -999,31 +996,38 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
     text = "\n".join(out)
     if len(text) > budget:
         reg = packet.get("commitments")
-        has_rules = bool(reg and reg.get("live_rules"))
-        has_unintaken = bool(reg and reg.get("unintaken_directives"))
-        if reg is not None and rules_span is not None and (has_rules or has_unintaken):
-            prefix_str = "\n".join(out[:rules_span[0]])
-            rules_str = "\n".join(out[rules_span[0]:rules_span[1]]) if has_rules else ""
-            if unintaken_span is not None:
-                middle_str = "\n".join(out[rules_span[1]:unintaken_span[0]])
-                unintaken_str = "\n".join(out[unintaken_span[0]:unintaken_span[1]])
-                tail_str = "\n".join(out[unintaken_span[1]:])
-            else:
-                middle_str = "\n".join(out[rules_span[1]:])
-                unintaken_str = ""
-                tail_str = ""
-            must_keep = "\n".join(part for part in (rules_str, unintaken_str) if part)
-            rest_after = "\n".join(part for part in (middle_str, tail_str) if part)
-            notice = (
-                f"\n... (non-rule sections truncated at {budget} chars; "
-                "all live rules preserved, all pending directive IDs preserved; use --max-chars or --json)"
+        if reg is not None:
+            def _fit_lines(block: str, limit: int) -> str:
+                if limit <= 1 or "\n" not in block[:limit - 1]:
+                    return ""
+                return block[:limit - 1].rsplit("\n", 1)[0]
+
+            preamble_str = "\n".join(out[:handoff_start])
+            mandatory_str = "\n".join(out[handoff_start:reg_end])
+            tail_str = "\n".join(out[reg_end:])
+            preserved_parts = ["last cycle handoff", "all live rules preserved", "open tasks", "new since last cycle"]
+            if reg.get("unintaken_directives"):
+                preserved_parts.append("all pending directive IDs preserved")
+            preserved = ", ".join(preserved_parts)
+            notice_truncated = (
+                f"\n... (other sections truncated at {budget} chars; "
+                f"{preserved}; use --max-chars or --json)"
             )
-            if len(prefix_str) + 1 + len(must_keep) + len(notice) <= budget:
-                remaining = budget - len(prefix_str) - 1 - len(must_keep) - len(notice)
-                kept_after = rest_after[:remaining].rsplit("\n", 1)[0] if (remaining > 0 and "\n" in rest_after[:remaining]) else ""
-                text = prefix_str + "\n" + must_keep + ("\n" + kept_after if kept_after else "") + notice
+            if len(preamble_str) + 1 + len(mandatory_str) + len(notice_truncated) <= budget:
+                remaining = budget - len(preamble_str) - 1 - len(mandatory_str) - len(notice_truncated)
+                kept_tail = _fit_lines(tail_str, remaining)
+                text = preamble_str + "\n" + mandatory_str + ("\n" + kept_tail if kept_tail else "") + notice_truncated
+            elif len(out[0]) + 1 + len(mandatory_str) + len(notice_truncated) <= budget:
+                auth_str = "\n".join(out[1:handoff_start])
+                remaining = budget - len(out[0]) - 1 - len(mandatory_str) - len(notice_truncated)
+                kept_auth = _fit_lines(auth_str, remaining)
+                text = out[0] + ("\n" + kept_auth if kept_auth else "") + "\n" + mandatory_str + notice_truncated
             else:
-                text = out[0] + "\n" + must_keep + notice
+                notice_overflow = (
+                    f"\n... (other sections omitted, mandatory sections exceed {budget} chars; "
+                    f"{preserved}; use --max-chars or --json)"
+                )
+                text = out[0] + "\n" + mandatory_str + notice_overflow
         else:
             text = text[:budget - 120].rsplit("\n", 1)[0] + f"\n... (truncated at {budget} chars; use --max-chars or --json)"
     return text
