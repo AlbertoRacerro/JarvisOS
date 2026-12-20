@@ -48,10 +48,10 @@ Host-ops amendment facts checked at `0875c39c`:
   `scripts/host_ops.py::_run_benchmark` runs `systemd-run --user --scope` cgroup-bounded commands.
 - `scripts/host_ops.py::install_release` installs `scripts/` from merged CI-green `master` commits into host-only
   `Paths.install` outside sandbox mounts.
-- `scripts/benchmarks/pageindex_bench.py::check_environment` and
-  `scripts/benchmarks/pageindex_bench.py::prepare_environment` require `OPENAI_BASE_URL` to be loopback and pin
-  `OPENAI_API_KEY` to `scripts/benchmarks/pageindex_bench.py::DUMMY_KEY` (`sk-local-dummy`).
-  `scripts/benchmarks/pageindex_bench.py::run_questions` walks `pdf_dir.rglob("*.pdf")` and checks `pdf.is_symlink()`.
+- On PR #601 (`impl/488-pdf-retrieval-bench`, not yet merged to `master`), `scripts/benchmarks/pageindex_bench.py`
+  defines `check_environment` and `prepare_environment` (requiring `OPENAI_BASE_URL` to be loopback and pinning
+  `OPENAI_API_KEY` to `DUMMY_KEY` = `sk-local-dummy`) and `run_questions` (walking `pdf_dir.rglob("*.pdf")` and
+  checking `pdf.is_symlink()`).
 - `backend/app/modules/relay_gateway/sandbox.py::build_bwrap_args` runs `bwrap --unshare-all` (including network
   isolation) and `backend/app/modules/relay_gateway/sandbox.py::EgressProxy` handles `CONNECT <host>:443` to public
   hosts only (rejecting loopback/private IPs); it does not forward plain HTTP to loopback `127.0.0.1:18081`.
