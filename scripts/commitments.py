@@ -99,6 +99,8 @@ def _validate_event(item: Any) -> str | None:
     """Return None when `item` is structurally valid, else a short reason string."""
     if not isinstance(item, dict):
         return "event must be a JSON object"
+    if item.get("schema") != SCHEMA:
+        return f"invalid or missing 'schema' {item.get('schema')!r}"
     op = item.get("op")
     if not _is_nonempty_str(op):
         return "missing or empty 'op'"
@@ -116,6 +118,12 @@ def _validate_event(item: Any) -> str | None:
             return "add has invalid 'origins'"
         if "specs" in item and not _is_str_list(item["specs"]):
             return "add has invalid 'specs'"
+        if "lane" in item and not _is_nonempty_str(item["lane"]):
+            return f"add has invalid lane {item.get('lane')!r}"
+        if "after" in item and item["after"] is not None and not _is_nonempty_str(item["after"]):
+            return f"add has invalid after {item.get('after')!r}"
+        if "done_criterion" in item and not isinstance(item["done_criterion"], str):
+            return "add has invalid 'done_criterion'"
         if "surface" in item and item["surface"] not in SURFACES:
             return f"add has invalid surface {item.get('surface')!r}"
         return None
@@ -137,6 +145,8 @@ def _validate_event(item: Any) -> str | None:
     if op == "move":
         if not _is_nonempty_str(item.get("id")) or not _is_nonempty_str(item.get("lane")):
             return "move missing 'id' or 'lane'"
+        if "after" in item and item["after"] is not None and not _is_nonempty_str(item["after"]):
+            return f"move has invalid after {item.get('after')!r}"
         return None
     if op == "link_origin":
         if not _is_nonempty_str(item.get("id")) or not _is_nonempty_str(item.get("origin")):
@@ -396,6 +406,12 @@ def _locked_mutate(
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def _reject_secret(value: str, field_name: str) -> str:
+    if value and (hit := devctx.find_secret(value)):
+        raise ValueError(f"{field_name} matches a secret pattern ({hit}); refusing to store")
+    return value
+
+
 def _validate_text(text: str) -> str:
     cleaned = text.strip()
     if not cleaned:
@@ -404,15 +420,15 @@ def _validate_text(text: str) -> str:
         raise ValueError(f"requirement text exceeds {MAX_TEXT_CHARS} characters ({len(cleaned)})")
     if len(cleaned.splitlines()) > MAX_TEXT_LINES:
         raise ValueError(f"requirement text exceeds {MAX_TEXT_LINES} lines")
-    if hit := devctx.find_secret(cleaned):
-        raise ValueError(f"requirement text matches a secret pattern ({hit}); refusing to store")
-    return cleaned
+    return _reject_secret(cleaned, "requirement text")
 
 
 def _validate_origins(origins: list[str]) -> list[str]:
     clean = list(dict.fromkeys(o.strip() for o in origins if isinstance(o, str) and o.strip()))
     if not clean:
         raise ValueError("at least one origin directive/decision id is required")
+    for origin in clean:
+        _reject_secret(origin, "origin")
     return clean
 
 
@@ -464,7 +480,7 @@ def _build_add_event(
         "ts": ts,
     }
     if kind == "task":
-        target_lane = (lane or DEFAULT_LANE).strip() or DEFAULT_LANE
+        target_lane = _reject_secret((lane or DEFAULT_LANE).strip() or DEFAULT_LANE, "lane")
         if after:
             target = state["requirements"].get(after)
             if not target or target["kind"] != "task" or target["status"] == "superseded":
@@ -475,7 +491,7 @@ def _build_add_event(
         ev["surface"] = surface if surface in SURFACES else ("ui" if target_lane in UI_LANES else "non-ui")
         if after:
             ev["after"] = after
-        ev["done_criterion"] = (done_criterion or "").strip()
+        ev["done_criterion"] = _reject_secret((done_criterion or "").strip(), "done_criterion")
     else:
         if lane:
             raise ValueError("rules do not sit in lanes (--lane is only for tasks)")
@@ -1432,7 +1448,7 @@ def reopen_requirement(
     reason: str,
     now: datetime | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
-    clean_reason = (reason or "").strip()
+    clean_reason = _reject_secret((reason or "").strip(), "reopen reason")
     if not clean_reason:
         raise ValueError("reopen requires a non-empty --reason")
     ts = iso(now or now_utc())
@@ -1459,7 +1475,7 @@ def supersede_requirements(
     reason: str,
     now: datetime | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
-    clean_reason = (reason or "").strip()
+    clean_reason = _reject_secret((reason or "").strip(), "supersede reason")
     if not clean_reason:
         raise ValueError("supersede requires a non-empty --reason")
     clean_replaces = list(dict.fromkeys(r.strip() for r in replaces if r.strip()))
@@ -1500,9 +1516,11 @@ def move_requirement(
     origin: str | None = None,
     now: datetime | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
-    target_lane = (lane or "").strip()
+    target_lane = _reject_secret((lane or "").strip(), "move lane")
     if not target_lane:
         raise ValueError("move requires a non-empty --lane")
+    if origin:
+        _reject_secret(origin.strip(), "move origin")
     if after and after == req_id:
         raise ValueError("--after cannot refer to the requirement itself")
     ts = iso(now or now_utc())

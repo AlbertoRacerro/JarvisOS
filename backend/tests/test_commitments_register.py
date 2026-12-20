@@ -1085,3 +1085,57 @@ def test_repair_3_reject_unrelated_pr_same_file_bare_digits_and_fake_ui_executio
         repo=repo, gh=gh,
     )
     assert done_ui["proof"]["ui_evidence"] == str(pass_dir)
+
+
+def test_repair_4_reject_invalid_schema_numeric_lane_and_secrets_in_all_fields(tmp_path: Path) -> None:
+    """Reject wrong schema, non-string lane in event log, and secret patterns in done_criterion/reason/lane."""
+    control = tmp_path / "control"
+    t1, _ = commitments.add_requirement(
+        control, kind="task", text="Normal task", origins=["L-1"], lane="alpha",
+    )
+    reg_file = commitments.events_path(control)
+    with reg_file.open("a", encoding="utf-8") as fh:
+        # Wrong schema on intake event must be skipped with warning, never mark directive intaken.
+        fh.write(json.dumps({
+            "schema": "unrelated.v9",
+            "op": "intake",
+            "directive_id": "L-FAKE-SCHEMA",
+            "points": ["1"],
+            "ts": "2026-12-20T00:00:00Z",
+        }) + "\n")
+        # Numeric lane on add event must be skipped with warning, never crash lane sorting.
+        fh.write(json.dumps({
+            "schema": commitments.SCHEMA,
+            "op": "add",
+            "id": "req-badlane",
+            "kind": "task",
+            "text": "Bad lane task",
+            "origins": ["L-1"],
+            "lane": 42,
+            "ts": "2026-12-20T00:00:00Z",
+        }) + "\n")
+
+    state, warnings = commitments.load_state(control)
+    assert "L-FAKE-SCHEMA" not in state["intakes"]
+    assert "req-badlane" not in state["requirements"]
+    assert all(isinstance(k, str) for k in state["lanes"])
+    assert sorted(state["lanes"]) == ["alpha"]
+    assert len(warnings) >= 2
+
+    # Secrets in done_criterion, lane, reopen reason, supersede reason, and move lane must be refused.
+    secret_val = "api_key=synthetic123456"
+    with pytest.raises(ValueError, match="secret"):
+        commitments.add_requirement(
+            control, kind="task", text="Clean task", origins=["L-1"], lane="alpha",
+            done_criterion=f"passes with {secret_val}",
+        )
+    with pytest.raises(ValueError, match="secret"):
+        commitments.add_requirement(
+            control, kind="task", text="Clean task", origins=["L-1"], lane=secret_val,
+        )
+    with pytest.raises(ValueError, match="secret"):
+        commitments.reopen_requirement(control, t1["id"], reason=f"failed {secret_val}")
+    with pytest.raises(ValueError, match="secret"):
+        commitments.supersede_requirements(control, t1["id"], replaces=[t1["id"]], reason=f"why {secret_val}")
+    with pytest.raises(ValueError, match="secret"):
+        commitments.move_requirement(control, t1["id"], lane=secret_val)
