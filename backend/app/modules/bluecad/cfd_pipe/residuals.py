@@ -136,5 +136,17 @@ def converged(rows: Iterable[IterationResiduals], required_fields: Iterable[str]
     return all(name in row.initial and row.initial[name] < target for row in tail for name in required)
 
 
-def required_fields(turbulence_fields: Iterable[str]) -> tuple[str, ...]:
-    return ("Ux", "Uy", "Uz", "p", *turbulence_fields)
+BASE_FIELDS_BY_SOLVER: dict[str, tuple[str, ...]] = {
+    "simpleFoam": ("Ux", "Uy", "Uz", "p"),
+    "buoyantBoussinesqSimpleFoam": ("Ux", "Uy", "Uz", "p_rgh", "T"),
+}
+
+
+def required_fields(
+    turbulence_fields: Iterable[str] = (),
+    solver_mode: str = "simpleFoam",
+) -> tuple[str, ...]:
+    base = BASE_FIELDS_BY_SOLVER.get(solver_mode)
+    if base is None:
+        raise ValueError(f"unsupported solver_mode {solver_mode!r}")
+    return (*base, *turbulence_fields)
