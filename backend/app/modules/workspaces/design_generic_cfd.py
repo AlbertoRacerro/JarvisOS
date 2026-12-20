@@ -134,7 +134,14 @@ def _setup_staleness(
     return reasons
 
 
-def _setup_view(connection, workspace_id: str, component_id: str, row) -> dict[str, Any]:
+def _setup_view(
+    connection,
+    workspace_id: str,
+    component_id: str,
+    row,
+    *,
+    component_revision: int | None = None,
+) -> dict[str, Any]:
     reasons = _setup_staleness(
         connection,
         workspace_id,
@@ -143,6 +150,14 @@ def _setup_view(connection, workspace_id: str, component_id: str, row) -> dict[s
         saved_candidate_digest=row["candidate_digest"],
         saved_mesh_setup_digest=row["mesh_setup_digest"],
     )
+    active_undo = None
+    if component_revision is not None:
+        active_undo = connection.execute(
+            "SELECT undo_token FROM design_component_generic_cfd_undo "
+            "WHERE component_id = ? AND created_revision = ? AND created_setup_digest = ? AND consumed_at IS NULL "
+            "ORDER BY rowid DESC LIMIT 1",
+            (component_id, int(component_revision), row["setup_digest"]),
+        ).fetchone()
     return {
         "component_id": row["component_id"],
         "mesh_run_id": row["mesh_run_id"],
@@ -152,6 +167,7 @@ def _setup_view(connection, workspace_id: str, component_id: str, row) -> dict[s
         "mesh_setup_digest": row["mesh_setup_digest"],
         "updated_at": row["updated_at"],
         "source": _template_source(row["updated_by"]),
+        "active_undo_token": str(active_undo["undo_token"]) if active_undo is not None else None,
         "stale": bool(reasons),
         "stale_reasons": reasons,
     }
@@ -175,7 +191,7 @@ def get_component_generic_cfd_schema(project_id: str, version_id: str, component
 def get_component_generic_cfd_setup(project_id: str, version_id: str, component_id: str) -> dict[str, Any] | None:
     """Return the saved generic CFD setup, marked stale when geometry, mesh setup, or mesh run diverges."""
     with open_sqlite_connection() as connection:
-        _component(connection, project_id, version_id, component_id)
+        comp = _component(connection, project_id, version_id, component_id)
         workspace_id = _data_workspace_id(connection, project_id, version_id)
         row = connection.execute(
             "SELECT * FROM design_component_generic_cfd_setups WHERE component_id = ?",
@@ -183,7 +199,7 @@ def get_component_generic_cfd_setup(project_id: str, version_id: str, component_
         ).fetchone()
         if row is None:
             return None
-        return _setup_view(connection, workspace_id, component_id, row)
+        return _setup_view(connection, workspace_id, component_id, row, component_revision=int(comp["revision"]))
 
 
 def _verify_mesh_run_for_save(
@@ -386,7 +402,9 @@ def record_generic_cfd_setup(
             "SELECT * FROM design_component_generic_cfd_setups WHERE component_id = ?",
             (component_id,),
         ).fetchone()
-        view = _setup_view(connection, workspace_id, component_id, row)
+        view = _setup_view(
+            connection, workspace_id, component_id, row, component_revision=payload.expected_revision + 1
+        )
         connection.commit()
 
     view["revision"] = payload.expected_revision + 1
@@ -509,7 +527,11 @@ def undo_component_generic_cfd_setup(
             "SELECT * FROM design_component_generic_cfd_setups WHERE component_id = ?",
             (component_id,),
         ).fetchone()
-        restored = _setup_view(connection, workspace_id, component_id, restored_row) if restored_row is not None else None
+        restored = (
+            _setup_view(connection, workspace_id, component_id, restored_row, component_revision=next_revision)
+            if restored_row is not None
+            else None
+        )
         connection.commit()
 
     return {"undone": True, "undo_token": undo_token, "revision": next_revision, "setup": restored}
