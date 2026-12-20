@@ -205,3 +205,19 @@ def structured_view(workspace_id: str, source_id: str, *, start: bool = False) -
         _tasks[key] = _view("running", "running", "Extracting locally.")
         _pool.submit(_convert, path, digest, key, python, artifacts)
         return _tasks[key]
+
+
+def structured_file_document(path: Path) -> dict:
+    """Convert one local PDF with the isolated worker, for offline benches; raises ValueError with a reason."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("structured PDF source must be a regular file")
+    if path.stat().st_size > MAX_INPUT:
+        raise ValueError("structured PDF exceeds the extraction limit")
+    python = Path(os.environ.get("JARVISOS_DOCLING_PYTHON", ""))
+    artifacts = Path(os.environ.get("JARVISOS_DOCLING_ARTIFACTS", ""))
+    if not python.is_file() or not artifacts.is_dir():
+        raise ValueError("structured PDF arm unavailable: local Docling interpreter or model bundle is missing")
+    try:
+        return _run_worker(path, python, artifacts)
+    except (_ConversionError, subprocess.TimeoutExpired, OSError) as exc:
+        raise ValueError(f"structured PDF arm unavailable: local conversion failed ({type(exc).__name__})") from exc

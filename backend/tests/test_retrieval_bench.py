@@ -253,3 +253,81 @@ def test_accepted_ids_are_validated_like_expected_ids(tmp_path: Path, accepted: 
     request["questions"] = [{"id": "q", "query": "alpha", "expected_ids": ["alpha"], "accepted_ids": accepted}]
     _, _, report = evaluate_retrieval_request(request, root=tmp_path, out_dir=tmp_path)
     assert report["errors"] and "accepted_ids" in report["errors"][0]["error"]
+
+
+def _pdf_corpus(tmp_path: Path) -> Path:
+    from tests.fixtures.synthetic_pdf import write_pdf
+
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    write_pdf(corpus / "manual.pdf", ["alpha intro text", "zirconium creep rate table", "closing remarks"])
+    (corpus / "guide.md").write_text("# Heading\n\nretrieval corpus fact\n", encoding="utf-8")
+    return corpus
+
+
+def _pdf_request(corpus: Path, expected: str, **extra: object) -> dict[str, object]:
+    return {"corpus_dir": str(corpus), "embedder": "hashing", "reranker": "none", "mode": "lexical",
+            "questions": [{"id": "q", "query": "zirconium creep", "expected_ids": [expected]}], **extra}
+
+
+@pytest.mark.parametrize(("expected", "rank"), [("manual.pdf#p2", 1), ("manual.pdf", 1), ("manual.pdf#p3", None)])
+def test_pdf_corpus_is_indexed_per_page(tmp_path: Path, expected: str, rank: int | None) -> None:
+    _, _, payload = evaluate_retrieval_request(_pdf_request(_pdf_corpus(tmp_path), expected), root=tmp_path,
+                                               out_dir=tmp_path)
+    assert payload["questions"][0]["first_matching_rank"] == rank
+    assert payload["questions"][0]["wall_seconds"] >= 0
+    assert payload["index_build_seconds"] >= 0
+
+
+def test_markdown_ids_unchanged_next_to_pdf(tmp_path: Path) -> None:
+    request = _pdf_request(_pdf_corpus(tmp_path), "guide.md")
+    request["questions"] = [{"id": "q", "query": "corpus fact", "expected_ids": ["guide.md"]}]
+    _, _, payload = evaluate_retrieval_request(request, root=tmp_path, out_dir=tmp_path)
+    assert payload["questions"][0]["first_matching_rank"] == 1
+
+
+def test_pdf_passage_cap_and_symlink_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.ai import retrieval_bench
+
+    corpus = _pdf_corpus(tmp_path)
+    monkeypatch.setattr(retrieval_bench, "MAX_PASSAGES", 2)
+    with pytest.raises(ValueError, match="passage limit"):
+        evaluate_retrieval_request(_pdf_request(corpus, "manual.pdf"), root=tmp_path, out_dir=tmp_path)
+    monkeypatch.undo()
+    (corpus / "link.pdf").symlink_to(corpus / "manual.pdf")
+    with pytest.raises(ValueError, match="symlink"):
+        evaluate_retrieval_request(_pdf_request(corpus, "manual.pdf"), root=tmp_path, out_dir=tmp_path)
+
+
+def test_pdf_passages_option_is_validated(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="pdf_passages"):
+        evaluate_retrieval_request(_pdf_request(_pdf_corpus(tmp_path), "manual.pdf", pdf_passages="blocks"),
+                                   root=tmp_path, out_dir=tmp_path)
+
+
+def test_structured_arm_uses_docling_blocks_with_headings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.ai import retrieval_bench
+
+    document = {"pages": [
+        {"page": 1, "blocks": [{"kind": "text", "text": "Creep behaviour", "heading": True},
+                               {"kind": "text", "text": "intro"}]},
+        {"page": 2, "blocks": [{"kind": "table", "text": "Table 1", "rows": [["zirconium", "creep"], ["1", "2"]]}]},
+    ], "unlocated": []}
+    monkeypatch.setattr(retrieval_bench, "structured_file_document", lambda path: document)
+    request = _pdf_request(_pdf_corpus(tmp_path), "manual.pdf — Creep behaviour", pdf_passages="structured")
+    _, _, payload = evaluate_retrieval_request(request, root=tmp_path, out_dir=tmp_path)
+    assert payload["questions"][0]["first_matching_rank"] == 1  # page 2 inherits the heading from page 1
+    request["questions"][0]["expected_ids"] = ["Creep behaviour"]  # type: ignore[index]
+    _, _, payload = evaluate_retrieval_request(request, root=tmp_path, out_dir=tmp_path)
+    assert payload["questions"][0]["first_matching_rank"] == 1  # a bare section heading names it too
+    request["questions"][0]["expected_ids"] = ["manual.pdf#p2"]  # type: ignore[index]
+    _, _, payload = evaluate_retrieval_request(request, root=tmp_path, out_dir=tmp_path)
+    assert payload["questions"][0]["first_matching_rank"] == 1
+
+
+def test_structured_arm_without_docling_fails_with_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("JARVISOS_DOCLING_PYTHON", raising=False)
+    monkeypatch.delenv("JARVISOS_DOCLING_ARTIFACTS", raising=False)
+    with pytest.raises(ValueError, match="structured PDF arm unavailable"):
+        evaluate_retrieval_request(_pdf_request(_pdf_corpus(tmp_path), "manual.pdf", pdf_passages="structured"),
+                                   root=tmp_path, out_dir=tmp_path)
