@@ -2,6 +2,29 @@ import type { ParameterRead } from "./generated/modeling";
 
 export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
 
+export type CodingCommitmentItem = {
+  summary: string;
+  lane_label: string;
+  status_label: string;
+  proof_summary: string;
+  stale_proposal: string | null;
+};
+
+export type CodingCommitments = {
+  available: boolean;
+  counts: { open: number; done: number; reopened: number; stale: number; rules: number };
+  open_items: CodingCommitmentItem[];
+  done_items: CodingCommitmentItem[];
+  reopened_items: CodingCommitmentItem[];
+  stale_items: CodingCommitmentItem[];
+  intake_disagreements: number;
+  untraced_count: number;
+};
+
+export function getCodingCommitments(): Promise<CodingCommitments> {
+  return getJson<CodingCommitments>("/api/coding/commitments");
+}
+
 export type HealthResponse = {
   status: string;
   app_name: string;

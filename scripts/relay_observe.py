@@ -491,7 +491,8 @@ def _local(ts: str | None) -> str:
 
 
 def digest_text(snap: dict[str, Any], *, since: str | None, merges: list[str],
-                delivery_failures: int = 0, doing: list[str] | None = None) -> str:
+                delivery_failures: int = 0, doing: list[str] | None = None,
+                register_lines: list[str] | None = None) -> str:
     """Plain Italian progress, delivery, next action and intervention need."""
     lines = [f"*JarvisOS — aggiornamento delle {_local(snap['at'])}*"]
     mission = snap.get("mission") or {}
@@ -538,8 +539,58 @@ def digest_text(snap: dict[str, Any], *, since: str | None, merges: list[str],
     if delivery_failures:
         asks.append(f"{delivery_failures} invii Slack falliti dall'ultimo aggiornamento")
     lines.append("*Serve il tuo intervento:* " + ("; ".join(asks) if asks else "no."))
+    safe_register = [value for raw in register_lines or [] if (value := clean(raw, 220))
+                     and not machine_marker(value) and not _ISSUE_REF_RE.search(value)
+                     and not re.search(r"\bR-[A-Za-z0-9-]+\b", value)]
+    if safe_register:
+        lines.append("*Registro richieste:*")
+        lines.extend(f"  • {line}" for line in safe_register[:6])
     text = "\n".join(lines)
     return text if len(text) <= MAX_MESSAGE else text[: MAX_MESSAGE - 1] + "…"
+
+
+def commitments_digest_lines(control_dir: Path, repo: Path, now: datetime, state: dict[str, Any]) -> list[str]:
+    """Best-effort register observations; state is the watcher's durable observer dictionary."""
+    import importlib.util
+    path = control_dir / "commitments" / "events.jsonl"
+    lines: list[str] = []
+    try:
+        if not path.is_file():
+            return []
+        spec = importlib.util.spec_from_file_location("commitments", Path(__file__).with_name("commitments.py"))
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        today = now.astimezone(UTC).date().isoformat()
+        if state.get("last_guard_check_date") != today:
+            reopened = module.verify_guards(control_dir, repo, apply=True, now=now)
+            state["last_guard_check_date"] = today
+            if reopened:
+                lines.append(f"{len(reopened)} richieste riaperte: la prova automatica non è più presente")
+        reg, _ = module.load_state(control_dir)
+        since = str(state.get("last_digest") or state.get("digest_checked_at") or "")
+        disagreements = [d for review in reg["reviews"] if review.get("verdict") == "disagree"
+                         and (not since or review.get("ts", "") > since)
+                         for d in review.get("disagreements", [])
+                         if not d.get("new_id") or reg["requirements"].get(d["new_id"], {}).get("status") in ("open", "unverified")]
+        if disagreements:
+            lines.append(f"{len(disagreements)} punti della revisione richiedono ancora attenzione")
+        untraced = module.trace_check(control_dir, repo, since=since or None)
+        if untraced:
+            lines.append(f"{len(untraced)} lavori conclusi senza collegamento a una richiesta")
+        last_stale = rc.parse_ts(state.get("last_stale_digest_at"))
+        if last_stale is None or now - last_stale >= timedelta(days=7):
+            stale = module.stale_tasks(control_dir, repo, now=now)
+            state["last_stale_digest_at"] = rc.iso(now)
+            if stale:
+                lines.append(f"{len(stale)} richieste ferme da oltre 4 settimane")
+                for item in stale[:3]:
+                    proposal = clean(item["proposal"], 180)
+                    if proposal and not machine_marker(proposal) and not _ISSUE_REF_RE.search(proposal):
+                        lines.append(proposal)
+    except (OSError, ValueError, TypeError):
+        return []
+    return lines
 
 
 def alert_text(description: str, snap: dict[str, Any]) -> str:
@@ -689,7 +740,8 @@ def done_lines(repo: Path, since: str | None, run: Callable[..., tuple[int, str]
 def observe_step(obs: dict[str, Any], snap: dict[str, Any], now: datetime, *, send: Callable[[str, str], bool],
                  digest_every: timedelta, merges: Callable[[str | None], list[str]],
                  failures: int = 0, question_send: Callable[[str, str], str | None] | None = None,
-                 doing: Callable[[], list[str]] | None = None) -> None:
+                 doing: Callable[[], list[str]] | None = None,
+                 control_dir: Path | None = None, repo: Path | None = None) -> None:
     """Send alerts for incidents that appeared since the last step, and the digest when due. `obs` is the
     watcher's durable record (`active` incidents, `last_digest`, `failures_reported`); an incident is announced
     once until it clears, also across watcher restarts. `send(kind, text)` must never raise."""
@@ -726,14 +778,15 @@ def observe_step(obs: dict[str, Any], snap: dict[str, Any], now: datetime, *, se
         failed = max(0, failures - int(obs.get("failures_reported") or 0))
         since = obs.get("last_digest") or obs.get("digest_checked_at") or rc.iso(now - digest_every)  # a first digest covers one interval
         done = merges(since)
+        register_lines = commitments_digest_lines(control_dir, repo, now, obs) if control_dir and repo else []
         delivered = [d for d in snap.get("delivered") or [] if (d.get("at") or "") > since]
         asks = set(current) | {f"question|{q['id']}" for q in snap.get("open_questions") or []}
         new_asks = asks - set(obs.get("digest_asks") or [])
         # Spec 490: sent only while work is under way or when something changed; an ask already reported in an
         # earlier digest does not trigger another. A quiet interval keeps `last_digest`, so nothing is lost.
-        if snap["state"] in DIGEST_ACTIVE_STATES or done or delivered or new_asks or failed:
+        if snap["state"] in DIGEST_ACTIVE_STATES or done or delivered or new_asks or failed or register_lines:
             text = digest_text(snap, since=since, merges=done, delivery_failures=failed,
-                               doing=doing() if doing is not None else None)
+                               doing=doing() if doing is not None else None, register_lines=register_lines)
             if send(f"digest|{rc.iso(now)}", text):
                 obs["last_digest"] = rc.iso(now)
                 obs["failures_reported"] = failures
