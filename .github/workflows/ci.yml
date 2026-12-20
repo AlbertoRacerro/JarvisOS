@@ -120,7 +120,7 @@ jobs:
           python scripts/check_never8_guard.py --self-test
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.base.sha }}"
-            python scripts/check_never8_guard.py --event "$GITHUB_EVENT_PATH"
+            python scripts/check_never8_guard.py --event "$GITHUB_EVENT_PATH" --base-sha "${{ github.event.pull_request.base.sha }}" --head-sha HEAD
           fi
 
       - name: BLUECAD license-boundary import gate

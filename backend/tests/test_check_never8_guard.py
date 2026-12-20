@@ -112,6 +112,18 @@ def test_skipped_or_silenced_markers_flagged(marker: str) -> None:
     assert any(f.category == "skipped_or_silenced_test" for f in findings)
 
 
+def test_skip_marker_inside_string_literal_not_flagged() -> None:
+    diff = (
+        "diff --git a/backend/tests/test_bar.py b/backend/tests/test_bar.py\n"
+        "--- a/backend/tests/test_bar.py\n"
+        "+++ b/backend/tests/test_bar.py\n"
+        "@@ -1,0 +2,3 @@\n"
+        '+SAMPLE = "@pytest.mark.skip(reason=\'fixture\')"\n'
+        "+# mention pytest.skip( in comment\n"
+    )
+    assert guard.analyze_diff(diff) == []
+
+
 @pytest.mark.parametrize(
     ("path", "comment_prefix"),
     [

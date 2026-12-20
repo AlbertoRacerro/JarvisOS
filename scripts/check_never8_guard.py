@@ -20,6 +20,12 @@ PY_TEST_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+(test_[A-Za-z0-9_]+)\s*\(")
 JS_TEST_CALL_RE = re.compile(r"""^\s*(?:test|it)\s*\(\s*(['"`])(.+?)\1""")
 COMMENTED_ASSERT_RE = re.compile(r"(?:#|//)\s*assert\b")
 
+QUOTED_STR_RE = re.compile(
+    r'"(?:\\.|[^"\\])*"'
+    r"|'(?:\\.|[^'\\])*'"
+    r"|`(?:\\.|[^`\\])*`"
+)
+
 SKIP_MARKERS = (
     "@pytest.mark.skip",
     "@pytest.mark.skipif",
@@ -65,11 +71,11 @@ LITERAL_RE = re.compile(
 
 INLINE_JUSTIFICATION_RE = re.compile(
     r"^\s*(?:\*\*Never\s*#8\s+justification:\*\*|Never\s*#8\s+justification:)[ \t]*(.*)$",
-    re.I | re.M,
+    re.IGNORECASE | re.MULTILINE,
 )
 SECTION_JUSTIFICATION_RE = re.compile(
     r"^##\s+Never\s*#8\s+justification\s*$\n(.*?)(?=^##\s|\Z)",
-    re.I | re.M | re.S,
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
 )
 PLACEHOLDER_EXACT = {"none", "n/a", "na", "todo", "tbd", "..."}
 PLACEHOLDER_BRACKET_RE = re.compile(r"^<[^>]*>$")
@@ -122,8 +128,7 @@ def parse_unified_diff(diff_text: str) -> list[FileDiff]:
             else:
                 parts = line.split()
                 raw_path = parts[-1] if parts else ""
-                if raw_path.startswith("b/"):
-                    raw_path = raw_path[2:]
+                raw_path = raw_path.removeprefix("b/")
                 current_file = FileDiff(path=_strip_diff_quotes(raw_path))
             files.append(current_file)
             current_hunk = None
@@ -187,9 +192,7 @@ def _is_any_test_file(path: str) -> bool:
         return True
     if parts[:2] == ("frontend", "tests"):
         return True
-    if len(parts) >= 2 and parts[0] == "e2e" and p.name.endswith(".mjs"):
-        return True
-    return False
+    return len(parts) >= 2 and parts[0] == "e2e" and p.name.endswith(".mjs")
 
 
 def _is_frozen_conformance_file(path: str) -> bool:
@@ -268,16 +271,19 @@ def _check_skipped_or_silenced(fdiff: FileDiff) -> list[Finding]:
     findings: list[Finding] = []
     for hunk in fdiff.hunks:
         for line in hunk.added:
-            for marker in SKIP_MARKERS:
-                if marker in line:
-                    findings.append(
-                        Finding(
-                            fdiff.path,
-                            "skipped_or_silenced_test",
-                            f"added skip/xfail marker `{marker}`",
+            stripped = line.lstrip()
+            if not stripped.startswith(("#", "//")):
+                code_only = QUOTED_STR_RE.sub("", line)
+                for marker in SKIP_MARKERS:
+                    if marker in code_only:
+                        findings.append(
+                            Finding(
+                                fdiff.path,
+                                "skipped_or_silenced_test",
+                                f"added skip/xfail marker `{marker}`",
+                            )
                         )
-                    )
-                    break
+                        break
         has_removed_assert = any("assert" in line for line in hunk.removed)
         has_commented_assert = any(COMMENTED_ASSERT_RE.search(line) for line in hunk.added)
         if has_removed_assert and has_commented_assert:
@@ -427,9 +433,11 @@ def evaluate_diff(diff_text: str, pr_body: str = "") -> tuple[int, list[Finding]
     return (
         1,
         findings,
-        "check_never8_guard: FAIL: Never #8 findings require an explicit justification in the PR body.\n"
-        "Add `**Never #8 justification:** <specific reason (>= 20 non-whitespace chars)>` "
-        "or a `## Never #8 justification` section explaining why the change is valid.",
+        (
+            "check_never8_guard: FAIL: Never #8 findings require an explicit justification in the PR body.\n"
+            "Add `**Never #8 justification:** <specific reason (>= 20 non-whitespace chars)>` "
+            "or a `## Never #8 justification` section explaining why the change is valid."
+        ),
     )
 
 
