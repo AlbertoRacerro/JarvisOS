@@ -1,0 +1,298 @@
+"""Hermes ``jarvis_generic_cfd_read`` and ``jarvis_generic_cfd_act`` tools (spec 491)."""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Any
+
+from fastapi import HTTPException
+
+from app.core.config import get_settings
+from app.core.database import open_sqlite_connection
+from app.modules.ai.agent_contracts import StructuredToolCall
+from app.modules.bluecad.cfd_pipe.generic_flow_settings import generic_flow_schema
+from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitError, read_host
+from app.modules.workspaces.design_generic_cfd import (
+    GenericCfdSetupSet,
+    SourcedValues,
+    _explicit_values_and_sources,
+    get_component_generic_cfd_run,
+    get_component_generic_cfd_schema,
+    get_component_generic_cfd_setup,
+    list_component_generic_cfd_runs,
+    record_generic_cfd_setup,
+    start_component_generic_cfd_run,
+    stop_component_generic_cfd_run,
+)
+
+_READ_OPS = frozenset({"get_schema", "get_setup", "list_runs", "get_run"})
+_READ_ALLOWED_KEYS = frozenset({"op", "component_id", "run_id"})
+_ACT_OPS = frozenset({"set_setup", "start_run", "stop_run"})
+_ACT_ALLOWED_KEYS = frozenset({"op", "component_id", "mesh_run_id", "settings", "run_id"})
+
+
+def _resolve_active_version(
+    connection: sqlite3.Connection,
+    workspace_id: str,
+) -> tuple[str, str] | None:
+    """Resolve ``workspace_id`` (project id or version data_workspace_id) to ``(project_id, active_version_id)``."""
+    row = connection.execute(
+        "SELECT project_id, id FROM design_project_versions WHERE data_workspace_id = ? AND active = 1 LIMIT 1",
+        (workspace_id,),
+    ).fetchone()
+    if row is not None:
+        return str(row["project_id"]), str(row["id"])
+    row = connection.execute(
+        "SELECT project_id, id FROM design_project_versions WHERE project_id = ? AND active = 1 LIMIT 1",
+        (workspace_id,),
+    ).fetchone()
+    if row is not None:
+        return str(row["project_id"]), str(row["id"])
+    any_ver = connection.execute(
+        "SELECT project_id FROM design_project_versions WHERE data_workspace_id = ? LIMIT 1",
+        (workspace_id,),
+    ).fetchone()
+    if any_ver is not None:
+        active = connection.execute(
+            "SELECT project_id, id FROM design_project_versions WHERE project_id = ? AND active = 1 LIMIT 1",
+            (any_ver["project_id"],),
+        ).fetchone()
+        if active is not None:
+            return str(active["project_id"]), str(active["id"])
+    return None
+
+
+def _resolve_component(
+    connection: sqlite3.Connection,
+    project_id: str,
+    version_id: str,
+    requested_component_id: str | None,
+) -> tuple[str | None, int | None, str | None]:
+    if requested_component_id is not None:
+        row = connection.execute(
+            "SELECT id, revision FROM design_components WHERE id = ? AND project_id = ? AND version_id = ?",
+            (requested_component_id, project_id, version_id),
+        ).fetchone()
+        if row is None:
+            return None, None, "component_not_found"
+        return str(row["id"]), int(row["revision"]), None
+
+    rows = connection.execute(
+        "SELECT id, revision FROM design_components WHERE project_id = ? AND version_id = ? "
+        "ORDER BY created_at ASC, id ASC",
+        (project_id, version_id),
+    ).fetchall()
+    if not rows:
+        return None, None, "component_not_found"
+    if len(rows) > 1:
+        return None, None, "ambiguous_component"
+    return str(rows[0]["id"]), int(rows[0]["revision"]), None
+
+
+def _http_error_code(exc: HTTPException) -> str:
+    detail = exc.detail
+    if isinstance(detail, dict) and isinstance(detail.get("code"), str) and detail["code"].strip():
+        return detail["code"].strip().lower()
+    if exc.status_code == 404:
+        return "not_found"
+    if exc.status_code == 409:
+        return "conflict"
+    if exc.status_code == 422:
+        return "invalid_arguments"
+    return "generic_cfd_unavailable"
+
+
+def dispatch_generic_cfd_read_tool(
+    call: StructuredToolCall,
+    workspace_id: str,
+    error: str,
+) -> tuple[dict[str, Any] | None, str]:
+    """Read generic CFD schema, saved setup, or flow/heat runs in an ordinary turn."""
+    args = dict(call.arguments or {})
+    if not set(args) <= _READ_ALLOWED_KEYS:
+        return None, "invalid_arguments"
+    op = args.get("op")
+    if not isinstance(op, str) or op not in _READ_OPS:
+        return None, "invalid_arguments"
+    req_component_id = args.get("component_id")
+    if req_component_id is not None and (not isinstance(req_component_id, str) or not req_component_id.strip()):
+        return None, "invalid_arguments"
+    req_run_id = args.get("run_id")
+    if op == "get_run":
+        if not isinstance(req_run_id, str) or not req_run_id.strip():
+            return None, "invalid_arguments"
+    elif "run_id" in args:
+        return None, "invalid_arguments"
+
+    try:
+        with open_sqlite_connection(read_only=True) as connection:
+            version_target = _resolve_active_version(connection, workspace_id)
+            if version_target is None:
+                if op == "get_schema" and req_component_id is None:
+                    try:
+                        return generic_flow_schema(read_host(get_settings().data_root)), error
+                    except (MeshLimitError, OSError) as host_err:
+                        schema = generic_flow_schema(None)
+                        schema["host_ceilings"] = {"unavailable": str(host_err)}
+                        return schema, error
+                return None, "design_version_not_found"
+            project_id, version_id = version_target
+            component_id, component_revision, comp_err = _resolve_component(
+                connection,
+                project_id,
+                version_id,
+                req_component_id.strip() if isinstance(req_component_id, str) else None,
+            )
+            if comp_err is not None:
+                if op == "get_schema" and req_component_id is None and comp_err in {"component_not_found", "ambiguous_component"}:
+                    try:
+                        return generic_flow_schema(read_host(get_settings().data_root)), error
+                    except (MeshLimitError, OSError) as host_err:
+                        schema = generic_flow_schema(None)
+                        schema["host_ceilings"] = {"unavailable": str(host_err)}
+                        return schema, error
+                return None, comp_err
+
+        assert component_id is not None
+        if op == "get_schema":
+            return get_component_generic_cfd_schema(project_id, version_id, component_id), error
+        if op == "get_setup":
+            setup = get_component_generic_cfd_setup(project_id, version_id, component_id)
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                "component_id": component_id,
+                "revision": component_revision,
+                "setup": setup,
+            }, error
+        if op == "list_runs":
+            runs = list_component_generic_cfd_runs(project_id, version_id, component_id)
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                "component_id": component_id,
+                "runs": runs,
+            }, error
+        run = get_component_generic_cfd_run(project_id, version_id, component_id, req_run_id.strip())  # type: ignore[union-attr]
+        return {
+            "project_id": project_id,
+            "version_id": version_id,
+            "component_id": component_id,
+            "run": run,
+        }, error
+    except HTTPException as exc:
+        return None, _http_error_code(exc)
+    except (ValueError, sqlite3.Error, OSError):
+        return None, "generic_cfd_unavailable"
+
+
+def dispatch_generic_cfd_act_tool(
+    call: StructuredToolCall,
+    workspace_id: str,
+    error: str,
+    *,
+    ai_job_id: str | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """Save generic CFD setup (attributed to ``chat`` with Undo), start a run, or stop a run."""
+    args = dict(call.arguments or {})
+    if not set(args) <= _ACT_ALLOWED_KEYS:
+        return None, "invalid_arguments"
+    op = args.get("op")
+    if not isinstance(op, str) or op not in _ACT_OPS:
+        return None, "invalid_arguments"
+    req_component_id = args.get("component_id")
+    if req_component_id is not None and (not isinstance(req_component_id, str) or not req_component_id.strip()):
+        return None, "invalid_arguments"
+
+    try:
+        with open_sqlite_connection(read_only=True) as connection:
+            version_target = _resolve_active_version(connection, workspace_id)
+            if version_target is None:
+                return None, "design_version_not_found"
+            project_id, version_id = version_target
+            component_id, component_revision, comp_err = _resolve_component(
+                connection,
+                project_id,
+                version_id,
+                req_component_id.strip() if isinstance(req_component_id, str) else None,
+            )
+            if comp_err is not None or component_id is None or component_revision is None:
+                return None, comp_err or "component_not_found"
+
+        if op == "set_setup":
+            if "run_id" in args:
+                return None, "invalid_arguments"
+            raw_settings = args.get("settings")
+            if raw_settings is not None and not isinstance(raw_settings, dict):
+                return None, "invalid_arguments"
+            raw_mesh_run_id = args.get("mesh_run_id")
+            if raw_mesh_run_id is not None and (not isinstance(raw_mesh_run_id, str) or not raw_mesh_run_id.strip()):
+                return None, "invalid_arguments"
+            if raw_settings is None and raw_mesh_run_id is None:
+                return None, "invalid_arguments"
+
+            existing = get_component_generic_cfd_setup(project_id, version_id, component_id)
+            target_mesh_run_id = (
+                raw_mesh_run_id.strip()
+                if isinstance(raw_mesh_run_id, str)
+                else (str(existing["mesh_run_id"]) if existing is not None else None)
+            )
+            if not target_mesh_run_id:
+                return None, "mesh_run_missing"
+
+            if existing is not None:
+                values, sources = _explicit_values_and_sources(existing["settings"])
+            else:
+                values, sources = {}, {}
+
+            for key, val in (raw_settings or {}).items():
+                values[key] = val
+                sources[key] = "chat"
+
+            payload = GenericCfdSetupSet(
+                mesh_run_id=target_mesh_run_id,
+                settings=SourcedValues(values=values, sources=sources),
+                expected_revision=component_revision,
+                expected_active_version_id=version_id,
+            )
+            actor = f"agent:local:{ai_job_id}" if isinstance(ai_job_id, str) and ai_job_id.strip() else "agent:local:hermes"
+            saved = record_generic_cfd_setup(
+                project_id,
+                version_id,
+                component_id,
+                payload,
+                actor=actor,
+                create_undo=True,
+            )
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                **saved,
+            }, error
+
+        if op == "start_run":
+            if "settings" in args or "mesh_run_id" in args or "run_id" in args:
+                return None, "invalid_arguments"
+            started = start_component_generic_cfd_run(project_id, version_id, component_id)
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                **started,
+            }, error
+
+        # op == "stop_run"
+        if "settings" in args or "mesh_run_id" in args:
+            return None, "invalid_arguments"
+        req_run_id = args.get("run_id")
+        if not isinstance(req_run_id, str) or not req_run_id.strip():
+            return None, "invalid_arguments"
+        stopped = stop_component_generic_cfd_run(project_id, version_id, component_id, req_run_id.strip())
+        return {
+            "project_id": project_id,
+            "version_id": version_id,
+            **stopped,
+        }, error
+    except HTTPException as exc:
+        return None, _http_error_code(exc)
+    except (ValueError, sqlite3.Error, OSError):
+        return None, "generic_cfd_unavailable"

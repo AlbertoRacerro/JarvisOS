@@ -54,8 +54,10 @@ SCHEMA_ECON_PROFILES_MIGRATION_ID = "0046_econ_profiles"
 SCHEMA_ECON_PROFILES_MIGRATION_NAME = "Design version economics profile role"
 SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_ID = "0047_assistant_records_writes"
 SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_NAME = "Decision ledger state and reopen metadata"
-CURRENT_SCHEMA_MIGRATION_ID = SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_ID
-CURRENT_SCHEMA_MIGRATION_NAME = SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_NAME
+SCHEMA_DESIGN_GENERIC_CFD_SETUPS_MIGRATION_ID = "0048_design_component_generic_cfd_setups"
+SCHEMA_DESIGN_GENERIC_CFD_SETUPS_MIGRATION_NAME = "Design component generic CFD setups and undo snapshots"
+CURRENT_SCHEMA_MIGRATION_ID = SCHEMA_DESIGN_GENERIC_CFD_SETUPS_MIGRATION_ID
+CURRENT_SCHEMA_MIGRATION_NAME = SCHEMA_DESIGN_GENERIC_CFD_SETUPS_MIGRATION_NAME
 
 SCHEMA_MIGRATION_RECORDS = [
     {
@@ -176,6 +178,11 @@ SCHEMA_MIGRATION_RECORDS = [
     {
         "migration_id": SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_ID,
         "name": SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_NAME,
+        "checksum": None,
+    },
+    {
+        "migration_id": SCHEMA_DESIGN_GENERIC_CFD_SETUPS_MIGRATION_ID,
+        "name": SCHEMA_DESIGN_GENERIC_CFD_SETUPS_MIGRATION_NAME,
         "checksum": None,
     },
 ]
@@ -302,6 +309,29 @@ SCHEMA_STATEMENTS = [
         setup_digest TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         updated_by TEXT NOT NULL,
+        FOREIGN KEY (component_id) REFERENCES design_components(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS design_component_generic_cfd_setups (
+        component_id TEXT PRIMARY KEY,
+        mesh_run_id TEXT NOT NULL,
+        settings_json TEXT NOT NULL,
+        setup_digest TEXT NOT NULL,
+        candidate_digest TEXT NOT NULL,
+        mesh_setup_digest TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
+        FOREIGN KEY (component_id) REFERENCES design_components(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS design_component_generic_cfd_undo (
+        undo_token TEXT PRIMARY KEY,
+        component_id TEXT NOT NULL,
+        previous_row_json TEXT,
+        created_at TEXT NOT NULL,
+        consumed_at TEXT,
         FOREIGN KEY (component_id) REFERENCES design_components(id)
     )
     """,
@@ -918,4 +948,6 @@ SCHEMA_INDEX_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_design_questions_workspace ON design_questions(workspace_id)",
     "CREATE INDEX IF NOT EXISTS idx_design_kpi_preferences_project_revision ON design_kpi_preferences(project_id, revision DESC)",
     "CREATE INDEX IF NOT EXISTS idx_case_verdicts_workspace ON case_verdicts(workspace_id)",
+    "CREATE INDEX IF NOT EXISTS idx_design_component_generic_cfd_undo_component "
+    "ON design_component_generic_cfd_undo(component_id, consumed_at)",
 ]
