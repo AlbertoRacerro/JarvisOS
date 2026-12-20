@@ -57,6 +57,7 @@ from relay_continuity_common import (  # noqa: E402
     now_utc,
     parse_ts,
     relay_argon,
+    relay_connectors,
     relay_jobs,
     worker_routing,
 )
@@ -2081,6 +2082,18 @@ class Supervisor:
         pending = {"nonce": nonce, "agent": agent, "parent": parent, "started_at": iso(now),
                    "pid": None, "pid_start": None, "fingerprint": self.host.fingerprint(), "attempt": self.attempts,
                    "coordinator_profile": self.mission.get("coordinator_profile", "standard") if self.mission else "standard"}
+        # Spec 487: the connectors this launch is given, read from the same variables the CLI shims apply.
+        # Native agents do not launch through those shims: a selection is recorded as not applied, never as active.
+        connectors = relay_connectors.from_env(getattr(self.host.relay, "env", None))
+        missing = list(connectors["missing"])
+        if agent in NATIVE_AGENTS:
+            missing += [{"name": name, "reason": f"{agent} does not launch through the mission shims"}
+                        for name in sorted(connectors["active"])]
+            pending["connectors"] = []
+        else:
+            pending["connectors"] = sorted(connectors["active"])
+        if missing:
+            pending["connectors_missing"] = missing
         if (rec := self.state.get("mission")) is not None and self.mission is not None:
             # Every launch until the task completes (recoveries and failovers included) serves that task.
             pending["task"] = rec["next"]
@@ -2271,7 +2284,10 @@ class Supervisor:
                             "outcome": report.outcome, "harness_cause": report.harness_cause,
                             "agent": report.agent, "reaped": report.reaped,
                             "effects": [c.label for c in report.effects], "in_flight": [c.label for c in report.in_flight],
-                            "usage": report.usage, "coordinator_tokens": coord_tokens})
+                            "usage": report.usage, "coordinator_tokens": coord_tokens,
+                            "connectors": pending.get("connectors", []),
+                            **({"connectors_missing": pending["connectors_missing"]}
+                               if pending.get("connectors_missing") else {})})
         # Keep the launched intent durable until mission progress is saved. If this process dies while
         # checking a successful task, restart adopts the turn instead of launching that task again.
         if (held := self._advance(pending, report, session_id)) is not None:

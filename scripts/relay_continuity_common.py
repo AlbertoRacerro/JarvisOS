@@ -25,6 +25,7 @@ def load_sibling(name: str, filename: str) -> Any:
 devctx = load_sibling("devctx", "devctx.py")
 host_ops = load_sibling("host_ops", "host_ops.py")
 relay_jobs = load_sibling("relay_jobs", "relay_jobs.py")
+relay_connectors = load_sibling("relay_connectors", "relay_connectors.py")
 relay_argon = load_sibling("relay_argon", "relay_argon.py")
 worker_routing = load_sibling("worker_routing", "worker_routing.py")
 
