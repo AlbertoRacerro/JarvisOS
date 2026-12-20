@@ -1,6 +1,6 @@
 # 490 — Slack digest that says what the work is for; a pager only for what needs the maintainer
 
-Status: ready
+Status: in_review
 Depends on: none
 Per il maintainer: avvisi su Slack solo quando devi fare o decidere qualcosa, e un riepilogo ogni due ore che dice a
 cosa serve il lavoro.
@@ -90,14 +90,15 @@ In scope:
 
 2. **Purpose sentence.** Each spec file carries a header line `Per il maintainer: <frase>` (one sentence, Italian,
    at most 160 characters). `scripts/check_spec_status.py` fails a spec whose registry row is open (`planned`,
-   `ready`, `in_progress`, `in_review`, `blocked`; `merged` and `cancelled` are exempt) without that line, or whose
+   `ready`, `in_progress`, `in_review`, `blocked`; `merged` and `cancelled` are exempt) and links a spec file
+   without that line (an open row with no spec file has nowhere to carry it and is skipped; the digest falls back), or whose
    sentence contains `#<digits>`, `Spec <digits>`, a hex run of 7+ characters or a path/file name. The gate stays
    stdlib-only and self-contained: it copies these small regexes and imports nothing from the relay scripts. This
-   spec backfills the line on every open spec (about 38). The format rule is not a quality check: the second-session
+   spec backfills the line on every open spec that has a file (nine at implementation time). The format rule is not a quality check: the second-session
    reviewer reads every backfilled sentence. Queue items without a spec need nothing new: a maintainer-queued task is
    already shown in his own wording (`_task_label`, unchanged) and the roadmap cycle label is already silent.
 3. **Digest content.**
-   - **Fatto.** `merges_since` returns `(pr, branch, title)` (branch from `Merge pull request #N from owner/<branch>`);
+   - **Fatto.** `merges_since` returns `(pr, branch, title, sha)` (the SHA for the changed-files lookup; branch from `Merge pull request #N from owner/<branch>`);
      callers `relay_continuity.py` (two), `relay_observe.py` `main`, the `observe_step` `merges` type, `digest_text`'s
      signature and `test_merges_since_reads_merge_commits` change with it. The spec id is read from the branch by
      `^[a-z]+/(\d{3}[a-z]?)-` (the registry's id form, so lettered specs map too; any
@@ -154,6 +155,9 @@ Out of scope (binding non-goals):
 - The allowlist is closed: an unclassified event fails a test, not production.
 - The digest never fails because a spec file, a line or a git call is missing or times out; it falls back.
 - Fixed templates and existing secret checks still guard every outgoing text.
+- Each announcement is also journaled as an `"event": "notify"` record in the supervisor's attempt journal (rendered
+  fields only, after the post), so the digest and tests can read what was announced; it is an audit line, not a new
+  event store, and existing journal readers filter it out by event name.
 
 ## Acceptance criteria
 

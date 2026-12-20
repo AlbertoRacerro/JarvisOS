@@ -3,6 +3,8 @@
 Status: planned (draft for maintainer review)
 Depends on: 259 (Hermes v0.23.0), 260 (named roles)
 
+Per il maintainer: vedere nella chat gli assistenti secondari al lavoro: chi sono, cosa fanno e quando finiscono.
+
 ## Goal
 
 When Hermes runs a sub-agent under a role, the Jarvis chat shows it live: the role name, a small mascot in the Bubu
