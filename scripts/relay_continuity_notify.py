@@ -99,6 +99,23 @@ EVENTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "provider_model_invalid": ("Modello non riconosciuto per l'assistente; JarvisOS cambia assistente.", ("agent",)),
 }
 
+# Spec 490: Slack posts on its own only when the maintainer must do or decide something. Every other event reaches
+# him through the digest; holds with an active mission and roadmap pauses are paged once by the observer's incidents.
+PAGER_EVENTS = frozenset({"hold", "circuit_open", "release_withheld", "provider_auth_expired",
+                          "provider_model_invalid", "repl_claude_dont_ask", "supervisor_stopped", "test"})
+# Written out, not derived: a new event must be classified here or the pager test fails.
+QUIET_EVENTS = frozenset({"all_exhausted", "effects_parked", "master_advanced", "mission_completed", "mission_held",
+                          "mission_waiting", "provider_exhausted", "provider_switched", "repl_turn_failed",
+                          "roadmap_paused", "supervisor_started", "task_completed", "turn_completed", "turn_failed"})
+
+
+def pages(event: str, fields: dict[str, Any]) -> bool:
+    """Whether an event is posted at once; `supervisor_stopped` only when the supervisor ended on an error."""
+    if event == "supervisor_stopped":
+        return fields.get("reason") == "error"
+    return event in PAGER_EVENTS
+
+
 AUTH_INSTRUCTIONS: dict[str, str] = {
     "claude": "claude (senza CLAUDE_CONFIG_DIR), poi /login",
     "codex": "codex login",
@@ -259,7 +276,7 @@ def poll_slack_questions(obs: dict[str, Any], config: dict[str, str], root: Path
             if posted is None or re.fullmatch(r"\d+\.\d+", ts) is None or Decimal(ts) <= Decimal(posted):
                 return True
         else:
-            reply = ("Rispondi nel thread della domanda." if questions else "Non ci sono domande aperte.")
+            reply = ("Rispondi nel thread della domanda." if questions else "Non ci sono domande aperte. Per parlarne, scrivi al coordinatore dall'app Claude.")
             return post(config, reply, thread_ts=ts, api=api) is not None
         result = observe.record_answer(root, repo, qid, answer, source="Slack", author="maintainer (slack)")
         if result["state"] != "ok":
@@ -351,7 +368,7 @@ class Notifier:
         self.dedupe = dedupe
 
     def send(self, event: str, now: datetime, *, dedupe_key: str | None = None, **fields: Any) -> bool:
-        if self.sender is None:
+        if self.sender is None or not pages(event, fields):
             return False
         notify = self.state["notify"]
         text = render(event, fields)

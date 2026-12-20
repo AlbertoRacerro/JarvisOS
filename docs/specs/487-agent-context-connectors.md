@@ -3,6 +3,8 @@
 Status: in_review
 Depends on: none
 
+Per il maintainer: misurare se strumenti di contesto aggiuntivi fanno risparmiare lavoro agli assistenti senza peggiorarne la qualità.
+
 ## Goal
 
 Each coordinator or worker turn records which optional context connectors it ran with. One report compares turns

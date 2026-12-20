@@ -2,6 +2,8 @@
 
 State: **planned** (live state in [`STATUS.md`](STATUS.md)). Work item `JARVIS-LOCAL-DICTATION-1`. This is a definition under maintainer issue #930. **Implementation is not authorized yet.** The maintainer scheduled it after the approved supervisor and product queue. At readiness, recover the historical dictation prototype and adapt it to the current master and accepted contract. Acceptance and readiness must be made explicit in a later change before any implementation PR. The issue body is the source for the engine facts below; its host-side handoff lives outside Git and is not visible from the sandbox. Code references were re-checked on this branch (based on `origin/master`).
 
+Per il maintainer: dettare a voce un messaggio a Jarvis: l'audio è trascritto sul tuo computer e il testo resta modificabile prima dell'invio.
+
 ## Outcome
 
 A microphone button next to the existing composer in `frontend/src/components/ai/useJarvisSidecar.tsx` (the `jarvis-prompt` textarea inside the `jarvis-sidecar__composer` form):

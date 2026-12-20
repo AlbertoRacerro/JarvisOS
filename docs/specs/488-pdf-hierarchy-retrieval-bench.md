@@ -3,6 +3,8 @@
 Status: ready
 Depends on: none
 
+Per il maintainer: misurare quale metodo trova meglio il punto giusto dentro lunghi PDF tecnici, prima di adottarne uno nuovo.
+
 ## Goal
 
 The retrieval bench can be run on long technical PDFs (papers, solver manuals) and compare, on the same questions,

@@ -241,7 +241,13 @@ class Env:
         return sup.run(sid, task=task), sup
 
     def events(self) -> list[str]:
-        return [text.splitlines()[0] for text in self.sent]
+        """What the supervisor announced, paged or quiet (spec 490), from its journal; `sent` holds the Slack posts."""
+        announced = []
+        for line in self.store.journal_path.read_text(encoding="utf-8").splitlines() if self.store.journal_path.exists() else []:
+            record = json.loads(line)
+            if record.get("event") == "notify":
+                announced.append(rc.render(record["name"], record["fields"]).splitlines()[0])
+        return announced
 
 
 def reading(agent: str, used: float, resets_at: datetime, as_of: datetime) -> dict[str, Any]:
@@ -675,7 +681,7 @@ def test_choose_hydrogen_spend_down_exception(tmp_path: Path) -> None:
     assert "switched coordinator claude -> hydrogen (gemini_spend_down)" in decisions[0]
 
     # One provider_switched notification sent
-    assert any("cambiato assistente" in msg for msg in env.sent)
+    assert any("cambiato assistente" in msg for msg in env.events())
 
 
 def test_choose_hydrogen_spend_down_not_triggered_when_too_far_or_low_room(tmp_path: Path) -> None:
@@ -1693,6 +1699,66 @@ def test_permission_change_holds(tmp_path: Path) -> None:
     assert env.relay.launches == []
 
 
+def test_pager_posts_only_what_needs_the_maintainer() -> None:
+    notify = sys.modules["relay_continuity_notify"]
+    assert notify.PAGER_EVENTS | notify.QUIET_EVENTS == set(rc.EVENTS)
+    assert not notify.PAGER_EVENTS & notify.QUIET_EVENTS and notify.PAGER_EVENTS <= set(rc.EVENTS)
+    state = rc.default_state()
+    sent: list[str] = []
+    notifier = rc.Notifier(state, sender=lambda t: sent.append(t), log=lambda m: None)
+    for minute, (event, fields) in enumerate([
+            ("turn_completed", {"session": HEAD, "agent": "claude"}),
+            ("task_completed", {"mission": "m-20261104T120000Z-aabbcc", "task": "1/2", "agent": "claude",
+                                "session": HEAD}),
+            ("provider_switched", {"session": HEAD, "from_agent": "claude", "agent": "codex", "outcome": "quota"}),
+            ("supervisor_started", {"session": HEAD, "agent": "claude"}),
+            ("master_advanced", {"sha": "abcdef1", "pr": "830"}),
+            ("mission_held", {"owner": "control-plane", "mission": "m-20261104T120000Z-aabbcc", "task": "1/2",
+                              "agent": "claude", "session": HEAD, "reason": "effects_uncertain"})]):
+        assert rc.render(event, fields) is not None, event
+        assert notifier.send(event, T0 + timedelta(minutes=minute), **fields) is False
+    assert sent == [] and state["notify"]["retry"] is None
+    for reason in ("idle", "waiting", "held", "stop_requested", "signal"):
+        notifier.send("supervisor_stopped", T0, session=HEAD, reason=reason, phase="stopped")
+    assert sent == []
+    assert notifier.send("supervisor_stopped", T0, session=HEAD, reason="error", phase="stopped")
+    assert notifier.send("provider_auth_expired", T0, agent="claude")
+    assert len(sent) == 2
+
+
+def test_a_journal_failure_never_blocks_a_page(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    sup = env.supervisor()
+
+    def full_disk(_record: dict[str, Any]) -> None:
+        raise OSError("no space left on device")
+    sup.store.journal = full_disk  # type: ignore[method-assign]
+    sup.notify("provider_auth_expired", agent="claude")
+    assert len(env.sent) == 1 and env.sent[0].startswith("Autenticazione scaduta per claude")
+    assert any("notify: journal error OSError" in line for line in env.logs)
+
+
+def test_a_hold_is_paged_by_the_supervisor_only_without_an_active_mission(tmp_path: Path) -> None:
+    hold_text = rc.EVENTS["hold"][0]
+    env = Env(tmp_path, [("codex", CODEX_SUCCESS)])
+    env.head(SUCCESS)
+    assert env.run()[0] == "idle"
+    env.perm["v"] = "perm-widened"
+    env.head(QUOTA, sid="20261018-090000-eeeeee")
+    assert env.run("20261018-090000-eeeeee")[0] == "held"
+    assert [t for t in env.sent if t.startswith(hold_text)]  # no mission: the observer reports no held state
+
+    env = Env(tmp_path / "mission")
+    mission = mission_def("first task")
+    start_mission(env, mission)
+    env.store.journal({"event": "launch", "nonce": "rc-20261018T075900Z-feedface"})
+    result, _ = run_mission(env, mission)
+    assert result == "held"
+    # With a mission the observer's held incident is the single page; both announcements stay in the journal.
+    assert env.sent == []
+    assert hold_text in env.events() and rc.EVENTS["mission_held"][0] in env.events()
+
+
 def test_permission_digest_ignores_model_but_not_authority(tmp_path: Path) -> None:
     path = tmp_path / "permissions.toml"
     base = '[claude.allow]\npatterns = []\n\n[claude.backend]\nmode = "default"\nmodel = "opus"\n'
@@ -1828,6 +1894,7 @@ def test_webhook_failure_never_interrupts_supervision(tmp_path: Path, failure: s
     env.head(QUOTA)
     result, sup = env.run()
     assert result == "idle" and len(env.relay.launches) == 1
+    sup.notify("test")  # the run itself announces only quiet events (spec 490); a paged one meets the failing sender
     assert sup.state["notify"]["failures"] >= 1
     assert SECRET_URL not in env.store.state_path.read_text()
     assert all(SECRET_URL not in line for line in env.logs)
@@ -1838,12 +1905,12 @@ def test_notifications_are_deduplicated_and_rate_limited() -> None:
     sent: list[str] = []
     notifier = rc.Notifier(state, sender=lambda t: sent.append(t), log=lambda m: None, max_per_hour=3)
     for _ in range(3):
-        notifier.send("turn_completed", T0, session=HEAD, agent="claude")
+        notifier.send("test", T0)
     assert len(sent) == 1
     for i in range(5):
-        notifier.send("master_advanced", T0 + timedelta(minutes=i), sha=f"{i:07d}abc")
+        notifier.send("hold", T0 + timedelta(minutes=i), session=HEAD, reason="effects_uncertain", attempt=str(i))
     assert len(sent) == 3 and state["notify"]["dropped"] >= 3
-    notifier.send("master_advanced", T0 + timedelta(hours=2), sha="fffffff")
+    notifier.send("hold", T0 + timedelta(hours=2), session=HEAD, reason="effects_uncertain", attempt="9")
     assert len(sent) == 4
 
 
@@ -1851,7 +1918,7 @@ def test_failed_delivery_is_retried_at_most_once() -> None:
     state = rc.default_state()
     calls: list[str] = []
     notifier = rc.Notifier(state, sender=lambda t: calls.append(t) or "http_500", log=lambda m: None)
-    notifier.send("turn_completed", T0, session=HEAD, agent="claude")
+    notifier.send("test", T0)
     assert state["notify"]["retry"] is not None
     notifier.retry_pending(T0 + timedelta(minutes=5))
     notifier.retry_pending(T0 + timedelta(minutes=10))
@@ -1919,8 +1986,8 @@ def test_every_supervisor_message_is_template_only(tmp_path: Path) -> None:
     env = Env(tmp_path, [("codex", CODEX_SUCCESS)])
     env.head([tool_use("p", "Bash", command="git push https://user:pw@host/repo"), tool_result("p"), *QUOTA])
     env.run()
-    assert env.sent
-    for text in env.sent:
+    assert env.events()
+    for text in env.sent + env.events():
         assert "git push" not in text and "pw@" not in text and "/home" not in text
         assert text in {title for title, _ in rc.EVENTS.values()}
 
@@ -1953,14 +2020,20 @@ def test_watch_notifies_repl_failures_once_and_master_merges(tmp_path: Path) -> 
     state = rc.default_state()
     sent: list[str] = []
     notifier = rc.Notifier(state, sender=lambda t: sent.append(t), log=lambda m: None)
+    announced: list[str] = []
+    real_send = notifier.send
+
+    def recording_send(event: str, *args: Any, **kwargs: Any) -> bool:
+        announced.append(event)
+        return real_send(event, *args, **kwargs)
+    notifier.send = recording_send  # type: ignore[method-assign]
     now = datetime.now(UTC)
     master = iter([("a" * 40, None), ("b" * 40, "830")])
     rc.watch_once(state, notifier, repo, now, supervised={"20261018-075000-cdcdcd"}, master=lambda: next(master))
     rc.watch_once(state, notifier, repo, now, supervised=set(), master=lambda: next(master))
-    failed = [t for t in sent if "Un tentativo interattivo non è riuscito" in t]
-    assert len(failed) == 1 and HEAD not in failed[0]
-    merged = [t for t in sent if "Una modifica è stata integrata" in t]
-    assert len(merged) == 1 and "830" not in merged[0]
+    assert announced.count("repl_turn_failed") == 1 and announced.count("master_advanced") == 1
+    # Both are quiet (spec 490): the failure is seen in the chat, the merge in the digest.
+    assert sent == []
 
 
 def test_watch_alerts_when_claude_repl_effective_mode_is_dont_ask(tmp_path: Path) -> None:
@@ -2203,8 +2276,8 @@ def test_retried_delivery_counts_against_the_hourly_limit() -> None:
     calls: list[str] = []
     outcomes = iter(["http_500", None, None])
     notifier = rc.Notifier(state, sender=lambda t: calls.append(t) or next(outcomes), log=lambda m: None, max_per_hour=1)
-    notifier.send("turn_completed", T0, session=HEAD, agent="claude")  # fails, queued for one retry
-    notifier.send("master_advanced", T0 + timedelta(minutes=1), sha="abcdef1")  # fills the hour
+    notifier.send("test", T0)  # fails, queued for one retry
+    notifier.send("hold", T0 + timedelta(minutes=1), session=HEAD, reason="effects_uncertain", attempt="1")  # fills the hour
     notifier.retry_pending(T0 + timedelta(minutes=2))
     assert len(calls) == 2 and state["notify"]["dropped"] >= 1
 
@@ -4673,12 +4746,12 @@ def test_interrupted_commit_push_and_comment_park_once_and_continue(tmp_path: Pa
     label = rc.classify_command(command)[1]
     assert rc.PARKED_TEXT in task and label in task
     assert sum(1 for kind, text in env.ledger if kind == "finding" and "parked interrupted external operation(s)" in text) == 1
-    assert sum(1 for text in env.sent if "ha messo da parte un'operazione non verificabile" in text) == 1
+    assert sum(1 for text in env.events() if "ha messo da parte un'operazione non verificabile" in text) == 1
     env.relay.script = [("codex", CODEX_SUCCESS)]
     result2, sup2 = env.run()
     assert result2 == "idle" and sup2.state["hold"] is None
     assert sum(1 for kind, text in env.ledger if kind == "finding" and "parked interrupted external operation(s)" in text) == 1
-    assert sum(1 for text in env.sent if "ha messo da parte un'operazione non verificabile" in text) == 1
+    assert sum(1 for text in env.events() if "ha messo da parte un'operazione non verificabile" in text) == 1
 
 
 def test_a_successful_turn_with_an_unresolved_external_operation_continues(tmp_path: Path) -> None:
@@ -4700,7 +4773,7 @@ def test_turn_failed_is_sent_only_from_the_second_consecutive_failure(tmp_path: 
 
     def record_start(agent: str, parent: str, task: str, turns: int) -> FakeProc:
         failed_counts_at_start.append(
-            sum(1 for t in env.sent if t.startswith("Alcuni tentativi di lavoro di seguito non sono riusciti"))
+            sum(1 for t in env.events() if t.startswith("Alcuni tentativi di lavoro di seguito non sono riusciti"))
         )
         return real_start(agent, parent, task, turns)
 

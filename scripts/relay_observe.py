@@ -23,7 +23,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _RC_PATH = Path(__file__).resolve().parent / "relay_continuity.py"
@@ -490,8 +490,8 @@ def _local(ts: str | None) -> str:
         return when.strftime("%d/%m %H:%M UTC")
 
 
-def digest_text(snap: dict[str, Any], *, since: str | None, merges: list[tuple[str, str]],
-                delivery_failures: int = 0) -> str:
+def digest_text(snap: dict[str, Any], *, since: str | None, merges: list[str],
+                delivery_failures: int = 0, doing: list[str] | None = None) -> str:
     """Plain Italian progress, delivery, next action and intervention need."""
     lines = [f"*JarvisOS — aggiornamento delle {_local(snap['at'])}*"]
     mission = snap.get("mission") or {}
@@ -511,6 +511,8 @@ def digest_text(snap: dict[str, Any], *, since: str | None, merges: list[tuple[s
                else fallback)
     if current is update:
         current = re.sub(r"^\s*\**\s*Sto facendo:\s*\**\s*", "", current, flags=re.IGNORECASE).strip() or fallback
+    if doing:  # the purpose of the specs being worked on (spec 490); the notes above stay the fallback
+        current = "; ".join(line.rstrip(". ") for line in doing)
     lines.append(f"*Sto facendo:* {current}" + (f" ({state_word})" if state_word else ""))
     done = [d for d in snap.get("delivered") or [] if not since or (d.get("at") or "") > since]
     lines.append("*Fatto:*")
@@ -521,12 +523,8 @@ def digest_text(snap: dict[str, Any], *, since: str | None, merges: list[tuple[s
     labels = [label or "lavoro completato" for label in labels]
     for label in list(dict.fromkeys(labels))[-4:]:
         lines.append(f"  • {label}")
-    for pr, title in merges[-5:]:
-        subject = re.sub(r"(?:\s*(?:\(Spec \d+\)|\(#\d+\)|#\d+))+\s*$", "", title, flags=re.IGNORECASE)
-        subject = re.sub(r"^[a-z][\w-]*(?:\([^)]*\))?:\s*", "", subject, flags=re.IGNORECASE).strip()
-        subject = re.sub(r"\s+", " ", _ISSUE_REF_RE.sub("", subject)).strip()
-        subject = subject[:1].upper() + subject[1:] if subject and not machine_marker(subject) else "Modifica completata"
-        lines.append(f"  • <{REPO_URL}/pull/{pr}|{subject}>")
+    for line in merges:  # already plain Italian (`done_lines`)
+        lines.append(f"  • {line[:1].upper() + line[1:]}")
     if lines[-1] == "*Fatto:*":
         lines.append("  • nessuna novità")
     next_step = snap.get("update_next")
@@ -551,18 +549,137 @@ def alert_text(description: str, snap: dict[str, Any]) -> str:
     return f":red_circle: *JarvisOS — serve il tuo intervento* ({_local(snap['at'])})\n{description}{end}"
 
 
-def merges_since(repo: Path, since: str | None, run: Callable[..., tuple[int, str]] = devctx.run) -> list[tuple[str, str]]:
-    """PRs merged to origin/master since `since`, from the local remote-tracking ref (the watcher fetches it)."""
+class Merge(NamedTuple):
+    pr: str
+    branch: str
+    title: str
+    sha: str
+
+
+# Spec 490: "Fatto" says what each merged piece of work is for, from the purpose sentence its spec carries.
+SUPERVISOR_PATH_RE = re.compile(r"^(?:scripts/(?:relay_[^/]*|devctx\.py|worker_routing\.py)"
+                                r"|backend/tests/test_(?:relay_|devctx|worker_routing)[^/]*)$")
+_BRANCH_SPEC_RE = re.compile(r"^[a-z]+/(\d{3}[a-z]?)-")
+_SPEC_TOKEN_RE = re.compile(r"(?i)\bspec\s*\d")
+MAX_MERGES = 20
+DIGEST_ACTIVE_STATES = ("running", "checkpointed", "queued", "waiting")
+SUPERVISOR_LINE_MAX = 300
+
+
+def merges_since(repo: Path, since: str | None, run: Callable[..., tuple[int, str]] = devctx.run) -> list[Merge]:
+    """PRs merged to origin/master since `since`, from the local remote-tracking ref (the watcher fetches it). Only
+    first-parent merge commits are read: this repository merges with merge commits, and a squash-merged PR would be
+    missing here."""
     if not since:
         return []
-    code, out = run(["git", "log", "--first-parent", f"--since={since}", "--format=%s%x1f%b%x1e", "origin/master"],
-                    cwd=repo, timeout=30)
+    code, out = run(["git", "log", "--first-parent", f"--since={since}", "--format=%H%x1f%s%x1f%b%x1e",
+                     "origin/master"], cwd=repo, timeout=30)
     found = []
     for record in out.split("\x1e") if code == 0 else []:
-        subject, _, body = record.strip().partition("\x1f")
-        if m := re.match(r"Merge pull request #(\d+)", subject):
-            found.append((m.group(1), clean(body.strip().split("\n", 1)[0], 120) or ""))
+        sha, _, rest = record.strip().partition("\x1f")
+        subject, _, body = rest.partition("\x1f")
+        if m := re.match(r"Merge pull request #(\d+) from [^/\s]+/(\S+)", subject):
+            found.append(Merge(m.group(1), m.group(2), clean(body.strip().split("\n", 1)[0], 120) or "", sha))
     return list(reversed(found))
+
+
+def spec_purpose(repo: Path, spec: str, run: Callable[..., tuple[int, str]] = devctx.run,
+                 cache: dict[str, Any] | None = None) -> tuple[str | None, str | None]:
+    """(purpose sentence, registry state) of a spec on origin/master; None for what cannot be read or is unsafe."""
+    cache = {} if cache is None else cache
+    if "status" not in cache:
+        code, out = run(["git", "show", "origin/master:docs/specs/STATUS.md"], cwd=repo, timeout=10)
+        cache["status"] = out if code == 0 else ""
+    row = re.search(rf"^\|\s*{re.escape(spec)}\s*\|\s*([a-z_]+)\s*\|.*?\]\(([\w.-]+\.md)\)", cache["status"], re.M)
+    if row:
+        state, name = row.group(1), row.group(2)
+    else:  # a merged spec's row is pruned at reconciliation; its file stays
+        if "spec_files" not in cache:
+            code, out = run(["git", "ls-tree", "--name-only", "origin/master", "docs/specs/"], cwd=repo, timeout=10)
+            cache["spec_files"] = [Path(line).name for line in out.splitlines()] if code == 0 else []
+        name = next((f for f in cache["spec_files"] if f.startswith(f"{spec}-") and f.endswith(".md")), None)
+        if name is None:
+            return None, None
+        state = None
+    if name not in cache:
+        code, out = run(["git", "show", f"origin/master:docs/specs/{name}"], cwd=repo, timeout=10)
+        paragraph = re.search(r"^Per il maintainer:[ \t]*(.+?)(?:\n[ \t]*\n|\Z)", out, re.M | re.S) if code == 0 else None
+        sentence = clean(paragraph.group(1), 200) if paragraph else None
+        unsafe = sentence is None or machine_marker(sentence) or _ISSUE_REF_RE.search(sentence) \
+            or _SPEC_TOKEN_RE.search(sentence)
+        cache[name] = None if unsafe else sentence
+    return cache[name], state
+
+
+_CLAIM_SPEC_RE = re.compile(r"(?i)^\s*(?:spec\s*)?(\d{3}[a-z]?)\b")
+OPEN_STATES = ("planned", "ready", "in_progress", "in_review", "blocked")
+
+
+def doing_lines(repo: Path, now: datetime, run: Callable[..., tuple[int, str]] = devctx.run,
+                entries: list[dict[str, Any]] | None = None) -> list[str]:
+    """"Sto facendo": the purpose sentences of the open specs named by current ledger claims (devctx's rule: TTL not
+    passed, holder pid alive, not superseded), newest claim first, at most three."""
+    cache: dict[str, Any] = {}
+    found: list[str] = []
+    seen: set[str] = set()
+    ledger = _ledger(repo) if entries is None else entries
+    superseded = {ref for item in ledger for ref in item.get("supersedes") or []}  # as devctx recover
+    for entry in reversed(ledger):
+        if entry.get("kind") != "claim" or entry.get("id") in superseded or len(found) >= 3:
+            continue
+        claim = entry.get("claim") or {}
+        expires = rc.parse_ts(claim.get("expires") or entry.get("ts"))
+        pid = claim.get("pid")
+        if expires is None or now > expires or (pid is not None and (
+                claim.get("pid_start") is None or devctx.pid_start(pid) != claim.get("pid_start"))):
+            continue
+        m = _CLAIM_SPEC_RE.match(str((entry.get("refs") or {}).get("spec") or ""))
+        if not m or m.group(1).lower() in seen:
+            continue
+        seen.add(m.group(1).lower())
+        sentence, state = spec_purpose(repo, m.group(1).lower(), run, cache)
+        if sentence and state in OPEN_STATES:
+            found.append(sentence)
+    return found
+
+
+def done_lines(repo: Path, since: str | None, run: Callable[..., tuple[int, str]] = devctx.run) -> list[str]:
+    """Plain-Italian "Fatto" lines for the PRs merged since `since`: no number, SHA, id, file name or PR title."""
+    merges = merges_since(repo, since, run)
+    extra, merges = max(0, len(merges) - MAX_MERGES), merges[-MAX_MERGES:]
+    cache: dict[str, Any] = {}
+    lines: list[str] = []
+    supervisor: list[str] = []
+    fixes = 0
+    for merge in merges:
+        code, out = run(["git", "diff", "--name-only", f"{merge.sha}^1", merge.sha], cwd=repo, timeout=10)
+        files = [line.strip() for line in out.splitlines() if line.strip()] if code == 0 else []
+        if files == ["docs/specs/STATUS.md"]:
+            continue  # registry bookkeeping
+        spec = m.group(1) if (m := _BRANCH_SPEC_RE.match(merge.branch)) else None
+        sentence = spec_purpose(repo, spec, run, cache)[0] if spec else None
+        if sentence is None:
+            fixes += 1
+        elif files and all(SUPERVISOR_PATH_RE.match(f) for f in files):
+            supervisor.append(sentence)
+        else:
+            lines.append(f"piano pronto: {sentence}" if merge.branch.startswith("spec/") else sentence)
+    lines = list(dict.fromkeys(lines))
+    if supervisor:
+        kept: list[str] = []
+        for sentence in dict.fromkeys(supervisor):
+            if len("Supervisore: " + "; ".join([*kept, sentence])) > SUPERVISOR_LINE_MAX:
+                while kept and len("Supervisore: " + "; ".join([*kept, "e altro"])) > SUPERVISOR_LINE_MAX:
+                    kept.pop()
+                kept.append("e altro")
+                break
+            kept.append(sentence)
+        lines.append("Supervisore: " + "; ".join(kept))
+    if fixes:
+        lines.append("una correzione" if fixes == 1 else f"{fixes} correzioni")
+    if extra:
+        lines.append(f"e altre {extra} modifiche")
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -570,8 +687,9 @@ def merges_since(repo: Path, since: str | None, run: Callable[..., tuple[int, st
 
 
 def observe_step(obs: dict[str, Any], snap: dict[str, Any], now: datetime, *, send: Callable[[str, str], bool],
-                 digest_every: timedelta, merges: Callable[[str | None], list[tuple[str, str]]],
-                 failures: int = 0, question_send: Callable[[str, str], str | None] | None = None) -> None:
+                 digest_every: timedelta, merges: Callable[[str | None], list[str]],
+                 failures: int = 0, question_send: Callable[[str, str], str | None] | None = None,
+                 doing: Callable[[], list[str]] | None = None) -> None:
     """Send alerts for incidents that appeared since the last step, and the digest when due. `obs` is the
     watcher's durable record (`active` incidents, `last_digest`, `failures_reported`); an incident is announced
     once until it clears, also across watcher restarts. `send(kind, text)` must never raise."""
@@ -602,14 +720,27 @@ def observe_step(obs: dict[str, Any], snap: dict[str, Any], now: datetime, *, se
     for key in [k for k in onsets if k not in current]:
         del onsets[key]
     last = rc.parse_ts(obs.get("last_digest"))
-    if last is None or now - last >= digest_every:
+    checked = rc.parse_ts(obs.get("digest_checked_at"))
+    reference = max((t for t in (last, checked) if t is not None), default=None)
+    if reference is None or now - reference >= digest_every:
         failed = max(0, failures - int(obs.get("failures_reported") or 0))
-        since = obs.get("last_digest") or rc.iso(now - digest_every)  # a first digest covers one interval
-        text = digest_text(snap, since=since, merges=merges(since),
-                           delivery_failures=failed)
-        if send(f"digest|{rc.iso(now)}", text):
-            obs["last_digest"] = rc.iso(now)
-            obs["failures_reported"] = failures
+        since = obs.get("last_digest") or obs.get("digest_checked_at") or rc.iso(now - digest_every)  # a first digest covers one interval
+        done = merges(since)
+        delivered = [d for d in snap.get("delivered") or [] if (d.get("at") or "") > since]
+        asks = set(current) | {f"question|{q['id']}" for q in snap.get("open_questions") or []}
+        new_asks = asks - set(obs.get("digest_asks") or [])
+        # Spec 490: sent only while work is under way or when something changed; an ask already reported in an
+        # earlier digest does not trigger another. A quiet interval keeps `last_digest`, so nothing is lost.
+        if snap["state"] in DIGEST_ACTIVE_STATES or done or delivered or new_asks or failed:
+            text = digest_text(snap, since=since, merges=done, delivery_failures=failed,
+                               doing=doing() if doing is not None else None)
+            if send(f"digest|{rc.iso(now)}", text):
+                obs["last_digest"] = rc.iso(now)
+                obs["failures_reported"] = failures
+                obs["digest_asks"] = sorted(asks)
+                obs.pop("digest_checked_at", None)
+        else:
+            obs["digest_checked_at"] = rc.iso(now)
 
 
 # ---------------------------------------------------------------------------
@@ -1005,7 +1136,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({**snap, "incidents": incidents(snap, now)}, indent=1, ensure_ascii=False))
     elif args.action == "digest":
         since = rc.iso(now - timedelta(hours=2))
-        print(digest_text(snapshot(root, repo, now), since=since, merges=merges_since(repo, since)))
+        print(digest_text(snapshot(root, repo, now), since=since, merges=done_lines(repo, since),
+                          doing=doing_lines(repo, now)))
     else:
         try:
             follow(root, repo, write=lambda line: print(line, flush=True), poll=args.poll, replay=not args.no_replay)
