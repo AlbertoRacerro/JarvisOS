@@ -1610,8 +1610,10 @@ def review_intake(control: Path, directive_id: str, data: Any, *, now: datetime 
         raise TypeError("review must be an object")
     directive_id = _reject_secret(directive_id.strip(), "directive_id")
     _reject_secret(json.dumps(data, ensure_ascii=False), "review")
-    model = _reject_secret(str(data.get("reviewer_model", "")).strip(), "reviewer_model")
-    family = _reject_secret(str(data.get("reviewer_family", "")).strip(), "reviewer_family")
+    if not all(isinstance(data.get(key), str) for key in ("reviewer_model", "reviewer_family")):
+        raise ValueError("reviewer_model and reviewer_family must be strings")
+    model = _reject_secret(data["reviewer_model"].strip(), "reviewer_model")
+    family = _reject_secret(data["reviewer_family"].strip(), "reviewer_family")
     verdict = data.get("verdict")
     disagreements = data.get("disagreements", [])
     if not model or not family or verdict not in ("agree", "disagree") or not isinstance(disagreements, list):
@@ -1637,8 +1639,10 @@ def review_intake(control: Path, directive_id: str, data: Any, *, now: datetime 
                 raise ValueError(f"unknown intake point {point!r}")
             if item.get("original_link") != original:
                 raise ValueError(f"incorrect original link for {point!r}")
-            reason = _reject_secret(str(item.get("reason", "")).strip(), "reason")
-            text = _reject_secret(str(item.get("text", "")).strip(), "text")
+            if not isinstance(item.get("reason"), str) or not isinstance(item.get("text"), str):
+                raise ValueError("disagreement reason and text must be strings")
+            reason = _reject_secret(item["reason"].strip(), "reason")
+            text = _reject_secret(item["text"].strip(), "text")
             if not reason:
                 raise ValueError("disagreement needs a reason")
             clean_item = {"point": point, "original_link": original, "reason": reason}
@@ -1676,6 +1680,8 @@ def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: dateti
 
     if not apply:
         return inspect(load_state(control)[0])
+    if not events_path(control).is_file():
+        return []
     found: list[dict[str, str]] = []
 
     def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1697,16 +1703,29 @@ def stale_tasks(control: Path, repo: Path, *, days: int = 28, now: datetime | No
     state, _ = load_state(control)
     active_specs = read_spec_statuses(repo)
     cutoff = (now or now_utc()).astimezone(UTC) - timedelta(days=days)
+
+    def touched_at(req: dict[str, Any]) -> datetime | None:
+        try:
+            touched = datetime.fromisoformat(req["touched_at"])
+        except (TypeError, ValueError):
+            return None
+        return touched.replace(tzinfo=UTC) if touched.tzinfo is None else touched.astimezone(UTC)
+
+    def active_task(req: dict[str, Any]) -> bool:
+        touched = touched_at(req)
+        return (touched is not None and touched >= cutoff) or any(
+            active_specs.get(s) in _ACTIVE_SPEC_STATUSES for s in req["specs"])
+
     active_lanes = {r["lane"] for r in state["requirements"].values()
                     if r["kind"] == "task" and r["status"] in ("open", "unverified")
-                    and r.get("lane") not in (None, DEFAULT_LANE)}
+                    and r.get("lane") not in (None, DEFAULT_LANE)
+                    and active_task(r)}
     out = []
     for req in state["requirements"].values():
         if req["kind"] != "task" or req["status"] not in ("open", "unverified"):
             continue
-        try:
-            touched = datetime.fromisoformat(req["touched_at"])
-        except ValueError:
+        touched = touched_at(req)
+        if touched is None:
             continue
         if touched >= cutoff:
             continue

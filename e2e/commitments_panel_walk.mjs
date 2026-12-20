@@ -45,7 +45,7 @@ const log = openSync(join(evidence, "backend.log"), "w");
 const server = spawn(python, ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", String(port)],
   { cwd: backend, env, stdio: ["ignore", log, log] });
 const summary = { spec: "494", head: spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim(),
-  passed: false, screenshots: [], console_errors: [], page_errors: [] };
+  passed: false, screenshots: [], console_errors: [], page_errors: [], commitments_responses: [] };
 let browser;
 try {
   for (let i = 0; ; i++) { assert(server.exitCode === null, "backend exited");
@@ -54,7 +54,18 @@ try {
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage(); page.setDefaultTimeout(30_000);
-  page.on("console", (m) => { if (m.type() === "error") summary.console_errors.push(m.text()); });
+  const offlineRefFailures = new Set();
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (url.pathname === "/api/coding/commitments") summary.commitments_responses.push(response.status());
+    if (url.pathname === "/api/coding/repository/ref" && response.status() === 503) offlineRefFailures.add(response.url());
+  });
+  page.on("console", (m) => {
+    if (m.type() !== "error") return;
+    const url = m.location().url;
+    if (offlineRefFailures.has(url) && m.text().includes("503")) return;
+    summary.console_errors.push(m.text());
+  });
   page.on("pageerror", (error) => summary.page_errors.push(String(error)));
   await page.goto(`${base}/`, { waitUntil: "networkidle" });
   const create = page.getByRole("button", { name: "Create workspace", exact: true });
@@ -71,6 +82,8 @@ try {
   assert(!/\bR-[\w-]+\b|\bL20\w+\b|#\d+|\/home\//.test(shown), "raw references are visible");
   const shot = join(evidence, "coding-commitments.png"); await panel.screenshot({ path: shot });
   summary.screenshots.push(shot.slice(evidence.length + 1));
+  assert(summary.commitments_responses.length > 0 && summary.commitments_responses.every((status) => status === 200),
+    "commitments API response failed");
   assert(!summary.console_errors.length && !summary.page_errors.length, "browser errors");
   summary.passed = true; await context.close();
 } catch (error) { summary.error = String(error); throw error; }
