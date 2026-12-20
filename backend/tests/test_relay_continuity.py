@@ -8252,11 +8252,13 @@ def test_last_launch_error_records_redacted_summary_and_clears_on_session_start(
         "fingerprint": "fp0",
         "attempt": 1,
     }
+    fake_sk = "sk-" + "secret99999999999999999999"
+    fake_aws = "AKIA" + "IOSFODNN7EXAMPLE"
     diagnostics = (
         "Traceback (most recent call last):\n"
         "  File 'permissions.py', line 271, in save\n"
         "OSError: [Errno 16] Device or resource busy: '/repo/.agent-relay/permissions.toml'\n"
-        "OPENAI_API_KEY=sk-secret99999999999999999999 Bearer bearer-tok-123 AKIAIOSFODNN7EXAMPLE\n"
+        f"OPENAI_API_KEY={fake_sk} Bearer bearer-tok-123 {fake_aws}\n"
     )
     assert sup._settle(pending_fail, session_id=None, diagnostics=diagnostics) == "held"
     lle = sup.state["last_launch_error"]
@@ -8266,7 +8268,7 @@ def test_last_launch_error_records_redacted_summary_and_clears_on_session_start(
     assert "\n" not in lle["message"] and "\r" not in lle["message"]
     assert len(lle["message"]) <= 220
     assert "Device or resource busy" in lle["message"]
-    for secret in ("sk-secret99999999999999999999", "bearer-tok-123", "AKIAIOSFODNN7EXAMPLE"):
+    for secret in (fake_sk, "bearer-tok-123", fake_aws):
         assert secret not in lle["message"]
     assert rc.devctx.find_secret(lle["message"]) is None
 

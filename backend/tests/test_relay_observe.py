@@ -855,12 +855,13 @@ def test_snapshot_exposes_scrubbed_launch_error(tmp_path: Path) -> None:
     root.mkdir()
     assert snap(root, repo)["launch_error"] is None
 
+    fake_sk = "sk-" + "secret12345678901234567890"
     mission(root, M1, [ROADMAP_TASK])
     store_state(
         root, M1, phase="held",
         hold={"reason": "attempt_unresolved", "at": rc.iso(T0), "attempt": 1, "turn": None},
         last_launch_error={
-            "message": "OSError: Device busy sk-secret12345678901234567890 OPENAI_API_KEY=leak999",
+            "message": f"OSError: Device busy {fake_sk} OPENAI_API_KEY=leak999",
             "attempt_id": "rc-1",
             "ts": rc.iso(T0),
         },
@@ -868,7 +869,7 @@ def test_snapshot_exposes_scrubbed_launch_error(tmp_path: Path) -> None:
     s = snap(root, repo)
     assert s["launch_error"] is not None
     assert "Device busy" in s["launch_error"]["message"]
-    assert "sk-secret12345678901234567890" not in s["launch_error"]["message"]
+    assert fake_sk not in s["launch_error"]["message"]
     assert "leak999" not in s["launch_error"]["message"]
     assert len(s["launch_error"]["message"]) <= 220
 

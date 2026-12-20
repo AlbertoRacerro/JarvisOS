@@ -278,24 +278,25 @@ try {
 
   // 7b. Spec 497: real redacted Relay launch_error renders short and once, and clears when a subsequent launch succeeds
   const missionId497 = "m-20261221T000000Z-497aaa";
+  const syntheticSecret = "sk-" + "secret12345678901234567890";
   const seedLaunchErr = spawnSync(python, ["-c", [
     "import importlib.util, json, sys; from pathlib import Path; from datetime import UTC, datetime",
     "spec = importlib.util.spec_from_file_location('relay_continuity', Path(sys.argv[1]) / 'scripts' / 'relay_continuity.py')",
     "rc = importlib.util.module_from_spec(spec); sys.modules['relay_continuity'] = rc; spec.loader.exec_module(rc)",
-    "root = Path(sys.argv[2]); mid = sys.argv[3]; now = datetime(2026, 12, 21, 0, 0, tzinfo=UTC)",
+    "root = Path(sys.argv[2]); mid = sys.argv[3]; secret = sys.argv[4]; now = datetime(2026, 12, 21, 0, 0, tzinfo=UTC)",
     "(root / 'missions').mkdir(parents=True, exist_ok=True)",
     "(root / 'missions' / f'{mid}.json').write_text(json.dumps({'schema': rc.MISSION_SCHEMA, 'id': mid, 'authority': 'L20261103141101-7c11', 'submitted_at': rc.iso(now), 'session': None, 'repo': '/repo', 'tasks': [{'text': 'Roadmap continuation cycle 284.'}]}))",
     "st = rc.default_state(); st['mission'] = {'id': mid, 'next': 0, 'total': 1, 'done': []}; st['phase'] = 'held'",
     "st['hold'] = {'reason': 'attempt_unresolved', 'at': rc.iso(now), 'attempt': 1, 'turn': None}",
-    "st['last_launch_error'] = {'message': 'OSError: Device or resource busy on permissions.toml; OPENAI_API_KEY=sk-secret12345678901234567890', 'attempt_id': 'rc-497', 'ts': rc.iso(now)}",
+    "st['last_launch_error'] = {'message': f'OSError: Device or resource busy on permissions.toml; OPENAI_API_KEY={secret}', 'attempt_id': 'rc-497', 'ts': rc.iso(now)}",
     "rc.Store(root / 'missions' / mid).save(st, now)",
-  ].join("; "), root, continuityDir, missionId497], { encoding: "utf8" });
+  ].join("; "), root, continuityDir, missionId497, syntheticSecret], { encoding: "utf8" });
   assert(seedLaunchErr.status === 0, `seedLaunchErr failed: ${seedLaunchErr.stderr}`);
   const launchErrBanner = monitor.locator(".coding-relay-launch-error");
   await launchErrBanner.waitFor();
   const launchErrText = await launchErrBanner.innerText();
   assert(launchErrText.includes("OSError: Device or resource busy"), `unexpected launch_error banner text: ${launchErrText}`);
-  assert(!launchErrText.includes("sk-secret12345678901234567890"), "secret leaked to launch_error banner");
+  assert(!launchErrText.includes(syntheticSecret), "secret leaked to launch_error banner");
   assert((await monitor.getByText("OSError: Device or resource busy").count()) === 1, "launch_error must render once");
   await shot("supervisor-launch-error-once");
 
