@@ -431,6 +431,27 @@ def _safe_auth_detail(detail: str | None) -> str:
     return "classified auth failure"
 
 
+_DIAGNOSTICS_AUTH_RE = re.compile(r"(?i)\b(bearer|basic)[ \t]+[^\s\"']+")
+_DIAGNOSTICS_KV_RE = re.compile(
+    r"(?i)(['\"]?[A-Za-z0-9_-]*(?:api[_-]?key|token|password|secret|authorization|cookie)['\"]?)"
+    r"[ \t]*([=:])[ \t]*(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;}\]]+)"
+)
+_DIAGNOSTICS_TOKEN_RE = re.compile(
+    r"(?i)\b(?:sk-[A-Za-z0-9_-]+|(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]+|AIza[0-9A-Za-z_-]{20,})"
+)
+
+
+def _redact_diagnostics(diagnostics: str) -> str:
+    """Strip, redact likely secret tokens/credentials, and bound to the last 2000 characters."""
+    text = diagnostics.strip()
+    if not text:
+        return ""
+    text = _DIAGNOSTICS_AUTH_RE.sub(r"\1 [redacted]", text)
+    text = _DIAGNOSTICS_KV_RE.sub(r"\1\2[redacted]", text)
+    text = _DIAGNOSTICS_TOKEN_RE.sub("[redacted]", text)
+    return text[-2000:]
+
+
 @dataclass
 class Host:
     relay: Any
@@ -856,16 +877,23 @@ class Supervisor:
     def stop_requested(self) -> bool:
         return self.signalled or self.store.stop_path.exists() or self.store.restart_path.exists()
 
-    def hold(self, reason: str, attempt: int | None = None, turn: str | None = None) -> str:
+    def hold(self, reason: str, attempt: int | None = None, turn: str | None = None,
+             detail: str | None = None) -> str:
         """Refuse automatic continuation. `turn` names the turn whose evidence the maintainer must review; a
         release acknowledges exactly that turn and nothing later."""
         assert reason in HOLD_REASONS
         turn = turn or self.deciding  # holds raised while deciding a turn (waits, circuits) name that turn
         now = self.host.now()
         self.state["phase"] = "held"
-        self.state["hold"] = {"reason": reason, "at": iso(now), "attempt": attempt, "turn": turn}
+        hold_entry: dict[str, Any] = {"reason": reason, "at": iso(now), "attempt": attempt, "turn": turn}
+        journal_entry: dict[str, Any] = {"event": "hold", "at": iso(now), "reason": reason,
+                                          "session": self.state["head_session"]}
+        if detail:
+            hold_entry["detail"] = detail
+            journal_entry["detail"] = detail
+        self.state["hold"] = hold_entry
         self.save()
-        self.store.journal({"event": "hold", "at": iso(now), "reason": reason, "session": self.state["head_session"]})
+        self.store.journal(journal_entry)
         previous = self.resumed_hold or {}
         if previous.get("reason") == reason and previous.get("turn") == turn:
             # Decided again with the same result: kept, not re-announced, and not decided again on every poll.
@@ -2219,8 +2247,17 @@ class Supervisor:
             # Remote effects (a merge, a PR comment) leave no local trace, so an unchanged fingerprint proves
             # nothing: the attempt's outcome is unknown and only the maintainer can resolve it. The hold is
             # saved together with the cleared pending record, and only then is the attempt journalled settled.
-            result = self.hold("attempt_unresolved", pending.get("attempt"))
-            self.store.journal({"event": "settle", "nonce": pending["nonce"], "session": None, "outcome": "unresolved"})
+            detail = _redact_diagnostics(diagnostics) or None
+            result = self.hold("attempt_unresolved", pending.get("attempt"), detail=detail)
+            settle_entry: dict[str, Any] = {
+                "event": "settle",
+                "nonce": pending["nonce"],
+                "session": None,
+                "outcome": "unresolved",
+            }
+            if detail is not None:
+                settle_entry["detail"] = detail
+            self.store.journal(settle_entry)
             return result
         turn = last_turn_dir(self.host.relay.sessions_dir() / session_id)
         report = classify_turn(turn, diagnostics=diagnostics, timed_out=timed_out) if turn else TurnReport(

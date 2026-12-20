@@ -8111,6 +8111,133 @@ def test_default_auth_probe_and_cred_fingerprint(monkeypatch: pytest.MonkeyPatch
     assert rc.default_auth_probe("neon") is False
 
 
+def test_settle_unresolved_preserves_bounded_redacted_diagnostics(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.head(EAI)
+    sup = env.supervisor()
+    sup.state["permissions_digest"] = env.host.permissions_digest()
+    pending = {
+        "nonce": "rc-20261018T080000Z-deadbeef",
+        "agent": "codex",
+        "parent": HEAD,
+        "started_at": rc.iso(T0),
+        "pid": None,
+        "pid_start": None,
+        "fingerprint": "fp0",
+        "attempt": 1,
+    }
+    prefix = "noise-" * 500
+    diagnostics = (
+        f"{prefix}\n"
+        "Traceback (most recent call last):\n"
+        "  File 'permissions.py', line 271, in save\n"
+        "OSError: [Errno 16] Device or resource busy: '/repo/.agent-relay/permissions.toml'\n"
+        "env: token=abc123 api_key=key456 PASSWORD=pass789 Bearer bearer999 sk-secret001 ghp_secret002 "
+        "ANTHROPIC_API_KEY=anth003 OPENAI_API_KEY=open004 GEMINI_API_KEY=gem005 "
+        "x-api-key: hdr006 Authorization: Basic dXNlcjpwYXNz AIzaSyFakeGoogleKey1234567890 "
+        '{"OPENAI_API_KEY":"json_open007","x-api-key":"json_hdr008"}\n'
+    )
+    result = sup._settle(pending, session_id=None, diagnostics=diagnostics)
+    assert result == "held"
+    hold = sup.state["hold"]
+    assert hold["reason"] == "attempt_unresolved"
+    detail = hold["detail"]
+    assert "Device or resource busy" in detail
+    assert "[redacted]" in detail
+    for secret in (
+        "abc123", "key456", "pass789", "bearer999", "sk-secret001", "ghp_secret002",
+        "anth003", "open004", "gem005", "hdr006", "dXNlcjpwYXNz", "AIzaSyFakeGoogleKey1234567890",
+        "json_open007", "json_hdr008",
+    ):
+        assert secret not in detail
+    assert len(detail) <= 2000
+
+    entries = journal(env)
+    hold_entries = [e for e in entries if e.get("event") == "hold"]
+    settle_entries = [e for e in entries if e.get("event") == "settle"]
+    assert hold_entries and hold_entries[-1]["detail"] == detail
+    assert settle_entries and settle_entries[-1]["detail"] == detail
+    assert all("Device or resource busy" not in msg for msg in env.sent)
+
+
+def test_adapter_finish_preserves_stderr_when_selected_model_launch_has_no_session(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".agent-relay" / "sessions").mkdir(parents=True)
+    adapter = rc.RelayAdapter(repo)
+
+    class _ExitedProc:
+        pid = 99999
+        returncode = 1
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 1
+
+    proc = _ExitedProc()
+    out_f = tmp_path / "out.txt"
+    err_f = tmp_path / "err.txt"
+    out_f.write_text("", encoding="utf-8")
+    err_f.write_text(
+        "Traceback (most recent call last):\n"
+        "OSError: [Errno 16] Device or resource busy: '/repo/.agent-relay/permissions.toml'\n"
+        "OPENAI_API_KEY=secret-leak-999\n",
+        encoding="utf-8",
+    )
+    adapter._outputs[id(proc)] = (out_f.open("r", encoding="utf-8"), err_f.open("r", encoding="utf-8"))
+    adapter._resolved_models[id(proc)] = "gpt-6.3-astra"
+    adapter._model_launches[id(proc)] = ("rc-20261220T071906Z-deadbeef", None, "specialist")
+
+    run_result = adapter.finish(proc)  # type: ignore[arg-type]
+    assert run_result.session_id is None
+    assert run_result.raw_ok is False
+    assert "model_record_failed" in run_result.diagnostics
+    assert "Device or resource busy" in run_result.diagnostics
+
+    env = Env(tmp_path / "sup")
+    env.head(EAI)
+    sup = env.supervisor()
+    sup.state["permissions_digest"] = env.host.permissions_digest()
+    pending = {
+        "nonce": "rc-20261220T071906Z-deadbeef",
+        "agent": "codex",
+        "parent": HEAD,
+        "started_at": rc.iso(T0),
+        "pid": None,
+        "pid_start": None,
+        "fingerprint": "fp0",
+        "attempt": 1,
+    }
+    assert sup._settle(pending, session_id=run_result.session_id, diagnostics=run_result.diagnostics) == "held"
+    detail = sup.state["hold"]["detail"]
+    assert "Device or resource busy" in detail
+    assert "secret-leak-999" not in detail
+
+
+def test_settle_unresolved_with_empty_diagnostics_omits_detail(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.head(EAI)
+    sup = env.supervisor()
+    sup.state["permissions_digest"] = env.host.permissions_digest()
+    pending = {
+        "nonce": "rc-20261018T080000Z-empty",
+        "agent": "codex",
+        "parent": HEAD,
+        "started_at": rc.iso(T0),
+        "pid": None,
+        "pid_start": None,
+        "fingerprint": "fp0",
+        "attempt": 1,
+    }
+    result = sup._settle(pending, session_id=None, diagnostics="   \n")
+    assert result == "held"
+    assert "detail" not in sup.state["hold"]
+    entries = journal(env)
+    hold_entries = [e for e in entries if e.get("event") == "hold"]
+    settle_entries = [e for e in entries if e.get("event") == "settle"]
+    assert hold_entries and "detail" not in hold_entries[-1]
+    assert settle_entries and "detail" not in settle_entries[-1]
+
+
+
 
 
 

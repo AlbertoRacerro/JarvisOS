@@ -324,7 +324,8 @@ class RelayAdapter:
         launch_nonce, launch_parent, coordinator_profile = self._model_launches.pop(id(proc), (None, None, "standard"))
         if selected is not None and (not isinstance(session_id, str)
                                      or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id)):
-            return RunResult(None, getattr(proc, "returncode", None), False, "model_record_failed")
+            diag = f"model_record_failed\n{diagnostics}" if diagnostics else "model_record_failed"
+            return RunResult(None, getattr(proc, "returncode", None), False, diag)
         if selected is not None:
             try:
                 session = self.sessions_dir() / session_id
