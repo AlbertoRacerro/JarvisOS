@@ -9,3 +9,8 @@ owner = "maintainer"
 "GET /project-knowledge/workspaces/{workspace_id}/snapshots/{snapshot_id}" = "pending maintainer decision (480)"
 "POST /project-knowledge/scalars" = "pending maintainer decision (480)"
 "POST /project-knowledge/workspaces/{workspace_id}/runs/{run_id}/ingest-results" = "pending maintainer decision (480)"
+
+[audit]
+public_case = "n/a"
+alpha_target = "partial"
+note = "Live project basis module marked to be rethought; 5 routes remain non-UI."

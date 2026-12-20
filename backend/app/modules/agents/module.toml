@@ -7,3 +7,8 @@ owner = "maintainer"
 "GET /agents/hermes/status" = "pending maintainer decision (480)"
 "hermes/routes.py" = "pending maintainer decision (480)"
 "hermes/session_pool.py" = "service started by backend/app/main.py at startup"
+
+[audit]
+public_case = "n/a"
+alpha_target = "meets"
+note = "Hermes responder, session pool, governed broker, and MCP bridge."

@@ -1,3 +1,8 @@
 purpose = "Immutable workspace environment profiles (site, weather and irradiance series): import, offline generators and provenance."
 status = "live"
 owner = "maintainer"
+
+[audit]
+public_case = "n/a"
+alpha_target = "meets"
+note = "Immutable workspace environment profiles, offline generators, and provenance."

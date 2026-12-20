@@ -1,3 +1,8 @@
 purpose = "Typed, governed assistant actions over Process and BLUECAD owners, with apply and undo."
 status = "live"
 owner = "maintainer"
+
+[audit]
+public_case = "n/a"
+alpha_target = "meets"
+note = "Typed, governed assistant actions over Process and BLUECAD owners with apply and undo."

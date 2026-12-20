@@ -17,3 +17,8 @@ owner = "maintainer"
 "fem_verification_parsers.py" = "pending maintainer decision (480)"
 "fem_verification_runner.py" = "pending maintainer decision (480)"
 "fem_verification_sampling.py" = "pending maintainer decision (480)"
+
+[audit]
+public_case = "partial"
+alpha_target = "partial"
+note = "Spec 491 Nu=0.47x Whitaker caveat on 42k-cell mesh, night convergence ladder owed; static FEM (fem_*) in development."
