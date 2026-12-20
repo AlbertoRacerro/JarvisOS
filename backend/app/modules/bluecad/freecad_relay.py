@@ -390,7 +390,13 @@ def _run():
         raw_prior = sheet.getContents(cell)
         prior_expr = "" if raw_prior is None else str(raw_prior)
         if prior_expr != expected_expr:
-            _emit({"success": False, "code": "FREECAD_STALE_PREVIEW", "mutation_outcome": "unchanged", "failed_aliases": [{"alias": str(alias), "cell": str(cell), "error_code": "FREECAD_STALE_PREVIEW"}]})
+            _emit({
+                "success": False,
+                "code": "FREECAD_STALE_PREVIEW",
+                "mutation_outcome": "unchanged",
+                "before_parameters": before_params + [_read_cell(sheet, cell, alias)],
+                "failed_aliases": [{"alias": str(alias), "cell": str(cell), "error_code": "FREECAD_STALE_PREVIEW"}],
+            })
             return
         prior_unit = None
         try:
@@ -406,29 +412,41 @@ def _run():
             except Exception:
                 unit_ok = False
             if not unit_ok:
-                _emit({"success": False, "code": "FREECAD_PROPERTY_UNIT_MISMATCH", "mutation_outcome": "unchanged", "failed_aliases": [{"alias": str(alias), "cell": str(cell), "error_code": "FREECAD_PROPERTY_UNIT_MISMATCH"}]})
+                _emit({
+                    "success": False,
+                    "code": "FREECAD_PROPERTY_UNIT_MISMATCH",
+                    "mutation_outcome": "unchanged",
+                    "before_parameters": before_params + [_read_cell(sheet, cell, alias)],
+                    "failed_aliases": [{"alias": str(alias), "cell": str(cell), "error_code": "FREECAD_PROPERTY_UNIT_MISMATCH"}],
+                })
                 return
         before_params.append(_read_cell(sheet, cell, alias))
         plan.append((alias, cell, prior_expr, prior_unit, new_expr))
     expected_digest = _params.get("snapshot_digest")
     if expected_digest is not None:
         if not isinstance(expected_digest, str):
-            _emit({"success": False, "code": "FREECAD_INVALID_EDIT", "mutation_outcome": "unchanged"})
+            _emit({"success": False, "code": "FREECAD_INVALID_EDIT", "mutation_outcome": "unchanged", "before_parameters": before_params})
             return
         norm_expected = expected_digest if expected_digest.startswith("sha256:") else "sha256:" + expected_digest
         if _sheet_snapshot_digest(sheet) != norm_expected:
-            _emit({"success": False, "code": "FREECAD_STALE_PREVIEW", "mutation_outcome": "unchanged"})
+            _emit({"success": False, "code": "FREECAD_STALE_PREVIEW", "mutation_outcome": "unchanged", "before_parameters": before_params})
             return
     written = []
     failed_aliases = []
     failure_code = None
-    try:
-        for alias, cell, prior_expr, _prior_unit, new_expr in plan:
-            written.append((alias, cell, prior_expr))
+    for alias, cell, prior_expr, _prior_unit, new_expr in plan:
+        written.append((alias, cell, prior_expr))
+        try:
             sheet.set(cell, new_expr)
-        doc.recompute()
-    except Exception:
-        failure_code = "FREECAD_RECOMPUTE_FAILED"
+        except Exception:
+            failed_aliases.append({"alias": str(alias), "cell": str(cell), "error_code": "FREECAD_RECOMPUTE_FAILED"})
+            failure_code = "FREECAD_RECOMPUTE_FAILED"
+            break
+    if failure_code is None:
+        try:
+            doc.recompute()
+        except Exception:
+            failure_code = "FREECAD_RECOMPUTE_FAILED"
     if failure_code is None:
         for alias, cell, _prior_expr, prior_unit, _new_expr in plan:
             try:
@@ -474,6 +492,15 @@ def _run():
             post_rb_invalid = {o.Name for o in getattr(doc, "Objects", ()) if _is_invalid(o)}
             if not (post_rb_invalid <= prior_invalid):
                 rollback_ok = False
+                seen_invalid = {item["name"] for item in invalid_objects_diag}
+                for o in getattr(doc, "Objects", ()):
+                    if _is_invalid(o) and o.Name not in prior_invalid and o.Name not in seen_invalid:
+                        seen_invalid.add(o.Name)
+                        invalid_objects_diag.append({
+                            "name": str(o.Name),
+                            "type_id": str(getattr(o, "TypeId", "")),
+                            "state": [str(s) for s in (getattr(o, "State", ()) or ())],
+                        })
         except Exception:
             rollback_ok = False
         if rollback_ok:
@@ -642,6 +669,132 @@ def _http_call(token: str, name: str, arguments: dict[str, Any], deadline: float
     return page
 
 
+class _RelayError(ValueError):
+    """ValueError carrying sanitized structured evidence for spreadsheet errors."""
+
+    def __init__(self, code: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(code)
+        self.code = code
+        self.details = details or {}
+
+
+def _is_safe_text(value: Any, *, max_len: int, allow_slash: bool = False) -> bool:
+    if not isinstance(value, str) or len(value) > max_len:
+        return False
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return False
+    if not allow_slash and ("/" in value or "\\" in value):
+        return False
+    return True
+
+
+def sanitize_spreadsheet_error_details(code: str, raw: dict[str, Any]) -> dict[str, Any]:
+    """Extract only bounded, path-free, allowlisted diagnostics from a spreadsheet error payload."""
+    if not isinstance(raw, dict):
+        return {}
+    if code == "FREECAD_ROLLBACK_FAILED":
+        mutation_outcome = "unknown"
+    else:
+        raw_mutation = raw.get("mutation_outcome")
+        mutation_outcome = raw_mutation if raw_mutation in ("unchanged", "unknown", "rolled_back") else "unknown"
+    details: dict[str, Any] = {"mutation_outcome": mutation_outcome}
+
+    raw_error_code = raw.get("error_code")
+    if isinstance(raw_error_code, str) and raw_error_code in ALLOWED_ERROR_CODES:
+        details["error_code"] = raw_error_code
+
+    raw_before = raw.get("before_parameters")
+    if isinstance(raw_before, list):
+        before_parameters: list[dict[str, Any]] = []
+        for item in raw_before[:50]:
+            if not isinstance(item, dict):
+                continue
+            alias = item.get("alias")
+            cell = item.get("cell")
+            expression = item.get("expression")
+            if (
+                not _identifier(alias)
+                or not _is_safe_text(cell, max_len=32)
+                or not cell
+                or not _is_safe_text(expression, max_len=1024, allow_slash=True)
+            ):
+                continue
+            val = item.get("value")
+            if isinstance(val, float) and not math.isfinite(val):
+                val = None
+            elif isinstance(val, str):
+                val = val[:256] if _is_safe_text(val, max_len=256) else None
+            elif val is not None and not isinstance(val, (bool, int, float)):
+                val = None
+            unit = item.get("unit")
+            unit_clean = (
+                unit
+                if isinstance(unit, str) and unit and _is_safe_text(unit, max_len=64, allow_slash=True) and "\\" not in unit
+                else None
+            )
+            internal_val = item.get("internal_value")
+            internal_clean = (
+                float(internal_val)
+                if isinstance(internal_val, (int, float)) and not isinstance(internal_val, bool) and math.isfinite(float(internal_val))
+                else None
+            )
+            unit_sig = item.get("unit_signature")
+            sig_clean = unit_sig if _is_safe_text(unit_sig, max_len=64) and unit_sig else None
+            recompute_err = item.get("recompute_error")
+            recompute_clean = recompute_err if isinstance(recompute_err, str) and recompute_err in ALLOWED_ERROR_CODES else None
+            before_parameters.append({
+                "alias": alias,
+                "cell": cell,
+                "expression": expression,
+                "value": val,
+                "unit": unit_clean,
+                "internal_value": internal_clean,
+                "unit_signature": sig_clean,
+                "recompute_error": recompute_clean,
+            })
+        if before_parameters:
+            details["before_parameters"] = before_parameters
+
+    raw_invalid = raw.get("invalid_objects")
+    if isinstance(raw_invalid, list):
+        invalid_objects: list[dict[str, Any]] = []
+        for item in raw_invalid[:100]:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            if not _is_safe_text(name, max_len=128) or not name or ":" in name:
+                continue
+            type_id = item.get("type_id")
+            type_clean = type_id if _is_safe_text(type_id, max_len=128) else ""
+            raw_states = item.get("state")
+            states = [
+                s for s in (raw_states[:16] if isinstance(raw_states, list) else ())
+                if _is_safe_text(s, max_len=32) and s
+            ]
+            invalid_objects.append({"name": name, "type_id": type_clean, "state": states})
+        if invalid_objects:
+            details["invalid_objects"] = invalid_objects
+
+    raw_failed = raw.get("failed_aliases")
+    if isinstance(raw_failed, list):
+        failed_aliases: list[dict[str, Any]] = []
+        for item in raw_failed[:50]:
+            if not isinstance(item, dict):
+                continue
+            alias = item.get("alias")
+            if not _identifier(alias):
+                continue
+            cell = item.get("cell")
+            cell_clean = cell if _is_safe_text(cell, max_len=32) and cell else None
+            err_code = item.get("error_code")
+            code_clean = err_code if isinstance(err_code, str) and err_code in ALLOWED_ERROR_CODES else "FREECAD_CELL_EVAL_ERROR"
+            failed_aliases.append({"alias": alias, "cell": cell_clean, "error_code": code_clean})
+        if failed_aliases:
+            details["failed_aliases"] = failed_aliases
+
+    return details
+
+
 def _call(method: str, params: dict[str, Any], token: str) -> Any:
     # The relay runs on the FreeCAD host, so both sides read the same wall clock.
     script = _script(method, params, expires_at=time.time() + _EDIT_WINDOW_S)
@@ -674,6 +827,8 @@ def _call(method: str, params: dict[str, Any], token: str) -> Any:
             if isinstance(result, dict) and "code" in result and result.get("code") is not None:
                 code = result.get("code")
                 if isinstance(code, str) and code in ALLOWED_ERROR_CODES:
+                    if method == "set_spreadsheet_params":
+                        raise _RelayError(code, sanitize_spreadsheet_error_details(code, result))
                     raise ValueError(code)
                 raise ValueError("FREECAD_BRIDGE_PROTOCOL_ERROR")
             return result
@@ -696,7 +851,10 @@ def main() -> None:
             response = {"id": request.get("id"), "ok": False, "error": {"code": "FREECAD_ADDON_NOT_RUNNING"}}
         except Exception as exc:
             code = str(exc) if str(exc) in ALLOWED_ERROR_CODES else "FREECAD_BRIDGE_PROTOCOL_ERROR"
-            response = {"id": request.get("id"), "ok": False, "error": {"code": code}}
+            error_payload: dict[str, Any] = {"code": code}
+            if isinstance(exc, _RelayError) and code == exc.code and exc.details:
+                error_payload["details"] = exc.details
+            response = {"id": request.get("id"), "ok": False, "error": error_payload}
         sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
         sys.stdout.flush()
 

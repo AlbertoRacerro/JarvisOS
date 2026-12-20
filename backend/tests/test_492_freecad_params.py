@@ -109,6 +109,7 @@ class FakeSpreadsheet:
         }
         self.fail_on_cell: dict[str, str] = {}
         self.coerce_restore_cell: str | None = None
+        self.coerce_restore_expr: str | None = None
         self.last_set_calls: list[tuple[str, str]] = []
 
     @property
@@ -143,8 +144,13 @@ class FakeSpreadsheet:
         # Must always receive a cell coordinate (e.g. "B1"), never an alias name!
         assert cell in self._cells, f"sheet.set must be called with resolved cell coordinate, got {cell!r}"
         self.last_set_calls.append((cell, expr))
-        if self.coerce_restore_cell == cell and expr != self.fail_on_cell.get(cell):
+        if (
+            self.coerce_restore_cell == cell
+            and (self.coerce_restore_expr is None or expr == self.coerce_restore_expr)
+            and expr != self.fail_on_cell.get(cell)
+        ):
             self.coerce_restore_cell = None
+            self.coerce_restore_expr = None
             self._cells[cell]["contents"] = expr + " /* coerced */"
             return
         if cell in self.fail_on_cell and expr == self.fail_on_cell[cell]:
@@ -284,13 +290,15 @@ def freecad_peer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             assert token not in json.dumps(argv)
 
         def communicate(self, request_line: str, timeout: float) -> tuple[str, None]:
-            req = json.loads(request_line)
+            old_stdin = sys.stdin
+            output = io.StringIO()
+            sys.stdin = io.StringIO(request_line)
             try:
-                result = freecad_relay._call(req["method"], req["params"], req["token"])
-                resp = {"id": req["id"], "ok": True, "result": result}
-            except ValueError as exc:
-                resp = {"id": req["id"], "ok": False, "error": {"code": str(exc)}}
-            return json.dumps(resp) + "\n", None
+                with contextlib.redirect_stdout(output):
+                    freecad_relay.main()
+            finally:
+                sys.stdin = old_stdin
+            return output.getvalue(), None
 
     monkeypatch.setattr(freecad_bridge.subprocess, "Popen", FakeProcess)
     executable = tmp_path / "fake-python"
@@ -783,6 +791,265 @@ def test_rolled_back_apply_logs_before_values_in_event_and_history(freecad_peer)
     assert hist_edit["before_unit"] == "m"
     assert hist_edit["after_expression"] is None
     assert hist_edit["after_value"] is None
+
+
+def test_failed_rollback_preserves_structured_evidence_through_relay_bridge_service_and_ledger(
+    freecad_peer,
+) -> None:
+    fake_app, _, token = freecad_peer
+    initialize_storage()
+    workspace_id = list_workspaces()[0].id
+    client = TestClient(fastapi_app)
+
+    # Scenario A: recompute invalidates Body and rollback fails to clear the invalid state.
+    preview_a = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/preview",
+        json={"document": "Demo", "sheet": "Params", "edits": [{"alias": "width", "expression": "999 mm"}]},
+    )
+    assert preview_a.status_code == 200
+    digest_a = preview_a.json()["snapshot_digest"]
+
+    fake_app.doc.recompute_should_break_body = True
+    fake_app.doc.recompute_leaves_body_broken_on_rollback = True
+    resp_a = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/apply",
+        json={
+            "document": "Demo",
+            "sheet": "Params",
+            "snapshot_digest": digest_a,
+            "edits": [{"alias": "width", "expected_expression": "1 m", "expression": "999 mm"}],
+        },
+    )
+    fake_app.doc.recompute_should_break_body = False
+    fake_app.doc.recompute_leaves_body_broken_on_rollback = False
+    assert resp_a.status_code == 502
+    assert resp_a.json()["detail"]["code"] == "FREECAD_ROLLBACK_FAILED"
+    assert "/opt/fake-host" not in resp_a.text
+    assert "secret-doc" not in resp_a.text
+    assert token not in resp_a.text
+
+    # Scenario B: post-recompute cell eval error (=broken_formula) + coerced rollback restore.
+    fake_app.doc.sheet._cells["B1"]["contents"] = "1 m"
+    fake_app.doc.sheet._cells["B1"]["value"] = FakeQuantity(1000.0, 1000.0, "m", "(1,0,0,0,0,0,0,0)")
+    fake_app.doc.sheet._cells["B1"]["eval_error"] = False
+    fake_app.doc.body._valid = True
+    fake_app.doc.body.State = []
+    preview_b = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/preview",
+        json={"document": "Demo", "sheet": "Params", "edits": [{"alias": "width", "expression": "=broken_formula"}]},
+    )
+    assert preview_b.status_code == 200
+    digest_b = preview_b.json()["snapshot_digest"]
+
+    fake_app.doc.sheet.coerce_restore_cell = "B1"
+    fake_app.doc.sheet.coerce_restore_expr = "1 m"
+    resp_b = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/apply",
+        json={
+            "document": "Demo",
+            "sheet": "Params",
+            "snapshot_digest": digest_b,
+            "edits": [{"alias": "width", "expected_expression": "1 m", "expression": "=broken_formula"}],
+        },
+    )
+    assert resp_b.status_code == 502
+    assert resp_b.json()["detail"]["code"] == "FREECAD_ROLLBACK_FAILED"
+
+    with open_sqlite_connection(read_only=True) as connection:
+        rows = connection.execute(
+            "SELECT payload FROM events WHERE workspace_id = ? AND event_type = 'FreecadSpreadsheetParamsApplied' ORDER BY rowid ASC",
+            (workspace_id,),
+        ).fetchall()
+    assert len(rows) == 2
+    ev_a = json.loads(rows[0]["payload"])
+    assert ev_a["outcome"] == {
+        "success": False,
+        "mutation_outcome": "unknown",
+        "error_code": "FREECAD_ROLLBACK_FAILED",
+        "cause_error_code": "FREECAD_RECOMPUTE_FAILED",
+    }
+    assert ev_a["document_unchanged"] is False
+    assert ev_a["invalid_objects"] == [{"name": "Body", "type_id": "PartDesign::Body", "state": ["Invalid", "Error"]}]
+    assert ev_a["failed_aliases"] == []
+    assert ev_a["edits"][0]["cell"] == "B1"
+    assert ev_a["edits"][0]["before_expression"] == "1 m"
+    assert ev_a["edits"][0]["before_value"] == 1.0
+    assert ev_a["edits"][0]["before_unit"] == "m"
+    assert ev_a["edits"][0]["after_expression"] is None
+    assert ev_a["edits"][0]["after_value"] is None
+
+    ev_b = json.loads(rows[1]["payload"])
+    assert ev_b["outcome"] == {
+        "success": False,
+        "mutation_outcome": "unknown",
+        "error_code": "FREECAD_ROLLBACK_FAILED",
+        "cause_error_code": "FREECAD_CELL_EVAL_ERROR",
+    }
+    assert ev_b["document_unchanged"] is False
+    assert ev_b["failed_aliases"] == [{"alias": "width", "cell": "B1", "error_code": "FREECAD_CELL_EVAL_ERROR"}]
+    assert ev_b["edits"][0]["cell"] == "B1"
+    assert ev_b["edits"][0]["before_expression"] == "1 m"
+    assert ev_b["edits"][0]["before_value"] == 1.0
+    assert ev_b["edits"][0]["before_unit"] == "m"
+
+    history_resp = client.get(f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/history")
+    assert history_resp.status_code == 200
+    history = history_resp.json()
+    assert len(history) == 2
+    assert history[0]["outcome"] == ev_b["outcome"]
+    assert history[0]["failed_aliases"] == ev_b["failed_aliases"]
+    assert history[1]["outcome"] == ev_a["outcome"]
+    assert history[1]["invalid_objects"] == ev_a["invalid_objects"]
+    dumped_history = json.dumps(history)
+    assert "/opt/fake-host" not in dumped_history
+    assert "secret-doc" not in dumped_history
+    assert "C:\\secret" not in dumped_history
+    assert token not in dumped_history
+
+
+def test_structured_spreadsheet_failures_and_relay_sanitization(
+    freecad_peer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_app, _, token = freecad_peer
+    initialize_storage()
+    workspace_id = list_workspaces()[0].id
+    client = TestClient(fastapi_app)
+
+    # 1. Pre-write FREECAD_STALE_PREVIEW preserves failed_aliases and live before_parameters in ledger.
+    fake_app.doc.sheet.set("B1", "2 m")
+    stale_resp = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/apply",
+        json={
+            "document": "Demo",
+            "sheet": "Params",
+            "edits": [{"alias": "width", "expected_expression": "1 m", "expression": "3 m"}],
+        },
+    )
+    assert stale_resp.status_code == 409
+    assert stale_resp.json()["detail"]["code"] == "FREECAD_STALE_PREVIEW"
+
+    # 2. Pre-write FREECAD_PROPERTY_UNIT_MISMATCH preserves failed_aliases and live before_parameters in ledger.
+    mismatch_resp = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/apply",
+        json={
+            "document": "Demo",
+            "sheet": "Params",
+            "edits": [{"alias": "width", "expected_expression": "2 m", "expression": "10 kg"}],
+        },
+    )
+    assert mismatch_resp.status_code == 409
+    assert mismatch_resp.json()["detail"]["code"] == "FREECAD_PROPERTY_UNIT_MISMATCH"
+
+    history = client.get(f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/history").json()
+    assert len(history) == 2
+    assert history[0]["outcome"] == {
+        "success": False,
+        "mutation_outcome": "unchanged",
+        "error_code": "FREECAD_PROPERTY_UNIT_MISMATCH",
+    }
+    assert history[0]["document_unchanged"] is True
+    assert history[0]["failed_aliases"] == [{"alias": "width", "cell": "B1", "error_code": "FREECAD_PROPERTY_UNIT_MISMATCH"}]
+    assert history[0]["edits"][0]["cell"] == "B1"
+    assert history[0]["edits"][0]["before_expression"] == "2 m"
+    assert history[0]["edits"][0]["before_value"] == 2.0
+    assert history[0]["edits"][0]["before_unit"] == "m"
+
+    assert history[1]["outcome"] == {
+        "success": False,
+        "mutation_outcome": "unchanged",
+        "error_code": "FREECAD_STALE_PREVIEW",
+    }
+    assert history[1]["document_unchanged"] is True
+    assert history[1]["failed_aliases"] == [{"alias": "width", "cell": "B1", "error_code": "FREECAD_STALE_PREVIEW"}]
+    assert history[1]["edits"][0]["before_expression"] == "2 m"
+    assert history[1]["edits"][0]["before_value"] == 2.0
+    assert history[1]["edits"][0]["before_unit"] == "m"
+
+    # 3. Real relay stdin/stdout parsing strips spoofed mutation_outcome, unlisted error codes, and path leaks.
+    crafted = {
+        "success": False,
+        "code": "FREECAD_ROLLBACK_FAILED",
+        "mutation_outcome": "rolled_back",
+        "error_code": "FREECAD_UNLISTED_SECRET",
+        "message": "/opt/fake-host/secret-doc.FCStd",
+        "before_parameters": [
+            {
+                "alias": "width",
+                "cell": "B1",
+                "expression": "2 m",
+                "value": "/opt/fake-host/secret.FCStd",
+                "unit": "m",
+                "internal_value": 2000.0,
+                "unit_signature": "(1,0,0,0,0,0,0,0)",
+                "recompute_error": "FREECAD_UNLISTED_CELL_ERR",
+            }
+        ],
+        "invalid_objects": [
+            {"name": "/etc/passwd", "type_id": "PartDesign::Body", "state": ["Invalid"]},
+            {"name": "Body", "type_id": "PartDesign::Body", "state": ["Invalid", "/bad/path"]},
+        ],
+        "failed_aliases": [
+            {"alias": "width", "cell": "B1", "error_code": "FREECAD_UNLISTED_ALIAS_ERR"},
+            {"alias": "/bad/alias", "cell": "B2", "error_code": "FREECAD_CELL_EVAL_ERROR"},
+        ],
+    }
+    page = {
+        "has_more": False,
+        "page": [{"stream": "stdout", "text": "JARVIS_FREECAD_RESULT:" + json.dumps(crafted) + "\n"}],
+    }
+    monkeypatch.setattr(freecad_relay, "_http_call", lambda *_a, _p=page, **_kw: _p)
+    bridge = FreecadBridge()
+    with pytest.raises(FreecadBridgeError) as err:
+        bridge.request(
+            "set_spreadsheet_params",
+            {
+                "doc_name": "Demo",
+                "sheet_name": "Params",
+                "edits": [{"alias": "width", "expected_expression": "2 m", "expression": "3 m"}],
+            },
+        )
+    assert err.value.code == "FREECAD_ROLLBACK_FAILED"
+    assert err.value.details["mutation_outcome"] == "unknown"
+    assert "error_code" not in err.value.details
+    assert err.value.details["invalid_objects"] == [{"name": "Body", "type_id": "PartDesign::Body", "state": ["Invalid"]}]
+    assert err.value.details["failed_aliases"] == [{"alias": "width", "cell": "B1", "error_code": "FREECAD_CELL_EVAL_ERROR"}]
+    assert err.value.details["before_parameters"][0]["value"] is None
+    assert err.value.details["before_parameters"][0]["recompute_error"] is None
+    dumped_err = json.dumps({"msg": str(err.value), "details": err.value.details})
+    assert "/opt/fake-host" not in dumped_err
+    assert "/etc/passwd" not in dumped_err
+    assert "/bad/path" not in dumped_err
+    assert "FREECAD_UNLISTED" not in dumped_err
+    assert token not in dumped_err
+
+    # 4. Non-spreadsheet methods emit plain {"code": ...} without details.
+    monkeypatch.setattr(
+        freecad_relay,
+        "_http_call",
+        lambda *_a, **_kw: {
+            "has_more": False,
+            "page": [{"stream": "stdout", "text": 'JARVIS_FREECAD_RESULT:{"success":false,"code":"FREECAD_STALE_PREVIEW","mutation_outcome":"unchanged","failed_aliases":[{"alias":"x"}]}\n'}],
+        },
+    )
+    output = io.StringIO()
+    old_stdin = sys.stdin
+    sys.stdin = io.StringIO(
+        json.dumps(
+            {
+                "id": 1,
+                "method": "edit_object",
+                "params": {"doc_name": "Demo", "obj_name": "Box", "property": "Length", "old_value": 10, "value": 20},
+                "token": "tok",
+            }
+        )
+        + "\n"
+    )
+    try:
+        with contextlib.redirect_stdout(output):
+            freecad_relay.main()
+    finally:
+        sys.stdin = old_stdin
+    assert json.loads(output.getvalue()) == {"id": 1, "ok": False, "error": {"code": "FREECAD_STALE_PREVIEW"}}
 
 
 def test_relay_unknown_error_code_maps_to_generic_error_without_echoing(

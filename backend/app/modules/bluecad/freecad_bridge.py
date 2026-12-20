@@ -13,6 +13,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from app.modules.bluecad.freecad_relay import ALLOWED_ERROR_CODES, sanitize_spreadsheet_error_details
+
 FREECAD_ALLOWLIST = (
     "ping",
     "list_documents",
@@ -31,10 +33,18 @@ _WIN_FORBIDDEN = re.compile(r'[\x00-\x1f"<>|*?&%^]')
 
 
 class FreecadBridgeError(RuntimeError):
-    def __init__(self, code: str, message: str, status_code: int = 409) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        status_code: int = 409,
+        *,
+        details: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.status_code = status_code
+        self.details: dict[str, Any] = details if isinstance(details, dict) else {}
 
 
 def _sha256(path: Path) -> str:
@@ -302,11 +312,19 @@ class FreecadBridge:
             ) from exc
         if response.get("ok") is not True:
             error = response.get("error") if isinstance(response.get("error"), dict) else {}
-            code = str(error.get("code") or "FREECAD_ADDON_ERROR")
+            raw_code = str(error.get("code") or "FREECAD_ADDON_ERROR")
+            code = raw_code if raw_code in ALLOWED_ERROR_CODES else "FREECAD_BRIDGE_PROTOCOL_ERROR"
+            details: dict[str, Any] = {}
+            if (
+                method == "set_spreadsheet_params"
+                and code != "FREECAD_BRIDGE_PROTOCOL_ERROR"
+                and isinstance(error.get("details"), dict)
+            ):
+                details = sanitize_spreadsheet_error_details(code, error["details"])
             if code in _ERROR_RESPONSES:
                 message, status_code = _ERROR_RESPONSES[code]
-                raise FreecadBridgeError(code, message, status_code)
-            raise FreecadBridgeError(code, "FreeCAD ha rifiutato la richiesta.", 502)
+                raise FreecadBridgeError(code, message, status_code, details=details)
+            raise FreecadBridgeError(code, "FreeCAD ha rifiutato la richiesta.", 502, details=details)
         return response.get("result")
 
     def get_object(self, document: str, obj_name: str) -> dict[str, Any]:

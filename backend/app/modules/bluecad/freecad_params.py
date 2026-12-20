@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from typing import Any, Literal
 
@@ -86,9 +87,13 @@ def _sanitize_param(raw: Any) -> dict[str, Any]:
     internal_value = raw.get("internal_value")
     internal_clean = (
         float(internal_value)
-        if isinstance(internal_value, (int, float)) and not isinstance(internal_value, bool)
+        if isinstance(internal_value, (int, float))
+        and not isinstance(internal_value, bool)
+        and math.isfinite(float(internal_value))
         else None
     )
+    if isinstance(value, float) and not math.isfinite(value):
+        value = None
     unit_signature = raw.get("unit_signature")
     sig_clean = str(unit_signature) if isinstance(unit_signature, str) and unit_signature else None
     return {
@@ -351,6 +356,52 @@ def _log_spreadsheet_apply(
         connection.commit()
 
 
+def _sanitize_before_parameters(raw: Any, *, strict: bool) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw[:50]:
+        try:
+            out.append(_sanitize_param(item))
+        except FreecadBridgeError:
+            if strict:
+                raise
+    return out
+
+
+def _build_logged_edits(
+    cleaned_edits: list[dict[str, str]],
+    before_params: list[dict[str, Any]],
+    parameters: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    before_by_alias = {item["alias"]: item for item in before_params}
+    params_by_alias = {item["alias"]: item for item in parameters}
+    logged_edits: list[dict[str, Any]] = []
+    for item in cleaned_edits:
+        before = before_by_alias.get(item["alias"])
+        post = params_by_alias.get(item["alias"])
+        entry: dict[str, Any] = {
+            "alias": item["alias"],
+            "expected_expression": item["expected_expression"],
+            "expression": item["expression"],
+            "before_expression": before["expression"] if before is not None else item["expected_expression"],
+            "before_value": before["value"] if before is not None else None,
+            "before_unit": before["unit"] if before is not None else None,
+            "after_expression": post["expression"] if post is not None else None,
+            "after_value": post["value"] if post is not None else None,
+            "after_unit": post["unit"] if post is not None else None,
+        }
+        if before is not None:
+            entry["cell"] = before["cell"]
+        if post is not None:
+            entry["cell"] = post["cell"]
+            entry["applied_expression"] = post["expression"]
+            entry["applied_value"] = post["value"]
+            entry["unit"] = post["unit"]
+        logged_edits.append(entry)
+    return logged_edits
+
+
 def apply_spreadsheet_params(
     workspace_id: str,
     doc_name: str,
@@ -377,31 +428,32 @@ def apply_spreadsheet_params(
     try:
         raw_outcome = active.request("set_spreadsheet_params", request_payload)
     except FreecadBridgeError as exc:
+        details = exc.details if isinstance(exc.details, dict) else {}
         err_mutation = "unchanged" if exc.code in _FREECAD_EDIT_NOT_RUN else "unknown"
-        err_edits = [
-            {
-                "alias": item["alias"],
-                "expected_expression": item["expected_expression"],
-                "expression": item["expression"],
-                "before_expression": item["expected_expression"],
-                "before_value": None,
-                "before_unit": None,
-                "after_expression": None,
-                "after_value": None,
-                "after_unit": None,
-            }
-            for item in cleaned_edits
-        ]
+        if exc.code == "FREECAD_ROLLBACK_FAILED":
+            err_mutation = "unknown"
+        cause_code = _safe_error_code(details.get("error_code"))
+        invalid_objects = _sanitize_invalid_objects(details.get("invalid_objects"))
+        failed_aliases = _sanitize_failed_aliases(details.get("failed_aliases"))
+        before_params = _sanitize_before_parameters(details.get("before_parameters"), strict=False)
+        err_edits = _build_logged_edits(cleaned_edits, before_params, [])
+        err_outcome: dict[str, Any] = {
+            "success": False,
+            "mutation_outcome": err_mutation,
+            "error_code": exc.code,
+        }
+        if cause_code is not None and cause_code != exc.code:
+            err_outcome["cause_error_code"] = cause_code
         _log_spreadsheet_apply(
             workspace_id,
             doc_name=doc_name,
             sheet_name=sheet_name,
             source=source,
             edits=err_edits,
-            outcome={"success": False, "mutation_outcome": err_mutation, "error_code": exc.code},
+            outcome=err_outcome,
             document_unchanged=(err_mutation == "unchanged"),
-            invalid_objects=[],
-            failed_aliases=[],
+            invalid_objects=invalid_objects,
+            failed_aliases=failed_aliases,
             snapshot_digest=snapshot_digest,
         )
         raise
@@ -417,12 +469,7 @@ def apply_spreadsheet_params(
     error_code = _safe_error_code(raw_outcome.get("error_code"))
     invalid_objects = _sanitize_invalid_objects(raw_outcome.get("invalid_objects"))
     failed_aliases = _sanitize_failed_aliases(raw_outcome.get("failed_aliases"))
-    raw_before = raw_outcome.get("before_parameters")
-    before_params = (
-        [_sanitize_param(item) for item in raw_before]
-        if isinstance(raw_before, list)
-        else []
-    )
+    before_params = _sanitize_before_parameters(raw_outcome.get("before_parameters"), strict=True)
     raw_params = raw_outcome.get("parameters")
     parameters = (
         [_sanitize_param(item) for item in raw_params]
@@ -435,32 +482,7 @@ def apply_spreadsheet_params(
         **({"error_code": error_code} if error_code is not None else {}),
     }
     document_unchanged = (not success) and mutation_outcome in ("rolled_back", "unchanged")
-
-    before_by_alias = {item["alias"]: item for item in before_params}
-    params_by_alias = {item["alias"]: item for item in parameters}
-    logged_edits = []
-    for item in cleaned_edits:
-        before = before_by_alias.get(item["alias"])
-        post = params_by_alias.get(item["alias"])
-        entry: dict[str, Any] = {
-            "alias": item["alias"],
-            "expected_expression": item["expected_expression"],
-            "expression": item["expression"],
-            "before_expression": before["expression"] if before is not None else item["expected_expression"],
-            "before_value": before["value"] if before is not None else None,
-            "before_unit": before["unit"] if before is not None else None,
-            "after_expression": post["expression"] if post is not None else None,
-            "after_value": post["value"] if post is not None else None,
-            "after_unit": post["unit"] if post is not None else None,
-        }
-        if before is not None:
-            entry["cell"] = before["cell"]
-        if post is not None:
-            entry["cell"] = post["cell"]
-            entry["applied_expression"] = post["expression"]
-            entry["applied_value"] = post["value"]
-            entry["unit"] = post["unit"]
-        logged_edits.append(entry)
+    logged_edits = _build_logged_edits(cleaned_edits, before_params, parameters)
 
     _log_spreadsheet_apply(
         workspace_id,
