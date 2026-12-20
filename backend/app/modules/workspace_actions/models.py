@@ -321,8 +321,31 @@ class ReplacePartAction(BaseModel):
     params: dict[str, Any]
 
 
+class FreecadParamEditItem(BaseModel):
+    model_config = _STRICT
+    alias: str = Field(min_length=1, max_length=128)
+    expected_expression: str = Field(max_length=1024)
+    expression: str = Field(min_length=1, max_length=256)
+
+
+class SetFreecadSpreadsheetParamsAction(BaseModel):
+    model_config = _STRICT
+    op: Literal["freecad_set_params"]
+    document: str = Field(min_length=1, max_length=128)
+    sheet: str = Field(min_length=1, max_length=128)
+    edits: list[FreecadParamEditItem] = Field(min_length=1, max_length=50)
+    snapshot_digest: str | None = Field(default=None, max_length=80)
+
+
 BluecadAction = Annotated[
-    DuplicatePart | SetPartParam | MovePart | DeletePart | RenderSketchAction | CreateDraftAction | ReplacePartAction,
+    DuplicatePart
+    | SetPartParam
+    | MovePart
+    | DeletePart
+    | RenderSketchAction
+    | CreateDraftAction
+    | ReplacePartAction
+    | SetFreecadSpreadsheetParamsAction,
     Field(discriminator="op"),
 ]
 
@@ -461,6 +484,7 @@ class ActionRequest(BaseModel):
             "render_sketch",
             "create_draft",
             "replace_part",
+            "freecad_set_params",
         }
         new_base_ops = {"render_sketch", "create_draft"}
         development_ops = {"add_roadmap_item", "add_reminder"}
@@ -501,6 +525,11 @@ class ActionRequest(BaseModel):
         ):
             raise ValueError(f"All actions must match the {self.surface} surface.")
         if expected_bluecad:
+            has_freecad_op = any(action.op == "freecad_set_params" for action in self.actions)
+            if has_freecad_op:
+                if len(self.actions) != 1 or self.base_revision == "new":
+                    raise ValueError("freecad_set_params must be the sole action with a non-'new' base_revision.")
+                return self
             has_new_op = any(action.op in new_base_ops for action in self.actions)
             if has_new_op:
                 if len(self.actions) != 1 or self.base_revision != "new":

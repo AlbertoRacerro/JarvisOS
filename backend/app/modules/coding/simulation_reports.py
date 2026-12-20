@@ -27,7 +27,7 @@ from app.modules.events.service import redact_event_payload
 from app.modules.process_stack import draft, dynamic_jobs, solve_jobs
 from app.modules.workspaces import service as workspace_service
 
-SimulationKind = Literal["cfd_pipe", "process_steady", "process_dynamic"]
+SimulationKind = Literal["cfd_pipe", "cfd_generic_flow", "process_steady", "process_dynamic"]
 NormalizedState = Literal["running", "finished", "failed", "stopped", "interrupted", "unknown"]
 EvidenceStatus = Literal["available", "truncated", "missing", "unreadable", "inapplicable"]
 CauseClass = Literal["result", "computation", "user_stopped", "undetermined", "running"]
@@ -47,6 +47,7 @@ _DYNAMIC_TERMINAL = {"succeeded", "failed", "cancelled"}
 
 _KIND_LABELS: dict[SimulationKind, str] = {
     "cfd_pipe": "CFD tubo (Design)",
+    "cfd_generic_flow": "CFD flusso/calore (Design)",
     "process_steady": "Process stazionario",
     "process_dynamic": "Process dinamico",
 }
@@ -305,11 +306,18 @@ def _discover_workspace_runs(workspace_id: str) -> list[dict[str, Any]]:
             if not _CFD_RUN_RE.fullmatch(run_id):
                 continue
             rec = _read_json_safe(run_json)
-            if rec is None or rec.get("kind", "pipe") != "pipe":
+            if rec is None:
+                continue
+            rec_kind = rec.get("kind", "pipe")
+            if rec_kind == "pipe":
+                report_kind: SimulationKind = "cfd_pipe"
+            elif rec_kind == "generic_flow":
+                report_kind = "cfd_generic_flow"
+            else:
                 continue
             found.append({
-                "key": _run_key("cfd_pipe", run_id),
-                "kind": "cfd_pipe",
+                "key": _run_key(report_kind, run_id),
+                "kind": report_kind,
                 "run_id": run_id,
                 "owner_id": component_id,
                 "owner_label": _component_label(workspace_id, component_id),
@@ -448,6 +456,44 @@ def _dynamic_links(draft_id: str, job_id: str) -> list[SimulationReportLink]:
         SimulationReportLink(kind="series", label="Apri serie temporali", target=f"{base}#series"),
         SimulationReportLink(kind="result", label="Apri manifesto risultati", target=f"{base}#manifest"),
     ]
+
+
+def _read_cfd_logs(workspace_id: str, component_id: str, run_id: str, record: dict[str, Any]) -> SimulationReportLogs:
+    truncated = bool(record.get("events_truncated"))
+    total_events = record.get("events") if isinstance(record.get("events"), int) else None
+    try:
+        ev = case_runs.read_events(workspace_id, component_id, run_id, cursor=0)
+        lines = [
+            _scrub_text(f"[{row.get('stream', 'out')}] {row.get('line', '')}", limit=240)
+            for row in (ev.get("events") or [])
+            if row.get("kind") == "log"
+        ]
+        tail = lines[-25:]
+        if truncated:
+            return SimulationReportLogs(
+                status="truncated",
+                note="Log troncato al limite massimo di dimensione o eventi.",
+                total_events=total_events,
+                truncated=True,
+                tail_lines=tail,
+            )
+        if tail or (total_events and total_events > 0):
+            return SimulationReportLogs(
+                status="available",
+                note="Log ed eventi disponibili.",
+                total_events=total_events,
+                truncated=False,
+                tail_lines=tail,
+            )
+        return SimulationReportLogs(
+            status="missing",
+            note="Nessuna riga di log registrata.",
+            total_events=total_events or 0,
+            truncated=False,
+            tail_lines=[],
+        )
+    except case_runs.CaseRunError:
+        return SimulationReportLogs(status="unreadable", note="Log eventi non leggibile.")
 
 
 def _assemble_cfd(workspace_id: str, entry: dict[str, Any], *, include_detail: bool) -> SimulationReportDetail:
@@ -606,43 +652,9 @@ def _assemble_cfd(workspace_id: str, entry: dict[str, Any], *, include_detail: b
     elif norm_state == "failed":
         explanation = error or "Esecuzione CFD non riuscita."
 
-    logs = SimulationReportLogs(status="missing", note="Nessun evento registrato.")
-    if include_detail:
-        truncated = bool(record.get("events_truncated"))
-        total_events = record.get("events") if isinstance(record.get("events"), int) else None
-        try:
-            ev = case_runs.read_events(workspace_id, component_id, run_id, cursor=0)
-            lines = []
-            for row in ev.get("events") or []:
-                if row.get("kind") == "log":
-                    lines.append(_scrub_text(f"[{row.get('stream', 'out')}] {row.get('line', '')}", limit=240))
-            tail = lines[-25:]
-            if truncated:
-                logs = SimulationReportLogs(
-                    status="truncated",
-                    note="Log troncato al limite massimo di dimensione o eventi.",
-                    total_events=total_events,
-                    truncated=True,
-                    tail_lines=tail,
-                )
-            elif tail or (total_events and total_events > 0):
-                logs = SimulationReportLogs(
-                    status="available",
-                    note="Log ed eventi disponibili.",
-                    total_events=total_events,
-                    truncated=False,
-                    tail_lines=tail,
-                )
-            else:
-                logs = SimulationReportLogs(
-                    status="missing",
-                    note="Nessuna riga di log registrata.",
-                    total_events=total_events or 0,
-                    truncated=False,
-                    tail_lines=[],
-                )
-        except case_runs.CaseRunError:
-            logs = SimulationReportLogs(status="unreadable", note="Log eventi non leggibile.")
+    logs = _read_cfd_logs(workspace_id, component_id, run_id, record) if include_detail else SimulationReportLogs(
+        status="missing", note="Nessun evento registrato."
+    )
 
     if is_running:
         summary_text = f"Simulazione CFD in corso ({owner_state})."
@@ -684,6 +696,166 @@ def _assemble_cfd(workspace_id: str, entry: dict[str, Any], *, include_detail: b
         validity_status=validity_status,
         validity_label=validity_label,
         validity_reasons=q_reasons,
+        error=error,
+        explanation=explanation,
+        logs=logs,
+    )
+
+
+def _assemble_generic_cfd(workspace_id: str, entry: dict[str, Any], *, include_detail: bool) -> SimulationReportDetail:
+    run_id = str(entry["run_id"])
+    component_id = str(entry["owner_id"])
+    owner_label = str(entry.get("owner_label") or component_id)
+    links = _cfd_links(component_id, run_id)
+    ack_at = entry.get("acknowledged_at")
+
+    try:
+        record = case_runs.read_generic_flow_run(workspace_id, component_id, run_id)
+    except case_runs.CaseRunError as exc:
+        return SimulationReportDetail(
+            key=entry["key"],
+            workspace_id=workspace_id,
+            kind="cfd_generic_flow",
+            kind_label=_KIND_LABELS["cfd_generic_flow"],
+            run_id=run_id,
+            owner_type="design_component",
+            owner_id=component_id,
+            owner_label=owner_label,
+            state="unknown",
+            owner_state="unreadable",
+            state_label=_STATE_LABELS["unknown"],
+            is_running=False,
+            is_terminal=False,
+            started_at=entry.get("started_at") or entry.get("queued_at"),
+            ended_at=entry.get("finished_at"),
+            acknowledged=bool(ack_at),
+            acknowledged_at=ack_at,
+            summary="Registro CFD flusso/calore mancante o illeggibile.",
+            links=links,
+            inputs_status="unreadable",
+            inputs_note="Il registro della simulazione CFD non è leggibile.",
+            outputs_status="unreadable",
+            outputs_note="Nessun risultato leggibile.",
+            validity_status="unavailable",
+            validity_label="Non verificabile",
+            error=_scrub_text(exc),
+            logs=SimulationReportLogs(status="unreadable", note="Log non leggibile perché il record è assente."),
+        )
+
+    owner_state = str(record.get("state") or "unknown")
+    is_running = owner_state in _CFD_ACTIVE
+    norm_state: NormalizedState = (
+        "running" if is_running else owner_state if owner_state in _CFD_TERMINAL else "unknown"  # type: ignore[assignment]
+    )
+    started_at = record.get("started_at") or record.get("queued_at") or entry.get("started_at")
+    ended_at = None if is_running else (record.get("finished_at") or entry.get("finished_at"))
+
+    raw_settings = record.get("settings")
+    settings: dict[str, Any] = raw_settings if isinstance(raw_settings, dict) else {}
+    raw_values = settings.get("values")
+    values: dict[str, Any] = raw_values if isinstance(raw_values, dict) else {}
+    inputs = _scrub_value({
+        "solver_mode": record.get("solver_mode"),
+        "mesh_run_id": record.get("mesh_run_id"),
+        "setup_digest": record.get("setup_digest"),
+        "candidate_digest": record.get("candidate_digest"),
+        "mesh_setup_digest": record.get("mesh_setup_digest"),
+        "source": record.get("source"),
+        **values,
+    })
+    inputs_status: EvidenceStatus = "available" if values else "missing"
+    inputs_note = None if values else "Impostazioni CFD non registrate."
+
+    observables = record.get("observables") if isinstance(record.get("observables"), dict) else {}
+    outputs: dict[str, Any] = {}
+    outputs_note: str | None = None
+    if is_running:
+        outputs_status: EvidenceStatus = "missing"
+        outputs_note = "Esecuzione ancora in corso; nessun risultato finale."
+    elif norm_state != "finished":
+        outputs_status = "missing"
+        outputs_note = f"Nessun risultato valido: stato finale '{owner_state}'."
+    elif observables:
+        outputs_status = "available"
+        outputs = _scrub_value({
+            **observables,
+            "iterations": len(record.get("iterations") or []),
+            "residual_converged": bool(record.get("residual_converged")),
+            "solver_mode": record.get("solver_mode"),
+            "tool_versions": record.get("tool_versions"),
+        })
+    else:
+        outputs_status = "missing"
+        obs_err = record.get("observable_errors") or []
+        outputs_note = _scrub_text("; ".join(str(item) for item in obs_err)) or "Nessuna grandezza osservabile registrata."
+
+    if is_running:
+        validity_status: Literal["valid", "limited", "invalid", "unavailable", "running"] = "running"
+        validity_label = "In corso"
+    elif norm_state == "finished" and outputs_status == "available" and record.get("residual_converged"):
+        validity_status = "limited"
+        validity_label = "Evidenza CFD flusso/calore (non qualifica la pubblicazione)"
+    elif norm_state == "finished":
+        validity_status = "limited"
+        validity_label = "Completato con limiti"
+    else:
+        validity_status = "unavailable"
+        validity_label = _STATE_LABELS[norm_state]
+
+    raw_err = record.get("message") or "; ".join(str(r) for r in (record.get("reasons") or ()))
+    error = _scrub_text(raw_err) if raw_err and norm_state in {"failed", "stopped", "interrupted"} else None
+    explanation: str | None = None
+    if norm_state == "interrupted":
+        explanation = "Il backend si è arrestato o riavviato durante l'esecuzione CFD; nessun risultato registrato."
+    elif norm_state == "stopped":
+        explanation = error or "Esecuzione fermata dall'utente prima del completamento."
+    elif norm_state == "failed":
+        explanation = error or "Esecuzione CFD non riuscita."
+
+    logs = _read_cfd_logs(workspace_id, component_id, run_id, record) if include_detail else SimulationReportLogs(
+        status="missing", note="Nessun evento registrato."
+    )
+    if is_running:
+        summary_text = f"Simulazione CFD in corso ({owner_state})."
+    elif norm_state == "finished":
+        dp = outputs.get("pressure_drop_pa")
+        summary_text = (
+            f"Completato ({record.get('solver_mode')}) · Δp={dp} Pa"
+            if outputs_status == "available" and dp is not None
+            else f"Completato ({record.get('solver_mode')})"
+        )
+    else:
+        summary_text = explanation or _STATE_LABELS[norm_state]
+
+    return SimulationReportDetail(
+        key=entry["key"],
+        workspace_id=workspace_id,
+        kind="cfd_generic_flow",
+        kind_label=_KIND_LABELS["cfd_generic_flow"],
+        run_id=run_id,
+        owner_type="design_component",
+        owner_id=component_id,
+        owner_label=owner_label,
+        state=norm_state,
+        owner_state=owner_state,
+        state_label=_STATE_LABELS[norm_state],
+        is_running=is_running,
+        is_terminal=not is_running and norm_state != "unknown",
+        started_at=started_at,
+        ended_at=ended_at,
+        acknowledged=bool(ack_at),
+        acknowledged_at=ack_at,
+        summary=_scrub_text(summary_text, limit=200),
+        links=links,
+        inputs_status=inputs_status,
+        inputs_note=inputs_note,
+        inputs=inputs,
+        outputs_status=outputs_status,
+        outputs_note=outputs_note,
+        outputs=outputs,
+        validity_status=validity_status,
+        validity_label=validity_label,
+        validity_reasons=[_scrub_text(r) for r in (record.get("observable_errors") or ()) if _scrub_text(r)],
         error=error,
         explanation=explanation,
         logs=logs,
@@ -1137,7 +1309,7 @@ def classify_cause(report: SimulationReportDetail) -> tuple[CauseClass, str]:
     if state == "finished":
         outputs = report.outputs
         converged = (
-            outputs.get("residual_converged") is True if report.kind == "cfd_pipe"
+            outputs.get("residual_converged") is True if report.kind in {"cfd_pipe", "cfd_generic_flow"}
             else outputs.get("status") == "converged" if report.kind == "process_steady"
             else True
         )
@@ -1160,6 +1332,8 @@ def _assemble(workspace_id: str, entry: dict[str, Any], *, include_detail: bool)
     kind = entry.get("kind")
     if kind == "cfd_pipe":
         detail = _assemble_cfd(workspace_id, entry, include_detail=include_detail)
+    elif kind == "cfd_generic_flow":
+        detail = _assemble_generic_cfd(workspace_id, entry, include_detail=include_detail)
     elif kind == "process_steady":
         detail = _assemble_steady(workspace_id, entry, include_detail=include_detail)
     elif kind == "process_dynamic":

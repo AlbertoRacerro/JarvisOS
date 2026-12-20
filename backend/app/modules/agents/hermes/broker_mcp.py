@@ -323,6 +323,60 @@ _BLUECAD_ACT_TOOL = {
         "rationale": {"type": "string", "maxLength": 600}},
         "required": ["grant_id", "base_revision", "actions"], "additionalProperties": False},
 }
+_FREECAD_PARAMS_READ_TOOL = {
+    "name": "jarvis_freecad_params_read",
+    "description": "Read FreeCAD bridge status, open documents, Spreadsheet::Sheet objects, aliased parameters, or edit history.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {
+                "type": "string",
+                "enum": ["status", "list_documents", "list_spreadsheets", "get_parameters", "history"],
+            },
+            "document": {"type": "string", "maxLength": 128},
+            "sheet": {"type": "string", "maxLength": 128},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+        },
+        "required": ["grant_id", "op"],
+        "additionalProperties": False,
+    },
+}
+_FREECAD_PARAMS_ACT_TOOL = {
+    "name": "jarvis_freecad_params_act",
+    "description": (
+        "Preview or propose confirm-tier FreeCAD Spreadsheet::Sheet named-parameter edits (source='chat'). "
+        "op='preview' computes before/after diff and snapshot_digest; op='apply' requires expected_expression per edit and operator confirmation."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {"type": "string", "enum": ["preview", "apply"]},
+            "document": {"type": "string", "maxLength": 128},
+            "sheet": {"type": "string", "maxLength": 128},
+            "edits": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 50,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "alias": {"type": "string", "maxLength": 128},
+                        "expected_expression": {"type": "string", "maxLength": 1024},
+                        "expression": {"type": "string", "maxLength": 256},
+                    },
+                    "required": ["alias", "expression"],
+                    "additionalProperties": False,
+                },
+            },
+            "snapshot_digest": {"type": "string", "maxLength": 80},
+            "rationale": {"type": "string", "maxLength": 600},
+        },
+        "required": ["grant_id", "op", "document", "sheet", "edits"],
+        "additionalProperties": False,
+    },
+}
 _CAD_DRAFT_READ_TOOL = {
     "name": "jarvis_cad_draft_read",
     "description": "Read the five newest valid CAD candidates in the workspace with their parts (kind, params, frame, label).",
@@ -500,6 +554,42 @@ _ECONOMICS_ACT_TOOL = {
             "item_id": {"type": "string", "maxLength": 128},
             "model": {"type": "object"},
             "production_drivers": {"type": "object"},
+        },
+        "required": ["grant_id", "op"],
+        "additionalProperties": False,
+    },
+}
+_GENERIC_CFD_READ_TOOL = {
+    "name": "jarvis_generic_cfd_read",
+    "description": "Read generic CFD flow/heat settings schema, saved setup, or solver runs on checked Spec 478 meshes.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {"type": "string", "enum": ["get_schema", "get_setup", "list_runs", "get_run"]},
+            "component_id": {"type": "string", "maxLength": 128},
+            "run_id": {"type": "string", "maxLength": 128},
+        },
+        "required": ["grant_id", "op"],
+        "additionalProperties": False,
+    },
+}
+_GENERIC_CFD_ACT_TOOL = {
+    "name": "jarvis_generic_cfd_act",
+    "description": (
+        "Configure, start, or stop generic CFD flow/heat simulations on checked Spec 478 meshes. "
+        "set_setup validates all native OpenFOAM settings through the same contract as the UI, "
+        "attributes modified settings to 'chat', and returns a one-click undo_token."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {"type": "string", "enum": ["set_setup", "start_run", "stop_run"]},
+            "component_id": {"type": "string", "maxLength": 128},
+            "mesh_run_id": {"type": "string", "maxLength": 128},
+            "settings": {"type": "object"},
+            "run_id": {"type": "string", "maxLength": 128},
         },
         "required": ["grant_id", "op"],
         "additionalProperties": False,
@@ -939,8 +1029,10 @@ _RECORDS_ACT_TOOL = {
 }
 _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOOL, _KNOWLEDGE_READ_TOOL,
           _PROCESS_READ_TOOL, _PROCESS_ACT_TOOL,
-          _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _CAD_DRAFT_READ_TOOL, _CAD_DRAFT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
+          _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _FREECAD_PARAMS_READ_TOOL, _FREECAD_PARAMS_ACT_TOOL,
+          _CAD_DRAFT_READ_TOOL, _CAD_DRAFT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
           _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL, _ECONOMICS_READ_TOOL, _ECONOMICS_ACT_TOOL,
+          _GENERIC_CFD_READ_TOOL, _GENERIC_CFD_ACT_TOOL,
           _RECORDS_READ_TOOL, _RECORDS_ACT_TOOL,
           _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
