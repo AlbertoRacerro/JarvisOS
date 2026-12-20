@@ -65,4 +65,27 @@ assert.match(panel, /list_spreadsheets, get_spreadsheet_params, set_spreadsheet_
 assert.doesNotMatch(panel, /execute_code|delete_object/);
 assert.doesNotMatch(panel, /applyFreecadSpreadsheetParams[\s\S]*?source:\s*["']/);
 
+// Finding 1 regression: monotonic request sequence ref guards late preview responses & Apply verifies draft match
+assert.match(panel, /previewSeqRef = useRef\(0\)/);
+assert.match(panel, /const seq = \+\+previewSeqRef\.current;/);
+assert.match(panel, /onDraftChange[\s\S]*?previewSeqRef\.current \+= 1;/);
+assert.match(panel, /setDocument\(event\.target\.value\)/);
+assert.match(panel, /setSheetName\(event\.target\.value\)/);
+assert.match(panel, /if \(seq !== previewSeqRef\.current\) return;/);
+assert.match(panel, /previewMatchesDraft/);
+assert.match(panel, /disabled=\{busy \|\| !sheetPreview \|\| !previewMatchesDraft\}/);
+assert.match(panel, /if \(!document \|\| !sheetName \|\| !sheetPreview \|\| !previewMatchesDraft\) return;/);
+
+// Finding 2 regression: FreecadApiError parses typed diagnostics & UI displays diagnostics + history cause_error_code
+assert.match(client, /export class FreecadApiError extends Error/);
+assert.match(client, /export \{ FreecadApiError as ApiError \}/);
+assert.match(client, /throw new FreecadApiError\(response\.status, body\.detail\)/);
+assert.match(client, /cause_error_code/);
+assert.match(client, /invalid_objects/);
+assert.match(client, /failed_aliases/);
+assert.match(panel, /FreecadErrorBanner/);
+assert.match(panel, /toBannerError/);
+assert.match(panel, /error\.cause_error_code/);
+assert.match(panel, /entry\.outcome\.cause_error_code/);
+
 console.log("freecad params UI static assertions passed");

@@ -28,6 +28,7 @@ from app.modules.bluecad.freecad_references import (
     remove_freecad_reference,
     upload_freecad_file,
 )
+from app.modules.bluecad.freecad_relay import ALLOWED_ERROR_CODES, sanitize_spreadsheet_error_details
 from app.modules.bluecad.ledger import archive_candidate, get_candidate, list_candidates, mark_promoted
 from app.modules.bluecad.loop import _external_blocked_reason, create_bluecad_candidate
 from app.modules.bluecad.models import BluecadCandidateCreate, BluecadCandidateRead
@@ -103,7 +104,23 @@ class FreecadSpreadsheetApplyRequest(BaseModel):
 def _freecad_error(exc: FreecadBridgeError) -> HTTPException:
     if exc.code == "WORKSPACE_NOT_FOUND":
         return HTTPException(status_code=404, detail={"error": "Workspace not found."})
-    return HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": str(exc)})
+    detail: dict[str, Any] = {"code": exc.code, "message": str(exc)}
+    raw_details = getattr(exc, "details", None)
+    if isinstance(raw_details, dict) and raw_details:
+        sanitized = sanitize_spreadsheet_error_details(exc.code, raw_details)
+        if sanitized.get("invalid_objects"):
+            detail["invalid_objects"] = sanitized["invalid_objects"]
+        if sanitized.get("failed_aliases"):
+            detail["failed_aliases"] = sanitized["failed_aliases"]
+        raw_cause = raw_details.get("cause_error_code")
+        cause_code = (
+            raw_cause
+            if isinstance(raw_cause, str) and raw_cause in ALLOWED_ERROR_CODES
+            else sanitized.get("error_code")
+        )
+        if isinstance(cause_code, str) and cause_code != exc.code:
+            detail["cause_error_code"] = cause_code
+    return HTTPException(status_code=exc.status_code, detail=detail)
 
 
 def _require_workspace(workspace_id: str) -> None:

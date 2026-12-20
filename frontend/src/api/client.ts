@@ -823,13 +823,55 @@ export type FreecadSpreadsheetHistoryEntry = {
   failed_aliases: FreecadFailedAlias[];
 };
 
+export type FreecadErrorDetail = {
+  code?: string;
+  message?: string;
+  error?: string;
+  invalid_objects?: FreecadInvalidObject[];
+  failed_aliases?: FreecadFailedAlias[];
+  cause_error_code?: string;
+};
+
+export class FreecadApiError extends Error {
+  readonly code: string | null;
+  readonly status: number;
+  readonly detailMessage: string | null;
+  readonly invalid_objects: FreecadInvalidObject[];
+  readonly failed_aliases: FreecadFailedAlias[];
+  readonly cause_error_code: string | null;
+
+  constructor(status: number, detail: FreecadErrorDetail | string | null | undefined) {
+    const parsed = typeof detail === "object" && detail !== null ? detail : null;
+    const code = typeof parsed?.code === "string" && parsed.code ? parsed.code : null;
+    const detailMessage = typeof parsed?.message === "string" && parsed.message
+      ? parsed.message
+      : typeof parsed?.error === "string" && parsed.error
+        ? parsed.error
+        : typeof detail === "string" && detail
+          ? detail
+          : null;
+    super(code ?? detailMessage ?? `Request failed with ${status}`);
+    this.name = "FreecadApiError";
+    this.code = code;
+    this.status = status;
+    this.detailMessage = detailMessage;
+    this.invalid_objects = Array.isArray(parsed?.invalid_objects) ? parsed.invalid_objects : [];
+    this.failed_aliases = Array.isArray(parsed?.failed_aliases) ? parsed.failed_aliases : [];
+    this.cause_error_code = typeof parsed?.cause_error_code === "string" && parsed.cause_error_code
+      ? parsed.cause_error_code
+      : null;
+  }
+}
+
+export { FreecadApiError as ApiError };
+
 async function freecadJson<T>(path: string, payload?: Record<string, unknown>): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, payload === undefined ? undefined : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
   });
   if (!response.ok) {
-    const body = await response.json().catch(() => ({})) as { detail?: { code?: string } };
-    throw new Error(body.detail?.code ?? `Request failed with ${response.status}`);
+    const body = await response.json().catch(() => ({})) as { detail?: FreecadErrorDetail | string };
+    throw new FreecadApiError(response.status, body.detail);
   }
   return response.json() as Promise<T>;
 }

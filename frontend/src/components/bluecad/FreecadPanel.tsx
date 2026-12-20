@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  FreecadApiError,
   applyFreecadEdit,
   applyFreecadSpreadsheetParams,
   getFreecadSpreadsheetParams,
@@ -19,6 +20,8 @@ import {
   type BluecadFreecadReference,
   type BluecadFreecadUpload,
   type FreecadEditPreview,
+  type FreecadFailedAlias,
+  type FreecadInvalidObject,
   type FreecadObject,
   type FreecadSpreadsheet,
   type FreecadSpreadsheetApplyResponse,
@@ -62,8 +65,79 @@ const freecadReason: Record<string, string> = {
   FREECAD_RECOMPUTE_FAILED: "Il ricalcolo del documento FreeCAD non è riuscito.",
 };
 
+type FreecadBannerError = {
+  message: string;
+  code: string | null;
+  cause_error_code: string | null;
+  invalid_objects: FreecadInvalidObject[];
+  failed_aliases: FreecadFailedAlias[];
+};
+
 function freecadError(error: Error): string {
+  if (error instanceof FreecadApiError) {
+    const base = (error.code && freecadReason[error.code]) ?? error.detailMessage ?? error.message;
+    const parts = [base];
+    if (error.cause_error_code) {
+      parts.push(`Causa: ${error.cause_error_code}`);
+    }
+    if (error.invalid_objects.length > 0) {
+      parts.push(`Oggetti non validi: ${error.invalid_objects.map((obj) => `${obj.name} (${obj.state.join(", ")})`).join("; ")}`);
+    }
+    if (error.failed_aliases.length > 0) {
+      parts.push(`Alias falliti: ${error.failed_aliases.map((item) => `${item.alias}: ${item.error_code}`).join("; ")}`);
+    }
+    return parts.join(" · ");
+  }
   return freecadReason[error.message] ?? error.message;
+}
+
+function toBannerError(error: Error): FreecadBannerError {
+  if (error instanceof FreecadApiError) {
+    const code = error.code;
+    return {
+      message: (code && freecadReason[code]) ?? error.detailMessage ?? error.message,
+      code,
+      cause_error_code: error.cause_error_code,
+      invalid_objects: error.invalid_objects,
+      failed_aliases: error.failed_aliases,
+    };
+  }
+  return {
+    message: freecadError(error),
+    code: null,
+    cause_error_code: null,
+    invalid_objects: [],
+    failed_aliases: [],
+  };
+}
+
+function FreecadErrorBanner({ error }: Readonly<{ error: FreecadBannerError }>) {
+  return (
+    <div className="error-banner" role="alert">
+      <p>{error.message}</p>
+      {(error.code || error.cause_error_code) && (
+        <p>
+          {error.code && <>Codice: <code>{error.code}</code></>}
+          {error.code && error.cause_error_code && " · "}
+          {error.cause_error_code && (
+            <>Causa: <code>{error.cause_error_code}</code> — {freecadReason[error.cause_error_code] ?? error.cause_error_code}</>
+          )}
+        </p>
+      )}
+      {error.invalid_objects.length > 0 && (
+        <p>
+          Oggetti non validi:{" "}
+          {error.invalid_objects.map((obj) => `${obj.name} (${obj.type_id}: ${obj.state.join(", ")})`).join("; ")}
+        </p>
+      )}
+      {error.failed_aliases.length > 0 && (
+        <p>
+          Alias falliti:{" "}
+          {error.failed_aliases.map((item) => `${item.alias}${item.cell ? ` [${item.cell}]` : ""}: ${item.error_code}`).join("; ")}
+        </p>
+      )}
+    </div>
+  );
 }
 
 function propertiesOf(object: FreecadObject): Property[] {
@@ -124,8 +198,10 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
   const [draftExpressions, setDraftExpressions] = useState<Record<string, string>>({});
   const [sheetPreview, setSheetPreview] = useState<FreecadSpreadsheetPreviewResponse | null>(null);
   const [sheetResult, setSheetResult] = useState<FreecadSpreadsheetApplyResponse | null>(null);
-  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [sheetError, setSheetError] = useState<FreecadBannerError | null>(null);
   const [history, setHistory] = useState<FreecadSpreadsheetHistoryEntry[]>([]);
+  const previewSeqRef = useRef(0);
+  const activePreviewSeqRef = useRef(0);
 
   const selectedObject = objects.find((item) => item.Name === objectName);
   const properties = useMemo(() => selectedObject ? propertiesOf(selectedObject) : [], [selectedObject]);
@@ -141,6 +217,21 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
       }));
   }, [sheetParams, draftExpressions]);
 
+  const previewMatchesDraft = useMemo(() => {
+    if (!sheetPreview) return false;
+    if (sheetPreview.document !== document || sheetPreview.sheet !== sheetName) return false;
+    if (sheetPreview.edits.length === 0 || sheetPreview.edits.length !== pendingEdits.length) return false;
+    const previewByAlias = new Map(sheetPreview.edits.map((item) => [item.alias, item]));
+    return pendingEdits.every((pending) => {
+      const previewed = previewByAlias.get(pending.alias);
+      return (
+        previewed !== undefined
+        && previewed.new_expression === pending.expression
+        && previewed.old_expression === pending.expected_expression
+      );
+    });
+  }, [sheetPreview, document, sheetName, pendingEdits]);
+
   const loadHistory = useCallback(() => {
     if (!workspaceId) return Promise.resolve();
     return listFreecadSpreadsheetHistory(workspaceId)
@@ -149,6 +240,7 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
   }, [workspaceId]);
 
   const loadSheetParameters = useCallback((doc: string, sheet: string) => {
+    previewSeqRef.current += 1;
     if (!workspaceId || !doc || !sheet) {
       setSheetParams([]);
       setSnapshotDigest(null);
@@ -187,6 +279,7 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
   }, [open, workspaceId, loadHistory]);
 
   useEffect(() => {
+    previewSeqRef.current += 1;
     if (!document) {
       setObjects([]);
       setSpreadsheets([]);
@@ -207,10 +300,11 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
       setSheetPreview(null);
       setSheetResult(null);
       setSheetError(null);
-    }).catch((error: Error) => setSheetError(freecadError(error)));
+    }).catch((error: Error) => setSheetError(toBannerError(error)));
   }, [document, workspaceId]);
 
   useEffect(() => {
+    previewSeqRef.current += 1;
     if (!document || !sheetName) {
       setSheetParams([]);
       setSnapshotDigest(null);
@@ -218,7 +312,7 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
       setSheetPreview(null);
       return;
     }
-    void loadSheetParameters(document, sheetName).catch((error: Error) => setSheetError(freecadError(error)));
+    void loadSheetParameters(document, sheetName).catch((error: Error) => setSheetError(toBannerError(error)));
   }, [document, sheetName, loadSheetParameters]);
 
   useEffect(() => {
@@ -251,6 +345,7 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
   };
 
   const onDraftChange = (alias: string, nextExpr: string) => {
+    previewSeqRef.current += 1;
     setDraftExpressions((current) => ({ ...current, [alias]: nextExpr }));
     setSheetPreview(null);
     setSheetResult(null);
@@ -259,6 +354,8 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
 
   const onPreviewParams = () => {
     if (!document || !sheetName || pendingEdits.length === 0) return;
+    const seq = ++previewSeqRef.current;
+    activePreviewSeqRef.current = seq;
     setBusy(true);
     setSheetError(null);
     setSheetResult(null);
@@ -267,16 +364,21 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
       sheet: sheetName,
       edits: pendingEdits.map(({ alias, expression }) => ({ alias, expression }))
     }).then((next) => {
+      if (seq !== previewSeqRef.current) return;
       setSheetPreview(next);
       setSnapshotDigest(next.snapshot_digest);
     }).catch((error: Error) => {
+      if (seq !== previewSeqRef.current) return;
       setSheetPreview(null);
-      setSheetError(freecadError(error));
-    }).finally(() => setBusy(false));
+      setSheetError(toBannerError(error));
+    }).finally(() => {
+      if (seq === activePreviewSeqRef.current) setBusy(false);
+    });
   };
 
   const onApplyParams = () => {
-    if (!document || !sheetName || !sheetPreview) return;
+    if (!document || !sheetName || !sheetPreview || !previewMatchesDraft) return;
+    previewSeqRef.current += 1;
     setBusy(true);
     setSheetError(null);
     const edits = sheetPreview.edits.map((item) => ({
@@ -299,8 +401,9 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
       }
       await loadHistory();
     }).catch(async (error: Error) => {
-      setSheetError(freecadError(error));
-      if (error.message === "FREECAD_STALE_PREVIEW") {
+      const errorCode = error instanceof FreecadApiError ? error.code : error.message;
+      setSheetError(toBannerError(error));
+      if (errorCode === "FREECAD_STALE_PREVIEW") {
         setSheetPreview(null);
         await loadSheetParameters(document, sheetName).catch(() => undefined);
       }
@@ -313,7 +416,7 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
     setBusy(true);
     void loadSheetParameters(document, sheetName)
       .then(() => loadHistory())
-      .catch((error: Error) => setSheetError(freecadError(error)))
+      .catch((error: Error) => setSheetError(toBannerError(error)))
       .finally(() => setBusy(false));
   };
 
@@ -358,14 +461,14 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
       {status?.connected && <p role="status">FreeCAD connesso.</p>}
       <p>In modalità Ask, FreeCAD chiede conferma per ogni script Jarvis: ping, list_documents, get_objects, get_object, edit_object, list_spreadsheets, get_spreadsheet_params, set_spreadsheet_params.</p>
       {message && <p className="error-banner" role="alert">{message}</p>}
-      {status?.connected && <label>Documento<select value={document} onChange={(event) => setDocument(event.target.value)}>{documents.map((item) => <option key={item}>{item}</option>)}</select></label>}
+      {status?.connected && <label>Documento<select value={document} onChange={(event) => { previewSeqRef.current += 1; setDocument(event.target.value); }}>{documents.map((item) => <option key={item}>{item}</option>)}</select></label>}
       {status?.connected && document && <section className="bluecad-freecad__spreadsheets" aria-labelledby="freecad-params-title">
         <h3 id="freecad-params-title">Parametri nominati (Spreadsheet)</h3>
-        {sheetError && <p className="error-banner" role="alert">{sheetError}</p>}
+        {sheetError && <FreecadErrorBanner error={sheetError} />}
         {spreadsheets.length === 0 && !sheetError && <p>Nessun foglio Spreadsheet::Sheet nel documento selezionato.</p>}
         {spreadsheets.length > 0 && <>
           <label>Foglio parametri (Spreadsheet)
-            <select value={sheetName} onChange={(event) => setSheetName(event.target.value)}>
+            <select value={sheetName} onChange={(event) => { previewSeqRef.current += 1; setSheetName(event.target.value); }}>
               {spreadsheets.map((item) => (
                 <option key={item.Name} value={item.Name}>
                   {item.Label || item.Name} ({item.alias_count})
@@ -420,7 +523,7 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
                 type="button"
                 className="primary-button"
                 onClick={onApplyParams}
-                disabled={busy || !sheetPreview}
+                disabled={busy || !sheetPreview || !previewMatchesDraft}
               >
                 Applica e ricalcola
               </button>
@@ -472,6 +575,11 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
                       Codice: <code>{sheetResult.outcome.error_code}</code> — {freecadReason[sheetResult.outcome.error_code] ?? sheetResult.outcome.error_code}
                     </p>
                   )}
+                  {sheetResult.outcome.cause_error_code && (
+                    <p>
+                      Causa: <code>{sheetResult.outcome.cause_error_code}</code> — {freecadReason[sheetResult.outcome.cause_error_code] ?? sheetResult.outcome.cause_error_code}
+                    </p>
+                  )}
                   {sheetResult.invalid_objects.length > 0 && (
                     <p>
                       Oggetti non validi:{" "}
@@ -504,6 +612,11 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
                   </span>
                   <span className="status-pill">{entry.outcome.mutation_outcome}</span>
                   {entry.outcome.error_code && <code>{entry.outcome.error_code}</code>}
+                  {entry.outcome.cause_error_code && (
+                    <span className="bluecad-freecad__history-cause">
+                      Causa: <code>{entry.outcome.cause_error_code}</code>
+                    </span>
+                  )}
                   <small>{entry.created_at}</small>
                 </div>
                 <ul>

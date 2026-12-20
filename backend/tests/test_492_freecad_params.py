@@ -823,7 +823,10 @@ def test_failed_rollback_preserves_structured_evidence_through_relay_bridge_serv
     fake_app.doc.recompute_should_break_body = False
     fake_app.doc.recompute_leaves_body_broken_on_rollback = False
     assert resp_a.status_code == 502
-    assert resp_a.json()["detail"]["code"] == "FREECAD_ROLLBACK_FAILED"
+    detail_a = resp_a.json()["detail"]
+    assert detail_a["code"] == "FREECAD_ROLLBACK_FAILED"
+    assert detail_a["cause_error_code"] == "FREECAD_RECOMPUTE_FAILED"
+    assert detail_a["invalid_objects"] == [{"name": "Body", "type_id": "PartDesign::Body", "state": ["Invalid", "Error"]}]
     assert "/opt/fake-host" not in resp_a.text
     assert "secret-doc" not in resp_a.text
     assert token not in resp_a.text
@@ -853,7 +856,10 @@ def test_failed_rollback_preserves_structured_evidence_through_relay_bridge_serv
         },
     )
     assert resp_b.status_code == 502
-    assert resp_b.json()["detail"]["code"] == "FREECAD_ROLLBACK_FAILED"
+    detail_b = resp_b.json()["detail"]
+    assert detail_b["code"] == "FREECAD_ROLLBACK_FAILED"
+    assert detail_b["cause_error_code"] == "FREECAD_CELL_EVAL_ERROR"
+    assert detail_b["failed_aliases"] == [{"alias": "width", "cell": "B1", "error_code": "FREECAD_CELL_EVAL_ERROR"}]
 
     with open_sqlite_connection(read_only=True) as connection:
         rows = connection.execute(
@@ -1488,3 +1494,98 @@ def test_spreadsheet_error_sanitizer_rejects_host_paths_in_expression_and_unit()
     assert "/opt/private" not in serialized
     assert "/home/user" not in serialized
     assert "C:/secret" not in serialized
+
+
+def test_http_errors_preserve_diagnostics_across_list_read_preview_apply_without_leaks(
+    freecad_peer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HTTP error responses on list/read/preview/apply preserve sanitized diagnostics and strip host leaks."""
+    from app.modules.bluecad import freecad_params as params_mod
+
+    initialize_storage()
+    workspace_id = list_workspaces()[0].id
+    client = TestClient(fastapi_app)
+
+    # 1. Preview preflight unit mismatch and missing alias preserve failed_aliases
+    unit_preview = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/preview",
+        json={"document": "Demo", "sheet": "Params", "edits": [{"alias": "width", "expression": "10 kg"}]},
+    )
+    assert unit_preview.status_code == 409
+    assert unit_preview.json()["detail"]["code"] == "FREECAD_PROPERTY_UNIT_MISMATCH"
+    assert unit_preview.json()["detail"]["failed_aliases"] == [
+        {"alias": "width", "cell": "B1", "error_code": "FREECAD_PROPERTY_UNIT_MISMATCH"}
+    ]
+
+    alias_preview = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/preview",
+        json={"document": "Demo", "sheet": "Params", "edits": [{"alias": "missing_alias", "expression": "10 mm"}]},
+    )
+    assert alias_preview.status_code == 404
+    assert alias_preview.json()["detail"]["code"] == "FREECAD_ALIAS_NOT_FOUND"
+    assert alias_preview.json()["detail"]["failed_aliases"] == [
+        {"alias": "missing_alias", "cell": None, "error_code": "FREECAD_ALIAS_NOT_FOUND"}
+    ]
+
+    # 2. Poisoned FreecadBridgeError on list, read, preview, and apply preserves clean diagnostics & strips leaks
+    poisoned_details = {
+        "cause_error_code": "FREECAD_RECOMPUTE_FAILED",
+        "invalid_objects": [
+            {"name": "/etc/passwd", "type_id": "PartDesign::Body", "state": ["Invalid"]},
+            {"name": "Pad001", "type_id": "PartDesign::Pad", "state": ["Invalid", "/opt/secret"]},
+        ],
+        "failed_aliases": [
+            {"alias": "width", "cell": "B1", "error_code": "FREECAD_CELL_EVAL_ERROR"},
+            {"alias": "/bad/alias", "cell": "B2", "error_code": "FREECAD_CELL_EVAL_ERROR"},
+        ],
+    }
+
+    def _raise_poisoned(*_args: Any, **_kwargs: Any) -> Any:
+        raise FreecadBridgeError(
+            "FREECAD_ROLLBACK_FAILED",
+            "FreeCAD non ha confermato il ripristino del valore precedente.",
+            502,
+            details=dict(poisoned_details),
+        )
+
+    for method, url, payload in (
+        ("GET", f"/workspaces/{workspace_id}/bluecad/freecad/documents/Demo/spreadsheets", None),
+        ("GET", f"/workspaces/{workspace_id}/bluecad/freecad/documents/Demo/spreadsheets/Params/parameters", None),
+        ("POST", f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/preview", {"document": "Demo", "sheet": "Params", "edits": [{"alias": "width", "expression": "2 m"}]}),
+        ("POST", f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/apply", {"document": "Demo", "sheet": "Params", "edits": [{"alias": "width", "expected_expression": "1 m", "expression": "2 m"}]}),
+    ):
+        with monkeypatch.context() as mp:
+            if url.endswith("/spreadsheets"):
+                mp.setattr(params_mod, "list_spreadsheets", _raise_poisoned)
+            elif url.endswith("/parameters"):
+                mp.setattr(params_mod, "get_spreadsheet_params", _raise_poisoned)
+            elif url.endswith("/preview"):
+                mp.setattr(params_mod, "preview_spreadsheet_params", _raise_poisoned)
+            else:
+                mp.setattr(params_mod, "apply_spreadsheet_params", _raise_poisoned)
+            resp = client.get(url) if method == "GET" else client.post(url, json=payload)
+        assert resp.status_code == 502
+        detail = resp.json()["detail"]
+        assert detail["code"] == "FREECAD_ROLLBACK_FAILED"
+        assert detail["cause_error_code"] == "FREECAD_RECOMPUTE_FAILED"
+        assert detail["invalid_objects"] == [{"name": "Pad001", "type_id": "PartDesign::Pad", "state": ["Invalid"]}]
+        assert detail["failed_aliases"] == [{"alias": "width", "cell": "B1", "error_code": "FREECAD_CELL_EVAL_ERROR"}]
+        assert "/etc/passwd" not in resp.text
+        assert "/opt/secret" not in resp.text
+        assert "/bad/alias" not in resp.text
+
+    # 3. Unlisted cause_error_code is rejected by _freecad_error
+    def _raise_unlisted_cause(*_args: Any, **_kwargs: Any) -> Any:
+        raise FreecadBridgeError(
+            "FREECAD_ROLLBACK_FAILED",
+            "FreeCAD non ha confermato il ripristino del valore precedente.",
+            502,
+            details={"cause_error_code": "FREECAD_SECRET_INTERNAL"},
+        )
+
+    with monkeypatch.context() as mp:
+        mp.setattr(params_mod, "list_spreadsheets", _raise_unlisted_cause)
+        resp_unlisted = client.get(f"/workspaces/{workspace_id}/bluecad/freecad/documents/Demo/spreadsheets")
+    assert resp_unlisted.status_code == 502
+    assert "cause_error_code" not in resp_unlisted.json()["detail"]
+    assert "FREECAD_SECRET_INTERNAL" not in resp_unlisted.text
