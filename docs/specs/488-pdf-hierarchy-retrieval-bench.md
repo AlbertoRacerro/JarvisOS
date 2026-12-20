@@ -177,9 +177,11 @@ closes the gap where the live local model on `127.0.0.1:18081` requires a host-o
   request-scoped Unix domain socket inside a host-owned `0700` runtime directory (e.g. `sock/proxy.sock`), bind-mounted
   read-write into the `bwrap --unshare-net` sandbox, and starts a host-side narrow HTTP proxy listening on that Unix
   socket (torn down unconditionally in `finally` on completion, error, cancel, or timeout). Inside the sandbox, a tiny
-  stdlib loopback bridge helper binds `127.0.0.1:0` (an ephemeral loopback port), forwards TCP connections on
+  stdlib loopback bridge process binds `127.0.0.1:0` (an ephemeral loopback port), forwards TCP connections on
   `127.0.0.1:<ephemeral>` to the bind-mounted Unix domain socket, sets `OPENAI_BASE_URL=http://127.0.0.1:<ephemeral>/v1`,
-  and `exec`s `pageindex_bench.py`.
+  spawns `pageindex_bench.py` as a child subprocess (remaining alive to serve forwarded connections for the child's full
+  lifetime), propagates its exit status, and closes the listener and cleans up unconditionally in `finally` on exit or
+  signal.
   - **Ingress auth:** requires `Authorization: Bearer sk-local-dummy` (`DUMMY_KEY`), rejects missing/other auth with
     HTTP 401 without contacting upstream, and strips incoming `Authorization` before forwarding.
   - **Allowlisted surface:** accepts only `POST /v1/chat/completions` (and `GET /v1/models` if required by the client);
@@ -219,8 +221,9 @@ closes the gap where the live local model on `127.0.0.1:18081` requires a host-o
   does not pass live `pdf_dir` or `questions_file` into the sandbox. Instead, `host_ops.py` validates every directory
   component and file under the policy-configured `pdf_dir` and `questions_file` without following symlinks (`open_dir` /
   `follow_symlinks=False`, regular files only, no `.env` files, bounded file count, bounded total PDF bytes, and bounded
-  question count/schema), and copies the exact validated flat PDF list and `questions.json` into a fresh host-owned
-  `0700` staging directory mounted read-only (`--ro-bind`) into the sandbox.
+  question count/schema), and copies the validated PDFs preserving their relative paths under `pdf_dir` (so
+  `run_questions` computes identical relative document names for scoring) along with `questions.json` into a fresh
+  host-owned `0700` staging directory mounted read-only (`--ro-bind`) into the sandbox.
 - **Output isolation & allowlisted receipt projection:** `--out` writes to a separate host-created writable `0700` output
   directory mounted into the sandbox. After exit, `host_ops.py` reads `--out` via `read_regular` under a byte cap,
   schema-validates it, and projects **only** an explicit allowlist of numeric/structural fields into the signed receipt
@@ -249,7 +252,8 @@ closes the gap where the live local model on `127.0.0.1:18081` requires a host-o
 4. Before and after running, record `systemctl --user show -p MainPID,ActiveEnterTimestamp <local-model-unit>`.
    Run `host_ops.py request pageindex_bench.run --args '{"bench":"pageindex-488"}'` (under a registered job wrapper if
    long-running) and verify `host_ops.py verify <id> --op pageindex_bench.run` returns `outcome: "ok"`, `MainPID` and
-   `ActiveEnterTimestamp` of the local model unit are unchanged (proving no load/unload or restart occurred), no secret
+   `ActiveEnterTimestamp` of the local model unit are unchanged (confirming no unit restart occurred, while no-load/unload
+   is enforced by the operation itself and the proxy's allowlist refusing `/load`/`/unload`), no secret
    appears in receipt/logs, the mandatory `bwrap --unshare-net` + Unix-socket bridge + proxy logs confirm only
    bridged/loopback connections occurred, and the 3-arm comparison + adoption decision are recorded in the ledger.
 
