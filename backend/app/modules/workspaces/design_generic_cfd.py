@@ -72,8 +72,10 @@ def _json_values(values: dict[str, Any]) -> dict[str, Any]:
 
 def _explicit_values_and_sources(settings_obj: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
     """Strip ``default``-sourced entries so stored settings re-admit cleanly through ``admit_generic_flow_settings``."""
-    raw_values = settings_obj.get("values") if isinstance(settings_obj.get("values"), dict) else {}
-    raw_sources = settings_obj.get("sources") if isinstance(settings_obj.get("sources"), dict) else {}
+    raw_values_obj = settings_obj.get("values")
+    raw_values: dict[str, Any] = raw_values_obj if isinstance(raw_values_obj, dict) else {}
+    raw_sources_obj = settings_obj.get("sources")
+    raw_sources: dict[str, Any] = raw_sources_obj if isinstance(raw_sources_obj, dict) else {}
     values: dict[str, Any] = {}
     sources: dict[str, str] = {}
     for key, val in raw_values.items():
@@ -119,7 +121,8 @@ def _setup_staleness(
     except case_runs.CaseRunError:
         reasons.append("mesh_run_missing")
     else:
-        mesh_info = mesh_run.get("mesh") if isinstance(mesh_run.get("mesh"), dict) else {}
+        raw_mesh_info = mesh_run.get("mesh")
+        mesh_info: dict[str, Any] = raw_mesh_info if isinstance(raw_mesh_info, dict) else {}
         if mesh_run.get("state") != "finished" or mesh_info.get("status") != "meshed":
             reasons.append("mesh_run_not_meshed")
         elif (
@@ -198,7 +201,8 @@ def _verify_mesh_run_for_save(
             409,
             detail={"code": "mesh_run_missing", "message": "Referenced Spec 478 mesh run was not found."},
         ) from exc
-    mesh_info = mesh_run.get("mesh") if isinstance(mesh_run.get("mesh"), dict) else {}
+    raw_mesh_info = mesh_run.get("mesh")
+    mesh_info: dict[str, Any] = raw_mesh_info if isinstance(raw_mesh_info, dict) else {}
     if mesh_run.get("state") != "finished" or mesh_info.get("status") != "meshed":
         raise HTTPException(
             409,
@@ -586,6 +590,12 @@ def start_component_generic_cfd_run(project_id: str, version_id: str, component_
 
     def _pre_execute_check() -> str | None:
         with open_sqlite_connection(read_only=True) as check_conn:
+            ver_row = check_conn.execute(
+                "SELECT active FROM design_project_versions WHERE project_id = ? AND id = ?",
+                (project_id, version_id),
+            ).fetchone()
+            if ver_row is None or int(ver_row["active"]) != 1:
+                return "version_inactive_before_start"
             cur_candidate, _ = _current_candidate_digest(check_conn, workspace_id, component_id)
             if cur_candidate != saved_candidate_digest:
                 return "geometry_changed_before_start"

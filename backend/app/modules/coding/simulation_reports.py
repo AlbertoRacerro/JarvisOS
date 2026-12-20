@@ -750,8 +750,10 @@ def _assemble_generic_cfd(workspace_id: str, entry: dict[str, Any], *, include_d
     started_at = record.get("started_at") or record.get("queued_at") or entry.get("started_at")
     ended_at = None if is_running else (record.get("finished_at") or entry.get("finished_at"))
 
-    settings = record.get("settings") if isinstance(record.get("settings"), dict) else {}
-    values = settings.get("values") if isinstance(settings.get("values"), dict) else {}
+    raw_settings = record.get("settings")
+    settings: dict[str, Any] = raw_settings if isinstance(raw_settings, dict) else {}
+    raw_values = settings.get("values")
+    values: dict[str, Any] = raw_values if isinstance(raw_values, dict) else {}
     inputs = _scrub_value({
         "solver_mode": record.get("solver_mode"),
         "mesh_run_id": record.get("mesh_run_id"),

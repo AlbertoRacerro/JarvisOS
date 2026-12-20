@@ -569,6 +569,40 @@ def test_run_admission_stale_data_race_fails_closed_without_executing(
         assert done["reasons"] == ["SETUP_CHANGED_BEFORE_START"]
         assert executed is False
 
+        # Also verify deactivating the version before worker start fails closed
+        with open_sqlite_connection() as connection:
+            connection.execute(
+                "UPDATE design_component_generic_cfd_setups SET setup_digest = ? WHERE component_id = ?",
+                (client.get(f"{base}/{component_id}/generic-cfd-setup").json()["setup_digest"], component_id),
+            )
+            connection.commit()
+
+        # Re-save fresh setup and deactivate version between admission and worker start
+        assert _put_generic_setup(
+            client, base, project_id, component_id, mesh_run_id,
+            values={"endTime": 310}, sources={"endTime": "user"},
+        ).status_code == 200
+
+        def deactivate_then_submit(fn, *args, **kwargs):
+            with open_sqlite_connection() as connection:
+                connection.execute(
+                    "UPDATE design_project_versions SET active = 0 WHERE project_id = ? AND id = ?",
+                    (project_id, project_id),
+                )
+                connection.commit()
+            return orig_submit(fn, *args, **kwargs)
+
+        monkeypatch.setattr(case_runs._executor, "submit", deactivate_then_submit)
+        started2 = client.post(f"{base}/{component_id}/generic-cfd-runs")
+        assert started2.status_code == 202, started2.text
+        run_id2 = started2.json()["run_id"]
+        done2 = _wait(client, f"{base}/{component_id}/generic-cfd-runs/{run_id2}", {"failed", "finished"})
+        assert done2["state"] == "failed"
+        assert done2["status"] == "refused"
+        assert done2["reasons"] == ["SETUP_CHANGED_BEFORE_START"]
+        assert "version_inactive_before_start" in done2["message"]
+        assert executed is False
+
 
 def test_events_log_redacts_paths_and_secrets_while_preserving_solver_text(
     monkeypatch: pytest.MonkeyPatch,
@@ -578,30 +612,31 @@ def test_events_log_redacts_paths_and_secrets_while_preserving_solver_text(
     emitter = case_runs._Events(tmp_path)
     emitter.log(
         "solver",
-        "Reading /home/alice/case /tmp/run1 /usr/bin/simpleFoam /var/log/a.log C:\\Users\\alice\\mesh",
+        "Reading /home/alice/case /tmp/run1 /usr/bin/simpleFoam /var/log/a.log /secret C:\\Users\\alice\\mesh",
     )
     emitter.log(
         "solver",
-        "Auth Bearer tok_super_secret sk-1234567890abcdef ghp_1234567890abcdef token=mytok password=mypw api_key=mykey",
+        'Auth Bearer tok_super_secret sk-test-secret-1234abcd token="alpha beta" password=\'my secret\' api_key=API_KEY_PLACEHOLDER_12345',
     )
     emitter.log("solver", "Time = 1")
     emitter.log("solver", "SIMPLE solution converged in 42 iterations")
-    emitter.log("solver", "ExecutionTime = 0.5 s")
+    emitter.log("solver", "ExecutionTime = 0.5 s (1.2 m/s)")
 
     rows = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text(encoding="utf-8").splitlines()]
     assert "/home/alice" not in rows[0]["line"]
     assert "/tmp/run1" not in rows[0]["line"]
     assert "/usr/bin" not in rows[0]["line"]
     assert "/var/log" not in rows[0]["line"]
+    assert "/secret" not in rows[0]["line"]
     assert "C:\\Users" not in rows[0]["line"]
     assert "<path>" in rows[0]["line"]
 
-    for secret in ("tok_super_secret", "sk-1234567890abcdef", "ghp_1234567890abcdef", "mytok", "mypw", "mykey"):
+    for secret in ("tok_super_secret", "sk-test-secret-1234abcd", "alpha", "beta", "my secret", "API_KEY_PLACEHOLDER_12345"):
         assert secret not in rows[1]["line"]
 
     assert rows[2]["line"] == "Time = 1"
     assert rows[3]["line"] == "SIMPLE solution converged in 42 iterations"
-    assert rows[4]["line"] == "ExecutionTime = 0.5 s"
+    assert rows[4]["line"] == "ExecutionTime = 0.5 s (1.2 m/s)"
 
     # End-to-end via GET .../generic-cfd-runs/{run_id}/events
     initialize_database()
@@ -611,7 +646,7 @@ def test_events_log_redacts_paths_and_secrets_while_preserving_solver_text(
 
         def fake_execute(admission, **kwargs):
             on_log = kwargs["on_log"]
-            on_log("openfoam_simplefoam", "Case dir /home/secret/work and C:\\Secret\\Case token=abc123 sk-9999999999")
+            on_log("openfoam_simplefoam", 'Case dir /home/secret/work /secret and C:\\Secret\\Case token="alpha beta" sk-test-secret-1234abcd')
             on_log("openfoam_simplefoam", "SIMPLE solution converged in 42 iterations")
             return GenericFlowExecution(
                 status="finished",
@@ -633,8 +668,10 @@ def test_events_log_redacts_paths_and_secrets_while_preserving_solver_text(
         log_lines = [ev["line"] for ev in events if ev["kind"] == "log"]
         assert len(log_lines) == 2
         assert "/home/secret/work" not in log_lines[0]
+        assert "/secret" not in log_lines[0]
         assert "C:\\Secret\\Case" not in log_lines[0]
-        assert "abc123" not in log_lines[0]
-        assert "sk-9999999999" not in log_lines[0]
+        assert "alpha" not in log_lines[0]
+        assert "beta" not in log_lines[0]
+        assert "sk-test-secret-1234abcd" not in log_lines[0]
         assert "<path>" in log_lines[0]
         assert log_lines[1] == "SIMPLE solution converged in 42 iterations"

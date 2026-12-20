@@ -37,11 +37,13 @@ def _resolve_active_version(
 ) -> tuple[str, str] | None:
     """Resolve ``workspace_id`` (project id or active version data_workspace_id) to ``(project_id, active_version_id)``."""
     row = connection.execute(
-        "SELECT project_id, id FROM design_project_versions WHERE data_workspace_id = ? AND active = 1 LIMIT 1",
+        "SELECT project_id, id, active FROM design_project_versions WHERE data_workspace_id = ? LIMIT 1",
         (workspace_id,),
     ).fetchone()
     if row is not None:
-        return str(row["project_id"]), str(row["id"])
+        if int(row["active"]) == 1:
+            return str(row["project_id"]), str(row["id"])
+        return None
     row = connection.execute(
         "SELECT project_id, id FROM design_project_versions WHERE project_id = ? AND active = 1 LIMIT 1",
         (workspace_id,),

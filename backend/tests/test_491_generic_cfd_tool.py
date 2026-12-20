@@ -390,3 +390,72 @@ def test_hermes_tools_refuse_inactive_version_data_workspace_id(monkeypatch: pyt
         # Active v1 setup was never touched
         active_setup = client.get(f"{base}/{component_id}/generic-cfd-setup").json()
         assert active_setup["settings"]["values"]["endTime"] == 333
+
+        # Now activate v2 so initial v1 (whose data_workspace_id == project_id) becomes inactive!
+        act_resp = client.post(
+            f"/workspaces/{project_id}/design-versions/activate",
+            json={"version_id": v2_info["id"], "expected_active_version_id": project_id},
+        )
+        assert act_resp.status_code == 200, act_resp.text
+
+        worker_v1 = HermesSupervisor("unused")
+        brief_v1 = SurfaceBrief(
+            surface="none",
+            route_id="none",
+            workspace_id=project_id,
+            summary="none",
+            text="",
+            digest="sha256:" + "0" * 64,
+        )
+        _install_surface_grants(
+            worker_v1,
+            project_id,
+            "thread-491-inactive-v1",
+            SurfaceRef(route_id="none"),
+            brief_v1,
+            question="Read and update CFD heat setup",
+        )
+        read_grant_v1 = next(g for g in worker_v1.live_grants.values() if g.capability_id == "jarvis.generic_cfd_read")
+        act_grant_v1 = next(g for g in worker_v1.live_grants.values() if g.capability_id == "jarvis.generic_cfd_act")
+        session_v1 = AgentSessionRef(
+            jarvis_thread_id="thread-491-inactive-v1",
+            hermes_session_id="hermes-491-inactive-v1",
+            profile_id="isaac",
+            workspace_id=project_id,
+            generation=1,
+            upstream_revision="test",
+        )
+        for idx, op_args in enumerate(({"op": "get_schema"}, {"op": "get_setup"}, {"op": "list_runs"})):
+            res_read = dispatch_tool(
+                StructuredToolCall(
+                    call_id=f"v1r-{idx}",
+                    capability_id="jarvis.generic_cfd_read",
+                    grant_id=read_grant_v1.grant_id,
+                    correlation_id=f"corr-v1r-{idx}",
+                    session_ref=session_v1,
+                    arguments=op_args,
+                    requested_at=now,
+                    deadline_at=now + timedelta(seconds=60),
+                ),
+                live_grants=worker_v1.live_grants,
+                ai_job_id="ai-job-491-inactive-v1",
+            )
+            assert res_read.status == "refused"
+            assert res_read.error_code == "design_version_not_found"
+
+        res_act_v1 = dispatch_tool(
+            StructuredToolCall(
+                call_id="v1a-0",
+                capability_id="jarvis.generic_cfd_act",
+                grant_id=act_grant_v1.grant_id,
+                correlation_id="corr-v1a-0",
+                session_ref=session_v1,
+                arguments={"op": "set_setup", "settings": {"endTime": 777}},
+                requested_at=now,
+                deadline_at=now + timedelta(seconds=60),
+            ),
+            live_grants=worker_v1.live_grants,
+            ai_job_id="ai-job-491-inactive-v1",
+        )
+        assert res_act_v1.status == "refused"
+        assert res_act_v1.error_code == "design_version_not_found"
