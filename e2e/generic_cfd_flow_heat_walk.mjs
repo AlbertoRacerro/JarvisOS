@@ -378,7 +378,7 @@ try {
 
     const deferredFold = physicsSetup.locator("details[aria-label='Deferred OpenFOAM settings']");
     await deferredFold.locator("summary").click();
-    await deferredFold.getByText("pimpleFoam").waitFor();
+    await deferredFold.getByText("pimpleFoam", { exact: true }).waitFor();
 
     const runBtn = physicsRunsRegion.getByRole("button", { name: "Run simulation", exact: true });
     assert(await runBtn.isDisabled(), "Run simulation should be disabled before saving setup");
