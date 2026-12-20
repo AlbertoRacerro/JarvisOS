@@ -276,6 +276,43 @@ try {
     spool_requests_count: spoolRequests.length,
   });
 
+  // 7b. Spec 497: real redacted Relay launch_error renders short and once, and clears when a subsequent launch succeeds
+  const missionId497 = "m-20261221T000000Z-497aaa";
+  const seedLaunchErr = spawnSync(python, ["-c", [
+    "import importlib.util, json, sys; from pathlib import Path; from datetime import UTC, datetime",
+    "spec = importlib.util.spec_from_file_location('relay_continuity', Path(sys.argv[1]) / 'scripts' / 'relay_continuity.py')",
+    "rc = importlib.util.module_from_spec(spec); sys.modules['relay_continuity'] = rc; spec.loader.exec_module(rc)",
+    "root = Path(sys.argv[2]); mid = sys.argv[3]; now = datetime(2026, 12, 21, 0, 0, tzinfo=UTC)",
+    "(root / 'missions').mkdir(parents=True, exist_ok=True)",
+    "(root / 'missions' / f'{mid}.json').write_text(json.dumps({'schema': rc.MISSION_SCHEMA, 'id': mid, 'authority': 'L20261103141101-7c11', 'submitted_at': rc.iso(now), 'session': None, 'repo': '/repo', 'tasks': [{'text': 'Roadmap continuation cycle 284.'}]}))",
+    "st = rc.default_state(); st['mission'] = {'id': mid, 'next': 0, 'total': 1, 'done': []}; st['phase'] = 'held'",
+    "st['hold'] = {'reason': 'attempt_unresolved', 'at': rc.iso(now), 'attempt': 1, 'turn': None}",
+    "st['last_launch_error'] = {'message': 'OSError: Device or resource busy on permissions.toml; OPENAI_API_KEY=sk-secret12345678901234567890', 'attempt_id': 'rc-497', 'ts': rc.iso(now)}",
+    "rc.Store(root / 'missions' / mid).save(st, now)",
+  ].join("; "), root, continuityDir, missionId497], { encoding: "utf8" });
+  assert(seedLaunchErr.status === 0, `seedLaunchErr failed: ${seedLaunchErr.stderr}`);
+  const launchErrBanner = monitor.locator(".coding-relay-launch-error");
+  await launchErrBanner.waitFor();
+  const launchErrText = await launchErrBanner.innerText();
+  assert(launchErrText.includes("OSError: Device or resource busy"), `unexpected launch_error banner text: ${launchErrText}`);
+  assert(!launchErrText.includes("sk-secret12345678901234567890"), "secret leaked to launch_error banner");
+  assert((await monitor.getByText("OSError: Device or resource busy").count()) === 1, "launch_error must render once");
+  await shot("supervisor-launch-error-once");
+
+  const clearLaunchErr = spawnSync(python, ["-c", [
+    "import importlib.util, sys; from pathlib import Path; from datetime import UTC, datetime",
+    "spec = importlib.util.spec_from_file_location('relay_continuity', Path(sys.argv[1]) / 'scripts' / 'relay_continuity.py')",
+    "rc = importlib.util.module_from_spec(spec); sys.modules['relay_continuity'] = rc; spec.loader.exec_module(rc)",
+    "store = rc.Store(Path(sys.argv[2]) / 'missions' / sys.argv[3]); st = store.load()",
+    "st['phase'] = 'running'; st['hold'] = None; st['last_launch_error'] = None",
+    "store.save(st, datetime(2026, 12, 21, 0, 1, tzinfo=UTC))",
+  ].join("; "), root, continuityDir, missionId497], { encoding: "utf8" });
+  assert(clearLaunchErr.status === 0, `clearLaunchErr failed: ${clearLaunchErr.stderr}`);
+  await launchErrBanner.waitFor({ state: "detached" });
+  await rm(join(continuityDir, "missions", `${missionId497}.json`), { force: true });
+  await rm(join(continuityDir, "missions", missionId497), { recursive: true, force: true });
+  summary.steps.push({ step: "launch_error_rendered_once_and_cleared", status: "pass" });
+
   // 5. Answer the open maintainer question by clicking the recommended option button
   const optionBtn = questions.getByRole("button", { name: /Controlli diretti in UI \(consigliata\)/ });
   await optionBtn.click();
@@ -310,7 +347,7 @@ try {
 
   assert(summary.console_errors.length === 0, `console errors: ${JSON.stringify(summary.console_errors)}`);
   assert(summary.page_errors.length === 0, `page errors: ${JSON.stringify(summary.page_errors)}`);
-  summary.passed = summary.steps.length === 9 && summary.steps.every((s) => s.status === "pass");
+  summary.passed = summary.steps.length === 10 && summary.steps.every((s) => s.status === "pass");
   await context.close();
 } finally {
   await browser?.close();

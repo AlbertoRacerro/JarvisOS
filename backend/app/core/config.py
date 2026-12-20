@@ -3,7 +3,19 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-DEFAULT_DATA_ROOT = Path(r"C:\JarvisOS")
+
+def default_data_root() -> Path:
+    """Return the OS-appropriate default data root outside any repository."""
+    if os.name == "nt":
+        return Path(r"C:\JarvisOS")
+    xdg_data_home = os.environ.get("XDG_DATA_HOME", "").strip()
+    base = Path(xdg_data_home) if xdg_data_home else (Path.home() / ".local" / "share")
+    if not base.is_absolute():
+        base = Path.home() / ".local" / "share"
+    return base / "jarvisos"
+
+
+DEFAULT_DATA_ROOT = default_data_root()
 
 
 @dataclass(frozen=True)
@@ -36,7 +48,8 @@ def _split_repositories(value: str) -> tuple[str, ...]:
 
 @lru_cache
 def get_settings() -> Settings:
-    data_root = Path(os.getenv("JARVISOS_DATA_ROOT", str(DEFAULT_DATA_ROOT)))
+    env_data_root = os.getenv("JARVISOS_DATA_ROOT")
+    data_root = Path(env_data_root) if env_data_root else default_data_root()
     cors_origins = _split_origins(
         os.getenv("JARVISOS_CORS_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173")
     )

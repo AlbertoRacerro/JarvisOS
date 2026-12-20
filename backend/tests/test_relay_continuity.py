@@ -8237,6 +8237,80 @@ def test_settle_unresolved_with_empty_diagnostics_omits_detail(tmp_path: Path) -
     assert settle_entries and "detail" not in settle_entries[-1]
 
 
+def test_last_launch_error_records_redacted_summary_and_clears_on_session_start(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.head(EAI)
+    sup = env.supervisor()
+    sup.state["permissions_digest"] = env.host.permissions_digest()
+    pending_fail = {
+        "nonce": "rc-20261221T000000Z-fail0001",
+        "agent": "codex",
+        "parent": HEAD,
+        "started_at": rc.iso(T0),
+        "pid": None,
+        "pid_start": None,
+        "fingerprint": "fp0",
+        "attempt": 1,
+    }
+    diagnostics = (
+        "Traceback (most recent call last):\n"
+        "  File 'permissions.py', line 271, in save\n"
+        "OSError: [Errno 16] Device or resource busy: '/repo/.agent-relay/permissions.toml'\n"
+        "OPENAI_API_KEY=sk-secret99999999999999999999 Bearer bearer-tok-123 AKIAIOSFODNN7EXAMPLE\n"
+    )
+    assert sup._settle(pending_fail, session_id=None, diagnostics=diagnostics) == "held"
+    lle = sup.state["last_launch_error"]
+    assert isinstance(lle, dict)
+    assert lle["attempt_id"] == "rc-20261221T000000Z-fail0001"
+    assert lle["ts"] == rc.iso(T0)
+    assert "\n" not in lle["message"] and "\r" not in lle["message"]
+    assert len(lle["message"]) <= 220
+    assert "Device or resource busy" in lle["message"]
+    for secret in ("sk-secret99999999999999999999", "bearer-tok-123", "AKIAIOSFODNN7EXAMPLE"):
+        assert secret not in lle["message"]
+    assert rc.devctx.find_secret(lle["message"]) is None
+
+    # Session without turns also records concise redacted last_launch_error.
+    empty_sid = "20261221-000100-noturn"
+    (env.relay.sessions_dir() / empty_sid).mkdir(parents=True, exist_ok=True)
+    pending_noturn = {**pending_fail, "nonce": "rc-20261221T000100Z-noturn02", "attempt": 2}
+    report = sup._settle(pending_noturn, session_id=empty_sid, diagnostics="error: unexpected argument --bad\npassword=verysecretpass")
+    assert report.outcome == "crash"
+    lle2 = sup.state["last_launch_error"]
+    assert lle2 is not None and lle2["attempt_id"] == "rc-20261221T000100Z-noturn02"
+    assert "unexpected argument --bad" in lle2["message"]
+    assert "verysecretpass" not in lle2["message"]
+    assert len(lle2["message"]) <= 220
+
+    # A subsequent launch that starts a real session with turns clears last_launch_error automatically.
+    ok_sid = "20261221-000200-good01"
+    write_turn(env.relay.sessions_dir() / ok_sid, SUCCESS, agent="claude", status="propose_done")
+    pending_ok = {**pending_fail, "nonce": "rc-20261221T000200Z-good0003", "agent": "claude", "attempt": 3}
+    ok_report = sup._settle(pending_ok, session_id=ok_sid)
+    assert ok_report.outcome == "success"
+    assert sup.state["last_launch_error"] is None
+    assert env.store.load()["last_launch_error"] is None
+
+
+def test_launch_oserror_records_last_launch_error(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.head(EAI)
+    sup = env.supervisor()
+    sup.state["permissions_digest"] = env.host.permissions_digest()
+
+    def broken_start(*_args: Any, **_kwargs: Any) -> Any:
+        raise FileNotFoundError(2, "No such file or directory", "agent-relay")
+
+    env.relay.start = broken_start  # type: ignore[method-assign]
+    assert sup._launch("claude", "run task", rc.TurnReport(outcome="success", agent="claude", detail="ok")) == "held"
+    assert sup.state["hold"]["reason"] == "relay_invocation_failed"
+    lle = sup.state["last_launch_error"]
+    assert lle is not None
+    assert "FileNotFoundError" in lle["message"]
+    assert len(lle["message"]) <= 220
+
+
+
 
 
 

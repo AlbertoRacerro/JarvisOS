@@ -321,7 +321,7 @@ def snapshot(root: Path, repo: Path, now: datetime, *, alive: Callable[[Path], b
     snap: dict[str, Any] = {"at": rc.iso(now), "owner": alive(root / "serve.lock"), "stop": stop,
                             "stop_since": stop_since, "restart": (root / "RESTART").exists(),
                             "state": "unknown", "mission": None, "reason": None, "turn": {}, "delivered": [],
-                            "problems": []}
+                            "problems": [], "launch_error": None}
     entries = ledger(repo)
     snap["open_questions"] = parse_open_questions(entries)
     paths = rc.host_ops.Paths(Path.home())
@@ -366,6 +366,7 @@ def snapshot(root: Path, repo: Path, now: datetime, *, alive: Callable[[Path], b
         if status not in ("complete", "cancelled") and active is None:
             active = (mission, status, state)
     if active is None:
+        snap["launch_error"] = _read_root_launch_error(root)
         paused = (snap.get("roadmap") or {}).get("paused")
         last = max(snap["delivered"], key=lambda d: d.get("at") or "", default=None)
         snap["update"], snap["update_next"] = _maintainer_update(entries, _session_start(last))
@@ -406,8 +407,9 @@ def snapshot(root: Path, repo: Path, now: datetime, *, alive: Callable[[Path], b
                 snap["question"] = _latest(entries, ("question", "blocker"), last.get("at") if last else None)
         return snap
     mission, status, state = active
-    snap["update"], snap["update_next"] = _maintainer_update(entries, mission.get("submitted_at"))
     state = state or {}
+    snap["launch_error"] = _clean_launch_error(state.get("last_launch_error"))
+    snap["update"], snap["update_next"] = _maintainer_update(entries, mission.get("submitted_at"))
     rec = state.get("mission") or {}
     index = rec.get("next", 0)
     task = mission["tasks"][index] if index < len(mission["tasks"]) else {}
@@ -836,10 +838,52 @@ class Tail:
 
 
 _WEBHOOK_RE = re.compile(r"https://hooks\.slack\.com/\S+")
+_LAUNCH_AUTH_RE = re.compile(r"(?i)(?:authorization[ \t]*:[ \t]*(?:bearer|basic)|\bbearer)[ \t]+[^\s\"']+")
+_LAUNCH_KV_RE = re.compile(
+    r"(?i)(['\"]?[A-Za-z0-9_-]*(?:api[_-]?key|token|password|passwd|secret|authorization|cookie)['\"]?)"
+    r"[ \t]*([=:])[ \t]*(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;}\]]+)"
+)
+_LAUNCH_TOKEN_RE = re.compile(
+    r"(?i)\b(?:sk-[A-Za-z0-9_-]+|(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]+|AIza[0-9A-Za-z_-]{20,})"
+)
 _BROWSER_PATH_RE = re.compile(
     r"(?<![\w./\\])(?:[A-Za-z]:[\\/]|\\\\[\w.-]+\\[\w.-]+\\|~?/(?!/))(?:[^\s\"'<>])*"
 )
 DETAIL_LIMIT = 2000
+
+
+def _clean_launch_error(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    raw_msg = raw.get("message")
+    if not isinstance(raw_msg, str):
+        return None
+    scrubbed = _LAUNCH_AUTH_RE.sub("[redacted]", raw_msg)
+    scrubbed = _LAUNCH_KV_RE.sub(r"\1\2[redacted]", scrubbed)
+    scrubbed = _LAUNCH_TOKEN_RE.sub("[redacted]", scrubbed)
+    msg = _redact(scrubbed, 220)
+    if not msg or devctx.find_secret(msg):
+        return None
+    out: dict[str, Any] = {"message": msg}
+    if isinstance(raw.get("attempt_id"), str) and raw["attempt_id"].strip():
+        attempt_id = _redact(raw["attempt_id"], 80)
+        if attempt_id and not devctx.find_secret(attempt_id):
+            out["attempt_id"] = attempt_id
+    if isinstance(raw.get("ts"), str) and raw["ts"].strip():
+        ts = _redact(raw["ts"], 40)
+        if ts and not devctx.find_secret(ts):
+            out["ts"] = ts
+    return out
+
+
+def _read_root_launch_error(root: Path) -> dict[str, Any] | None:
+    store = rc.Store(root)
+    if not store.state_path.exists():
+        return None
+    try:
+        return _clean_launch_error(store.load().get("last_launch_error"))
+    except (rc.StateCorrupt, OSError):
+        return None
 
 
 def _redact(text: Any, limit: int, *, paths: bool = False, lines: bool = False) -> str:
