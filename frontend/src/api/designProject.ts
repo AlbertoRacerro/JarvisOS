@@ -336,6 +336,194 @@ export const getComponentMeshRun = (projectId: string, versionId: string, compon
 export const startComponentMeshRun = (projectId: string, versionId: string, componentId: string) =>
   meshRequest<MeshRun>(`${componentPath(projectId, versionId, componentId)}/cfd-mesh-runs`, "POST");
 
+/** Spec 491: Generic turbulent flow and Boussinesq heat transfer on checked Spec 478 meshes. */
+export type GenericCfdFieldSchema = {
+  section: string;
+  dictionary: string;
+  default: unknown;
+  unit: string;
+  kind: "enum" | "int" | "real" | "real3" | string;
+  domain: string;
+  choices?: string[];
+  minimum?: number | null;
+  maximum?: number | null;
+  applies_when?: Record<string, unknown>;
+};
+export type GenericCfdSchema = {
+  version: string;
+  settings: Record<string, GenericCfdFieldSchema>;
+  patch_roles: MeshRole[];
+  deferred_settings: Record<string, string>;
+  sources: string[];
+  host_ceilings: Record<string, number | string> | null;
+};
+export type GenericCfdSetup = {
+  component_id: string;
+  mesh_run_id: string;
+  settings: Sourced;
+  setup_digest: string;
+  candidate_digest: string;
+  mesh_setup_digest: string;
+  updated_at: string;
+  source: string;
+  stale: boolean;
+  stale_reasons: string[];
+  revision?: number;
+  effective?: {
+    values: Record<string, unknown>;
+    sources: Record<string, string>;
+    host_ceilings?: Record<string, unknown> | null;
+  };
+  undo_token?: string;
+  active_undo_token?: string;
+};
+export type GenericCfdUndoResult = {
+  undone: boolean;
+  undo_token: string;
+  revision: number;
+  setup: GenericCfdSetup | null;
+};
+export type GenericCfdObservables = {
+  pressure_drop_kind?: string;
+  pressure_drop_label?: string;
+  pressure_drop_pa?: number | null;
+  inlet_pressure_pa?: number | null;
+  outlet_pressure_pa?: number | null;
+  mass_flow_in_kg_s?: number | null;
+  mass_flow_out_kg_s?: number | null;
+  mass_imbalance_rel?: number | null;
+  solid_drag_force_n?: number | null;
+  solid_total_force_mag_n?: number | null;
+  solid_drag_basis?: string | null;
+  solid_force_vector_n?: number[] | null;
+  solid_pressure_force_vector_n?: number[] | null;
+  solid_viscous_force_vector_n?: number[] | null;
+  max_wall_shear_pa?: number | null;
+  mean_y_plus?: number | null;
+  inlet_temp_k?: number | null;
+  outlet_temp_k?: number | null;
+  wall_heat_rate_w?: number | null;
+  solid_heat_rate_w?: number | null;
+  energy_imbalance_rel?: number | null;
+  [key: string]: unknown;
+};
+export type GenericCfdCoverage = {
+  state: "known" | "unknown";
+  reason: string | null;
+  basis: string;
+  scope?: {
+    domain?: {
+      kind?: string;
+      mesh_run_id?: string;
+      enclosure_id?: string;
+      solid_id?: string;
+      cells?: number | null;
+      patches?: Record<string, string>;
+    };
+    physics?: {
+      phase?: string;
+      time?: string;
+      compressibility?: string;
+      solver_mode?: string;
+      simulationType?: string;
+      RASModel?: string | null;
+      heat_transfer?: boolean;
+      boussinesq?: boolean;
+    };
+  } | null;
+  entries: CfdCoverageEntry[];
+};
+export type GenericCfdRun = {
+  run_id: string;
+  component_id: string;
+  kind: "generic_flow";
+  state: CfdRunState;
+  status?: "finished" | "refused" | string;
+  live: boolean;
+  solver_mode: string;
+  settings: Sourced;
+  setup_digest: string;
+  mesh_run_id: string;
+  candidate_digest: string;
+  mesh_setup_digest: string;
+  source: string;
+  queued_at: string;
+  started_at?: string;
+  finished_at?: string;
+  message?: string;
+  reasons?: string[];
+  limit?: Record<string, unknown> | null;
+  patches?: Record<string, string>;
+  tool_versions?: Record<string, string>;
+  tool_runs?: Record<string, unknown>[];
+  files?: Record<string, string>;
+  iterations?: {
+    iteration: number;
+    initial: Record<string, number | null>;
+    final: Record<string, number | null>;
+    max_normalized_residual?: number | null;
+  }[];
+  residual_converged?: boolean;
+  final_time?: string | null;
+  observables?: GenericCfdObservables;
+  observable_errors?: string[];
+  coverage?: GenericCfdCoverage;
+  events?: number;
+  events_truncated?: boolean;
+  stale: boolean;
+  stale_reasons: string[];
+  qualifies_publication: boolean;
+  authority: string;
+};
+export const getComponentGenericCfdSchema = (projectId: string, versionId: string, componentId: string) =>
+  meshRequest<GenericCfdSchema>(`${componentPath(projectId, versionId, componentId)}/generic-cfd-schema`);
+export const getComponentGenericCfdSetup = (projectId: string, versionId: string, componentId: string) =>
+  meshRequest<GenericCfdSetup | null>(`${componentPath(projectId, versionId, componentId)}/generic-cfd-setup`);
+export const setComponentGenericCfdSetup = (
+  projectId: string,
+  versionId: string,
+  component: DesignComponent,
+  payload: { mesh_run_id: string; settings: Sourced },
+) =>
+  meshRequest<GenericCfdSetup>(`${componentPath(projectId, versionId, component.id)}/generic-cfd-setup`, "PUT", {
+    ...payload,
+    expected_revision: component.revision,
+    expected_active_version_id: versionId,
+  });
+export const undoComponentGenericCfdSetup = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+  undoToken: string,
+) =>
+  meshRequest<GenericCfdUndoResult>(
+    `${componentPath(projectId, versionId, componentId)}/generic-cfd-setup/undo/${encodeURIComponent(undoToken)}`,
+    "POST",
+  );
+export const startComponentGenericCfdRun = (projectId: string, versionId: string, componentId: string) =>
+  meshRequest<GenericCfdRun>(`${componentPath(projectId, versionId, componentId)}/generic-cfd-runs`, "POST");
+export const listComponentGenericCfdRuns = (projectId: string, versionId: string, componentId: string) =>
+  meshRequest<GenericCfdRun[]>(`${componentPath(projectId, versionId, componentId)}/generic-cfd-runs`);
+export const getComponentGenericCfdRun = (projectId: string, versionId: string, componentId: string, runId: string) =>
+  meshRequest<GenericCfdRun>(
+    `${componentPath(projectId, versionId, componentId)}/generic-cfd-runs/${encodeURIComponent(runId)}`,
+  );
+export const getComponentGenericCfdRunEvents = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+  runId: string,
+  cursor: number,
+) =>
+  meshRequest<CfdRunEvents>(
+    `${componentPath(projectId, versionId, componentId)}/generic-cfd-runs/${encodeURIComponent(runId)}/events?cursor=${cursor}`,
+  );
+export const stopComponentGenericCfdRun = (projectId: string, versionId: string, componentId: string, runId: string) =>
+  meshRequest<GenericCfdRun>(
+    `${componentPath(projectId, versionId, componentId)}/generic-cfd-runs/${encodeURIComponent(runId)}/stop`,
+    "POST",
+  );
+
 export type ReducedModelRegime = "laminar" | "turbulent_rans";
 /** Exactly the backend ReducedModelPublication body: run ids only, never measured values (spec 216 contract 7). */
 export type ReducedModelPublication = {
