@@ -19,7 +19,7 @@ import secrets
 import subprocess
 import sys
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -157,6 +157,21 @@ def _validate_event(item: Any) -> str | None:
             return "intake missing 'directive_id'"
         if "points" in item and not _is_str_list(item["points"]):
             return "intake has invalid 'points'"
+        if "entries" in item and (not isinstance(item["entries"], list) or not all(
+            isinstance(entry, dict) and _is_nonempty_str(entry.get("point"))
+            and entry.get("link") in ("new", "covered", "replaces") for entry in item["entries"]
+        )):
+            return "intake has invalid 'entries'"
+        return None
+    if op == "intake_review":
+        if not _is_nonempty_str(item.get("directive_id")) or item.get("verdict") not in ("agree", "disagree"):
+            return "intake_review missing directive or verdict"
+        if not _is_nonempty_str(item.get("reviewer_model")) or not _is_nonempty_str(item.get("reviewer_family")):
+            return "intake_review missing reviewer"
+        if not isinstance(item.get("disagreements"), list) or not all(
+            isinstance(disagreement, dict) for disagreement in item["disagreements"]
+        ):
+            return "intake_review missing disagreements"
         return None
     if op == "commit":
         if not _is_nonempty_str(item.get("tx")):
@@ -234,6 +249,7 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
     requirements: dict[str, dict[str, Any]] = {}
     lanes: dict[str, list[str]] = {}
     intakes: dict[str, dict[str, Any]] = {}
+    reviews: list[dict[str, Any]] = []
 
     for ev in _filter_committed_tx(events):
         if _validate_event(ev) is not None:
@@ -261,6 +277,7 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 "specs": list(ev.get("specs") or []),
                 "status": "open",
                 "created_at": ev.get("ts", ""),
+                "touched_at": ev.get("ts", ""),
                 "proof": None,
                 "done_at": None,
                 "superseded_by": None,
@@ -282,17 +299,20 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 req["status"] = "done"
                 req["proof"] = dict(ev.get("proof") or {})
                 req["done_at"] = ev.get("ts")
+                req["touched_at"] = ev.get("ts", req["touched_at"])
 
         elif op == "reopen":
             req = requirements.get(ev.get("id", ""))
             if req and req["kind"] == "task" and req["status"] in ("done", "unverified"):
                 req["status"] = "open"
                 req["reopen_reason"] = ev.get("reason", "")
+                req["touched_at"] = ev.get("ts", req["touched_at"])
 
         elif op == "unverify":
             req = requirements.get(ev.get("id", ""))
             if req and req["kind"] == "task" and req["status"] == "done":
                 req["status"] = "unverified"
+                req["touched_at"] = ev.get("ts", req["touched_at"])
 
         elif op == "supersede":
             new_id = ev.get("new_id")
@@ -304,6 +324,7 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 old["status"] = "superseded"
                 old["superseded_by"] = new_id
                 old["superseded_reason"] = reason
+                old["touched_at"] = ev.get("ts", old["touched_at"])
                 if old["kind"] == "task":
                     lane_list = lanes.get(old.get("lane") or "")
                     if lane_list and old_id in lane_list:
@@ -319,6 +340,7 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 if old_lane and old_lane in lanes and req_id in lanes[old_lane]:
                     lanes[old_lane].remove(req_id)
                 req["lane"] = target_lane
+                req["touched_at"] = ev.get("ts", req["touched_at"])
                 if req.get("surface") != "ui" and target_lane in UI_LANES:
                     req["surface"] = "ui"
                 lane_list = lanes.setdefault(target_lane, [])
@@ -340,14 +362,17 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 intakes[did] = {
                     "directive_id": did,
                     "points": list(ev.get("points") or []),
+                    "entries": list(ev.get("entries") or []),
                     "ts": ev.get("ts", ""),
                 }
+        elif op == "intake_review":
+            reviews.append(ev)
 
     for lane_ids in lanes.values():
         for idx, req_id in enumerate(lane_ids, start=1):
             requirements[req_id]["position"] = idx
 
-    return {"requirements": requirements, "lanes": lanes, "intakes": intakes}
+    return {"requirements": requirements, "lanes": lanes, "intakes": intakes, "reviews": reviews}
 
 
 def load_state(control: Path) -> tuple[dict[str, Any], list[str]]:
@@ -998,6 +1023,7 @@ def intake_directive(
             "op": "intake",
             "directive_id": did,
             "points": recorded_points,
+            "entries": [{"point": point_map[str(e["point"]).strip()], "link": e["link"]} for e in entries],
             "ts": ts,
         })
         return pending_events
@@ -1579,6 +1605,158 @@ def _split_csv_flags(values: list[str] | None) -> list[str]:
     return out
 
 
+def review_intake(control: Path, directive_id: str, data: Any, *, now: datetime | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    if not isinstance(data, dict):
+        raise TypeError("review must be an object")
+    directive_id = _reject_secret(directive_id.strip(), "directive_id")
+    _reject_secret(json.dumps(data, ensure_ascii=False), "review")
+    model = _reject_secret(str(data.get("reviewer_model", "")).strip(), "reviewer_model")
+    family = _reject_secret(str(data.get("reviewer_family", "")).strip(), "reviewer_family")
+    verdict = data.get("verdict")
+    disagreements = data.get("disagreements", [])
+    if not model or not family or verdict not in ("agree", "disagree") or not isinstance(disagreements, list):
+        raise ValueError("review needs reviewer_model, reviewer_family, verdict and disagreements")
+    if (verdict == "agree" and disagreements) or (verdict == "disagree" and not disagreements):
+        raise ValueError("verdict and disagreements do not match")
+    ts = iso(now or now_utc())
+
+    def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
+        intake = state["intakes"].get(directive_id)
+        if not intake:
+            raise ValueError(f"unknown directive {directive_id!r}")
+        entries = {e["point"]: e["link"] for e in intake.get("entries", [])}
+        reserved: set[str] = set()
+        additions: list[dict[str, Any]] = []
+        clean_disagreements = []
+        for item in disagreements:
+            if not isinstance(item, dict) or not item.get("point"):
+                raise ValueError("disagreement needs a point")
+            point = _reject_secret(str(item["point"]).strip(), "point")
+            original = entries.get(point) or (item.get("original_link") if point in intake["points"] else None)
+            if original not in ("covered", "replaces", "new"):
+                raise ValueError(f"unknown intake point {point!r}")
+            if item.get("original_link") != original:
+                raise ValueError(f"incorrect original link for {point!r}")
+            reason = _reject_secret(str(item.get("reason", "")).strip(), "reason")
+            text = _reject_secret(str(item.get("text", "")).strip(), "text")
+            if not reason:
+                raise ValueError("disagreement needs a reason")
+            clean_item = {"point": point, "original_link": original, "reason": reason}
+            if original in ("covered", "replaces"):
+                add = _build_add_event(state, kind=item.get("kind", "task"), text=text,
+                                       origins=[directive_id], lane=item.get("lane"),
+                                       done_criterion=item.get("done_criterion", ""), ts=ts,
+                                       reserved_ids=reserved)
+                reserved.add(add["id"])
+                additions.append(add)
+                clean_item["new_id"] = add["id"]
+            clean_disagreements.append(clean_item)
+        review = {"schema": SCHEMA, "op": "intake_review", "directive_id": directive_id,
+                  "reviewer_model": model, "reviewer_family": family, "verdict": verdict,
+                  "disagreements": clean_disagreements, "ts": ts}
+        return [*additions, review]
+
+    return _locked_mutate(control, _op)
+
+
+def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: datetime | None = None) -> list[dict[str, str]]:
+    ts = iso(now or now_utc())
+
+    def inspect(state: dict[str, Any]) -> list[dict[str, str]]:
+        missing = []
+        for req in state["requirements"].values():
+            if req["kind"] != "task" or req["status"] != "done":
+                continue
+            guard = str((req.get("proof") or {}).get("guard") or "")
+            try:
+                _verify_guard_ref(repo, guard)
+            except ValueError:
+                missing.append({"id": req["id"], "text": req["text"], "guard": guard})
+        return missing
+
+    if not apply:
+        return inspect(load_state(control)[0])
+    found: list[dict[str, str]] = []
+
+    def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
+        found.extend(inspect(state))
+        return [{"schema": SCHEMA, "op": "reopen", "id": item["id"],
+                 "reason": f"guard missing: {item['guard']}", "reopened_by": "nightly_guard_check", "ts": ts}
+                for item in found]
+
+    _locked_mutate(control, _op)
+    return found
+
+
+_ACTIVE_SPEC_STATUSES = frozenset({"ready", "in_progress", "in_review", "blocked"})
+
+
+def stale_tasks(control: Path, repo: Path, *, days: int = 28, now: datetime | None = None) -> list[dict[str, str]]:
+    if days < 0:
+        raise ValueError("days must be non-negative")
+    state, _ = load_state(control)
+    active_specs = read_spec_statuses(repo)
+    cutoff = (now or now_utc()).astimezone(UTC) - timedelta(days=days)
+    active_lanes = {r["lane"] for r in state["requirements"].values()
+                    if r["kind"] == "task" and r["status"] in ("open", "unverified")
+                    and r.get("lane") not in (None, DEFAULT_LANE)}
+    out = []
+    for req in state["requirements"].values():
+        if req["kind"] != "task" or req["status"] not in ("open", "unverified"):
+            continue
+        try:
+            touched = datetime.fromisoformat(req["touched_at"])
+        except ValueError:
+            continue
+        if touched >= cutoff:
+            continue
+        active = req.get("lane") in active_lanes or any(active_specs.get(s) in _ACTIVE_SPEC_STATUSES for s in req["specs"])
+        proposal = f"Da fare: {req['text'].splitlines()[0]}" if active else "Da scartare: ferma da oltre 4 settimane senza specifica attiva"
+        out.append({"id": req["id"], "text": req["text"], "proposal": proposal})
+    return out
+
+
+def trace_check(control: Path, repo: Path, *, since: str | None = None) -> list[dict[str, str]]:
+    state, _ = load_state(control)
+    ids = set(state["requirements"])
+    specs = {s for req in state["requirements"].values() for s in req.get("specs", [])}
+    def cited(text: str) -> bool:
+        return any(_has_exact_ref(text, rid) for rid in ids) or any(
+            re.search(rf"(?i)(?<![#\w])(?:spec\s*)?{re.escape(s)}\b", text) for s in specs)
+    if since:
+        datetime.fromisoformat(since)
+    args = ["git", "log", "--merges", "--first-parent", "--format=%H%x1f%s%x1f%b%x1e"]
+    if since:
+        args.append(f"--since={since}")
+    remote = subprocess.run(["git", "rev-parse", "--verify", "origin/master"], cwd=repo,
+                            capture_output=True, text=True, check=False)
+    args.append("origin/master" if remote.returncode == 0 else "HEAD")
+    proc = subprocess.run(args, cwd=repo, capture_output=True, text=True, check=False)
+    out: list[dict[str, str]] = []
+    if proc.returncode == 0:
+        for record in proc.stdout.split("\x1e"):
+            parts = record.strip("\r\n ").split("\x1f", 2)
+            if len(parts) != 3:
+                continue
+            sha, subject, body = parts
+            if "Merge pull request #" in subject and not cited(subject + "\n" + body):
+                out.append({"kind": "pr", "ref": sha, "summary": subject})
+    ledger = control / "ledger.jsonl"
+    if ledger.exists():
+        for raw in ledger.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                note = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(note, dict) or (since and str(note.get("ts", "")) < since):
+                continue
+            if note.get("kind") not in ("cycle", "note") or "cycle" not in json.dumps(note, ensure_ascii=False).lower():
+                continue
+            if not cited(json.dumps(note, ensure_ascii=False)):
+                out.append({"kind": "cycle", "ref": str(note.get("id", "")), "summary": str(note.get("summary", ""))})
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--control", type=Path, help="override control directory (default: JARVIS_CONTROL_DIR)")
@@ -1601,6 +1779,21 @@ def main(argv: list[str] | None = None) -> int:
     p_int.add_argument("intake_file", type=Path)
     p_int.add_argument("--points", action="append", default=[], help="declared directive points (comma-separated or repeatable)")
     p_int.add_argument("--json", action="store_true")
+    p_review = sub.add_parser("review-intake", help="record a non-blocking second review")
+    p_review.add_argument("directive_id")
+    p_review.add_argument("review_file", type=Path)
+    p_review.add_argument("--json", action="store_true")
+    p_verify = sub.add_parser("verify-guards", help="check guards of done tasks")
+    p_verify.add_argument("--repo", type=Path, dest="command_repo")
+    p_verify.add_argument("--apply", action="store_true")
+    p_verify.add_argument("--json", action="store_true")
+    p_trace = sub.add_parser("trace-check", help="find merged work without a register citation")
+    p_trace.add_argument("--repo", type=Path, dest="command_repo")
+    p_trace.add_argument("--since")
+    p_trace.add_argument("--json", action="store_true")
+    p_stale = sub.add_parser("stale", help="propose action for untouched tasks")
+    p_stale.add_argument("--days", type=int, default=28)
+    p_stale.add_argument("--json", action="store_true")
 
     p_next = sub.add_parser("next", help="show next open or unverified tasks in lane order")
     p_next.add_argument("--lane")
@@ -1650,7 +1843,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     control = args.control or default_control_dir()
-    repo = args.repo or Path(__file__).resolve().parents[1]
+    repo = getattr(args, "command_repo", None) or args.repo or Path(__file__).resolve().parents[1]
     warnings: list[str] = []
 
     try:
@@ -1673,6 +1866,22 @@ def main(argv: list[str] | None = None) -> int:
             pts = _split_csv_flags(args.points) or None
             evs, warnings = intake_directive(control, args.directive_id, raw, declared_points=pts)
             print(json.dumps(evs, indent=1, ensure_ascii=False) if args.json else f"recorded {len(evs)} events")
+
+        elif args.action == "review-intake":
+            evs, warnings = review_intake(control, args.directive_id, json.loads(args.review_file.read_text(encoding="utf-8")))
+            print(json.dumps(evs, indent=1, ensure_ascii=False) if args.json else f"recorded {len(evs)} events")
+
+        elif args.action == "verify-guards":
+            items = verify_guards(control, repo, apply=args.apply)
+            print(json.dumps(items, ensure_ascii=False) if args.json else "\n".join(item["id"] for item in items))
+
+        elif args.action == "trace-check":
+            items = trace_check(control, repo, since=args.since)
+            print(json.dumps(items, ensure_ascii=False) if args.json else "\n".join(item["summary"] for item in items))
+
+        elif args.action == "stale":
+            items = stale_tasks(control, repo, days=args.days)
+            print(json.dumps(items, ensure_ascii=False) if args.json else "\n".join(item["proposal"] for item in items))
 
         elif args.action == "next":
             state, warnings = load_state(control)
