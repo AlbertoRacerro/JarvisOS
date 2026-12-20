@@ -431,11 +431,14 @@ def _safe_auth_detail(detail: str | None) -> str:
     return "classified auth failure"
 
 
-_DIAGNOSTICS_BEARER_RE = re.compile(r"(?i)\b(bearer)[ \t]+[^\s\"']+")
+_DIAGNOSTICS_AUTH_RE = re.compile(r"(?i)\b(bearer|basic)[ \t]+[^\s\"']+")
 _DIAGNOSTICS_KV_RE = re.compile(
-    r"(?i)\b(api_key|token|password)[ \t]*([=:])[ \t]*(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;]+)"
+    r"(?i)\b([A-Za-z0-9_-]*(?:api[_-]?key|token|password|secret|authorization|cookie))"
+    r"[ \t]*([=:])[ \t]*(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;]+)"
 )
-_DIAGNOSTICS_TOKEN_RE = re.compile(r"(?i)\b(?:sk-[A-Za-z0-9_-]+|(?:ghp|gho|github_pat)_[A-Za-z0-9_]+)")
+_DIAGNOSTICS_TOKEN_RE = re.compile(
+    r"(?i)\b(?:sk-[A-Za-z0-9_-]+|(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]+|AIza[0-9A-Za-z_-]{20,})"
+)
 
 
 def _redact_diagnostics(diagnostics: str) -> str:
@@ -443,7 +446,7 @@ def _redact_diagnostics(diagnostics: str) -> str:
     text = diagnostics.strip()
     if not text:
         return ""
-    text = _DIAGNOSTICS_BEARER_RE.sub(r"\1 [redacted]", text)
+    text = _DIAGNOSTICS_AUTH_RE.sub(r"\1 [redacted]", text)
     text = _DIAGNOSTICS_KV_RE.sub(r"\1\2[redacted]", text)
     text = _DIAGNOSTICS_TOKEN_RE.sub("[redacted]", text)
     return text[-2000:]
