@@ -183,8 +183,11 @@ def _write_fake_postprocessing(
 
     fd = case_dir / "postProcessing" / "solid_forces" / "0"
     fd.mkdir(parents=True, exist_ok=True)
+    # Match real OpenFOAM v2412 plain-scalar force.dat layout (time + 9 scalars without parentheses).
     (fd / "force.dat").write_text(
-        f"# Force\n{final_time} ({force_total[0]} {force_total[1]} {force_total[2]}) (1.0 0 0) (0.5 0 0)\n",
+        "# Force\n"
+        "# Time total_x total_y total_z pressure_x pressure_y pressure_z viscous_x viscous_y viscous_z\n"
+        f"{final_time} {force_total[0]} {force_total[1]} {force_total[2]} 1.0 0.0 0.0 0.5 0.0 0.0\n",
         encoding="utf-8",
     )
 

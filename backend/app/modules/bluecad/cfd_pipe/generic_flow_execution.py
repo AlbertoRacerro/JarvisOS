@@ -881,7 +881,14 @@ def _read_forces(case_dir: Path) -> tuple[list[float], list[float], list[float]]
             pressure, viscous = vectors[0], vectors[1]
             total = [pressure[i] + viscous[i] for i in range(3)]
         else:
-            raise ValueError(f"malformed force row in {filename}")
+            # OpenFOAM v2412 force.dat writes whitespace-separated scalars without parentheses:
+            # Time total_x total_y total_z pressure_x pressure_y pressure_z viscous_x viscous_y viscous_z
+            tokens = line.split()
+            if filename == "force.dat" and len(tokens) >= 10:
+                nums = [float(tok) for tok in tokens[1:10]]
+                total, pressure, viscous = nums[0:3], nums[3:6], nums[6:9]
+            else:
+                raise ValueError(f"malformed force row in {filename}")
         if not all(math.isfinite(val) for vec in (total, pressure, viscous) for val in vec):
             raise ValueError(f"non-finite force values in {filename}")
         return total, pressure, viscous
