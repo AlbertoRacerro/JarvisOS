@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from pathlib import Path
 from threading import Event
@@ -33,6 +34,11 @@ CUSTOM_PATCHES = {
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _json_digest(value: object) -> str:
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _write_unit_cube_polymesh(polymesh_dir: Path, patches: dict[str, str] = CUSTOM_PATCHES) -> dict[str, str]:
@@ -115,6 +121,7 @@ def _mesh_fixture(tmp_path: Path, patches: dict[str, str] = CUSTOM_PATCHES) -> t
         "state": "finished",
         "candidate_digest": CANDIDATE_DIGEST,
         "setup_digest": MESH_SETUP_DIGEST,
+        "setup_file_digest": _json_digest(mesh_setup),
         "mesh": {
             "status": "meshed",
             "cells": 1,
@@ -209,11 +216,12 @@ def _write_fake_postprocessing(
         encoding="utf-8",
     )
 
+    tdir = case_dir / final_time
+    tdir.mkdir(parents=True, exist_ok=True)
+
     if thermal:
         write_sfv("inlet_temperature", t_in)
         write_sfv("outlet_temperature", t_out)
-        tdir = case_dir / final_time
-        tdir.mkdir(parents=True, exist_ok=True)
         solid_block = (
             f"type fixedGradient; gradient uniform {t_solid_grad};"
             if t_solid_bc == "fixedGradient"
@@ -296,6 +304,7 @@ def test_dictionaries_for_simplefoam_and_buoyant_boussinesq_respect_spec_491_rul
     assert "wallDist\n{\n    method meshWave;" in iso_files["system/fvSchemes"]
     assert "nNonOrthogonalCorrectors 2;" in iso_files["system/fvSolution"]
     assert "wallHeatFlux" not in iso_files["system/controlDict"]
+    assert "grad_T" not in iso_files["system/controlDict"]
     assert "rho rhoInf;" in iso_files["system/controlDict"] and "rhoInf 1000;" in iso_files["system/controlDict"]
     assert "CofR (0 0 0);" in iso_files["system/controlDict"]
     assert "0/epsilon" in iso_files and "0/k" in iso_files and "0/nut" in iso_files
@@ -333,6 +342,8 @@ def test_dictionaries_for_simplefoam_and_buoyant_boussinesq_respect_spec_491_rul
     assert "background\n    {\n        type calculated;\n        value uniform 0;" in alphat
     assert "p_rgh" in th_files["system/fvSolution"] and "\n    T\n" in th_files["system/fvSolution"]
     assert "weightedAverage" in th_files["system/controlDict"]
+    assert "grad_T" in th_files["system/controlDict"]
+    assert "type grad;" in th_files["system/controlDict"]
     assert "wallHeatFlux" not in th_files["system/controlDict"]
 
     # 3) Thermal laminar MUST still write 0/alphat with fixedValue uniform 0 on ALL walls (no wallDist)
@@ -362,6 +373,14 @@ def test_dictionaries_for_simplefoam_and_buoyant_boussinesq_respect_spec_491_rul
         (lambda rec, _setup, _dir: rec["mesh"].update({"status": "refused"}), "meshed"),
         (lambda rec, _setup, _dir: rec.update({"candidate_digest": "bluecad_geometry_spec_v0_1:" + "f" * 64}), "candidate_digest"),
         (lambda rec, _setup, _dir: rec.update({"setup_digest": "sha256:" + "f" * 64}), "setup_digest"),
+        (lambda rec, _setup, _dir: rec.pop("setup_file_digest", None), "setup_file_digest"),
+        (
+            lambda _rec, setup, _dir: setup["mapping"].update({
+                "inlet": {"name": CUSTOM_PATCHES["outlet"], "faces": ["duct:face:1"]},
+                "outlet": {"name": CUSTOM_PATCHES["inlet"], "faces": ["duct:face:2"]},
+            }),
+            "setup_file_digest",
+        ),
         (lambda _rec, _setup, mdir: (mdir / "2" / "polyMesh" / "points").write_text("tampered"), "digest mismatch"),
         (lambda _rec, _setup, mdir: (mdir / "2" / "polyMesh" / "boundary").unlink(), "missing"),
     ],
@@ -523,6 +542,8 @@ def test_execute_isothermal_simplefoam_observables_scaling_and_coverage(monkeypa
     assert res.observables["mass_flow_in_kg_s"] == pytest.approx(200.0)
     assert res.observables["mass_imbalance_rel"] == pytest.approx(0.0)
     assert res.observables["solid_drag_force_n"] == pytest.approx(1.5)
+    assert res.observables["solid_total_force_mag_n"] == pytest.approx(1.5)
+    assert res.observables["solid_drag_basis"] == "inlet_normal_projection"
     assert res.observables["mean_y_plus"] == pytest.approx(35.0)
     assert "inlet_temp_k" not in res.observables
 
@@ -658,3 +679,270 @@ def test_cancel_and_limit_refusals(monkeypatch, tmp_path: Path) -> None:
     assert res_lim.status == "refused" and res_lim.limit == fired
     assert "LIMIT" in res_lim.reasons[0]
     assert math.isfinite(float(HOST.available_memory_bytes))
+
+
+def test_polymesh_symlinks_refused_and_extra_files_not_copied(monkeypatch, tmp_path: Path) -> None:
+    # 1) Symlink inside 2/polyMesh for any of POLYMESH_FILES must be refused fail-closed even if digest matches.
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path / "sym")
+    points_path = mesh_dir / "2" / "polyMesh" / "points"
+    real_points = tmp_path / "real_points"
+    real_points.write_bytes(points_path.read_bytes())
+    points_path.unlink()
+    points_path.symlink_to(real_points)
+
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not resolve")))
+    monkeypatch.setattr(generic_flow_execution, "run_tool", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not run")))
+
+    admission = admit_generic_flow_settings(None, None, host_readings=HOST)
+    res_sym = execute_generic_flow(
+        admission,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=tmp_path / "case_sym",
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+    assert res_sym.status == "refused"
+    assert "symlink" in res_sym.reasons[0]
+    assert not (tmp_path / "case_sym").exists()
+
+    # 2) Extra unverified file in 2/polyMesh must NOT be copied into case_dir/constant/polyMesh.
+    mesh_rec2, mesh_setup2, mesh_dir2 = _mesh_fixture(tmp_path / "extra")
+    (mesh_dir2 / "2" / "polyMesh" / "unverified_extra.txt").write_text("do not copy", encoding="utf-8")
+    case_dir2 = tmp_path / "case_extra"
+    log_text = _solver_log(4, thermal=False, turb=("k", "omega"), residual=1e-6)
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        _write_fake_postprocessing(Path(cwd), final_time="10", thermal=False)
+        return ToolRunResult(0, log_text, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", fake_run)
+    res_extra = execute_generic_flow(
+        admission,
+        mesh_run_id=mesh_rec2["run_id"],
+        mesh_run_record=mesh_rec2,
+        mesh_setup=mesh_setup2,
+        mesh_case_dir=mesh_dir2,
+        case_dir=case_dir2,
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+    assert res_extra.status == "finished"
+    assert not (case_dir2 / "constant" / "polyMesh" / "unverified_extra.txt").exists()
+    assert "constant/polyMesh/unverified_extra.txt" not in res_extra.files
+    for name in ("points", "faces", "owner", "neighbour", "boundary"):
+        assert (case_dir2 / "constant" / "polyMesh" / name).is_file()
+
+
+def test_postprocessing_readers_require_rows_matching_final_time(monkeypatch, tmp_path: Path) -> None:
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    case_dir = tmp_path / "case_stale_pp"
+    admission = admit_generic_flow_settings(
+        {"solver_mode": "simpleFoam", "endTime": 100, "writeInterval": 100},
+        {"solver_mode": "user", "endTime": "user", "writeInterval": "user"},
+        host_readings=HOST,
+    )
+    log_text = _solver_log(10, thermal=False, turb=("k", "omega"), residual=1e-6)
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        cdir = Path(cwd)
+        # Write postProcessing at time 100 for pressure_drop, but only time 50 for solid_forces,
+        # inlet_flow, wall_shear_stress, and wall_y_plus.
+        _write_fake_postprocessing(cdir, final_time="100", thermal=False)
+        (cdir / "postProcessing" / "inlet_flow" / "0" / "surfaceFieldValue.dat").write_text(
+            "# Time\tval\n50\t-0.2\n", encoding="utf-8",
+        )
+        (cdir / "postProcessing" / "solid_forces" / "0" / "force.dat").write_text(
+            "# Force\n50 9.9 0.0 0.0 6.0 0.0 0.0 3.9 0.0 0.0\n",
+            encoding="utf-8",
+        )
+        (cdir / "postProcessing" / "wall_shear_stress" / "0" / "wallShearStress.dat").write_text(
+            f"# Time patch min max\n50 {CUSTOM_PATCHES['solid_wall']} (0 0 0) (0.02 0 0)\n",
+            encoding="utf-8",
+        )
+        (cdir / "postProcessing" / "wall_y_plus" / "0" / "yPlus.dat").write_text(
+            f"# Time patch min max average\n50 {CUSTOM_PATCHES['solid_wall']} 10 50 35.0\n",
+            encoding="utf-8",
+        )
+        return ToolRunResult(0, log_text, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", fake_run)
+    res = execute_generic_flow(
+        admission,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=case_dir,
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+    assert res.status == "finished"
+    assert res.final_time == "100"
+    assert res.observables["pressure_drop_pa"] == pytest.approx(0.05 * admission.values["rho_ref"])
+    assert res.observables["mass_flow_in_kg_s"] is None
+    assert res.observables["solid_drag_force_n"] is None
+    assert res.observables["solid_force_vector_n"] is None
+    assert res.observables["max_wall_shear_pa"] is None
+    assert res.observables["mean_y_plus"] is None
+    assert any("mass_flow:" in err and "100" in err for err in res.observable_errors)
+    assert any("solid_forces:" in err and "100" in err for err in res.observable_errors)
+    assert any("wall_shear_stress:" in err and "100" in err for err in res.observable_errors)
+    assert any("y_plus:" in err and "100" in err for err in res.observable_errors)
+
+    # Also verify no final time directory written leaves all observables None without reading stale rows.
+    case_dir_none = tmp_path / "case_no_final"
+
+    def fake_run_no_time(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        cdir = Path(cwd)
+        _write_fake_postprocessing(cdir, final_time="50", thermal=False)
+        # Remove the non-zero time directory so final_time is None.
+        for f in (cdir / "50").glob("*"):
+            f.unlink()
+        (cdir / "50").rmdir()
+        return ToolRunResult(0, log_text, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", fake_run_no_time)
+    res_none = execute_generic_flow(
+        admission,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=case_dir_none,
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+    assert res_none.final_time is None
+    assert res_none.observables["pressure_drop_pa"] is None
+    assert res_none.observables["mass_flow_in_kg_s"] is None
+    assert any("no final time directory written" in err for err in res_none.observable_errors)
+
+
+def test_non_orthogonal_heat_flux_recovers_exact_linear_field_with_grad_t(tmp_path: Path) -> None:
+    polymesh_dir = tmp_path / "constant" / "polyMesh"
+    polymesh_dir.mkdir(parents=True, exist_ok=True)
+    # Skewed 1-hex cell via affine shear (x, y, z) -> (x + z, y + 0.5*z, z):
+    # cell_centre = (1.0, 0.75, 0.5); top face solid_wall at z=1 has centre (1.5, 1.0, 1.0), Sf = (0, 0, 1).
+    (polymesh_dir / "points").write_text(
+        "FoamFile { version 2.0; format ascii; class vectorField; object points; }\n"
+        "8\n(\n"
+        "(0 0 0)\n(1 0 0)\n(1 1 0)\n(0 1 0)\n"
+        "(1 0.5 1)\n(2 0.5 1)\n(2 1.5 1)\n(1 1.5 1)\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    (polymesh_dir / "faces").write_text(
+        "FoamFile { version 2.0; format ascii; class faceList; object faces; }\n"
+        "6\n(\n"
+        "4(0 4 7 3)\n4(1 2 6 5)\n4(0 1 5 4)\n4(3 7 6 2)\n4(0 3 2 1)\n4(4 5 6 7)\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    (polymesh_dir / "owner").write_text(
+        "FoamFile { version 2.0; format ascii; class labelList; object owner; }\n6\n(\n0\n0\n0\n0\n0\n0\n)\n",
+        encoding="utf-8",
+    )
+    (polymesh_dir / "neighbour").write_text(
+        "FoamFile { version 2.0; format ascii; class labelList; object neighbour; }\n0\n(\n)\n",
+        encoding="utf-8",
+    )
+    (polymesh_dir / "boundary").write_text(
+        "FoamFile { version 2.0; format ascii; class polyBoundaryMesh; object boundary; }\n"
+        "5\n(\n"
+        f"    {CUSTOM_PATCHES['inlet']} {{ type patch; nFaces 1; startFace 0; }}\n"
+        f"    {CUSTOM_PATCHES['outlet']} {{ type patch; nFaces 1; startFace 1; }}\n"
+        f"    {CUSTOM_PATCHES['enclosure_wall']} {{ type wall; nFaces 3; startFace 2; }}\n"
+        f"    {CUSTOM_PATCHES['solid_wall']} {{ type wall; nFaces 1; startFace 5; }}\n"
+        "    background { type patch; nFaces 0; startFace 6; }\n"
+        ")\n",
+        encoding="utf-8",
+    )
+
+    # Exact linear temperature T(x, y, z) = 300 + 10*x + 20*y + 5*z -> grad_T = (10, 20, 5)
+    # T_cell = 300 + 10*1.0 + 20*0.75 + 5*0.5 = 327.5; T_face = 300 + 10*1.5 + 20*1.0 + 5*1.0 = 340.0.
+    rho_ref, cp, nu, pr, alphat = 1000.0, 4000.0, 1e-6, 5.0, 1e-6
+    t_path = tmp_path / "T"
+    t_path.write_text(
+        "FoamFile { version 2.0; format ascii; class volScalarField; object T; }\n"
+        "internalField nonuniform List<scalar> 1 ( 327.5 );\n"
+        "boundaryField {\n"
+        f"    {CUSTOM_PATCHES['enclosure_wall']} {{ type zeroGradient; }}\n"
+        f"    {CUSTOM_PATCHES['solid_wall']} {{ type fixedValue; value uniform 340.0; }}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    alphat_path = tmp_path / "alphat"
+    alphat_path.write_text(
+        "FoamFile { version 2.0; format ascii; class volScalarField; object alphat; }\n"
+        "internalField uniform 0;\n"
+        "boundaryField {\n"
+        f"    {CUSTOM_PATCHES['enclosure_wall']} {{ type fixedValue; value uniform 0; }}\n"
+        f"    {CUSTOM_PATCHES['solid_wall']} {{ type alphatJayatillekeWallFunction; value uniform {alphat}; }}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    grad_t_path = tmp_path / "grad(T)"
+    grad_t_path.write_text(
+        "FoamFile { version 2.0; format ascii; class volVectorField; object grad(T); }\n"
+        "internalField nonuniform List<vector> 1 ( (10 20 5) );\n"
+        "boundaryField {\n"
+        f"    {CUSTOM_PATCHES['enclosure_wall']} {{ type zeroGradient; }}\n"
+        f"    {CUSTOM_PATCHES['solid_wall']} {{ type calculated; value uniform (10 20 5); }}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    patches = {"enclosure_wall": CUSTOM_PATCHES["enclosure_wall"], "solid_wall": CUSTOM_PATCHES["solid_wall"]}
+    q_exact_with_grad = compute_incompressible_heat_flux(
+        polymesh_dir, t_path, alphat_path, patches,
+        rho_ref=rho_ref, cp_j_kg_k=cp, nu=nu, pr=pr, grad_t_path=grad_t_path,
+    )
+    expected_q = rho_ref * cp * (nu / pr + alphat) * 5.0  # grad_T_exact . Sf = 5.0
+    assert q_exact_with_grad["solid_wall"] == pytest.approx(expected_q, rel=1e-12)
+
+    # Confirm orthogonal-only fallback without grad(T) is wrong on this skewed face.
+    q_ortho = compute_incompressible_heat_flux(
+        polymesh_dir, t_path, alphat_path, patches,
+        rho_ref=rho_ref, cp_j_kg_k=cp, nu=nu, pr=pr, grad_t_path=None,
+    )
+    assert q_ortho["solid_wall"] == pytest.approx(rho_ref * cp * (nu / pr + alphat) * 25.0, rel=1e-12)
+
+
+def test_solid_drag_projects_onto_inlet_flow_direction_excluding_buoyancy(monkeypatch, tmp_path: Path) -> None:
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    case_dir = tmp_path / "flow_drag"
+    admission = admit_generic_flow_settings(
+        {"solver_mode": "buoyantBoussinesqSimpleFoam", "endTime": 10, "writeInterval": 10},
+        {"solver_mode": "user", "endTime": "user", "writeInterval": "user"},
+        host_readings=HOST,
+    )
+    log_text = _solver_log(4, thermal=True, turb=("k", "omega"), residual=1e-6)
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        _write_fake_postprocessing(
+            Path(cwd), final_time="10", force_total=(0.07, 0.0, 0.63), thermal=True,
+        )
+        return ToolRunResult(0, log_text, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", fake_run)
+    res = execute_generic_flow(
+        admission,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=case_dir,
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+    assert res.status == "finished"
+    # Inlet outward normal is (-1, 0, 0), so bulk inflow is (+1, 0, 0) -> drag = 0.07 N, not hypot(0.07, 0.63).
+    assert res.observables["solid_drag_force_n"] == pytest.approx(0.07, rel=1e-12)
+    assert res.observables["solid_total_force_mag_n"] == pytest.approx(math.hypot(0.07, 0.63), rel=1e-12)
+    assert res.observables["solid_drag_basis"] == "inlet_normal_projection"

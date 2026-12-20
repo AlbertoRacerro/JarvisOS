@@ -12,9 +12,9 @@ without compressible ``wallHeatFlux``, and emits a Spec 470 physical coverage ma
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
-import shutil
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -109,6 +109,11 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _json_digest(value: Any) -> str:
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def _solver_tool_id(solver_mode: str) -> str:
     if solver_mode == "simpleFoam":
         return "openfoam_simplefoam"
@@ -149,10 +154,11 @@ def verify_checked_mesh(
     *,
     current_candidate_digest: str,
     current_mesh_setup_digest: str,
-) -> tuple[dict[str, str], dict[str, Any], np.ndarray, np.ndarray]:
+) -> tuple[dict[str, str], dict[str, Any], np.ndarray, np.ndarray, dict[str, bytes]]:
     """Fail-closed verification of a Spec 478 mesh run and its 2/polyMesh files on disk.
 
-    Returns ``(patches, polymesh, face_centres, face_areas)`` when verified; raises ``ValueError`` otherwise.
+    Returns ``(patches, polymesh, face_centres, face_areas, verified_polymesh_bytes)`` when verified;
+    raises ``ValueError`` otherwise.
     """
     if mesh_run_record.get("kind") != "mesh":
         raise ValueError("referenced run is not a Spec 478 mesh run (kind != 'mesh')")
@@ -166,6 +172,16 @@ def verify_checked_mesh(
     if mesh_run_record.get("setup_digest") != current_mesh_setup_digest:
         raise ValueError("mesh run setup_digest does not match current mesh setup")
 
+    setup_file_digest = mesh_run_record.get("setup_file_digest")
+    if not isinstance(setup_file_digest, str) or not setup_file_digest:
+        raise ValueError("mesh setup does not match mesh run setup_file_digest")
+    try:
+        actual_setup_file_digest = _json_digest(mesh_setup)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("mesh setup does not match mesh run setup_file_digest") from exc
+    if actual_setup_file_digest != setup_file_digest:
+        raise ValueError("mesh setup does not match mesh run setup_file_digest")
+
     patches = resolve_patch_names(mesh_setup)
     mapping = mesh_setup.get("mapping")
     assert isinstance(mapping, Mapping)
@@ -175,19 +191,29 @@ def verify_checked_mesh(
     recorded_sha = mesh_info.get("polymesh_sha256")
     if not isinstance(recorded_sha, Mapping):
         raise ValueError("mesh run lacks polymesh_sha256 digests")
-    polymesh_dir = (Path(mesh_case_dir).resolve() / str(FINAL_TIME) / "polyMesh").resolve()
+    time_raw_dir = Path(mesh_case_dir).resolve() / str(FINAL_TIME)
+    polymesh_raw_dir = time_raw_dir / "polyMesh"
+    if time_raw_dir.is_symlink() or polymesh_raw_dir.is_symlink():
+        raise ValueError(f"{FINAL_TIME}/polyMesh must not be a symlink")
+    polymesh_dir = polymesh_raw_dir.resolve()
     if not polymesh_dir.is_dir():
         raise ValueError(f"{FINAL_TIME}/polyMesh directory is missing")
+    verified_polymesh_bytes: dict[str, bytes] = {}
     for filename in POLYMESH_FILES:
         expected = recorded_sha.get(filename)
         if not isinstance(expected, str) or not expected:
             raise ValueError(f"mesh run lacks polymesh_sha256 for {filename}")
-        target = (polymesh_dir / filename).resolve()
+        raw_target = polymesh_dir / filename
+        if raw_target.is_symlink():
+            raise ValueError(f"{FINAL_TIME}/polyMesh/{filename} must not be a symlink")
+        target = raw_target.resolve()
         if not target.is_relative_to(polymesh_dir) or not target.is_file():
             raise ValueError(f"{FINAL_TIME}/polyMesh/{filename} is missing")
-        actual = _sha(target.read_bytes())
+        data = target.read_bytes()
+        actual = _sha(data)
         if actual != expected:
             raise ValueError(f"{FINAL_TIME}/polyMesh/{filename} digest mismatch (mesh tampered or stale)")
+        verified_polymesh_bytes[filename] = data
 
     try:
         mesh = read_polymesh(polymesh_dir)
@@ -205,7 +231,7 @@ def verify_checked_mesh(
     inlet_area = float(np.linalg.norm(face_areas[inlet_start:inlet_start + inlet_count], axis=1).sum())
     if not math.isfinite(inlet_area) or inlet_area <= 0.0:
         raise ValueError("inlet patch has non-positive surface area")
-    return patches, mesh, face_centres, face_areas
+    return patches, mesh, face_centres, face_areas, verified_polymesh_bytes
 
 
 def _field(name: str, dims: str, internal: str, boundary: dict[str, dict[str, Any]],
@@ -569,6 +595,13 @@ def generic_flow_dictionaries(
             "weightField": "phi",
             "fields": ("T",),
         }
+        functions["grad_T"] = {
+            "type": "grad",
+            "libs": ('"libfieldFunctionObjects.so"',),
+            "field": "T",
+            "writeControl": "writeTime",
+            "log": "false",
+        }
 
     control = {
         "application": solver_mode,
@@ -769,6 +802,8 @@ def compute_incompressible_heat_flux(
             if kind == "uniform"
             else np.asarray(val, dtype=float)
         )
+        if grad_t_internal.shape != (n_cells, 3):
+            raise ValueError(f"grad(T) internalField shape {grad_t_internal.shape} != ({n_cells}, 3)")
 
     alpha_laminar = float(nu) / float(pr)
     owner = mesh["owner"]
@@ -792,6 +827,11 @@ def compute_incompressible_heat_flux(
             else:
                 raise ValueError(f"alphat patch {patch_name!r} has no value")
 
+        grad_t_boundary = (
+            _patch_vectors_array(grad_t_data["boundaryField"].get(patch_name, {}), "value", count)
+            if grad_t_data is not None
+            else None
+        )
         t_entry = t_data["boundaryField"].get(patch_name, {})
         bc_type = t_entry.get("type", "")
         if bc_type == "zeroGradient":
@@ -803,16 +843,33 @@ def compute_incompressible_heat_flux(
             grad_dot_s = grad_vals * mag_sf
         elif bc_type == "fixedValue":
             t_face = _patch_values_array(t_entry, "value", count)
-            if t_face is not None and t_internal is not None:
+            if t_face is not None and t_internal is not None and grad_t_internal is not None:
+                d_vec = fc - cell_centres[owners]
+                d_dot_sf = np.einsum("ij,ij->i", d_vec, sf)
+                non_deg = d_dot_sf > 1e-30
+                safe_d_dot_sf = np.where(non_deg, d_dot_sf, 1.0)
+                delta_coeff = np.where(non_deg, (mag_sf ** 2) / safe_d_dot_sf, 0.0)
+                k_vec = sf - delta_coeff[:, None] * d_vec
+                corrected_flux = (
+                    (t_face - t_internal[owners]) * delta_coeff
+                    + np.einsum("ij,ij->i", k_vec, grad_t_internal[owners])
+                )
+                degenerate_flux = np.einsum("ij,ij->i", grad_t_internal[owners], sf)
+                grad_dot_s = np.where(non_deg, corrected_flux, degenerate_flux)
+            elif grad_t_boundary is not None:
+                grad_dot_s = np.einsum("ij,ij->i", grad_t_boundary, sf)
+            elif grad_t_internal is not None:
+                grad_dot_s = np.einsum("ij,ij->i", grad_t_internal[owners], sf)
+            elif t_face is not None and t_internal is not None:
                 d_vec = fc - cell_centres[owners]
                 d_perp = np.einsum("ij,ij->i", d_vec, sf) / np.maximum(mag_sf, 1e-30)
                 fallback = np.maximum(np.linalg.norm(d_vec, axis=1), 1e-30)
                 d_eff = np.where(d_perp > 1e-30, d_perp, fallback)
                 grad_dot_s = ((t_face - t_internal[owners]) / d_eff) * mag_sf
-            elif grad_t_internal is not None:
-                grad_dot_s = np.einsum("ij,ij->i", grad_t_internal[owners], sf)
             else:
                 raise ValueError(f"T fixedValue patch {patch_name!r} lacks T internalField/value and grad(T)")
+        elif grad_t_boundary is not None:
+            grad_dot_s = np.einsum("ij,ij->i", grad_t_boundary, sf)
         elif grad_t_internal is not None:
             grad_dot_s = np.einsum("ij,ij->i", grad_t_internal[owners], sf)
         else:
@@ -841,39 +898,71 @@ def _latest_time_dir(base: Path, *, allow_zero: bool = False) -> Path | None:
     return max(candidates, key=lambda item: item[0])[1]
 
 
-def _last_dat_line(path: Path) -> str:
-    lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines()
-             if ln.strip() and not ln.lstrip().startswith("#")]
-    if not lines:
-        raise ValueError(f"{path.name} has no data rows")
-    return lines[-1]
-
-
-def _read_surface_field_value(case_dir: Path, func_name: str) -> float:
-    time_dir = _latest_time_dir(case_dir / "postProcessing" / func_name, allow_zero=True)
-    if time_dir is None:
-        raise FileNotFoundError(f"postProcessing/{func_name} has no time directory")
-    dat = time_dir / "surfaceFieldValue.dat"
-    if not dat.is_file():
-        raise FileNotFoundError(f"missing {dat.relative_to(case_dir)}")
-    parts = _last_dat_line(dat).split()
-    if len(parts) < 2:
-        raise ValueError(f"malformed surfaceFieldValue row in {dat.name}")
-    value = float(parts[1])
-    if not math.isfinite(value):
-        raise ValueError(f"non-finite surfaceFieldValue in {dat.name}")
-    return value
-
-
-def _read_forces(case_dir: Path) -> tuple[list[float], list[float], list[float]]:
-    time_dir = _latest_time_dir(case_dir / "postProcessing" / "solid_forces", allow_zero=True)
-    if time_dir is None:
-        raise FileNotFoundError("postProcessing/solid_forces has no time directory")
-    for filename in ("force.dat", "forces.dat"):
+def _find_time_matching_rows(base_dir: Path, filename: str, expected_time: float) -> list[str]:
+    if not base_dir.is_dir():
+        raise FileNotFoundError(f"{base_dir.name} has no time directory")
+    time_dirs: list[tuple[float, Path]] = []
+    for entry in base_dir.iterdir():
+        if not entry.is_dir():
+            continue
+        try:
+            value = float(entry.name)
+        except ValueError:
+            continue
+        if math.isfinite(value):
+            time_dirs.append((value, entry))
+    if not time_dirs:
+        raise FileNotFoundError(f"{base_dir.name} has no time directory")
+    time_dirs.sort(key=lambda item: item[0], reverse=True)
+    saw_file = False
+    for _t_dir, time_dir in time_dirs:
         dat = time_dir / filename
         if not dat.is_file():
             continue
-        line = _last_dat_line(dat)
+        saw_file = True
+        matched: list[str] = []
+        for raw_line in dat.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.lstrip().startswith("#"):
+                continue
+            parts = line.split()
+            try:
+                row_time = float(parts[0])
+            except ValueError:
+                continue
+            if math.isfinite(row_time) and math.isclose(row_time, expected_time, rel_tol=1e-6, abs_tol=1e-9):
+                matched.append(line)
+        if matched:
+            return matched
+    if not saw_file:
+        raise FileNotFoundError(f"missing {filename} under {base_dir.name}")
+    raise ValueError(f"{filename} has no row matching final_time {expected_time:g}")
+
+
+def _read_surface_field_value(case_dir: Path, func_name: str, expected_time: float) -> float:
+    base_dir = case_dir / "postProcessing" / func_name
+    rows = _find_time_matching_rows(base_dir, "surfaceFieldValue.dat", expected_time)
+    parts = rows[-1].split()
+    if len(parts) < 2:
+        raise ValueError("malformed surfaceFieldValue row in surfaceFieldValue.dat")
+    value = float(parts[1])
+    if not math.isfinite(value):
+        raise ValueError("non-finite surfaceFieldValue in surfaceFieldValue.dat")
+    return value
+
+
+def _read_forces(case_dir: Path, expected_time: float) -> tuple[list[float], list[float], list[float]]:
+    base_dir = case_dir / "postProcessing" / "solid_forces"
+    if not base_dir.is_dir():
+        raise FileNotFoundError("postProcessing/solid_forces has no time directory")
+    last_missing: FileNotFoundError | None = None
+    for filename in ("force.dat", "forces.dat"):
+        try:
+            rows = _find_time_matching_rows(base_dir, filename, expected_time)
+        except FileNotFoundError as exc:
+            last_missing = exc
+            continue
+        line = rows[-1]
         vectors = [[float(x), float(y), float(z)] for x, y, z in _VECTOR_RE.findall(line)]
         if filename == "force.dat" and len(vectors) >= 3:
             total, pressure, viscous = vectors[0], vectors[1], vectors[2]
@@ -892,11 +981,14 @@ def _read_forces(case_dir: Path) -> tuple[list[float], list[float], list[float]]
         if not all(math.isfinite(val) for vec in (total, pressure, viscous) for val in vec):
             raise ValueError(f"non-finite force values in {filename}")
         return total, pressure, viscous
+    if last_missing is not None:
+        raise last_missing
     raise FileNotFoundError("missing force.dat/forces.dat under postProcessing/solid_forces")
 
 
 def _read_wall_shear_pa(
-    case_dir: Path, final_dir: Path | None, mesh: Mapping[str, Any], wall_patches: tuple[str, ...], rho_ref: float
+    case_dir: Path, final_dir: Path | None, mesh: Mapping[str, Any], wall_patches: tuple[str, ...],
+    rho_ref: float, expected_time: float,
 ) -> float:
     if final_dir is not None and (final_dir / "wallShearStress").is_file():
         field = parse_foam_field((final_dir / "wallShearStress").read_text(encoding="utf-8"), vector=True)
@@ -913,13 +1005,9 @@ def _read_wall_shear_pa(
         if found:
             return max_kin * rho_ref
 
-    time_dir = _latest_time_dir(case_dir / "postProcessing" / "wall_shear_stress", allow_zero=True)
-    if time_dir is None or not (time_dir / "wallShearStress.dat").is_file():
-        raise FileNotFoundError("missing wallShearStress output")
-    lines = [ln.strip() for ln in (time_dir / "wallShearStress.dat").read_text(encoding="utf-8").splitlines()
-             if ln.strip() and not ln.lstrip().startswith("#")]
+    rows = _find_time_matching_rows(case_dir / "postProcessing" / "wall_shear_stress", "wallShearStress.dat", expected_time)
     by_patch: dict[str, float] = {}
-    for line in lines:
+    for line in rows:
         dat_vecs = _VECTOR_RE.findall(line)
         prefix = _VECTOR_RE.sub("", line).split()
         if len(prefix) >= 2 and dat_vecs:
@@ -932,7 +1020,8 @@ def _read_wall_shear_pa(
 
 
 def _read_mean_y_plus(
-    case_dir: Path, final_dir: Path | None, mesh: Mapping[str, Any], wall_patches: tuple[str, ...]
+    case_dir: Path, final_dir: Path | None, mesh: Mapping[str, Any], wall_patches: tuple[str, ...],
+    expected_time: float,
 ) -> float:
     if final_dir is not None and (final_dir / "yPlus").is_file():
         field = parse_foam_field((final_dir / "yPlus").read_text(encoding="utf-8"), vector=False)
@@ -949,13 +1038,9 @@ def _read_mean_y_plus(
         if total_faces > 0:
             return weighted_sum / total_faces
 
-    time_dir = _latest_time_dir(case_dir / "postProcessing" / "wall_y_plus", allow_zero=True)
-    if time_dir is None or not (time_dir / "yPlus.dat").is_file():
-        raise FileNotFoundError("missing yPlus output")
-    lines = [ln.strip() for ln in (time_dir / "yPlus.dat").read_text(encoding="utf-8").splitlines()
-             if ln.strip() and not ln.lstrip().startswith("#")]
+    rows = _find_time_matching_rows(case_dir / "postProcessing" / "wall_y_plus", "yPlus.dat", expected_time)
     by_patch: dict[str, float] = {}
-    for line in lines:
+    for line in rows:
         parts = line.split()
         if len(parts) >= 5 and parts[1] in wall_patches:
             avg = float(parts[4])
@@ -974,6 +1059,8 @@ def parse_generic_flow_observables(
     admission: GenericFlowSettingsAdmission,
     patches: Mapping[str, str],
     mesh: Mapping[str, Any],
+    *,
+    face_areas: np.ndarray | None = None,
 ) -> tuple[str | None, dict[str, Any], tuple[str, ...]]:
     """Parse final-time observables with kinematic-to-Pa scaling and incompressible heat flux."""
     v = admission.values
@@ -986,6 +1073,7 @@ def parse_generic_flow_observables(
 
     final_dir = _latest_time_dir(case_dir, allow_zero=False)
     final_time = final_dir.name if final_dir is not None else None
+    expected_time: float | None = float(final_time) if final_time is not None else None
     errors: list[str] = []
 
     obs: dict[str, Any] = {
@@ -1000,6 +1088,8 @@ def parse_generic_flow_observables(
         "mass_flow_out_kg_s": None,
         "mass_imbalance_rel": None,
         "solid_drag_force_n": None,
+        "solid_total_force_mag_n": None,
+        "solid_drag_basis": None,
         "solid_force_vector_n": None,
         "solid_pressure_force_vector_n": None,
         "solid_viscous_force_vector_n": None,
@@ -1015,9 +1105,16 @@ def parse_generic_flow_observables(
             "energy_imbalance_rel": None,
         })
 
+    if expected_time is None:
+        errors.append("no final time directory written")
+        return final_time, obs, tuple(errors)
+
+    if face_areas is None and "points" in mesh and "faces" in mesh:
+        _, face_areas = face_geometry(mesh["points"], mesh["faces"])
+
     try:
-        phi_in = _read_surface_field_value(case_dir, "inlet_flow")
-        phi_out = _read_surface_field_value(case_dir, "outlet_flow")
+        phi_in = _read_surface_field_value(case_dir, "inlet_flow", expected_time)
+        phi_out = _read_surface_field_value(case_dir, "outlet_flow", expected_time)
         m_in = -phi_in * rho_ref
         m_out = phi_out * rho_ref
         obs["mass_flow_in_kg_s"] = m_in
@@ -1027,8 +1124,8 @@ def parse_generic_flow_observables(
         errors.append(f"mass_flow: {exc}")
 
     try:
-        p_in_kin = _read_surface_field_value(case_dir, "inlet_pressure")
-        p_out_kin = _read_surface_field_value(case_dir, "outlet_pressure")
+        p_in_kin = _read_surface_field_value(case_dir, "inlet_pressure", expected_time)
+        p_out_kin = _read_surface_field_value(case_dir, "outlet_pressure", expected_time)
         obs["inlet_pressure_pa"] = p_in_kin * rho_ref
         obs["outlet_pressure_pa"] = p_out_kin * rho_ref
         obs["pressure_drop_pa"] = (p_in_kin - p_out_kin) * rho_ref
@@ -1036,29 +1133,47 @@ def parse_generic_flow_observables(
         errors.append(f"pressure_drop: {exc}")
 
     try:
-        total_f, press_f, visc_f = _read_forces(case_dir)
+        total_f, press_f, visc_f = _read_forces(case_dir, expected_time)
         obs["solid_force_vector_n"] = total_f
         obs["solid_pressure_force_vector_n"] = press_f
         obs["solid_viscous_force_vector_n"] = visc_f
-        obs["solid_drag_force_n"] = math.sqrt(sum(c * c for c in total_f))
+        total_mag = math.sqrt(sum(c * c for c in total_f))
+        obs["solid_total_force_mag_n"] = total_mag
+        inlet_patch = patches.get("inlet")
+        inlet_bounds = mesh.get("patches", {}).get(inlet_patch) if inlet_patch is not None else None
+        if face_areas is not None and inlet_bounds is not None and inlet_bounds[1] > 0:
+            inlet_start, inlet_count = inlet_bounds
+            inlet_s = face_areas[inlet_start:inlet_start + inlet_count].sum(axis=0)
+            inflow = -inlet_s
+            inflow_norm = float(np.linalg.norm(inflow))
+            if math.isfinite(inflow_norm) and inflow_norm > 1e-15:
+                flow_dir = inflow / inflow_norm
+                obs["solid_drag_force_n"] = float(sum(total_f[i] * float(flow_dir[i]) for i in range(3)))
+                obs["solid_drag_basis"] = "inlet_normal_projection"
+            else:
+                obs["solid_drag_force_n"] = total_mag
+                obs["solid_drag_basis"] = "total_force_magnitude"
+        else:
+            obs["solid_drag_force_n"] = total_mag
+            obs["solid_drag_basis"] = "total_force_magnitude"
     except (OSError, ValueError) as exc:
         errors.append(f"solid_forces: {exc}")
 
     wall_patches = (patches["enclosure_wall"], patches["solid_wall"])
     try:
-        obs["max_wall_shear_pa"] = _read_wall_shear_pa(case_dir, final_dir, mesh, wall_patches, rho_ref)
+        obs["max_wall_shear_pa"] = _read_wall_shear_pa(case_dir, final_dir, mesh, wall_patches, rho_ref, expected_time)
     except (OSError, ValueError) as exc:
         errors.append(f"wall_shear_stress: {exc}")
 
     try:
-        obs["mean_y_plus"] = _read_mean_y_plus(case_dir, final_dir, mesh, wall_patches)
+        obs["mean_y_plus"] = _read_mean_y_plus(case_dir, final_dir, mesh, wall_patches, expected_time)
     except (OSError, ValueError) as exc:
         errors.append(f"y_plus: {exc}")
 
     if thermal:
         try:
-            obs["inlet_temp_k"] = _read_surface_field_value(case_dir, "inlet_temperature")
-            obs["outlet_temp_k"] = _read_surface_field_value(case_dir, "outlet_temperature")
+            obs["inlet_temp_k"] = _read_surface_field_value(case_dir, "inlet_temperature", expected_time)
+            obs["outlet_temp_k"] = _read_surface_field_value(case_dir, "outlet_temperature", expected_time)
         except (OSError, ValueError) as exc:
             errors.append(f"temperature_probes: {exc}")
 
@@ -1256,7 +1371,7 @@ def execute_generic_flow(
         return refused("case directory is not empty; execution requires a fresh case directory")
 
     try:
-        patches, mesh, _face_centres, face_areas = verify_checked_mesh(
+        patches, mesh, _face_centres, face_areas, verified_polymesh_bytes = verify_checked_mesh(
             mesh_run_record,
             mesh_setup,
             mesh_case_dir,
@@ -1296,13 +1411,15 @@ def execute_generic_flow(
     inlet_start, inlet_count = mesh["patches"][patches["inlet"]]
     inlet_area_m2 = float(np.linalg.norm(face_areas[inlet_start:inlet_start + inlet_count], axis=1).sum())
 
-    # Copy 2/polyMesh -> constant/polyMesh in the fresh case directory
-    src_polymesh = Path(mesh_case_dir).resolve() / str(FINAL_TIME) / "polyMesh"
+    # Write ONLY the 5 verified polyMesh files -> constant/polyMesh in the fresh case directory
     dst_polymesh = case_dir / "constant" / "polyMesh"
     dst_polymesh.mkdir(parents=True, exist_ok=True)
-    for item in sorted(src_polymesh.iterdir()):
-        if item.is_file():
-            shutil.copy2(item, dst_polymesh / item.name)
+    recorded_sha = mesh_run_record["mesh"]["polymesh_sha256"]
+    for filename in POLYMESH_FILES:
+        dst_file = dst_polymesh / filename
+        dst_file.write_bytes(verified_polymesh_bytes[filename])
+        if _sha(dst_file.read_bytes()) != recorded_sha[filename]:
+            return refused(f"constant/polyMesh/{filename} digest mismatch after copy")
 
     dictionaries = generic_flow_dictionaries(admission, patches, inlet_area_m2)
     for relative, text in dictionaries.items():
@@ -1456,7 +1573,9 @@ def execute_generic_flow(
 
     req_fields = required_fields(_turbulence_fields(v), solver_mode=solver_mode)
     passed = converged(rows, req_fields, float(v["residual_target"]))
-    final_time, observables, obs_errors = parse_generic_flow_observables(case_dir, admission, patches, mesh)
+    final_time, observables, obs_errors = parse_generic_flow_observables(
+        case_dir, admission, patches, mesh, face_areas=face_areas
+    )
 
     return GenericFlowExecution(
         status="finished",
