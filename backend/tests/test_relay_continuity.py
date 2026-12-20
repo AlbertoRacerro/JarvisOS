@@ -8134,7 +8134,8 @@ def test_settle_unresolved_preserves_bounded_redacted_diagnostics(tmp_path: Path
         "OSError: [Errno 16] Device or resource busy: '/repo/.agent-relay/permissions.toml'\n"
         "env: token=abc123 api_key=key456 PASSWORD=pass789 Bearer bearer999 sk-secret001 ghp_secret002 "
         "ANTHROPIC_API_KEY=anth003 OPENAI_API_KEY=open004 GEMINI_API_KEY=gem005 "
-        "x-api-key: hdr006 Authorization: Basic dXNlcjpwYXNz AIzaSyFakeGoogleKey1234567890\n"
+        "x-api-key: hdr006 Authorization: Basic dXNlcjpwYXNz AIzaSyFakeGoogleKey1234567890 "
+        '{"OPENAI_API_KEY":"json_open007","x-api-key":"json_hdr008"}\n'
     )
     result = sup._settle(pending, session_id=None, diagnostics=diagnostics)
     assert result == "held"
@@ -8146,6 +8147,7 @@ def test_settle_unresolved_preserves_bounded_redacted_diagnostics(tmp_path: Path
     for secret in (
         "abc123", "key456", "pass789", "bearer999", "sk-secret001", "ghp_secret002",
         "anth003", "open004", "gem005", "hdr006", "dXNlcjpwYXNz", "AIzaSyFakeGoogleKey1234567890",
+        "json_open007", "json_hdr008",
     ):
         assert secret not in detail
     assert len(detail) <= 2000
