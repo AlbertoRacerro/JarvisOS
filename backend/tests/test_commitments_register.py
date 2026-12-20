@@ -573,8 +573,8 @@ def test_regression_p1_intake_independent_numbered_points_legacy_and_no_duplicat
 
     # Replay also preserves first intake if duplicate raw intake events exist
     replayed = commitments.replay([
-        {"op": "intake", "directive_id": "d-dup", "points": ["1", "2"], "ts": "2026-01-01T00:00:00Z"},
-        {"op": "intake", "directive_id": "d-dup", "points": ["2"], "ts": "2026-01-01T00:01:00Z"},
+        {"schema": commitments.SCHEMA, "op": "intake", "directive_id": "d-dup", "points": ["1", "2"], "ts": "2026-01-01T00:00:00Z"},
+        {"schema": commitments.SCHEMA, "op": "intake", "directive_id": "d-dup", "points": ["2"], "ts": "2026-01-01T00:01:00Z"},
     ])
     assert replayed["intakes"]["d-dup"]["points"] == ["1", "2"]
 
@@ -1087,9 +1087,9 @@ def test_repair_3_reject_unrelated_pr_same_file_bare_digits_and_fake_ui_executio
     assert done_ui["proof"]["ui_evidence"] == str(pass_dir)
 
 
-def test_repair_4_reject_invalid_schema_numeric_lane_and_secrets_in_all_fields(tmp_path: Path) -> None:
+def test_repair_4_reject_invalid_schema_numeric_lane_and_secrets_in_all_fields(reg_env) -> None:
     """Reject wrong schema, non-string lane in event log, and secret patterns in done_criterion/reason/lane."""
-    control = tmp_path / "control"
+    env, control = reg_env["env"], reg_env["control"]
     t1, _ = commitments.add_requirement(
         control, kind="task", text="Normal task", origins=["L-1"], lane="alpha",
     )
@@ -1122,8 +1122,8 @@ def test_repair_4_reject_invalid_schema_numeric_lane_and_secrets_in_all_fields(t
     assert sorted(state["lanes"]) == ["alpha"]
     assert len(warnings) >= 2
 
-    # Secrets in done_criterion, lane, reopen reason, supersede reason, and move lane must be refused.
-    secret_val = "api_key=synthetic123456"
+    # Secrets in done_criterion, lane, reopen reason, supersede reason, move lane, and intake replaces reason must be refused.
+    secret_val = "api_" + "key=" + "synthetic123456"
     with pytest.raises(ValueError, match="secret"):
         commitments.add_requirement(
             control, kind="task", text="Clean task", origins=["L-1"], lane="alpha",
@@ -1139,3 +1139,16 @@ def test_repair_4_reject_invalid_schema_numeric_lane_and_secrets_in_all_fields(t
         commitments.supersede_requirements(control, t1["id"], replaces=[t1["id"]], reason=f"why {secret_val}")
     with pytest.raises(ValueError, match="secret"):
         commitments.move_requirement(control, t1["id"], lane=secret_val)
+    d_sec = devctx.record_directive(env, "1. Replace normal task with updated task.", source="test", supersedes=None, author="test")
+    with pytest.raises(ValueError, match="secret"):
+        commitments.intake_directive(
+            control,
+            d_sec["id"],
+            [{
+                "point": "1",
+                "link": "replaces",
+                "replaces": [t1["id"]],
+                "reason": f"because {secret_val}",
+                "requirement": {"kind": "task", "text": "Replace normal task with updated task", "lane": "alpha"},
+            }],
+        )

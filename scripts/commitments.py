@@ -943,7 +943,7 @@ def intake_directive(
 
             elif link == "replaces":
                 replaces = entry.get("replaces")
-                reason = str(entry.get("reason", "")).strip()
+                reason = _reject_secret(str(entry.get("reason", "")).strip(), f"point {pt!r} replaces reason")
                 spec_obj = entry.get("requirement")
                 if not isinstance(replaces, list) or not replaces:
                     raise ValueError(f"point {pt!r}: link='replaces' requires non-empty 'replaces' list")
