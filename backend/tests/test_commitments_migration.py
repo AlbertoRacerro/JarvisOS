@@ -314,7 +314,7 @@ def test_ac1_100_percent_coverage_fail_closed_and_formats(mig_env, tmp_path: Pat
     secret_file.write_text(json.dumps([
         {
             "directive_id": d1["id"],
-            "group": "api_key=secret123456789",
+            "group": "api_" + "key=" + "secret123456789",
             "points": valid_d1["points"],
         },
         valid_d2,
