@@ -672,17 +672,39 @@ def _load_commitments() -> Any:
     return mod
 
 
+def _safe_parse_ts(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return parse_ts(value)
+    except ValueError:
+        return None
+
+
 def commitments_summary(env: Env, active: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, list[str]]:
     reg_file = env.control / "commitments" / "events.jsonl"
     if not reg_file.exists():
         return None, []
-    commitments_mod = _load_commitments()
-    state, reg_warnings = commitments_mod.load_state(env.control)
-    reqs = state["requirements"]
-    live_rules = [r for r in reqs.values() if r["kind"] == "rule" and r["status"] != "superseded"]
+    try:
+        commitments_mod = _load_commitments()
+        state, reg_warnings = commitments_mod.load_state(env.control)
+    except Exception as exc:
+        return None, [f"commitments: failed to load register ({exc}); falling back to ledger directives"]
+    reqs = state.get("requirements", {})
+    intaken_ids = set(state.get("intakes", {}).keys())
+    unintaken_directives = [
+        e for e in active
+        if e.get("kind") == "directive" and e.get("id") not in intaken_ids
+    ]
+    if unintaken_directives:
+        reg_warnings = [*reg_warnings, f"commitments: {len(unintaken_directives)} active directive(s) pending intake"]
+    live_rules = [r for r in reqs.values() if r.get("kind") == "rule" and r.get("status") != "superseded"]
     open_tasks_by_lane = []
-    for lane in sorted(state["lanes"]):
-        open_in_lane = [reqs[rid] for rid in state["lanes"][lane] if reqs[rid]["status"] == "open"]
+    for lane in sorted(state.get("lanes", {})):
+        open_in_lane = [
+            reqs[rid] for rid in state["lanes"][lane]
+            if rid in reqs and reqs[rid].get("status") in ("open", "unverified")
+        ]
         if open_in_lane:
             open_tasks_by_lane.append({
                 "lane": lane,
@@ -692,16 +714,17 @@ def commitments_summary(env: Env, active: list[dict[str, Any]]) -> tuple[dict[st
     coord_note = next((e for e in reversed(active) if e["kind"] == "note"
                        and not str(e.get("author", "")).startswith("relay-")), None)
     new_since_last_cycle = []
-    if coord_note is not None:
-        last_ts = parse_ts(coord_note["ts"])
-        new_since_last_cycle = [
-            r for r in reqs.values()
-            if r["status"] != "superseded" and r.get("created_at") and parse_ts(r["created_at"]) > last_ts
-        ]
+    if coord_note is not None and (last_ts := _safe_parse_ts(coord_note.get("ts"))) is not None:
+        for req in reqs.values():
+            if req.get("status") != "superseded":
+                created_ts = _safe_parse_ts(req.get("created_at"))
+                if created_ts is not None and created_ts > last_ts:
+                    new_since_last_cycle.append(req)
     return {
         "live_rules": live_rules,
         "open_tasks_by_lane": open_tasks_by_lane,
         "new_since_last_cycle": new_since_last_cycle,
+        "unintaken_directives": unintaken_directives,
     }, reg_warnings
 
 
@@ -857,20 +880,25 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
                    + (f" ({hrefs})" if hrefs else "") + f" -- {hand['freshness']['why']}")
     else:
         out.append("- none recorded")
+    rules_span: tuple[int, int] | None = None
+    unintaken_span: tuple[int, int] | None = None
     if (reg := packet.get("commitments")) is not None:
+        rules_start = len(out)
         out += ["", "## Live rules"]
         for rule in reg["live_rules"]:
             origins = ",".join(rule.get("origins") or [])
-            text_line = " / ".join(rule["text"].splitlines())[:160]
+            text_line = " / ".join(rule["text"].splitlines())
             out.append(f"- {rule['id']} ({origins}) {text_line}")
         if not reg["live_rules"]:
             out.append("- none")
+        rules_span = (rules_start, len(out))
         out += ["", "## Open tasks"]
         for lane_group in reg["open_tasks_by_lane"]:
             for task in lane_group["tasks"]:
                 origins = ",".join(task.get("origins") or [])
                 text_line = " / ".join(task["text"].splitlines())[:160]
-                out.append(f"- [{lane_group['lane']} #{task['position']}] {task['id']} ({origins}) {text_line}")
+                status_tag = " [UNVERIFIED]" if task.get("status") == "unverified" else ""
+                out.append(f"- [{lane_group['lane']} #{task['position']}] {task['id']}{status_tag} ({origins}) {text_line}")
             if lane_group["total_open"] > 3:
                 out.append(f"- (+{lane_group['total_open'] - 3} more open in {lane_group['lane']})")
         if not reg["open_tasks_by_lane"]:
@@ -882,6 +910,19 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
             out.append(f"- {req['id']} [{req['kind']}] ({origins}) {text_line}")
         if not reg["new_since_last_cycle"]:
             out.append("- none")
+        if unintaken := reg.get("unintaken_directives"):
+            unintaken_start = len(out)
+            out += ["", "## Unintaken directives (pending intake)"]
+            for entry in reversed(unintaken[-10:]):
+                meta = entry.get("directive") or {}
+                out.append(
+                    f"- [{entry.get('provenance', 'unchecked')}] {entry['id']} {entry['ts']} "
+                    f"({age(parse_ts(entry['ts']), now)} ago) \"{entry['text'][:160]}\" "
+                    f"-> {meta.get('path', '?')} ({meta.get('bytes', 0)} B)"
+                )
+            if len(unintaken) > 10:
+                out.append(f"- (+{len(unintaken) - 10} older unintaken: `devctx.py search` / `show`)")
+            unintaken_span = (unintaken_start, len(out))
     else:
         directives = [e for e in ledger if e["kind"] == "directive"]
         out += ["", "## Maintainer directives (latest first)"]
@@ -954,7 +995,20 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
                  "Record: `devctx.py note <kind> ...`, `devctx.py directive --file <prompt>`.")]
     text = "\n".join(out)
     if len(text) > budget:
-        text = text[:budget - 120].rsplit("\n", 1)[0] + f"\n... (truncated at {budget} chars; use --max-chars or --json)"
+        if rules_span is not None and packet.get("commitments", {}).get("live_rules"):
+            prefix_str = "\n".join(out[:rules_span[0]])
+            rules_str = "\n".join(out[rules_span[0]:rules_span[1]])
+            suffix_str = "\n".join(out[rules_span[1]:])
+            notice = f"\n... (non-rule sections truncated at {budget} chars; all live rules preserved; use --max-chars or --json)"
+            if len(prefix_str) + 1 + len(rules_str) + len(notice) <= budget:
+                remaining = budget - len(prefix_str) - 1 - len(rules_str) - len(notice)
+                kept_suffix = suffix_str[:remaining].rsplit("\n", 1)[0] if remaining > 0 else ""
+                text = prefix_str + "\n" + rules_str + ("\n" + kept_suffix if kept_suffix else "") + notice
+            else:
+                unintaken_str = ("\n" + "\n".join(out[unintaken_span[0]:unintaken_span[1]])) if unintaken_span else ""
+                text = out[0] + "\n" + rules_str + unintaken_str + notice
+        else:
+            text = text[:budget - 120].rsplit("\n", 1)[0] + f"\n... (truncated at {budget} chars; use --max-chars or --json)"
     return text
 
 

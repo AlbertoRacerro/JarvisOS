@@ -48,6 +48,24 @@ STATUS_MD = """| Spec | Status | Implementation PR | Name | Depends on | Descrip
 | 494 | merged | [#12](x) | SYNTH-MERGED | — | d |
 """
 
+MODULES_MD = """# Modules
+| Path | Status | Purpose | Routes (UI / all) | AI capabilities | Files wired / backend-only / orphan | LOC |
+| --- | --- | --- | ---: | --- | ---: | ---: |
+| `backend/app/modules/coding` | live | Coding workspace | 25 / 25 | `dev_read`, `synth_tool` | 12 / 0 / 0 | 8600 |
+"""
+
+SYNTH_TEST_PY = """def test_synth_task():
+    assert True
+
+
+def test_ac5_proof():
+    assert True
+"""
+
+SYNTH_HERMES_TEST_PY = """def test_ai_reachable():
+    assert True
+"""
+
 
 class FakeGH:
     def __init__(self) -> None:
@@ -70,7 +88,18 @@ def reg_env(tmp_path: Path):
     repo = tmp_path / "repo"
     subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
     _git(repo, "checkout", "-q", "-b", "master")
-    base = _commit(repo, {"docs/specs/STATUS.md": STATUS_MD, "app/core.py": "x = 1\n"}, "base")
+    base = _commit(
+        repo,
+        {
+            "docs/specs/STATUS.md": STATUS_MD,
+            "docs/MODULES.md": MODULES_MD,
+            "app/core.py": "x = 1\n",
+            "backend/tests/test_synth_unit.py": SYNTH_TEST_PY,
+            "backend/tests/test_hermes_synth.py": SYNTH_HERMES_TEST_PY,
+            "e2e/walk_synth.mjs": "export async function walkSynth() {}\n",
+        },
+        "base",
+    )
     _git(repo, "push", "-q", "origin", "master")
     _git(repo, "fetch", "-q", "origin")
     control = tmp_path / "control"
@@ -202,8 +231,14 @@ def test_ac2_concurrent_multiprocess_append_no_mock(reg_env) -> None:
 
 
 def test_ac3_no_command_edits_text_and_supersede_preserves_old(reg_env) -> None:
-    control, repo, gh = reg_env["control"], reg_env["repo"], reg_env["gh"]
-    gh.views[55] = {"number": 55, "state": "MERGED"}
+    env, control, repo, gh = reg_env["env"], reg_env["control"], reg_env["repo"], reg_env["gh"]
+    gh.views[55] = {
+        "number": 55,
+        "state": "MERGED",
+        "title": "Implement synthetic task two",
+        "headRefName": "impl/synth-task-two",
+        "files": [{"path": "backend/tests/test_synth_unit.py"}],
+    }
 
     orig_text_1 = "Original synthetic task one"
     orig_text_2 = "Original synthetic task two"
@@ -214,9 +249,22 @@ def test_ac3_no_command_edits_text_and_supersede_preserves_old(reg_env) -> None:
     evr, _ = commitments.add_requirement(control, kind="rule", text=orig_rule, origins=["dir-synth-010"])
     id1, id2, idr = ev1["id"], ev2["id"], evr["id"]
 
+    # Record a real two-point directive in the source ledger for intake validation
+    d13 = devctx.record_directive(
+        env, "1. Keep original synthetic rule.\n2. Add intake task.", source="test", supersedes=None, author="test",
+    )
+
     # Exercise every command: move, done, reopen, intake, supersede, show, list, next, rules
     commitments.move_requirement(control, id2, lane="l2", origin="dir-synth-011")
-    commitments.mark_done(control, id2, pr=55, guard="tests/test_commitments_register.py", gh=gh)
+    commitments.mark_done(
+        control,
+        id2,
+        pr=55,
+        test_ref="backend/tests/test_synth_unit.py::test_synth_task",
+        guard="backend/tests/test_synth_unit.py::test_synth_task",
+        repo=repo,
+        gh=gh,
+    )
     commitments.reopen_requirement(control, id2, reason="recheck edge case")
     ev_new, _ = commitments.add_requirement(
         control, kind="task", text="Replacement synthetic task", origins=["dir-synth-012"], lane="l1",
@@ -225,10 +273,10 @@ def test_ac3_no_command_edits_text_and_supersede_preserves_old(reg_env) -> None:
     commitments.supersede_requirements(control, new_id, replaces=[id1], reason="narrowed scope")
 
     intake_payload = [
-        {"point": "p1", "link": "covered", "covered_by": idr},
-        {"point": "p2", "link": "new", "requirement": {"kind": "task", "text": "Intake task", "lane": "l1"}},
+        {"point": "1", "link": "covered", "covered_by": idr},
+        {"point": "2", "link": "new", "requirement": {"kind": "task", "text": "Intake task", "lane": "l1"}},
     ]
-    commitments.intake_directive(control, "dir-synth-013", intake_payload, declared_points=["p1", "p2"])
+    commitments.intake_directive(control, d13["id"], intake_payload)
 
     for cli_args in (["show", id1], ["list"], ["next"], ["rules"]):
         res = _run_cli(control, repo, *cli_args)
@@ -244,7 +292,7 @@ def test_ac3_no_command_edits_text_and_supersede_preserves_old(reg_env) -> None:
 
 
 def test_ac4_intake_completeness_and_live_link_validation(reg_env, tmp_path: Path) -> None:
-    control, repo = reg_env["control"], reg_env["repo"]
+    env, control, repo = reg_env["env"], reg_env["control"], reg_env["repo"]
     live_ev, _ = commitments.add_requirement(
         control, kind="task", text="Existing live task", origins=["dir-synth-020"], lane="core",
     )
@@ -256,87 +304,116 @@ def test_ac4_intake_completeness_and_live_link_validation(reg_env, tmp_path: Pat
     )
     commitments.supersede_requirements(control, live_ev["id"], replaces=[sup_ev["id"]], reason="replaced")
 
+    d21 = devctx.record_directive(
+        env,
+        "1. Keep existing live task.\n2. Add new intake rule.\n3. Replace old task.",
+        source="test",
+        supersedes=None,
+        author="test",
+    )
+    d_one = devctx.record_directive(
+        env,
+        "1. Single numbered point.",
+        source="test",
+        supersedes=None,
+        author="test",
+    )
     before_text = commitments.events_path(control).read_text(encoding="utf-8")
 
-    # 1. Incomplete intake (missing point 'p2') -> rejected, nothing written
+    # 1. Incomplete intake (missing points 2 and 3) -> rejected, nothing written
     incomplete_file = tmp_path / "incomplete.json"
     incomplete_file.write_text(json.dumps([
-        {"point": "p1", "link": "covered", "covered_by": live_ev["id"]},
+        {"point": "1", "link": "covered", "covered_by": live_ev["id"]},
     ]), encoding="utf-8")
-    r_inc = _run_cli(control, repo, "intake", "dir-synth-021", str(incomplete_file), "--points", "p1,p2")
+    r_inc = _run_cli(control, repo, "intake", d21["id"], str(incomplete_file))
     assert r_inc.returncode != 0
     assert commitments.events_path(control).read_text(encoding="utf-8") == before_text
 
     # 2. Citing non-existent requirement -> rejected, nothing written
     missing_ref_file = tmp_path / "missing_ref.json"
     missing_ref_file.write_text(json.dumps([
-        {"point": "p1", "link": "covered", "covered_by": "req-doesnotexist"},
+        {"point": "1", "link": "covered", "covered_by": "req-doesnotexist"},
     ]), encoding="utf-8")
-    r_miss = _run_cli(control, repo, "intake", "dir-synth-021", str(missing_ref_file), "--points", "p1")
+    r_miss = _run_cli(control, repo, "intake", d_one["id"], str(missing_ref_file))
     assert r_miss.returncode != 0
     assert commitments.events_path(control).read_text(encoding="utf-8") == before_text
 
     # 3. Citing already superseded requirement -> rejected, nothing written
     dead_ref_file = tmp_path / "dead_ref.json"
     dead_ref_file.write_text(json.dumps([
-        {"point": "p1", "link": "covered", "covered_by": sup_ev["id"]},
+        {"point": "1", "link": "covered", "covered_by": sup_ev["id"]},
     ]), encoding="utf-8")
-    r_dead = _run_cli(control, repo, "intake", "dir-synth-021", str(dead_ref_file), "--points", "p1")
+    r_dead = _run_cli(control, repo, "intake", d_one["id"], str(dead_ref_file))
     assert r_dead.returncode != 0
     assert commitments.events_path(control).read_text(encoding="utf-8") == before_text
 
     # 4. Complete valid intake with new + covered + replaces -> succeeds
     valid_file = tmp_path / "valid.json"
     valid_file.write_text(json.dumps([
-        {"point": "p1", "link": "covered", "covered_by": live_ev["id"]},
-        {"point": "p2", "link": "new", "requirement": {"kind": "rule", "text": "New intake rule"}},
+        {"point": "1", "link": "covered", "covered_by": live_ev["id"]},
+        {"point": "2", "link": "new", "requirement": {"kind": "rule", "text": "New intake rule"}},
         {
-            "point": "p3",
+            "point": "3",
             "link": "replaces",
             "replaces": [old_ev["id"]],
-            "reason": "updated by dir-synth-021",
+            "reason": f"updated by {d21['id']}",
             "requirement": {"kind": "task", "text": "Replacement from intake", "lane": "core"},
         },
     ]), encoding="utf-8")
-    r_ok = _run_cli(control, repo, "intake", "dir-synth-021", str(valid_file), "--points", "p1,p2,p3")
+    r_ok = _run_cli(control, repo, "intake", d21["id"], str(valid_file))
     assert r_ok.returncode == 0, r_ok.stderr
 
     state, _ = commitments.load_state(control)
-    assert "dir-synth-021" in state["requirements"][live_ev["id"]]["origins"]
+    assert d21["id"] in state["requirements"][live_ev["id"]]["origins"]
     assert state["requirements"][old_ev["id"]]["status"] == "superseded"
-    assert "dir-synth-021" in state["intakes"]
+    assert d21["id"] in state["intakes"]
 
 
 def test_ac5_done_requires_proof_reopen_and_rules_refuse_done(reg_env) -> None:
-    control, gh = reg_env["control"], reg_env["gh"]
-    gh.views[101] = {"number": 101, "state": "OPEN"}
-    gh.views[102] = {"number": 102, "state": "MERGED"}
+    control, repo, gh = reg_env["control"], reg_env["repo"], reg_env["gh"]
+    gh.views[101] = {"number": 101, "state": "OPEN", "title": "Verify proof gate"}
+    gh.views[102] = {
+        "number": 102,
+        "state": "MERGED",
+        "title": "Verify proof gate",
+        "headRefName": "impl/proof-gate",
+        "files": [{"path": "backend/tests/test_synth_unit.py"}],
+    }
 
     task_ev, _ = commitments.add_requirement(control, kind="task", text="Verify proof gate", origins=["dir-synth-030"])
     rule_ev, _ = commitments.add_requirement(control, kind="rule", text="Never mark rules done", origins=["dir-synth-030"])
     tid, rid = task_ev["id"], rule_ev["id"]
+    real_test = "backend/tests/test_synth_unit.py::test_ac5_proof"
+    real_guard = "backend/tests/test_synth_unit.py::test_ac5_proof"
 
-    # Missing PR/test
-    with pytest.raises(ValueError, match="--pr N .* or --test"):
-        commitments.mark_done(control, tid, guard="test_x", gh=gh)
+    # Missing PR (even with valid test and guard)
+    with pytest.raises(ValueError, match="merged --pr"):
+        commitments.mark_done(control, tid, test_ref=real_test, guard=real_guard, repo=repo, gh=gh)
+
+    # Missing named test on non-UI (even with merged PR and guard)
+    with pytest.raises(ValueError, match="verifiable named --test"):
+        commitments.mark_done(control, tid, pr=102, guard=real_guard, repo=repo, gh=gh)
 
     # Missing guard
     with pytest.raises(ValueError, match="non-empty --guard"):
-        commitments.mark_done(control, tid, pr=102, guard="  ", gh=gh)
+        commitments.mark_done(control, tid, pr=102, test_ref=real_test, guard="  ", repo=repo, gh=gh)
 
     # Unmerged PR
     with pytest.raises(ValueError, match="not MERGED"):
-        commitments.mark_done(control, tid, pr=101, guard="test_x", gh=gh)
+        commitments.mark_done(control, tid, pr=101, test_ref=real_test, guard=real_guard, repo=repo, gh=gh)
 
     # Rule refuses done
     with pytest.raises(ValueError, match="rules never become done"):
-        commitments.mark_done(control, rid, pr=102, guard="test_x", gh=gh)
+        commitments.mark_done(control, rid, pr=102, test_ref=real_test, guard=real_guard, repo=repo, gh=gh)
 
-    # Succeeds with merged PR + guard
-    done_ev, _ = commitments.mark_done(control, tid, pr=102, guard="tests/test_commitments_register.py::test_ac5", gh=gh)
+    # Succeeds with merged PR + verifiable named test + valid guard
+    done_ev, _ = commitments.mark_done(
+        control, tid, pr=102, test_ref=real_test, guard=real_guard, repo=repo, gh=gh,
+    )
     assert done_ev["proof"]["pr"] == 102
     assert done_ev["proof"]["pr_state"] == "MERGED"
-    assert done_ev["proof"]["guard"] == "tests/test_commitments_register.py::test_ac5"
+    assert done_ev["proof"]["test"] == real_test
+    assert done_ev["proof"]["guard"] == real_guard
     state, _ = commitments.load_state(control)
     assert state["requirements"][tid]["status"] == "done"
 
@@ -345,8 +422,8 @@ def test_ac5_done_requires_proof_reopen_and_rules_refuse_done(reg_env) -> None:
     state, _ = commitments.load_state(control)
     assert state["requirements"][tid]["status"] == "open"
 
-    # Non-PR work succeeds with --test + --guard
-    commitments.mark_done(control, tid, test_ref="pytest:test_ac5", guard="tests/test_commitments_register.py::test_ac5")
+    # Can mark done again only with merged PR + verifiable named test + valid guard
+    commitments.mark_done(control, tid, pr=102, test_ref=real_test, guard=real_guard, repo=repo, gh=gh)
     state, _ = commitments.load_state(control)
     assert state["requirements"][tid]["status"] == "done"
 
@@ -399,3 +476,373 @@ def test_ac6_devctx_recover_register_and_fallback(reg_env) -> None:
     assert "(+1 more open in backend)" in rendered_reg
     assert "## New since last cycle" in rendered_reg
     assert "Fresh task added after coordinator note" in rendered_reg
+    # Unintaken directives remain visible until intaken
+    assert "## Unintaken directives (pending intake)" in rendered_reg
+    assert d_ids[5] in rendered_reg
+
+
+# ---------------------------------------------------------------------------
+# Focused regression tests for independent review findings
+
+
+def test_regression_p1_unintaken_directives_preserved_during_migration_and_post_intake(reg_env) -> None:
+    env, control = reg_env["env"], reg_env["control"]
+
+    # Record a directive, add one unrelated requirement without intake, run recovery -> directive stays visible
+    d1 = devctx.record_directive(env, "1. Pending unintaken mission directive", source="test", supersedes=None, author="test")
+    env.now = env.now + timedelta(minutes=1)
+    commitments.add_requirement(
+        control, kind="task", text="Unrelated requirement in register", origins=["other-origin"], lane="core", now=env.now,
+    )
+
+    packet = devctx.build_packet(env, fetch=True)
+    rendered = devctx.render(packet)
+    assert [d["id"] for d in packet["commitments"]["unintaken_directives"]] == [d1["id"]]
+    assert "## Unintaken directives (pending intake)" in rendered
+    assert d1["id"] in rendered
+    assert "Pending unintaken mission directive" in rendered
+    assert any("pending intake" in w for w in packet["warnings"])
+
+    # Intake d1 -> unintaken block disappears
+    commitments.intake_directive(
+        control,
+        d1["id"],
+        [{"point": "1", "link": "new", "requirement": {"kind": "task", "text": "Pending unintaken mission directive", "lane": "core"}}],
+    )
+    packet_done = devctx.build_packet(env, fetch=True)
+    rendered_done = devctx.render(packet_done)
+    assert packet_done["commitments"]["unintaken_directives"] == []
+    assert "## Unintaken directives (pending intake)" not in rendered_done
+
+    # Subsequent directive added after migration appears immediately until intaken
+    env.now = env.now + timedelta(minutes=1)
+    d2 = devctx.record_directive(env, "1. Follow-up post-migration directive", source="test", supersedes=None, author="test")
+    packet_post = devctx.build_packet(env, fetch=True)
+    rendered_post = devctx.render(packet_post)
+    assert [d["id"] for d in packet_post["commitments"]["unintaken_directives"]] == [d2["id"]]
+    assert "## Unintaken directives (pending intake)" in rendered_post
+    assert d2["id"] in rendered_post
+
+
+def test_regression_p1_intake_independent_numbered_points_legacy_and_no_duplicate(reg_env) -> None:
+    env, control = reg_env["env"], reg_env["control"]
+
+    # 1. Two-point numbered directive cannot be accepted with only point 1 declared or provided
+    d_two = devctx.record_directive(
+        env, "1. Build alpha endpoint.\n2. Build beta guard.", source="test", supersedes=None, author="test",
+    )
+    before = commitments.events_path(control).read_text(encoding="utf-8") if commitments.events_path(control).exists() else ""
+    with pytest.raises(ValueError, match="do not match"):
+        commitments.intake_directive(
+            control,
+            d_two["id"],
+            {
+                "declared_points": ["1"],
+                "entries": [{"point": "1", "link": "new", "requirement": {"kind": "task", "text": "Build alpha endpoint"}}],
+            },
+        )
+    with pytest.raises(ValueError, match="do not match"):
+        commitments.intake_directive(
+            control,
+            d_two["id"],
+            [{"point": "1", "link": "new", "requirement": {"kind": "task", "text": "Build alpha endpoint"}}],
+        )
+    if commitments.events_path(control).exists():
+        assert commitments.events_path(control).read_text(encoding="utf-8") == before
+
+    # Valid two-point intake succeeds; duplicate intake is rejected and original record is preserved
+    commitments.intake_directive(
+        control,
+        d_two["id"],
+        [
+            {"point": "1", "link": "new", "requirement": {"kind": "task", "text": "Build alpha endpoint"}},
+            {"point": "2", "link": "new", "requirement": {"kind": "task", "text": "Build beta guard"}},
+        ],
+    )
+    with pytest.raises(ValueError, match="already has an intake record"):
+        commitments.intake_directive(
+            control,
+            d_two["id"],
+            [
+                {"point": "1", "link": "new", "requirement": {"kind": "task", "text": "Overwrite attempt 1"}},
+                {"point": "2", "link": "new", "requirement": {"kind": "task", "text": "Overwrite attempt 2"}},
+            ],
+        )
+    state, _ = commitments.load_state(control)
+    assert state["intakes"][d_two["id"]]["points"] == ["1", "2"]
+
+    # Replay also preserves first intake if duplicate raw intake events exist
+    replayed = commitments.replay([
+        {"op": "intake", "directive_id": "d-dup", "points": ["1", "2"], "ts": "2026-01-01T00:00:00Z"},
+        {"op": "intake", "directive_id": "d-dup", "points": ["2"], "ts": "2026-01-01T00:01:00Z"},
+    ])
+    assert replayed["intakes"]["d-dup"]["points"] == ["1", "2"]
+
+    # 2. R-numbered and §-numbered directives are extracted independently
+    d_r = devctx.record_directive(
+        env, "R1: Enforce offline suites.\nR2: Reject unlinked specs.", source="test", supersedes=None, author="test",
+    )
+    with pytest.raises(ValueError, match="do not match"):
+        commitments.intake_directive(
+            control,
+            d_r["id"],
+            [{"point": "R1", "link": "new", "requirement": {"kind": "rule", "text": "Enforce offline suites"}}],
+        )
+    commitments.intake_directive(
+        control,
+        d_r["id"],
+        [
+            {"point": "R1", "link": "new", "requirement": {"kind": "rule", "text": "Enforce offline suites"}},
+            {"point": "R2", "link": "new", "requirement": {"kind": "rule", "text": "Reject unlinked specs"}},
+        ],
+    )
+
+    # 3. Legacy unnumbered multi-bullet directive requires conservative per-unit coverage
+    d_leg = devctx.record_directive(
+        env,
+        "- Enable offline mode for every solver run.\n- Rotate sqlite snapshots daily before archive.",
+        source="test",
+        supersedes=None,
+        author="test",
+    )
+    with pytest.raises(ValueError, match="distinct source units|conservatively cover"):
+        commitments.intake_directive(
+            control,
+            d_leg["id"],
+            [{"point": "p1", "link": "new", "requirement": {"kind": "rule", "text": "Enable offline mode for solver runs"}}],
+        )
+    with pytest.raises(ValueError, match="conservatively cover"):
+        commitments.intake_directive(
+            control,
+            d_leg["id"],
+            [
+                {"point": "p1", "link": "new", "requirement": {"kind": "rule", "text": "Enable offline mode for solver runs"}},
+                {"point": "p2", "link": "new", "requirement": {"kind": "task", "text": "Unrelated styling tweak"}},
+            ],
+        )
+    commitments.intake_directive(
+        control,
+        d_leg["id"],
+        [
+            {"point": "p1", "link": "new", "requirement": {"kind": "rule", "text": "Enable offline mode for every solver run"}},
+            {"point": "p2", "link": "new", "requirement": {"kind": "task", "text": "Rotate sqlite snapshots daily before archive"}},
+        ],
+    )
+
+    # 4. Legacy single-paragraph multi-sentence directive rejects partial coverage
+    d_para = devctx.record_directive(
+        env,
+        "Verify thermal residuals deterministically. Export provenance digests on completion.",
+        source="test",
+        supersedes=None,
+        author="test",
+    )
+    with pytest.raises(ValueError, match="conservatively cover"):
+        commitments.intake_directive(
+            control,
+            d_para["id"],
+            [{"point": "p1", "link": "new", "requirement": {"kind": "task", "text": "Verify thermal residuals deterministically"}}],
+        )
+    commitments.intake_directive(
+        control,
+        d_para["id"],
+        [
+            {"point": "p1", "link": "new", "requirement": {"kind": "task", "text": "Verify thermal residuals deterministically"}},
+            {"point": "p2", "link": "new", "requirement": {"kind": "task", "text": "Export provenance digests on completion"}},
+        ],
+    )
+
+
+def test_regression_p1_done_rejects_fake_strings_unrelated_pr_and_enforces_ui_ai_reachability(reg_env, tmp_path: Path) -> None:
+    control, repo, gh = reg_env["control"], reg_env["repo"], reg_env["gh"]
+    gh.views[200] = {
+        "number": 200,
+        "state": "MERGED",
+        "title": "Fix typo in unrelated readme",
+        "headRefName": "docs/typo",
+        "files": [{"path": "README.md"}],
+    }
+    gh.views[201] = {
+        "number": 201,
+        "state": "MERGED",
+        "title": "Add synthetic endpoint and UI panel",
+        "headRefName": "impl/493-synth",
+        "files": [
+            {"path": "backend/tests/test_synth_unit.py"},
+            {"path": "backend/tests/test_hermes_synth.py"},
+            {"path": "e2e/walk_synth.mjs"},
+        ],
+    }
+
+    t_nonui, _ = commitments.add_requirement(
+        control, kind="task", text="Add synthetic endpoint", origins=["dir-synth-40"], lane="backend", specs=["493"],
+    )
+    t_ui, _ = commitments.add_requirement(
+        control, kind="task", text="Add synthetic UI panel", origins=["dir-synth-40"], lane="frontend", surface="ui",
+    )
+    real_test = "backend/tests/test_synth_unit.py::test_synth_task"
+    real_guard = "cap:dev_read"
+
+    # Fake test / fake guard rejected
+    with pytest.raises(ValueError, match="neither a recognized|does not exist"):
+        commitments.mark_done(
+            control, t_nonui["id"], pr=201, test_ref="not-a-test", guard="not-a-guard", repo=repo, gh=gh,
+        )
+    with pytest.raises(ValueError, match="must name a specific test"):
+        commitments.mark_done(
+            control, t_nonui["id"], pr=201, test_ref="not-a-test", guard=real_guard, repo=repo, gh=gh,
+        )
+
+    # Unrelated merged PR rejected
+    with pytest.raises(ValueError, match="does not reference requirement"):
+        commitments.mark_done(
+            control, t_nonui["id"], pr=200, test_ref=real_test, guard=real_guard, repo=repo, gh=gh,
+        )
+
+    # Non-UI task passes with merged PR covering it + verifiable named test + capability guard
+    done_nonui, _ = commitments.mark_done(
+        control, t_nonui["id"], pr=201, test_ref=real_test, guard=real_guard, repo=repo, gh=gh,
+    )
+    assert done_nonui["proof"]["surface"] == "non-ui"
+    assert done_nonui["proof"]["guard"] == real_guard
+
+    # UI task requires both UI reachability evidence AND AI reachability evidence
+    with pytest.raises(ValueError, match="verifiable --ui-evidence"):
+        commitments.mark_done(
+            control, t_ui["id"], pr=201, test_ref=real_test, guard=real_guard, repo=repo, gh=gh,
+        )
+    with pytest.raises(ValueError, match="verifiable --ai-evidence"):
+        commitments.mark_done(
+            control, t_ui["id"], pr=201, ui_evidence="e2e/walk_synth.mjs", guard=real_guard, repo=repo, gh=gh,
+        )
+    with pytest.raises(ValueError, match="could not be verified"):
+        commitments.mark_done(
+            control, t_ui["id"], pr=201, ui_evidence="fake-ui", ai_evidence="fake-ai", guard=real_guard, repo=repo, gh=gh,
+        )
+
+    # UI task succeeds with e2e walk + AI test (or evidence artifact dir) + valid guard
+    ev_dir = tmp_path / "ui-evidence"
+    ev_dir.mkdir()
+    (ev_dir / "summary.json").write_text('{"ok": true}\n', encoding="utf-8")
+    done_ui, _ = commitments.mark_done(
+        control,
+        t_ui["id"],
+        pr=201,
+        ui_evidence=str(ev_dir),
+        ai_evidence="backend/tests/test_hermes_synth.py::test_ai_reachable",
+        guard="backend/tests/test_synth_unit.py",
+        repo=repo,
+        gh=gh,
+    )
+    assert done_ui["proof"]["surface"] == "ui"
+    assert done_ui["proof"]["ui_evidence"] == str(ev_dir)
+    assert done_ui["proof"]["ai_evidence"] == "backend/tests/test_hermes_synth.py::test_ai_reachable"
+
+
+def test_regression_p1_corruption_tail_repair_and_interrupted_tx(reg_env) -> None:
+    env, control = reg_env["env"], reg_env["control"]
+    d = devctx.record_directive(env, "1. Recover safely\n2. Keep append-only log", source="test", supersedes=None, author="test")
+
+    path = commitments.events_path(control)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # 1. Incomplete schema object {"op": "add"} + truncated trailing line without newline
+    corrupted_prefix = b'{"op":"add"}\n{"op":"add","id":"req-partial'
+    path.write_bytes(corrupted_prefix)
+
+    # load_state and devctx recovery must not raise KeyError; warnings are surfaced
+    state, warnings = commitments.load_state(control)
+    assert state["requirements"] == {}
+    assert len(warnings) == 2
+    packet = devctx.build_packet(env, fetch=True)
+    assert any("skipping invalid event line" in w for w in packet["warnings"])
+    assert d["id"] in [item["id"] for item in packet["commitments"]["unintaken_directives"]]
+
+    # 2. Subsequent add repairs tail with newline without rewriting prior bytes
+    added, add_warnings = commitments.add_requirement(
+        control, kind="task", text="Survives interrupted tail", origins=[d["id"]], lane="core",
+    )
+    raw_after = path.read_bytes()
+    assert raw_after.startswith(corrupted_prefix + b"\n")
+    assert any("trailing newline" in w for w in add_warnings)
+    state2, _ = commitments.load_state(control)
+    assert added["id"] in state2["requirements"]
+
+    # 3. Simulate an interrupted multi-event intake (tx events without matching commit)
+    interrupted_tx = (
+        json.dumps({"schema": commitments.SCHEMA, "op": "add", "id": "req-orphan1", "kind": "task",
+                    "text": "Orphaned partial intake", "origins": [d["id"]], "lane": "core", "tx": "tx-aborted"})
+        + "\n"
+        + json.dumps({"schema": commitments.SCHEMA, "op": "intake", "directive_id": d["id"],
+                      "points": ["1", "2"], "ts": "2026-01-01T00:00:00Z", "tx": "tx-aborted"})
+        + "\n"
+    ).encode("utf-8")
+    path.write_bytes(raw_after + interrupted_tx)
+    state3, tx_warnings = commitments.load_state(control)
+    assert "req-orphan1" not in state3["requirements"]
+    assert d["id"] not in state3["intakes"]
+    assert any("incomplete transaction" in w for w in tx_warnings)
+
+    # Retrying intake succeeds cleanly
+    commitments.intake_directive(
+        control,
+        d["id"],
+        [
+            {"point": "1", "link": "covered", "covered_by": added["id"]},
+            {"point": "2", "link": "new", "requirement": {"kind": "rule", "text": "Keep append-only log"}},
+        ],
+    )
+    state4, _ = commitments.load_state(control)
+    assert d["id"] in state4["intakes"]
+
+
+def test_regression_p2_unverified_tasks_and_all_live_rules_never_truncated(reg_env) -> None:
+    env, control, repo, gh = reg_env["env"], reg_env["control"], reg_env["repo"], reg_env["gh"]
+    gh.views[301] = {
+        "number": 301,
+        "state": "MERGED",
+        "title": "Task to unverify",
+        "headRefName": "impl/unverify-test",
+        "files": [{"path": "backend/tests/test_synth_unit.py"}],
+    }
+    task_ev, _ = commitments.add_requirement(
+        control, kind="task", text="Task to unverify", origins=["dir-synth-p2"], lane="core",
+    )
+    commitments.mark_done(
+        control,
+        task_ev["id"],
+        pr=301,
+        test_ref="backend/tests/test_synth_unit.py::test_synth_task",
+        guard="backend/tests/test_synth_unit.py::test_synth_task",
+        repo=repo,
+        gh=gh,
+    )
+    # Append an unverify event
+    with open(commitments.events_path(control), "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"schema": commitments.SCHEMA, "op": "unverify", "id": task_ev["id"]}) + "\n")
+
+    r_next = _run_cli(control, repo, "next", "--json")
+    assert r_next.returncode == 0
+    next_ids = [item["id"] for item in json.loads(r_next.stdout)]
+    assert task_ev["id"] in next_ids
+
+    packet_unverified = devctx.build_packet(env, fetch=True)
+    rendered_unverified = devctx.render(packet_unverified)
+    assert "[UNVERIFIED]" in rendered_unverified
+    assert task_ev["id"] in rendered_unverified
+
+    # Add 60 live rules (> 12,000 chars total) + many findings so default packet exceeds DEFAULT_BUDGET_CHARS
+    for i in range(60):
+        commitments.add_requirement(
+            control,
+            kind="rule",
+            text=f"Standing rule {i:02d}: " + ("preserve deterministic invariants " * 6),
+            origins=["dir-synth-p2"],
+        )
+    for i in range(40):
+        devctx.append_entry(env, devctx.make_entry(env, "finding", f"Finding {i} " + "detail " * 30, author="test"))
+
+    packet = devctx.build_packet(env, fetch=True)
+    rendered = devctx.render(packet)  # default 12,000 budget
+    for i in range(60):
+        assert f"Standing rule {i:02d}:" in rendered
+    assert "all live rules preserved" in rendered
