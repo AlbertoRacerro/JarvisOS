@@ -30,6 +30,7 @@ from app.modules.workspaces import service as workspace_service
 SimulationKind = Literal["cfd_pipe", "process_steady", "process_dynamic"]
 NormalizedState = Literal["running", "finished", "failed", "stopped", "interrupted", "unknown"]
 EvidenceStatus = Literal["available", "truncated", "missing", "unreadable", "inapplicable"]
+CauseClass = Literal["result", "computation", "user_stopped", "undetermined", "running"]
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _CFD_RUN_RE = re.compile(r"^[a-f0-9]{32}$")
@@ -107,6 +108,8 @@ class SimulationReportSummary(BaseModel):
     acknowledged_at: str | None
     summary: str
     links: list[SimulationReportLink]
+    cause_class: CauseClass = "undetermined"
+    cause_reason: str = ""
 
 
 class SimulationReportLogs(BaseModel):
@@ -1112,6 +1115,47 @@ def _assemble_dynamic(workspace_id: str, entry: dict[str, Any], *, include_detai
     )
 
 
+_COMPUTATION_SIGNALS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)mesh"), "problema di mesh"),
+    (re.compile(r"(?i)time-?out|timed out|tempo scaduto|deadline"), "tempo scaduto"),
+    (re.compile(r"(?i)converg|diverg|residu"), "mancata convergenza"),
+    (re.compile(r"(?i)solver|runtime_failed"), "errore del solver"),
+    (re.compile(r"(?i)internal|interno|exception|traceback"), "errore interno"),
+)
+
+
+def classify_cause(report: SimulationReportDetail) -> tuple[CauseClass, str]:
+    """Deterministic cause class of a run, from fields the assembled report already holds."""
+    state = report.state
+    if state == "running":
+        return "running", "Esecuzione in corso."
+    if state == "interrupted":
+        return "computation", "Interrotta dal riavvio del backend."
+    # Only the owner's own error text: the explanation falls back to fixed copy ("fermato prima della
+    # convergenza") that would turn a user stop into a non-convergence.
+    detail_text = " ".join(str(v) for v in (report.error, report.outputs.get("reason")) if v)
+    if state == "finished":
+        outputs = report.outputs
+        converged = (
+            outputs.get("residual_converged") is True if report.kind == "cfd_pipe"
+            else outputs.get("status") == "converged" if report.kind == "process_steady"
+            else True
+        )
+        if report.outputs_status == "available" and converged:
+            return "result", "Ha prodotto un risultato."
+        if report.outputs_status == "available":
+            return "computation", "Terminata senza convergenza: risultato non utilizzabile."
+        return "computation", "Terminata senza risultati utilizzabili."
+    signal = next((label for pattern, label in _COMPUTATION_SIGNALS if pattern.search(detail_text)), None)
+    if state == "stopped":
+        if signal:
+            return "computation", _scrub_text(f"Fermata dal sistema: {signal}.", limit=200)
+        return "user_stopped", "Fermata dall'utente."
+    if state == "failed" and signal:
+        return "computation", _scrub_text(f"Non riuscita: {signal}.", limit=200)
+    return "undetermined", "Causa non determinata."
+
+
 def _assemble(workspace_id: str, entry: dict[str, Any], *, include_detail: bool) -> SimulationReportDetail:
     kind = entry.get("kind")
     if kind == "cfd_pipe":
@@ -1122,6 +1166,7 @@ def _assemble(workspace_id: str, entry: dict[str, Any], *, include_detail: bool)
         detail = _assemble_dynamic(workspace_id, entry, include_detail=include_detail)
     else:
         raise SimulationReportError("report_not_found", "Simulation report was not found", 404)
+    detail.cause_class, detail.cause_reason = classify_cause(detail)
     _update_terminal_index_state(workspace_id, entry, detail)
     return detail
 
@@ -1147,6 +1192,8 @@ def _to_summary(detail: SimulationReportDetail) -> SimulationReportSummary:
         acknowledged_at=detail.acknowledged_at,
         summary=detail.summary,
         links=detail.links,
+        cause_class=detail.cause_class,
+        cause_reason=detail.cause_reason,
     )
 
 
