@@ -7,3 +7,8 @@ owner = "maintainer"
 "GET /ai/relay/context-releases" = "pending maintainer decision (480)"
 "POST /ai/relay/context-releases" = "pending maintainer decision (480)"
 "POST /ai/relay/context-releases/{release_id}/revoke" = "pending maintainer decision (480)"
+
+[audit]
+public_case = "n/a"
+alpha_target = "meets"
+note = "Governed runs of sandboxed coding agents and AI threads under egress rules."

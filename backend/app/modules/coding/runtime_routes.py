@@ -20,7 +20,7 @@ from app.modules.ai.jarvis_context_models import (
     JarvisResolvedRef,
     JarvisRouteDescriptor,
 )
-from app.modules.coding import activity, provider_quota, relay_monitor, simulation_reports
+from app.modules.coding import activity, commitments_view, provider_quota, relay_monitor, simulation_reports
 from app.modules.coding.actions import (
     CodingActionError,
     CodingActionsService,
@@ -388,6 +388,12 @@ def relay_monitor_snapshot(repository: str) -> dict[str, object]:
     """Read-only spec 205 owner snapshot: mission, task, state and reason. Never locks or writes."""
     _require_runtime_repository(repository)
     return relay_monitor.snapshot()
+
+
+@router.get("/commitments")
+def coding_commitments() -> dict[str, object]:
+    """Plain-Italian read-only projection of the maintainer register."""
+    return commitments_view.projection()
 
 
 @router.get("/provider-quotas")

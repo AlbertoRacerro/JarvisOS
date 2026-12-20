@@ -10,3 +10,8 @@ owner = "maintainer"
 "GET /development/roadmap/items/{item_id}/links" = "pending maintainer decision (480)"
 "POST /development/roadmap/items/{item_id}/dependencies" = "pending maintainer decision (480)"
 "POST /development/roadmap/items/{item_id}/links" = "pending maintainer decision (480)"
+
+[audit]
+public_case = "n/a"
+alpha_target = "meets"
+note = "Roadmap items and calendar allocations for the Development workspace."

@@ -1,0 +1,50 @@
+# Generic missing alpha capabilities (Spec 496).
+# Public-repo clean: no private project, customer, organism, or reactor names.
+
+[[gap]]
+id = "extensible_materials_library"
+area = "materials"
+summary = "Extensible materials library with versioned thermo-physical, optical, and structural property cards."
+status = "missing"
+
+[[gap]]
+id = "euler_euler_multiphase_pbe"
+area = "cfd"
+summary = "Euler-Euler multiphase / airlift CFD coupling with population balance equations for bubble and cell size distributions."
+status = "missing"
+
+[[gap]]
+id = "cfd_light_process_coupling"
+area = "multiphysics"
+summary = "CFD light trajectories and radiative transfer coupled with kinetics and process-stack unit models."
+status = "missing"
+
+[[gap]]
+id = "freecad_fem_desktop_qt_host"
+area = "cad_fem"
+summary = "FreeCAD interactive FEM workbench integration and desktop Qt host for interactive pre/post-processing."
+status = "missing"
+
+[[gap]]
+id = "motion_waves_fatigue_chain"
+area = "structural"
+summary = "Coupled rigid-body motion, wave-loading, and structural fatigue analysis chain."
+status = "missing"
+
+[[gap]]
+id = "generic_assemblies_motion_checks"
+area = "cad"
+summary = "Generic multi-part assemblies with prescribed motion constraints and declared interference/clearance checks."
+status = "missing"
+
+[[gap]]
+id = "measurement_model_fitting_loop"
+area = "calibration"
+summary = "Closed-loop measurement-to-model parameter fitting and uncertainty reduction across experimental campaigns."
+status = "missing"
+
+[[gap]]
+id = "semantic_night_resource_allocation"
+area = "scheduling"
+summary = "Semantic night resource allocation for prioritizing heavy solver convergence ladders and batch sweeps."
+status = "missing"

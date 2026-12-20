@@ -9,3 +9,8 @@ owner = "maintainer"
 "GET /workspaces/{workspace_id}/flowsheet/nodes/{node_ref}/freshness" = "pending maintainer decision (480)"
 "GET /workspaces/{workspace_id}/flowsheet/nodes/{node_ref}/impact" = "pending maintainer decision (480)"
 "GET /workspaces/{workspace_id}/flowsheet/nodes/{node_ref}/levers" = "pending maintainer decision (480)"
+
+[audit]
+public_case = "n/a"
+alpha_target = "built_badly"
+note = "Record lineage graph rather than a process flowsheet; marked to be rethought."

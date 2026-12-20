@@ -10,3 +10,8 @@ owner = "maintainer"
 "deterministic_signals.py" = "pending maintainer decision (480)"
 "fast_intake_probe.py" = "pending maintainer decision (480)"
 "routing_eval.py" = "pending maintainer decision (480)"
+
+[audit]
+public_case = "n/a"
+alpha_target = "built_badly"
+note = "Written for earlier model generations; all 6 files are orphans and not reachable from the app."

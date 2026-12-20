@@ -1,3 +1,8 @@
-purpose = "Coding workspace backend: repository and CI truth read from GitHub, the development pipeline state, relay monitor, provider quota, benchmark failure register and governed coding actions."
+purpose = "Coding workspace backend: repository and CI truth read from GitHub, the development pipeline state, relay monitor, provider quota, commitment register view, benchmark failure register and governed coding actions."
 status = "live"
 owner = "maintainer"
+
+[audit]
+public_case = "n/a"
+alpha_target = "meets"
+note = "Coding workspace backend for repo/CI truth, relay monitor, quota, and governed coding actions."

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import gen_modules as gm
 import pytest
 
-MANIFEST = 'purpose = "Fixture."\nstatus = "live"\nowner = "maintainer"\n'
+MANIFEST = (
+    'purpose = "Fixture."\nstatus = "live"\nowner = "maintainer"\n\n'
+    '[audit]\npublic_case = "n/a"\nalpha_target = "meets"\nnote = ""\n'
+)
 
 DISPATCHER = '''
 def _workspace_action_tool(call):
@@ -193,3 +197,58 @@ def test_the_repository_map_passes_and_launched_files_are_not_orphans() -> None:
     assert gm._declaration_problems(map_, manifests) == []
     for launched in ("agents/hermes/worker_shim.py", "runner/examples/batch_growth.py"):
         assert map_.files[f"backend/app/modules/{launched}"]["state"] != "orphan", launched
+
+
+def test_tested_e2e_buckets_and_json_audit(tree: Path) -> None:
+    write(tree, "backend/tests/test_alpha.py",
+          "from app.modules.alpha import service\n"
+          "def test_ok():\n    assert service\n")
+    write(tree, "backend/tests/test_acts_string.py",
+          'TARGET = "app.modules.acts.worker"\n')
+    write(tree, "backend/tests/test_beta_route.py",
+          'URL = "/beta/walked"\n')
+    write(tree, "e2e/alpha_walk.mjs",
+          'await fetch(`${base}/workspaces/${ws}/alpha/items`);\n')
+    write(tree, "docs/alpha_capability_gaps.toml",
+          '[[gap]]\nid = "gap_one"\narea = "cfd"\nsummary = "Multiphase missing"\nstatus = "missing"\n')
+
+    declare(tree, "beta", FULL_BETA)
+    declare(tree, "gamma", FULL_GAMMA)
+    write(tree, "backend/app/modules/beta/module.toml",
+          'purpose = "Beta."\nstatus = "live"\nowner = "maintainer"\n\n'
+          '[backend_only]\n' + "".join(f'"{k}" = "{v}"\n' for k, v in FULL_BETA.items()) +
+          '\n[audit]\npublic_case = "partial"\nalpha_target = "partial"\nnote = "Caveat and gap"\n')
+    write(tree, "backend/app/modules/gamma/module.toml",
+          'purpose = "Gamma."\nstatus = "in-development"\nowner = "maintainer"\n\n'
+          '[backend_only]\n' + "".join(f'"{k}" = "{v}"\n' for k, v in FULL_GAMMA.items()) +
+          '\n[audit]\npublic_case = "n/a"\nalpha_target = "built_badly"\nnote = "Needs rethink"\n')
+
+    map_ = gm.build_map(tree, routes=ROUTES)
+    assert map_.tested_files["backend/app/modules/alpha"] == ["backend/tests/test_alpha.py"]
+    assert map_.tested_files["backend/app/modules/acts"] == ["backend/tests/test_acts_string.py"]
+    assert map_.tested_files["backend/app/modules/beta"] == ["backend/tests/test_beta_route.py"]
+    assert map_.tested_files["backend/app/modules/gamma"] == []
+    assert map_.e2e_walks["backend/app/modules/alpha"] == ["e2e/alpha_walk.mjs"]
+    assert map_.e2e_walks["backend/app/modules/beta"] == ["e2e/walk.mjs"]
+    assert map_.e2e_walks["backend/app/modules/acts"] == []
+
+    rendered = gm.render(tree, map_)
+    assert "| Tested | E2E flow | Public case | Alpha target | LOC |" in rendered
+    assert "## Capability audit report" in rendered
+    assert "### Built badly" in rendered
+    assert "### Built but not wired" in rendered
+    assert "### Missing" in rendered
+    assert "### Fine" in rendered
+    assert "`gap:gap_one`" in rendered
+
+    payload = json.loads(gm.map_json(map_, tree))
+    audit = payload["audit"]
+    assert audit["modules"]["backend/app/modules/alpha"]["tested_files"] == 1
+    assert audit["modules"]["backend/app/modules/alpha"]["e2e_walks"] == 1
+    assert audit["modules"]["backend/app/modules/beta"]["public_case"] == "partial"
+    assert audit["modules"]["backend/app/modules/gamma"]["alpha_target"] == "built_badly"
+    buckets = audit["buckets"]
+    assert set(buckets["built_badly"]) == {"backend/app/modules/beta", "backend/app/modules/gamma"}
+    assert set(buckets["built_but_not_wired"]) == {"backend/app/modules/beta", "backend/app/modules/gamma"}
+    assert buckets["missing"] == ["gap:gap_one", "backend/app/modules/beta"]
+    assert set(buckets["fine"]) == {"backend/app/modules/acts", "backend/app/modules/alpha"}

@@ -5,3 +5,8 @@ owner = "maintainer"
 # Routes and files without a frontend or AI-tool consumer (Spec 480): key = file or "METHOD /path", value = reason.
 [backend_only]
 "process_basics.py" = "pending maintainer decision (480)"
+
+[audit]
+public_case = "n/a"
+alpha_target = "meets"
+note = "Shared evaluator/evidence contracts, multi-fidelity selection, and process-to-CAD handoff."

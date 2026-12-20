@@ -1,0 +1,240 @@
+"""Spec 494 operational checks over an isolated register and repository."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+c = load("commitments", ROOT / "scripts/commitments.py")
+observe = load("relay_observe", ROOT / "scripts/relay_observe.py")
+
+
+@pytest.fixture()
+def fixture(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "master"], cwd=repo, check=True)
+    (repo / "backend/tests").mkdir(parents=True)
+    (repo / "backend/tests/test_guard.py").write_text("def test_guard(): pass\n", encoding="utf-8")
+    (repo / "docs/specs").mkdir(parents=True)
+    (repo / "docs/specs/STATUS.md").write_text("| 494 | ready | — | x | — | x |\n", encoding="utf-8")
+    control = tmp_path / "control"
+    return control, repo
+
+
+def append(control: Path, events: list[dict]):
+    path = c.events_path(control)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        for event in events:
+            handle.write(json.dumps({"schema": c.SCHEMA, **event}) + "\n")
+
+
+def test_review_intake_atomic_and_rejects_unknown(fixture):
+    control, _ = fixture
+    append(control, [{"op": "intake", "directive_id": "L2026001", "points": ["1", "2"],
+                      "entries": [{"point": "1", "link": "covered"}, {"point": "2", "link": "replaces"}]}])
+    review = {"reviewer_model": "test-model", "reviewer_family": "other", "verdict": "disagree",
+              "disagreements": [{"point": p, "original_link": link, "reason": "Manca la copertura",
+                                 "text": f"Verificare il punto {p}", "kind": "task", "lane": "backend",
+                                 "done_criterion": "prova presente"} for p, link in (("1", "covered"), ("2", "replaces"))]}
+    events, _ = c.review_intake(control, "L2026001", review)
+    assert len(events) == 3 and all("tx" in ev for ev in events)
+    state, _ = c.load_state(control)
+    assert len(state["requirements"]) == 2 and len(state["reviews"]) == 1
+    assert all(r["status"] == "open" for r in state["requirements"].values())
+    with pytest.raises(ValueError, match="unknown directive"):
+        c.review_intake(control, "missing", review)
+    assert len(c.load_state(control)[0]["reviews"]) == 1
+
+
+@pytest.mark.parametrize("field,value", [("reviewer_model", None), ("reviewer_family", 4),
+                                           ("reason", None), ("text", 4)])
+def test_review_intake_rejects_non_string_fields(fixture, field, value):
+    control, _ = fixture
+    append(control, [{"op": "intake", "directive_id": "L2026001", "points": ["1"],
+                      "entries": [{"point": "1", "link": "covered"}]}])
+    review = {"reviewer_model": "test-model", "reviewer_family": "other", "verdict": "disagree",
+              "disagreements": [{"point": "1", "original_link": "covered", "reason": "Manca",
+                                 "text": "Verificare", "kind": "task"}]}
+    target = review["disagreements"][0] if field in ("reason", "text") else review
+    target[field] = value
+    before = c.events_path(control).read_bytes()
+    with pytest.raises(ValueError):
+        c.review_intake(control, "L2026001", review)
+    assert c.events_path(control).read_bytes() == before
+
+
+def test_guard_recheck_reopens_only_missing(fixture):
+    control, repo = fixture
+    ts = c.iso(datetime.now(UTC) - timedelta(days=2))
+    append(control, [{"op": "add", "id": "R-1", "kind": "task", "text": "Guardia valida", "ts": ts},
+                     {"op": "done", "id": "R-1", "proof": {"guard": "backend/tests/test_guard.py"}, "ts": ts},
+                     {"op": "add", "id": "R-2", "kind": "task", "text": "Guardia mancante", "ts": ts},
+                     {"op": "done", "id": "R-2", "proof": {"guard": "backend/tests/test_missing.py"}, "ts": ts}])
+    assert [x["id"] for x in c.verify_guards(control, repo, apply=True)] == ["R-2"]
+    assert c.verify_guards(control, repo, apply=True) == []
+    state, _ = c.load_state(control)
+    assert state["requirements"]["R-1"]["status"] == "done"
+    assert state["requirements"]["R-2"]["status"] == "open"
+
+
+def test_guard_recheck_without_register_does_not_create_it(fixture):
+    control, repo = fixture
+    assert c.verify_guards(control, repo, apply=True) == []
+    assert not c.events_path(control).exists()
+
+
+def test_trace_check_cited_and_uncited_merges_and_notes(fixture):
+    control, repo = fixture
+    append(control, [{"op": "add", "id": "R-1", "kind": "task", "text": "Richiesta", "specs": ["494"]}])
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    (repo / "x").write_text("a", encoding="utf-8")
+    git("add", ".")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+    for branch, message in (("cited", "Merge pull request #1 from t/impl/494-work"),
+                            ("uncited", "Merge pull request #2 from t/other-work")):
+        git("checkout", "-qb", branch)
+        (repo / "x").write_text(branch, encoding="utf-8")
+        git("add", ".")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", branch)
+        git("checkout", "-q", "master")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "merge", "--no-ff", "-m", message, branch)
+    (control / "ledger.jsonl").write_text("\n".join(json.dumps(x) for x in [
+        {"kind": "note", "id": "n1", "text": "cycle R-1", "ts": "2026-01-01T00:00:00Z"},
+        {"kind": "note", "id": "n2", "text": "cycle senza riferimento", "ts": "2026-01-01T00:00:00Z"},
+    ]) + "\n", encoding="utf-8")
+    found = c.trace_check(control, repo)
+    assert {x["kind"] for x in found} == {"pr", "cycle"}
+    assert len(found) == 2
+
+
+def test_stale_and_read_only_projection(fixture, monkeypatch):
+    control, repo = fixture
+    old = c.iso(datetime.now(UTC) - timedelta(days=40))
+    recent = c.iso(datetime.now(UTC))
+    append(control, [{"op": "add", "id": "R-1", "kind": "task", "text": "Finire il controllo", "lane": "backend", "specs": ["494"], "ts": old},
+                     {"op": "add", "id": "R-2", "kind": "task", "text": "Vecchia richiesta", "ts": old},
+                     {"op": "add", "id": "R-3", "kind": "task", "text": "Richiesta recente", "ts": recent},
+                     {"op": "add", "id": "R-4", "kind": "task", "text": "Richiesta chiusa", "ts": old},
+                     {"op": "done", "id": "R-4", "proof": {"guard": "backend/tests/test_guard.py"}, "ts": recent}])
+    stale = c.stale_tasks(control, repo)
+    assert {x["id"] for x in stale} == {"R-1", "R-2"}
+    assert next(x for x in stale if x["id"] == "R-1")["proposal"].startswith("Da fare:")
+    assert next(x for x in stale if x["id"] == "R-2")["proposal"].startswith("Da scartare:")
+    monkeypatch.setenv("JARVIS_CONTROL_DIR", str(control))
+    from app.modules.coding.runtime_routes import coding_commitments, router
+    assert any(route.path == "/api/coding/commitments" and "GET" in route.methods for route in router.routes)
+    data = coding_commitments()
+    assert data["available"] and data["counts"]["stale"] == 2
+    assert "R-" not in json.dumps(data) and "#" not in json.dumps(data)
+    before = c.events_path(control).read_bytes()
+    assert before == c.events_path(control).read_bytes()
+    monkeypatch.setenv("JARVIS_CONTROL_DIR", str(repo / "absent"))
+    assert coding_commitments()["available"] is False
+
+
+def test_stale_lane_requires_recent_task_or_active_spec(fixture):
+    control, repo = fixture
+    old = (datetime.now(UTC) - timedelta(days=40)).replace(tzinfo=None).isoformat()
+    recent = c.iso(datetime.now(UTC))
+    append(control, [{"op": "add", "id": "R-1", "kind": "task", "text": "Scartare",
+                      "lane": "orphan", "ts": old},
+                     {"op": "add", "id": "R-2", "kind": "task", "text": "Fare",
+                      "lane": "active", "ts": old},
+                     {"op": "add", "id": "R-3", "kind": "task", "text": "Recente",
+                      "lane": "active", "ts": recent},
+                     {"op": "add", "id": "R-4", "kind": "task", "text": "Spec attiva",
+                      "lane": "other", "specs": ["494"], "ts": old}])
+    proposals = {item["id"]: item["proposal"] for item in c.stale_tasks(control, repo)}
+    assert proposals["R-1"].startswith("Da scartare:")
+    assert proposals["R-2"].startswith("Da fare:")
+    assert proposals["R-4"].startswith("Da fare:")
+    assert "R-3" not in proposals
+
+
+def test_projection_sanitizes_ids_and_absolute_paths():
+    from app.modules.coding.commitments_view import _plain
+    result = _plain("Vedi req-abcdef12 in /opt/app/file e /home/user/file")
+    assert "req-" not in result and "/opt" not in result and "/home" not in result
+    assert "opt/app/file" not in result
+
+
+def test_projection_limits_items_but_preserves_counts(fixture):
+    from app.modules.coding.commitments_view import projection
+    control, repo = fixture
+    old = c.iso(datetime.now(UTC) - timedelta(days=40))
+    events = []
+    for index in range(615):
+        rid = f"R-{index}"
+        events.append({"op": "add", "id": rid, "kind": "task", "text": "Richiesta", "ts": old})
+        if index >= 205:
+            events.append({"op": "done", "id": rid, "proof": {}, "ts": old})
+        if index >= 410:
+            events.append({"op": "reopen", "id": rid, "reason": "Riaperta", "ts": old})
+    append(control, events)
+    data = projection(control, repo)
+    assert data["counts"]["open"] == data["counts"]["stale"] == 410
+    assert data["counts"]["done"] == data["counts"]["reopened"] == 205
+    assert len(data["open_items"]) == len(data["stale_items"]) == 200
+    assert len(data["done_items"]) == len(data["reopened_items"]) == 200
+
+
+def test_projection_traces_only_since_first_register_event(fixture, monkeypatch):
+    from app.modules.coding.commitments_view import projection
+    control, repo = fixture
+    append(control, [{"op": "add", "id": "R-1", "kind": "task", "text": "Richiesta",
+                      "ts": "2026-01-02T00:00:00Z"}])
+    seen = []
+
+    def fake_run(args, **_kwargs):
+        if args[:2] == ["git", "log"]:
+            seen.extend(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert projection(control, repo)["untraced_count"] == 0
+    assert "--since=2026-01-02T00:00:00+00:00" in seen
+
+
+def test_projection_rejects_oversized_register(fixture):
+    from app.modules.coding.commitments_view import _MAX_EVENTS_BYTES, projection
+    control, repo = fixture
+    path = c.events_path(control)
+    path.parent.mkdir(parents=True)
+    with path.open("wb") as handle:
+        handle.truncate(_MAX_EVENTS_BYTES + 1)
+    assert projection(control, repo)["available"] is False
+
+
+def test_digest_lines_are_plain_and_missing_register_is_quiet(fixture):
+    control, repo = fixture
+    now = datetime.now(UTC)
+    assert observe.commitments_digest_lines(control, repo, now, {}) == []
+    append(control, [{"op": "add", "id": "R-1", "kind": "task", "text": "Verificare il controllo", "ts": c.iso(now - timedelta(days=40))}])
+    state = {}
+    lines = observe.commitments_digest_lines(control, repo, now, state)
+    assert state["last_guard_check_date"] == now.date().isoformat()
+    snap = {"at": c.iso(now), "state": "idle", "mission": {}, "delivered": [], "problems": []}
+    digest = observe.digest_text(snap, since=None, merges=[], register_lines=lines + ["R-123 #45 /home/user/x"])
+    assert "*Registro richieste:*" in digest
+    assert "R-123" not in digest and "#45" not in digest and "/home/user" not in digest

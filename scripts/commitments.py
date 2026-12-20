@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import fcntl
 import hashlib
 import importlib.util
@@ -19,8 +20,8 @@ import secrets
 import subprocess
 import sys
 from collections.abc import Callable
-from datetime import UTC, datetime
-from pathlib import Path
+from datetime import UTC, datetime, timedelta
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 SCHEMA = "commitments.v1"
@@ -126,6 +127,24 @@ def _validate_event(item: Any) -> str | None:
             return "add has invalid 'done_criterion'"
         if "surface" in item and item["surface"] not in SURFACES:
             return f"add has invalid surface {item.get('surface')!r}"
+        if "status" in item:
+            st = item["status"]
+            if item.get("kind") == "rule":
+                if st != "open":
+                    return f"add rule has invalid status {st!r}"
+            elif st not in ("open", "unverified"):
+                return f"add has invalid status {st!r}"
+        for opt_key in ("group", "migration_batch", "mapping_digest"):
+            if opt_key in item and item[opt_key] is not None and not _is_nonempty_str(item[opt_key]):
+                return f"add has invalid {opt_key!r}"
+        if "evidence_hint" in item and item["evidence_hint"] is not None and not isinstance(
+            item["evidence_hint"], (str, dict, list)
+        ):
+            return "add has invalid 'evidence_hint'"
+        if "claimed_done" in item and item["claimed_done"] is not None and not isinstance(
+            item["claimed_done"], (bool, str, dict)
+        ):
+            return "add has invalid 'claimed_done'"
         return None
     if op == "done":
         if not _is_nonempty_str(item.get("id")):
@@ -157,6 +176,35 @@ def _validate_event(item: Any) -> str | None:
             return "intake missing 'directive_id'"
         if "points" in item and not _is_str_list(item["points"]):
             return "intake has invalid 'points'"
+        if "entries" in item and (not isinstance(item["entries"], list) or not all(
+            isinstance(entry, dict) and _is_nonempty_str(entry.get("point"))
+            and entry.get("link") in ("new", "covered", "replaces") for entry in item["entries"]
+        )):
+            return "intake has invalid 'entries'"
+        for opt_key in ("group", "migration_batch", "mapping_digest", "mapping_sha256"):
+            if opt_key in item and item[opt_key] is not None and not _is_nonempty_str(item[opt_key]):
+                return f"intake has invalid {opt_key!r}"
+        return None
+    if op == "contradiction":
+        if not _is_nonempty_str(item.get("id")):
+            return "contradiction missing 'id'"
+        if not _is_nonempty_str(item.get("kind")):
+            return "contradiction missing 'kind'"
+        if not _is_nonempty_str(item.get("summary_it")):
+            return "contradiction missing 'summary_it'"
+        for opt_key in ("req_id", "directive_id", "group"):
+            if opt_key in item and item[opt_key] is not None and not _is_nonempty_str(item[opt_key]):
+                return f"contradiction has invalid {opt_key!r}"
+        return None
+    if op == "intake_review":
+        if not _is_nonempty_str(item.get("directive_id")) or item.get("verdict") not in ("agree", "disagree"):
+            return "intake_review missing directive or verdict"
+        if not _is_nonempty_str(item.get("reviewer_model")) or not _is_nonempty_str(item.get("reviewer_family")):
+            return "intake_review missing reviewer"
+        if not isinstance(item.get("disagreements"), list) or not all(
+            isinstance(disagreement, dict) for disagreement in item["disagreements"]
+        ):
+            return "intake_review missing disagreements"
         return None
     if op == "commit":
         if not _is_nonempty_str(item.get("tx")):
@@ -234,6 +282,9 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
     requirements: dict[str, dict[str, Any]] = {}
     lanes: dict[str, list[str]] = {}
     intakes: dict[str, dict[str, Any]] = {}
+    reviews: list[dict[str, Any]] = []
+    contradictions: list[dict[str, Any]] = []
+    seen_contradictions: set[tuple[str | None, str, str]] = set()
 
     for ev in _filter_committed_tx(events):
         if _validate_event(ev) is not None:
@@ -249,6 +300,8 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 if kind == "task" and ev.get("surface") in SURFACES
                 else ("ui" if kind == "task" and (lane_key in UI_LANES) else ("non-ui" if kind == "task" else None))
             )
+            raw_status = ev.get("status", "open")
+            initial_status = "open" if kind == "rule" else raw_status
             req: dict[str, Any] = {
                 "id": req_id,
                 "kind": kind,
@@ -259,14 +312,18 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 "surface": surface,
                 "done_criterion": ev.get("done_criterion", "") if kind == "task" else None,
                 "specs": list(ev.get("specs") or []),
-                "status": "open",
+                "status": initial_status,
                 "created_at": ev.get("ts", ""),
+                "touched_at": ev.get("ts", ""),
                 "proof": None,
                 "done_at": None,
                 "superseded_by": None,
                 "superseded_reason": None,
                 "reopen_reason": None,
             }
+            for prov_key in ("group", "migration_batch", "mapping_digest", "evidence_hint", "claimed_done"):
+                if ev.get(prov_key) is not None:
+                    req[prov_key] = copy.deepcopy(ev[prov_key])
             requirements[req_id] = req
             if kind == "task" and lane_key is not None:
                 lane_list = lanes.setdefault(lane_key, [])
@@ -282,17 +339,20 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 req["status"] = "done"
                 req["proof"] = dict(ev.get("proof") or {})
                 req["done_at"] = ev.get("ts")
+                req["touched_at"] = ev.get("ts", req["touched_at"])
 
         elif op == "reopen":
             req = requirements.get(ev.get("id", ""))
             if req and req["kind"] == "task" and req["status"] in ("done", "unverified"):
                 req["status"] = "open"
                 req["reopen_reason"] = ev.get("reason", "")
+                req["touched_at"] = ev.get("ts", req["touched_at"])
 
         elif op == "unverify":
             req = requirements.get(ev.get("id", ""))
             if req and req["kind"] == "task" and req["status"] == "done":
                 req["status"] = "unverified"
+                req["touched_at"] = ev.get("ts", req["touched_at"])
 
         elif op == "supersede":
             new_id = ev.get("new_id")
@@ -304,6 +364,7 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 old["status"] = "superseded"
                 old["superseded_by"] = new_id
                 old["superseded_reason"] = reason
+                old["touched_at"] = ev.get("ts", old["touched_at"])
                 if old["kind"] == "task":
                     lane_list = lanes.get(old.get("lane") or "")
                     if lane_list and old_id in lane_list:
@@ -319,6 +380,7 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                 if old_lane and old_lane in lanes and req_id in lanes[old_lane]:
                     lanes[old_lane].remove(req_id)
                 req["lane"] = target_lane
+                req["touched_at"] = ev.get("ts", req["touched_at"])
                 if req.get("surface") != "ui" and target_lane in UI_LANES:
                     req["surface"] = "ui"
                 lane_list = lanes.setdefault(target_lane, [])
@@ -337,17 +399,50 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
         elif op == "intake":
             did = ev.get("directive_id", "")
             if did and did not in intakes:
-                intakes[did] = {
+                rec: dict[str, Any] = {
                     "directive_id": did,
                     "points": list(ev.get("points") or []),
+                    "entries": [dict(e) for e in (ev.get("entries") or [])],
                     "ts": ev.get("ts", ""),
                 }
+                for prov_key in ("group", "migration_batch", "mapping_digest", "mapping_sha256",
+                                 "evidence_hint", "claimed_done"):
+                    if ev.get(prov_key) is not None:
+                        rec[prov_key] = copy.deepcopy(ev[prov_key])
+                intakes[did] = rec
+        elif op == "intake_review":
+            reviews.append(ev)
+        elif op == "contradiction":
+            sig = (ev.get("req_id"), str(ev.get("kind", "")), str(ev.get("summary_it", "")))
+            if sig not in seen_contradictions:
+                seen_contradictions.add(sig)
+                contradictions.append({
+                    "id": ev["id"],
+                    "req_id": ev.get("req_id"),
+                    "directive_id": ev.get("directive_id"),
+                    "group": ev.get("group"),
+                    "kind": ev["kind"],
+                    "summary_it": ev["summary_it"],
+                    "ts": ev.get("ts", ""),
+                    "resolved": False,
+                })
 
     for lane_ids in lanes.values():
         for idx, req_id in enumerate(lane_ids, start=1):
             requirements[req_id]["position"] = idx
 
-    return {"requirements": requirements, "lanes": lanes, "intakes": intakes}
+    for item in contradictions:
+        rid = item.get("req_id")
+        if rid and rid in requirements and requirements[rid]["status"] in ("done", "superseded"):
+            item["resolved"] = True
+
+    return {
+        "requirements": requirements,
+        "lanes": lanes,
+        "intakes": intakes,
+        "reviews": reviews,
+        "contradictions": contradictions,
+    }
 
 
 def load_state(control: Path) -> tuple[dict[str, Any], list[str]]:
@@ -458,16 +553,29 @@ def _build_add_event(
     done_criterion: str = "",
     specs: list[str] | None = None,
     surface: str | None = None,
+    status: str = "open",
+    group: str | None = None,
+    migration_batch: str | None = None,
+    mapping_digest: str | None = None,
+    evidence_hint: Any = None,
+    claimed_done: Any = None,
     ts: str,
     reserved_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS}, got {kind!r}")
+    if kind == "rule":
+        if status != "open":
+            raise ValueError(f"rules must start with status 'open', got {status!r}")
+    elif status not in ("open", "unverified"):
+        raise ValueError(f"invalid initial status {status!r} for task")
     if surface is not None and surface not in SURFACES:
         raise ValueError(f"surface must be one of {SURFACES}, got {surface!r}")
     cleaned_text = _validate_text(text)
     clean_origins = _validate_origins(origins)
     clean_specs = _validate_specs(specs)
+    for sp in clean_specs:
+        _reject_secret(sp, "spec")
     req_id = _new_req_id(state["requirements"], reserved_ids)
     ev: dict[str, Any] = {
         "schema": SCHEMA,
@@ -477,6 +585,7 @@ def _build_add_event(
         "text": cleaned_text,
         "origins": clean_origins,
         "specs": clean_specs,
+        "status": status,
         "ts": ts,
     }
     if kind == "task":
@@ -497,6 +606,27 @@ def _build_add_event(
             raise ValueError("rules do not sit in lanes (--lane is only for tasks)")
         if surface is not None:
             raise ValueError("rules do not have a task surface (--surface is only for tasks)")
+    if group is not None:
+        clean_group = _reject_secret(str(group).strip(), "group")
+        if not clean_group:
+            raise ValueError("group must not be empty")
+        ev["group"] = clean_group
+    if migration_batch is not None:
+        clean_batch = _reject_secret(str(migration_batch).strip(), "migration_batch")
+        if not clean_batch:
+            raise ValueError("migration_batch must not be empty")
+        ev["migration_batch"] = clean_batch
+    if mapping_digest is not None:
+        clean_digest = _reject_secret(str(mapping_digest).strip(), "mapping_digest")
+        if not clean_digest:
+            raise ValueError("mapping_digest must not be empty")
+        ev["mapping_digest"] = clean_digest
+    if evidence_hint is not None:
+        _reject_secret(json.dumps(evidence_hint, ensure_ascii=False), "evidence_hint")
+        ev["evidence_hint"] = copy.deepcopy(evidence_hint)
+    if claimed_done is not None:
+        _reject_secret(json.dumps(claimed_done, ensure_ascii=False), "claimed_done")
+        ev["claimed_done"] = copy.deepcopy(claimed_done)
     return ev
 
 
@@ -998,6 +1128,7 @@ def intake_directive(
             "op": "intake",
             "directive_id": did,
             "points": recorded_points,
+            "entries": [{"point": point_map[str(e["point"]).strip()], "link": e["link"]} for e in entries],
             "ts": ts,
         })
         return pending_events
@@ -1028,12 +1159,27 @@ def _resolve_repo_file(repo: Path, rel: str) -> Path | None:
     return full if full.is_file() else None
 
 
-def _symbol_exists_in_file(file_path: Path, symbol: str) -> bool:
+def _read_repo_text(repo: Path, rel: str, *, ref: str | None = None) -> str | None:
+    """Read a repo-relative file from the working tree or a specific git ref."""
+    if ref is None:
+        file_path = _resolve_repo_file(repo, rel)
+        return file_path.read_text(encoding="utf-8", errors="replace") if file_path is not None else None
+    candidate = Path(rel)
+    if candidate.is_absolute() or rel.startswith(("/", "\\")) or ".." in candidate.parts:
+        return None
+    posix = PurePosixPath(rel.replace("\\", "/")).as_posix()
+    proc = subprocess.run(
+        ["git", "show", f"{ref}:{posix}"],
+        cwd=repo, capture_output=True, text=True, check=False,
+    )
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _symbol_exists_in_text(text: str, suffix: str, symbol: str) -> bool:
     parts = [p.strip() for p in symbol.split("::") if p.strip()]
     if not parts:
         return False
-    text = file_path.read_text(encoding="utf-8", errors="replace")
-    if file_path.suffix == ".py":
+    if suffix == ".py":
         try:
             tree = ast.parse(text)
         except SyntaxError:
@@ -1060,6 +1206,12 @@ def _symbol_exists_in_file(file_path: Path, symbol: str) -> bool:
     )
 
 
+def _symbol_exists_in_file(file_path: Path, symbol: str) -> bool:
+    return _symbol_exists_in_text(
+        file_path.read_text(encoding="utf-8", errors="replace"), file_path.suffix, symbol,
+    )
+
+
 def _split_file_and_symbol(raw_ref: str) -> tuple[str, str | None]:
     cleaned = _strip_runner_prefix(raw_ref)
     if "::" in cleaned:
@@ -1071,7 +1223,7 @@ def _split_file_and_symbol(raw_ref: str) -> tuple[str, str | None]:
     return cleaned, None
 
 
-def _verify_named_test_ref(repo: Path, test_ref: str) -> str:
+def _verify_named_test_ref(repo: Path, test_ref: str, *, ref: str | None = None) -> str:
     cleaned = (test_ref or "").strip()
     if not cleaned:
         raise ValueError("non-UI done requires a verifiable named --test reference")
@@ -1082,21 +1234,22 @@ def _verify_named_test_ref(repo: Path, test_ref: str) -> str:
         )
     if not _TEST_FILE_RE.search(rel_path):
         raise ValueError(f"test reference {test_ref!r} does not point to a test file")
-    file_path = _resolve_repo_file(repo, rel_path)
-    if file_path is None:
-        raise ValueError(f"test file {rel_path!r} does not exist in repo {repo}")
-    if not _symbol_exists_in_file(file_path, symbol):
+    text = _read_repo_text(repo, rel_path, ref=ref)
+    if text is None:
+        loc = f"ref {ref}" if ref else f"repo {repo}"
+        raise ValueError(f"test file {rel_path!r} does not exist in {loc}")
+    if not _symbol_exists_in_text(text, Path(rel_path).suffix, symbol):
         raise ValueError(f"named test {symbol!r} not found in {rel_path}")
     return rel_path
 
 
-def _read_capability_rows(repo: Path) -> tuple[set[str], set[str]]:
-    modules_md = repo / "docs" / "MODULES.md"
-    if not modules_md.is_file():
+def _read_capability_rows(repo: Path, *, ref: str | None = None) -> tuple[set[str], set[str]]:
+    text = _read_repo_text(repo, "docs/MODULES.md", ref=ref)
+    if text is None:
         return set(), set()
     mod_paths: set[str] = set()
     ai_caps: set[str] = set()
-    for line in modules_md.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in text.splitlines():
         m = _MODULE_CAP_ROW.match(line)
         if not m:
             continue
@@ -1107,13 +1260,13 @@ def _read_capability_rows(repo: Path) -> tuple[set[str], set[str]]:
     return mod_paths, ai_caps
 
 
-def _verify_guard_ref(repo: Path, guard: str) -> str | None:
+def _verify_guard_ref(repo: Path, guard: str, *, ref: str | None = None) -> str | None:
     """Validate --guard as an existing test/check ref or capability row. Returns repo file path if file-backed."""
     cleaned = (guard or "").strip()
     if not cleaned:
         raise ValueError("done requires a valid non-empty --guard reference")
 
-    mod_paths, ai_caps = _read_capability_rows(repo)
+    mod_paths, ai_caps = _read_capability_rows(repo, ref=ref)
     cap_name = cleaned.removeprefix("cap:").removeprefix("capability:").strip()
     if cleaned in mod_paths or cap_name in mod_paths or cap_name in ai_caps:
         return None
@@ -1123,10 +1276,11 @@ def _verify_guard_ref(repo: Path, guard: str) -> str | None:
         raise ValueError(
             f"guard {guard!r} is neither a recognized test/check script path nor a capability row"
         )
-    file_path = _resolve_repo_file(repo, rel_path)
-    if file_path is None:
-        raise ValueError(f"guard file {rel_path!r} does not exist in repo {repo}")
-    if symbol and not _symbol_exists_in_file(file_path, symbol):
+    text = _read_repo_text(repo, rel_path, ref=ref)
+    if text is None:
+        loc = f"ref {ref}" if ref else f"repo {repo}"
+        raise ValueError(f"guard file {rel_path!r} does not exist in {loc}")
+    if symbol and not _symbol_exists_in_text(text, Path(rel_path).suffix, symbol):
         raise ValueError(f"guard symbol {symbol!r} not found in {rel_path}")
     return rel_path
 
@@ -1268,30 +1422,30 @@ def _verify_ui_evidence(repo: Path, ui_evidence: str | None) -> str | None:
     return _verify_execution_evidence(repo, cleaned, label="UI reachability evidence")
 
 
-def _verify_ai_evidence(repo: Path, ai_evidence: str | None) -> str | None:
+def _verify_ai_evidence(repo: Path, ai_evidence: str | None, *, ref: str | None = None) -> str | None:
     cleaned = (ai_evidence or "").strip()
     if not cleaned:
         raise ValueError("UI task requires verifiable --ai-evidence (AI reachability test, capability, or execution evidence)")
-    _, ai_caps = _read_capability_rows(repo)
+    _, ai_caps = _read_capability_rows(repo, ref=ref)
     cap_name = cleaned.removeprefix("cap:").removeprefix("capability:").removeprefix("tool:").strip()
     if cap_name in ai_caps or (cap_name.startswith("jarvis_") and cap_name.removeprefix("jarvis_") in ai_caps):
         return None
     rel_path, symbol = _split_file_and_symbol(cleaned)
     if symbol and _TEST_FILE_RE.search(rel_path):
-        file_path = _resolve_repo_file(repo, rel_path)
-        if file_path is not None and _symbol_exists_in_file(file_path, symbol):
+        text = _read_repo_text(repo, rel_path, ref=ref)
+        if text is not None and _symbol_exists_in_text(text, Path(rel_path).suffix, symbol):
             return rel_path
     return _verify_execution_evidence(repo, cleaned, label="AI reachability evidence")
 
 
-def _read_status_rows(repo: Path | None) -> dict[str, dict[str, Any]]:
+def _read_status_rows(repo: Path | None, *, ref: str | None = None) -> dict[str, dict[str, Any]]:
     if not repo:
         return {}
-    status_file = repo / "docs" / "specs" / "STATUS.md"
-    if not status_file.exists():
+    text = _read_repo_text(repo, "docs/specs/STATUS.md", ref=ref)
+    if text is None:
         return {}
     rows: dict[str, dict[str, Any]] = {}
-    for line in status_file.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in text.splitlines():
         match = _STATUS_ROW.match(line)
         if match and match.group(1) != "Spec":
             spec = match.group(1).strip()
@@ -1322,6 +1476,8 @@ def _verify_pr_covers_requirement(
     pr: int,
     pr_data: dict[str, Any],
     req: dict[str, Any],
+    *,
+    ref: str | None = None,
 ) -> None:
     title = str(pr_data.get("title") or "")
     body = str(pr_data.get("body") or "")
@@ -1338,7 +1494,7 @@ def _verify_pr_covers_requirement(
             pr_text += "\n" + "\n".join(proc.stdout.splitlines()[:10])
 
     specs = list(req.get("specs") or [])
-    status_rows = _read_status_rows(repo)
+    status_rows = _read_status_rows(repo, ref=ref)
     has_req = _has_exact_ref(pr_text, req["id"])
     has_origin = any(_has_exact_ref(pr_text, origin) for origin in (req.get("origins") or []))
     has_spec = any(
@@ -1351,6 +1507,73 @@ def _verify_pr_covers_requirement(
             f"PR #{pr} is MERGED but does not reference requirement {req['id']}, "
             "its origin id, or an unambiguous linked spec reference"
         )
+
+
+def _validate_done_proof(
+    repo_root: Path,
+    req_snapshot: dict[str, Any],
+    *,
+    pr: int | None,
+    test_ref: str | None,
+    guard: str,
+    ui_evidence: str | None = None,
+    ai_evidence: str | None = None,
+    ui: bool = False,
+    gh: Callable[[list[str]], Any] | None = None,
+    ref: str | None = None,
+) -> dict[str, Any]:
+    """Validate Spec 493 proof gates for marking a task done (optionally pinned to a git ref)."""
+    if req_snapshot["kind"] == "rule":
+        raise ValueError(f"requirement {req_snapshot['id']!r} is a rule; rules never become done")
+    if req_snapshot["status"] == "superseded":
+        raise ValueError(f"requirement {req_snapshot['id']!r} is superseded")
+    if req_snapshot["status"] == "done":
+        raise ValueError(f"requirement {req_snapshot['id']!r} is already done")
+
+    is_ui = (
+        ui
+        or req_snapshot.get("surface") == "ui"
+        or req_snapshot.get("lane") in UI_LANES
+        or bool((ui_evidence or "").strip())
+        or bool((ai_evidence or "").strip())
+    )
+
+    if pr is None or pr <= 0:
+        raise ValueError("done requires a merged --pr N")
+
+    guard_clean = (guard or "").strip()
+    _verify_guard_ref(repo_root, guard_clean, ref=ref)
+
+    proof: dict[str, Any] = {
+        "guard": guard_clean,
+        "surface": "ui" if is_ui else "non-ui",
+    }
+
+    if is_ui:
+        _verify_ui_evidence(repo_root, ui_evidence)
+        _verify_ai_evidence(repo_root, ai_evidence, ref=ref)
+        proof["ui_evidence"] = (ui_evidence or "").strip()
+        proof["ai_evidence"] = (ai_evidence or "").strip()
+        if test_ref and test_ref.strip():
+            _verify_named_test_ref(repo_root, test_ref, ref=ref)
+            proof["test"] = test_ref.strip()
+    else:
+        _verify_named_test_ref(repo_root, test_ref or "", ref=ref)
+        proof["test"] = (test_ref or "").strip()
+
+    gh_fn = gh or devctx.real_gh
+    try:
+        pr_data = gh_fn(["pr", "view", str(pr), "--json", "number,state,mergedAt,headRefOid,title,body,headRefName,files"])
+    except Exception as exc:
+        raise ValueError(f"PR #{pr} lookup failed: {exc}") from exc
+    if not isinstance(pr_data, dict) or pr_data.get("state") != "MERGED":
+        state_str = pr_data.get("state") if isinstance(pr_data, dict) else "unknown"
+        raise ValueError(f"PR #{pr} is not MERGED (state={state_str!r})")
+
+    _verify_pr_covers_requirement(repo_root, pr, pr_data, req_snapshot, ref=ref)
+    proof["pr"] = pr
+    proof["pr_state"] = "MERGED"
+    return proof
 
 
 def mark_done(
@@ -1372,56 +1595,17 @@ def mark_done(
     req_snapshot = state_snapshot["requirements"].get(req_id)
     if not req_snapshot:
         raise ValueError(f"unknown requirement {req_id!r}")
-    if req_snapshot["kind"] == "rule":
-        raise ValueError(f"requirement {req_id!r} is a rule; rules never become done")
-    if req_snapshot["status"] == "superseded":
-        raise ValueError(f"requirement {req_id!r} is superseded")
-    if req_snapshot["status"] == "done":
-        raise ValueError(f"requirement {req_id!r} is already done")
-
-    is_ui = (
-        ui
-        or req_snapshot.get("surface") == "ui"
-        or req_snapshot.get("lane") in UI_LANES
-        or bool((ui_evidence or "").strip())
-        or bool((ai_evidence or "").strip())
+    proof = _validate_done_proof(
+        repo_root,
+        req_snapshot,
+        pr=pr,
+        test_ref=test_ref,
+        guard=guard,
+        ui_evidence=ui_evidence,
+        ai_evidence=ai_evidence,
+        ui=ui,
+        gh=gh,
     )
-
-    if pr is None or pr <= 0:
-        raise ValueError("done requires a merged --pr N")
-
-    guard_clean = (guard or "").strip()
-    _verify_guard_ref(repo_root, guard_clean)
-
-    proof: dict[str, Any] = {
-        "guard": guard_clean,
-        "surface": "ui" if is_ui else "non-ui",
-    }
-
-    if is_ui:
-        _verify_ui_evidence(repo_root, ui_evidence)
-        _verify_ai_evidence(repo_root, ai_evidence)
-        proof["ui_evidence"] = (ui_evidence or "").strip()
-        proof["ai_evidence"] = (ai_evidence or "").strip()
-        if test_ref and test_ref.strip():
-            _verify_named_test_ref(repo_root, test_ref)
-            proof["test"] = test_ref.strip()
-    else:
-        _verify_named_test_ref(repo_root, test_ref or "")
-        proof["test"] = (test_ref or "").strip()
-
-    gh_fn = gh or devctx.real_gh
-    try:
-        pr_data = gh_fn(["pr", "view", str(pr), "--json", "number,state,mergedAt,headRefOid,title,body,headRefName,files"])
-    except Exception as exc:
-        raise ValueError(f"PR #{pr} lookup failed: {exc}") from exc
-    if not isinstance(pr_data, dict) or pr_data.get("state") != "MERGED":
-        state_str = pr_data.get("state") if isinstance(pr_data, dict) else "unknown"
-        raise ValueError(f"PR #{pr} is not MERGED (state={state_str!r})")
-
-    _verify_pr_covers_requirement(repo_root, pr, pr_data, req_snapshot)
-    proof["pr"] = pr
-    proof["pr_state"] = "MERGED"
 
     ts = iso(now or now_utc())
 
@@ -1579,6 +1763,1361 @@ def _split_csv_flags(values: list[str] | None) -> list[str]:
     return out
 
 
+def review_intake(control: Path, directive_id: str, data: Any, *, now: datetime | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    if not isinstance(data, dict):
+        raise TypeError("review must be an object")
+    directive_id = _reject_secret(directive_id.strip(), "directive_id")
+    _reject_secret(json.dumps(data, ensure_ascii=False), "review")
+    if not all(isinstance(data.get(key), str) for key in ("reviewer_model", "reviewer_family")):
+        raise ValueError("reviewer_model and reviewer_family must be strings")
+    model = _reject_secret(data["reviewer_model"].strip(), "reviewer_model")
+    family = _reject_secret(data["reviewer_family"].strip(), "reviewer_family")
+    verdict = data.get("verdict")
+    disagreements = data.get("disagreements", [])
+    if not model or not family or verdict not in ("agree", "disagree") or not isinstance(disagreements, list):
+        raise ValueError("review needs reviewer_model, reviewer_family, verdict and disagreements")
+    if (verdict == "agree" and disagreements) or (verdict == "disagree" and not disagreements):
+        raise ValueError("verdict and disagreements do not match")
+    ts = iso(now or now_utc())
+
+    def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
+        intake = state["intakes"].get(directive_id)
+        if not intake:
+            raise ValueError(f"unknown directive {directive_id!r}")
+        entries = {e["point"]: e["link"] for e in intake.get("entries", [])}
+        reserved: set[str] = set()
+        additions: list[dict[str, Any]] = []
+        clean_disagreements = []
+        for item in disagreements:
+            if not isinstance(item, dict) or not item.get("point"):
+                raise ValueError("disagreement needs a point")
+            point = _reject_secret(str(item["point"]).strip(), "point")
+            original = entries.get(point) or (item.get("original_link") if point in intake["points"] else None)
+            if original not in ("covered", "replaces", "new"):
+                raise ValueError(f"unknown intake point {point!r}")
+            if item.get("original_link") != original:
+                raise ValueError(f"incorrect original link for {point!r}")
+            if not isinstance(item.get("reason"), str) or not isinstance(item.get("text"), str):
+                raise ValueError("disagreement reason and text must be strings")
+            reason = _reject_secret(item["reason"].strip(), "reason")
+            text = _reject_secret(item["text"].strip(), "text")
+            if not reason:
+                raise ValueError("disagreement needs a reason")
+            clean_item = {"point": point, "original_link": original, "reason": reason}
+            if original in ("covered", "replaces"):
+                add = _build_add_event(state, kind=item.get("kind", "task"), text=text,
+                                       origins=[directive_id], lane=item.get("lane"),
+                                       done_criterion=item.get("done_criterion", ""), ts=ts,
+                                       reserved_ids=reserved)
+                reserved.add(add["id"])
+                additions.append(add)
+                clean_item["new_id"] = add["id"]
+            clean_disagreements.append(clean_item)
+        review = {"schema": SCHEMA, "op": "intake_review", "directive_id": directive_id,
+                  "reviewer_model": model, "reviewer_family": family, "verdict": verdict,
+                  "disagreements": clean_disagreements, "ts": ts}
+        return [*additions, review]
+
+    return _locked_mutate(control, _op)
+
+
+def verify_guards(control: Path, repo: Path, *, apply: bool = False, now: datetime | None = None) -> list[dict[str, str]]:
+    ts = iso(now or now_utc())
+
+    def inspect(state: dict[str, Any]) -> list[dict[str, str]]:
+        missing = []
+        for req in state["requirements"].values():
+            if req["kind"] != "task" or req["status"] != "done":
+                continue
+            guard = str((req.get("proof") or {}).get("guard") or "")
+            try:
+                _verify_guard_ref(repo, guard)
+            except ValueError:
+                missing.append({"id": req["id"], "text": req["text"], "guard": guard})
+        return missing
+
+    if not apply:
+        return inspect(load_state(control)[0])
+    if not events_path(control).is_file():
+        return []
+    found: list[dict[str, str]] = []
+
+    def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
+        found.extend(inspect(state))
+        return [{"schema": SCHEMA, "op": "reopen", "id": item["id"],
+                 "reason": f"guard missing: {item['guard']}", "reopened_by": "nightly_guard_check", "ts": ts}
+                for item in found]
+
+    _locked_mutate(control, _op)
+    return found
+
+
+_ACTIVE_SPEC_STATUSES = frozenset({"ready", "in_progress", "in_review", "blocked"})
+
+
+def stale_tasks(control: Path, repo: Path, *, days: int = 28, now: datetime | None = None) -> list[dict[str, str]]:
+    if days < 0:
+        raise ValueError("days must be non-negative")
+    state, _ = load_state(control)
+    active_specs = read_spec_statuses(repo)
+    cutoff = (now or now_utc()).astimezone(UTC) - timedelta(days=days)
+
+    def touched_at(req: dict[str, Any]) -> datetime | None:
+        try:
+            touched = datetime.fromisoformat(req["touched_at"])
+        except (TypeError, ValueError):
+            return None
+        return touched.replace(tzinfo=UTC) if touched.tzinfo is None else touched.astimezone(UTC)
+
+    def active_task(req: dict[str, Any]) -> bool:
+        touched = touched_at(req)
+        return (touched is not None and touched >= cutoff) or any(
+            active_specs.get(s) in _ACTIVE_SPEC_STATUSES for s in req["specs"])
+
+    active_lanes = {r["lane"] for r in state["requirements"].values()
+                    if r["kind"] == "task" and r["status"] in ("open", "unverified")
+                    and r.get("lane") not in (None, DEFAULT_LANE)
+                    and active_task(r)}
+    out = []
+    for req in state["requirements"].values():
+        if req["kind"] != "task" or req["status"] not in ("open", "unverified"):
+            continue
+        touched = touched_at(req)
+        if touched is None:
+            continue
+        if touched >= cutoff:
+            continue
+        active = req.get("lane") in active_lanes or any(active_specs.get(s) in _ACTIVE_SPEC_STATUSES for s in req["specs"])
+        proposal = f"Da fare: {req['text'].splitlines()[0]}" if active else "Da scartare: ferma da oltre 4 settimane senza specifica attiva"
+        out.append({"id": req["id"], "text": req["text"], "proposal": proposal})
+    return out
+
+
+def trace_check(control: Path, repo: Path, *, since: str | None = None) -> list[dict[str, str]]:
+    state, _ = load_state(control)
+    ids = set(state["requirements"])
+    specs = {s for req in state["requirements"].values() for s in req.get("specs", [])}
+    def cited(text: str) -> bool:
+        return any(_has_exact_ref(text, rid) for rid in ids) or any(
+            re.search(rf"(?i)(?<![#\w])(?:spec\s*)?{re.escape(s)}\b", text) for s in specs)
+    if since:
+        datetime.fromisoformat(since)
+    args = ["git", "log", "--merges", "--first-parent", "--format=%H%x1f%s%x1f%b%x1e"]
+    if since:
+        args.append(f"--since={since}")
+    remote = subprocess.run(["git", "rev-parse", "--verify", "origin/master"], cwd=repo,
+                            capture_output=True, text=True, check=False)
+    args.append("origin/master" if remote.returncode == 0 else "HEAD")
+    proc = subprocess.run(args, cwd=repo, capture_output=True, text=True, check=False)
+    out: list[dict[str, str]] = []
+    if proc.returncode == 0:
+        for record in proc.stdout.split("\x1e"):
+            parts = record.strip("\r\n ").split("\x1f", 2)
+            if len(parts) != 3:
+                continue
+            sha, subject, body = parts
+            if "Merge pull request #" in subject and not cited(subject + "\n" + body):
+                out.append({"kind": "pr", "ref": sha, "summary": subject})
+    ledger = control / "ledger.jsonl"
+    if ledger.exists():
+        for raw in ledger.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                note = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(note, dict) or (since and str(note.get("ts", "")) < since):
+                continue
+            if note.get("kind") not in ("cycle", "note") or "cycle" not in json.dumps(note, ensure_ascii=False).lower():
+                continue
+            if not cited(json.dumps(note, ensure_ascii=False)):
+                out.append({"kind": "cycle", "ref": str(note.get("id", "")), "summary": str(note.get("summary", ""))})
+    return out
+
+
+_IT_STRIP_RE = re.compile(
+    r"(?i)\b(?:req-[0-9a-f]+|L20[\w-]*|R-[A-Za-z0-9-]+|tx-[0-9a-f]+|mig-[0-9a-f]+|contra-[0-9a-f]+)\b"
+    r"|#\d{1,6}\b"
+    r"|https?://\S+"
+    r"|[A-Za-z]:\\[^\s\"'`]+"
+    r"|(?:~|/(?:home|mnt|root|etc|tmp|var|opt|usr|run|proc))\S*"
+    r"|(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+"
+    r"|\b[\w-]+\.(?:py|mjs|js|tsx?|json|jsonl|md|toml|ya?ml|sh|ps1|cmd|log)\b"
+    r"|\b(?!(?:accadde|decadde)\b)[0-9a-f]{7,}\b"
+    r"|`"
+)
+
+
+def _plain_it_text(value: Any, *, fallback: str = "generale", limit: int = 180) -> str:
+    """Scrub raw IDs, paths, URLs, backticks, and secrets for plain-Italian summaries."""
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(value or ""))
+    text = _IT_STRIP_RE.sub(" ", text)
+    text = re.sub(r"\s+", " ", text).strip(" ,;:-")
+    if not text or devctx.find_secret(text):
+        return fallback
+    if len(text) > limit:
+        text = text[: limit - 1].rstrip(" ,;:-") + "…"
+    return text or fallback
+
+
+def _it_count_parts(counts: dict[str, int]) -> str:
+    da_ver = counts.get("da_verificare", 0)
+    chiuse = counts.get("chiuse_con_prova", 0)
+    regole = counts.get("regole_attive", 0)
+    aperte = counts.get("aperte", 0)
+    parts = [
+        f"{da_ver} da verificare",
+        "1 chiusa con prova" if chiuse == 1 else f"{chiuse} chiuse con prova",
+        "1 regola attiva" if regole == 1 else f"{regole} regole attive",
+    ]
+    if aperte:
+        parts.append("1 aperta" if aperte == 1 else f"{aperte} aperte")
+    return ", ".join(parts)
+
+
+def migration_summary_it(state: dict[str, Any]) -> dict[str, Any]:
+    """Compute plain-Italian grouped aggregate counts and unresolved contradictions."""
+    reqs = state.get("requirements") or {}
+    groups: dict[str, dict[str, int]] = {}
+    totals = {"da_verificare": 0, "aperte": 0, "chiuse_con_prova": 0, "regole_attive": 0}
+    has_migrated = False
+
+    for req in reqs.values():
+        if req.get("status") == "superseded":
+            continue
+        is_migrated = (
+            req.get("migration_batch") is not None
+            or req.get("group") is not None
+            or req.get("status") == "unverified"
+        )
+        if not is_migrated:
+            continue
+        has_migrated = True
+        group_name = _plain_it_text(req.get("group") or "generale", fallback="generale", limit=60)
+        bucket = groups.setdefault(
+            group_name, {"da_verificare": 0, "aperte": 0, "chiuse_con_prova": 0, "regole_attive": 0},
+        )
+        if req.get("kind") == "rule":
+            bucket["regole_attive"] += 1
+            totals["regole_attive"] += 1
+        elif req.get("status") == "unverified":
+            bucket["da_verificare"] += 1
+            totals["da_verificare"] += 1
+        elif req.get("status") == "done":
+            bucket["chiuse_con_prova"] += 1
+            totals["chiuse_con_prova"] += 1
+        else:
+            bucket["aperte"] += 1
+            totals["aperte"] += 1
+
+    ordered_groups = dict(
+        sorted(
+            groups.items(),
+            key=lambda kv: (-sum(kv[1].values()), kv[0].lower()),
+        )
+    )
+    contradictions_it: list[str] = []
+    for item in state.get("contradictions") or []:
+        if item.get("resolved"):
+            continue
+        msg = _plain_it_text(
+            item.get("summary_it"), fallback="Contraddizione rilevata nella verifica storica", limit=180,
+        )
+        if msg not in contradictions_it:
+            contradictions_it.append(msg)
+
+    summary_lines_it: list[str] = []
+    if has_migrated:
+        summary_lines_it.append(f"Richieste storiche: {_it_count_parts(totals)}")
+        for gname, counts in ordered_groups.items():
+            summary_lines_it.append(f"Gruppo {gname}: {_it_count_parts(counts)}")
+    if contradictions_it:
+        header = (
+            "1 contraddizione nella verifica storica"
+            if len(contradictions_it) == 1
+            else f"{len(contradictions_it)} contraddizioni nella verifica storica"
+        )
+        summary_lines_it.append(header)
+        summary_lines_it.extend(contradictions_it)
+
+    return {
+        "has_migration": has_migrated,
+        "totals": totals,
+        "groups": ordered_groups,
+        "contradictions_it": contradictions_it,
+        "summary_lines_it": summary_lines_it,
+    }
+
+
+def format_migration_summary_lines_it(
+    summary: dict[str, Any],
+    *,
+    max_groups: int = 3,
+    max_contradictions: int = 2,
+) -> list[str]:
+    """Compact plain-Italian grouped counts and contradictions bounded for maintainer digests."""
+    lines: list[str] = []
+    if summary.get("has_migration"):
+        lines.append(f"Richieste storiche: {_it_count_parts(summary['totals'])}")
+        group_items = list((summary.get("groups") or {}).items())
+        for gname, counts in group_items[:max_groups]:
+            lines.append(f"Gruppo {gname}: {_it_count_parts(counts)}")
+        if len(group_items) > max_groups:
+            rest = len(group_items) - max_groups
+            lines.append(f"Altri {rest} gruppi storici presenti nel registro")
+    contradictions = list(summary.get("contradictions_it") or [])
+    if contradictions:
+        lines.append(
+            "1 contraddizione nella verifica storica"
+            if len(contradictions) == 1
+            else f"{len(contradictions)} contraddizioni nella verifica storica"
+        )
+        lines.extend(contradictions[:max_contradictions])
+    return lines
+
+
+def _parse_iso_utc(raw: str) -> datetime:
+    text = str(raw or "").strip()
+    if not text:
+        raise ValueError("timestamp must not be empty")
+    dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def _read_ledger_directives(control: Path) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], set[str]]:
+    ledger_path = control / "ledger.jsonl"
+    if not ledger_path.is_file():
+        raise ValueError(f"cannot migrate: missing source ledger {ledger_path}")
+    entries: list[dict[str, Any]] = []
+    for line in ledger_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict) and item.get("schema") == devctx.SCHEMA:
+            entries.append(item)
+    superseded_ids = {ref for item in entries for ref in (item.get("supersedes") or []) if isinstance(ref, str)}
+    directives_ordered: list[dict[str, Any]] = []
+    directives_by_id: dict[str, dict[str, Any]] = {}
+    for item in entries:
+        if item.get("kind") == "directive" and _is_nonempty_str(item.get("id")):
+            did = item["id"]
+            directives_by_id[did] = item
+            directives_ordered.append(item)
+    return directives_ordered, directives_by_id, superseded_ids
+
+
+def _load_mapping_bundle(mapping_source: Path) -> tuple[list[dict[str, Any]], str, str | None]:
+    if not mapping_source.exists():
+        raise ValueError(f"mapping source {mapping_source} does not exist")
+
+    records: list[dict[str, Any]] = []
+    wrapper_batch_id: str | None = None
+
+    def _consume_json_payload(data: Any, label: str) -> None:
+        nonlocal wrapper_batch_id
+        if isinstance(data, list):
+            for idx, rec in enumerate(data):
+                if not isinstance(rec, dict):
+                    raise TypeError(f"{label} record {idx} must be a JSON object")
+                records.append(rec)
+        elif isinstance(data, dict):
+            if "directive_id" in data and any(k in data for k in ("points", "entries", "resolution", "status", "superseded")):
+                records.append(data)
+            else:
+                if _is_nonempty_str(data.get("batch_id")):
+                    wrapper_batch_id = str(data["batch_id"]).strip()
+                items = data.get("directives") if "directives" in data else (
+                    data.get("records") if "records" in data else data.get("items")
+                )
+                if not isinstance(items, list):
+                    raise TypeError(f"{label} object must contain a 'directives' list or a 'directive_id' mapping")
+                for idx, rec in enumerate(items):
+                    if not isinstance(rec, dict):
+                        raise TypeError(f"{label} record {idx} must be a JSON object")
+                    records.append(rec)
+        else:
+            raise TypeError(f"{label} must be a JSON object or list")
+
+    def _consume_jsonl_bytes(raw_bytes: bytes, label: str) -> None:
+        for lineno, line in enumerate(raw_bytes.decode("utf-8", errors="replace").splitlines(), start=1):
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            if not isinstance(item, dict):
+                raise TypeError(f"{label} line {lineno} must be a JSON object")
+            records.append(item)
+
+    if mapping_source.is_file():
+        raw_bytes = mapping_source.read_bytes()
+        mapping_digest = hashlib.sha256(raw_bytes).hexdigest()
+        if mapping_source.suffix.lower() == ".jsonl":
+            _consume_jsonl_bytes(raw_bytes, str(mapping_source))
+        else:
+            _consume_json_payload(json.loads(raw_bytes.decode("utf-8")), str(mapping_source))
+    elif mapping_source.is_dir():
+        jsonl_file = mapping_source / "requirements.jsonl"
+        if jsonl_file.is_file():
+            raw_bytes = jsonl_file.read_bytes()
+            mapping_digest = hashlib.sha256(raw_bytes).hexdigest()
+            _consume_jsonl_bytes(raw_bytes, str(jsonl_file))
+        else:
+            json_files = sorted(p for p in mapping_source.glob("*.json") if p.is_file())
+            if not json_files:
+                raise ValueError(f"mapping directory {mapping_source} contains no requirements.jsonl or .json files")
+            hasher = hashlib.sha256()
+            for jf in json_files:
+                raw_bytes = jf.read_bytes()
+                hasher.update(jf.name.encode("utf-8") + b"\0" + hashlib.sha256(raw_bytes).digest())
+                _consume_json_payload(json.loads(raw_bytes.decode("utf-8")), str(jf))
+            mapping_digest = hasher.hexdigest()
+    else:
+        raise ValueError(f"mapping source {mapping_source} is neither a file nor a directory")
+
+    seen_ids: set[str] = set()
+    for idx, rec in enumerate(records):
+        did = rec.get("directive_id")
+        if not _is_nonempty_str(did):
+            raise ValueError(f"mapping record {idx} is missing 'directive_id'")
+        clean_did = str(did).strip()
+        if clean_did in seen_ids:
+            raise ValueError(f"duplicate mapping record for directive {clean_did!r}")
+        seen_ids.add(clean_did)
+    return records, mapping_digest, wrapper_batch_id
+
+
+def _extract_req_spec(entry: dict[str, Any], *, default_group: Any, default_evidence_hint: Any,
+                      default_claimed_done: Any) -> dict[str, Any]:
+    nested = entry.get("requirement")
+    if nested is not None and not isinstance(nested, dict):
+        raise TypeError("point 'requirement' must be an object")
+    src = dict(nested) if isinstance(nested, dict) else {}
+    for key in ("kind", "text", "lane", "after", "done_criterion", "specs", "surface", "origins",
+                "group", "evidence_hint", "claimed_done", "alias", "local_id", "ref"):
+        if key not in src and key in entry:
+            src[key] = entry[key]
+    if "group" not in src and default_group is not None:
+        src["group"] = default_group
+    if "evidence_hint" not in src and default_evidence_hint is not None:
+        src["evidence_hint"] = default_evidence_hint
+    if "claimed_done" not in src and default_claimed_done is not None:
+        src["claimed_done"] = default_claimed_done
+    return src
+
+
+def _normalize_migration_record(record: dict[str, Any]) -> dict[str, Any]:
+    did = _reject_secret(str(record["directive_id"]).strip(), "directive_id")
+    is_superseded_res = (
+        record.get("resolution") == "superseded"
+        or record.get("status") == "superseded"
+        or record.get("superseded") is True
+    )
+    if is_superseded_res:
+        sup_by = record.get("superseded_by")
+        if sup_by is not None and not _is_nonempty_str(sup_by):
+            raise ValueError(f"directive {did!r}: invalid 'superseded_by'")
+        return {
+            "directive_id": did,
+            "superseded_resolution": True,
+            "superseded_by": str(sup_by).strip() if sup_by else None,
+        }
+
+    group = record.get("group")
+    if group is not None:
+        if not isinstance(group, str) or not group.strip():
+            raise ValueError(f"directive {did!r}: 'group' must be a non-empty string")
+        group = _reject_secret(group.strip(), f"directive {did!r} group")
+    evidence_hint = record.get("evidence_hint")
+    if evidence_hint is not None:
+        if not isinstance(evidence_hint, (str, dict, list)):
+            raise ValueError(f"directive {did!r}: 'evidence_hint' must be a string, list, or object")
+        _reject_secret(json.dumps(evidence_hint, ensure_ascii=False), f"directive {did!r} evidence_hint")
+    claimed_done = record.get("claimed_done")
+    if claimed_done is not None:
+        if not isinstance(claimed_done, (bool, str, dict)):
+            raise ValueError(f"directive {did!r}: 'claimed_done' must be a bool, string, or object")
+        _reject_secret(json.dumps(claimed_done, ensure_ascii=False), f"directive {did!r} claimed_done")
+
+    raw_points = record.get("declared_points")
+    if raw_points is not None:
+        if not isinstance(raw_points, list):
+            raise TypeError(f"directive {did!r}: 'declared_points' must be a list")
+        declared_points = [str(p).strip() for p in raw_points]
+    else:
+        declared_points = None
+
+    raw_entries = record.get("points") if "points" in record else record.get("entries")
+    if not isinstance(raw_entries, list) or not raw_entries:
+        raise ValueError(f"directive {did!r}: mapping must contain non-empty 'points' list")
+
+    entries: list[dict[str, Any]] = []
+    seen_pts: set[str] = set()
+    for idx, raw_entry in enumerate(raw_entries):
+        if not isinstance(raw_entry, dict):
+            raise TypeError(f"directive {did!r} point {idx} must be an object")
+        pt = _reject_secret(str(raw_entry.get("point", "")).strip(), f"directive {did!r} point")
+        if not pt:
+            raise ValueError(f"directive {did!r} entry {idx} is missing 'point'")
+        if pt in seen_pts:
+            raise ValueError(f"directive {did!r}: duplicate point {pt!r}")
+        seen_pts.add(pt)
+        link = raw_entry.get("link")
+        if link not in ("new", "covered", "replaces"):
+            raise ValueError(f"directive {did!r} point {pt!r}: invalid link {link!r}")
+        alias = raw_entry.get("alias") or raw_entry.get("local_id") or raw_entry.get("ref")
+        norm_entry: dict[str, Any] = {"point": pt, "link": link}
+        if alias is not None:
+            norm_entry["alias"] = _reject_secret(str(alias).strip(), "alias")
+        if link == "new":
+            spec_obj = _extract_req_spec(
+                raw_entry,
+                default_group=group,
+                default_evidence_hint=evidence_hint,
+                default_claimed_done=claimed_done,
+            )
+            if "alias" not in norm_entry and any(k in spec_obj for k in ("alias", "local_id", "ref")):
+                norm_entry["alias"] = _reject_secret(
+                    str(spec_obj.get("alias") or spec_obj.get("local_id") or spec_obj.get("ref")).strip(), "alias",
+                )
+            norm_entry["requirement"] = spec_obj
+        elif link == "covered":
+            cov = raw_entry.get("covered_by") if "covered_by" in raw_entry else raw_entry.get("req_id")
+            if not _is_nonempty_str(cov):
+                raise ValueError(f"directive {did!r} point {pt!r}: link='covered' requires 'req_id' or 'covered_by'")
+            norm_entry["covered_by"] = _reject_secret(str(cov).strip(), "covered_by")
+        elif link == "replaces":
+            rep = raw_entry.get("replaces") if "replaces" in raw_entry else raw_entry.get("replaces_ids")
+            if not isinstance(rep, list) or not rep or not all(_is_nonempty_str(r) for r in rep):
+                raise ValueError(f"directive {did!r} point {pt!r}: link='replaces' requires non-empty 'replaces'/'replaces_ids'")
+            reason = _reject_secret(str(raw_entry.get("reason", "")).strip(), f"directive {did!r} point {pt!r} reason")
+            if not reason:
+                raise ValueError(f"directive {did!r} point {pt!r}: link='replaces' requires non-empty 'reason'")
+            spec_obj = _extract_req_spec(
+                raw_entry,
+                default_group=group,
+                default_evidence_hint=evidence_hint,
+                default_claimed_done=claimed_done,
+            )
+            if "alias" not in norm_entry and any(k in spec_obj for k in ("alias", "local_id", "ref")):
+                norm_entry["alias"] = _reject_secret(
+                    str(spec_obj.get("alias") or spec_obj.get("local_id") or spec_obj.get("ref")).strip(), "alias",
+                )
+            norm_entry["replaces"] = [str(r).strip() for r in rep]
+            norm_entry["reason"] = reason
+            norm_entry["requirement"] = spec_obj
+        entries.append(norm_entry)
+
+    canonical_payload = {
+        "directive_id": did,
+        "declared_points": declared_points,
+        "group": group,
+        "evidence_hint": evidence_hint,
+        "claimed_done": claimed_done,
+        "entries": entries,
+    }
+    mapping_sha256 = hashlib.sha256(
+        json.dumps(canonical_payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    return {
+        **canonical_payload,
+        "superseded_resolution": False,
+        "mapping_sha256": mapping_sha256,
+    }
+
+
+def _existing_intake_matches(
+    existing_intake: dict[str, Any],
+    reqs: dict[str, dict[str, Any]],
+    norm_rec: dict[str, Any],
+    recorded_points: list[str],
+    point_map: dict[str, str],
+) -> bool:
+    if existing_intake.get("mapping_sha256"):
+        return existing_intake["mapping_sha256"] == norm_rec["mapping_sha256"]
+    if existing_intake.get("points") != recorded_points:
+        return False
+    expected_pairs = [(point_map[e["point"]], e["link"]) for e in norm_rec["entries"]]
+    actual_pairs = [(e.get("point"), e.get("link")) for e in (existing_intake.get("entries") or [])]
+    if actual_pairs != expected_pairs:
+        return False
+    did = norm_rec["directive_id"]
+    did_reqs = [r for r in reqs.values() if did in (r.get("origins") or [])]
+    for entry in norm_rec["entries"]:
+        if entry["link"] in ("new", "replaces"):
+            spec_obj = entry["requirement"]
+            kind = spec_obj.get("kind", "task")
+            text = str(spec_obj.get("text", "")).strip()
+            if not any(r.get("kind") == kind and r.get("text") == text for r in did_reqs):
+                return False
+    return True
+
+
+def _apply_event_to_sim(sim_state: dict[str, Any], ev: dict[str, Any]) -> None:
+    """Apply a single validated event to an in-memory simulated state."""
+    op = ev.get("op")
+    reqs = sim_state["requirements"]
+    lanes = sim_state["lanes"]
+    if op == "add":
+        req_id = ev["id"]
+        kind = ev["kind"]
+        lane_key = (ev.get("lane") or DEFAULT_LANE) if kind == "task" else None
+        req: dict[str, Any] = {
+            "id": req_id,
+            "kind": kind,
+            "text": ev["text"],
+            "origins": list(ev.get("origins") or []),
+            "lane": lane_key,
+            "position": None,
+            "surface": ev.get("surface"),
+            "done_criterion": ev.get("done_criterion", "") if kind == "task" else None,
+            "specs": list(ev.get("specs") or []),
+            "status": "open" if kind == "rule" else ev.get("status", "open"),
+            "created_at": ev.get("ts", ""),
+            "touched_at": ev.get("ts", ""),
+            "proof": None,
+            "done_at": None,
+            "superseded_by": None,
+            "superseded_reason": None,
+            "reopen_reason": None,
+        }
+        for prov_key in ("group", "migration_batch", "mapping_digest", "evidence_hint", "claimed_done"):
+            if ev.get(prov_key) is not None:
+                req[prov_key] = copy.deepcopy(ev[prov_key])
+        reqs[req_id] = req
+        if kind == "task" and lane_key is not None:
+            lane_list = lanes.setdefault(lane_key, [])
+            after = ev.get("after")
+            if isinstance(after, str) and after in lane_list:
+                lane_list.insert(lane_list.index(after) + 1, req_id)
+            else:
+                lane_list.append(req_id)
+    elif op == "link_origin":
+        req = reqs.get(ev.get("id", ""))
+        origin = ev.get("origin")
+        if req and origin and origin not in req["origins"]:
+            req["origins"].append(origin)
+    elif op == "supersede":
+        new_id = ev.get("new_id")
+        reason = ev.get("reason", "")
+        for old_id in ev.get("replaces") or []:
+            old = reqs.get(old_id)
+            if old:
+                old["status"] = "superseded"
+                old["superseded_by"] = new_id
+                old["superseded_reason"] = reason
+                if old["kind"] == "task":
+                    lane_list = lanes.get(old.get("lane") or "")
+                    if lane_list and old_id in lane_list:
+                        lane_list.remove(old_id)
+
+
+def _plan_migration(
+    control: Path,
+    state: dict[str, Any],
+    mapping_source: Path,
+    *,
+    batch_id: str | None,
+    cutoff_ts: str | None,
+    ts: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    directives_ordered, directives_by_id, superseded_ids = _read_ledger_directives(control)
+    cutoff_dt = _parse_iso_utc(cutoff_ts) if cutoff_ts else None
+
+    active_directives: list[dict[str, Any]] = []
+    for item in directives_ordered:
+        did = item["id"]
+        if did in superseded_ids:
+            continue
+        if cutoff_dt is not None:
+            item_dt = _parse_iso_utc(str(item.get("ts") or ""))
+            if item_dt > cutoff_dt:
+                continue
+        active_directives.append(item)
+
+    raw_records, mapping_digest, wrapper_batch_id = _load_mapping_bundle(mapping_source)
+    eff_batch = _reject_secret((batch_id or wrapper_batch_id or f"mig-{mapping_digest[:12]}").strip(), "batch_id")
+    if not eff_batch:
+        raise ValueError("batch_id must not be empty")
+
+    norm_by_id: dict[str, dict[str, Any]] = {}
+    for rec in raw_records:
+        norm = _normalize_migration_record(rec)
+        did = norm["directive_id"]
+        if did not in directives_by_id:
+            raise ValueError(f"mapping cites unknown directive {did!r}")
+        if did in superseded_ids:
+            if not norm["superseded_resolution"]:
+                raise ValueError(f"mapping cites superseded directive {did!r} without explicit resolution")
+            if norm["superseded_by"] and norm["superseded_by"] not in directives_by_id:
+                raise ValueError(f"superseded directive {did!r} cites unknown superseded_by {norm['superseded_by']!r}")
+            continue
+        if norm["superseded_resolution"]:
+            raise ValueError(f"active directive {did!r} cannot be marked as superseded resolution")
+        if cutoff_dt is not None:
+            item_dt = _parse_iso_utc(str(directives_by_id[did].get("ts") or ""))
+            if item_dt > cutoff_dt:
+                raise ValueError(f"mapping directive {did!r} is newer than --cutoff-ts {cutoff_ts}")
+        norm_by_id[did] = norm
+
+    missing_active = [d["id"] for d in active_directives if d["id"] not in norm_by_id]
+    if missing_active:
+        raise ValueError(
+            f"mapping covers {len(norm_by_id)}/{len(active_directives)} active directives; "
+            f"missing: {', '.join(missing_active[:5])}"
+        )
+
+    sim_state: dict[str, Any] = {
+        "requirements": copy.deepcopy(state.get("requirements") or {}),
+        "lanes": copy.deepcopy(state.get("lanes") or {}),
+        "intakes": copy.deepcopy(state.get("intakes") or {}),
+        "reviews": copy.deepcopy(state.get("reviews") or []),
+        "contradictions": copy.deepcopy(state.get("contradictions") or []),
+    }
+    symbolic_refs: dict[str, str] = {}
+    for existing_did, intake_rec in sim_state["intakes"].items():
+        for ie in intake_rec.get("entries") or []:
+            pt = ie.get("point")
+            rid = ie.get("req_id")
+            if isinstance(rid, str) and rid in sim_state["requirements"]:
+                if isinstance(pt, str):
+                    symbolic_refs[f"{existing_did}#{pt}"] = rid
+                    symbolic_refs[f"{existing_did}:{pt}"] = rid
+                if isinstance(ie.get("alias"), str) and ie["alias"]:
+                    symbolic_refs[ie["alias"]] = rid
+
+    def _resolve_ref(raw_ref: str) -> str:
+        return symbolic_refs.get(raw_ref, raw_ref)
+
+    def _is_live(rid: str) -> bool:
+        req = sim_state["requirements"].get(rid)
+        return req is not None and req.get("status") != "superseded"
+
+    pending_events: list[dict[str, Any]] = []
+    reserved: set[str] = set()
+    directives_imported = 0
+    directives_skipped = 0
+    tasks_created = 0
+    rules_created = 0
+
+    for item in active_directives:
+        did = item["id"]
+        norm = norm_by_id[did]
+        _, full_text = _load_ledger_directive(control, did)
+        extracted_pairs = extract_numbered_points_with_text(full_text)
+        extracted_points = [label for label, _ in extracted_pairs]
+        point_texts = dict(extracted_pairs)
+        entry_points = [e["point"] for e in norm["entries"]]
+
+        if extracted_points:
+            if norm["declared_points"] is not None:
+                declared_clean = [p for p in norm["declared_points"] if p]
+                if _canonical_point_map(extracted_points, declared_clean) is None:
+                    raise ValueError(
+                        f"directive {did!r}: declared points {declared_clean} do not match "
+                        f"independent directive points {extracted_points}"
+                    )
+            point_map = _canonical_point_map(extracted_points, entry_points)
+            if point_map is None:
+                missing = [p for p in extracted_points if p not in set(entry_points)]
+                extra = [p for p in entry_points if p not in set(extracted_points)]
+                raise ValueError(
+                    f"directive {did!r}: points do not match numbered points "
+                    f"(expected={extracted_points}, missing={missing}, extra={extra})"
+                )
+            recorded_points = list(extracted_points)
+            legacy_units: list[str] = []
+            legacy_strict_count = False
+        else:
+            if norm["declared_points"] is not None:
+                declared_set = {p for p in norm["declared_points"] if p}
+                if not declared_set or set(entry_points) != declared_set:
+                    raise ValueError(f"directive {did!r}: declared points mismatch")
+            point_map = {p: p for p in entry_points}
+            recorded_points = list(entry_points)
+            legacy_units, legacy_strict_count = extract_legacy_units(full_text)
+
+        if did in sim_state["intakes"]:
+            existing_intake = sim_state["intakes"][did]
+            if not _existing_intake_matches(existing_intake, sim_state["requirements"], norm, recorded_points, point_map):
+                raise ValueError(
+                    f"directive {did!r} already has a conflicting intake record (contradiction)"
+                )
+            directives_skipped += 1
+            for entry in norm["entries"]:
+                pt = point_map[entry["point"]]
+                if entry["link"] in ("new", "replaces"):
+                    spec_obj = entry["requirement"]
+                    kind = spec_obj.get("kind", "task")
+                    text = str(spec_obj.get("text", "")).strip()
+                    matched = next(
+                        (r["id"] for r in sim_state["requirements"].values()
+                         if did in (r.get("origins") or []) and r.get("kind") == kind and r.get("text") == text),
+                        None,
+                    )
+                    if matched:
+                        symbolic_refs.setdefault(f"{did}#{pt}", matched)
+                        symbolic_refs.setdefault(f"{did}:{pt}", matched)
+                        if entry.get("alias"):
+                            symbolic_refs.setdefault(entry["alias"], matched)
+            continue
+
+        dir_entries_for_anchor: list[dict[str, Any]] = []
+        recorded_intake_entries: list[dict[str, Any]] = []
+
+        for entry in norm["entries"]:
+            pt = point_map[entry["point"]]
+            link = entry["link"]
+            if link == "new":
+                spec_obj = entry["requirement"]
+                kind = spec_obj.get("kind", "task")
+                origins = [did, *(spec_obj.get("origins") or [])]
+                after_ref = _resolve_ref(str(spec_obj["after"])) if spec_obj.get("after") else None
+                add_ev = _build_add_event(
+                    sim_state,
+                    kind=kind,
+                    text=spec_obj.get("text", ""),
+                    origins=origins,
+                    lane=spec_obj.get("lane"),
+                    after=after_ref,
+                    done_criterion=spec_obj.get("done_criterion", ""),
+                    specs=spec_obj.get("specs"),
+                    surface=spec_obj.get("surface"),
+                    status="unverified" if kind == "task" else "open",
+                    group=spec_obj.get("group"),
+                    migration_batch=eff_batch,
+                    mapping_digest=mapping_digest,
+                    evidence_hint=spec_obj.get("evidence_hint"),
+                    claimed_done=spec_obj.get("claimed_done"),
+                    ts=ts,
+                    reserved_ids=reserved,
+                )
+                reserved.add(add_ev["id"])
+                pending_events.append(add_ev)
+                _apply_event_to_sim(sim_state, add_ev)
+                symbolic_refs[f"{did}#{pt}"] = add_ev["id"]
+                symbolic_refs[f"{did}:{pt}"] = add_ev["id"]
+                if entry.get("alias"):
+                    if entry["alias"] in symbolic_refs:
+                        raise ValueError(f"duplicate symbolic alias {entry['alias']!r}")
+                    symbolic_refs[entry["alias"]] = add_ev["id"]
+                if kind == "task":
+                    tasks_created += 1
+                else:
+                    rules_created += 1
+                rec_entry: dict[str, Any] = {"point": pt, "link": "new", "req_id": add_ev["id"]}
+                if entry.get("alias"):
+                    rec_entry["alias"] = entry["alias"]
+                recorded_intake_entries.append(rec_entry)
+                dir_entries_for_anchor.append({"point": pt, "link": "new", "requirement": spec_obj})
+
+            elif link == "covered":
+                cov_id = _resolve_ref(entry["covered_by"])
+                if not cov_id or not _is_live(cov_id):
+                    raise ValueError(
+                        f"directive {did!r} point {pt!r}: covered target {entry['covered_by']!r} is not a live requirement"
+                    )
+                link_ev = {
+                    "schema": SCHEMA,
+                    "op": "link_origin",
+                    "id": cov_id,
+                    "origin": did,
+                    "point": pt,
+                    "ts": ts,
+                }
+                pending_events.append(link_ev)
+                _apply_event_to_sim(sim_state, link_ev)
+                recorded_intake_entries.append({"point": pt, "link": "covered", "covered_by": cov_id})
+                dir_entries_for_anchor.append({"point": pt, "link": "covered", "covered_by": cov_id})
+
+            elif link == "replaces":
+                resolved_replaces = [_resolve_ref(r) for r in entry["replaces"]]
+                bad = [rid for rid in resolved_replaces if not _is_live(rid)]
+                if bad:
+                    raise ValueError(
+                        f"directive {did!r} point {pt!r}: replaces cites non-existent/non-live requirement(s): {bad}"
+                    )
+                spec_obj = entry["requirement"]
+                kind = spec_obj.get("kind", "task")
+                origins = [did, *(spec_obj.get("origins") or [])]
+                after_ref = _resolve_ref(str(spec_obj["after"])) if spec_obj.get("after") else None
+                add_ev = _build_add_event(
+                    sim_state,
+                    kind=kind,
+                    text=spec_obj.get("text", ""),
+                    origins=origins,
+                    lane=spec_obj.get("lane"),
+                    after=after_ref,
+                    done_criterion=spec_obj.get("done_criterion", ""),
+                    specs=spec_obj.get("specs"),
+                    surface=spec_obj.get("surface"),
+                    status="unverified" if kind == "task" else "open",
+                    group=spec_obj.get("group"),
+                    migration_batch=eff_batch,
+                    mapping_digest=mapping_digest,
+                    evidence_hint=spec_obj.get("evidence_hint"),
+                    claimed_done=spec_obj.get("claimed_done"),
+                    ts=ts,
+                    reserved_ids=reserved,
+                )
+                reserved.add(add_ev["id"])
+                sup_ev = {
+                    "schema": SCHEMA,
+                    "op": "supersede",
+                    "new_id": add_ev["id"],
+                    "replaces": resolved_replaces,
+                    "reason": entry["reason"],
+                    "ts": ts,
+                }
+                pending_events.extend([add_ev, sup_ev])
+                _apply_event_to_sim(sim_state, add_ev)
+                _apply_event_to_sim(sim_state, sup_ev)
+                symbolic_refs[f"{did}#{pt}"] = add_ev["id"]
+                symbolic_refs[f"{did}:{pt}"] = add_ev["id"]
+                if entry.get("alias"):
+                    if entry["alias"] in symbolic_refs:
+                        raise ValueError(f"duplicate symbolic alias {entry['alias']!r}")
+                    symbolic_refs[entry["alias"]] = add_ev["id"]
+                if kind == "task":
+                    tasks_created += 1
+                else:
+                    rules_created += 1
+                rec_entry = {
+                    "point": pt,
+                    "link": "replaces",
+                    "req_id": add_ev["id"],
+                    "replaces": resolved_replaces,
+                }
+                if entry.get("alias"):
+                    rec_entry["alias"] = entry["alias"]
+                recorded_intake_entries.append(rec_entry)
+                dir_entries_for_anchor.append({
+                    "point": pt,
+                    "link": "replaces",
+                    "replaces": resolved_replaces,
+                    "requirement": spec_obj,
+                })
+
+        if not extracted_points:
+            _verify_legacy_coverage(legacy_units, legacy_strict_count, dir_entries_for_anchor, sim_state["requirements"])
+        else:
+            for anchor_entry in dir_entries_for_anchor:
+                pt = anchor_entry["point"]
+                anchor = _entry_anchor_text(anchor_entry, sim_state["requirements"])
+                if not _has_anchor_overlap(point_texts[pt], anchor):
+                    raise ValueError(
+                        f"directive {did!r} point {pt!r} link is not anchored in the directive point's content "
+                        "(lexical anchor check; semantic judgement remains with coordinator)"
+                    )
+
+        intake_ev: dict[str, Any] = {
+            "schema": SCHEMA,
+            "op": "intake",
+            "directive_id": did,
+            "points": recorded_points,
+            "entries": recorded_intake_entries,
+            "migration_batch": eff_batch,
+            "mapping_digest": mapping_digest,
+            "mapping_sha256": norm["mapping_sha256"],
+            "ts": ts,
+        }
+        if norm.get("group") is not None:
+            intake_ev["group"] = norm["group"]
+        if norm.get("evidence_hint") is not None:
+            intake_ev["evidence_hint"] = copy.deepcopy(norm["evidence_hint"])
+        if norm.get("claimed_done") is not None:
+            intake_ev["claimed_done"] = copy.deepcopy(norm["claimed_done"])
+        pending_events.append(intake_ev)
+        sim_state["intakes"][did] = {
+            "directive_id": did,
+            "points": recorded_points,
+            "entries": recorded_intake_entries,
+            "migration_batch": eff_batch,
+            "mapping_digest": mapping_digest,
+            "mapping_sha256": norm["mapping_sha256"],
+            "ts": ts,
+        }
+        directives_imported += 1
+
+    summary = migration_summary_it(sim_state)
+    precheck_contradictions = list(summary["contradictions_it"])
+    claimed_unproven_count = sum(
+        1 for req in sim_state["requirements"].values()
+        if req.get("kind") == "task" and req.get("status") == "unverified" and bool(req.get("claimed_done"))
+    )
+    if claimed_unproven_count:
+        msg = (
+            "Una richiesta importata è dichiarata completata ma resta da verificare con prova"
+            if claimed_unproven_count == 1
+            else f"{claimed_unproven_count} richieste importate sono dichiarate completate ma restano da verificare con prova"
+        )
+        if msg not in precheck_contradictions:
+            precheck_contradictions.append(msg)
+
+    report = {
+        "batch_id": eff_batch,
+        "mapping_digest": mapping_digest,
+        "directives_total": len(active_directives),
+        "directives_imported": directives_imported,
+        "directives_skipped": directives_skipped,
+        "tasks_created": tasks_created,
+        "rules_created": rules_created,
+        "totals": summary["totals"],
+        "groups": summary["groups"],
+        "contradictions_it": precheck_contradictions,
+        "summary_lines_it": summary["summary_lines_it"],
+    }
+    return pending_events, report
+
+
+def migrate_history(
+    control: Path,
+    mapping_source: Path,
+    *,
+    dry_run: bool = False,
+    batch_id: str | None = None,
+    cutoff_ts: str | None = None,
+    now: datetime | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Import active historical directives into the register with 100% coverage and atomic tx safety."""
+    ts = iso(now or now_utc())
+    if dry_run or not events_path(control).is_file():
+        if events_path(control).is_file():
+            state, warnings = load_state(control)
+        else:
+            state, warnings = (
+                {"requirements": {}, "lanes": {}, "intakes": {}, "reviews": [], "contradictions": []},
+                [],
+            )
+        _, report = _plan_migration(
+            control, state, mapping_source, batch_id=batch_id, cutoff_ts=cutoff_ts, ts=ts,
+        )
+        if dry_run:
+            report["dry_run"] = True
+            report["events_written"] = 0
+            return report, warnings
+
+    planned_report: dict[str, Any] = {}
+
+    def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
+        pending_events, report = _plan_migration(
+            control, state, mapping_source, batch_id=batch_id, cutoff_ts=cutoff_ts, ts=ts,
+        )
+        planned_report.update(report)
+        return pending_events
+
+    written, warnings = _locked_mutate(control, _op)
+    planned_report["dry_run"] = False
+    planned_report["events_written"] = len(written)
+    return planned_report, warnings
+
+
+def _load_proofs_bundle(proofs: Path | list[dict[str, Any]] | dict[str, Any] | None) -> list[dict[str, Any]]:
+    if proofs is None:
+        return []
+    if isinstance(proofs, list):
+        return [dict(item) for item in proofs]
+    if isinstance(proofs, dict):
+        if isinstance(proofs.get("proofs"), list):
+            return [dict(item) for item in proofs["proofs"]]
+        return [{"req_id": k, **v} for k, v in proofs.items() if isinstance(v, dict)]
+    if not proofs.is_file():
+        raise ValueError(f"proofs file {proofs} does not exist")
+    raw = proofs.read_text(encoding="utf-8")
+    if proofs.suffix.lower() == ".jsonl":
+        out = []
+        for lineno, line in enumerate(raw.splitlines(), start=1):
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            if not isinstance(item, dict):
+                raise TypeError(f"proofs line {lineno} must be a JSON object")
+            out.append(item)
+        return out
+    data = json.loads(raw)
+    return _load_proofs_bundle(data)
+
+
+def _looks_like_repo_path(raw: str) -> str | None:
+    candidate = _strip_runner_prefix(raw).split("::", 1)[0].split("#", 1)[0].strip()
+    if "/" in candidate and re.search(r"\.(?:py|mjs|js|ts|tsx|md|json|toml|sh)$", candidate):
+        return candidate
+    return None
+
+
+def _contradiction_event(
+    *,
+    req_id: str | None,
+    directive_id: str | None,
+    group: str | None,
+    kind: str,
+    summary_it: str,
+    ts: str,
+) -> dict[str, Any]:
+    ev: dict[str, Any] = {
+        "schema": SCHEMA,
+        "op": "contradiction",
+        "id": f"contra-{secrets.token_hex(4)}",
+        "kind": kind,
+        "summary_it": _plain_it_text(summary_it, fallback="Contraddizione rilevata nella verifica storica"),
+        "ts": ts,
+    }
+    if req_id:
+        ev["req_id"] = req_id
+    if directive_id:
+        ev["directive_id"] = directive_id
+    if group:
+        ev["group"] = _plain_it_text(group, fallback="generale", limit=60)
+    return ev
+
+
+def verify_history(
+    control: Path,
+    repo: Path | None = None,
+    *,
+    proofs: Path | list[dict[str, Any]] | dict[str, Any] | None = None,
+    apply: bool = False,
+    gh: Callable[[list[str]], Any] | None = None,
+    now: datetime | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Inspect unverified historical tasks against origin/master and promote only on passing mark_done proofs."""
+    repo_root = (repo or Path(__file__).resolve().parents[1]).resolve()
+    ref_proc = subprocess.run(
+        ["git", "rev-parse", "--verify", "origin/master"],
+        cwd=repo_root, capture_output=True, text=True, check=False,
+    )
+    if ref_proc.returncode != 0:
+        raise ValueError(f"origin/master ref is required in repository {repo_root}")
+
+    if events_path(control).is_file():
+        state, warnings = load_state(control)
+    else:
+        state, warnings = (
+            {"requirements": {}, "lanes": {}, "intakes": {}, "reviews": [], "contradictions": []},
+            [],
+        )
+
+    proof_records = _load_proofs_bundle(proofs)
+    alias_to_id: dict[str, str] = {}
+    for did, intake_rec in (state.get("intakes") or {}).items():
+        for ie in intake_rec.get("entries") or []:
+            rid = ie.get("req_id")
+            pt = ie.get("point")
+            if isinstance(rid, str):
+                if isinstance(pt, str):
+                    alias_to_id[f"{did}#{pt}"] = rid
+                    alias_to_id[f"{did}:{pt}"] = rid
+                if isinstance(ie.get("alias"), str) and ie["alias"]:
+                    alias_to_id[ie["alias"]] = rid
+
+    proof_by_req: dict[str, dict[str, Any]] = {}
+    extra_contradictions: list[dict[str, Any]] = []
+    ts = iso(now or now_utc())
+
+    for rec in proof_records:
+        raw_target = str(rec.get("req_id") or rec.get("id") or "").strip()
+        if not raw_target and rec.get("directive_id") and rec.get("point"):
+            raw_target = f"{rec['directive_id']}#{rec['point']}"
+        target_id = alias_to_id.get(raw_target, raw_target)
+        req_obj = state["requirements"].get(target_id)
+        if not target_id or not req_obj:
+            extra_contradictions.append(_contradiction_event(
+                req_id=None, directive_id=None, group=rec.get("group"),
+                kind="proof_unknown_target",
+                summary_it="Una prova fornita per la verifica storica indica una richiesta inesistente",
+                ts=ts,
+            ))
+            continue
+        if req_obj.get("kind") == "rule":
+            extra_contradictions.append(_contradiction_event(
+                req_id=target_id, directive_id=(req_obj.get("origins") or [None])[0],
+                group=req_obj.get("group"),
+                kind="proof_on_rule",
+                summary_it="Una prova di chiusura riguarda una regola attiva che non può essere chiusa",
+                ts=ts,
+            ))
+            continue
+        proof_by_req[target_id] = rec
+
+    status_rows = _read_status_rows(repo_root, ref="origin/master")
+    pending_done: list[dict[str, Any]] = []
+    pending_contradictions: list[dict[str, Any]] = list(extra_contradictions)
+    verified_ids: set[str] = set()
+
+    for req_id, req in state["requirements"].items():
+        if req.get("kind") != "task" or req.get("status") != "unverified":
+            continue
+        origin_did = (req.get("origins") or [None])[0]
+        group = req.get("group")
+
+        if req_id in proof_by_req:
+            prec = proof_by_req[req_id]
+            try:
+                raw_pr = prec.get("pr")
+                if raw_pr is not None and (isinstance(raw_pr, bool) or not isinstance(raw_pr, int)):
+                    raise ValueError("pr must be a positive integer")
+                proof_obj = _validate_done_proof(
+                    repo_root,
+                    req,
+                    pr=raw_pr,
+                    test_ref=prec.get("test") if "test" in prec else prec.get("test_ref"),
+                    guard=str(prec.get("guard") or ""),
+                    ui_evidence=prec.get("ui_evidence"),
+                    ai_evidence=prec.get("ai_evidence"),
+                    ui=bool(prec.get("ui")),
+                    gh=gh,
+                    ref="origin/master",
+                )
+                pending_done.append({"schema": SCHEMA, "op": "done", "id": req_id, "proof": proof_obj, "ts": ts})
+                verified_ids.add(req_id)
+                continue
+            except ValueError:
+                pending_contradictions.append(_contradiction_event(
+                    req_id=req_id,
+                    directive_id=origin_did,
+                    group=group,
+                    kind="proof_failed",
+                    summary_it="Una prova fornita per una richiesta storica non supera i controlli sul ramo principale",
+                    ts=ts,
+                ))
+                continue
+
+        claimed_done = req.get("claimed_done")
+        evidence_hint = req.get("evidence_hint")
+
+        if claimed_done:
+            pending_contradictions.append(_contradiction_event(
+                req_id=req_id,
+                directive_id=origin_did,
+                group=group,
+                kind="claimed_done_unproven",
+                summary_it="Una richiesta storica dichiarata completata non ha ancora prove valide sul ramo principale",
+                ts=ts,
+            ))
+
+        if isinstance(evidence_hint, dict):
+            hint_mismatch = False
+            if hint_test := (evidence_hint.get("test") or evidence_hint.get("test_ref")):
+                try:
+                    _verify_named_test_ref(repo_root, str(hint_test), ref="origin/master")
+                except ValueError:
+                    hint_mismatch = True
+            if hint_guard := evidence_hint.get("guard"):
+                try:
+                    _verify_guard_ref(repo_root, str(hint_guard), ref="origin/master")
+                except ValueError:
+                    hint_mismatch = True
+            if hint_path := evidence_hint.get("path"):
+                if _read_repo_text(repo_root, str(hint_path), ref="origin/master") is None:
+                    hint_mismatch = True
+            if hint_spec := evidence_hint.get("spec"):
+                row_status = status_rows.get(str(hint_spec), {}).get("status")
+                if row_status != "merged" and (claimed_done or evidence_hint.get("status") == "done"):
+                    hint_mismatch = True
+            if hint_pr := evidence_hint.get("pr"):
+                if gh is not None:
+                    try:
+                        pr_data = gh(["pr", "view", str(int(hint_pr)), "--json", "number,state,title,body,headRefName,headRefOid"])
+                        if not isinstance(pr_data, dict) or pr_data.get("state") != "MERGED":
+                            hint_mismatch = True
+                        else:
+                            _verify_pr_covers_requirement(repo_root, int(hint_pr), pr_data, req, ref="origin/master")
+                    except (ValueError, RuntimeError, TypeError, OSError):
+                        hint_mismatch = True
+            if hint_mismatch:
+                pending_contradictions.append(_contradiction_event(
+                    req_id=req_id,
+                    directive_id=origin_did,
+                    group=group,
+                    kind="evidence_hint_mismatch",
+                    summary_it="Un indizio di prova di una richiesta storica non corrisponde al codice sul ramo principale",
+                    ts=ts,
+                ))
+        elif isinstance(evidence_hint, str):
+            if rel := _looks_like_repo_path(evidence_hint):
+                if _read_repo_text(repo_root, rel, ref="origin/master") is None:
+                    pending_contradictions.append(_contradiction_event(
+                        req_id=req_id,
+                        directive_id=origin_did,
+                        group=group,
+                        kind="evidence_hint_missing_path",
+                        summary_it="Un file indicato come prova di una richiesta storica non esiste sul ramo principale",
+                        ts=ts,
+                    ))
+
+        if claimed_done and req.get("specs"):
+            if any(status_rows.get(sp, {}).get("status") != "merged" for sp in req["specs"]):
+                pending_contradictions.append(_contradiction_event(
+                    req_id=req_id,
+                    directive_id=origin_did,
+                    group=group,
+                    kind="claimed_done_spec_open",
+                    summary_it="Una richiesta dichiarata completata fa riferimento a una specifica non ancora chiusa",
+                    ts=ts,
+                ))
+
+    events_written = 0
+    if apply and events_path(control).is_file() and (pending_done or pending_contradictions):
+        def _op(live_state: dict[str, Any]) -> list[dict[str, Any]]:
+            to_append: list[dict[str, Any]] = []
+            for done_ev in pending_done:
+                live_req = live_state["requirements"].get(done_ev["id"])
+                if live_req and live_req.get("kind") == "task" and live_req.get("status") == "unverified":
+                    to_append.append(done_ev)
+            active_sigs = {
+                (c.get("req_id"), str(c.get("kind", "")), str(c.get("summary_it", "")))
+                for c in (live_state.get("contradictions") or [])
+                if not c.get("resolved")
+            }
+            for contra in pending_contradictions:
+                sig = (contra.get("req_id"), str(contra.get("kind", "")), str(contra.get("summary_it", "")))
+                if sig not in active_sigs:
+                    active_sigs.add(sig)
+                    to_append.append(contra)
+            return to_append
+
+        written, lock_warnings = _locked_mutate(control, _op)
+        warnings.extend(lock_warnings)
+        events_written = len(written)
+        post_state, post_warnings = load_state(control)
+        warnings.extend(post_warnings)
+    else:
+        post_state = copy.deepcopy(state)
+        for rid in verified_ids:
+            if rid in post_state["requirements"]:
+                post_state["requirements"][rid]["status"] = "done"
+        existing_sigs = {
+            (c.get("req_id"), str(c.get("kind", "")), str(c.get("summary_it", "")))
+            for c in (post_state.get("contradictions") or [])
+            if not c.get("resolved")
+        }
+        for contra in pending_contradictions:
+            sig = (contra.get("req_id"), str(contra.get("kind", "")), str(contra.get("summary_it", "")))
+            if sig not in existing_sigs:
+                existing_sigs.add(sig)
+                post_state.setdefault("contradictions", []).append({**contra, "resolved": False})
+        for item in post_state.get("contradictions") or []:
+            rid = item.get("req_id")
+            if rid and post_state["requirements"].get(rid, {}).get("status") in ("done", "superseded"):
+                item["resolved"] = True
+
+    summary = migration_summary_it(post_state)
+    still_unverified = sum(
+        1 for r in post_state["requirements"].values()
+        if r.get("kind") == "task" and r.get("status") == "unverified"
+    )
+    report = {
+        "apply": apply,
+        "verified_count": len(verified_ids),
+        "still_unverified_count": still_unverified,
+        "contradiction_count": len(summary["contradictions_it"]),
+        "events_written": events_written,
+        "totals": summary["totals"],
+        "groups": summary["groups"],
+        "contradictions_it": summary["contradictions_it"],
+        "summary_lines_it": summary["summary_lines_it"],
+    }
+    return report, warnings
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--control", type=Path, help="override control directory (default: JARVIS_CONTROL_DIR)")
@@ -1601,6 +3140,21 @@ def main(argv: list[str] | None = None) -> int:
     p_int.add_argument("intake_file", type=Path)
     p_int.add_argument("--points", action="append", default=[], help="declared directive points (comma-separated or repeatable)")
     p_int.add_argument("--json", action="store_true")
+    p_review = sub.add_parser("review-intake", help="record a non-blocking second review")
+    p_review.add_argument("directive_id")
+    p_review.add_argument("review_file", type=Path)
+    p_review.add_argument("--json", action="store_true")
+    p_verify = sub.add_parser("verify-guards", help="check guards of done tasks")
+    p_verify.add_argument("--repo", type=Path, dest="command_repo")
+    p_verify.add_argument("--apply", action="store_true")
+    p_verify.add_argument("--json", action="store_true")
+    p_trace = sub.add_parser("trace-check", help="find merged work without a register citation")
+    p_trace.add_argument("--repo", type=Path, dest="command_repo")
+    p_trace.add_argument("--since")
+    p_trace.add_argument("--json", action="store_true")
+    p_stale = sub.add_parser("stale", help="propose action for untouched tasks")
+    p_stale.add_argument("--days", type=int, default=28)
+    p_stale.add_argument("--json", action="store_true")
 
     p_next = sub.add_parser("next", help="show next open or unverified tasks in lane order")
     p_next.add_argument("--lane")
@@ -1648,9 +3202,22 @@ def main(argv: list[str] | None = None) -> int:
     p_rules = sub.add_parser("rules", help="list live rules")
     p_rules.add_argument("--json", action="store_true")
 
+    p_mig = sub.add_parser("migrate-history", help="import historical ledger directives into the register")
+    p_mig.add_argument("mapping_source", type=Path)
+    p_mig.add_argument("--dry-run", action="store_true")
+    p_mig.add_argument("--batch-id")
+    p_mig.add_argument("--cutoff-ts")
+    p_mig.add_argument("--json", action="store_true")
+
+    p_vh = sub.add_parser("verify-history", help="verify unverified historical tasks against origin/master")
+    p_vh.add_argument("--repo", type=Path, dest="command_repo")
+    p_vh.add_argument("--proofs", type=Path)
+    p_vh.add_argument("--apply", action="store_true")
+    p_vh.add_argument("--json", action="store_true")
+
     args = parser.parse_args(argv)
     control = args.control or default_control_dir()
-    repo = args.repo or Path(__file__).resolve().parents[1]
+    repo = getattr(args, "command_repo", None) or args.repo or Path(__file__).resolve().parents[1]
     warnings: list[str] = []
 
     try:
@@ -1673,6 +3240,22 @@ def main(argv: list[str] | None = None) -> int:
             pts = _split_csv_flags(args.points) or None
             evs, warnings = intake_directive(control, args.directive_id, raw, declared_points=pts)
             print(json.dumps(evs, indent=1, ensure_ascii=False) if args.json else f"recorded {len(evs)} events")
+
+        elif args.action == "review-intake":
+            evs, warnings = review_intake(control, args.directive_id, json.loads(args.review_file.read_text(encoding="utf-8")))
+            print(json.dumps(evs, indent=1, ensure_ascii=False) if args.json else f"recorded {len(evs)} events")
+
+        elif args.action == "verify-guards":
+            items = verify_guards(control, repo, apply=args.apply)
+            print(json.dumps(items, ensure_ascii=False) if args.json else "\n".join(item["id"] for item in items))
+
+        elif args.action == "trace-check":
+            items = trace_check(control, repo, since=args.since)
+            print(json.dumps(items, ensure_ascii=False) if args.json else "\n".join(item["summary"] for item in items))
+
+        elif args.action == "stale":
+            items = stale_tasks(control, repo, days=args.days)
+            print(json.dumps(items, ensure_ascii=False) if args.json else "\n".join(item["proposal"] for item in items))
 
         elif args.action == "next":
             state, warnings = load_state(control)
@@ -1763,6 +3346,33 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 for req in items:
                     print(format_req_line(req))
+
+        elif args.action == "migrate-history":
+            report, warnings = migrate_history(
+                control,
+                args.mapping_source,
+                dry_run=args.dry_run,
+                batch_id=args.batch_id,
+                cutoff_ts=args.cutoff_ts,
+            )
+            if args.json:
+                print(json.dumps(report, indent=1, ensure_ascii=False))
+            else:
+                for line in report["summary_lines_it"]:
+                    print(line)
+
+        elif args.action == "verify-history":
+            report, warnings = verify_history(
+                control,
+                repo,
+                proofs=args.proofs,
+                apply=args.apply,
+            )
+            if args.json:
+                print(json.dumps(report, indent=1, ensure_ascii=False))
+            else:
+                for line in report["summary_lines_it"]:
+                    print(line)
 
     except (ValueError, TypeError, json.JSONDecodeError, OSError) as exc:
         print(f"commitments: {exc}", file=sys.stderr)

@@ -6,3 +6,8 @@ owner = "maintainer"
 [backend_only]
 "GET /memory/jarvis/capabilities" = "pending maintainer decision (480)"
 "GET /workspaces/{workspace_id}/literature/sources/{source_id}/content" = "reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal"
+
+[audit]
+public_case = "n/a"
+alpha_target = "meets"
+note = "Proposal/promotion lifecycle for engineering and literature records and knowledge actions."

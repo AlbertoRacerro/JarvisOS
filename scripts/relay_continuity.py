@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import re
 import signal
 import sys
@@ -596,6 +597,7 @@ def command_watch(args: argparse.Namespace) -> int:
                                      digest_every=timedelta(hours=args.digest_hours),
                                      merges=lambda since: observe.done_lines(repo, since),
                                      doing=lambda t=now: observe.doing_lines(repo, t),
+                                     control_dir=Path(os.environ.get("JARVIS_CONTROL_DIR", str(root.parent))), repo=repo,
                                      failures=int(state["notify"].get("failures") or 0),
                                      question_send=send_question if bot or webhook else None)
                 if bot:

@@ -7,3 +7,8 @@ owner = "maintainer"
 "GET /workspaces/{workspace_id}/process/drafts/{draft_id}/dynamic/runs/{job_id}/balance-closure" = "pending maintainer decision (480)"
 "GET /workspaces/{workspace_id}/process/drafts/{draft_id}/runs/{run_id}/balance-closure" = "pending maintainer decision (480)"
 "pbr_adapter.py" = "pending maintainer decision (480)"
+
+[audit]
+public_case = "partial"
+alpha_target = "partial"
+note = "C1-C9 generic unit reproduction and upstream solver integration still in progress; pbr_adapter.py is orphan."

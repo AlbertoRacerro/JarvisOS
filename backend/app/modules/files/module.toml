@@ -1,3 +1,8 @@
 purpose = "Artifact records and a small artifact registry."
 status = "live"
 owner = "maintainer"
+
+[audit]
+public_case = "n/a"
+alpha_target = "meets"
+note = "Artifact records and artifact registry."

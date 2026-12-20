@@ -30,7 +30,10 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "docs" / "MODULES.md"
+ALPHA_GAPS_PATH = ROOT / "docs" / "alpha_capability_gaps.toml"
 STATUSES = ("live", "in-development", "backlog-candidate")
+PUBLIC_CASE_VALUES = ("validated", "partial", "unvalidated", "n/a")
+ALPHA_TARGET_VALUES = ("meets", "partial", "built_badly", "missing", "n/a")
 REQUIRED = ("purpose", "status", "entrypoints", "owner")
 # Backend modules get their routes and AI tools from the code (Spec 480), not from a hand-written entrypoints list.
 GENERATED_ENTRYPOINTS = "backend/app/modules/"
@@ -73,7 +76,64 @@ def load_manifest(path: Path, root: Path = ROOT) -> dict:
         raise ValueError(f"{rel}/module.toml: entrypoints must be a list of strings")
     if not str(data["purpose"]).strip():
         raise ValueError(f"{rel}/module.toml: purpose is empty")
+    if generated:
+        audit = data.get("audit")
+        if not isinstance(audit, dict):
+            raise ValueError(f"{rel}/module.toml: missing [audit] table")
+        public_case = audit.get("public_case")
+        alpha_target = audit.get("alpha_target")
+        note = audit.get("note", "")
+        if public_case not in PUBLIC_CASE_VALUES:
+            raise ValueError(
+                f"{rel}/module.toml: audit.public_case must be one of {', '.join(PUBLIC_CASE_VALUES)}"
+            )
+        if alpha_target not in ALPHA_TARGET_VALUES:
+            raise ValueError(
+                f"{rel}/module.toml: audit.alpha_target must be one of {', '.join(ALPHA_TARGET_VALUES)}"
+            )
+        if not isinstance(note, str):
+            raise ValueError(f"{rel}/module.toml: audit.note must be a string")
+        if (public_case in {"partial", "unvalidated"} or alpha_target not in {"meets", "n/a"}) and not note.strip():
+            raise ValueError(
+                f"{rel}/module.toml: audit.note is required when public_case={public_case!r} "
+                f"or alpha_target={alpha_target!r}"
+            )
     return {**data, "path": rel}
+
+
+def load_alpha_gaps(root: Path = ROOT) -> list[dict[str, str]]:
+    """Load and validate docs/alpha_capability_gaps.toml (required in the real repo)."""
+    path = root / "docs" / "alpha_capability_gaps.toml"
+    if not path.is_file():
+        if root.resolve() == ROOT.resolve():
+            raise ValueError("missing docs/alpha_capability_gaps.toml")
+        return []
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    raw_gaps = data.get("gap")
+    if not isinstance(raw_gaps, list):
+        raise ValueError("docs/alpha_capability_gaps.toml: 'gap' must be a list of [[gap]] tables")
+    seen_ids: set[str] = set()
+    gaps: list[dict[str, str]] = []
+    for index, item in enumerate(raw_gaps):
+        if not isinstance(item, dict):
+            raise ValueError(f"docs/alpha_capability_gaps.toml: gap[{index}] must be a table")
+        for key in ("id", "area", "summary"):
+            val = item.get(key)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"docs/alpha_capability_gaps.toml: gap[{index}].{key} must be a non-empty string")
+        if item.get("status") != "missing":
+            raise ValueError(f"docs/alpha_capability_gaps.toml: gap[{index}].status must be 'missing'")
+        gap_id = item["id"].strip()
+        if gap_id in seen_ids:
+            raise ValueError(f"docs/alpha_capability_gaps.toml: duplicate gap id {gap_id!r}")
+        seen_ids.add(gap_id)
+        gaps.append({
+            "id": gap_id,
+            "area": item["area"].strip(),
+            "summary": item["summary"].strip(),
+            "status": "missing",
+        })
+    return gaps
 
 
 def count_lines(directory: Path, nested: set[Path]) -> int:
@@ -136,6 +196,8 @@ class CapabilityMap:
     ai_tools: dict[str, list[str]]  # capability id -> every file it reaches
     files: dict[str, dict[str, Any]]
     ai_branches: dict[str, list[str]]  # capability id -> files its dispatcher branch imports directly
+    tested_files: dict[str, list[str]] | None = None  # backend module path -> sorted test files
+    e2e_walks: dict[str, list[str]] | None = None  # backend module path -> sorted e2e/*.mjs walks
 
 
 def _template_end(text: str, start: int) -> int:
@@ -521,6 +583,152 @@ def _app_routes(root: Path) -> list[Route]:
     return sorted(routes, key=lambda r: (r.path, r.method))
 
 
+def _unique_route_prefixes(
+    route_map: dict[tuple[str, str], dict[str, Any]], owners: list[str]
+) -> dict[tuple[str, ...], str]:
+    """Route segment prefixes that unambiguously belong to a single backend module."""
+    prefix_owners: dict[tuple[str, ...], set[str]] = {}
+    for item in route_map.values():
+        owner = _owner(item["file"], owners)
+        if not owner:
+            continue
+        segs = tuple(HOLE if seg.startswith("{") else seg for seg in _segments(item["path"]))
+        for length in range(1, len(segs) + 1):
+            prefix_owners.setdefault(segs[:length], set()).add(owner)
+    return {prefix: next(iter(p_owners)) for prefix, p_owners in prefix_owners.items() if len(p_owners) == 1}
+
+
+def _prefix_matches(literal_segments: list[str], prefix_segments: tuple[str, ...]) -> bool:
+    if len(literal_segments) < len(prefix_segments):
+        return False
+    return all(
+        (p == HOLE or a == p)
+        for a, p in zip(literal_segments[:len(prefix_segments)], prefix_segments, strict=True)
+    )
+
+
+def _detect_tested_files(
+    root: Path,
+    owners: list[str],
+    route_map: dict[tuple[str, str], dict[str, Any]],
+    unique_prefixes: dict[tuple[str, ...], str],
+) -> dict[str, list[str]]:
+    """Count backend/tests/**/*.py files directly referencing each backend module via AST imports or strings."""
+    tested: dict[str, set[str]] = {owner: set() for owner in owners}
+    tests_dir = root / "backend" / "tests"
+    if not tests_dir.is_dir() or not owners:
+        return {owner: [] for owner in owners}
+
+    mod_patterns = {
+        owner: (
+            f"app.modules.{owner.removeprefix(GENERATED_ENTRYPOINTS).replace('/', '.')}",
+            re.compile(
+                rf"\bapp\.modules\.{re.escape(owner.removeprefix(GENERATED_ENTRYPOINTS).replace('/', '.'))}(?:\b|\.)"
+            ),
+        )
+        for owner in owners
+    }
+    routes_by_owner: dict[str, list[str]] = {owner: [] for owner in owners}
+    for item in route_map.values():
+        owner = _owner(item["file"], owners)
+        if owner:
+            routes_by_owner[owner].append(item["path"])
+
+    for path in sorted(tests_dir.rglob("*.py")):
+        if any(_is_skipped(Path(part)) for part in path.relative_to(tests_dir).parts[:-1]):
+            continue
+        rel = path.relative_to(root).as_posix()
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"), filename=str(path))
+        except SyntaxError:
+            continue
+        imported: set[str] = set()
+        strings: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                base = node.module or ""
+                if base:
+                    imported.add(base)
+                    imported.update(f"{base}.{alias.name}" for alias in node.names)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                strings.append(node.value)
+            elif isinstance(node, ast.JoinedStr):
+                parts = [
+                    v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else HOLE
+                    for v in node.values
+                ]
+                strings.append("".join(parts))
+
+        path_segs = [_segments(s) for s in strings if s.startswith("/")]
+        for owner in owners:
+            mod_name, mod_re = mod_patterns[owner]
+            if any(imp == mod_name or imp.startswith(mod_name + ".") for imp in imported):
+                tested[owner].add(rel)
+                continue
+            if any(mod_re.search(s) for s in strings):
+                tested[owner].add(rel)
+                continue
+            owner_routes = routes_by_owner[owner]
+            matched = False
+            for segs in path_segs:
+                if not segs:
+                    continue
+                if any(_path_matches(segs, r_path, tail=False) for r_path in owner_routes):
+                    matched = True
+                    break
+                if any(p_owner == owner and _prefix_matches(segs, prefix)
+                       for prefix, p_owner in unique_prefixes.items()):
+                    matched = True
+                    break
+            if matched:
+                tested[owner].add(rel)
+    return {owner: sorted(files) for owner, files in tested.items()}
+
+
+def _detect_e2e_walks(
+    root: Path,
+    owners: list[str],
+    route_map: dict[tuple[str, str], dict[str, Any]],
+    unique_prefixes: dict[tuple[str, ...], str],
+    e2e_literals: list[tuple[str, list[str], bool]],
+) -> dict[str, list[str]]:
+    """Count e2e/*.mjs walks exercising each backend module via route literals, route prefixes, or module refs."""
+    walks: dict[str, set[str]] = {owner: set() for owner in owners}
+    e2e_dir = root / "e2e"
+    if not e2e_dir.is_dir() or not owners:
+        return {owner: [] for owner in owners}
+
+    for rel, segs, ok in e2e_literals:
+        if not rel.endswith(".mjs"):
+            continue
+        for route in route_map.values():
+            owner = _owner(route["file"], owners)
+            if owner and _path_matches(segs, route["path"], tail=not ok):
+                walks[owner].add(rel)
+        if ok and segs:
+            for prefix, p_owner in unique_prefixes.items():
+                if _prefix_matches(segs, prefix):
+                    walks[p_owner].add(rel)
+
+    mod_patterns = {
+        owner: re.compile(
+            rf"\bapp\.modules\.{re.escape(owner.removeprefix(GENERATED_ENTRYPOINTS).replace('/', '.'))}(?:\b|\.)"
+        )
+        for owner in owners
+    }
+    for path in sorted(e2e_dir.rglob("*.mjs")):
+        if any(_is_skipped(Path(part)) for part in path.relative_to(e2e_dir).parts[:-1]):
+            continue
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for owner, pattern in mod_patterns.items():
+            if pattern.search(text):
+                walks[owner].add(rel)
+    return {owner: sorted(files) for owner, files in walks.items()}
+
+
 def build_map(root: Path = ROOT, routes: list[Route] | None = None) -> CapabilityMap:
     graph = ImportGraph(root)
     routes = _app_routes(root) if routes is None else routes
@@ -587,7 +795,22 @@ def build_map(root: Path = ROOT, routes: list[Route] | None = None) -> Capabilit
     ai_tools = {cap: sorted(graph.rel(p) for p in _bfs(graph, {p: cap for p in found}))
                 for cap, found in sorted(branches.items())}
     ai_branches = {cap: sorted(graph.rel(p) for p in found) for cap, found in sorted(branches.items())}
-    return CapabilityMap(route_map, ai_tools, dict(sorted(files.items())), ai_branches)
+    owners = sorted(
+        p.parent.relative_to(root).as_posix()
+        for p in find_manifests(root)
+        if p.parent.relative_to(root).as_posix().startswith(GENERATED_ENTRYPOINTS)
+    )
+    unique_prefixes = _unique_route_prefixes(route_map, owners)
+    tested_files = _detect_tested_files(root, owners, route_map, unique_prefixes)
+    e2e_walks = _detect_e2e_walks(root, owners, route_map, unique_prefixes, others[0][1])
+    return CapabilityMap(
+        route_map,
+        ai_tools,
+        dict(sorted(files.items())),
+        ai_branches,
+        tested_files=tested_files,
+        e2e_walks=e2e_walks,
+    )
 
 
 def _owner(rel: str, owners: list[str]) -> str | None:
@@ -633,11 +856,77 @@ def _route_label(item: dict[str, Any]) -> str:
     return f"{item['method']} {item['path']}"
 
 
+def _count_label(count: int) -> str:
+    return f"yes ({count})" if count >= 1 else "no (0)"
+
+
+def _compute_audit(
+    map_: CapabilityMap,
+    backend: list[dict],
+    gaps: list[dict[str, str]],
+) -> dict[str, Any]:
+    """Compute per-module audit metrics and the four-bucket classification."""
+    owners = [entry["path"] for entry in backend]
+    modules_audit: dict[str, dict[str, Any]] = {}
+    built_badly: list[str] = []
+    built_but_not_wired: list[str] = []
+    missing: list[str] = [f"gap:{gap['id']}" for gap in gaps]
+    fine: list[str] = []
+
+    for entry in backend:
+        path = entry["path"]
+        audit = entry["audit"]
+        tested_count = len((map_.tested_files or {}).get(path, []))
+        e2e_count = len((map_.e2e_walks or {}).get(path, []))
+        routes = [r for r in map_.routes.values() if _owner(r["file"], owners) == path]
+        non_ui_routes = sum(1 for r in routes if r["state"] not in {"ui", "ui-probable"})
+        files = [f for rel, f in map_.files.items() if _owner(rel, owners) == path]
+        backend_only_files = sum(1 for f in files if f["state"] == "backend-only")
+        orphan_files = sum(1 for f in files if f["state"] == "orphan")
+
+        modules_audit[path] = {
+            "tested_files": tested_count,
+            "e2e_walks": e2e_count,
+            "public_case": audit["public_case"],
+            "alpha_target": audit["alpha_target"],
+            "note": audit.get("note", ""),
+            "non_ui_routes": non_ui_routes,
+            "backend_only_files": backend_only_files,
+            "orphan_files": orphan_files,
+        }
+
+        if audit["alpha_target"] == "built_badly" or audit["public_case"] in {"partial", "unvalidated"}:
+            built_badly.append(path)
+        if (non_ui_routes + backend_only_files + orphan_files) > 0:
+            built_but_not_wired.append(path)
+        if audit["alpha_target"] in {"missing", "partial"}:
+            missing.append(path)
+        if (
+            orphan_files == 0
+            and tested_count >= 1
+            and audit["alpha_target"] == "meets"
+            and audit["public_case"] in {"validated", "n/a"}
+        ):
+            fine.append(path)
+
+    return {
+        "modules": modules_audit,
+        "gaps": gaps,
+        "buckets": {
+            "built_badly": built_badly,
+            "built_but_not_wired": built_but_not_wired,
+            "missing": missing,
+            "fine": fine,
+        },
+    }
+
+
 def render(root: Path = ROOT, map_: CapabilityMap | None = None) -> str:
     missing = missing_manifests(root)
     if missing:
         raise ValueError("directories without a module.toml: " + ", ".join(missing))
     manifests = [load_manifest(path, root) for path in find_manifests(root)]
+    gaps = load_alpha_gaps(root)
     map_ = build_map(root) if map_ is None else map_
     problems = _declaration_problems(map_, manifests)
     if problems:
@@ -646,6 +935,7 @@ def render(root: Path = ROOT, map_: CapabilityMap | None = None) -> str:
     backend = sorted((e for e in manifests if e["path"].startswith(GENERATED_ENTRYPOINTS)), key=lambda e: e["path"])
     others = sorted((e for e in manifests if not e["path"].startswith(GENERATED_ENTRYPOINTS)), key=lambda e: e["path"])
     owners = [entry["path"] for entry in backend]
+    audit_data = _compute_audit(map_, backend, gaps)
 
     def loc(entry: dict) -> str:
         nested = {d for d in directories if d != root / entry["path"]}
@@ -673,8 +963,8 @@ def render(root: Path = ROOT, map_: CapabilityMap | None = None) -> str:
         "by design: importing a file counts even when the imported function is never called, and a route matches by path",
         "whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python scripts/gen_modules.py --json` prints every route, tool and file with its chain.",
         "",
-        "| Path | Status | Purpose | Routes (UI / all) | AI capabilities | Files wired / backend-only / orphan | LOC |",
-        "| --- | --- | --- | ---: | --- | ---: | ---: |",
+        "| Path | Status | Purpose | Routes (UI / all) | AI capabilities | Files wired / backend-only / orphan | Tested | E2E flow | Public case | Alpha target | LOC |",
+        "| --- | --- | --- | ---: | --- | ---: | --- | --- | --- | --- | ---: |",
     ]
     for entry in backend:
         path = entry["path"]
@@ -688,8 +978,13 @@ def render(root: Path = ROOT, map_: CapabilityMap | None = None) -> str:
         tool_cell = ", ".join(f"`{cap.removeprefix('jarvis.')}`" for cap in direct) or "—"
         if indirect:
             tool_cell += f" (+{indirect} through imports)"
-        lines.append(f"| `{path}` | {entry['status']} | {_cell(entry['purpose'])} | {ui} / {len(routes)} | {tool_cell} "
-                     f"| {' / '.join(map(str, counts))} | {loc(entry)} |")
+        mod_audit = audit_data["modules"][path]
+        lines.append(
+            f"| `{path}` | {entry['status']} | {_cell(entry['purpose'])} | {ui} / {len(routes)} | {tool_cell} "
+            f"| {' / '.join(map(str, counts))} | {_count_label(mod_audit['tested_files'])} "
+            f"| {_count_label(mod_audit['e2e_walks'])} | {mod_audit['public_case']} "
+            f"| {mod_audit['alpha_target']} | {loc(entry)} |"
+        )
     lines += ["", "### Not wired: backend-only and orphan items", "",
               "Each item is declared in its module's `[backend_only]` table; the reason is the declaration's.",
               "", "| Item | State | Reason | Reached from |", "| --- | --- | --- | --- |"]
@@ -706,6 +1001,53 @@ def render(root: Path = ROOT, map_: CapabilityMap | None = None) -> str:
             chain = " → ".join(f"`{step}`" for step in item["chain"]) or "—"
             rows.append((f"`{rel}`", item["state"], declared[owner].get(rel[len(owner) + 1:], ""), chain))
     lines += [f"| {item} | {state} | {_cell(reason)} | {_cell(reached)} |" for item, state, reason, reached in rows]
+
+    buckets = audit_data["buckets"]
+    modules_audit = audit_data["modules"]
+    lines += ["", "## Capability audit report", "", "### Built badly", ""]
+    if buckets["built_badly"]:
+        for path in buckets["built_badly"]:
+            m = modules_audit[path]
+            note = f": {_cell(m['note'])}" if m["note"] else ""
+            lines.append(f"- `{path}` (`alpha_target={m['alpha_target']}`, `public_case={m['public_case']}`){note}")
+    else:
+        lines.append("- None.")
+
+    lines += ["", "### Built but not wired", "",
+              "See `### Not wired: backend-only and orphan items` above for item-level details.", ""]
+    if buckets["built_but_not_wired"]:
+        for path in buckets["built_but_not_wired"]:
+            m = modules_audit[path]
+            lines.append(
+                f"- `{path}`: {m['non_ui_routes']} non-UI route(s), "
+                f"{m['backend_only_files']} backend-only file(s), {m['orphan_files']} orphan file(s)"
+            )
+    else:
+        lines.append("- None.")
+
+    lines += ["", "### Missing", ""]
+    if buckets["missing"]:
+        for gap in gaps:
+            lines.append(f"- `gap:{gap['id']}` (`{gap['area']}`): {_cell(gap['summary'])}")
+        for path in buckets["missing"]:
+            if not path.startswith("gap:"):
+                m = modules_audit[path]
+                note = f": {_cell(m['note'])}" if m["note"] else ""
+                lines.append(f"- `{path}` (`alpha_target={m['alpha_target']}`){note}")
+    else:
+        lines.append("- None.")
+
+    lines += ["", "### Fine", ""]
+    if buckets["fine"]:
+        for path in buckets["fine"]:
+            m = modules_audit[path]
+            lines.append(
+                f"- `{path}` (`tested={_count_label(m['tested_files'])}`, `e2e={_count_label(m['e2e_walks'])}`, "
+                f"`public_case={m['public_case']}`, `alpha_target={m['alpha_target']}`)"
+            )
+    else:
+        lines.append("- None.")
+
     lines += [
         "",
         "## Other areas",
@@ -721,17 +1063,22 @@ def render(root: Path = ROOT, map_: CapabilityMap | None = None) -> str:
     return "\n".join(lines)
 
 
-def map_json(map_: CapabilityMap) -> str:
+def map_json(map_: CapabilityMap, root: Path = ROOT) -> str:
+    manifests = [load_manifest(path, root) for path in find_manifests(root)]
+    backend = sorted((e for e in manifests if e["path"].startswith(GENERATED_ENTRYPOINTS)), key=lambda e: e["path"])
+    gaps = load_alpha_gaps(root)
+    audit_data = _compute_audit(map_, backend, gaps)
     return json.dumps({"routes": sorted(map_.routes.values(), key=lambda r: (r["path"], r["method"])),
                        "ai_tools": {cap: {"branch_imports": map_.ai_branches[cap], "reaches": reached}
                                     for cap, reached in map_.ai_tools.items()},
-                       "files": map_.files}, indent=2, sort_keys=True)
+                       "files": map_.files,
+                       "audit": audit_data}, indent=2, sort_keys=True)
 
 
 def main(argv: list[str]) -> int:
     try:
         if "--json" in argv:
-            print(map_json(build_map()))
+            print(map_json(build_map(), ROOT))
             return 0
         text = render()
     except ValueError as exc:
