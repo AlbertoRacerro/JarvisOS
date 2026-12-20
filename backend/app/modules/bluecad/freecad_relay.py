@@ -692,7 +692,9 @@ def _has_host_path(value: str) -> bool:
     """Return True if value looks like an absolute, home-relative, URI, or Windows filesystem path."""
     if "\\" in value or "://" in value:
         return True
-    if re.search(r"(?:^|[\s=\"'(\[,])(?:/|~/|[A-Za-z]:/)[^\s/]", value):
+    if re.search(r"(?<![A-Za-z0-9_])(?:[A-Za-z]:/|~/)", value):
+        return True
+    if re.search(r"(?:^|[\s=\"'(\[,])/[^\s/]", value):
         return True
     return bool(re.search(r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value))
 

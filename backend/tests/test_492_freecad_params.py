@@ -1294,6 +1294,20 @@ def test_spreadsheet_error_sanitizer_rejects_host_paths_in_expression_and_unit()
                     "unit": "/home/user/private",
                 },
                 {
+                    "alias": "leaked_win_expr",
+                    "cell": "B4",
+                    "expression": "=1+C:/secret",
+                    "value": 1.0,
+                    "unit": "mm",
+                },
+                {
+                    "alias": "leaked_win_unit",
+                    "cell": "B5",
+                    "expression": "10 m/s",
+                    "value": 10.0,
+                    "unit": "m*C:/secret",
+                },
+                {
                     "alias": "clean_ratio",
                     "cell": "B3",
                     "expression": "=length / 2",
@@ -1306,9 +1320,12 @@ def test_spreadsheet_error_sanitizer_rejects_host_paths_in_expression_and_unit()
     assert sanitized["mutation_outcome"] == "unknown"
     by_alias = {item["alias"]: item for item in sanitized["before_parameters"]}
     assert "leaked_expr" not in by_alias
+    assert "leaked_win_expr" not in by_alias
     assert by_alias["leaked_unit"]["unit"] is None
+    assert by_alias["leaked_win_unit"]["unit"] is None
     assert by_alias["clean_ratio"]["expression"] == "=length / 2"
     assert by_alias["clean_ratio"]["unit"] == "kg/m^3"
     serialized = json.dumps(sanitized)
     assert "/opt/private" not in serialized
     assert "/home/user" not in serialized
+    assert "C:/secret" not in serialized
