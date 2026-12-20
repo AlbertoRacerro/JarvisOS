@@ -1270,6 +1270,165 @@ def test_hermes_ordinary_turn_tools_grants_and_confirm_tier_apply(freecad_peer) 
     assert supervisor_module.HERMES_TOOL_ALLOWLIST is HERMES_TOOL_ALLOWLIST
 
 
+def test_hermes_tools_enforce_validation_staleness_rollback_and_no_host_leaks(freecad_peer) -> None:
+    fake_app, _, token = freecad_peer
+    initialize_storage()
+    workspace_id = list_workspaces()[0].id
+
+    worker = SimpleNamespace(live_grants={}, step_deadline_seconds=240, turn_cap=10)
+    brief = SurfaceBrief(
+        surface="bluecad",
+        route_id="design-bluecad",
+        workspace_id=workspace_id,
+        summary="BlueCad",
+        text="",
+        digest="sha256:" + "0" * 64,
+    )
+    _install_surface_grants(worker, workspace_id, "thread-492-contracts", SurfaceRef(route_id="design-bluecad"), brief)
+    read_grant = next(g for g in worker.live_grants.values() if g.capability_id == "jarvis.freecad_params_read")
+    act_grant = next(g for g in worker.live_grants.values() if g.capability_id == "jarvis.freecad_params_act")
+
+    session = AgentSessionRef(
+        jarvis_thread_id="thread-492-contracts",
+        hermes_session_id="hermes-492-contracts",
+        profile_id="default",
+        workspace_id=workspace_id,
+        generation=1,
+        upstream_revision=UPSTREAM_REVISION,
+    )
+    now = datetime.now(UTC)
+
+    def _call(call_id: str, cap_id: str, grant_id: str, args: dict[str, Any]) -> StructuredToolCall:
+        return StructuredToolCall(
+            call_id=call_id,
+            capability_id=cap_id,
+            grant_id=grant_id,
+            arguments=args,
+            correlation_id=f"corr-{call_id}",
+            requested_at=now,
+            deadline_at=now + timedelta(seconds=30),
+            session_ref=session,
+        )
+
+    sheets_res = dispatch_tool(
+        _call("s1", "jarvis.freecad_params_read", read_grant.grant_id, {"op": "list_spreadsheets", "document": "Demo"}),
+        live_grants=worker.live_grants,
+        interaction_id="int-492-contracts",
+    )
+    assert sheets_res.status == "succeeded"
+    assert sheets_res.result["spreadsheets"][0]["Name"] == "Params"
+
+    missing_doc_res = dispatch_tool(
+        _call("s1b", "jarvis.freecad_params_read", read_grant.grant_id, {"op": "list_spreadsheets", "document": "Missing"}),
+        live_grants=worker.live_grants,
+        interaction_id="int-492-contracts",
+    )
+    assert missing_doc_res.status == "refused"
+    assert missing_doc_res.error_code == "freecad_document_not_found"
+
+    # Shared validation refuses cross-doc refs and unit mismatches in preview
+    cross_doc_res = dispatch_tool(
+        _call(
+            "s2",
+            "jarvis.freecad_params_act",
+            act_grant.grant_id,
+            {
+                "op": "preview",
+                "document": "Demo",
+                "sheet": "Params",
+                "edits": [{"alias": "width", "expression": "=Other#Box.Length"}],
+            },
+        ),
+        live_grants=worker.live_grants,
+        interaction_id="int-492-contracts",
+    )
+    assert cross_doc_res.status == "refused"
+    assert cross_doc_res.error_code == "freecad_cross_document_refused"
+
+    unit_res = dispatch_tool(
+        _call(
+            "s3",
+            "jarvis.freecad_params_act",
+            act_grant.grant_id,
+            {
+                "op": "preview",
+                "document": "Demo",
+                "sheet": "Params",
+                "edits": [{"alias": "width", "expression": "5 kg"}],
+            },
+        ),
+        live_grants=worker.live_grants,
+        interaction_id="int-492-contracts",
+    )
+    assert unit_res.status == "refused"
+    assert unit_res.error_code == "freecad_property_unit_mismatch"
+
+    # Stale apply proposed through chat -> refused as stale on confirm
+    stale_proposal = dispatch_tool(
+        _call(
+            "s4",
+            "jarvis.freecad_params_act",
+            act_grant.grant_id,
+            {
+                "op": "apply",
+                "document": "Demo",
+                "sheet": "Params",
+                "edits": [{"alias": "width", "expected_expression": "999 m", "expression": "2 m"}],
+            },
+        ),
+        live_grants=worker.live_grants,
+        interaction_id="int-492-contracts",
+    )
+    assert stale_proposal.status == "succeeded"
+    stale_applied = wa_service.apply(workspace_id, stale_proposal.result["action_id"])
+    assert stale_applied.state == "stale"
+    assert stale_applied.reason_code == "FREECAD_STALE_PREVIEW"
+    assert fake_app.doc.sheet.getContents("B1") == "1 m"
+
+    # Recompute failure through chat -> verified rollback, source='chat' recorded, no host paths leaked
+    rb_proposal = dispatch_tool(
+        _call(
+            "s5",
+            "jarvis.freecad_params_act",
+            act_grant.grant_id,
+            {
+                "op": "apply",
+                "document": "Demo",
+                "sheet": "Params",
+                "edits": [{"alias": "width", "expected_expression": "1 m", "expression": "999 mm"}],
+            },
+        ),
+        live_grants=worker.live_grants,
+        interaction_id="int-492-contracts-rb",
+    )
+    assert rb_proposal.status == "succeeded"
+    fake_app.doc.recompute_should_break_body = True
+    rb_applied = wa_service.apply(workspace_id, rb_proposal.result["action_id"])
+    fake_app.doc.recompute_should_break_body = False
+    assert rb_applied.state == "refused"
+    assert rb_applied.reason_code == "FREECAD_RECOMPUTE_FAILED"
+    assert fake_app.doc.sheet.getContents("B1") == "1 m"
+
+    history_res = dispatch_tool(
+        _call("s6", "jarvis.freecad_params_read", read_grant.grant_id, {"op": "history"}),
+        live_grants=worker.live_grants,
+        interaction_id="int-492-contracts",
+    )
+    assert history_res.status == "succeeded"
+    hist = history_res.result["history"]
+    assert len(hist) == 2
+    assert hist[0]["source"] == "chat"
+    assert hist[0]["outcome"]["mutation_outcome"] == "rolled_back"
+    assert hist[0]["outcome"]["error_code"] == "FREECAD_RECOMPUTE_FAILED"
+    assert hist[0]["invalid_objects"] == [{"name": "Body", "type_id": "PartDesign::Body", "state": ["Invalid", "Error"]}]
+    assert hist[1]["source"] == "chat"
+    assert hist[1]["outcome"]["error_code"] == "FREECAD_STALE_PREVIEW"
+    dumped = json.dumps(hist)
+    assert token not in dumped
+    assert "/opt/fake-host" not in dumped
+    assert "secret-doc" not in dumped
+
+
 def test_spreadsheet_error_sanitizer_rejects_host_paths_in_expression_and_unit() -> None:
     """Host paths in before_parameters.expression or unit are rejected; legitimate ratio units/expressions survive."""
     from app.modules.bluecad.freecad_relay import sanitize_spreadsheet_error_details

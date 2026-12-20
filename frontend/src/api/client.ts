@@ -707,6 +707,121 @@ export type FreecadEditApply = FreecadEditPreview & {
   document_unchanged: boolean;
   message?: string;
 };
+export type FreecadSpreadsheet = {
+  Name: string;
+  Label: string;
+  TypeId: string;
+  alias_count: number;
+};
+export type FreecadSpreadsheetParam = {
+  alias: string;
+  cell: string;
+  expression: string;
+  value: string | number | boolean | null;
+  unit: string | null;
+  internal_value: number | null;
+  unit_signature: string | null;
+  recompute_error: string | null;
+};
+export type FreecadSpreadsheetParamsResponse = {
+  document: string;
+  sheet: string;
+  parameters: FreecadSpreadsheetParam[];
+  snapshot_digest: string;
+};
+export type FreecadSpreadsheetEditPreviewInput = {
+  alias: string;
+  expression: string;
+};
+export type FreecadSpreadsheetPreviewRequest = {
+  document: string;
+  sheet: string;
+  edits: FreecadSpreadsheetEditPreviewInput[];
+};
+export type FreecadSpreadsheetPreviewEdit = {
+  alias: string;
+  cell: string;
+  old_expression: string;
+  old_value: string | number | boolean | null;
+  unit: string | null;
+  unit_signature: string | null;
+  new_expression: string;
+};
+export type FreecadSpreadsheetPreviewResponse = {
+  document: string;
+  sheet: string;
+  snapshot_digest: string;
+  edits: FreecadSpreadsheetPreviewEdit[];
+};
+export type FreecadSpreadsheetEditApplyInput = {
+  alias: string;
+  expected_expression: string;
+  expression: string;
+};
+export type FreecadSpreadsheetApplyRequest = {
+  document: string;
+  sheet: string;
+  edits: FreecadSpreadsheetEditApplyInput[];
+  snapshot_digest?: string | null;
+};
+export type FreecadInvalidObject = {
+  name: string;
+  type_id: string;
+  state: string[];
+};
+export type FreecadFailedAlias = {
+  alias: string;
+  cell: string | null;
+  error_code: string;
+};
+export type FreecadSpreadsheetOutcome = {
+  success: boolean;
+  mutation_outcome: "applied" | "rolled_back" | "unchanged" | "unknown";
+  error_code?: string;
+  cause_error_code?: string;
+};
+export type FreecadSpreadsheetLoggedEdit = {
+  alias: string;
+  expected_expression: string;
+  expression: string;
+  before_expression: string;
+  before_value: string | number | boolean | null;
+  before_unit: string | null;
+  after_expression: string | null;
+  after_value: string | number | boolean | null;
+  after_unit: string | null;
+  cell?: string;
+  applied_expression?: string;
+  applied_value?: string | number | boolean | null;
+  unit?: string | null;
+};
+export type FreecadSpreadsheetApplyResponse = {
+  document: string;
+  sheet: string;
+  source: "user" | "chat";
+  snapshot_digest: string | null;
+  edits: FreecadSpreadsheetLoggedEdit[];
+  parameters: FreecadSpreadsheetParam[];
+  outcome: FreecadSpreadsheetOutcome;
+  document_unchanged: boolean;
+  invalid_objects: FreecadInvalidObject[];
+  failed_aliases: FreecadFailedAlias[];
+  message?: string;
+};
+export type FreecadSpreadsheetHistoryEntry = {
+  id: string;
+  created_at: string;
+  actor: string;
+  document: string;
+  sheet: string;
+  source: "user" | "chat";
+  snapshot_digest: string | null;
+  edits: FreecadSpreadsheetLoggedEdit[];
+  outcome: FreecadSpreadsheetOutcome;
+  document_unchanged: boolean;
+  invalid_objects: FreecadInvalidObject[];
+  failed_aliases: FreecadFailedAlias[];
+};
 
 async function freecadJson<T>(path: string, payload?: Record<string, unknown>): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, payload === undefined ? undefined : {
@@ -735,6 +850,47 @@ export function previewFreecadEdit(workspaceId: string, payload: Record<string, 
 }
 export function applyFreecadEdit(workspaceId: string, payload: Record<string, unknown>): Promise<FreecadEditApply> {
   return freecadJson<FreecadEditApply>(`/workspaces/${encodeURIComponent(workspaceId)}/bluecad/freecad/edit/apply`, payload);
+}
+export function listFreecadSpreadsheets(workspaceId: string, document: string): Promise<FreecadSpreadsheet[]> {
+  return freecadJson<FreecadSpreadsheet[]>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/bluecad/freecad/documents/${encodeURIComponent(document)}/spreadsheets`
+  );
+}
+export function getFreecadSpreadsheetParams(
+  workspaceId: string,
+  document: string,
+  sheet: string
+): Promise<FreecadSpreadsheetParamsResponse> {
+  return freecadJson<FreecadSpreadsheetParamsResponse>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/bluecad/freecad/documents/${encodeURIComponent(document)}/spreadsheets/${encodeURIComponent(sheet)}/parameters`
+  );
+}
+export function previewFreecadSpreadsheetParams(
+  workspaceId: string,
+  payload: FreecadSpreadsheetPreviewRequest
+): Promise<FreecadSpreadsheetPreviewResponse> {
+  return freecadJson<FreecadSpreadsheetPreviewResponse>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/bluecad/freecad/spreadsheets/preview`,
+    payload
+  );
+}
+export function applyFreecadSpreadsheetParams(
+  workspaceId: string,
+  payload: FreecadSpreadsheetApplyRequest
+): Promise<FreecadSpreadsheetApplyResponse> {
+  return freecadJson<FreecadSpreadsheetApplyResponse>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/bluecad/freecad/spreadsheets/apply`,
+    payload
+  );
+}
+export function listFreecadSpreadsheetHistory(
+  workspaceId: string,
+  limit?: number
+): Promise<FreecadSpreadsheetHistoryEntry[]> {
+  const path = `/workspaces/${encodeURIComponent(workspaceId)}/bluecad/freecad/spreadsheets/history`;
+  return freecadJson<FreecadSpreadsheetHistoryEntry[]>(
+    limit === undefined ? path : `${path}?limit=${encodeURIComponent(String(limit))}`
+  );
 }
 
 export function archiveBluecadCandidate(workspaceId: string, candidateId: string): Promise<BluecadCandidate> {

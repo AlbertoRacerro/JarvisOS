@@ -1,11 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
   applyFreecadEdit,
+  applyFreecadSpreadsheetParams,
+  getFreecadSpreadsheetParams,
   getFreecadStatus,
   listFreecadDocuments,
   listFreecadObjects,
+  listFreecadSpreadsheetHistory,
+  listFreecadSpreadsheets,
   previewFreecadEdit,
+  previewFreecadSpreadsheetParams,
   API_BASE_URL,
   uploadBluecadFreecadFile,
   listBluecadFreecadReferences,
@@ -15,6 +20,11 @@ import {
   type BluecadFreecadUpload,
   type FreecadEditPreview,
   type FreecadObject,
+  type FreecadSpreadsheet,
+  type FreecadSpreadsheetApplyResponse,
+  type FreecadSpreadsheetHistoryEntry,
+  type FreecadSpreadsheetParam,
+  type FreecadSpreadsheetPreviewResponse,
   type FreecadStatus
 } from "../../api/client";
 
@@ -40,6 +50,16 @@ const freecadReason: Record<string, string> = {
   FREECAD_STALE_PREVIEW: "Il valore è cambiato in FreeCAD. Ripeti l'anteprima.",
   FREECAD_ROLLBACK_FAILED: "FreeCAD non ha confermato il ripristino del valore precedente: controlla il documento.",
   FREECAD_BRIDGE_TIMEOUT: "FreeCAD non ha risposto in tempo.",
+  FREECAD_DOCUMENT_NOT_FOUND: "Documento FreeCAD non trovato.",
+  FREECAD_SHEET_NOT_FOUND: "Foglio Spreadsheet FreeCAD non trovato nel documento.",
+  FREECAD_ALIAS_NOT_FOUND: "Alias parametro non trovato nel foglio FreeCAD.",
+  FREECAD_INVALID_IDENTIFIER: "Nome FreeCAD non valido.",
+  FREECAD_INVALID_EDIT: "Richiesta di modifica parametro non valida.",
+  FREECAD_INVALID_EXPRESSION: "Espressione parametro non valida.",
+  FREECAD_CROSS_DOCUMENT_REFUSED: "I riferimenti tra documenti FreeCAD (# o <<...>>) non sono consentiti.",
+  FREECAD_PROPERTY_UNIT_MISMATCH: "Il nuovo valore deve mantenere la stessa unità di misura.",
+  FREECAD_CELL_EVAL_ERROR: "Errore nella valutazione della cella nel foglio FreeCAD.",
+  FREECAD_RECOMPUTE_FAILED: "Il ricalcolo del documento FreeCAD non è riuscito.",
 };
 
 function freecadError(error: Error): string {
@@ -62,10 +82,24 @@ function display(value: unknown): string {
   return JSON.stringify(value) ?? "";
 }
 
+function displayValueWithUnit(value: unknown, unit: string | null | undefined): string {
+  if (value === null || value === undefined) return "—";
+  const text = display(value);
+  return unit ? `${text} ${unit}` : text;
+}
+
 function parseValue(raw: string, old: unknown): unknown {
   if (typeof old === "boolean") return raw === "true";
   if (typeof old === "number") return Number(raw);
   return raw;
+}
+
+function draftMapFromParams(parameters: FreecadSpreadsheetParam[]): Record<string, string> {
+  const next: Record<string, string> = {};
+  for (const item of parameters) {
+    next[item.alias] = item.expression;
+  }
+  return next;
 }
 
 export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, onFreecadRefsChange }: Props) {
@@ -83,9 +117,52 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
   const [freecadUpload, setFreecadUpload] = useState<BluecadFreecadUpload | null>(null);
   const [freecadObjectName, setFreecadObjectName] = useState("");
 
+  const [spreadsheets, setSpreadsheets] = useState<FreecadSpreadsheet[]>([]);
+  const [sheetName, setSheetName] = useState("");
+  const [sheetParams, setSheetParams] = useState<FreecadSpreadsheetParam[]>([]);
+  const [snapshotDigest, setSnapshotDigest] = useState<string | null>(null);
+  const [draftExpressions, setDraftExpressions] = useState<Record<string, string>>({});
+  const [sheetPreview, setSheetPreview] = useState<FreecadSpreadsheetPreviewResponse | null>(null);
+  const [sheetResult, setSheetResult] = useState<FreecadSpreadsheetApplyResponse | null>(null);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [history, setHistory] = useState<FreecadSpreadsheetHistoryEntry[]>([]);
+
   const selectedObject = objects.find((item) => item.Name === objectName);
   const properties = useMemo(() => selectedObject ? propertiesOf(selectedObject) : [], [selectedObject]);
   const selectedProperty = properties.find((item) => item.name === propertyName);
+
+  const pendingEdits = useMemo(() => {
+    return sheetParams
+      .filter((param) => (draftExpressions[param.alias] ?? param.expression) !== param.expression)
+      .map((param) => ({
+        alias: param.alias,
+        expected_expression: param.expression,
+        expression: draftExpressions[param.alias] ?? param.expression
+      }));
+  }, [sheetParams, draftExpressions]);
+
+  const loadHistory = useCallback(() => {
+    if (!workspaceId) return Promise.resolve();
+    return listFreecadSpreadsheetHistory(workspaceId)
+      .then(setHistory)
+      .catch(() => undefined);
+  }, [workspaceId]);
+
+  const loadSheetParameters = useCallback((doc: string, sheet: string) => {
+    if (!workspaceId || !doc || !sheet) {
+      setSheetParams([]);
+      setSnapshotDigest(null);
+      setDraftExpressions({});
+      return Promise.resolve();
+    }
+    return getFreecadSpreadsheetParams(workspaceId, doc, sheet).then((next) => {
+      setSheetParams(next.parameters);
+      setSnapshotDigest(next.snapshot_digest);
+      setDraftExpressions(draftMapFromParams(next.parameters));
+      setSheetPreview(null);
+      setSheetError(null);
+    });
+  }, [workspaceId]);
 
   useEffect(() => {
     if (!selectedProperty) return;
@@ -97,6 +174,8 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
     if (!open || !workspaceId) return;
     setMessage(null);
     setStatus(null);
+    setSheetError(null);
+    void loadHistory();
     void getFreecadStatus(workspaceId).then((next) => {
       setStatus(next);
       if (next.connected) return listFreecadDocuments(workspaceId);
@@ -105,15 +184,42 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
       setDocuments(next);
       setDocument(next[0] ?? "");
     }).catch((error: Error) => setMessage(freecadError(error)));
-  }, [open, workspaceId]);
+  }, [open, workspaceId, loadHistory]);
 
   useEffect(() => {
-    if (!document) { setObjects([]); return; }
+    if (!document) {
+      setObjects([]);
+      setSpreadsheets([]);
+      setSheetName("");
+      setSheetParams([]);
+      setSnapshotDigest(null);
+      setDraftExpressions({});
+      setSheetPreview(null);
+      return;
+    }
     void listFreecadObjects(workspaceId, document).then((next) => {
       setObjects(next);
       setObjectName(next[0]?.Name ?? "");
     }).catch((error: Error) => setMessage(freecadError(error)));
+    void listFreecadSpreadsheets(workspaceId, document).then((next) => {
+      setSpreadsheets(next);
+      setSheetName(next[0]?.Name ?? "");
+      setSheetPreview(null);
+      setSheetResult(null);
+      setSheetError(null);
+    }).catch((error: Error) => setSheetError(freecadError(error)));
   }, [document, workspaceId]);
+
+  useEffect(() => {
+    if (!document || !sheetName) {
+      setSheetParams([]);
+      setSnapshotDigest(null);
+      setDraftExpressions({});
+      setSheetPreview(null);
+      return;
+    }
+    void loadSheetParameters(document, sheetName).catch((error: Error) => setSheetError(freecadError(error)));
+  }, [document, sheetName, loadSheetParameters]);
 
   useEffect(() => {
     setPropertyName(properties.find((item) => !item.readOnly)?.name ?? "");
@@ -142,6 +248,73 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
       setPreview(null);
       return listFreecadObjects(workspaceId, document).then(setObjects);
     }).catch((error: Error) => setMessage(freecadError(error))).finally(() => setBusy(false));
+  };
+
+  const onDraftChange = (alias: string, nextExpr: string) => {
+    setDraftExpressions((current) => ({ ...current, [alias]: nextExpr }));
+    setSheetPreview(null);
+    setSheetResult(null);
+    setSheetError(null);
+  };
+
+  const onPreviewParams = () => {
+    if (!document || !sheetName || pendingEdits.length === 0) return;
+    setBusy(true);
+    setSheetError(null);
+    setSheetResult(null);
+    void previewFreecadSpreadsheetParams(workspaceId, {
+      document,
+      sheet: sheetName,
+      edits: pendingEdits.map(({ alias, expression }) => ({ alias, expression }))
+    }).then((next) => {
+      setSheetPreview(next);
+      setSnapshotDigest(next.snapshot_digest);
+    }).catch((error: Error) => {
+      setSheetPreview(null);
+      setSheetError(freecadError(error));
+    }).finally(() => setBusy(false));
+  };
+
+  const onApplyParams = () => {
+    if (!document || !sheetName || !sheetPreview) return;
+    setBusy(true);
+    setSheetError(null);
+    const edits = sheetPreview.edits.map((item) => ({
+      alias: item.alias,
+      expected_expression: item.old_expression,
+      expression: item.new_expression
+    }));
+    void applyFreecadSpreadsheetParams(workspaceId, {
+      document,
+      sheet: sheetName,
+      edits,
+      snapshot_digest: sheetPreview.snapshot_digest ?? snapshotDigest
+    }).then(async (next) => {
+      setSheetResult(next);
+      setSheetPreview(null);
+      if (next.outcome.success) {
+        await loadSheetParameters(document, sheetName);
+      } else {
+        setDraftExpressions(draftMapFromParams(sheetParams));
+      }
+      await loadHistory();
+    }).catch(async (error: Error) => {
+      setSheetError(freecadError(error));
+      if (error.message === "FREECAD_STALE_PREVIEW") {
+        setSheetPreview(null);
+        await loadSheetParameters(document, sheetName).catch(() => undefined);
+      }
+      await loadHistory();
+    }).finally(() => setBusy(false));
+  };
+
+  const onRefreshParams = () => {
+    if (!document || !sheetName) return;
+    setBusy(true);
+    void loadSheetParameters(document, sheetName)
+      .then(() => loadHistory())
+      .catch((error: Error) => setSheetError(freecadError(error)))
+      .finally(() => setBusy(false));
   };
 
   const onChooseFile = (file: File | undefined) => {
@@ -183,9 +356,183 @@ export default function FreecadPanel({ workspaceId, candidateId, freecadRefs, on
       {status && !status.configured && <div role="status"><p>FreeCAD non configurato. {freecadReason[status.code ?? ""]}</p><ol><li>Installa l&apos;add-on MCP Bridge in FreeCAD.</li><li>Genera il token nell&apos;add-on e salvalo in ~/.config/jarvis/freecad_mcp_token con permessi 0600.</li><li>Attiva MCP On in FreeCAD.</li><li>Imposta JARVISOS_FREECAD_PYTHON_PATH e JARVISOS_FREECAD_PYTHON_SHA256 per python.exe.</li></ol></div>}
       {status && status.configured && !status.connected && <p role="status">{freecadReason[status.code ?? ""] ?? "Collegamento MCP FreeCAD non disponibile."}</p>}
       {status?.connected && <p role="status">FreeCAD connesso.</p>}
-      <p>In modalità Ask, FreeCAD chiede conferma per ogni script Jarvis: ping, list_documents, get_objects, get_object, edit_object.</p>
+      <p>In modalità Ask, FreeCAD chiede conferma per ogni script Jarvis: ping, list_documents, get_objects, get_object, edit_object, list_spreadsheets, get_spreadsheet_params, set_spreadsheet_params.</p>
       {message && <p className="error-banner" role="alert">{message}</p>}
       {status?.connected && <label>Documento<select value={document} onChange={(event) => setDocument(event.target.value)}>{documents.map((item) => <option key={item}>{item}</option>)}</select></label>}
+      {status?.connected && document && <section className="bluecad-freecad__spreadsheets" aria-labelledby="freecad-params-title">
+        <h3 id="freecad-params-title">Parametri nominati (Spreadsheet)</h3>
+        {sheetError && <p className="error-banner" role="alert">{sheetError}</p>}
+        {spreadsheets.length === 0 && !sheetError && <p>Nessun foglio Spreadsheet::Sheet nel documento selezionato.</p>}
+        {spreadsheets.length > 0 && <>
+          <label>Foglio parametri (Spreadsheet)
+            <select value={sheetName} onChange={(event) => setSheetName(event.target.value)}>
+              {spreadsheets.map((item) => (
+                <option key={item.Name} value={item.Name}>
+                  {item.Label || item.Name} ({item.alias_count})
+                </option>
+              ))}
+            </select>
+          </label>
+          {sheetParams.length === 0 && <p>Nessun parametro con alias nel foglio selezionato.</p>}
+          {sheetParams.length > 0 && <>
+            <table className="bluecad-table bluecad-freecad__params-table">
+              <thead>
+                <tr>
+                  <th>Alias</th>
+                  <th>Cella</th>
+                  <th>Espressione</th>
+                  <th>Valore calcolato</th>
+                  <th>Nuova espressione</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sheetParams.map((param) => (
+                  <tr key={`${param.alias}:${param.cell}`}>
+                    <td><code>{param.alias}</code></td>
+                    <td>{param.cell}</td>
+                    <td><code>{param.expression || "—"}</code></td>
+                    <td>
+                      {param.recompute_error
+                        ? <span className="bluecad-freecad__cell-error">{freecadReason[param.recompute_error] ?? param.recompute_error}</span>
+                        : displayValueWithUnit(param.value, param.unit)}
+                    </td>
+                    <td>
+                      <input
+                        aria-label={`Nuova espressione per ${param.alias}`}
+                        value={draftExpressions[param.alias] ?? param.expression}
+                        onChange={(event) => onDraftChange(param.alias, event.target.value)}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="bluecad-freecad__actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={onPreviewParams}
+                disabled={busy || pendingEdits.length === 0}
+              >
+                Anteprima modifiche
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                onClick={onApplyParams}
+                disabled={busy || !sheetPreview}
+              >
+                Applica e ricalcola
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={onRefreshParams}
+                disabled={busy}
+              >
+                Aggiorna parametri
+              </button>
+            </div>
+          </>}
+          {sheetPreview && <div className="bluecad-freecad__preview" role="status" aria-label="Anteprima modifiche parametri">
+            <strong>Anteprima prima/dopo ({sheetPreview.edits.length})</strong>
+            <ul>
+              {sheetPreview.edits.map((edit) => (
+                <li key={edit.alias}>
+                  <code>{edit.alias}</code> ({edit.cell}): {edit.old_expression || "—"}
+                  {edit.old_value !== null ? ` (${displayValueWithUnit(edit.old_value, edit.unit)})` : ""} → <strong>{edit.new_expression}</strong>
+                </li>
+              ))}
+            </ul>
+          </div>}
+          {sheetResult && (
+            <div
+              className={sheetResult.outcome.success ? "bluecad-freecad__result" : "error-banner"}
+              role={sheetResult.outcome.success ? "status" : "alert"}
+            >
+              {sheetResult.outcome.success ? (
+                <>
+                  <strong>Modifiche applicate e FreeCAD ricalcolato.</strong>
+                  <ul>
+                    {sheetResult.edits.map((edit) => (
+                      <li key={edit.alias}>
+                        <code>{edit.alias}</code>: {edit.before_expression} → {edit.after_expression ?? edit.expression}
+                        {" "}({displayValueWithUnit(edit.after_value, edit.after_unit)})
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : (
+                <>
+                  <strong>
+                    {sheetResult.message ?? "Il documento non è stato modificato; il foglio è tornato allo stato precedente."}
+                  </strong>
+                  {sheetResult.outcome.error_code && (
+                    <p>
+                      Codice: <code>{sheetResult.outcome.error_code}</code> — {freecadReason[sheetResult.outcome.error_code] ?? sheetResult.outcome.error_code}
+                    </p>
+                  )}
+                  {sheetResult.invalid_objects.length > 0 && (
+                    <p>
+                      Oggetti non validi:{" "}
+                      {sheetResult.invalid_objects.map((obj) => `${obj.name} (${obj.type_id}: ${obj.state.join(", ")})`).join("; ")}
+                    </p>
+                  )}
+                  {sheetResult.failed_aliases.length > 0 && (
+                    <p>
+                      Alias falliti:{" "}
+                      {sheetResult.failed_aliases.map((item) => `${item.alias}${item.cell ? ` [${item.cell}]` : ""}: ${item.error_code}`).join("; ")}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </>}
+      </section>}
+      <section className="bluecad-freecad__history" aria-labelledby="freecad-history-title">
+        <h3 id="freecad-history-title">Storico modifiche parametri</h3>
+        {history.length === 0 && <p>Nessuna modifica parametri registrata.</p>}
+        {history.length > 0 && (
+          <ul className="bluecad-freecad__history-list">
+            {history.map((entry) => (
+              <li key={entry.id} className="bluecad-freecad__history-item">
+                <div className="bluecad-freecad__history-meta">
+                  <strong>{entry.document}.{entry.sheet}</strong>
+                  <span className={`status-pill bluecad-freecad__source-badge bluecad-freecad__source-badge--${entry.source}`}>
+                    {entry.source}
+                  </span>
+                  <span className="status-pill">{entry.outcome.mutation_outcome}</span>
+                  {entry.outcome.error_code && <code>{entry.outcome.error_code}</code>}
+                  <small>{entry.created_at}</small>
+                </div>
+                <ul>
+                  {entry.edits.map((edit) => (
+                    <li key={`${entry.id}:${edit.alias}`}>
+                      <code>{edit.alias}</code>{edit.cell ? ` (${edit.cell})` : ""}:{" "}
+                      {edit.before_expression}
+                      {edit.before_value !== null ? ` (${displayValueWithUnit(edit.before_value, edit.before_unit)})` : ""}
+                      {" → "}
+                      {edit.after_expression ?? edit.expression}
+                      {edit.after_value !== null ? ` (${displayValueWithUnit(edit.after_value, edit.after_unit)})` : ""}
+                    </li>
+                  ))}
+                </ul>
+                {entry.invalid_objects.length > 0 && (
+                  <small>
+                    Oggetti non validi: {entry.invalid_objects.map((obj) => `${obj.name} (${obj.state.join(", ")})`).join("; ")}
+                  </small>
+                )}
+                {entry.failed_aliases.length > 0 && (
+                  <small>
+                    Alias falliti: {entry.failed_aliases.map((item) => `${item.alias}: ${item.error_code}`).join("; ")}
+                  </small>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
       {status?.connected && objects.length > 0 && <div>
         <h3>Oggetti</h3>
         <ul>{objects.map((item) => <li key={item.Name}><strong>{item.Label ?? item.Name}</strong> · {item.TypeId ?? "FreeCAD"}</li>)}</ul>
