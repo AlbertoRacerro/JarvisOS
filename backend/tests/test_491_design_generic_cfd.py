@@ -444,3 +444,197 @@ def test_stop_and_restart_recovery_for_generic_flow_runs(monkeypatch: pytest.Mon
         recovered = client.get(f"{base}/{component_id}/generic-cfd-runs/{orphan_id}").json()
         assert recovered["state"] == "interrupted"
         assert "stopped" in recovered["message"].lower()
+
+
+def test_undo_refused_when_superseded_by_later_edit_or_inactive_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id, mesh_run_id = _setup_component_with_mesh(client, monkeypatch, "gcfd-undo-guard")
+
+        rev0 = next(c for c in client.get(base).json() if c["id"] == component_id)["revision"]
+        chat_write = design_generic_cfd.record_generic_cfd_setup(
+            project_id,
+            project_id,
+            component_id,
+            design_generic_cfd.GenericCfdSetupSet(
+                mesh_run_id=mesh_run_id,
+                settings=design_generic_cfd.SourcedValues(
+                    values={"endTime": 250},
+                    sources={"endTime": "chat"},
+                ),
+                expected_revision=rev0,
+                expected_active_version_id=project_id,
+            ),
+            actor="agent:local:job-superseded",
+            create_undo=True,
+        )
+        token = chat_write["undo_token"]
+
+        # Later user edit supersedes the undo token
+        user_edit = _put_generic_setup(
+            client, base, project_id, component_id, mesh_run_id,
+            values={"endTime": 900}, sources={"endTime": "user"},
+        )
+        assert user_edit.status_code == 200
+        user_digest = user_edit.json()["setup_digest"]
+
+        superseded = client.post(f"{base}/{component_id}/generic-cfd-setup/undo/{token}")
+        assert superseded.status_code == 409
+        assert superseded.json()["detail"]["code"] == "undo_superseded"
+
+        # Later user edit is preserved intact and undo token remains unconsumed
+        current = client.get(f"{base}/{component_id}/generic-cfd-setup").json()
+        assert current["settings"]["values"]["endTime"] == 900
+        assert current["setup_digest"] == user_digest
+        with open_sqlite_connection() as connection:
+            undo_row = connection.execute(
+                "SELECT consumed_at FROM design_component_generic_cfd_undo WHERE undo_token = ?",
+                (token,),
+            ).fetchone()
+        assert undo_row is not None and undo_row["consumed_at"] is None
+
+        # Create & activate a second version so the original version becomes inactive -> undo refused (409)
+        v2 = client.post(
+            f"/workspaces/{project_id}/design-versions",
+            json={"label": "v2", "mode": "empty", "expected_active_version_id": project_id},
+        )
+        assert v2.status_code == 201, v2.text
+        v2_id = next(v["id"] for v in v2.json()["versions"] if v["id"] != project_id)
+        act = client.post(
+            f"/workspaces/{project_id}/design-versions/activate",
+            json={"version_id": v2_id, "expected_active_version_id": project_id},
+        )
+        assert act.status_code == 200, act.text
+
+        inactive_undo = client.post(f"{base}/{component_id}/generic-cfd-setup/undo/{token}")
+        assert inactive_undo.status_code == 409
+
+
+def test_missing_mesh_setup_json_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id, mesh_run_id = _setup_component_with_mesh(client, monkeypatch, "gcfd-mesh-miss")
+        assert _put_generic_setup(client, base, project_id, component_id, mesh_run_id).status_code == 200
+
+        setup_json = case_runs._component_dir(project_id, component_id) / mesh_run_id / "setup.json"
+        setup_json.unlink()
+
+        resp = client.post(f"{base}/{component_id}/generic-cfd-runs")
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["code"] == "mesh_setup_file_missing"
+
+
+def test_run_admission_stale_data_race_fails_closed_without_executing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id, mesh_run_id = _setup_component_with_mesh(client, monkeypatch, "gcfd-race")
+        assert _put_generic_setup(
+            client, base, project_id, component_id, mesh_run_id,
+            values={"endTime": 300}, sources={"endTime": "user"},
+        ).status_code == 200
+
+        executed = False
+
+        def fail_if_called(*_a, **_kw):
+            nonlocal executed
+            executed = True
+            raise AssertionError("execute_generic_flow must not run after setup drifted")
+
+        monkeypatch.setattr(case_runs, "execute_generic_flow", fail_if_called)
+
+        orig_submit = case_runs._executor.submit
+
+        def mutate_then_submit(fn, *args, **kwargs):
+            with open_sqlite_connection() as connection:
+                connection.execute(
+                    "UPDATE design_component_generic_cfd_setups SET setup_digest = 'sha256:drifted' "
+                    "WHERE component_id = ?",
+                    (component_id,),
+                )
+                connection.commit()
+            return orig_submit(fn, *args, **kwargs)
+
+        monkeypatch.setattr(case_runs._executor, "submit", mutate_then_submit)
+
+        started = client.post(f"{base}/{component_id}/generic-cfd-runs")
+        assert started.status_code == 202, started.text
+        run_id = started.json()["run_id"]
+        done = _wait(client, f"{base}/{component_id}/generic-cfd-runs/{run_id}", {"failed", "finished"})
+        assert done["state"] == "failed"
+        assert done["status"] == "refused"
+        assert done["reasons"] == ["SETUP_CHANGED_BEFORE_START"]
+        assert executed is False
+
+
+def test_events_log_redacts_paths_and_secrets_while_preserving_solver_text(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    # Direct _Events.log unit check
+    emitter = case_runs._Events(tmp_path)
+    emitter.log(
+        "solver",
+        "Reading /home/alice/case /tmp/run1 /usr/bin/simpleFoam /var/log/a.log C:\\Users\\alice\\mesh",
+    )
+    emitter.log(
+        "solver",
+        "Auth Bearer tok_super_secret sk-1234567890abcdef ghp_1234567890abcdef token=mytok password=mypw api_key=mykey",
+    )
+    emitter.log("solver", "Time = 1")
+    emitter.log("solver", "SIMPLE solution converged in 42 iterations")
+    emitter.log("solver", "ExecutionTime = 0.5 s")
+
+    rows = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert "/home/alice" not in rows[0]["line"]
+    assert "/tmp/run1" not in rows[0]["line"]
+    assert "/usr/bin" not in rows[0]["line"]
+    assert "/var/log" not in rows[0]["line"]
+    assert "C:\\Users" not in rows[0]["line"]
+    assert "<path>" in rows[0]["line"]
+
+    for secret in ("tok_super_secret", "sk-1234567890abcdef", "ghp_1234567890abcdef", "mytok", "mypw", "mykey"):
+        assert secret not in rows[1]["line"]
+
+    assert rows[2]["line"] == "Time = 1"
+    assert rows[3]["line"] == "SIMPLE solution converged in 42 iterations"
+    assert rows[4]["line"] == "ExecutionTime = 0.5 s"
+
+    # End-to-end via GET .../generic-cfd-runs/{run_id}/events
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id, mesh_run_id = _setup_component_with_mesh(client, monkeypatch, "gcfd-redact")
+        assert _put_generic_setup(client, base, project_id, component_id, mesh_run_id).status_code == 200
+
+        def fake_execute(admission, **kwargs):
+            on_log = kwargs["on_log"]
+            on_log("openfoam_simplefoam", "Case dir /home/secret/work and C:\\Secret\\Case token=abc123 sk-9999999999")
+            on_log("openfoam_simplefoam", "SIMPLE solution converged in 42 iterations")
+            return GenericFlowExecution(
+                status="finished",
+                solver_mode=admission.values["solver_mode"],
+                settings={"values": dict(admission.values), "sources": dict(admission.sources)},
+                setup_digest=admission.setup_digest,
+                mesh_run_id=kwargs["mesh_run_id"],
+                candidate_digest=kwargs["current_candidate_digest"],
+                mesh_setup_digest=kwargs["current_mesh_setup_digest"],
+                residual_converged=True,
+                observables={"pressure_drop_pa": 5.0},
+            )
+
+        monkeypatch.setattr(case_runs, "execute_generic_flow", fake_execute)
+        run_id = client.post(f"{base}/{component_id}/generic-cfd-runs").json()["run_id"]
+        _wait(client, f"{base}/{component_id}/generic-cfd-runs/{run_id}", {"finished", "failed"})
+
+        events = client.get(f"{base}/{component_id}/generic-cfd-runs/{run_id}/events").json()["events"]
+        log_lines = [ev["line"] for ev in events if ev["kind"] == "log"]
+        assert len(log_lines) == 2
+        assert "/home/secret/work" not in log_lines[0]
+        assert "C:\\Secret\\Case" not in log_lines[0]
+        assert "abc123" not in log_lines[0]
+        assert "sk-9999999999" not in log_lines[0]
+        assert "<path>" in log_lines[0]
+        assert log_lines[1] == "SIMPLE solution converged in 42 iterations"

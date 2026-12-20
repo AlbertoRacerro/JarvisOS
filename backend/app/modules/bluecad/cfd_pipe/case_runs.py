@@ -25,6 +25,7 @@ import math
 import os
 import re
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -56,7 +57,16 @@ MAX_LINE_CHARS = 1000
 RUN_RE = re.compile(r"[a-f0-9]{32}")
 ACTIVE_STATES = {"queued", "running", "stopping"}
 _INTERRUPTED = "The backend stopped while this case was running; no result was recorded."
-_PATH_TEXT = re.compile(r"(?:[A-Za-z]:)?[\\/][^\s'\"]+")
+_PATH_TEXT = re.compile(
+    r"(?:[A-Za-z]:[\\/][^\s'\"]+|\\\\[^\s'\"]+|"
+    r"(?<![A-Za-z0-9._-])/(?:[^\s'\"/]+/)+[^\s'\"]*|"
+    r"(?<![A-Za-z0-9._-])/(?:home|tmp|usr|var|etc|opt|mnt|root|Users)(?![A-Za-z0-9._-]))"
+)
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+_TOKEN_PREFIX_RE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pous]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,})")
+_SECRET_ASSIGN_RE = re.compile(
+    r"(?i)\b(api[_ -]?key|apikey|access_token|refresh_token|token|password|passwd|secret(?:_key)?|private_key|authorization)\s*([:=])\s*['\"]?([^\s,;'\"]+)['\"]?"
+)
 _lock = threading.RLock()
 _executor = ThreadPoolExecutor(max_workers=MAX_ACTIVE_GLOBAL, thread_name_prefix="cfd-case")
 _active: dict[str, threading.Event] = {}  # run_id -> stop request, only for runs this process is running
@@ -78,8 +88,17 @@ def _write(path: Path, value: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def _sanitize_log_line(value: str, limit: int = MAX_LINE_CHARS) -> str:
+    text = _BEARER_RE.sub("Bearer [redacted]", value)
+    text = _TOKEN_PREFIX_RE.sub("[redacted]", text)
+    text = _SECRET_ASSIGN_RE.sub(r"\1\2[redacted]", text)
+    text = _PATH_TEXT.sub("<path>", text)
+    text = text.replace("\r", " ").replace("\n", " ").strip()
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def _plain(value: str, limit: int = 300) -> str:
-    text = " ".join(_PATH_TEXT.sub("<path>", value).split())
+    text = " ".join(_sanitize_log_line(value, limit=max(limit, len(value) + 32)).split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
@@ -157,7 +176,7 @@ class _Events:
             self.size += len(line)
 
     def log(self, stream: str, line: str) -> None:
-        self.emit("log", stream=stream[:40], line=line[:MAX_LINE_CHARS])  # longest tool id is 30
+        self.emit("log", stream=stream[:40], line=_sanitize_log_line(line, limit=MAX_LINE_CHARS))  # longest tool id is 30
 
     def residual(self, row: IterationResiduals) -> None:
         # A non-finite residual (a diverging solver prints nan) is not valid JSON: report null, invent no number.
@@ -365,6 +384,7 @@ def _perform_generic_flow(
     candidate_digest: str,
     mesh_setup_digest: str,
     stop: threading.Event,
+    pre_execute_check: Callable[[], str | None] | None = None,
 ) -> None:
     events = _Events(path)
     try:
@@ -375,6 +395,15 @@ def _perform_generic_flow(
             else:
                 _write(path / "run.json", {**record, "state": "running", "started_at": _now()})
                 final = {}
+        if not final and pre_execute_check is not None:
+            stale_reason = pre_execute_check()
+            if stale_reason:
+                final = {
+                    "state": "failed",
+                    "status": "refused",
+                    "reasons": ["SETUP_CHANGED_BEFORE_START"],
+                    "message": _plain(stale_reason),
+                }
         if not final:
             (path / "case").mkdir()
             execution = execute_generic_flow(
@@ -418,6 +447,7 @@ def start_generic_flow_run(
     candidate_digest: str,
     mesh_setup_digest: str,
     source: str = "unknown",
+    pre_execute_check: Callable[[], str | None] | None = None,
 ) -> dict[str, Any]:
     """Queue one Spec 491 generic flow/heat run on a verified Spec 478 mesh."""
     resolved_mesh_case_dir = (
@@ -481,6 +511,7 @@ def start_generic_flow_run(
                 candidate_digest,
                 mesh_setup_digest,
                 stop,
+                pre_execute_check,
             )
         except RuntimeError:
             _active.pop(run_id, None)

@@ -324,8 +324,16 @@ def record_generic_cfd_setup(
             undo_token = uuid4().hex
             connection.execute(
                 "INSERT INTO design_component_generic_cfd_undo "
-                "(undo_token, component_id, previous_row_json, created_at, consumed_at) VALUES (?, ?, ?, ?, NULL)",
-                (undo_token, component_id, previous_row_json, now),
+                "(undo_token, component_id, previous_row_json, created_revision, created_setup_digest, "
+                "created_at, consumed_at) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                (
+                    undo_token,
+                    component_id,
+                    previous_row_json,
+                    payload.expected_revision + 1,
+                    admission.setup_digest,
+                    now,
+                ),
             )
 
         connection.execute(
@@ -409,6 +417,7 @@ def undo_component_generic_cfd_setup(
     """Atomically restore the previous generic CFD setup (or remove it when none existed before)."""
     with open_sqlite_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        _active_version(connection, project_id, version_id, version_id)
         current = _component(connection, project_id, version_id, component_id)
         workspace_id = _data_workspace_id(connection, project_id, version_id)
         undo_row = connection.execute(
@@ -421,6 +430,22 @@ def undo_component_generic_cfd_setup(
             raise HTTPException(
                 409,
                 detail={"code": "undo_already_consumed", "message": "Undo token was already consumed."},
+            )
+        cur_setup = connection.execute(
+            "SELECT setup_digest FROM design_component_generic_cfd_setups WHERE component_id = ?",
+            (component_id,),
+        ).fetchone()
+        if (
+            int(current["revision"]) != int(undo_row["created_revision"])
+            or cur_setup is None
+            or str(cur_setup["setup_digest"]) != str(undo_row["created_setup_digest"])
+        ):
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "undo_superseded",
+                    "message": "Component or generic CFD setup was modified after this change; reload before undoing.",
+                },
             )
         now = utc_now()
         updated = connection.execute(
@@ -518,55 +543,82 @@ def start_component_generic_cfd_run(project_id: str, version_id: str, component_
                     "message": "Saved generic CFD setup is stale against the current geometry, mesh setup, or mesh run.",
                 },
             )
-        mesh_setup_row = connection.execute(
-            "SELECT * FROM design_component_mesh_setups WHERE component_id = ?",
-            (component_id,),
-        ).fetchone()
-        assert mesh_setup_row is not None
+        saved_mesh_run_id = str(row["mesh_run_id"])
+        saved_candidate_digest = str(row["candidate_digest"])
+        saved_mesh_setup_digest = str(row["mesh_setup_digest"])
+        saved_setup_digest = str(row["setup_digest"])
+        saved_settings_json = str(row["settings_json"])
+        saved_updated_by = str(row["updated_by"])
 
     mesh_run = _verify_mesh_run_for_save(
         workspace_id,
         component_id,
-        row["mesh_run_id"],
-        current_candidate_digest=row["candidate_digest"],
-        current_mesh_setup_digest=row["mesh_setup_digest"],
+        saved_mesh_run_id,
+        current_candidate_digest=saved_candidate_digest,
+        current_mesh_setup_digest=saved_mesh_setup_digest,
     )
     mesh_setup = mesh_run.get("setup")
     if not isinstance(mesh_setup, dict) or not isinstance(mesh_setup.get("mapping"), dict):
-        mesh_setup = {
-            "mapping": json.loads(mesh_setup_row["mapping_json"]),
-            "settings": json.loads(mesh_setup_row["settings_json"]),
-            "limits": json.loads(mesh_setup_row["limits_json"]),
-        }
+        raise HTTPException(
+            409,
+            detail={
+                "code": "mesh_setup_file_missing",
+                "message": "Referenced Spec 478 mesh run setup.json evidence is missing or unreadable.",
+            },
+        )
 
     try:
         readings = read_host(get_settings().data_root)
     except (MeshLimitError, OSError) as error:
         raise HTTPException(409, detail={"code": "HOST_READING_UNAVAILABLE", "message": str(error)}) from error
 
-    values, sources = _explicit_values_and_sources(json.loads(row["settings_json"]))
+    values, sources = _explicit_values_and_sources(json.loads(saved_settings_json))
     try:
         admission = admit_generic_flow_settings(values, sources, host_readings=readings)
     except GenericFlowSettingError as error:
         raise _setting_refusal(422, error) from error
 
-    if admission.setup_digest != row["setup_digest"]:
+    if admission.setup_digest != saved_setup_digest:
         raise HTTPException(
             409,
             detail={"code": "generic_cfd_setup_digest_mismatch", "message": "Saved setup digest no longer matches admitted settings."},
         )
+
+    def _pre_execute_check() -> str | None:
+        with open_sqlite_connection(read_only=True) as check_conn:
+            cur_candidate, _ = _current_candidate_digest(check_conn, workspace_id, component_id)
+            if cur_candidate != saved_candidate_digest:
+                return "geometry_changed_before_start"
+            cur_mesh = check_conn.execute(
+                "SELECT setup_digest FROM design_component_mesh_setups WHERE component_id = ?",
+                (component_id,),
+            ).fetchone()
+            if cur_mesh is None or str(cur_mesh["setup_digest"]) != saved_mesh_setup_digest:
+                return "mesh_setup_changed_before_start"
+            cur_setup = check_conn.execute(
+                "SELECT setup_digest, mesh_run_id FROM design_component_generic_cfd_setups WHERE component_id = ?",
+                (component_id,),
+            ).fetchone()
+            if (
+                cur_setup is None
+                or str(cur_setup["setup_digest"]) != saved_setup_digest
+                or str(cur_setup["mesh_run_id"]) != saved_mesh_run_id
+            ):
+                return "setup_changed_before_start"
+        return None
 
     try:
         return case_runs.start_generic_flow_run(
             workspace_id,
             component_id,
             admission,
-            mesh_run_id=row["mesh_run_id"],
+            mesh_run_id=saved_mesh_run_id,
             mesh_run_record=mesh_run,
             mesh_setup=mesh_setup,
-            candidate_digest=row["candidate_digest"],
-            mesh_setup_digest=row["mesh_setup_digest"],
-            source=_template_source(row["updated_by"]),
+            candidate_digest=saved_candidate_digest,
+            mesh_setup_digest=saved_mesh_setup_digest,
+            source=_template_source(saved_updated_by),
+            pre_execute_check=_pre_execute_check,
         )
     except case_runs.CaseRunError as error:
         raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error

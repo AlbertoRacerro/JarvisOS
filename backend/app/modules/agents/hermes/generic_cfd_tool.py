@@ -35,7 +35,7 @@ def _resolve_active_version(
     connection: sqlite3.Connection,
     workspace_id: str,
 ) -> tuple[str, str] | None:
-    """Resolve ``workspace_id`` (project id or version data_workspace_id) to ``(project_id, active_version_id)``."""
+    """Resolve ``workspace_id`` (project id or active version data_workspace_id) to ``(project_id, active_version_id)``."""
     row = connection.execute(
         "SELECT project_id, id FROM design_project_versions WHERE data_workspace_id = ? AND active = 1 LIMIT 1",
         (workspace_id,),
@@ -48,17 +48,6 @@ def _resolve_active_version(
     ).fetchone()
     if row is not None:
         return str(row["project_id"]), str(row["id"])
-    any_ver = connection.execute(
-        "SELECT project_id FROM design_project_versions WHERE data_workspace_id = ? LIMIT 1",
-        (workspace_id,),
-    ).fetchone()
-    if any_ver is not None:
-        active = connection.execute(
-            "SELECT project_id, id FROM design_project_versions WHERE project_id = ? AND active = 1 LIMIT 1",
-            (any_ver["project_id"],),
-        ).fetchone()
-        if active is not None:
-            return str(active["project_id"]), str(active["id"])
     return None
 
 
@@ -128,7 +117,11 @@ def dispatch_generic_cfd_read_tool(
         with open_sqlite_connection(read_only=True) as connection:
             version_target = _resolve_active_version(connection, workspace_id)
             if version_target is None:
-                if op == "get_schema" and req_component_id is None:
+                is_inactive_version = connection.execute(
+                    "SELECT 1 FROM design_project_versions WHERE data_workspace_id = ? LIMIT 1",
+                    (workspace_id,),
+                ).fetchone()
+                if is_inactive_version is None and op == "get_schema" and req_component_id is None:
                     try:
                         return generic_flow_schema(read_host(get_settings().data_root)), error
                     except (MeshLimitError, OSError) as host_err:

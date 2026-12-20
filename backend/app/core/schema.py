@@ -330,6 +330,8 @@ SCHEMA_STATEMENTS = [
         undo_token TEXT PRIMARY KEY,
         component_id TEXT NOT NULL,
         previous_row_json TEXT,
+        created_revision INTEGER NOT NULL,
+        created_setup_digest TEXT NOT NULL,
         created_at TEXT NOT NULL,
         consumed_at TEXT,
         FOREIGN KEY (component_id) REFERENCES design_components(id)

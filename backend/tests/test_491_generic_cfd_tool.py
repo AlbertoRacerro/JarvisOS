@@ -277,3 +277,116 @@ def test_ordinary_turn_read_act_chat_attribution_undo_and_deferred_refusal(
         assert restored["settings"]["values"]["solver_mode"] == "simpleFoam"
         assert restored["settings"]["values"]["endTime"] == 300
         assert restored["settings"]["sources"]["endTime"] == "user"
+
+
+def test_hermes_tools_refuse_inactive_version_data_workspace_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id = _project(client, "gcfd-inactive-ws")
+        _add_candidate(project_id, "cand-v1", SPEC)
+        _attach(client, base, project_id, component_id, "geometry", candidate_id="cand-v1")
+        faces = client.get(f"{base}/{component_id}/cfd-mesh/faces").json()
+        rev = client.get(base).json()[0]["revision"]
+        assert client.put(
+            f"{base}/{component_id}/cfd-mesh/setup",
+            json={
+                "mapping": _mapping(faces),
+                "expected_revision": rev,
+                "expected_active_version_id": project_id,
+            },
+        ).status_code == 200
+        monkeypatch.setattr(
+            case_runs,
+            "run_snappy_mesh",
+            lambda *_a, **_kw: SnappyMeshExecution(status="meshed", settings={"values": {}}, limits={"values": {}}, cells=100),
+        )
+        mesh_run_id = client.post(f"{base}/{component_id}/cfd-mesh-runs").json()["run_id"]
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            if client.get(f"{base}/{component_id}/cfd-mesh-runs/{mesh_run_id}").json()["state"] == "finished":
+                break
+            time.sleep(0.02)
+
+        # Save setup on active v1 so active version has real state
+        rev_now = client.get(base).json()[0]["revision"]
+        assert client.put(
+            f"{base}/{component_id}/generic-cfd-setup",
+            json={
+                "mesh_run_id": mesh_run_id,
+                "settings": {"values": {"endTime": 333}, "sources": {"endTime": "user"}},
+                "expected_revision": rev_now,
+                "expected_active_version_id": project_id,
+            },
+        ).status_code == 200
+
+        # Create an inactive v2 with its own data_workspace_id (while v1 stays active)
+        v2_resp = client.post(
+            f"/workspaces/{project_id}/design-versions",
+            json={"label": "v2-inactive", "mode": "empty", "expected_active_version_id": project_id},
+        )
+        assert v2_resp.status_code == 201, v2_resp.text
+        v2_info = next(v for v in v2_resp.json()["versions"] if v["id"] != project_id)
+        assert v2_info["active"] is False
+        inactive_ws_id = v2_info["data_workspace_id"]
+
+        worker = HermesSupervisor("unused")
+        brief = SurfaceBrief(
+            surface="none",
+            route_id="none",
+            workspace_id=inactive_ws_id,
+            summary="none",
+            text="",
+            digest="sha256:" + "0" * 64,
+        )
+        _install_surface_grants(
+            worker,
+            inactive_ws_id,
+            "thread-491-inactive",
+            SurfaceRef(route_id="none"),
+            brief,
+            question="Read and update CFD heat setup",
+        )
+        read_grant = next(g for g in worker.live_grants.values() if g.capability_id == "jarvis.generic_cfd_read")
+        act_grant = next(g for g in worker.live_grants.values() if g.capability_id == "jarvis.generic_cfd_act")
+        session = AgentSessionRef(
+            jarvis_thread_id="thread-491-inactive",
+            hermes_session_id="hermes-491-inactive",
+            profile_id="isaac",
+            workspace_id=inactive_ws_id,
+            generation=1,
+            upstream_revision="test",
+        )
+        now = datetime.now(UTC)
+
+        def call_tool(cap: str, grant_id: str, arguments: dict, call_id: str):
+            return dispatch_tool(
+                StructuredToolCall(
+                    call_id=call_id,
+                    capability_id=cap,
+                    grant_id=grant_id,
+                    correlation_id=f"corr-{call_id}",
+                    session_ref=session,
+                    arguments=arguments,
+                    requested_at=now,
+                    deadline_at=now + timedelta(seconds=60),
+                ),
+                live_grants=worker.live_grants,
+                ai_job_id="ai-job-491-inactive",
+            )
+
+        for idx, op_args in enumerate(({"op": "get_schema"}, {"op": "get_setup"}, {"op": "list_runs"})):
+            res_read = call_tool("jarvis.generic_cfd_read", read_grant.grant_id, op_args, f"ir-{idx}")
+            assert res_read.status == "refused"
+            assert res_read.error_code == "design_version_not_found"
+
+        for idx, op_args in enumerate((
+            {"op": "set_setup", "settings": {"endTime": 999}},
+            {"op": "start_run"},
+        )):
+            res_act = call_tool("jarvis.generic_cfd_act", act_grant.grant_id, op_args, f"ia-{idx}")
+            assert res_act.status == "refused"
+            assert res_act.error_code == "design_version_not_found"
+
+        # Active v1 setup was never touched
+        active_setup = client.get(f"{base}/{component_id}/generic-cfd-setup").json()
+        assert active_setup["settings"]["values"]["endTime"] == 333
