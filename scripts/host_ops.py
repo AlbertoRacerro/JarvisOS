@@ -2186,15 +2186,20 @@ class _PageIndexDeadlineConnection(http.client.HTTPConnection):
     def connect(self) -> None:
         super().connect()
         bound_socket = self.sock
+
         def expire() -> None:
             if bound_socket is not None:
                 try:
                     bound_socket.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
-        timer = threading.Timer(max(0, self.deadline - time.monotonic()), expire)
-        timer.daemon = True
-        timer.start()
+        self.deadline_timer = threading.Timer(max(0, self.deadline - time.monotonic()), expire)
+        self.deadline_timer.daemon = True
+        self.deadline_timer.start()
+
+    def cancel_deadline_timer(self) -> None:
+        if hasattr(self, "deadline_timer"):
+            self.deadline_timer.cancel()
 
 
 class _PageIndexDeadlineHTTPHandler(urllib.request.HTTPHandler):
@@ -2203,27 +2208,37 @@ class _PageIndexDeadlineHTTPHandler(urllib.request.HTTPHandler):
         self.deadline = deadline
 
     def http_open(self, request: Any) -> Any:
-        return self.do_open(lambda host, **kwargs: _PageIndexDeadlineConnection(
-            host, deadline=self.deadline, **kwargs), request)
+        def connection(host: str, **kwargs: Any) -> _PageIndexDeadlineConnection:
+            self.connection = _PageIndexDeadlineConnection(host, deadline=self.deadline, **kwargs)
+            return self.connection
+
+        return self.do_open(connection, request)
+
+    def cancel_deadline_timer(self) -> None:
+        if hasattr(self, "connection"):
+            self.connection.cancel_deadline_timer()
 
 
 def _pageindex_response(url: str, token: str, *, data: bytes | None = None,
                         headers: dict[str, str] | None = None, timeout: float = 15) -> tuple[int, Any, bytes]:
     deadline = time.monotonic() + timeout
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectRedirects(),
-                                         _PageIndexDeadlineHTTPHandler(deadline))
+    handler = _PageIndexDeadlineHTTPHandler(deadline)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectRedirects(), handler)
     opener.addheaders = []
     sent = {"Authorization": f"Bearer {token}", **(headers or {})}
     request = urllib.request.Request(url, data=data, headers=sent, method="POST" if data is not None else "GET")
     try:
-        response = opener.open(request, timeout=timeout)
-    except urllib.error.HTTPError as exc:
-        response = exc
-    with response:
-        status = response.status if hasattr(response, "status") else response.code
-        response_headers = response.headers
-        # A bounded read is required even for non-2xx and redirect responses.
-        body = response.read(_PAGEINDEX_RESPONSE_MAX + 1)
+        try:
+            response = opener.open(request, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            response = exc
+        with response:
+            status = response.status if hasattr(response, "status") else response.code
+            response_headers = response.headers
+            # A bounded read is required even for non-2xx and redirect responses.
+            body = response.read(_PAGEINDEX_RESPONSE_MAX + 1)
+    finally:
+        handler.cancel_deadline_timer()
     if len(body) > _PAGEINDEX_RESPONSE_MAX:
         raise Failed("local model response is too large")
     return status, response_headers, body
@@ -2242,6 +2257,10 @@ def _pageindex_readiness(base: str, model: str, token: str, timeout: float = 15)
         raise Failed("local model is unavailable or configured model is absent") from None
 
 
+def _pageindex_request_timeout(deadline: float) -> float:
+    return max(0.1, min(300.0, deadline - time.monotonic()))
+
+
 class _PageIndexProxy(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = False
     allow_reuse_address = True
@@ -2252,7 +2271,7 @@ class _PageIndexProxy(socketserver.ThreadingMixIn, socketserver.UnixStreamServer
 
     def get_request(self) -> tuple[socket.socket, Any]:
         connection, address = super().get_request()
-        connection.settimeout(max(0.1, min(30, self.deadline - time.monotonic())))
+        connection.settimeout(_pageindex_request_timeout(self.deadline))
         return connection, address
 
 
@@ -2262,13 +2281,13 @@ class _PageIndexProxyHandler(http.server.BaseHTTPRequestHandler):
     def setup(self) -> None:
         super().setup()
         connection = self.connection
+
         def expire() -> None:
             try:
                 connection.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-        self._deadline_timer = threading.Timer(
-            max(0, min(30, self.server.deadline - time.monotonic())), expire)
+        self._deadline_timer = threading.Timer(_pageindex_request_timeout(self.server.deadline), expire)
         self._deadline_timer.daemon = True
         self._deadline_timer.start()
 
@@ -2358,7 +2377,7 @@ class _PageIndexProxyHandler(http.server.BaseHTTPRequestHandler):
             upstream_path = self.path.removeprefix("/v1") if upstream_base.endswith("/v1") else self.path
             status, headers, result = _pageindex_response(
                 upstream_base + upstream_path, server.token, data=body, headers=forwarded,
-                timeout=max(0.1, min(30, server.deadline - time.monotonic())))
+                timeout=_pageindex_request_timeout(server.deadline))
             if server.token.encode() in result or server.token in str(headers) or 300 <= status < 400:
                 self._reply(502)
             elif not 200 <= status < 300:
@@ -2464,6 +2483,18 @@ def _pageindex_trusted_python(value: Any, paths: Paths) -> str:
     except (OSError, ValueError):
         raise Refused("PageIndex Python must be a trusted executable") from None
     return value
+
+
+def _pageindex_python_bind(python: str, paths: Paths) -> Path | None:
+    path = Path(python)
+    if path.is_relative_to(Path("/usr")) or path.is_relative_to(Path("/bin")):
+        return None
+    root = next((candidate for candidate in (paths.home / ".local" / "share", Path("/opt"))
+                 if path.is_relative_to(candidate)), None)
+    prefix = path.parent.parent
+    if root is None or prefix == root or not prefix.is_relative_to(root):
+        raise Refused("PageIndex Python prefix is outside trusted roots")
+    return prefix
 
 
 def _pageindex_stage(pdf_dir: Any, questions_file: Any, stage: Path,
@@ -2609,6 +2640,7 @@ def op_pageindex_bench_run(ctx: Context, *, _test_base: str | None = None) -> di
     if not isinstance(model, str) or not _EVAL_ID_RE.fullmatch(model):
         raise Refused("PageIndex model is invalid")
     python = _pageindex_trusted_python(bench.get("python"), ctx.paths)
+    python_root = _pageindex_python_bind(python, ctx.paths)
     credential_path = bench.get("credential_file")
     token = _eval_credential(credential_path, ctx.paths)
     ctx.private_credential = token
@@ -2619,7 +2651,7 @@ def op_pageindex_bench_run(ctx: Context, *, _test_base: str | None = None) -> di
             raw = read_regular(credential_fd, Path(credential_path).name, 4096).decode("utf-8")
         finally:
             os.close(credential_fd)
-    except (OSError, UnicodeError):
+    except (OSError, UnicodeError, ValueError):
         raise Refused("PageIndex credential is invalid") from None
     if stat.S_IMODE(st.st_mode) != 0o600 or raw != raw.strip():
         raise Refused("PageIndex credential must be mode 0600 without whitespace")
@@ -2634,8 +2666,8 @@ def op_pageindex_bench_run(ctx: Context, *, _test_base: str | None = None) -> di
         raise Refused("PageIndex resource policy is invalid")
     deadline = time.monotonic() + timeout_s
     state_fd = open_dir(ctx.paths.state, create=True)
-    os.chmod(ctx.paths.state, 0o700)
     try:
+        os.fchmod(state_fd, 0o700)
         lock_fd = os.open("pageindex-bench.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=state_fd)
     finally:
         os.close(state_fd)
@@ -2646,7 +2678,10 @@ def op_pageindex_bench_run(ctx: Context, *, _test_base: str | None = None) -> di
             raise Refused("PageIndex benchmark is already running") from None
         _pageindex_readiness(base, model, token, timeout=min(15, max(0.1, deadline - time.monotonic())))
         script = ctx.paths.install / "current" / "scripts" / "benchmarks" / "pageindex_bench.py"
-        resolved = script.resolve(strict=True)
+        try:
+            resolved = script.resolve(strict=True)
+        except FileNotFoundError:
+            raise Refused("PageIndex installed script is unavailable") from None
         if not resolved.is_relative_to(ctx.paths.install / "releases") or not resolved.is_file():
             raise Refused("PageIndex installed script is unavailable")
         with tempfile.TemporaryDirectory(prefix="pageindex-", dir=ctx.paths.state) as tmp:
@@ -2670,6 +2705,7 @@ def op_pageindex_bench_run(ctx: Context, *, _test_base: str | None = None) -> di
                         "--ro-bind", "/usr", "/usr", "--ro-bind", "/bin", "/bin",
                         "--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64",
                         "--ro-bind", "/etc", "/etc", "--dev", "/dev", "--proc", "/proc",
+                        *(["--ro-bind", str(python_root), str(python_root)] if python_root else []),
                         "--dir", "/bench",
                         "--ro-bind", str(resolved.parent.parent), str(resolved.parent.parent),
                         "--ro-bind", str(resolved), "/bench/pageindex_bench.py",

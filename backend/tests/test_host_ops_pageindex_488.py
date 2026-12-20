@@ -139,8 +139,22 @@ def test_untrusted_interpreter(policy_ctx):
         h._pageindex_trusted_python(str(linked), ctx.paths)
 
 
-def test_operation_uses_isolated_runner_and_projects_output(policy_ctx, monkeypatch):
+def test_python_bind_stays_within_trusted_prefix(policy_ctx):
     ctx, bench = policy_ctx
+    assert h._pageindex_python_bind(bench["python"], ctx.paths) == ctx.paths.install / "python"
+    assert h._pageindex_python_bind("/opt/pageindex/bin/python", ctx.paths) == Path("/opt/pageindex")
+    assert h._pageindex_python_bind("/usr/bin/python3", ctx.paths) is None
+    for path in ("/opt/bin/python", str(ctx.paths.home / "bin" / "python"), "/tmp/venv/bin/python"):
+        with pytest.raises(h.Refused, match="outside trusted roots"):
+            h._pageindex_python_bind(path, ctx.paths)
+
+
+@pytest.mark.parametrize("opt_python", [False, True])
+def test_operation_uses_isolated_runner_and_projects_output(policy_ctx, monkeypatch, opt_python):
+    ctx, bench = policy_ctx
+    if opt_python:
+        bench["python"] = "/opt/pageindex/bin/python"
+        monkeypatch.setattr(h, "_pageindex_trusted_python", lambda value, _paths: value)
     release = ctx.paths.install / "releases" / ("a" * 40)
     script = release / "scripts" / "benchmarks" / "pageindex_bench.py"
     script.parent.mkdir(parents=True)
@@ -187,9 +201,36 @@ def test_operation_uses_isolated_runner_and_projects_output(policy_ctx, monkeypa
     assert argv[:3] == ["systemd-run", "--user", "--scope"]
     assert ["bwrap", "--unshare-net"] == argv[argv.index("bwrap"):argv.index("bwrap") + 2]
     assert "--clearenv" in argv and "--ro-bind" in argv and "--bind" in argv
+    python_root = str(Path(bench["python"]).parent.parent)
+    assert ["--ro-bind", python_root, python_root] == argv[argv.index(python_root) - 1:argv.index(python_root) + 2]
+    assert ["--ro-bind", str(ctx.paths.home), str(ctx.paths.home)] not in [argv[i:i + 3] for i in range(len(argv) - 2)]
     assert "secret-host-token" not in json.dumps(argv)
     assert "secret-host-token" not in json.dumps(kwargs["env"])
     assert "private" not in json.dumps(detail)
+
+
+def test_missing_installed_script_is_refused(policy_ctx, monkeypatch):
+    ctx, bench = policy_ctx
+    monkeypatch.setattr(h, "_pageindex_readiness", lambda *_a, **_k: None)
+    with pytest.raises(h.Refused, match="installed script is unavailable"):
+        h.op_pageindex_bench_run(ctx, _test_base=bench["base_url"])
+
+
+def test_credential_read_value_error_is_refused(policy_ctx, monkeypatch):
+    ctx, bench = policy_ctx
+    original = h.read_regular
+    reads = 0
+
+    def failing_second_read(*args):
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            raise ValueError("file grew past its limit")
+        return original(*args)
+
+    monkeypatch.setattr(h, "read_regular", failing_second_read)
+    with pytest.raises(h.Refused, match="credential is invalid"):
+        h.op_pageindex_bench_run(ctx, _test_base=bench["base_url"])
 
 
 def test_signed_receipt_scrubs_escaped_credential(policy_ctx, monkeypatch):
@@ -248,6 +289,65 @@ def send(path, method="GET", target="/v1/models", body=None, headers=None):
     result = response.status, dict(response.getheaders()), response.read()
     conn.close()
     return result
+
+
+def test_proxy_timeout_uses_remaining_run_budget(tmp_path, monkeypatch):
+    intervals = []
+    forwarded = []
+
+    class FakeTimer:
+        def __init__(self, interval, _callback):
+            intervals.append(interval)
+            self.daemon = False
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+    def fake_response(*_args, **kwargs):
+        forwarded.append(kwargs["timeout"])
+        return 200, {"Content-Type": "application/json"}, b"{}"
+
+    monkeypatch.setattr(h.threading, "Timer", FakeTimer)
+    monkeypatch.setattr(h, "_pageindex_response", fake_response)
+    deadline = time.monotonic() + 1800
+    path = tmp_path / "proxy.sock"
+    server = h._PageIndexProxy(str(path), "http://127.0.0.1:12345/v1", "model-a", "secret-host-token", deadline)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert send(path, headers={"Authorization": "Bearer sk-local-dummy"})[0] == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert 30 < intervals[0] <= 300
+    assert 30 < forwarded[0] <= 300
+    assert 30 < h._pageindex_request_timeout(deadline) <= 300
+
+
+def test_upstream_deadline_timer_cancelled(upstream, monkeypatch):
+    timers = []
+
+    class FakeTimer:
+        def __init__(self, _interval, _callback):
+            self.daemon = False
+            self.cancelled = False
+            timers.append(self)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            self.cancelled = True
+
+    monkeypatch.setattr(h.threading, "Timer", FakeTimer)
+    assert h._pageindex_response(upstream + "/models", "secret-host-token")[0] == 200
+    Upstream.status = 400
+    assert h._pageindex_response(upstream + "/models", "secret-host-token")[0] == 400
+    assert len(timers) == 2 and all(timer.cancelled for timer in timers)
 
 
 def test_proxy_surface_and_headers(proxy):
