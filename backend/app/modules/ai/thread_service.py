@@ -1010,6 +1010,13 @@ _RECORDS_KEYWORDS = frozenset({
     "roadmap", "reminder", "reminders", "promemoria", "ricordami", "calendar", "calendario",
     "decision", "decisions", "decisione", "decisioni", "parked", "discarded", "superseded",
 })
+_GENERIC_CFD_KEYWORDS = frozenset({
+    "cfd", "openfoam", "simplefoam", "buoyantboussinesqsimplefoam", "boussinesq",
+    "turbulence", "turbulent", "turbolento", "turbolenza", "laminar", "laminare",
+    "flow", "flusso", "heat", "thermal", "termico", "calore", "scambio",
+    "mesh", "residual", "residuals", "residui", "yplus", "solver", "convection",
+    "adiabatic", "adiabatico", "komegasst", "kepsilon", "simulation", "simulazione",
+})
 
 
 def _has_economics_keywords(question: Any) -> bool:
@@ -1017,6 +1024,13 @@ def _has_economics_keywords(question: Any) -> bool:
         return False
     words = set(re.findall(r"[a-z]+", question.lower()))
     return bool(words & _ECONOMICS_KEYWORDS)
+
+
+def _has_generic_cfd_keywords(question: Any) -> bool:
+    if not isinstance(question, str):
+        return False
+    words = set(re.findall(r"[a-z]+", question.lower()))
+    return bool(words & _GENERIC_CFD_KEYWORDS)
 
 
 def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_id: str,
@@ -1086,6 +1100,29 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
             f"{calc_line} "
             f"mcp__jarvis__jarvis_economics_read grant_id={econ_read_grant_id}; "
             f"mcp__jarvis__jarvis_economics_act grant_id={econ_act_grant_id}."
+        )
+    include_generic_cfd = (
+        _has_generic_cfd_keywords(question)
+        or getattr(brief, "surface", None) == "generic_cfd"
+        or getattr(surface_ref, "route_id", None) in {"design-cfd", "design-generic-cfd"}
+    )
+    if include_generic_cfd:
+        cfd_read_grant_id = str(uuid4())
+        worker.live_grants[cfd_read_grant_id] = CapabilityGrantRef(
+            grant_id=cfd_read_grant_id, capability_id="jarvis.generic_cfd_read", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        cfd_act_grant_id = str(uuid4())
+        worker.live_grants[cfd_act_grant_id] = CapabilityGrantRef(
+            grant_id=cfd_act_grant_id, capability_id="jarvis.generic_cfd_act", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        calc_line = (
+            f"{calc_line} "
+            f"mcp__jarvis__jarvis_generic_cfd_read grant_id={cfd_read_grant_id}; "
+            f"mcp__jarvis__jarvis_generic_cfd_act grant_id={cfd_act_grant_id}."
         )
     if brief.surface not in {"process", "bluecad", "studio", "versions"}:
         return calc_line
@@ -1247,12 +1284,13 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
     )
     records_match = not explicit_retrieval and bool(words & _RECORDS_KEYWORDS)
     economics = _has_economics_keywords(question)
+    generic_cfd = _has_generic_cfd_keywords(question)
     local_scope = words & {"local", "saved", "project", "workspace", "our", "my"}
     record_terms = words & {
         "record", "records", "entry", "entries", "document", "documents",
         "literature", "paper", "papers", "study", "studies", "decision", "decisions",
     }
-    retrieval = not economics and not records_match and bool(
+    retrieval = not economics and not records_match and not generic_cfd and bool(
         explicit_retrieval
         or (words & {"project", "workspace"} and words & {"record", "records", "document", "documents"})
         or (local_scope and record_terms)
@@ -1266,6 +1304,8 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
         specialized.extend(["records_read", "records_act"])
     if economics:
         specialized.extend(["economics_read", "economics_act"])
+    if generic_cfd:
+        specialized.extend(["generic_cfd_read", "generic_cfd_act"])
     if words & {"patent", "patents", "prior", "claims", "invention"}:
         specialized.append("patent_read")
     if words & {"code", "repo", "repository", "source", "file", "files", "python", "bug"}:

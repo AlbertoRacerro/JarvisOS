@@ -25,6 +25,7 @@ import math
 import os
 import re
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,6 +37,8 @@ from app.modules.bluecad.cfd_pipe.case_execution import execute_pipe_case
 from app.modules.bluecad.cfd_pipe.casegen import MAX_PROCESSORS, SYMMETRY, manifest_digest
 from app.modules.bluecad.cfd_pipe.contract import PipeStudyContract, contract_digest
 from app.modules.bluecad.cfd_pipe.field_export import read_field_slice, read_field_surfaces_3d
+from app.modules.bluecad.cfd_pipe.generic_flow_execution import execute_generic_flow
+from app.modules.bluecad.cfd_pipe.generic_flow_settings import GenericFlowSettingsAdmission
 from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitError, read_host
 from app.modules.bluecad.cfd_pipe.mesh_setup import admit_mesh_setup
 from app.modules.bluecad.cfd_pipe.probe_results import ProbeResultError, laminar_comparison, turbulent_comparison
@@ -54,7 +57,17 @@ MAX_LINE_CHARS = 1000
 RUN_RE = re.compile(r"[a-f0-9]{32}")
 ACTIVE_STATES = {"queued", "running", "stopping"}
 _INTERRUPTED = "The backend stopped while this case was running; no result was recorded."
-_PATH_TEXT = re.compile(r"(?:[A-Za-z]:)?[\\/][^\s'\"]+")
+_PATH_TEXT = re.compile(
+    r"(?:[A-Za-z]:[\\/][^\s'\"]+|\\\\[^\s'\"]+|"
+    r"(?<![A-Za-z0-9._-])/(?:[^\s'\"/]+/)+[^\s'\"]*|"
+    r"(?<![A-Za-z0-9._-])/[A-Za-z0-9._-]+(?![A-Za-z0-9._/-]))"
+)
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+_TOKEN_PREFIX_RE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pous]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,})")
+_SECRET_ASSIGN_RE = re.compile(
+    r"(?i)\b(api[_ -]?key|apikey|access_token|refresh_token|token|password|passwd|secret(?:_key)?|private_key|authorization)\s*([:=])\s*"
+    r"(?:\"(?:[^\"\\]|\\.)*\"?|'(?:[^'\\]|\\.)*'?|[^\s,;'\"]+)"
+)
 _lock = threading.RLock()
 _executor = ThreadPoolExecutor(max_workers=MAX_ACTIVE_GLOBAL, thread_name_prefix="cfd-case")
 _active: dict[str, threading.Event] = {}  # run_id -> stop request, only for runs this process is running
@@ -76,8 +89,17 @@ def _write(path: Path, value: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def _sanitize_log_line(value: str, limit: int = MAX_LINE_CHARS) -> str:
+    text = _BEARER_RE.sub("Bearer [redacted]", value)
+    text = _TOKEN_PREFIX_RE.sub("[redacted]", text)
+    text = _SECRET_ASSIGN_RE.sub(r"\1\2[redacted]", text)
+    text = _PATH_TEXT.sub("<path>", text)
+    text = text.replace("\r", " ").replace("\n", " ").strip()
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def _plain(value: str, limit: int = 300) -> str:
-    text = " ".join(_PATH_TEXT.sub("<path>", value).split())
+    text = " ".join(_sanitize_log_line(value, limit=max(limit, len(value) + 32)).split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
@@ -155,7 +177,7 @@ class _Events:
             self.size += len(line)
 
     def log(self, stream: str, line: str) -> None:
-        self.emit("log", stream=stream[:40], line=line[:MAX_LINE_CHARS])  # longest tool id is 30
+        self.emit("log", stream=stream[:40], line=_sanitize_log_line(line, limit=MAX_LINE_CHARS))  # longest tool id is 30
 
     def residual(self, row: IterationResiduals) -> None:
         # A non-finite residual (a diverging solver prints nan) is not valid JSON: report null, invent no number.
@@ -166,6 +188,10 @@ class _Events:
 def _finite(value: Any) -> Any:
     if isinstance(value, float):
         return value if math.isfinite(value) else None
+    if isinstance(value, list):
+        return [_finite(item) for item in value]
+    if isinstance(value, tuple):
+        return [_finite(item) for item in value]
     if isinstance(value, dict):
         return {key: _finite(item) for key, item in value.items()}
     return value
@@ -259,7 +285,8 @@ def _admit_start(workspace_id: str, component_id: str) -> None:
     """One active run of any kind per component, and the global capacity; call under ``_lock``."""
     for record in _records(workspace_id, component_id):
         if record["state"] in ACTIVE_STATES:
-            what = "mesh run" if record.get("kind") == "mesh" else "CFD case"
+            kind = record.get("kind")
+            what = "mesh run" if kind == "mesh" else "generic flow run" if kind == "generic_flow" else "CFD case"
             raise CaseRunError("cfd_run_active", f"A {what} of this component is already running "
                                f"({record['run_id']}); stop it or wait for it to end", 409)
     if len(_active) >= MAX_ACTIVE_GLOBAL:
@@ -345,6 +372,160 @@ def read_mesh_run(workspace_id: str, component_id: str, run_id: str) -> dict[str
     except (OSError, ValueError):
         setup = None
     return {**record, "live": record["state"] in ACTIVE_STATES, "setup": setup}
+
+
+def _perform_generic_flow(
+    path: Path,
+    run_id: str,
+    admission: GenericFlowSettingsAdmission,
+    mesh_run_id: str,
+    mesh_run_record: dict[str, Any],
+    mesh_setup: dict[str, Any],
+    mesh_case_dir: Path,
+    candidate_digest: str,
+    mesh_setup_digest: str,
+    stop: threading.Event,
+    pre_execute_check: Callable[[], str | None] | None = None,
+) -> None:
+    events = _Events(path)
+    try:
+        with _lock:
+            record = _read(path)
+            if stop.is_set():
+                final: dict[str, Any] = {"state": "stopped", "message": "Stopped before the generic flow run started."}
+            else:
+                _write(path / "run.json", {**record, "state": "running", "started_at": _now()})
+                final = {}
+        if not final and pre_execute_check is not None:
+            stale_reason = pre_execute_check()
+            if stale_reason:
+                final = {
+                    "state": "failed",
+                    "status": "refused",
+                    "reasons": ["SETUP_CHANGED_BEFORE_START"],
+                    "message": _plain(stale_reason),
+                }
+        if not final:
+            (path / "case").mkdir()
+            execution = execute_generic_flow(
+                admission,
+                mesh_run_id=mesh_run_id,
+                mesh_run_record=mesh_run_record,
+                mesh_setup=mesh_setup,
+                mesh_case_dir=mesh_case_dir,
+                case_dir=path / "case",
+                current_candidate_digest=candidate_digest,
+                current_mesh_setup_digest=mesh_setup_digest,
+                expected_setup_digest=admission.setup_digest,
+                cancel=stop,
+                on_log=events.log,
+                on_residual=events.residual,
+            )
+            payload = _finite(execution.model_dump(mode="json"))
+            state = "stopped" if stop.is_set() else ("finished" if execution.status == "finished" else "failed")
+            final = {"state": state, **payload}
+            if state in {"failed", "stopped"} and execution.reasons:
+                final["message"] = _plain("; ".join(execution.reasons))
+    except Exception as exc:  # noqa: BLE001 - an unexpected failure ends the run truthfully, without a traceback
+        final = {"state": "stopped" if stop.is_set() else "failed",
+                 "message": _plain(str(exc)) or type(exc).__name__}
+    with _lock:
+        record = _read(path)
+        _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
+                                   "events_truncated": events.truncated})
+        _active.pop(run_id, None)
+
+
+def start_generic_flow_run(
+    workspace_id: str,
+    component_id: str,
+    admission: GenericFlowSettingsAdmission,
+    *,
+    mesh_run_id: str,
+    mesh_run_record: dict[str, Any],
+    mesh_setup: dict[str, Any],
+    mesh_case_dir: Path | None = None,
+    candidate_digest: str,
+    mesh_setup_digest: str,
+    source: str = "unknown",
+    pre_execute_check: Callable[[], str | None] | None = None,
+) -> dict[str, Any]:
+    """Queue one Spec 491 generic flow/heat run on a verified Spec 478 mesh."""
+    resolved_mesh_case_dir = (
+        mesh_case_dir if mesh_case_dir is not None else (_run_dir(workspace_id, component_id, mesh_run_id) / "case")
+    )
+    settings_payload = {"values": dict(admission.values), "sources": dict(admission.sources)}
+    with _lock:
+        _admit_start(workspace_id, component_id)
+        run_id = uuid4().hex
+        path = _component_dir(workspace_id, component_id) / run_id
+        path.mkdir(parents=True, exist_ok=False)
+        record = {
+            "run_id": run_id,
+            "component_id": component_id,
+            "kind": "generic_flow",
+            "state": "queued",
+            "solver_mode": admission.values["solver_mode"],
+            "settings": _finite(settings_payload),
+            "setup_digest": admission.setup_digest,
+            "mesh_run_id": mesh_run_id,
+            "candidate_digest": candidate_digest,
+            "mesh_setup_digest": mesh_setup_digest,
+            "source": source if source in {"user", "agent"} else "unknown",
+            "queued_at": _now(),
+            "qualifies_publication": False,
+            "authority": "generic CFD flow/heat evidence only; grants no reduced-model publication",
+        }
+        _write(
+            path / "setup.json",
+            {
+                "mesh_run_id": mesh_run_id,
+                "settings": _finite(settings_payload),
+                "setup_digest": admission.setup_digest,
+                "candidate_digest": candidate_digest,
+                "mesh_setup_digest": mesh_setup_digest,
+            },
+        )
+        _write(path / "run.json", record)
+        (path / "events.jsonl").touch()
+        from app.modules.coding.simulation_reports import register_run
+
+        register_run(
+            workspace_id,
+            "cfd_generic_flow",
+            run_id,
+            component_id,
+            queued_at=record["queued_at"] if isinstance(record["queued_at"], str) else None,
+        )
+        stop = threading.Event()
+        _active[run_id] = stop
+        try:
+            _executor.submit(
+                _perform_generic_flow,
+                path,
+                run_id,
+                admission,
+                mesh_run_id,
+                mesh_run_record,
+                mesh_setup,
+                resolved_mesh_case_dir,
+                candidate_digest,
+                mesh_setup_digest,
+                stop,
+                pre_execute_check,
+            )
+        except RuntimeError:
+            _active.pop(run_id, None)
+            raise
+    return {**record, "live": True}
+
+
+def read_generic_flow_run(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
+    path = _run_dir(workspace_id, component_id, run_id)
+    record = _settled(path, _read(path))
+    if record.get("kind") != "generic_flow":
+        raise CaseRunError("cfd_run_not_found", "Generic CFD run was not found", 404)
+    return {**record, "live": record["state"] in ACTIVE_STATES}
 
 
 def start_run(workspace_id: str, component_id: str, regime: str, contract: PipeStudyContract, template_digest: str,
@@ -505,6 +686,11 @@ def list_runs(workspace_id: str, component_id: str, limit: int = 20) -> list[dic
 
 def list_mesh_runs(workspace_id: str, component_id: str, limit: int = 20) -> list[dict[str, Any]]:
     rows = [row for row in _records(workspace_id, component_id) if row.get("kind") == "mesh"][:limit]
+    return [{**row, "live": row["state"] in ACTIVE_STATES} for row in rows]
+
+
+def list_generic_flow_runs(workspace_id: str, component_id: str, limit: int = 20) -> list[dict[str, Any]]:
+    rows = [row for row in _records(workspace_id, component_id) if row.get("kind") == "generic_flow"][:limit]
     return [{**row, "live": row["state"] in ACTIVE_STATES} for row in rows]
 
 
