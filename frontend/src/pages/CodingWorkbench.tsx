@@ -38,6 +38,7 @@ import {
 import LocalModelPanel from "../components/coding/LocalModelPanel";
 import RelayMonitorPanel from "../components/coding/RelayMonitorPanel";
 import ProviderQuotaPanel from "../components/coding/ProviderQuotaPanel";
+import CommitmentsPanel from "../components/coding/CommitmentsPanel";
 import { pullRequestEvidenceSummary, runtimeDeltaSummary } from "../operatorSemantics";
 import "./CodingWorkbench.css";
 
@@ -778,6 +779,7 @@ function RuntimeSurface({ jarvis }: Readonly<{ jarvis?: ReactNode }>) {
         {runtimeError ? <div className="final-fusion__source-empty" role="status"><strong>Control room unavailable</strong><span>{readableReason(runtimeError)}</span></div> : null}
       </section>
       <LocalModelPanel />
+      <CommitmentsPanel />
       <div className="coding-relay-row"><RelayMonitorPanel /><ProviderQuotaPanel /></div>
       {room?.warnings.length ? <div className="final-fusion__context-note coding-control-warnings" role="status"><strong>Some evidence is incomplete</strong><ul>{room.warnings.map((code) => <li key={code}>{controlRoomWarning(code)}</li>)}</ul></div> : null}
       <BenchFailures register={room?.bench_failures} />
