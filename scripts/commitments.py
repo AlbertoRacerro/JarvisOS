@@ -1935,9 +1935,10 @@ def trace_check(control: Path, repo: Path, *, since: str | None = None) -> list[
 
 
 _IT_STRIP_RE = re.compile(
-    r"(?i)\b(?:req-[0-9a-f]+|L20\w*|R-[A-Za-z0-9-]+|tx-[0-9a-f]+|mig-[0-9a-f]+|contra-[0-9a-f]+)\b"
+    r"(?i)\b(?:req-[0-9a-f]+|L20[\w-]*|R-[A-Za-z0-9-]+|tx-[0-9a-f]+|mig-[0-9a-f]+|contra-[0-9a-f]+)\b"
     r"|#\d{1,6}\b"
     r"|https?://\S+"
+    r"|[A-Za-z]:\\[^\s\"'`]+"
     r"|(?:~|/(?:home|mnt|root|etc|tmp|var|opt|usr|run|proc))\S*"
     r"|(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+"
     r"|\b[\w-]+\.(?:py|mjs|js|tsx?|json|jsonl|md|toml|ya?ml|sh|ps1|cmd|log)\b"
@@ -2553,10 +2554,10 @@ def _plan_migration(
                         None,
                     )
                     if matched:
-                        symbolic_refs[f"{did}#{pt}"] = matched
-                        symbolic_refs[f"{did}:{pt}"] = matched
+                        symbolic_refs.setdefault(f"{did}#{pt}", matched)
+                        symbolic_refs.setdefault(f"{did}:{pt}", matched)
                         if entry.get("alias"):
-                            symbolic_refs[entry["alias"]] = matched
+                            symbolic_refs.setdefault(entry["alias"], matched)
             continue
 
         dir_entries_for_anchor: list[dict[str, Any]] = []
@@ -2950,10 +2951,13 @@ def verify_history(
         if req_id in proof_by_req:
             prec = proof_by_req[req_id]
             try:
+                raw_pr = prec.get("pr")
+                if raw_pr is not None and (isinstance(raw_pr, bool) or not isinstance(raw_pr, int)):
+                    raise ValueError("pr must be a positive integer")
                 proof_obj = _validate_done_proof(
                     repo_root,
                     req,
-                    pr=prec.get("pr"),
+                    pr=raw_pr,
                     test_ref=prec.get("test") if "test" in prec else prec.get("test_ref"),
                     guard=str(prec.get("guard") or ""),
                     ui_evidence=prec.get("ui_evidence"),
