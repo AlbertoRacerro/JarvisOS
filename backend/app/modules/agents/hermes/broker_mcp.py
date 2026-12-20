@@ -559,6 +559,42 @@ _ECONOMICS_ACT_TOOL = {
         "additionalProperties": False,
     },
 }
+_GENERIC_CFD_READ_TOOL = {
+    "name": "jarvis_generic_cfd_read",
+    "description": "Read generic CFD flow/heat settings schema, saved setup, or solver runs on checked Spec 478 meshes.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {"type": "string", "enum": ["get_schema", "get_setup", "list_runs", "get_run"]},
+            "component_id": {"type": "string", "maxLength": 128},
+            "run_id": {"type": "string", "maxLength": 128},
+        },
+        "required": ["grant_id", "op"],
+        "additionalProperties": False,
+    },
+}
+_GENERIC_CFD_ACT_TOOL = {
+    "name": "jarvis_generic_cfd_act",
+    "description": (
+        "Configure, start, or stop generic CFD flow/heat simulations on checked Spec 478 meshes. "
+        "set_setup validates all native OpenFOAM settings through the same contract as the UI, "
+        "attributes modified settings to 'chat', and returns a one-click undo_token."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {"type": "string", "enum": ["set_setup", "start_run", "stop_run"]},
+            "component_id": {"type": "string", "maxLength": 128},
+            "mesh_run_id": {"type": "string", "maxLength": 128},
+            "settings": {"type": "object"},
+            "run_id": {"type": "string", "maxLength": 128},
+        },
+        "required": ["grant_id", "op"],
+        "additionalProperties": False,
+    },
+}
 _BENCH_READ_TOOL = {
     "name": "jarvis_bench_read",
     "description": "List evaluators or inspect and compare stored runs. Prefer bench_run for new results.",
@@ -996,6 +1032,7 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _FREECAD_PARAMS_READ_TOOL, _FREECAD_PARAMS_ACT_TOOL,
           _CAD_DRAFT_READ_TOOL, _CAD_DRAFT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
           _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL, _ECONOMICS_READ_TOOL, _ECONOMICS_ACT_TOOL,
+          _GENERIC_CFD_READ_TOOL, _GENERIC_CFD_ACT_TOOL,
           _RECORDS_READ_TOOL, _RECORDS_ACT_TOOL,
           _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
