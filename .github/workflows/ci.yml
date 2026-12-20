@@ -115,6 +115,14 @@ jobs:
             python scripts/check_spec_status.py
           fi
 
+      - name: AGENTS.md Never #8 diff guard
+        run: |
+          python scripts/check_never8_guard.py --self-test
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.base.sha }}"
+            python scripts/check_never8_guard.py --event "$GITHUB_EVENT_PATH"
+          fi
+
       - name: BLUECAD license-boundary import gate
         if: needs.classify.outputs.run_backend == 'true' || needs.classify.outputs.run_frontend == 'true'
         run: |
@@ -183,6 +191,7 @@ jobs:
         working-directory: backend
         run: >-
           python -m ruff check app tests ../scripts/check_spec_status.py
+          ../scripts/check_never8_guard.py
           ../scripts/check_architecture_enforcement.py
           ../scripts/classify_ci_scope.py
           ../scripts/check_doc_paths.py
