@@ -21,6 +21,7 @@ Risk: low | medium | high (see `AGENTS.md`, "Evidence by risk").
 - [ ] Lint and the tests that cover the change pass; frontend build if the frontend changed
 - [ ] UI change: an AI browser walk from `e2e/` passed on the changed surfaces (evidence attached)
 - [ ] Nothing from `AGENTS.md` "Never" is weakened; no secrets, private names or personal paths added
+- If CI's Never #8 guard flags changed expected values or removed/skipped tests, add **Never #8 justification:** <specific reason>.
 
 <paste the relevant output tail or link the CI run>
 
