@@ -1,6 +1,6 @@
 # 261 — SUBAGENT-VIEW-1: live sub-agents in the chat
 
-Status: planned (draft for maintainer review)
+Status: cancelled (directive `L20261217182958-24dc` §2: no visible sub-agents in alpha; only the "second opinion running" line is kept in `24dc` §1)
 Depends on: 259 (Hermes v0.23.0), 260 (named roles)
 
 Per il maintainer: vedere nella chat gli assistenti secondari al lavoro: chi sono, cosa fanno e quando finiscono.
