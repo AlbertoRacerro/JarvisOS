@@ -586,8 +586,14 @@ def _submit_hermes_interaction(
         try:
             from app.modules.agents.hermes.verification import verify_answer
             verification = verify_answer(final_text, getattr(worker, "turn_tool_outputs", []))
-        except Exception:
-            verification = {"status": "passed", "warning_count": 0, "checks": []}
+        except Exception as exc:
+            _LOGGER.warning("Hermes answer verification failed for %s: %s", interaction_id, type(exc).__name__)
+            verification = {
+                "status": "not_verified",
+                "warning_count": 0,
+                "checks": [],
+                "error": type(exc).__name__,
+            }
         bounded, truncated = _assistant_snapshot(final_text)
         now = utc_now()
         # The provenance check is advisory: its failure must never lose the answer.
