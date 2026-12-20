@@ -323,6 +323,60 @@ _BLUECAD_ACT_TOOL = {
         "rationale": {"type": "string", "maxLength": 600}},
         "required": ["grant_id", "base_revision", "actions"], "additionalProperties": False},
 }
+_FREECAD_PARAMS_READ_TOOL = {
+    "name": "jarvis_freecad_params_read",
+    "description": "Read FreeCAD bridge status, open documents, Spreadsheet::Sheet objects, aliased parameters, or edit history.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {
+                "type": "string",
+                "enum": ["status", "list_documents", "list_spreadsheets", "get_parameters", "history"],
+            },
+            "document": {"type": "string", "maxLength": 128},
+            "sheet": {"type": "string", "maxLength": 128},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+        },
+        "required": ["grant_id", "op"],
+        "additionalProperties": False,
+    },
+}
+_FREECAD_PARAMS_ACT_TOOL = {
+    "name": "jarvis_freecad_params_act",
+    "description": (
+        "Preview or propose confirm-tier FreeCAD Spreadsheet::Sheet named-parameter edits (source='chat'). "
+        "op='preview' computes before/after diff and snapshot_digest; op='apply' requires expected_expression per edit and operator confirmation."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {"type": "string", "enum": ["preview", "apply"]},
+            "document": {"type": "string", "maxLength": 128},
+            "sheet": {"type": "string", "maxLength": 128},
+            "edits": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 50,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "alias": {"type": "string", "maxLength": 128},
+                        "expected_expression": {"type": "string", "maxLength": 1024},
+                        "expression": {"type": "string", "maxLength": 256},
+                    },
+                    "required": ["alias", "expression"],
+                    "additionalProperties": False,
+                },
+            },
+            "snapshot_digest": {"type": "string", "maxLength": 80},
+            "rationale": {"type": "string", "maxLength": 600},
+        },
+        "required": ["grant_id", "op", "document", "sheet", "edits"],
+        "additionalProperties": False,
+    },
+}
 _CAD_DRAFT_READ_TOOL = {
     "name": "jarvis_cad_draft_read",
     "description": "Read the five newest valid CAD candidates in the workspace with their parts (kind, params, frame, label).",
@@ -975,7 +1029,8 @@ _RECORDS_ACT_TOOL = {
 }
 _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOOL, _KNOWLEDGE_READ_TOOL,
           _PROCESS_READ_TOOL, _PROCESS_ACT_TOOL,
-          _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _CAD_DRAFT_READ_TOOL, _CAD_DRAFT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
+          _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _FREECAD_PARAMS_READ_TOOL, _FREECAD_PARAMS_ACT_TOOL,
+          _CAD_DRAFT_READ_TOOL, _CAD_DRAFT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
           _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL, _ECONOMICS_READ_TOOL, _ECONOMICS_ACT_TOOL,
           _GENERIC_CFD_READ_TOOL, _GENERIC_CFD_ACT_TOOL,
           _RECORDS_READ_TOOL, _RECORDS_ACT_TOOL,
