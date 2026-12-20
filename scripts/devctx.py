@@ -921,7 +921,10 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
                     f"-> {meta.get('path', '?')} ({meta.get('bytes', 0)} B)"
                 )
             if len(unintaken) > 10:
-                out.append(f"- (+{len(unintaken) - 10} older unintaken: `devctx.py search` / `show`)")
+                older = list(reversed(unintaken[:-10]))
+                out.append(f"- (+{len(older)} older pending intake; all IDs):")
+                for idx in range(0, len(older), 8):
+                    out.append("  " + ", ".join(entry["id"] for entry in older[idx:idx + 8]))
             unintaken_span = (unintaken_start, len(out))
     else:
         directives = [e for e in ledger if e["kind"] == "directive"]
@@ -995,18 +998,32 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
                  "Record: `devctx.py note <kind> ...`, `devctx.py directive --file <prompt>`.")]
     text = "\n".join(out)
     if len(text) > budget:
-        if rules_span is not None and packet.get("commitments", {}).get("live_rules"):
+        reg = packet.get("commitments")
+        has_rules = bool(reg and reg.get("live_rules"))
+        has_unintaken = bool(reg and reg.get("unintaken_directives"))
+        if reg is not None and rules_span is not None and (has_rules or has_unintaken):
             prefix_str = "\n".join(out[:rules_span[0]])
-            rules_str = "\n".join(out[rules_span[0]:rules_span[1]])
-            suffix_str = "\n".join(out[rules_span[1]:])
-            notice = f"\n... (non-rule sections truncated at {budget} chars; all live rules preserved; use --max-chars or --json)"
-            if len(prefix_str) + 1 + len(rules_str) + len(notice) <= budget:
-                remaining = budget - len(prefix_str) - 1 - len(rules_str) - len(notice)
-                kept_suffix = suffix_str[:remaining].rsplit("\n", 1)[0] if remaining > 0 else ""
-                text = prefix_str + "\n" + rules_str + ("\n" + kept_suffix if kept_suffix else "") + notice
+            rules_str = "\n".join(out[rules_span[0]:rules_span[1]]) if has_rules else ""
+            if unintaken_span is not None:
+                middle_str = "\n".join(out[rules_span[1]:unintaken_span[0]])
+                unintaken_str = "\n".join(out[unintaken_span[0]:unintaken_span[1]])
+                tail_str = "\n".join(out[unintaken_span[1]:])
             else:
-                unintaken_str = ("\n" + "\n".join(out[unintaken_span[0]:unintaken_span[1]])) if unintaken_span else ""
-                text = out[0] + "\n" + rules_str + unintaken_str + notice
+                middle_str = "\n".join(out[rules_span[1]:])
+                unintaken_str = ""
+                tail_str = ""
+            must_keep = "\n".join(part for part in (rules_str, unintaken_str) if part)
+            rest_after = "\n".join(part for part in (middle_str, tail_str) if part)
+            notice = (
+                f"\n... (non-rule sections truncated at {budget} chars; "
+                "all live rules preserved, all pending directive IDs preserved; use --max-chars or --json)"
+            )
+            if len(prefix_str) + 1 + len(must_keep) + len(notice) <= budget:
+                remaining = budget - len(prefix_str) - 1 - len(must_keep) - len(notice)
+                kept_after = rest_after[:remaining].rsplit("\n", 1)[0] if (remaining > 0 and "\n" in rest_after[:remaining]) else ""
+                text = prefix_str + "\n" + must_keep + ("\n" + kept_after if kept_after else "") + notice
+            else:
+                text = out[0] + "\n" + must_keep + notice
         else:
             text = text[:budget - 120].rsplit("\n", 1)[0] + f"\n... (truncated at {budget} chars; use --max-chars or --json)"
     return text

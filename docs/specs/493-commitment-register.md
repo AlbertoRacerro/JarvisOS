@@ -66,26 +66,31 @@ In scope:
   - Rejects duplicate intake for any directive that already has an intake record (replay also preserves the first
     intake record rather than overwriting it).
   - Looks up `<directive-id>` in `<control>/ledger.jsonl` and verifies the full directive file (including `sha256` when
-    recorded). When the full directive contains numbered points, extracts them independently from the directive text and
-    rejects any intake whose entries omit, add, or mismatch extracted points (never trusting caller `declared_points`
-    alone). For legacy unnumbered directive text, extracts substantive bullets/paragraphs/clauses and verifies
-    conservative independent source coverage against the intake entries and linked requirements.
+    recorded). When the full directive contains numbered points (including `D1`–`D11`, `R`-numbered, `§`-numbered, or
+    integer-numbered points), extracts each point label and body independently from the directive text, rejects any intake
+    whose entries omit, add, or mismatch extracted points (never trusting caller `declared_points` alone), and requires
+    independently anchored linked requirement content per source point so trivially unrelated numbered links are rejected
+    while keeping semantic judgement with the coordinator (no claim of semantic certainty). For legacy unnumbered
+    directive text, extracts substantive bullets/paragraphs/clauses and verifies conservative independent source coverage
+    against the linked requirements.
   - `covered` and `replaces` must cite existing live requirement ids.
 - `done` proof gate:
-  - Requires a merged PR (`--pr N` reported `MERGED` by `gh pr view`, plus verifiable linkage covering the requirement:
-    matching spec/PR row in `STATUS.md`, requirement/origin/spec reference, proof file in PR files, or requirement terms
-    in PR metadata) AND a valid `--guard` resolved in `--repo` (an existing test/check file or symbol, or a
-    capability row/module in `docs/MODULES.md`).
+  - Requires a merged PR (`--pr N` reported `MERGED` by `gh pr view`, plus explicit linkage covering the requirement:
+    explicit requirement id or origin id in PR metadata, or an unambiguous linked spec reference in `STATUS.md` or PR
+    metadata — never bare digits, shared file paths, or bag-of-words overlap) AND a valid `--guard` resolved in `--repo`
+    (an existing test/check file or symbol, or a capability row/module in `docs/MODULES.md`).
   - For non-UI tasks, requires a verifiable named test (`--test <path>::<test_name>`) resolved in `--repo`.
-  - For UI tasks (`--surface ui`, `ui`/`frontend` lane, or `--ui`), requires verifiable UI reachability evidence
-    (`--ui-evidence`) and AI reachability evidence (`--ai-evidence`).
+  - For UI tasks (`--surface ui`, `ui`/`frontend` lane, or `--ui`), requires actual successful UI execution evidence
+    (`--ui-evidence`, such as a passing walk evidence directory or execution report — never mere script presence and
+    never requiring committing private proof to the public repository) and AI reachability evidence (`--ai-evidence`).
   - Arbitrary non-empty strings for `--test`, `--guard`, `--ui-evidence`, or `--ai-evidence` are rejected.
 - Ordering: no numeric priorities; a task added without a position goes to the end of its lane.
 - `devctx.py recover`: when the register file exists, print `"Live rules"` (all live rules, never dropped by default
   budget truncation), `"Open tasks"` (first three `open` or `unverified` tasks per lane, in order, flagging
   `[UNVERIFIED]`), `"New since last cycle"` (requirements added after the latest coordinator note), and
-  `"Unintaken directives (pending intake)"` whenever any active ledger directive lacks an intake record; drop the
-  legacy four-directive block only once unintaken directives are empty. Otherwise keep the current block unchanged.
+  `"Unintaken directives (pending intake)"` rendering all pending directive IDs (including `>10` pending directives and
+  when many lanes exceed the default character budget) whenever any active ledger directive lacks an intake record; drop
+  the legacy four-directive block only once unintaken directives are empty. Otherwise keep the current block unchanged.
 
 Out of scope (binding non-goals):
 - Migrating the existing directives into the register (next slice, R15), the second-family intake review, the nightly
@@ -121,16 +126,18 @@ Out of scope (binding non-goals):
 2. Two processes appending 200 events each concurrently yield 400 well-formed events and the expected state (test).
 3. No command edits or removes an existing requirement's text; `supersede` keeps the old requirement, marked
    `superseded` with the new id and reason (test enumerating every command).
-4. `intake` validates numbered points independently from the source ledger and full directive text, enforces
-   conservative coverage for legacy unnumbered directives, rejects duplicate intake for the same directive, and rejects
-   incomplete or invalid-reference intakes writing nothing (tests).
-5. `done` refuses without a merged PR covering the requirement, without a valid guard, without a verifiable named test
-   (non-UI), or without UI and AI reachability evidence (UI); succeeds with valid proofs; `reopen` returns it to
-   `open`; rules refuse `done` (tests).
+4. `intake` validates numbered points (including `D1`–`D11`) and per-point content anchors independently from the source
+   ledger and full directive text (rejecting trivially unrelated numbered links without claiming semantic certainty),
+   enforces conservative coverage for legacy unnumbered directives, rejects duplicate intake for the same directive, and
+   rejects incomplete or invalid-reference intakes writing nothing (tests).
+5. `done` refuses without a merged PR explicitly referencing the requirement, origin, or unambiguous linked spec (not
+   bare digits or shared files), without a valid guard, without a verifiable named test (non-UI), or without actual
+   successful UI execution evidence (not mere script presence; private proof may live outside the repo) and AI
+   reachability evidence (UI); succeeds with valid proofs; `reopen` returns it to `open`; rules refuse `done` (tests).
 6. `devctx.py recover` with a register file shows all live rules (preserved even past the default character budget),
-   open/unverified tasks per lane, and any unintaken active directives pending intake; once all active directives are
-   intaken it drops the unintaken block; without the register file it prints the current directive block unchanged
-   (tests).
+   open/unverified tasks per lane, and all pending unintaken directive IDs (including `>10` pending directives and across
+   100+ lanes past budget); once all active directives are intaken it drops the unintaken block; without the register
+   file it prints the current directive block unchanged (tests).
 7. Malformed JSON, schema-invalid events (e.g. `{"op": "add"}`), interrupted partial lines without trailing newline,
    and uncommitted partial transactions fail safely with warnings without losing recovery or violating append-only
    semantics (tests).

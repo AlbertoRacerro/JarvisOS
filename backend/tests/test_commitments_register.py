@@ -235,7 +235,7 @@ def test_ac3_no_command_edits_text_and_supersede_preserves_old(reg_env) -> None:
     gh.views[55] = {
         "number": 55,
         "state": "MERGED",
-        "title": "Implement synthetic task two",
+        "title": "Implement synthetic task two (dir-synth-010)",
         "headRefName": "impl/synth-task-two",
         "files": [{"path": "backend/tests/test_synth_unit.py"}],
     }
@@ -375,7 +375,7 @@ def test_ac5_done_requires_proof_reopen_and_rules_refuse_done(reg_env) -> None:
     gh.views[102] = {
         "number": 102,
         "state": "MERGED",
-        "title": "Verify proof gate",
+        "title": "Verify proof gate (dir-synth-030)",
         "headRefName": "impl/proof-gate",
         "files": [{"path": "backend/tests/test_synth_unit.py"}],
     }
@@ -665,7 +665,7 @@ def test_regression_p1_done_rejects_fake_strings_unrelated_pr_and_enforces_ui_ai
     gh.views[201] = {
         "number": 201,
         "state": "MERGED",
-        "title": "Add synthetic endpoint and UI panel",
+        "title": "Add synthetic endpoint and UI panel (dir-synth-40)",
         "headRefName": "impl/493-synth",
         "files": [
             {"path": "backend/tests/test_synth_unit.py"},
@@ -706,24 +706,30 @@ def test_regression_p1_done_rejects_fake_strings_unrelated_pr_and_enforces_ui_ai
     assert done_nonui["proof"]["surface"] == "non-ui"
     assert done_nonui["proof"]["guard"] == real_guard
 
-    # UI task requires both UI reachability evidence AND AI reachability evidence
+    # External passing UI evidence dir (not committed to repo)
+    ev_dir = tmp_path / "ui-evidence"
+    ev_dir.mkdir()
+    (ev_dir / "summary.json").write_text('{"ok": true}\n', encoding="utf-8")
+
+    # UI task requires both actual UI execution evidence AND AI reachability evidence
     with pytest.raises(ValueError, match="verifiable --ui-evidence"):
         commitments.mark_done(
             control, t_ui["id"], pr=201, test_ref=real_test, guard=real_guard, repo=repo, gh=gh,
         )
-    with pytest.raises(ValueError, match="verifiable --ai-evidence"):
+    with pytest.raises(ValueError, match="points to a script file, not actual successful execution evidence"):
         commitments.mark_done(
             control, t_ui["id"], pr=201, ui_evidence="e2e/walk_synth.mjs", guard=real_guard, repo=repo, gh=gh,
+        )
+    with pytest.raises(ValueError, match="verifiable --ai-evidence"):
+        commitments.mark_done(
+            control, t_ui["id"], pr=201, ui_evidence=str(ev_dir), guard=real_guard, repo=repo, gh=gh,
         )
     with pytest.raises(ValueError, match="could not be verified"):
         commitments.mark_done(
             control, t_ui["id"], pr=201, ui_evidence="fake-ui", ai_evidence="fake-ai", guard=real_guard, repo=repo, gh=gh,
         )
 
-    # UI task succeeds with e2e walk + AI test (or evidence artifact dir) + valid guard
-    ev_dir = tmp_path / "ui-evidence"
-    ev_dir.mkdir()
-    (ev_dir / "summary.json").write_text('{"ok": true}\n', encoding="utf-8")
+    # UI task succeeds with external passing execution evidence + AI test + valid guard
     done_ui, _ = commitments.mark_done(
         control,
         t_ui["id"],
@@ -759,7 +765,7 @@ def test_regression_p1_corruption_tail_repair_and_interrupted_tx(reg_env) -> Non
 
     # 2. Subsequent add repairs tail with newline without rewriting prior bytes
     added, add_warnings = commitments.add_requirement(
-        control, kind="task", text="Survives interrupted tail", origins=[d["id"]], lane="core",
+        control, kind="task", text="Recover safely after interrupted tail", origins=[d["id"]], lane="core",
     )
     raw_after = path.read_bytes()
     assert raw_after.startswith(corrupted_prefix + b"\n")
@@ -800,7 +806,7 @@ def test_regression_p2_unverified_tasks_and_all_live_rules_never_truncated(reg_e
     gh.views[301] = {
         "number": 301,
         "state": "MERGED",
-        "title": "Task to unverify",
+        "title": "Task to unverify (dir-synth-p2)",
         "headRefName": "impl/unverify-test",
         "files": [{"path": "backend/tests/test_synth_unit.py"}],
     }
@@ -846,3 +852,236 @@ def test_regression_p2_unverified_tasks_and_all_live_rules_never_truncated(reg_e
     for i in range(60):
         assert f"Standing rule {i:02d}:" in rendered
     assert "all live rules preserved" in rendered
+
+
+def test_repair_1_all_pending_directive_ids_across_100_lanes_and_rules_over_budget(reg_env) -> None:
+    env, control = reg_env["env"], reg_env["control"]
+
+    # Record 15 pending directives (>10)
+    pending_ids: list[str] = []
+    for i in range(15):
+        d = devctx.record_directive(
+            env, f"Pending synthetic directive {i:02d}", source="test", supersedes=None, author="test",
+        )
+        pending_ids.append(d["id"])
+        env.now = env.now + timedelta(seconds=10)
+
+    # Create 100 distinct lanes with open tasks so Open tasks far exceeds DEFAULT_BUDGET_CHARS
+    for lane_idx in range(100):
+        commitments.add_requirement(
+            control,
+            kind="task",
+            text=f"Lane {lane_idx:03d} task for queue ordering coverage",
+            origins=["dir-lanes"],
+            lane=f"lane-{lane_idx:03d}",
+            now=env.now,
+        )
+
+    # First verify with 0 live rules over budget: all 15 pending directive IDs are rendered
+    packet_no_rules = devctx.build_packet(env, fetch=True)
+    rendered_no_rules = devctx.render(packet_no_rules)
+    for did in pending_ids:
+        assert did in rendered_no_rules
+
+    # Now add 60 live rules (so rules alone exceed budget too) and verify both ALL rules and ALL 15 IDs survive
+    for i in range(60):
+        commitments.add_requirement(
+            control,
+            kind="rule",
+            text=f"Rule {i:02d}: " + ("enforce deterministic gate checks " * 5),
+            origins=["dir-rules"],
+            now=env.now,
+        )
+    packet_with_rules = devctx.build_packet(env, fetch=True)
+    rendered_with_rules = devctx.render(packet_with_rules)
+    for i in range(60):
+        assert f"Rule {i:02d}:" in rendered_with_rules
+    for did in pending_ids:
+        assert did in rendered_with_rules
+    assert "all live rules preserved" in rendered_with_rules
+
+
+def test_repair_2_intake_d1_d11_and_reject_trivially_unrelated_links(reg_env) -> None:
+    env, control = reg_env["env"], reg_env["control"]
+
+    # 1. D1-D11 numbered directive extraction & completeness
+    d11_lines = [f"D{i}: Implement synthetic invariant part_{i:02d}." for i in range(1, 12)]
+    d_eleven = devctx.record_directive(env, "\n".join(d11_lines), source="test", supersedes=None, author="test")
+    assert commitments.extract_numbered_points("\n".join(d11_lines)) == [f"D{i}" for i in range(1, 12)]
+
+    # Missing D11 -> rejected
+    partial_d11 = [
+        {"point": f"D{i}", "link": "new", "requirement": {"kind": "rule", "text": f"Synthetic invariant part_{i:02d}"}}
+        for i in range(1, 11)
+    ]
+    with pytest.raises(ValueError, match="do not match"):
+        commitments.intake_directive(control, d_eleven["id"], partial_d11)
+
+    # Complete D1-D11 -> accepted
+    full_d11 = [
+        *partial_d11,
+        {"point": "D11", "link": "new", "requirement": {"kind": "rule", "text": "Synthetic invariant part_11"}},
+    ]
+    commitments.intake_directive(control, d_eleven["id"], full_d11)
+    state, _ = commitments.load_state(control)
+    assert state["intakes"][d_eleven["id"]]["points"] == [f"D{i}" for i in range(1, 12)]
+
+    # 2. Reject trivially unrelated numbered links (even with matching point numbers or spoofed source_quote)
+    d_ab = devctx.record_directive(
+        env,
+        "1. Build alpha endpoint.\n2. Add beta authorization guard.",
+        source="test",
+        supersedes=None,
+        author="test",
+    )
+    with pytest.raises(ValueError, match="semantic judgement remains with coordinator"):
+        commitments.intake_directive(
+            control,
+            d_ab["id"],
+            [
+                {"point": "1", "link": "new", "requirement": {"kind": "task", "text": "Unrelated gamma cleanup"}},
+                {"point": "2", "link": "new", "requirement": {"kind": "task", "text": "Unrelated delta formatting"}},
+            ],
+        )
+
+    # Spoofed source_quote + generic verb overlap ("Add") must not bypass per-point anchor check
+    with pytest.raises(ValueError, match="not anchored"):
+        commitments.intake_directive(
+            control,
+            d_ab["id"],
+            [
+                {
+                    "point": "1",
+                    "link": "new",
+                    "source_quote": "Build alpha endpoint",
+                    "requirement": {"kind": "task", "text": "Unrelated gamma cleanup"},
+                },
+                {
+                    "point": "2",
+                    "link": "new",
+                    "source_quote": "Add beta authorization guard",
+                    "requirement": {"kind": "task", "text": "Add delta formatting"},
+                },
+            ],
+        )
+
+    # Unrelated covered_by link is also rejected
+    unrelated_req, _ = commitments.add_requirement(
+        control, kind="task", text="Unrelated epsilon telemetry", origins=["other"], lane="core",
+    )
+    with pytest.raises(ValueError, match="not anchored"):
+        commitments.intake_directive(
+            control,
+            d_ab["id"],
+            [
+                {"point": "1", "link": "covered", "covered_by": unrelated_req["id"]},
+                {"point": "2", "link": "new", "requirement": {"kind": "task", "text": "Beta authorization guard"}},
+            ],
+        )
+
+    # Properly anchored intake succeeds
+    commitments.intake_directive(
+        control,
+        d_ab["id"],
+        [
+            {"point": "1", "link": "new", "requirement": {"kind": "task", "text": "Alpha endpoint implementation"}},
+            {"point": "2", "link": "new", "requirement": {"kind": "task", "text": "Beta authorization guard"}},
+        ],
+    )
+
+
+def test_repair_3_reject_unrelated_pr_same_file_bare_digits_and_fake_ui_execution(reg_env, tmp_path: Path) -> None:
+    control, repo, gh = reg_env["control"], reg_env["repo"], reg_env["gh"]
+    real_test = "backend/tests/test_synth_unit.py::test_synth_task"
+    real_guard = "backend/tests/test_synth_unit.py::test_ac5_proof"
+    ai_test = "backend/tests/test_hermes_synth.py::test_ai_reachable"
+
+    t_spec, _ = commitments.add_requirement(
+        control, kind="task", text="Add synthetic endpoint", origins=["dir-origin-77"], lane="backend", specs=["493"],
+    )
+    t_ui, _ = commitments.add_requirement(
+        control, kind="task", text="Render synthetic panel", origins=["dir-origin-78"], lane="frontend", surface="ui",
+    )
+
+    # 1. Unrelated merged PR touching the SAME file and sharing words, without req id / origin / spec -> REJECTED
+    gh.views[401] = {
+        "number": 401,
+        "state": "MERGED",
+        "title": "Add synthetic endpoint cleanup",
+        "headRefName": "chore/unrelated-cleanup",
+        "files": [{"path": "backend/tests/test_synth_unit.py"}],
+    }
+    with pytest.raises(ValueError, match="does not reference requirement"):
+        commitments.mark_done(control, t_spec["id"], pr=401, test_ref=real_test, guard=real_guard, repo=repo, gh=gh)
+
+    # 2. Bare digits "493" in PR title/body (not an unambiguous spec reference) -> REJECTED
+    gh.views[402] = {
+        "number": 402,
+        "state": "MERGED",
+        "title": "Refactor 493 lines in test suite",
+        "body": "Touches 493 lines and issue #493",
+        "headRefName": "chore/refactor-lines",
+        "files": [{"path": "backend/tests/test_synth_unit.py"}],
+    }
+    with pytest.raises(ValueError, match="does not reference requirement"):
+        commitments.mark_done(control, t_spec["id"], pr=402, test_ref=real_test, guard=real_guard, repo=repo, gh=gh)
+
+    # 3. Unambiguous spec reference ("spec 493") -> ACCEPTED
+    gh.views[403] = {
+        "number": 403,
+        "state": "MERGED",
+        "title": "Implement spec 493 synthetic endpoint",
+        "headRefName": "chore/synth",
+        "files": [],
+    }
+    done_spec, _ = commitments.mark_done(
+        control, t_spec["id"], pr=403, test_ref=real_test, guard=real_guard, repo=repo, gh=gh,
+    )
+    assert done_spec["proof"]["pr"] == 403
+
+    # 4. UI proof rejects mere script presence, failing execution JSON, and empty/non-passing dir
+    gh.views[404] = {
+        "number": 404,
+        "state": "MERGED",
+        "title": f"Complete {t_ui['id']}",
+        "headRefName": "impl/ui-panel",
+        "files": [],
+    }
+    with pytest.raises(ValueError, match="script file, not actual successful execution evidence"):
+        commitments.mark_done(
+            control, t_ui["id"], pr=404, ui_evidence="e2e/walk_synth.mjs", ai_evidence=ai_test, guard=real_guard,
+            repo=repo, gh=gh,
+        )
+
+    fail_dir = tmp_path / "ui-fail"
+    fail_dir.mkdir()
+    (fail_dir / "walk.json").write_text(json.dumps({"pass": False, "checks": [{"id": "c1", "pass": False}]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="failed execution verification"):
+        commitments.mark_done(
+            control, t_ui["id"], pr=404, ui_evidence=str(fail_dir), ai_evidence=ai_test, guard=real_guard,
+            repo=repo, gh=gh,
+        )
+
+    no_signal_dir = tmp_path / "ui-nosignal"
+    no_signal_dir.mkdir()
+    (no_signal_dir / "walk.json").write_text(json.dumps({"note": "captured"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="lacks an explicit pass/ok"):
+        commitments.mark_done(
+            control, t_ui["id"], pr=404, ui_evidence=str(no_signal_dir), ai_evidence=ai_test, guard=real_guard,
+            repo=repo, gh=gh,
+        )
+
+    # 5. External passing walk directory (never committed to repo) + AI reachability -> ACCEPTED
+    pass_dir = tmp_path / "external-ui-proof"
+    pass_dir.mkdir()
+    (pass_dir / "walk.json").write_text(
+        json.dumps({"pass": True, "checks": [{"id": "panel", "pass": True}], "console_errors": []}),
+        encoding="utf-8",
+    )
+    (pass_dir / "01-panel.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (pass_dir / "backend.log").write_text("INFO: Uvicorn running on 127.0.0.1\n", encoding="utf-8")
+    done_ui, _ = commitments.mark_done(
+        control, t_ui["id"], pr=404, ui_evidence=str(pass_dir), ai_evidence=ai_test, guard=real_guard,
+        repo=repo, gh=gh,
+    )
+    assert done_ui["proof"]["ui_evidence"] == str(pass_dir)

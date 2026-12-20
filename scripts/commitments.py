@@ -526,49 +526,85 @@ def _strip_fenced_code(text: str) -> str:
 
 
 _LINE_MARKER_PATTERNS = (
-    re.compile(r"^\s*(?:[-*]\s+|#{1,4}\s+)?(R\d{1,2}[a-z]?)(?:\s*[:.)—–-]\s*|\s+)\S"),
-    re.compile(r"^\s*(?:[-*]\s+|#{1,4}\s+)?(§\s*\d{1,2}[a-z]?)(?:\s*[:.)—–-]\s*|\s+)\S"),
-    re.compile(r"^\s*(?:[-*]\s+|#{1,4}\s+)?(?:item|point|punto)\s+(\d{1,2}[a-z]?)(?:\s*[:.)—–-]\s*|\s+)\S", re.I),
-    re.compile(r"^\s*(?:[-*]\s+|#{1,4}\s+)?(?:\((\d{1,2}[a-z]?)\)\s*|(\d{1,2}[a-z]?)[.)]\s+)\S"),
+    re.compile(r"^\s*(?:[-*]\s+|#{1,4}\s+)?([DR]\d{1,2}[a-z]?)(?:\s*[:.)—–]\s*|\s+-\s+|\s+)(.+)$"),
+    re.compile(r"^\s*(?:[-*]\s+|#{1,4}\s+)?(§\s*\d{1,2}[a-z]?)(?:\s*[:.)—–]\s*|\s+-\s+|\s+)(.+)$"),
+    re.compile(
+        r"^\s*(?:[-*]\s+|#{1,4}\s+)?(?:item|point|punto)\s+(\d{1,2}[a-z]?)(?:\s*[:.)—–]\s*|\s+-\s+|\s+)(.+)$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^\s*(?:[-*]\s+|#{1,4}\s+)?(?:\((\d{1,2}[a-z]?)\)\s*|(\d{1,2}[a-z]?)[.)]\s+)(.+)$"),
 )
 _INLINE_NUM_RE = re.compile(r"(?:^|(?<=\s))(?:\((\d{1,2})\)\s*|(\d{1,2})[.)]\s+)[A-Za-zÀ-ÿ]")
-_INLINE_R_RE = re.compile(r"(?:^|(?<=\s|;))(R\d{1,2})(?:\s*[:.)—–-]\s*|\s+)[A-Za-zÀ-ÿ]")
-_INLINE_SEC_RE = re.compile(r"(?:^|(?<=\s|;))(§\s*\d{1,2})(?:\s*[:.)—–-]\s*|\s+)[A-Za-zÀ-ÿ]")
+_INLINE_D_RE = re.compile(r"(?:^|(?<=\s|;))(D\d{1,2})(?:\s*[:.)—–]\s*|\s+-\s+|\s+)[A-Za-zÀ-ÿ]")
+_INLINE_R_RE = re.compile(r"(?:^|(?<=\s|;))(R\d{1,2})(?:\s*[:.)—–]\s*|\s+-\s+|\s+)[A-Za-zÀ-ÿ]")
+_INLINE_SEC_RE = re.compile(r"(?:^|(?<=\s|;))(§\s*\d{1,2})(?:\s*[:.)—–]\s*|\s+-\s+|\s+)[A-Za-zÀ-ÿ]")
+
+
+def extract_numbered_points_with_text(text: str) -> list[tuple[str, str]]:
+    """Extract ordered `(point_label, source_text)` pairs from a directive's full text."""
+    body = _strip_fenced_code(text)
+    items: list[tuple[str, list[str]]] = []
+    seen_idx: dict[str, int] = {}
+    current_idx: int | None = None
+
+    for line in body.splitlines():
+        matched = False
+        for pat in _LINE_MARKER_PATTERNS:
+            match = pat.match(line)
+            if match:
+                groups = match.groups()
+                raw_label = next(g for g in groups[:-1] if g is not None)
+                point_body = groups[-1].strip()
+                clean = re.sub(r"\s+", "", raw_label)
+                if clean in seen_idx:
+                    current_idx = seen_idx[clean]
+                    items[current_idx][1].append(point_body)
+                elif clean:
+                    seen_idx[clean] = len(items)
+                    items.append((clean, [point_body]))
+                    current_idx = seen_idx[clean]
+                matched = True
+                break
+        if matched:
+            continue
+        if not line.strip():
+            current_idx = None
+        elif current_idx is not None:
+            items[current_idx][1].append(line.strip())
+
+    points = [(label, " ".join(parts).strip()) for label, parts in items]
+    if len(points) <= 1:
+        # Handle single-line inline numbering like "1. Do X 2. Do Y" or "D1: Do X; D2: Do Y"
+        for inline_re, prefix in (
+            (_INLINE_D_RE, "D"),
+            (_INLINE_R_RE, "R"),
+            (_INLINE_SEC_RE, "§"),
+            (_INLINE_NUM_RE, ""),
+        ):
+            matches = list(inline_re.finditer(body))
+            if len(matches) >= 2:
+                found = [
+                    re.sub(r"\s+", "", next(g for g in m.groups() if g is not None))
+                    for m in matches
+                ]
+                nums = [int(re.sub(r"\D", "", item)) for item in found if re.search(r"\d", item)]
+                if nums and nums[0] == 1 and nums == sorted(nums) and len(set(nums)) == len(nums):
+                    inline_points: list[tuple[str, str]] = []
+                    for idx, m in enumerate(matches):
+                        label = found[idx]
+                        norm = label if (not prefix or label.startswith(prefix)) else f"{prefix}{label}"
+                        end_pos = matches[idx + 1].start() if idx + 1 < len(matches) else len(body)
+                        seg = body[m.end() - 1 : end_pos].strip().rstrip(";").strip()
+                        if norm not in {p[0] for p in inline_points}:
+                            inline_points.append((norm, seg))
+                    return inline_points
+
+    return points
 
 
 def extract_numbered_points(text: str) -> list[str]:
     """Extract ordered unique numbered point markers from a directive's full text."""
-    body = _strip_fenced_code(text)
-    points: list[str] = []
-
-    def _add(label: str) -> None:
-        clean = re.sub(r"\s+", "", label)
-        if clean and clean not in points:
-            points.append(clean)
-
-    for line in body.splitlines():
-        for pat in _LINE_MARKER_PATTERNS:
-            match = pat.match(line)
-            if match:
-                raw = next(g for g in match.groups() if g is not None)
-                _add(raw)
-                break
-
-    if len(points) <= 1:
-        # Handle single-line inline numbering like "1. Do X 2. Do Y" or "R1 Do X; R2 Do Y"
-        for inline_re, prefix in ((_INLINE_R_RE, "R"), (_INLINE_SEC_RE, "§"), (_INLINE_NUM_RE, "")):
-            found = [
-                re.sub(r"\s+", "", next(g for g in m.groups() if g is not None))
-                for m in inline_re.finditer(body)
-            ]
-            if len(found) >= 2:
-                nums = [int(re.sub(r"\D", "", item)) for item in found if re.search(r"\d", item)]
-                if nums and nums[0] == 1 and nums == sorted(nums) and len(set(nums)) == len(nums):
-                    for item in found:
-                        _add(item if (not prefix or item.startswith(prefix)) else f"{prefix}{item}")
-                    break
-
-    return points
+    return [label for label, _ in extract_numbered_points_with_text(text)]
 
 
 def _normalize_token(word: str) -> str:
@@ -687,25 +723,40 @@ def _canonical_point_map(extracted: list[str], candidate_points: list[str]) -> d
     return None
 
 
-def _entry_coverage_text(entry: dict[str, Any], reqs: dict[str, dict[str, Any]]) -> str:
+def _entry_anchor_text(entry: dict[str, Any], reqs: dict[str, dict[str, Any]]) -> str:
+    """Return the linked requirement text used to anchor an intake entry (never source_quote/reason)."""
     parts: list[str] = []
-    pt = str(entry.get("point", "")).strip()
-    if len(pt.split()) >= 2:
-        parts.append(pt)
-    for key in ("source_quote", "reason"):
-        if isinstance(entry.get(key), str) and entry[key].strip():
-            parts.append(entry[key].strip())
     link = entry.get("link")
     if link in ("new", "replaces") and isinstance(entry.get("requirement"), dict):
         req_obj = entry["requirement"]
         parts.append(str(req_obj.get("text", "")))
         parts.append(str(req_obj.get("done_criterion", "")))
+        if link == "replaces" and isinstance(entry.get("replaces"), list):
+            for rid in entry["replaces"]:
+                if str(rid) in reqs:
+                    parts.append(reqs[str(rid)].get("text", ""))
+                    parts.append(reqs[str(rid)].get("done_criterion") or "")
     elif link == "covered":
         cov_id = str(entry.get("covered_by", "")).strip()
         if cov_id in reqs:
             parts.append(reqs[cov_id].get("text", ""))
             parts.append(reqs[cov_id].get("done_criterion") or "")
     return " ".join(parts)
+
+
+def _has_anchor_overlap(src_text: str, target_text: str) -> bool:
+    """Check whether target_text shares domain tokens with src_text.
+
+    Deterministic anchor check only; semantic judgement remains with the coordinator.
+    """
+    src_tokens = _content_tokens(src_text)
+    if not src_tokens:
+        return True
+    target_tokens = _content_tokens(target_text)
+    if not target_tokens:
+        return False
+    needed = 2 if min(len(src_tokens), len(target_tokens)) >= 3 else 1
+    return len(src_tokens & target_tokens) >= needed
 
 
 def _verify_legacy_coverage(
@@ -719,9 +770,10 @@ def _verify_legacy_coverage(
             f"legacy directive has {len(units)} distinct source units/bullets, "
             f"but intake has only {len(entries)} entry/entries"
         )
+    entry_anchors = [_entry_anchor_text(entry, reqs) for entry in entries]
     pool_tokens: set[str] = set()
-    for entry in entries:
-        pool_tokens |= _content_tokens(_entry_coverage_text(entry, reqs))
+    for anchor in entry_anchors:
+        pool_tokens |= _content_tokens(anchor)
 
     uncovered: list[str] = []
     for unit in units:
@@ -737,6 +789,13 @@ def _verify_legacy_coverage(
             "intake does not conservatively cover legacy directive unit(s): "
             + "; ".join(repr(u) for u in uncovered[:3])
         )
+    if require_per_unit_entry:
+        for idx, anchor in enumerate(entry_anchors):
+            if not any(_has_anchor_overlap(unit, anchor) for unit in units):
+                raise ValueError(
+                    f"legacy intake entry {idx} is not anchored in any directive unit "
+                    "(lexical anchor check; semantic judgement remains with coordinator)"
+                )
 
 
 def intake_directive(
@@ -781,7 +840,9 @@ def intake_directive(
         raise ValueError("intake must contain at least one entry")
 
     _, full_text = _load_ledger_directive(control, did)
-    extracted_points = extract_numbered_points(full_text)
+    extracted_pairs = extract_numbered_points_with_text(full_text)
+    extracted_points = [label for label, _ in extracted_pairs]
+    point_texts = dict(extracted_pairs)
 
     if extracted_points:
         if declared_points is not None:
@@ -906,6 +967,15 @@ def intake_directive(
 
         if not extracted_points:
             _verify_legacy_coverage(legacy_units, legacy_strict_count, entries, reqs)
+        else:
+            for entry in entries:
+                pt = point_map[str(entry["point"]).strip()]
+                anchor = _entry_anchor_text(entry, reqs)
+                if not _has_anchor_overlap(point_texts[pt], anchor):
+                    raise ValueError(
+                        f"point {pt!r} link is not anchored in the directive point's content "
+                        "(lexical anchor check; semantic judgement remains with coordinator)"
+                    )
 
         pending_events.append({
             "schema": SCHEMA,
@@ -1045,40 +1115,147 @@ def _verify_guard_ref(repo: Path, guard: str) -> str | None:
     return rel_path
 
 
-def _is_nonempty_evidence_artifact(repo: Path, raw_ref: str) -> bool:
-    """Check whether `raw_ref` points to an existing non-empty evidence directory or report file."""
+_FAIL_LOG_RE = re.compile(
+    r"(?<!0\s)\b(?:WALK FAIL|FAIL(?:ED)?|AssertionError|Traceback)\b|\bEXIT\s+[1-9]\d*\b"
+)
+_PASS_LOG_RE = re.compile(r"\b(?:WALK PASS|PASS(?:ED)?|EXIT\s+0)\b|\b[1-9]\d*\s+passed\b")
+
+
+def _evaluate_json_evidence(data: Any) -> tuple[bool, str]:
+    if not isinstance(data, dict) or not data:
+        return False, "JSON evidence must be a non-empty object"
+    if any(data.get(k) is False for k in ("ok", "pass", "passed", "success")):
+        return False, "JSON evidence reports failure"
+    if data.get("fatal") or data.get("error"):
+        return False, "JSON evidence contains error/fatal"
+    for err_key in ("errors", "console_errors", "page_errors", "http_5xx"):
+        val = data.get(err_key)
+        if isinstance(val, list) and len(val) > 0:
+            return False, f"JSON evidence has non-empty {err_key}"
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return False, f"JSON evidence has non-zero {err_key}"
+    failed = data.get("failed")
+    if (isinstance(failed, int) and not isinstance(failed, bool) and failed > 0) or (
+        isinstance(failed, list) and len(failed) > 0
+    ):
+        return False, "JSON evidence reports failed items"
+    status = str(data.get("status") or data.get("verdict") or data.get("result") or "").strip().lower()
+    if status in ("fail", "failed", "error", "unverified"):
+        return False, f"JSON evidence status is {status!r}"
+
+    for seq_key in ("checks", "steps"):
+        seq = data.get(seq_key)
+        if isinstance(seq, list):
+            if not seq:
+                return False, f"JSON evidence has empty {seq_key} list"
+            for item in seq:
+                if not isinstance(item, dict):
+                    return False, f"JSON {seq_key} entry must be an object"
+                st = str(item.get("status") or "").strip().lower()
+                if item.get("pass") is False or item.get("ok") is False or st in ("fail", "failed", "error"):
+                    return False, f"JSON evidence has failing entry in {seq_key}"
+
+    if any(data.get(k) is True for k in ("ok", "pass", "passed", "success")) or status in (
+        "pass",
+        "passed",
+        "ok",
+        "success",
+    ):
+        return True, ""
+    for seq_key in ("checks", "steps"):
+        seq = data.get(seq_key)
+        if isinstance(seq, list) and all(
+            item.get("pass") is True
+            or item.get("ok") is True
+            or str(item.get("status") or "").strip().lower() in ("pass", "passed", "ok")
+            for item in seq
+        ):
+            return True, ""
+    passed_count = data.get("passed")
+    if isinstance(passed_count, int) and not isinstance(passed_count, bool) and passed_count > 0:
+        return True, ""
+    return False, "JSON evidence lacks an explicit pass/ok execution result"
+
+
+def _evaluate_text_evidence(text: str) -> tuple[bool, str]:
+    if not text.strip():
+        return False, "evidence report is empty"
+    if _FAIL_LOG_RE.search(text):
+        return False, "evidence report contains failure markers"
+    if _PASS_LOG_RE.search(text):
+        return True, ""
+    return False, "evidence report lacks an explicit pass/exit-0 execution result"
+
+
+def _verify_execution_evidence(repo: Path, raw_ref: str, *, label: str) -> str | None:
+    """Verify actual successful execution evidence (file or external/local directory, never mere script presence)."""
     p = Path(raw_ref)
     target = p if p.is_absolute() else (repo / p)
+    if target.is_file():
+        suffix = target.suffix.lower()
+        if suffix in (".mjs", ".js", ".ts", ".tsx", ".py"):
+            raise ValueError(
+                f"{label} {raw_ref!r} points to a script/test file, not actual execution evidence; "
+                "provide a passing execution evidence directory or report file"
+            )
+        if suffix == ".json":
+            try:
+                data = json.loads(target.read_text(encoding="utf-8", errors="replace"))
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{label} {raw_ref!r} is invalid JSON: {exc}") from exc
+            ok, reason = _evaluate_json_evidence(data)
+            if not ok:
+                raise ValueError(f"{label} {raw_ref!r} failed execution verification: {reason}")
+            return raw_ref if not p.is_absolute() else None
+        if suffix in (".md", ".log", ".txt"):
+            ok, reason = _evaluate_text_evidence(target.read_text(encoding="utf-8", errors="replace"))
+            if not ok:
+                raise ValueError(f"{label} {raw_ref!r} failed execution verification: {reason}")
+            return raw_ref if not p.is_absolute() else None
+        raise ValueError(f"{label} {raw_ref!r} has unsupported evidence file type {suffix!r}")
+
     if target.is_dir():
-        for child in target.rglob("*"):
-            if child.is_file() and child.suffix.lower() in (".json", ".md", ".png", ".log", ".txt") and child.stat().st_size > 0:
-                return True
-        return False
-    if target.is_file() and target.suffix.lower() in (".json", ".md", ".log", ".txt"):
-        return target.stat().st_size > 0
-    return False
+        files = sorted(c for c in target.rglob("*") if c.is_file())
+        json_files = [c for c in files if c.suffix.lower() == ".json"]
+        if json_files:
+            passing_json = False
+            for jf in json_files:
+                try:
+                    data = json.loads(jf.read_text(encoding="utf-8", errors="replace"))
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"{label} {jf} is invalid JSON: {exc}") from exc
+                ok, reason = _evaluate_json_evidence(data)
+                if not ok:
+                    raise ValueError(f"{label} {jf} failed execution verification: {reason}")
+                passing_json = True
+            if passing_json:
+                return raw_ref if not p.is_absolute() else None
+        text_files = [c for c in files if c.suffix.lower() in (".md", ".log", ".txt")]
+        for tf in text_files:
+            ok, _ = _evaluate_text_evidence(tf.read_text(encoding="utf-8", errors="replace"))
+            if ok:
+                return raw_ref if not p.is_absolute() else None
+        raise ValueError(f"{label} {raw_ref!r} has no passing execution report")
+
+    raise ValueError(f"{label} {raw_ref!r} could not be verified as execution evidence")
 
 
 def _verify_ui_evidence(repo: Path, ui_evidence: str | None) -> str | None:
     cleaned = (ui_evidence or "").strip()
     if not cleaned:
-        raise ValueError("UI task requires verifiable --ui-evidence (e2e walk or UI reachability evidence)")
-    rel_path, symbol = _split_file_and_symbol(cleaned)
-    if re.search(r"(?:^|/)(?:e2e|frontend/tests)/", rel_path):
-        file_path = _resolve_repo_file(repo, rel_path)
-        if file_path is not None:
-            if symbol and not _symbol_exists_in_file(file_path, symbol):
-                raise ValueError(f"UI test symbol {symbol!r} not found in {rel_path}")
-            return rel_path
-    if _is_nonempty_evidence_artifact(repo, cleaned):
-        return rel_path if not Path(cleaned).is_absolute() else None
-    raise ValueError(f"UI reachability evidence {ui_evidence!r} could not be verified")
+        raise ValueError("UI task requires verifiable --ui-evidence (actual successful UI execution evidence)")
+    rel_path, _ = _split_file_and_symbol(cleaned)
+    if Path(rel_path).suffix.lower() in (".mjs", ".js", ".ts", ".tsx", ".py"):
+        raise ValueError(
+            f"UI reachability evidence {ui_evidence!r} points to a script file, not actual successful execution evidence"
+        )
+    return _verify_execution_evidence(repo, cleaned, label="UI reachability evidence")
 
 
 def _verify_ai_evidence(repo: Path, ai_evidence: str | None) -> str | None:
     cleaned = (ai_evidence or "").strip()
     if not cleaned:
-        raise ValueError("UI task requires verifiable --ai-evidence (AI reachability test, capability, or evidence)")
+        raise ValueError("UI task requires verifiable --ai-evidence (AI reachability test, capability, or execution evidence)")
     _, ai_caps = _read_capability_rows(repo)
     cap_name = cleaned.removeprefix("cap:").removeprefix("capability:").removeprefix("tool:").strip()
     if cap_name in ai_caps or (cap_name.startswith("jarvis_") and cap_name.removeprefix("jarvis_") in ai_caps):
@@ -1088,9 +1265,7 @@ def _verify_ai_evidence(repo: Path, ai_evidence: str | None) -> str | None:
         file_path = _resolve_repo_file(repo, rel_path)
         if file_path is not None and _symbol_exists_in_file(file_path, symbol):
             return rel_path
-    if _is_nonempty_evidence_artifact(repo, cleaned):
-        return rel_path if not Path(cleaned).is_absolute() else None
-    raise ValueError(f"AI reachability evidence {ai_evidence!r} could not be verified")
+    return _verify_execution_evidence(repo, cleaned, label="AI reachability evidence")
 
 
 def _read_status_rows(repo: Path | None) -> dict[str, dict[str, Any]]:
@@ -1111,76 +1286,54 @@ def _read_status_rows(repo: Path | None) -> dict[str, dict[str, Any]]:
     return rows
 
 
+def _has_exact_ref(text: str, ref: str) -> bool:
+    return bool(ref and re.search(rf"(?<![A-Za-z0-9_-]){re.escape(ref)}(?![A-Za-z0-9_-])", text))
+
+
+def _has_unambiguous_spec_ref(pr_text: str, head_ref: str, spec: str) -> bool:
+    esc = re.escape(spec)
+    return bool(
+        re.search(rf"(?:^|/)(?:spec|impl|fix|docs|feat|refactor|chore)/{esc}(?:-|/|$)", head_ref, re.IGNORECASE)
+        or re.search(rf"(?:^|[-_/])spec[-_/]{esc}(?:-|_|/|$)", head_ref, re.IGNORECASE)
+        or re.search(rf"\bspec(?:\s*[:#]\s*|\s+){esc}\b", pr_text, re.IGNORECASE)
+        or re.search(rf"\b(?:feat|fix|docs|impl|chore|refactor|spec)\(\s*{esc}\s*\)", pr_text, re.IGNORECASE)
+        or re.search(rf"\bdocs/specs/{esc}-[A-Za-z0-9_-]+", pr_text)
+    )
+
+
 def _verify_pr_covers_requirement(
     repo: Path,
     pr: int,
     pr_data: dict[str, Any],
     req: dict[str, Any],
-    *,
-    proof_files: list[str],
 ) -> None:
     title = str(pr_data.get("title") or "")
     body = str(pr_data.get("body") or "")
     head_ref = str(pr_data.get("headRefName") or "")
-    pr_text = "\n".join((title, body, head_ref))
+    pr_text = f"{title}\n{body}\n{head_ref}"
 
-    raw_files = pr_data.get("files") or []
-    pr_files: set[str] = set()
-    for item in raw_files:
-        if isinstance(item, dict) and isinstance(item.get("path"), str):
-            pr_files.add(item["path"].strip())
-        elif isinstance(item, str):
-            pr_files.add(item.strip())
-
-    # If local git knows the PR head commit or merge commit mentioning (#pr), gather its touched files and subject.
     head_oid = pr_data.get("headRefOid")
-    if (repo / ".git").exists():
-        if isinstance(head_oid, str) and head_oid.strip():
-            proc = subprocess.run(
-                ["git", "show", "--name-only", "--format=%s%n%b", head_oid.strip()],
-                cwd=repo, capture_output=True, text=True, check=False,
-            )
-            if proc.returncode == 0 and proc.stdout:
-                lines = proc.stdout.splitlines()
-                pr_text += "\n" + "\n".join(lines[:10])
-                pr_files.update(line.strip() for line in lines if "/" in line or line.endswith((".py", ".md", ".ts", ".tsx", ".mjs")))
+    if (repo / ".git").exists() and isinstance(head_oid, str) and head_oid.strip():
+        proc = subprocess.run(
+            ["git", "show", "--no-patch", "--format=%s%n%b", head_oid.strip()],
+            cwd=repo, capture_output=True, text=True, check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            pr_text += "\n" + "\n".join(proc.stdout.splitlines()[:10])
 
     specs = list(req.get("specs") or [])
     status_rows = _read_status_rows(repo)
-    if specs:
-        spec_linked = any(
-            str(pr) in status_rows.get(spec, {}).get("prs", [])
-            or bool(re.search(rf"\b{re.escape(spec)}\b", pr_text))
-            for spec in specs
-        )
-        if not spec_linked and req["id"] not in pr_text:
-            raise ValueError(f"PR #{pr} does not reference requirement {req['id']} or its spec(s) {specs}")
-
-    signals = 0
-    if req["id"] in pr_text:
-        signals += 1
-    if specs and any(
-        str(pr) in status_rows.get(spec, {}).get("prs", []) or re.search(rf"\b{re.escape(spec)}\b", pr_text)
+    has_req = _has_exact_ref(pr_text, req["id"])
+    has_origin = any(_has_exact_ref(pr_text, origin) for origin in (req.get("origins") or []))
+    has_spec = any(
+        str(pr) in status_rows.get(spec, {}).get("prs", [])
+        or _has_unambiguous_spec_ref(pr_text, head_ref, spec)
         for spec in specs
-    ):
-        signals += 1
-    if any(origin in pr_text for origin in (req.get("origins") or [])):
-        signals += 1
-    if proof_files and any(pf in pr_files for pf in proof_files):
-        signals += 1
-
-    req_tokens = _content_tokens(req.get("text", ""))
-    pr_tokens = _content_tokens(pr_text + " " + " ".join(sorted(pr_files)))
-    if req_tokens:
-        overlap = req_tokens & pr_tokens
-        needed = 1 if len(req_tokens) <= 2 else 2
-        if len(overlap) >= needed:
-            signals += 1
-
-    if signals == 0:
+    )
+    if not (has_req or has_origin or has_spec):
         raise ValueError(
-            f"PR #{pr} is MERGED but lacks verifiable evidence covering requirement {req['id']} "
-            f"(no matching spec, requirement id, origin, proof file, or requirement terms in PR metadata)"
+            f"PR #{pr} is MERGED but does not reference requirement {req['id']}, "
+            "its origin id, or an unambiguous linked spec reference"
         )
 
 
@@ -1221,10 +1374,8 @@ def mark_done(
     if pr is None or pr <= 0:
         raise ValueError("done requires a merged --pr N")
 
-    proof_files: list[str] = []
     guard_clean = (guard or "").strip()
-    if guard_file := _verify_guard_ref(repo_root, guard_clean):
-        proof_files.append(guard_file)
+    _verify_guard_ref(repo_root, guard_clean)
 
     proof: dict[str, Any] = {
         "guard": guard_clean,
@@ -1232,17 +1383,15 @@ def mark_done(
     }
 
     if is_ui:
-        if ui_file := _verify_ui_evidence(repo_root, ui_evidence):
-            proof_files.append(ui_file)
-        if ai_file := _verify_ai_evidence(repo_root, ai_evidence):
-            proof_files.append(ai_file)
+        _verify_ui_evidence(repo_root, ui_evidence)
+        _verify_ai_evidence(repo_root, ai_evidence)
         proof["ui_evidence"] = (ui_evidence or "").strip()
         proof["ai_evidence"] = (ai_evidence or "").strip()
         if test_ref and test_ref.strip():
-            proof_files.append(_verify_named_test_ref(repo_root, test_ref))
+            _verify_named_test_ref(repo_root, test_ref)
             proof["test"] = test_ref.strip()
     else:
-        proof_files.append(_verify_named_test_ref(repo_root, test_ref or ""))
+        _verify_named_test_ref(repo_root, test_ref or "")
         proof["test"] = (test_ref or "").strip()
 
     gh_fn = gh or devctx.real_gh
@@ -1254,7 +1403,7 @@ def mark_done(
         state_str = pr_data.get("state") if isinstance(pr_data, dict) else "unknown"
         raise ValueError(f"PR #{pr} is not MERGED (state={state_str!r})")
 
-    _verify_pr_covers_requirement(repo_root, pr, pr_data, req_snapshot, proof_files=proof_files)
+    _verify_pr_covers_requirement(repo_root, pr, pr_data, req_snapshot)
     proof["pr"] = pr
     proof["pr_state"] = "MERGED"
 
