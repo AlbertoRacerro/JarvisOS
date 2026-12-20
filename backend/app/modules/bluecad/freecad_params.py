@@ -17,7 +17,7 @@ from app.modules.bluecad.freecad_bridge import (
     _validate_identifier,
     validate_spreadsheet_edits,
 )
-from app.modules.bluecad.freecad_relay import ALLOWED_ERROR_CODES
+from app.modules.bluecad.freecad_relay import ALLOWED_ERROR_CODES, sanitize_spreadsheet_error_details
 from app.modules.events.service import log_event
 
 EVENT_TYPE_SPREADSHEET_APPLIED = "FreecadSpreadsheetParamsApplied"
@@ -179,6 +179,15 @@ def _check_literal_unit_compatibility(old_param: dict[str, Any], new_expression:
             "FREECAD_PROPERTY_UNIT_MISMATCH",
             "Il nuovo valore deve mantenere la stessa unità di misura.",
             409,
+            details={
+                "failed_aliases": [
+                    {
+                        "alias": old_param["alias"],
+                        "cell": old_param.get("cell"),
+                        "error_code": "FREECAD_PROPERTY_UNIT_MISMATCH",
+                    }
+                ]
+            },
         )
 
 
@@ -283,6 +292,15 @@ def preview_spreadsheet_params(
                 "FREECAD_ALIAS_NOT_FOUND",
                 f"Alias parametro '{alias}' non trovato nel foglio '{sheet_name}'.",
                 404,
+                details={
+                    "failed_aliases": [
+                        {
+                            "alias": alias,
+                            "cell": None,
+                            "error_code": "FREECAD_ALIAS_NOT_FOUND",
+                        }
+                    ]
+                },
             )
         current = by_alias[alias]
         _check_literal_unit_compatibility(current, edit["expression"])
@@ -429,13 +447,17 @@ def apply_spreadsheet_params(
         raw_outcome = active.request("set_spreadsheet_params", request_payload)
     except FreecadBridgeError as exc:
         details = exc.details if isinstance(exc.details, dict) else {}
+        sanitized_details = sanitize_spreadsheet_error_details(exc.code, details)
         err_mutation = "unchanged" if exc.code in _FREECAD_EDIT_NOT_RUN else "unknown"
         if exc.code == "FREECAD_ROLLBACK_FAILED":
             err_mutation = "unknown"
-        cause_code = _safe_error_code(details.get("error_code"))
-        invalid_objects = _sanitize_invalid_objects(details.get("invalid_objects"))
-        failed_aliases = _sanitize_failed_aliases(details.get("failed_aliases"))
-        before_params = _sanitize_before_parameters(details.get("before_parameters"), strict=False)
+        cause_code = (
+            _safe_error_code(details.get("cause_error_code"))
+            or _safe_error_code(sanitized_details.get("error_code"))
+        )
+        invalid_objects = sanitized_details.get("invalid_objects") or []
+        failed_aliases = sanitized_details.get("failed_aliases") or []
+        before_params = _sanitize_before_parameters(sanitized_details.get("before_parameters"), strict=False)
         err_edits = _build_logged_edits(cleaned_edits, before_params, [])
         err_outcome: dict[str, Any] = {
             "success": False,
@@ -444,6 +466,10 @@ def apply_spreadsheet_params(
         }
         if cause_code is not None and cause_code != exc.code:
             err_outcome["cause_error_code"] = cause_code
+            sanitized_details["cause_error_code"] = cause_code
+        else:
+            sanitized_details.pop("cause_error_code", None)
+        exc.details = sanitized_details
         _log_spreadsheet_apply(
             workspace_id,
             doc_name=doc_name,
