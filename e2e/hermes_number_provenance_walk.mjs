@@ -140,6 +140,27 @@ with open_sqlite_connection() as conn:
               payload={"status": "warnings", "warning_count": 1, "checks": [
                   {"kind": "magnitude", "severity": "warning",
                    "summary": "An answer quantity differs by at least 10x from a same-turn tool result."}]})
+    # Fail-closed verification: a second answer whose checker raised is stored as not_verified.
+    flow_unchecked_id = create_flow_in_transaction(conn, task_kind="agent", requested_route_class="hermes:agent", workspace_id=ws_id)
+    conn.execute("UPDATE ai_flows SET state = 'complete' WHERE id = ?", (flow_unchecked_id,))
+    conn.execute(
+        """
+        INSERT INTO ai_thread_interactions (
+            id, thread_id, request_id, request_digest, interaction_index, user_text,
+            assistant_text, assistant_text_truncated, flow_id, persistence_state,
+            created_at, updated_at
+        ) VALUES (
+            'inter-unchecked-363', 'thread-walk-363', 'req-unchecked-363', 'sha256:1', 2,
+            'And the pressure drop?',
+            'The pressure drop is about 0.2 bar.', 0,
+            ?, 'captured', '2026-01-01T10:00:06+00:00', '2026-01-01T10:00:10+00:00'
+        )
+        """,
+        (flow_unchecked_id,),
+    )
+    log_event(conn, event_type="hermes.verification_pass", actor="jarvis", target_type="ai_thread_interaction",
+              target_id="inter-unchecked-363", workspace_id=ws_id,
+              payload={"status": "not_verified", "warning_count": 0, "checks": [], "error": "RuntimeError"})
     conn.commit()
 `;
 
@@ -226,10 +247,15 @@ with open_sqlite_connection() as conn:
   assert(await unverifiedBadge.isVisible(), 'unverified count badge not visible in summary');
   assert((await unverifiedBadge.innerText()).includes('1 non verificato'), 'unverified count text mismatch');
 
-  const verificationWarning = jarvis.locator('.jarvis-verification-warning');
+  const verificationWarning = jarvis.locator('.jarvis-verification-warning').filter({ hasText: 'verification warning' });
   assert(await verificationWarning.isVisible(), 'spec 366 verification warning badge not visible');
   assert((await verificationWarning.innerText()).includes('1 verification warning'), 'verification warning text mismatch');
   summary.checks.push('spec 366 verification warning badge renders "1 verification warning" under the answer');
+
+  const notVerified = jarvis.locator('.jarvis-verification-warning').filter({ hasText: 'Answer not verified' });
+  await notVerified.waitFor({ timeout: 5000 });
+  assert(await notVerified.count() === 1, 'exactly one answer should show "Answer not verified"');
+  summary.checks.push('an answer whose automatic check could not run shows "Answer not verified", not a pass');
 
   await shot('01-provenance-summary-badges.png');
   summary.checks.push('verified compact provenance bar renders verified (2) and unverified (1) summary badges');
