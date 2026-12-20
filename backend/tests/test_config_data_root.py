@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
 
 import pytest
 
@@ -61,10 +62,15 @@ def test_jarvisos_data_root_override_wins(monkeypatch: pytest.MonkeyPatch, tmp_p
 
 def test_windows_nt_keeps_c_jarvisos(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("JARVISOS_DATA_ROOT", raising=False)
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(
+        config,
+        "os",
+        SimpleNamespace(name="nt", environ=os.environ, getenv=os.getenv),
+    )
+    monkeypatch.setattr(config, "Path", PureWindowsPath)
     config.get_settings.cache_clear()
     try:
-        assert config.default_data_root() == Path(r"C:\JarvisOS")
-        assert config.get_settings().data_root == Path(r"C:\JarvisOS")
+        assert config.default_data_root() == PureWindowsPath(r"C:\JarvisOS")
+        assert config.get_settings().data_root == PureWindowsPath(r"C:\JarvisOS")
     finally:
         config.get_settings.cache_clear()
