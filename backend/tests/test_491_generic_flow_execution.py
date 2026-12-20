@@ -946,3 +946,41 @@ def test_solid_drag_projects_onto_inlet_flow_direction_excluding_buoyancy(monkey
     assert res.observables["solid_drag_force_n"] == pytest.approx(0.07, rel=1e-12)
     assert res.observables["solid_total_force_mag_n"] == pytest.approx(math.hypot(0.07, 0.63), rel=1e-12)
     assert res.observables["solid_drag_basis"] == "inlet_normal_projection"
+
+
+def test_verify_checked_mesh_parses_verified_bytes_not_source_dir(monkeypatch, tmp_path: Path) -> None:
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    source_poly = (mesh_dir / "2" / "polyMesh").resolve()
+    seen_dirs: list[Path] = []
+    real_read = generic_flow_execution.read_polymesh
+
+    def spy_read(path: Path):
+        seen_dirs.append(Path(path).resolve())
+        return real_read(path)
+
+    monkeypatch.setattr(generic_flow_execution, "read_polymesh", spy_read)
+    generic_flow_execution.verify_checked_mesh(
+        mesh_rec,
+        mesh_setup,
+        mesh_dir,
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+    )
+    assert len(seen_dirs) == 1
+    assert seen_dirs[0] != source_poly
+
+
+def test_read_forces_falls_back_to_forces_dat_when_force_dat_lacks_final_time(tmp_path: Path) -> None:
+    force_dir = tmp_path / "postProcessing" / "solid_forces" / "0"
+    force_dir.mkdir(parents=True)
+    # force.dat only has stale time 50, while forces.dat has final time 100.
+    (force_dir / "force.dat").write_text("# Time\n50 9.0 0.0 0.0 4.0 0.0 0.0 5.0 0.0 0.0\n", encoding="utf-8")
+    (force_dir / "forces.dat").write_text(
+        "# Time\n100 ((0.3 0.0 0.0) (0.2 0.0 0.0))\n",
+        encoding="utf-8",
+    )
+    total, pressure, viscous = generic_flow_execution._read_forces(tmp_path, 100.0)
+    assert total == pytest.approx([0.5, 0.0, 0.0])
+    assert pressure == pytest.approx([0.3, 0.0, 0.0])
+    assert viscous == pytest.approx([0.2, 0.0, 0.0])
+

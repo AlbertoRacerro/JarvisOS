@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import re
+import tempfile
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -216,7 +217,11 @@ def verify_checked_mesh(
         verified_polymesh_bytes[filename] = data
 
     try:
-        mesh = read_polymesh(polymesh_dir)
+        with tempfile.TemporaryDirectory(prefix="jarvis_verified_polymesh_") as tmp_dir:
+            tmp_poly = Path(tmp_dir)
+            for filename in POLYMESH_FILES:
+                (tmp_poly / filename).write_bytes(verified_polymesh_bytes[filename])
+            mesh = read_polymesh(tmp_poly)
         face_centres, face_areas = face_geometry(mesh["points"], mesh["faces"])
     except (MeshReadingError, OSError, ValueError) as exc:
         raise ValueError(f"{FINAL_TIME}/polyMesh could not be parsed: {exc}") from exc
@@ -955,12 +960,16 @@ def _read_forces(case_dir: Path, expected_time: float) -> tuple[list[float], lis
     base_dir = case_dir / "postProcessing" / "solid_forces"
     if not base_dir.is_dir():
         raise FileNotFoundError("postProcessing/solid_forces has no time directory")
+    last_value_error: ValueError | None = None
     last_missing: FileNotFoundError | None = None
     for filename in ("force.dat", "forces.dat"):
         try:
             rows = _find_time_matching_rows(base_dir, filename, expected_time)
         except FileNotFoundError as exc:
             last_missing = exc
+            continue
+        except ValueError as exc:
+            last_value_error = exc
             continue
         line = rows[-1]
         vectors = [[float(x), float(y), float(z)] for x, y, z in _VECTOR_RE.findall(line)]
@@ -981,6 +990,8 @@ def _read_forces(case_dir: Path, expected_time: float) -> tuple[list[float], lis
         if not all(math.isfinite(val) for vec in (total, pressure, viscous) for val in vec):
             raise ValueError(f"non-finite force values in {filename}")
         return total, pressure, viscous
+    if last_value_error is not None:
+        raise last_value_error
     if last_missing is not None:
         raise last_missing
     raise FileNotFoundError("missing force.dat/forces.dat under postProcessing/solid_forces")
