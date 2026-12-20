@@ -28,6 +28,8 @@ import { acceptsSensitivityRequest, sensitivityIdentity, type SensitivityRequest
 import Button from "../components/ui/Button";
 import InlineNotice from "../components/ui/InlineNotice";
 import Surface from "../components/ui/Surface";
+import { readSimulationReport, type SimulationKind, type SimulationReportDetail } from "../api/coding";
+import { CauseClassBadge } from "../components/ActivityPanel";
 import type { PrimaryStageProps } from "./registry";
 
 type LoadState = "idle" | "loading" | "ready" | "error";
@@ -40,6 +42,30 @@ function value(value: unknown): string {
 }
 function Fact({ label, children }: { label: string; children: unknown }) { return <div className="review-fact"><dt>{label}</dt><dd>{value(children)}</dd></div>; }
 function replacementNotice(result: ReplacementResult): string { return `Accepted replacement ${result.accepted_parameter.id}; superseded ${result.superseded_parameter.id}; freshness invalidation affected ${result.invalidation.affected_count}; ${result.invalidation.source_ref} → ${result.invalidation.replacement_ref}.`; }
+
+const RUN_REF_PREFIX = "simulation_run:";
+function parseRunRef(ref: string | null): { kind: SimulationKind; runId: string } | null {
+  if (!ref?.startsWith(RUN_REF_PREFIX)) return null;
+  const [kind, ...rest] = ref.slice(RUN_REF_PREFIX.length).split(":");
+  return kind && rest.length ? { kind: kind as SimulationKind, runId: rest.join(":") } : null;
+}
+
+// Spec 489: the run an assumption was learned from, with its cause class (no report navigation exists outside the activity panel).
+function SourceRun({ workspaceId, sourceRef }: { workspaceId: string; sourceRef: string }) {
+  const [report, setReport] = useState<SimulationReportDetail | null | undefined>(undefined);
+  useEffect(() => {
+    const run = parseRunRef(sourceRef);
+    let live = true;
+    setReport(undefined);
+    if (!run) { setReport(null); return; }
+    readSimulationReport(workspaceId, run.kind, run.runId).then((next) => { if (live) setReport(next); }).catch(() => { if (live) setReport(null); });
+    return () => { live = false; };
+  }, [workspaceId, sourceRef]);
+  return <div className="review-fact" data-source-run={sourceRef}><dt>Esecuzione di origine</dt><dd>
+    {report === undefined ? "Caricamento…" : report === null ? "Resoconto non più disponibile"
+      : <>{report.kind_label} · {report.owner_label} · <CauseClassBadge causeClass={report.cause_class} reason={report.cause_reason} /></>}
+  </dd></div>;
+}
 
 function ReviewStage({ workspaceId, onShellRegionsChange }: PrimaryStageProps) {
   const [statusFilter, setStatusFilter] = useState<MemoryStatusFilter>("proposed");
@@ -182,7 +208,7 @@ function ReviewStage({ workspaceId, onShellRegionsChange }: PrimaryStageProps) {
     {selected && <Surface as="article" className="review-card">
       <header className="review-card__header"><div><p className="eyebrow">{selected.record_kind} · {selected.status}</p><h2>{recordLabel(selected)}</h2></div><span className="review-card__origin">{selected.origin}</span></header>
       <dl className="review-facts">
-        {selected.record_kind === "assumption" && <><Fact label="Statement">{selected.statement}</Fact><Fact label="Scope">{selected.scope}</Fact><Fact label="Confidence">{selected.confidence}</Fact><Fact label="Source reference">{selected.source_ref}</Fact><Fact label="Notes">{selected.notes}</Fact></>}
+        {selected.record_kind === "assumption" && <><Fact label="Statement">{selected.statement}</Fact><Fact label="Scope">{selected.scope}</Fact><Fact label="Confidence">{selected.confidence}</Fact>{selected.source_ref?.startsWith(RUN_REF_PREFIX) && workspaceId ? <SourceRun workspaceId={workspaceId} sourceRef={selected.source_ref} /> : <Fact label="Source reference">{selected.source_ref}</Fact>}<Fact label="Notes">{selected.notes}</Fact></>}
         {selected.record_kind === "parameter" && <><Fact label="Name">{selected.name}</Fact><Fact label="Symbol">{selected.symbol}</Fact><Fact label="Value">{selected.value}</Fact><Fact label="Unit">{selected.unit}</Fact><Fact label="Value status">{selected.value_status}</Fact><Fact label="Minimum">{selected.value_min}</Fact><Fact label="Maximum">{selected.value_max}</Fact><Fact label="Confidence">{selected.confidence}</Fact><Fact label="Source reference">{selected.source_ref}</Fact><Fact label="Notes">{selected.notes}</Fact><Fact label="Replacement target">{selected.supersedes_parameter_id}</Fact></>}
         {selected.record_kind === "decision" && <><Fact label="Title">{selected.title}</Fact><Fact label="Decision">{selected.decision_text}</Fact><Fact label="Rationale">{selected.rationale}</Fact><Fact label="Linked run">{selected.linked_run_id}</Fact><Fact label="Notes">{selected.notes}</Fact></>}
       </dl>

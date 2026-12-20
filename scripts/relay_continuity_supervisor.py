@@ -32,6 +32,7 @@ if "relay_continuity_common" not in sys.modules:
     _SPEC.loader.exec_module(_MOD)
 from relay_continuity_common import (  # noqa: E402
     AGENTS,
+    CATALOG_DETAIL,
     CI_POLL_INTERVAL_SECONDS,
     DEFAULT_CONTROL,
     HOLD_REASONS,
@@ -45,6 +46,7 @@ from relay_continuity_common import (  # noqa: E402
     PREFERRED_AGENTS,
     RESUME_CONTEXT_CAP_TOKENS,
     SAME_AGENT_CAUSES,
+    SPECIALIST_PREFERRED_AGENTS,
     WAIT_TIMEOUT_SECONDS,
     Limits,
     UnmeasurableContextTokens,
@@ -55,6 +57,7 @@ from relay_continuity_common import (  # noqa: E402
     now_utc,
     parse_ts,
     relay_argon,
+    relay_connectors,
     relay_jobs,
     worker_routing,
 )
@@ -87,6 +90,7 @@ from relay_continuity_state import (  # noqa: E402
 load_sibling("relay_continuity_notify", "relay_continuity_notify.py")
 from relay_continuity_notify import (  # noqa: E402
     Notifier,
+    render,
 )
 
 load_sibling("relay_continuity_adapters", "relay_continuity_adapters.py")
@@ -425,6 +429,27 @@ def _safe_auth_detail(detail: str | None) -> str:
     if re.fullmatch(r"native [A-Za-z0-9_.-]{1,20} failed or empty result", text):
         return text
     return "classified auth failure"
+
+
+_DIAGNOSTICS_AUTH_RE = re.compile(r"(?i)\b(bearer|basic)[ \t]+[^\s\"']+")
+_DIAGNOSTICS_KV_RE = re.compile(
+    r"(?i)(['\"]?[A-Za-z0-9_-]*(?:api[_-]?key|token|password|secret|authorization|cookie)['\"]?)"
+    r"[ \t]*([=:])[ \t]*(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;}\]]+)"
+)
+_DIAGNOSTICS_TOKEN_RE = re.compile(
+    r"(?i)\b(?:sk-[A-Za-z0-9_-]+|(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]+|AIza[0-9A-Za-z_-]{20,})"
+)
+
+
+def _redact_diagnostics(diagnostics: str) -> str:
+    """Strip, redact likely secret tokens/credentials, and bound to the last 2000 characters."""
+    text = diagnostics.strip()
+    if not text:
+        return ""
+    text = _DIAGNOSTICS_AUTH_RE.sub(r"\1 [redacted]", text)
+    text = _DIAGNOSTICS_KV_RE.sub(r"\1\2[redacted]", text)
+    text = _DIAGNOSTICS_TOKEN_RE.sub("[redacted]", text)
+    return text[-2000:]
 
 
 @dataclass
@@ -809,13 +834,24 @@ class Supervisor:
     def save(self) -> None:
         self.store.save(self.state, self.host.now())
 
-    def notify(self, event: str, **fields: Any) -> None:
+    def notify(self, event: str, *, quiet: bool = False, **fields: Any) -> None:
         if "session" in fields and fields["session"] is None:
             fields["session"] = "none"  # a mission before its first launch has no session yet
+        posted = False
+        if not quiet:
+            try:
+                posted = self.notifier.send(event, self.host.now(), **fields)
+            except Exception as exc:  # noqa: BLE001 - notification can never interrupt supervision
+                self.host.log(f"notify: internal error {type(exc).__name__}")
         try:
-            self.notifier.send(event, self.host.now(), **fields)
-        except Exception as exc:  # noqa: BLE001 - notification can never interrupt supervision
-            self.host.log(f"notify: internal error {type(exc).__name__}")
+            # Every announcement is journaled after the page, posted or not: the quiet ones reach the maintainer only
+            # through the digest (spec 490), and the record keeps what the supervisor announced auditable.
+            shown = {k: v for k, v in fields.items() if k != "dedupe_key"}
+            if render(event, shown) is not None:  # only validated fields reach the journal
+                self.store.journal({"event": "notify", "at": iso(self.host.now()), "name": event,
+                                    "fields": shown, "posted": bool(posted)})
+        except Exception as exc:  # noqa: BLE001 - a journal failure never blocks or undoes a page
+            self.host.log(f"notify: journal error {type(exc).__name__}")
 
     def record(self, kind: str, text: str) -> str | None:
         try:
@@ -841,16 +877,23 @@ class Supervisor:
     def stop_requested(self) -> bool:
         return self.signalled or self.store.stop_path.exists() or self.store.restart_path.exists()
 
-    def hold(self, reason: str, attempt: int | None = None, turn: str | None = None) -> str:
+    def hold(self, reason: str, attempt: int | None = None, turn: str | None = None,
+             detail: str | None = None) -> str:
         """Refuse automatic continuation. `turn` names the turn whose evidence the maintainer must review; a
         release acknowledges exactly that turn and nothing later."""
         assert reason in HOLD_REASONS
         turn = turn or self.deciding  # holds raised while deciding a turn (waits, circuits) name that turn
         now = self.host.now()
         self.state["phase"] = "held"
-        self.state["hold"] = {"reason": reason, "at": iso(now), "attempt": attempt, "turn": turn}
+        hold_entry: dict[str, Any] = {"reason": reason, "at": iso(now), "attempt": attempt, "turn": turn}
+        journal_entry: dict[str, Any] = {"event": "hold", "at": iso(now), "reason": reason,
+                                          "session": self.state["head_session"]}
+        if detail:
+            hold_entry["detail"] = detail
+            journal_entry["detail"] = detail
+        self.state["hold"] = hold_entry
         self.save()
-        self.store.journal({"event": "hold", "at": iso(now), "reason": reason, "session": self.state["head_session"]})
+        self.store.journal(journal_entry)
         previous = self.resumed_hold or {}
         if previous.get("reason") == reason and previous.get("turn") == turn:
             # Decided again with the same result: kept, not re-announced, and not decided again on every poll.
@@ -862,8 +905,11 @@ class Supervisor:
         fields = {"session": self.state["head_session"], "reason": reason}
         if event == "hold":
             fields["attempt"] = str(attempt or 0)
-        self.notify(event, **fields)
-        if (rec := self.state.get("mission")) is not None and self.mission is not None:
+        rec = self.state.get("mission")
+        # With an active mission the observer's held incident is the single page (spec 490); without one the
+        # observer reports no held state, so the supervisor's own post is the page.
+        self.notify(event, quiet=rec is not None and self.mission is not None, **fields)
+        if rec is not None and self.mission is not None:
             self.notify("mission_held", owner="control-plane", mission=self.mission["id"],
                         task=f"{min(rec['next'] + 1, rec['total'])}/{rec['total']}",
                         agent=self.state.get("agent") or PREFERRED, session=self.state["head_session"], reason=reason)
@@ -1143,6 +1189,8 @@ class Supervisor:
                 until, source = now + min(self.limits.recheck * 2 ** strikes, self.limits.recheck_cap), "estimate"
         self.state["cooldowns"][agent] = {"until": iso(until), "source": source, "reason": report.outcome,
                                           "since": iso(now), "turn": report.turn_id}
+        if (report.detail or "").startswith(CATALOG_DETAIL):
+            self.state["cooldowns"][agent]["catalog"] = report.detail.removeprefix(CATALOG_DETAIL)
         if report.outcome == "transient":
             self.host.log(f"{agent} transient failure; retry after {iso(until)}")
             return
@@ -1555,7 +1603,8 @@ class Supervisor:
         try:
             first_available = None
             spend_down_applied = False
-            if current in PREFERRED_AGENTS and self.available(current):
+            order = self._preferred_agents()
+            if current in order and self.available(current):
                 first_available = current
                 room = self.free_room(current)
                 if room is None or room >= self.limits.min_free_percent:
@@ -1567,17 +1616,16 @@ class Supervisor:
 
             if agent is None:
                 spend_down = self.is_hydrogen_spend_down()
-                remaining = [a for a in PREFERRED_AGENTS if a != current] if current in PREFERRED_AGENTS else list(PREFERRED_AGENTS)
+                remaining = [a for a in order if a != current]
                 avail = {a: self.available(a) for a in remaining}
                 rooms = {a: self.free_room(a) for a in remaining}
                 sorted_remaining = sorted(
                     remaining,
                     key=lambda a: ((0, -rooms[a]) if rooms[a] is not None else (1, 0.0)),
                 )
-                if spend_down:
-                    candidates = ["hydrogen", *sorted_remaining, "codex"]
-                else:
-                    candidates = [*sorted_remaining, "codex", "hydrogen"]
+                fallbacks = [a for a in ("codex",) if a not in order]
+                candidates = (["hydrogen", *sorted_remaining, *fallbacks] if spend_down
+                              else [*sorted_remaining, *fallbacks, "hydrogen"])
 
                 for candidate in candidates:
                     is_avail = avail[candidate] if candidate in avail else self.available(candidate)
@@ -1601,12 +1649,33 @@ class Supervisor:
                     self.notify("provider_switched", session=self.state["head_session"], from_agent=current,
                                 agent=agent, outcome=self.state.get("last_outcome") or "success")
                     spend_tag = " (gemini_spend_down)" if (agent == "hydrogen" and spend_down_applied) else ""
+                    why = f" ({self._unavailable_reason(current)})" if current == order[0] != PREFERRED else ""
                     self.record("decision", f"relay-continuity: switched coordinator {current} -> {agent}{spend_tag} "
-                                            f"after {self.state.get('last_outcome')} on {self.state['head_session']}.")
+                                            f"after {self.state.get('last_outcome')} on {self.state['head_session']}{why}.")
                 return agent
             return None
         finally:
             self._snapshot = prev
+
+    def _preferred_agents(self) -> tuple[str, ...]:
+        """Spec 486: a specialist (roadmap) mission puts Codex on Astra first; other missions keep the old order."""
+        profile = self.mission.get("coordinator_profile", "standard") if self.mission else "standard"
+        return SPECIALIST_PREFERRED_AGENTS if profile == "specialist" else PREFERRED_AGENTS
+
+    def _unavailable_reason(self, agent: str) -> str:
+        """Spec 486: why the first coordinator was passed over, as one reason class for the decision record."""
+        cooldown = self.state["cooldowns"].get(agent) or {}
+        catalog = cooldown.get("catalog")
+        if catalog == "catalog_no_match":
+            return "no_astra_in_catalog"
+        if catalog:
+            return "catalog_unavailable"
+        if cooldown:
+            return "cooldown"
+        room = self.free_room(agent)
+        if room is not None and room < self.limits.min_free_percent:
+            return "low_room"
+        return str(self.state.get("last_outcome") or "unavailable")
 
     def _wait_or_hold(self, make_prompt: Callable[[str], str]) -> tuple[str, str] | str:
         """No agent can run now: sleep until the earliest cooldown ends (at most one recheck interval at a time),
@@ -2041,6 +2110,18 @@ class Supervisor:
         pending = {"nonce": nonce, "agent": agent, "parent": parent, "started_at": iso(now),
                    "pid": None, "pid_start": None, "fingerprint": self.host.fingerprint(), "attempt": self.attempts,
                    "coordinator_profile": self.mission.get("coordinator_profile", "standard") if self.mission else "standard"}
+        # Spec 487: the connectors this launch is given, read from the same variables the CLI shims apply.
+        # Native agents do not launch through those shims: a selection is recorded as not applied, never as active.
+        connectors = relay_connectors.from_env(getattr(self.host.relay, "env", None))
+        missing = list(connectors["missing"])
+        if agent in NATIVE_AGENTS:
+            missing += [{"name": name, "reason": f"{agent} does not launch through the mission shims"}
+                        for name in sorted(connectors["active"])]
+            pending["connectors"] = []
+        else:
+            pending["connectors"] = sorted(connectors["active"])
+        if missing:
+            pending["connectors_missing"] = missing
         if (rec := self.state.get("mission")) is not None and self.mission is not None:
             # Every launch until the task completes (recoveries and failovers included) serves that task.
             pending["task"] = rec["next"]
@@ -2099,7 +2180,7 @@ class Supervisor:
                 self.state["wait"] = prior_wait
             self.store.journal({"event": "settle", "nonce": nonce, "session": None, "outcome": "not_started"})
             self.save()
-            return TurnReport(outcome="quota", agent=agent, detail=str(exc), terminal=True)
+            return TurnReport(outcome="quota", agent=agent, detail=f"{CATALOG_DETAIL}{exc}", terminal=True)
         except OSError:
             # Relay could not be executed at all: nothing started, so the attempt settles as not started.
             self.state["pending"] = None
@@ -2166,8 +2247,17 @@ class Supervisor:
             # Remote effects (a merge, a PR comment) leave no local trace, so an unchanged fingerprint proves
             # nothing: the attempt's outcome is unknown and only the maintainer can resolve it. The hold is
             # saved together with the cleared pending record, and only then is the attempt journalled settled.
-            result = self.hold("attempt_unresolved", pending.get("attempt"))
-            self.store.journal({"event": "settle", "nonce": pending["nonce"], "session": None, "outcome": "unresolved"})
+            detail = _redact_diagnostics(diagnostics) or None
+            result = self.hold("attempt_unresolved", pending.get("attempt"), detail=detail)
+            settle_entry: dict[str, Any] = {
+                "event": "settle",
+                "nonce": pending["nonce"],
+                "session": None,
+                "outcome": "unresolved",
+            }
+            if detail is not None:
+                settle_entry["detail"] = detail
+            self.store.journal(settle_entry)
             return result
         turn = last_turn_dir(self.host.relay.sessions_dir() / session_id)
         report = classify_turn(turn, diagnostics=diagnostics, timed_out=timed_out) if turn else TurnReport(
@@ -2231,7 +2321,10 @@ class Supervisor:
                             "outcome": report.outcome, "harness_cause": report.harness_cause,
                             "agent": report.agent, "reaped": report.reaped,
                             "effects": [c.label for c in report.effects], "in_flight": [c.label for c in report.in_flight],
-                            "usage": report.usage, "coordinator_tokens": coord_tokens})
+                            "usage": report.usage, "coordinator_tokens": coord_tokens,
+                            "connectors": pending.get("connectors", []),
+                            **({"connectors_missing": pending["connectors_missing"]}
+                               if pending.get("connectors_missing") else {})})
         # Keep the launched intent durable until mission progress is saved. If this process dies while
         # checking a successful task, restart adopts the turn instead of launching that task again.
         if (held := self._advance(pending, report, session_id)) is not None:

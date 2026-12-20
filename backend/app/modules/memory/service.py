@@ -1,8 +1,10 @@
 import sqlite3
+from typing import get_args
 from uuid import uuid4
 
 from app.core.database import open_sqlite_connection
 from app.core.repository import row_to_model, rows_to_models
+from app.modules.coding import simulation_reports
 from app.modules.events.service import log_event, utc_now
 from app.modules.flowsheet.freshness import (
     invalidation_summary_from_connection,
@@ -27,6 +29,8 @@ _TABLE_BY_KIND = {
     "parameter": "parameters",
     "decision": "decisions",
 }
+_RUN_REF_PREFIX = "simulation_run:"
+_RUN_KINDS = frozenset(get_args(simulation_reports.SimulationKind))
 _TARGET_BY_KIND = {
     "assumption": "Assumption",
     "parameter": "Parameter",
@@ -38,6 +42,17 @@ def _require_workspace(connection: sqlite3.Connection, workspace_id: str) -> Non
     row = connection.execute("SELECT id FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
     if row is None:
         raise ValueError("Workspace not found.")
+
+
+def _read_run_report(workspace_id: str, run_ref: str) -> simulation_reports.SimulationReportDetail:
+    """Re-read the simulation report named by `<kind>:<run_id>`; ValueError when it does not exist here."""
+    kind, _, run_id = run_ref.partition(":")
+    if kind not in _RUN_KINDS or not run_id:
+        raise ValueError("Esecuzione di simulazione non valida: usare <tipo>:<id>.")
+    try:
+        return simulation_reports.get_report(workspace_id, kind, run_id)  # type: ignore[arg-type]
+    except simulation_reports.SimulationReportError as exc:
+        raise ValueError("L'esecuzione indicata non esiste in questo workspace.") from exc
 
 
 def _require_ai_job(connection: sqlite3.Connection, source_ai_job_id: str | None) -> str:
@@ -120,9 +135,14 @@ def _create_proposal_in_transaction(
     record_id = str(uuid4())
     _require_workspace(connection, payload.workspace_id)
     source_ai_job_id = _require_ai_job(connection, payload.source_ai_job_id)
+    if payload.source_run is not None and payload.record_kind != "assumption":
+        raise ValueError("source_run è supportato solo per le proposte di tipo assunzione.")
     if payload.record_kind == "assumption":
         if not payload.statement:
             raise ValueError("statement is required for assumption proposals.")
+        if payload.source_run is not None:
+            _read_run_report(payload.workspace_id, payload.source_run)
+            payload = payload.model_copy(update={"source_ref": _RUN_REF_PREFIX + payload.source_run})
         connection.execute(
             """
             INSERT INTO assumptions (
@@ -267,6 +287,20 @@ def create_calc_parameter_proposals(payloads: list[CalcParameterProposalCreate])
     return result
 
 
+def _require_run_result(workspace_id: str, run_ref: str) -> None:
+    """Promotion gate: re-read the run's report now; only a run that holds a result can support a lesson."""
+    try:
+        report = _read_run_report(workspace_id, run_ref)
+    except ValueError:
+        raise ValueError(
+            "L'esecuzione da cui viene non ha prodotto un risultato: il resoconto non è più disponibile."
+        ) from None
+    if report.cause_class != "result":
+        raise ValueError(
+            f"L'esecuzione da cui viene non ha prodotto un risultato: {report.cause_reason}"
+        )
+
+
 def _transition(kind: str, record_id: str, target_status: str) -> MemoryRecordRead:
     if kind not in _TABLE_BY_KIND:
         raise ValueError("Unsupported memory record kind.")
@@ -277,6 +311,9 @@ def _transition(kind: str, record_id: str, target_status: str) -> MemoryRecordRe
         current_status = _normalize_status(record.status)
         if current_status != "proposed":
             raise ValueError(f"Cannot transition {current_status} record to {target_status}.")
+        source_ref = record.source_ref or ""
+        if kind == "assumption" and target_status == "accepted" and source_ref.startswith(_RUN_REF_PREFIX):
+            _require_run_result(record.workspace_id, source_ref[len(_RUN_REF_PREFIX):])
         if kind == "parameter" and target_status == "accepted" and record.supersedes_parameter_id:
             raise ParameterReplacementError(
                 "parameter_replacement_promotion_required",

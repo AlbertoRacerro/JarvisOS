@@ -262,6 +262,7 @@ def test_top_level_with_no_question_gets_one_reply(space):
     fake.messages.append({"ts": ts, "channel": "C123", "user": "U123", "text": "Ci sono domande?"})
     rc.poll_slack_questions(obs, CONFIG, root, repo, ro, NOW, api=fake.api, post=fake.post)
     assert len(fake.posts) == 1 and "Non ci sono domande aperte" in fake.posts[0]["text"]
+    assert "scrivi al coordinatore dall'app Claude" in fake.posts[0]["text"]
     rc.poll_slack_questions(obs, CONFIG, root, repo, ro, NOW + timedelta(seconds=31), api=fake.api, post=fake.post)
     assert len(fake.posts) == 1
 

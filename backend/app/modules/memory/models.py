@@ -23,6 +23,7 @@ class MemoryProposalCreate(BaseModel):
     value_min: float | None = None
     value_max: float | None = None
     source_ref: str | None = None
+    source_run: str | None = None
     supersedes_parameter_id: str | None = None
     title: str | None = None
     decision_text: str | None = None

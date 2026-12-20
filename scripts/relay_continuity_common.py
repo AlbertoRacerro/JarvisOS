@@ -25,6 +25,7 @@ def load_sibling(name: str, filename: str) -> Any:
 devctx = load_sibling("devctx", "devctx.py")
 host_ops = load_sibling("host_ops", "host_ops.py")
 relay_jobs = load_sibling("relay_jobs", "relay_jobs.py")
+relay_connectors = load_sibling("relay_connectors", "relay_connectors.py")
 relay_argon = load_sibling("relay_argon", "relay_argon.py")
 worker_routing = load_sibling("worker_routing", "worker_routing.py")
 
@@ -34,6 +35,8 @@ AGENTS = ("claude", "neon", "argon", "agy_opus", "codex", "hydrogen")
 PREFERRED_AGENTS = ("claude", "neon", "argon", "agy_opus")
 NATIVE_AGENTS = ("neon", "argon", "agy_opus", "hydrogen")
 PREFERRED = "claude"
+SPECIALIST_PREFERRED_AGENTS = ("codex", *PREFERRED_AGENTS)  # spec 486: roadmap missions start on Codex/Astra
+CATALOG_DETAIL = "catalog:"  # spec 486: a launch refused by the account catalog, before any turn
 OUTCOMES = ("success", "quota", "spend_limit", "transient", "auth", "model_invalid", "crash", "unknown")
 FAILURES = tuple(o for o in OUTCOMES if o != "success")
 EFFECT_ORDER = ("read_only", "local_write", "background", "external", "unknown")

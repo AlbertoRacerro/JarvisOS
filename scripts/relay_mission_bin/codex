@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Codex entrypoint for Relay missions inside the certified JarvisOS sandbox: a pass-through that adds only the
+context connectors the mission owner selected (spec 487)."""
+
+import os
+import socket
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import relay_connectors  # noqa: E402
+
+
+def main() -> int:
+    if (socket.gethostname() != "jarvis-sandbox" or Path("/mnt/c").exists()
+            or os.environ.get("JARVISOS_MISSION_PROFILE") != "1"):
+        print("mission Codex entrypoint requires the JarvisOS sandbox", file=sys.stderr)
+        return 2
+    real = os.environ.get("RELAY_CODEX_REAL_BIN")
+    if not real or not Path(real).is_absolute() or not Path(real).is_file() or Path(real).resolve() == Path(__file__).resolve():
+        print("mission Codex entrypoint has no real Codex binary", file=sys.stderr)
+        return 2
+    connectors = relay_connectors.codex_args(relay_connectors.consume(os.environ)["active"])
+    os.execv(real, [real, *connectors, *sys.argv[1:]])
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

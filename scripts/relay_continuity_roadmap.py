@@ -28,13 +28,13 @@ if "relay_continuity_common" not in sys.modules:
 from relay_continuity_common import (  # noqa: E402
     EXIT_RESTART,
     MISSION_SCHEMA,
-    PREFERRED,
     devctx,
     host_ops,
     iso,
     load_sibling,
     now_utc,
     parse_ts,
+    relay_connectors,
     relay_jobs,
 )
 
@@ -512,6 +512,11 @@ def command_serve(args: argparse.Namespace) -> int:
     relay_env = {"AGENT_RELAY_CLAUDE_PERMISSION_MODE": "bypassPermissions", **provider_env,
                  "JARVISOS_MISSION_PROFILE": "1", "RELAY_CLAUDE_REAL_BIN": claude,
                  "PATH": str(mission_bin) + os.pathsep + os.environ["PATH"]}
+    # Always set, so a stale inherited value never reaches the shim; empty makes the shim refuse with a clear error.
+    relay_env["RELAY_CODEX_REAL_BIN"] = shutil.which("codex") or ""
+    # Spec 487: the connector selection is decided once here, inside the sandbox; the shims and the launch record
+    # read these same variables. A switch change takes an owner restart.
+    relay_env.update(relay_connectors.to_env(relay_connectors.select(os.environ)))
     serve_store = Store(root / "serve")
     curr_sha = release_sha()
 
@@ -622,25 +627,12 @@ def command_serve(args: argparse.Namespace) -> int:
             if outcome == "empty":
                 outcome = roadmap_step(root, repo, fingerprint=lambda: remote_fingerprint(repo),
                                        submit=lambda authority, tasks, mid: submit_mission(root, repo, authority, tasks,
-                                                                                           mission_id=mid),
+                                                                                           mission_id=mid,
+                                                                                           coordinator_profile="specialist"),
                                        ) or outcome
             if outcome != previous:
                 log(f"owner: {outcome}")
-                if outcome.startswith("roadmap:paused:"):
-                    state = load_serve_state()
-                    Notifier(state, sender=sender, log=log).send("roadmap_paused", now_utc(), owner="control-plane",
-                                                                 reason=outcome.split(":", 2)[2])
-                    serve_store.save(state, now_utc())
-                if outcome.startswith("waiting:"):
-                    _, mission_id, reason = outcome.split(":")
-                    state = load_serve_state()
-                    Notifier(state, sender=sender, log=log).send(
-                        "mission_waiting", now_utc(), dedupe_key=f"wait|{mission_id}|{reason}",
-                        owner="control-plane", mission=mission_id,
-                        task="0/0" if not (st := mission_status(mission_store(root, mission_id))[1])
-                        else f"{st['mission']['next'] + 1}/{st['mission']['total']}",
-                        agent=(st or {}).get("agent") or PREFERRED, reason=reason, next_check_at="none")
-                    serve_store.save(state, now_utc())
+                # Pauses and waits are not posted (spec 490): the observer pages a pause, the digest reports a wait.
             previous = outcome
             if outcome.endswith((":stopped", ":signal")) or args.once:
                 break

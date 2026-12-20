@@ -2,6 +2,8 @@
 
 Status: draft
 Depends on: <spec numbers or "none">
+Per il maintainer: <one plain-Italian sentence, at most 160 characters, saying what the work is for; no numbers,
+ids, code or file names. The Slack digest shows it.>
 
 ## Goal
 

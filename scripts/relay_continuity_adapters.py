@@ -81,19 +81,22 @@ class RelayAdapter:
         except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
             return None
         found = {a.get("agent_key"): a for a in data.get("agents", []) if isinstance(a, dict)}
-        if relay_argon.account_models.enabled({**os.environ, **(self.env or {})}):
+        env = {**os.environ, **(self.env or {})}
+        flagged = relay_argon.account_models.enabled(env)
+        if flagged:
             # Relay discovery is a bundled alias list, not account entitlement evidence.
             found.pop("claude", None)
+        if flagged or coordinator_profile == "specialist":
+            # Spec 486: the Astra role resolves from the account catalog even without the global flag; a refusal
+            # leaves Codex out of the reading, and the launch preflight then fails closed.
             binary = shutil.which("codex")
             try:
                 if binary is None:
                     raise relay_argon.account_models.Refused("catalog_unavailable")
                 role = relay_argon.account_models.coordinator_role_name("codex", coordinator_profile)
-                relay_argon.account_models.resolve(role, binary, {**os.environ, **(self.env or {})})
+                relay_argon.account_models.resolve(role, binary, env)
             except relay_argon.account_models.Refused:
                 found.pop("codex", None)
-        elif coordinator_profile == "specialist":
-            found.pop("codex", None)
         return found
 
     def argon_limits(self, agent: str = "argon") -> dict[str, Any] | None:
@@ -136,8 +139,9 @@ class RelayAdapter:
             role_name = relay_argon.account_models.coordinator_role_name(agent, coordinator_profile)
         except relay_argon.account_models.Refused as exc:
             raise CatalogRefused(exc.reason) from exc
-        if role_name.endswith("_specialist") and not relay_argon.account_models.enabled(env):
-            raise CatalogRefused("catalog_unavailable")
+        # Spec 486: a specialist role (Codex on Astra) always resolves through the account catalog; the global
+        # flag keeps its meaning for every other agent, so Claude stays usable as coordinator without it.
+        catalog_codex = role_name.endswith("_specialist")
         resolved_model = None
         if agent in NATIVE_AGENTS:
             if relay_argon.account_models.enabled(env):
@@ -169,7 +173,7 @@ class RelayAdapter:
                 raise
             args = [sys.executable, str(Path(relay_argon.__file__)), "--repo", str(self.repo), "--session", session, "--agent", agent]
         else:
-            if relay_argon.account_models.enabled(env):
+            if catalog_codex or relay_argon.account_models.enabled(env):
                 if agent != "codex":
                     raise CatalogRefused("catalog_unavailable")
                 binary = shutil.which("codex")
@@ -320,7 +324,8 @@ class RelayAdapter:
         launch_nonce, launch_parent, coordinator_profile = self._model_launches.pop(id(proc), (None, None, "standard"))
         if selected is not None and (not isinstance(session_id, str)
                                      or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id)):
-            return RunResult(None, getattr(proc, "returncode", None), False, "model_record_failed")
+            diag = f"model_record_failed\n{diagnostics}" if diagnostics else "model_record_failed"
+            return RunResult(None, getattr(proc, "returncode", None), False, diag)
         if selected is not None:
             try:
                 session = self.sessions_dir() / session_id

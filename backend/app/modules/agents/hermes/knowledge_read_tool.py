@@ -25,6 +25,7 @@ from app.modules.agents.hermes.ip_boundary import (
     sanitize_text,
 )
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
+from app.modules.coding import simulation_reports
 from app.modules.consult.heuristics import search_heuristics
 from app.modules.economics.service import get_workspace_economics_response
 from app.modules.engineering import bench_cards
@@ -71,6 +72,7 @@ _ALLOWED_VIEWS_ORDER: tuple[str, ...] = (
     "design_map",
     "blocker_coverage",
     "calc_runs",
+    "simulation_reports",
     "ai_jobs_recent",
     "table_counts",
     "change_impact",
@@ -116,6 +118,7 @@ _VIEW_GROUPS: dict[str, tuple[str, ...]] = {
     ),
     "process": (
         "calc_runs",
+        "simulation_reports",
         "flowsheet_profiles",
         "balance_closure",
         "limiting_scan",
@@ -144,6 +147,7 @@ _VIEW_GROUPS: dict[str, tuple[str, ...]] = {
         "runtime_estimate",
         "evidence_distance",
         "calc_runs",
+        "simulation_reports",
     ),
 }
 
@@ -186,6 +190,7 @@ _VIEW_ALLOWED_KEYS = {
     "design_map": {"view", "workspace_id", "node_ref"},
     "blocker_coverage": {"view", "workspace_id", "query"},
     "calc_runs": {"view", "workspace_id", "limit", "calculator_id"},
+    "simulation_reports": {"view", "workspace_id", "limit"},
     "ai_jobs_recent": {"view", "workspace_id", "limit"},
     "table_counts": {"view", "workspace_id"},
     "change_impact": {"view", "workspace_id", "node_ref"},
@@ -223,6 +228,7 @@ _VIEW_LIMIT_BOUNDS = {
     "literature_entries": (1, 100, 30),
     "project_revisions": (1, 50, 20),
     "calc_runs": (1, 50, 20),
+    "simulation_reports": (1, 50, 20),
     "ai_jobs_recent": (1, 50, 20),
     "design_versions": (1, 100, 50),
     "kpi_preferences": (1, 50, 10),
@@ -298,6 +304,7 @@ _VIEW_EXAMPLES: dict[str, str] = {
     "design_map": '{"view":"design_map"}',
     "blocker_coverage": '{"view":"blocker_coverage"}',
     "calc_runs": '{"view":"calc_runs","calculator_id":"<id>"}',
+    "simulation_reports": '{"view":"simulation_reports"}',
     "ai_jobs_recent": '{"view":"ai_jobs_recent"}',
     "table_counts": '{"view":"table_counts"}',
     "change_impact": '{"view":"change_impact","node_ref":"<node>"}',
@@ -1288,6 +1295,31 @@ def _handle_calc_runs(
     return _enforce_payload_bounds(payload, "calc_runs")
 
 
+def _handle_simulation_reports(workspace_id: str, raw_args: dict[str, Any]) -> dict[str, Any]:
+    _, _, default_limit = _VIEW_LIMIT_BOUNDS["simulation_reports"]
+    listing = simulation_reports.list_reports(workspace_id, limit=raw_args.get("limit", default_limit))
+    items = [
+        {
+            "key": _cap_str(item.key),
+            "kind": item.kind,
+            "owner_label": _cap_str(item.owner_label),
+            "state": item.state,
+            "cause_class": item.cause_class,
+            "cause_reason": _cap_str(item.cause_reason),
+        }
+        for item in listing.items
+    ]
+    payload = {
+        "view": "simulation_reports",
+        "workspace_id": workspace_id,
+        "count": len(items),
+        "total": listing.total,
+        "truncated": False,
+        "simulation_reports": items,
+    }
+    return _enforce_payload_bounds(payload, "simulation_reports")
+
+
 def _handle_ai_jobs_recent(
     connection: Any, workspace_id: str, raw_args: dict[str, Any]
 ) -> dict[str, Any]:
@@ -1933,6 +1965,11 @@ def dispatch_knowledge_read_tool(
             result = dumped
         elif view == "calc_runs":
             result = _handle_calc_runs(connection, target_workspace, raw_args)
+        elif view == "simulation_reports":
+            try:
+                result = _handle_simulation_reports(target_workspace, raw_args)
+            except simulation_reports.SimulationReportError:
+                return None, "not_found"
         elif view == "ai_jobs_recent":
             result = _handle_ai_jobs_recent(connection, target_workspace, raw_args)
         elif view == "table_counts":

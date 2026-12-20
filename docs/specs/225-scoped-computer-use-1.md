@@ -2,6 +2,8 @@
 
 Registry authority: `docs/specs/STATUS.md`. Issue #963. Maintainer goal: **Jarvis may operate on an interface for the user**, not merely narrate, under narrowly approved authority. First useful capability is 224 Guided Operator Walkthrough (not carried into this repository), whose observed semantic targeting and verification must be reusable.
 
+Per il maintainer: permettere a Jarvis di usare un'interfaccia al posto tuo, solo con permessi stretti che approvi tu.
+
 ## Shared architecture discovery gate — 2026-10-27
 
 The maintainer clarified that **computer use and real-time learning walkthrough are co-primary product goals**; an architecture treating computer use as a simple future DOM-click add-on to 224 is not accepted. A prior-art review of existing computer-use products (not carried into this repository) informed the architecture; no third-party code or assets are used.

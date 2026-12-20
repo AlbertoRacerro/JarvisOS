@@ -194,16 +194,34 @@ def test_digest_answers_what_delivered_next_problem(tmp_path: Path) -> None:
     s = snap(root, repo, ledger=[{"kind": "note", "ts": rc.iso(T0 + timedelta(minutes=5)),
                                   "refs": {"lane": "maintainer"},
                                   "text": "Sto migliorando il riepilogo Slack. Prossimo: verificare la consegna."}])
-    text = ro.digest_text(s, since=rc.iso(T0), merges=[("871", "feat(205): semantic digest (Spec 205)")])
+    text = ro.digest_text(s, since=rc.iso(T0), merges=["un riepilogo Slack che dice a cosa serve il lavoro"])
     assert "*Sto facendo:* Sto migliorando il riepilogo Slack." in text
     assert "*Fatto:*" in text and "*Prossimo:* verificare la consegna." in text
     assert "*Serve il tuo intervento:* no." in text
-    assert "pull/871|Semantic digest>" in text and "Implement issue" in text
+    assert "  • Un riepilogo Slack che dice a cosa serve il lavoro" in text and "Implement issue" in text
     assert "hooks.slack.com" not in text and "ghp_" not in text and "CI green" not in text
     assert len(text.splitlines()) <= 14 and len(text) <= ro.MAX_MESSAGE
     # Nothing new since the last digest: said plainly.
     quiet = ro.digest_text(s, since=rc.iso(T0 + timedelta(hours=1)), merges=[])
     assert "nessuna novità" in quiet
+
+
+def test_digest_counts_open_questions_as_a_need_even_while_running(tmp_path: Path) -> None:
+    # Directive 3a25: questions stayed open for days while the digest said no intervention was needed.
+    root, repo = tmp_path / "c", tmp_path / "r"
+    mission(root, M1, [ROADMAP_TASK])
+    store_state(root, M1)
+    question = {"kind": "question", "id": "L20261210150729-86f0", "ts": rc.iso(T0),
+                "text": "Economia? 1. (consigliata) Collegare — conseguenza: visibile\n2. Eliminare — conseguenza: perso"}
+    s = snap(root, repo, ledger=[question, {**question, "id": "L20261210150729-c91f"}])
+    assert len(s["open_questions"]) == 2
+    text = ro.digest_text(s, since=rc.iso(T0), merges=[])
+    assert "*Serve il tuo intervento:* 2 domande aperte per te: rispondi nel thread della domanda o a Claude in chat" in text
+    answered = {"kind": "directive", "id": "L20261214234341-3a25", "ts": rc.iso(T0 + timedelta(minutes=5)),
+                "text": "answers", "supersedes": ["L20261210150729-86f0", "L20261210150729-c91f"]}
+    closed = snap(root, repo, ledger=[question, {**question, "id": "L20261210150729-c91f"}, answered])
+    assert closed["open_questions"] == []
+    assert "*Serve il tuo intervento:* no." in ro.digest_text(closed, since=rc.iso(T0), merges=[])
 
 
 @pytest.mark.parametrize(("update", "expected"), [
@@ -290,11 +308,10 @@ def test_realistic_visible_digest_and_alerts_have_no_machine_markers(tmp_path: P
     s["delivered"] = [{"at": rc.iso(T0 + timedelta(minutes=10)), "label": "Riepilogo delle quote",
                        "outcome": "verified"}]
     s["jobs"] = [{"id": "j-20261104T120000Z-aabbcc", "status": "running", "exit_code": None}]
-    merged = [("871", "feat(quotes): add quote panel (Spec 241)"),
-              ("872", "fix: improve #872 alerts (Spec 241) (#872)"),
-              ("873", "docs: tidy notes #873")]
+    merged = ["il pannello delle quote", "piano pronto: avvisi più chiari", "2 correzioni"]
     visible = _visible(ro.digest_text(s, since=None, merges=merged))
-    assert "<Add quote panel>" in visible and "<Improve alerts>" in visible and "<Tidy notes>" in visible
+    assert "Il pannello delle quote" in visible and "Piano pronto: avvisi più chiari" in visible
+    assert "2 correzioni" in visible
     # Settled roadmap cycles are not listed as deliveries; repeated labels appear once.
     cycles = [{"at": rc.iso(T0 + timedelta(minutes=n)), "label": ro.ROADMAP_LABEL, "outcome": "cycle_settled"}
               for n in (11, 12)]
@@ -441,11 +458,97 @@ def test_watch_notifier_send_text_dedupes_and_never_raises(tmp_path: Path) -> No
 
 
 def test_merges_since_reads_merge_commits() -> None:
-    log = ("Merge pull request #871 from a/b\x1ffeat(205): digest\n\x1e\n"
-           "Merge pull request #870 from a/c\x1fdocs: x\x1e\nplain commit\x1f\x1e")
+    log = ("a1\x1fMerge pull request #871 from a/impl/205-digest\x1ffeat(205): digest\n\x1e\n"
+           "a0\x1fMerge pull request #870 from a/c\x1fdocs: x\x1e\nb0\x1fplain commit\x1f\x1e")
     found = ro.merges_since(Path("."), rc.iso(T0), run=lambda *a, **k: (0, log))
-    assert found == [("870", "docs: x"), ("871", "feat(205): digest")]
+    assert found == [("870", "c", "docs: x", "a0"), ("871", "impl/205-digest", "feat(205): digest", "a1")]
     assert ro.merges_since(Path("."), None, run=lambda *a, **k: (0, log)) == []
+
+
+SENTINEL_TITLE = "feat(999): SENTINEL English title (Spec 999) #999"
+STATUS_FIXTURE = """| ID | State | Deps | Name | PRs | Summary |
+| --- | --- | --- | --- | --- | --- |
+| 205 | merged | — | DIGEST | 871 | [Spec](205-digest.md): x |
+| 206 | ready | — | ALERTS | — | [Spec](206-alerts.md): x |
+| 207a | planned | — | SUP | — | [Spec](207a-sup.md): x |
+| 208 | planned | — | NOLINE | — | [Spec](208-noline.md): x |
+| 209 | planned | — | BAD | — | [Spec](209-bad.md): x |
+"""
+SPEC_FILES = {
+    "205-digest.md": "# 205\n\nStatus: merged\nPer il maintainer: un riepilogo che dice a cosa serve\nil lavoro.\n\n## Goal\n",
+    "206-alerts.md": "# 206\n\nPer il maintainer: avvisi solo quando serve una tua decisione.\n",
+    "207a-sup.md": "# 207a\n\nPer il maintainer: il supervisore riprende da solo dopo un errore.\n",
+    "208-noline.md": "# 208\n\n## Goal\n",
+    "209-bad.md": "# 209\n\nPer il maintainer: vedi #871 in scripts/relay_observe.py.\n",
+    "210-pruned.md": "# 210\n\nPer il maintainer: il calcolo resta leggibile anche dopo la riconciliazione.\n",
+}
+
+
+def fake_git(merges: list[tuple[str, str, str, list[str]]]) -> Any:
+    """`run` for done_lines: (pr, branch, sha, changed files) merges, the STATUS fixture and the spec files."""
+    def run(cmd: list[str], **_kw: Any) -> tuple[int, str]:
+        if cmd[1] == "log":
+            return 0, "".join(f"{sha}\x1fMerge pull request #{pr} from owner/{branch}\x1f{SENTINEL_TITLE}\n\x1e\n"
+                              for pr, branch, sha, _ in reversed(merges))
+        if cmd[1] == "diff":
+            return 0, "\n".join(next(files for _, _, sha, files in merges if sha == cmd[-1]))
+        if cmd[1] == "show":
+            name = cmd[2].split("/")[-1]
+            if name == "STATUS.md":
+                return 0, STATUS_FIXTURE
+            return (0, SPEC_FILES[name]) if name in SPEC_FILES else (128, "")
+        if cmd[1] == "ls-tree":
+            return 0, "\n".join(f"docs/specs/{name}" for name in ["STATUS.md", *SPEC_FILES])
+        raise AssertionError(cmd)
+    return run
+
+
+def test_done_lines_say_what_the_work_is_for() -> None:
+    merges = [
+        ("871", "impl/205-digest", "a1", ["scripts/relay_observe.py", "frontend/src/x.ts"]),
+        ("872", "spec/206-alerts", "a2", ["docs/specs/206-alerts.md", "docs/specs/STATUS.md"]),
+        ("873", "docs/205-reconcile", "a3", ["docs/specs/STATUS.md"]),
+        ("874", "fix/207a-sup", "a4", ["scripts/relay_continuity.py", "backend/tests/test_relay_continuity.py"]),
+        ("875", "impl/207a-sup", "a5", ["scripts/devctx.py"]),
+        ("876", "chore/cleanup", "a6", ["README.md"]),
+        ("877", "impl/208-noline", "a7", ["backend/app/x.py"]),
+        ("878", "impl/209-bad", "a8", ["backend/app/y.py"]),
+        ("879", "impl/205-digest-2", "a9", ["backend/app/z.py"]),
+    ]
+    lines = ro.done_lines(Path("."), rc.iso(T0), run=fake_git(merges))
+    assert lines == ["un riepilogo che dice a cosa serve il lavoro.",
+                     "piano pronto: avvisi solo quando serve una tua decisione.",
+                     "Supervisore: il supervisore riprende da solo dopo un errore.",
+                     "3 correzioni"]
+    text = ro.digest_text({"at": rc.iso(T0), "state": "running", "problems": []}, since=None, merges=lines)
+    assert "SENTINEL" not in text and "owner/" not in text and "impl/" not in text
+    assert not ro.machine_marker(_visible(text)) and "#" not in text and "Spec " not in text
+
+
+def test_done_lines_cap_the_supervisor_line_and_many_merges() -> None:
+    long = "il supervisore " + "x" * 140 + "."
+    SPEC_FILES["207a-sup.md"] = f"Per il maintainer: {long}\n"
+    try:
+        merges = [(str(900 + n), "impl/207a-sup", f"b{n}", ["scripts/relay_observe.py"]) for n in range(25)]
+        lines = ro.done_lines(Path("."), rc.iso(T0), run=fake_git(merges))
+    finally:
+        SPEC_FILES["207a-sup.md"] = "# 207a\n\nPer il maintainer: il supervisore riprende da solo dopo un errore.\n"
+    assert lines[-1] == "e altre 5 modifiche"
+    assert lines[0].startswith("Supervisore: ") and len(lines[0]) <= ro.SUPERVISOR_LINE_MAX
+
+
+def test_supervisor_line_ends_in_e_altro_within_the_cap() -> None:
+    names = ("207b-sup", "207c-sup", "207d-sup")
+    for n, name in enumerate(names):
+        SPEC_FILES[f"{name}.md"] = f"Per il maintainer: il supervisore {'abc'[n]} " + "x" * 125 + ".\n"
+    try:
+        merges = [(str(950 + n), f"impl/{name}", f"c{n}", ["scripts/relay_observe.py"]) for n, name in enumerate(names)]
+        lines = ro.done_lines(Path("."), rc.iso(T0), run=fake_git(merges))
+    finally:
+        for name in names:
+            del SPEC_FILES[f"{name}.md"]
+    assert lines[0].startswith("Supervisore: il supervisore a ") and lines[0].endswith("; e altro")
+    assert len(lines[0]) <= ro.SUPERVISOR_LINE_MAX
 
 
 # ---------------------------------------------------------------------------
@@ -657,3 +760,91 @@ def test_job_wait_with_unknown_record_preserves_uncertainty_and_reports_owner_do
     assert down["state"] == "stopped" and "owner_down|-" in ro.incidents(down, T0)
     unknown = snap(root, repo, alive=None)
     assert unknown["state"] == "unknown" and "unknown|owner" in ro.incidents(unknown, T0)
+
+
+def _bare(state: str, now: datetime, questions: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    return {"at": rc.iso(now), "state": state, "problems": [], "open_questions": questions or [], "delivered": []}
+
+
+def test_quiet_digest_is_sent_only_while_work_runs_or_something_changed() -> None:
+    every = timedelta(hours=2)
+    obs: dict[str, Any] = {"last_digest": rc.iso(T0)}
+    send = Sender()
+    seen_since: list[str | None] = []
+
+    def merges(since: str | None) -> list[str]:
+        seen_since.append(since)
+        return []
+    now = T0 + every
+    ro.observe_step(obs, _bare("idle", now), now, send=send, digest_every=every, merges=merges)
+    assert send.sent == [] and obs["last_digest"] == rc.iso(T0) and obs["digest_checked_at"] == rc.iso(now)
+    # Not evaluated again until the next interval; the next digest still covers everything since the last one.
+    ro.observe_step(obs, _bare("idle", now + timedelta(minutes=5)), now + timedelta(minutes=5), send=send,
+                    digest_every=every, merges=merges)
+    assert len(seen_since) == 1
+    later = now + every
+    ro.observe_step(obs, _bare("idle", later), later, send=send, digest_every=every, merges=lambda _s: ["una correzione"])
+    assert len(send.sent) == 1 and "Una correzione" in send.sent[0][1] and obs["last_digest"] == rc.iso(later)
+    assert seen_since == [rc.iso(T0)]
+    for state in ("running", "checkpointed", "queued", "waiting"):
+        obs, send = {"last_digest": rc.iso(T0)}, Sender()
+        ro.observe_step(obs, _bare(state, T0 + every), T0 + every, send=send, digest_every=every, merges=lambda _s: [])
+        assert len(send.sent) == 1, state
+
+
+def test_an_open_question_triggers_one_digest_not_one_per_interval() -> None:
+    every = timedelta(hours=2)
+    question = {"id": "L20261104120000-abcd", "text": "Vuoi procedere?", "options": []}
+    obs: dict[str, Any] = {"last_digest": rc.iso(T0), "sent_questions": {question["id"]: "webhook"}}
+    send = Sender()
+    now = T0 + every
+    ro.observe_step(obs, _bare("idle", now, [question]), now, send=send, digest_every=every, merges=lambda _s: [])
+    assert [k.split("|")[0] for k, _ in send.sent] == ["digest"] and "una domanda aperta" in send.sent[0][1]
+    later = now + every
+    ro.observe_step(obs, _bare("idle", later, [question]), later, send=send, digest_every=every, merges=lambda _s: [])
+    assert len(send.sent) == 1  # the same open question does not re-send the digest
+    ro.observe_step(obs, _bare("idle", later + every), later + every, send=send, digest_every=every,
+                    merges=lambda _s: [], failures=1)
+    assert len(send.sent) == 2 and "1 invii Slack falliti" in send.sent[-1][1]
+
+
+def test_doing_lines_name_the_open_specs_of_current_claims(monkeypatch) -> None:
+    now = T0 + timedelta(hours=1)
+    monkeypatch.setattr(ro.devctx, "pid_start", lambda pid: 7 if pid == 100 else None)
+
+    def claim(spec: Any, minutes: int, *, expires: timedelta = timedelta(hours=6), pid: int | None = None) -> dict[str, Any]:
+        return {"kind": "claim", "ts": rc.iso(T0 + timedelta(minutes=minutes)), "refs": {"spec": spec} if spec else {},
+                "claim": {"expires": rc.iso(T0 + expires), "pid": pid, "pid_start": 7 if pid else None}}
+    entries = [
+        claim("206", 1),                                   # current, open
+        claim("Spec 207A", 2, pid=100),                    # current, holder alive, lettered id
+        claim("205", 3),                                   # merged spec
+        claim("208", 4, expires=timedelta(minutes=30)),    # expired
+        claim("209", 5, pid=200),                          # holder pid gone
+        claim(None, 6),                                    # no spec
+        {"kind": "note", "ts": rc.iso(T0), "refs": {"spec": "208"}},
+    ]
+    lines = ro.doing_lines(Path("."), now, run=fake_git([]), entries=entries)
+    assert lines == ["il supervisore riprende da solo dopo un errore.",
+                     "avvisi solo quando serve una tua decisione."]
+    text = ro.digest_text(_bare("running", now), since=None, merges=[], doing=lines)
+    assert "*Sto facendo:* il supervisore riprende da solo dopo un errore; avvisi solo quando serve una tua decisione\n" in text
+
+
+def test_done_lines_read_a_spec_whose_status_row_was_pruned() -> None:
+    # Reconciliation removes a merged spec's row before the digest; its sentence must still be found.
+    lines = ro.done_lines(Path("."), rc.iso(T0), run=fake_git([("880", "impl/210-pruned", "b1", ["backend/app/w.py"])]))
+    assert lines == ["il calcolo resta leggibile anche dopo la riconciliazione."]
+    assert ro.spec_purpose(Path("."), "211", run=fake_git([])) == (None, None)
+
+
+def test_doing_lines_skip_superseded_claims() -> None:
+    now = T0 + timedelta(hours=1)
+    entries = [
+        {"id": "L1", "kind": "claim", "ts": rc.iso(T0), "refs": {"spec": "206"},
+         "claim": {"expires": rc.iso(T0 + timedelta(hours=6)), "pid": None}},
+        {"id": "L2", "kind": "note", "ts": rc.iso(T0 + timedelta(minutes=5)), "refs": {}, "supersedes": ["L1"]},
+    ]
+    assert ro.doing_lines(Path("."), now, run=fake_git([]), entries=entries) == []
+    assert ro.doing_lines(Path("."), now, run=fake_git([]), entries=entries[:1]) == [
+        "avvisi solo quando serve una tua decisione."]

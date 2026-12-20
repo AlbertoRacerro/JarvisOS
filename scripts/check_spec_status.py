@@ -30,6 +30,18 @@ DECL_RE = re.compile(
     rf"(?:(implementation|definition)\s+({SPEC})|(N/A))\s*$",
     re.I | re.M,
 )
+# Spec 490: an open spec with a file carries one plain-Italian sentence for the maintainer's digest. The rules are
+# copied here on purpose: this gate stays stdlib-only and imports nothing from the relay scripts.
+OPEN = {"planned", "ready", "in_progress", "in_review", "blocked"}
+SPEC_LINK_RE = re.compile(r"\]\(([\w.-]+\.md)\)")
+PURPOSE_RE = re.compile(r"^Per il maintainer:[ \t]*(.+?)(?:\n[ \t]*\n|\Z)", re.M | re.S)
+PURPOSE_MAX = 160
+# At least as strict as relay_observe.machine_marker, so a sentence that passes here is never dropped at digest time.
+PURPOSE_FORBIDDEN = re.compile(
+    r"(?i)#\d|\bspec\s*\d|\b(?!(?:accadde|decadde)\b)[0-9a-f]{7,}\b|\b[mj]-20\d\d\w*|\bL20\d\d\w*|`"
+    r"|(?<!\w)(?:[a-z_][\w.-]*[/\\])+[\w.-]+|(?<!\w)/(?:[\w.-]+/)*[a-z_][\w.-]*"
+    r"|\b[\w-]+\.(?:py|mjs|js|tsx?|json|md|toml|ya?ml|sh|ps1|cmd|log|txt)\b"
+)
 TITLE_RE = re.compile(rf"implement(?:ation of)?\s+spec\s+({SPEC})\b", re.I)
 
 
@@ -168,8 +180,29 @@ def check_event(rows, event: dict) -> str:
     return f"spec-status: PR #{pr_number}: compatibility mode, registry OK"
 
 
+def purpose_problems(rows, specs_dir: Path) -> list[str]:
+    """Open specs whose file lacks a valid `Per il maintainer:` sentence. Rows without a spec file are skipped:
+    there is nowhere to write one, and the digest falls back for them."""
+    problems = []
+    for spec_id, row in sorted(rows.items()):
+        link = SPEC_LINK_RE.search(str(row["description"]))
+        if row["status"] not in OPEN or not link or not (specs_dir / link.group(1)).is_file():
+            continue
+        match = PURPOSE_RE.search((specs_dir / link.group(1)).read_text(encoding="utf-8"))
+        sentence = " ".join(match.group(1).split()) if match else ""
+        if not sentence:
+            problems.append(f"spec {spec_id}: missing 'Per il maintainer:' sentence")
+        elif len(sentence) > PURPOSE_MAX:
+            problems.append(f"spec {spec_id}: maintainer sentence longer than {PURPOSE_MAX} characters")
+        elif PURPOSE_FORBIDDEN.search(sentence):
+            problems.append(f"spec {spec_id}: maintainer sentence has a number reference, id, code or file name")
+    return problems
+
+
 def run(registry: Path, event: Path | None) -> str:
     rows = parse_registry(registry.read_text(encoding="utf-8"))
+    if problems := purpose_problems(rows, registry.parent):
+        raise GateError("; ".join(problems))
     if event is None:
         return f"spec-status: registry OK ({len(rows)} rows)"
     return check_event(rows, json.loads(event.read_text(encoding="utf-8")))

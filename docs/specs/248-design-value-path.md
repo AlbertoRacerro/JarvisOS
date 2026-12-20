@@ -3,6 +3,8 @@
 Status: contract approved with changes by the maintainer (`L20261106093156-1712`); each slice still needs its own spec
 Depends on: none
 
+Per il maintainer: ogni numero di progetto segue un unico percorso controllato prima di entrare in un calcolo o in una verifica.
+
 ## Goal
 
 There is one deterministic path that every engineering number follows before a calculation or a requirement check can

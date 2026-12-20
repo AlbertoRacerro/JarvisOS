@@ -33,6 +33,7 @@ from relay_continuity_common import (  # noqa: E402
     PREFERRED_AGENTS,
     SANDBOX_HOSTNAME,
     SPEC_ID_RE,
+    SPECIALIST_PREFERRED_AGENTS,
     WEBHOOK_FILE,
     devctx,
     host_ops,
@@ -336,7 +337,12 @@ def serve_step(root: Path, factory: Callable[[Store, dict[str, Any]], Supervisor
             if found := conflicts():
                 # A live REPL or legacy autopilot on the repository: never a concurrent writer, so wait.
                 return f"waiting:{mission_id}:{'repl_active' if 'repl_active' in found else 'legacy_autopilot'}"
-            if state is None and last_completed_agent:
+            if state is None and mission.get("coordinator_profile") == "specialist":
+                # Spec 486: a roadmap mission starts on the first coordinator; `_choose` passes over it when it is
+                # unavailable.
+                state = default_state()
+                state["agent"] = SPECIALIST_PREFERRED_AGENTS[0]
+            elif state is None and last_completed_agent:
                 state = default_state()
                 state["agent"] = last_completed_agent if last_completed_agent in PREFERRED_AGENTS else PREFERRED
             state = init_mission_state(store, mission, state, now)

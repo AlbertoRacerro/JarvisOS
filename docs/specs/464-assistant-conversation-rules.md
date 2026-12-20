@@ -3,6 +3,8 @@
 Status: in_review
 Depends on: none
 
+Per il maintainer: un assistente che nel lavoro di progetto prima dice cosa ha capito, chiede lo scopo e propone una raccomandazione.
+
 ## Goal
 
 The default engineering role of the assistant carries one short block of conversation rules for project and design
