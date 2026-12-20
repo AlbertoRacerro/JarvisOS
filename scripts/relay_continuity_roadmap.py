@@ -513,8 +513,8 @@ def command_serve(args: argparse.Namespace) -> int:
     relay_env = {"AGENT_RELAY_CLAUDE_PERMISSION_MODE": "bypassPermissions", **provider_env,
                  "JARVISOS_MISSION_PROFILE": "1", "RELAY_CLAUDE_REAL_BIN": claude,
                  "PATH": str(mission_bin) + os.pathsep + os.environ["PATH"]}
-    if codex := shutil.which("codex"):
-        relay_env["RELAY_CODEX_REAL_BIN"] = codex
+    # Always set, so a stale inherited value never reaches the shim; empty makes the shim refuse with a clear error.
+    relay_env["RELAY_CODEX_REAL_BIN"] = shutil.which("codex") or ""
     # Spec 487: the connector selection is decided once here, inside the sandbox; the shims and the launch record
     # read these same variables. A switch change takes an owner restart.
     relay_env.update(relay_connectors.to_env(relay_connectors.select(os.environ)))

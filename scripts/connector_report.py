@@ -51,9 +51,11 @@ def collect(root: Path, since: str | None = None) -> dict[tuple[str, tuple[str, 
                 continue
             if since and str(event.get("at", "")) < since:
                 continue
-            launch = launches.get(nonce, {})
-            raw = event.get("connectors", launch.get("connectors", []))
-            connectors = tuple(sorted(raw)) if isinstance(raw, list) else ()
+            launch = launches.get(nonce, {}) if isinstance(nonce, str) else {}
+            raw = event.get("connectors")
+            if raw is None:
+                raw = launch.get("connectors", [])
+            connectors = tuple(sorted(str(c) for c in raw)) if isinstance(raw, list) else ()
             group = groups.setdefault((str(event.get("agent", "?")), connectors),
                                       {"turns": 0, "tokens": [], "tokens_missing": 0, "success": 0, "tasks": {}})
             group["turns"] += 1

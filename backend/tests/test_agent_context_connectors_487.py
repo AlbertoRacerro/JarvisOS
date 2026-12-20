@@ -183,3 +183,15 @@ def test_report_counts_task_level_rework(tmp_path: Path) -> None:
 
 def test_report_on_empty_root(tmp_path: Path) -> None:
     assert report.render(report.collect(tmp_path)).splitlines()[0].startswith("agent\t")
+
+
+def test_report_falls_back_to_the_launch_when_settle_connectors_are_null(tmp_path: Path) -> None:
+    events: list[dict[str, Any]] = [
+        {"event": "launch", "nonce": "a", "agent": "claude", "task": 1, "connectors": ["headroom"]},
+        {"event": "settle", "nonce": "a", "session": "a", "agent": "claude", "outcome": "success",
+         "at": "2026-12-15T00:00:00Z", "coordinator_tokens": 10, "connectors": None},
+        {"event": "settle", "nonce": ["bad"], "session": "b", "agent": "claude", "outcome": "success",
+         "at": "2026-12-15T00:00:00Z", "connectors": [1]},
+    ]
+    _journal(tmp_path / "missions" / "m1" / "attempts.jsonl", events)
+    assert set(report.collect(tmp_path)) == {("claude", ("headroom",)), ("claude", ("1",))}
