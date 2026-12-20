@@ -541,7 +541,7 @@ def digest_text(snap: dict[str, Any], *, since: str | None, merges: list[str],
     lines.append("*Serve il tuo intervento:* " + ("; ".join(asks) if asks else "no."))
     safe_register = [value for raw in register_lines or [] if (value := clean(raw, 220))
                      and not machine_marker(value) and not _ISSUE_REF_RE.search(value)
-                     and not re.search(r"\bR-[A-Za-z0-9-]+\b", value)]
+                     and not re.search(r"\b(?:R-[A-Za-z0-9-]+|req-[0-9a-f]+|contra-[0-9a-f]+)\b", value)]
     if safe_register:
         lines.append("*Registro richieste:*")
         lines.extend(f"  • {line}" for line in safe_register[:6])
@@ -578,6 +578,12 @@ def commitments_digest_lines(control_dir: Path, repo: Path, now: datetime, state
         untraced = module.trace_check(control_dir, repo, since=since or None)
         if untraced:
             lines.append(f"{len(untraced)} lavori conclusi senza collegamento a una richiesta")
+        mig_summary = module.migration_summary_it(reg)
+        if mig_summary.get("has_migration") or mig_summary.get("contradictions_it"):
+            for mline in module.format_migration_summary_lines_it(mig_summary, max_groups=2, max_contradictions=2):
+                cleaned = clean(mline, 220)
+                if cleaned and not machine_marker(cleaned) and not _ISSUE_REF_RE.search(cleaned):
+                    lines.append(cleaned)
         last_stale = rc.parse_ts(state.get("last_stale_digest_at"))
         if last_stale is None or now - last_stale >= timedelta(days=7):
             stale = module.stale_tasks(control_dir, repo, now=now)
