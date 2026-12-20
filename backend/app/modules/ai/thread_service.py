@@ -1010,6 +1010,17 @@ _RECORDS_KEYWORDS = frozenset({
     "roadmap", "reminder", "reminders", "promemoria", "ricordami", "calendar", "calendario",
     "decision", "decisions", "decisione", "decisioni", "parked", "discarded", "superseded",
 })
+_FREECAD_PARAMS_KEYWORDS = frozenset({
+    "freecad", "spreadsheet", "spreadsheets", "alias", "aliases",
+    "parameter", "parameters", "parametro", "parametri", "foglio", "recompute",
+})
+_GENERIC_CFD_KEYWORDS = frozenset({
+    "cfd", "openfoam", "simplefoam", "buoyantboussinesqsimplefoam", "boussinesq",
+    "turbulence", "turbulent", "turbolento", "turbolenza", "laminar", "laminare",
+    "flow", "flusso", "heat", "thermal", "termico", "calore", "scambio",
+    "mesh", "residual", "residuals", "residui", "yplus", "solver", "convection",
+    "adiabatic", "adiabatico", "komegasst", "kepsilon", "simulation", "simulazione",
+})
 
 
 def _has_economics_keywords(question: Any) -> bool:
@@ -1017,6 +1028,13 @@ def _has_economics_keywords(question: Any) -> bool:
         return False
     words = set(re.findall(r"[a-z]+", question.lower()))
     return bool(words & _ECONOMICS_KEYWORDS)
+
+
+def _has_generic_cfd_keywords(question: Any) -> bool:
+    if not isinstance(question, str):
+        return False
+    words = set(re.findall(r"[a-z]+", question.lower()))
+    return bool(words & _GENERIC_CFD_KEYWORDS)
 
 
 def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_id: str,
@@ -1057,10 +1075,24 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
         issued_at=now, expires_at=now + lifetime,
     )
+    freecad_params_read_grant_id = str(uuid4())
+    worker.live_grants[freecad_params_read_grant_id] = CapabilityGrantRef(
+        grant_id=freecad_params_read_grant_id, capability_id="jarvis.freecad_params_read", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        issued_at=now, expires_at=now + lifetime,
+    )
+    freecad_params_act_grant_id = str(uuid4())
+    worker.live_grants[freecad_params_act_grant_id] = CapabilityGrantRef(
+        grant_id=freecad_params_act_grant_id, capability_id="jarvis.freecad_params_act", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        issued_at=now, expires_at=now + lifetime,
+    )
     calc_line = (
         f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}. "
         f"mcp__jarvis__jarvis_cad_draft_read grant_id={cad_draft_grant_id}; "
         f"mcp__jarvis__jarvis_cad_draft grant_id={cad_draft_grant_id}; "
+        f"mcp__jarvis__jarvis_freecad_params_read grant_id={freecad_params_read_grant_id}; "
+        f"mcp__jarvis__jarvis_freecad_params_act grant_id={freecad_params_act_grant_id}; "
         f"mcp__jarvis__jarvis_records_read grant_id={records_read_grant_id}; "
         f"mcp__jarvis__jarvis_records_act grant_id={records_act_grant_id}."
     )
@@ -1086,6 +1118,29 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
             f"{calc_line} "
             f"mcp__jarvis__jarvis_economics_read grant_id={econ_read_grant_id}; "
             f"mcp__jarvis__jarvis_economics_act grant_id={econ_act_grant_id}."
+        )
+    include_generic_cfd = (
+        _has_generic_cfd_keywords(question)
+        or getattr(brief, "surface", None) == "generic_cfd"
+        or getattr(surface_ref, "route_id", None) in {"design-cfd", "design-generic-cfd"}
+    )
+    if include_generic_cfd:
+        cfd_read_grant_id = str(uuid4())
+        worker.live_grants[cfd_read_grant_id] = CapabilityGrantRef(
+            grant_id=cfd_read_grant_id, capability_id="jarvis.generic_cfd_read", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        cfd_act_grant_id = str(uuid4())
+        worker.live_grants[cfd_act_grant_id] = CapabilityGrantRef(
+            grant_id=cfd_act_grant_id, capability_id="jarvis.generic_cfd_act", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        calc_line = (
+            f"{calc_line} "
+            f"mcp__jarvis__jarvis_generic_cfd_read grant_id={cfd_read_grant_id}; "
+            f"mcp__jarvis__jarvis_generic_cfd_act grant_id={cfd_act_grant_id}."
         )
     if brief.surface not in {"process", "bluecad", "studio", "versions"}:
         return calc_line
@@ -1247,12 +1302,13 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
     )
     records_match = not explicit_retrieval and bool(words & _RECORDS_KEYWORDS)
     economics = _has_economics_keywords(question)
+    generic_cfd = _has_generic_cfd_keywords(question)
     local_scope = words & {"local", "saved", "project", "workspace", "our", "my"}
     record_terms = words & {
         "record", "records", "entry", "entries", "document", "documents",
         "literature", "paper", "papers", "study", "studies", "decision", "decisions",
     }
-    retrieval = not economics and not records_match and bool(
+    retrieval = not economics and not records_match and not generic_cfd and bool(
         explicit_retrieval
         or (words & {"project", "workspace"} and words & {"record", "records", "document", "documents"})
         or (local_scope and record_terms)
@@ -1266,6 +1322,8 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
         specialized.extend(["records_read", "records_act"])
     if economics:
         specialized.extend(["economics_read", "economics_act"])
+    if generic_cfd:
+        specialized.extend(["generic_cfd_read", "generic_cfd_act"])
     if words & {"patent", "patents", "prior", "claims", "invention"}:
         specialized.append("patent_read")
     if words & {"code", "repo", "repository", "source", "file", "files", "python", "bug"}:
@@ -1274,6 +1332,8 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
         specialized.extend(["paper_search", "paper_pdf_read"])
     if words & {"blocker", "blockers", "blocco", "blocchi", "coverage", "copertura", "measurement", "measurements", "misura", "misure"}:
         specialized.append("blocker_coverage_act")
+    if words & _FREECAD_PARAMS_KEYWORDS:
+        specialized.extend(["freecad_params_read", "freecad_params_act"])
     if records_match:
         names.extend(specialized)
         names.extend(["knowledge_read", "turn_plan"])
@@ -1328,7 +1388,7 @@ def _guard_tool_shaped_output(text: str) -> tuple[str, str | None]:
     action_ops = {
         "set_value", "set_unit_model", "set_unit_options", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move",
         "rename", "delete", "duplicate_part", "set_part_param", "move_part", "delete_part", "studio_draft",
-        "set_kpi_preferences",
+        "set_kpi_preferences", "freecad_set_params",
     }
 
     def is_workspace_action(value: object) -> bool:
@@ -1370,7 +1430,7 @@ def _guard_tool_shaped_output(text: str) -> tuple[str, str | None]:
             break
         if ("<|tool_call>call:" in candidate and "<tool_call|>" in candidate) or re.search(
             r"<\s*function(?:=|\s)|<\|im_start\|>\s*(?:tool_call|function_call)\b|"
-            r"<start_function_call>|assistant\s+to=|(?:mcp__jarvis__)?jarvis_(?:process|bluecad|studio|versions|bench)_(?:act|read|run)\s*[({]",
+            r"<start_function_call>|assistant\s+to=|(?:mcp__jarvis__)?jarvis_(?:process|bluecad|freecad_params|studio|versions|bench)_(?:act|read|run)\s*[({]",
             candidate,
             re.IGNORECASE,
         ):
@@ -1798,6 +1858,8 @@ _TOOL_ACTIVITY = {
     "jarvis_process_act": "Applying change…",
     "jarvis_bluecad_read": "Reading model…",
     "jarvis_bluecad_act": "Preparing proposal…",
+    "jarvis_freecad_params_read": "Reading FreeCAD parameters…",
+    "jarvis_freecad_params_act": "Preparing FreeCAD parameter edit…",
     "jarvis_cad_draft_read": "Reading CAD designs…",
     "jarvis_cad_draft": "Rendering CAD sketch…",
     "jarvis_studio_read": "Reading Studio draft…",

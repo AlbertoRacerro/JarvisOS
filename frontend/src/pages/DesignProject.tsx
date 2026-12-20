@@ -23,6 +23,7 @@ import type { EngineeringPropertiesController } from "../components/engineering/
 import { getDraft, type DraftObject } from "../api/processDraft";
 import ReducedModelsPanel from "./ReducedModelsPanel";
 import { CfdResultBlocks, CfdRunPicker, type CfdRunsRead } from "./CfdResultsCompare";
+import CfdGenericFlowPanel from "./CfdGenericFlowPanel";
 import CfdMeshPanel from "./CfdMeshPanel";
 import StudyTemplatesPanel from "./StudyTemplatesPanel";
 import DesignFeatureInspector, { type PlacementMarker } from "./DesignFeatureInspector";
@@ -633,6 +634,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
               </dl>
               {sourceError ? <p role="status" className="design-project__error">{sourceError}</p> : null}
             </> : selectedNode === "Mesh" && active ? <CfdMeshPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} />
+              : selectedNode === "Physics" && active ? <CfdGenericFlowPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} />
               : selectedNode === "Results" ? <>
                 <CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />
                 <details className="design-project__about"><summary>Details</summary><p>Checked runs are shown one below the other in the viewport. Study templates define the CFD inputs; they are recorded and run in the Study templates fold below.</p></details>

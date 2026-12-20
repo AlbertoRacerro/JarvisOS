@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -658,6 +659,75 @@ def directive_provenance(entry: dict[str, Any], relay_texts: list[tuple[str, str
 # Packet
 
 
+def _load_commitments() -> Any:
+    if "commitments" in sys.modules:
+        return sys.modules["commitments"]
+    path = Path(__file__).resolve().parent / "commitments.py"
+    spec = importlib.util.spec_from_file_location("commitments", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load commitments from {path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["commitments"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _safe_parse_ts(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return parse_ts(value)
+    except ValueError:
+        return None
+
+
+def commitments_summary(env: Env, active: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, list[str]]:
+    reg_file = env.control / "commitments" / "events.jsonl"
+    if not reg_file.exists():
+        return None, []
+    try:
+        commitments_mod = _load_commitments()
+        state, reg_warnings = commitments_mod.load_state(env.control)
+    except Exception as exc:
+        return None, [f"commitments: failed to load register ({exc}); falling back to ledger directives"]
+    reqs = state.get("requirements", {})
+    intaken_ids = set(state.get("intakes", {}).keys())
+    unintaken_directives = [
+        e for e in active
+        if e.get("kind") == "directive" and e.get("id") not in intaken_ids
+    ]
+    if unintaken_directives:
+        reg_warnings = [*reg_warnings, f"commitments: {len(unintaken_directives)} active directive(s) pending intake"]
+    live_rules = [r for r in reqs.values() if r.get("kind") == "rule" and r.get("status") != "superseded"]
+    open_tasks_by_lane = []
+    for lane in sorted(state.get("lanes", {})):
+        open_in_lane = [
+            reqs[rid] for rid in state["lanes"][lane]
+            if rid in reqs and reqs[rid].get("status") in ("open", "unverified")
+        ]
+        if open_in_lane:
+            open_tasks_by_lane.append({
+                "lane": lane,
+                "tasks": open_in_lane[:3],
+                "total_open": len(open_in_lane),
+            })
+    coord_note = next((e for e in reversed(active) if e["kind"] == "note"
+                       and not str(e.get("author", "")).startswith("relay-")), None)
+    new_since_last_cycle = []
+    if coord_note is not None and (last_ts := _safe_parse_ts(coord_note.get("ts"))) is not None:
+        for req in reqs.values():
+            if req.get("status") != "superseded":
+                created_ts = _safe_parse_ts(req.get("created_at"))
+                if created_ts is not None and created_ts > last_ts:
+                    new_since_last_cycle.append(req)
+    return {
+        "live_rules": live_rules,
+        "open_tasks_by_lane": open_tasks_by_lane,
+        "new_since_last_cycle": new_since_last_cycle,
+        "unintaken_directives": unintaken_directives,
+    }, reg_warnings
+
+
 def fmt_refs(refs: dict[str, Any]) -> str:
     return " ".join(f"{k}={v[:8] if k == 'sha' else ','.join(v) if k == 'paths' else v}"
                     for k, v in refs.items() if k != "dirty_digest")
@@ -759,12 +829,16 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
             continue
         if tree.get("merged") and tree.get("dirty"):
             warnings.append(f"worktree {tree['path']} is merged into master but has {tree['dirty']} uncommitted change(s)")
+    commitments_data, reg_warnings = commitments_summary(env, active)
+    warnings.extend(reg_warnings)
     return {
         "schema": SCHEMA, "generated_at": iso(env.now), "repo": str(env.repo), "control_dir": str(env.control),
         "authority": {"fetch": fetched, "master": master_state(env), "github_ok": gh_state["ok"]},
         "open_prs": open_prs, "recent_merged": gh_state["merged"][:10], "status_in_flight": in_flight,
         "status_ready": ready, "worktrees": trees, "lanes": lanes, "processes": procs,
-        "gpu": env.gpu() if env.gpu else None, "ledger": active, "handoff": handoff, "superseded_count": len(superseded & {i["id"] for i in ledger}),
+        "gpu": env.gpu() if env.gpu else None, "ledger": active, "handoff": handoff,
+        "commitments": commitments_data,
+        "superseded_count": len(superseded & {i["id"] for i in ledger}),
         "unrecorded_prompts": unrecorded, "progress_md": progress_note, "warnings": warnings,
         "candidates": candidates, "elapsed_s": round(time.monotonic() - started, 2),
     }
@@ -806,16 +880,63 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
                    + (f" ({hrefs})" if hrefs else "") + f" -- {hand['freshness']['why']}")
     else:
         out.append("- none recorded")
-    directives = [e for e in ledger if e["kind"] == "directive"]
-    out += ["", "## Maintainer directives (latest first)"]
-    for entry in reversed(directives[-4:]):
-        meta = entry["directive"]
-        out.append(f"- [{entry.get('provenance', 'unchecked')}] {entry['id']} {entry['ts']} "
-                   f"({age(parse_ts(entry['ts']), now)} ago) \"{entry['text'][:160]}\" -> {meta['path']} ({meta['bytes']} B)")
-    if not directives:
-        out.append("- none recorded")
-    if len(directives) > 4:
-        out.append(f"- (+{len(directives) - 4} older: `devctx.py search` / `show`)")
+    rules_span: tuple[int, int] | None = None
+    unintaken_span: tuple[int, int] | None = None
+    if (reg := packet.get("commitments")) is not None:
+        rules_start = len(out)
+        out += ["", "## Live rules"]
+        for rule in reg["live_rules"]:
+            origins = ",".join(rule.get("origins") or [])
+            text_line = " / ".join(rule["text"].splitlines())
+            out.append(f"- {rule['id']} ({origins}) {text_line}")
+        if not reg["live_rules"]:
+            out.append("- none")
+        rules_span = (rules_start, len(out))
+        out += ["", "## Open tasks"]
+        for lane_group in reg["open_tasks_by_lane"]:
+            for task in lane_group["tasks"]:
+                origins = ",".join(task.get("origins") or [])
+                text_line = " / ".join(task["text"].splitlines())[:160]
+                status_tag = " [UNVERIFIED]" if task.get("status") == "unverified" else ""
+                out.append(f"- [{lane_group['lane']} #{task['position']}] {task['id']}{status_tag} ({origins}) {text_line}")
+            if lane_group["total_open"] > 3:
+                out.append(f"- (+{lane_group['total_open'] - 3} more open in {lane_group['lane']})")
+        if not reg["open_tasks_by_lane"]:
+            out.append("- none")
+        out += ["", "## New since last cycle"]
+        for req in reg["new_since_last_cycle"]:
+            origins = ",".join(req.get("origins") or [])
+            text_line = " / ".join(req["text"].splitlines())[:160]
+            out.append(f"- {req['id']} [{req['kind']}] ({origins}) {text_line}")
+        if not reg["new_since_last_cycle"]:
+            out.append("- none")
+        if unintaken := reg.get("unintaken_directives"):
+            unintaken_start = len(out)
+            out += ["", "## Unintaken directives (pending intake)"]
+            for entry in reversed(unintaken[-10:]):
+                meta = entry.get("directive") or {}
+                out.append(
+                    f"- [{entry.get('provenance', 'unchecked')}] {entry['id']} {entry['ts']} "
+                    f"({age(parse_ts(entry['ts']), now)} ago) \"{entry['text'][:160]}\" "
+                    f"-> {meta.get('path', '?')} ({meta.get('bytes', 0)} B)"
+                )
+            if len(unintaken) > 10:
+                older = list(reversed(unintaken[:-10]))
+                out.append(f"- (+{len(older)} older pending intake; all IDs):")
+                for idx in range(0, len(older), 8):
+                    out.append("  " + ", ".join(entry["id"] for entry in older[idx:idx + 8]))
+            unintaken_span = (unintaken_start, len(out))
+    else:
+        directives = [e for e in ledger if e["kind"] == "directive"]
+        out += ["", "## Maintainer directives (latest first)"]
+        for entry in reversed(directives[-4:]):
+            meta = entry["directive"]
+            out.append(f"- [{entry.get('provenance', 'unchecked')}] {entry['id']} {entry['ts']} "
+                       f"({age(parse_ts(entry['ts']), now)} ago) \"{entry['text'][:160]}\" -> {meta['path']} ({meta['bytes']} B)")
+        if not directives:
+            out.append("- none recorded")
+        if len(directives) > 4:
+            out.append(f"- (+{len(directives) - 4} older: `devctx.py search` / `show`)")
     groups = [("Claims (single-writer)", ("claim",)), ("Proofs / tests", ("proof",)),
               ("Decisions", ("decision",)), ("Blockers / questions", ("blocker", "question")),
               ("Findings, failed attempts, notes", ("finding", "attempt", "note"))]
@@ -877,7 +998,34 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
                  "Record: `devctx.py note <kind> ...`, `devctx.py directive --file <prompt>`.")]
     text = "\n".join(out)
     if len(text) > budget:
-        text = text[:budget - 120].rsplit("\n", 1)[0] + f"\n... (truncated at {budget} chars; use --max-chars or --json)"
+        reg = packet.get("commitments")
+        has_rules = bool(reg and reg.get("live_rules"))
+        has_unintaken = bool(reg and reg.get("unintaken_directives"))
+        if reg is not None and rules_span is not None and (has_rules or has_unintaken):
+            prefix_str = "\n".join(out[:rules_span[0]])
+            rules_str = "\n".join(out[rules_span[0]:rules_span[1]]) if has_rules else ""
+            if unintaken_span is not None:
+                middle_str = "\n".join(out[rules_span[1]:unintaken_span[0]])
+                unintaken_str = "\n".join(out[unintaken_span[0]:unintaken_span[1]])
+                tail_str = "\n".join(out[unintaken_span[1]:])
+            else:
+                middle_str = "\n".join(out[rules_span[1]:])
+                unintaken_str = ""
+                tail_str = ""
+            must_keep = "\n".join(part for part in (rules_str, unintaken_str) if part)
+            rest_after = "\n".join(part for part in (middle_str, tail_str) if part)
+            notice = (
+                f"\n... (non-rule sections truncated at {budget} chars; "
+                "all live rules preserved, all pending directive IDs preserved; use --max-chars or --json)"
+            )
+            if len(prefix_str) + 1 + len(must_keep) + len(notice) <= budget:
+                remaining = budget - len(prefix_str) - 1 - len(must_keep) - len(notice)
+                kept_after = rest_after[:remaining].rsplit("\n", 1)[0] if (remaining > 0 and "\n" in rest_after[:remaining]) else ""
+                text = prefix_str + "\n" + must_keep + ("\n" + kept_after if kept_after else "") + notice
+            else:
+                text = out[0] + "\n" + must_keep + notice
+        else:
+            text = text[:budget - 120].rsplit("\n", 1)[0] + f"\n... (truncated at {budget} chars; use --max-chars or --json)"
     return text
 
 

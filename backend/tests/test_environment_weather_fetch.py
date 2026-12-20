@@ -541,6 +541,7 @@ def test_surface_grants_mint_environment_fetch_on_process_only() -> None:
     _install_surface_grants(w_none, wid, "t-1", SurfaceRef(route_id="none"), brief_none)
     assert {g.capability_id for g in w_none.live_grants.values()} == {
         "jarvis.calc_run", "jarvis.records_read", "jarvis.records_act", "jarvis.bluecad_draft",
+        "jarvis.freecad_params_read", "jarvis.freecad_params_act",
     }
 
     w_proc = SimpleNamespace(live_grants={}, step_deadline_seconds=240, turn_cap=10)

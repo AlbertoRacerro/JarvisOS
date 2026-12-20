@@ -449,6 +449,8 @@ def test_surface_grants_and_turn_tools_economics_precedence() -> None:
             assert {g.capability_id for g in worker.live_grants.values()} == {
                 "jarvis.calc_run",
                 "jarvis.bluecad_draft",
+                "jarvis.freecad_params_read",
+                "jarvis.freecad_params_act",
                 "jarvis.records_read",
                 "jarvis.records_act",
             }

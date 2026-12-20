@@ -111,11 +111,15 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_knowledge_read",
                                   "mcp__jarvis__jarvis_process_read", "mcp__jarvis__jarvis_process_act",
                                   "mcp__jarvis__jarvis_bluecad_read", "mcp__jarvis__jarvis_bluecad_act",
+                                  "mcp__jarvis__jarvis_freecad_params_read", "mcp__jarvis__jarvis_freecad_params_act",
+                                  "jarvis_freecad_params_read", "jarvis_freecad_params_act",
                                   "mcp__jarvis__jarvis_cad_draft_read", "mcp__jarvis__jarvis_cad_draft",
                                   "jarvis_cad_draft_read", "jarvis_cad_draft",
                                   "mcp__jarvis__jarvis_studio_read", "mcp__jarvis__jarvis_studio_act",
                                   "mcp__jarvis__jarvis_versions_read", "mcp__jarvis__jarvis_versions_act",
                                   "mcp__jarvis__jarvis_economics_read", "mcp__jarvis__jarvis_economics_act",
+                                  "mcp__jarvis__jarvis_generic_cfd_read", "jarvis_generic_cfd_read",
+                                  "mcp__jarvis__jarvis_generic_cfd_act", "jarvis_generic_cfd_act",
                                   "mcp__jarvis__jarvis_records_read", "jarvis_records_read",
                                   "mcp__jarvis__jarvis_records_act", "jarvis_records_act",
                                   "mcp__jarvis__jarvis_blocker_coverage_act", "jarvis_blocker_coverage_act",
@@ -171,6 +175,14 @@ _HERMES_BLUECAD_DRAFT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.bluecad_draft", route_id="ai-threads", action_class="PROPOSE",
     label="Render CAD chat sketch or create CAD draft",
 )
+_HERMES_FREECAD_PARAMS_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.freecad_params_read", route_id="ai-threads", action_class="READ",
+    label="Read FreeCAD documents, spreadsheets, aliased parameters, and edit history",
+)
+_HERMES_FREECAD_PARAMS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.freecad_params_act", route_id="ai-threads", action_class="PROPOSE",
+    label="Preview or propose confirm-tier FreeCAD spreadsheet parameter edits",
+)
 _HERMES_STUDIO_READ_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.studio_read", route_id="ai-threads", action_class="READ",
     label="Read the selected Studio draft context",
@@ -194,6 +206,14 @@ _HERMES_ECONOMICS_READ_CAPABILITY = JarvisCapabilityDescriptor(
 _HERMES_ECONOMICS_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.economics_act", route_id="ai-threads", action_class="PROPOSE",
     label="Evaluate or update the active Design version's economics model",
+)
+_HERMES_GENERIC_CFD_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.generic_cfd_read", route_id="ai-threads", action_class="READ",
+    label="Read generic CFD schema, setup, and flow/heat runs",
+)
+_HERMES_GENERIC_CFD_ACT_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.generic_cfd_act", route_id="ai-threads", action_class="PROPOSE",
+    label="Configure, start, or stop generic CFD flow/heat simulations with Undo",
 )
 _HERMES_RECORDS_READ_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.records_read", route_id="ai-threads", action_class="READ",
@@ -295,6 +315,10 @@ _TOOL_CAPABILITIES = {
     "jarvis_process_act": "jarvis.process_act",
     "jarvis_bluecad_read": "jarvis.bluecad_read",
     "jarvis_bluecad_act": "jarvis.bluecad_act",
+    "jarvis_freecad_params_read": "jarvis.freecad_params_read",
+    "mcp__jarvis__jarvis_freecad_params_read": "jarvis.freecad_params_read",
+    "jarvis_freecad_params_act": "jarvis.freecad_params_act",
+    "mcp__jarvis__jarvis_freecad_params_act": "jarvis.freecad_params_act",
     "jarvis_cad_draft_read": "jarvis.bluecad_draft",
     "mcp__jarvis__jarvis_cad_draft_read": "jarvis.bluecad_draft",
     "jarvis_cad_draft": "jarvis.bluecad_draft",
@@ -305,6 +329,10 @@ _TOOL_CAPABILITIES = {
     "jarvis_versions_act": "jarvis.versions_act",
     "jarvis_economics_read": "jarvis.economics_read",
     "jarvis_economics_act": "jarvis.economics_act",
+    "jarvis_generic_cfd_read": "jarvis.generic_cfd_read",
+    "mcp__jarvis__jarvis_generic_cfd_read": "jarvis.generic_cfd_read",
+    "jarvis_generic_cfd_act": "jarvis.generic_cfd_act",
+    "mcp__jarvis__jarvis_generic_cfd_act": "jarvis.generic_cfd_act",
     "jarvis_records_read": "jarvis.records_read",
     "mcp__jarvis__jarvis_records_read": "jarvis.records_read",
     "jarvis_records_act": "jarvis.records_act",
@@ -319,10 +347,14 @@ _TOOL_CAPABILITIES = {
 }
 for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABILITY,
                     _HERMES_BLUECAD_READ_CAPABILITY,
-                    _HERMES_BLUECAD_ACT_CAPABILITY, _HERMES_BLUECAD_DRAFT_CAPABILITY, _HERMES_STUDIO_READ_CAPABILITY,
+                    _HERMES_BLUECAD_ACT_CAPABILITY, _HERMES_BLUECAD_DRAFT_CAPABILITY,
+                    _HERMES_FREECAD_PARAMS_READ_CAPABILITY, _HERMES_FREECAD_PARAMS_ACT_CAPABILITY,
+                    _HERMES_STUDIO_READ_CAPABILITY,
                     _HERMES_STUDIO_ACT_CAPABILITY, _HERMES_VERSIONS_READ_CAPABILITY,
                     _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_ECONOMICS_READ_CAPABILITY,
-                    _HERMES_ECONOMICS_ACT_CAPABILITY, _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
+                    _HERMES_ECONOMICS_ACT_CAPABILITY,
+                    _HERMES_GENERIC_CFD_READ_CAPABILITY, _HERMES_GENERIC_CFD_ACT_CAPABILITY,
+                    _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
                     _HERMES_DEV_READ_CAPABILITY, _HERMES_REPO_READ_CAPABILITY,
                     _HERMES_KNOWLEDGE_READ_CAPABILITY,
                     _HERMES_PAPER_SEARCH_CAPABILITY,
@@ -1256,6 +1288,21 @@ def dispatch_tool(
                                                            grant.constraints)
                 elif call.capability_id == "jarvis.bluecad_draft":
                     result, error = _cad_draft_tool(call, scope.workspace_id, error, interaction_id, grant.constraints)
+                elif call.capability_id == "jarvis.freecad_params_read":
+                    from app.modules.agents.hermes.freecad_params_tool import dispatch_freecad_params_read_tool
+
+                    result, error = dispatch_freecad_params_read_tool(call, scope.workspace_id, error, grant=grant)
+                elif call.capability_id == "jarvis.freecad_params_act":
+                    from app.modules.agents.hermes.freecad_params_tool import dispatch_freecad_params_act_tool
+
+                    result, error = dispatch_freecad_params_act_tool(
+                        call,
+                        scope.workspace_id,
+                        error,
+                        grant=grant,
+                        interaction_id=interaction_id,
+                        ai_job_id=ai_job_id,
+                    )
                 elif call.capability_id == "jarvis.economics_read":
                     from app.modules.agents.hermes.economics_tool import dispatch_economics_read_tool
 
@@ -1264,6 +1311,16 @@ def dispatch_tool(
                     from app.modules.agents.hermes.economics_tool import dispatch_economics_act_tool
 
                     result, error = dispatch_economics_act_tool(call, scope.workspace_id, error)
+                elif call.capability_id == "jarvis.generic_cfd_read":
+                    from app.modules.agents.hermes.generic_cfd_tool import dispatch_generic_cfd_read_tool
+
+                    result, error = dispatch_generic_cfd_read_tool(call, scope.workspace_id, error)
+                elif call.capability_id == "jarvis.generic_cfd_act":
+                    from app.modules.agents.hermes.generic_cfd_tool import dispatch_generic_cfd_act_tool
+
+                    result, error = dispatch_generic_cfd_act_tool(
+                        call, scope.workspace_id, error, ai_job_id=ai_job_id
+                    )
                 elif call.capability_id == "jarvis.records_read":
                     from app.modules.agents.hermes.records_tool import dispatch_records_read_tool
 

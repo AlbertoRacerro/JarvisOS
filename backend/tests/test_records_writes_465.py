@@ -968,7 +968,12 @@ def test_ac9_migration_0046_preserves_existing_decisions(
         conn.commit()
 
     info = initialize_database()
-    assert info.schema_current.migration_id == CURRENT_SCHEMA_MIGRATION_ID == "0047_assistant_records_writes"
+    assert info.schema_current.migration_id == CURRENT_SCHEMA_MIGRATION_ID
+    with open_sqlite_connection() as conn:
+        reapplied = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE migration_id = '0047_assistant_records_writes'"
+        ).fetchone()
+    assert reapplied is not None
     decs = list_decisions("w-legacy")
     assert len(decs) == 1
     assert decs[0].id == "d-legacy"
