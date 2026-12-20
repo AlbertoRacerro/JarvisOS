@@ -28,6 +28,7 @@ import fcntl
 import fnmatch
 import hashlib
 import http.client
+import http.server
 import io
 import json
 import os
@@ -37,6 +38,7 @@ import select
 import shutil
 import signal
 import socket
+import socketserver
 import stat
 import subprocess
 import sys
@@ -448,6 +450,7 @@ class Context:
     journal: list[dict[str, Any]]
     restart_required: bool = False
     state_dir: Path | None = None
+    private_credential: str | None = None
 
     def conf(self, op: str) -> dict[str, Any]:
         conf = (self.policy.get("ops") or {}).get(op)
@@ -2166,6 +2169,592 @@ class Cancelled(Exception):
     pass
 
 
+# The PageIndex worker never sees the host token or an upstream address. Its only
+# network route is this request-scoped Unix socket, mounted into a new net namespace.
+_PAGEINDEX_BASE = "http://127.0.0.1:18081/v1"
+_PAGEINDEX_DUMMY = "sk-local-dummy"
+_PAGEINDEX_REQUEST_MAX = 1 << 20
+_PAGEINDEX_RESPONSE_MAX = 4 << 20
+_PAGEINDEX_RESULT_MAX = 2 << 20
+
+
+class _PageIndexDeadlineConnection(http.client.HTTPConnection):
+    def __init__(self, host: str, *, deadline: float, **kwargs: Any):
+        super().__init__(host, **kwargs)
+        self.deadline = deadline
+
+    def connect(self) -> None:
+        super().connect()
+        bound_socket = self.sock
+
+        def expire() -> None:
+            if bound_socket is not None:
+                try:
+                    bound_socket.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        self.deadline_timer = threading.Timer(max(0, self.deadline - time.monotonic()), expire)
+        self.deadline_timer.daemon = True
+        self.deadline_timer.start()
+
+    def cancel_deadline_timer(self) -> None:
+        if hasattr(self, "deadline_timer"):
+            self.deadline_timer.cancel()
+
+
+class _PageIndexDeadlineHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, deadline: float):
+        super().__init__()
+        self.deadline = deadline
+
+    def http_open(self, request: Any) -> Any:
+        def connection(host: str, **kwargs: Any) -> _PageIndexDeadlineConnection:
+            self.connection = _PageIndexDeadlineConnection(host, deadline=self.deadline, **kwargs)
+            return self.connection
+
+        return self.do_open(connection, request)
+
+    def cancel_deadline_timer(self) -> None:
+        if hasattr(self, "connection"):
+            self.connection.cancel_deadline_timer()
+
+
+def _pageindex_response(url: str, token: str, *, data: bytes | None = None,
+                        headers: dict[str, str] | None = None, timeout: float = 15) -> tuple[int, Any, bytes]:
+    deadline = time.monotonic() + timeout
+    handler = _PageIndexDeadlineHTTPHandler(deadline)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectRedirects(), handler)
+    opener.addheaders = []
+    sent = {"Authorization": f"Bearer {token}", **(headers or {})}
+    request = urllib.request.Request(url, data=data, headers=sent, method="POST" if data is not None else "GET")
+    try:
+        try:
+            response = opener.open(request, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            response = exc
+        with response:
+            status = response.status if hasattr(response, "status") else response.code
+            response_headers = response.headers
+            # A bounded read is required even for non-2xx and redirect responses.
+            body = response.read(_PAGEINDEX_RESPONSE_MAX + 1)
+    finally:
+        handler.cancel_deadline_timer()
+    if len(body) > _PAGEINDEX_RESPONSE_MAX:
+        raise Failed("local model response is too large")
+    return status, response_headers, body
+
+
+def _pageindex_readiness(base: str, model: str, token: str, timeout: float = 15) -> None:
+    try:
+        status, headers, body = _pageindex_response(base + "/models", token, timeout=timeout)
+        if token.encode() in body or token in str(headers):
+            raise ValueError("credential echo")
+        payload = json.loads(body)
+        if status != 200 or not isinstance(payload, dict) or not any(
+                isinstance(row, dict) and row.get("id") == model for row in payload.get("data", [])):
+            raise ValueError("model absent")
+    except (OSError, ValueError, TypeError, urllib.error.URLError, http.client.HTTPException, Failed):
+        raise Failed("local model is unavailable or configured model is absent") from None
+
+
+def _pageindex_request_timeout(deadline: float) -> float:
+    return max(0.1, min(300.0, deadline - time.monotonic()))
+
+
+class _PageIndexProxy(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = False
+    allow_reuse_address = True
+
+    def __init__(self, path: str, base: str, model: str, token: str, deadline: float):
+        self.base, self.model, self.token, self.deadline = base, model, token, deadline
+        super().__init__(path, _PageIndexProxyHandler)
+
+    def get_request(self) -> tuple[socket.socket, Any]:
+        connection, address = super().get_request()
+        connection.settimeout(_pageindex_request_timeout(self.deadline))
+        return connection, address
+
+
+class _PageIndexProxyHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def setup(self) -> None:
+        super().setup()
+        connection = self.connection
+
+        def expire() -> None:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        self._deadline_timer = threading.Timer(_pageindex_request_timeout(self.server.deadline), expire)
+        self._deadline_timer.daemon = True
+        self._deadline_timer.start()
+
+    def finish(self) -> None:
+        try:
+            super().finish()
+        finally:
+            self._deadline_timer.cancel()
+
+    def log_message(self, _format: str, *_args: Any) -> None:
+        pass
+
+    def send_error(self, _code: int, _message: str | None = None, _explain: str | None = None) -> None:
+        self._reply(403)
+
+    def _reply(self, status: int, body: bytes = b"", content_type: str | None = None) -> None:
+        self.send_response_only(status)
+        if content_type:
+            self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+        self.close_connection = True
+
+    def do_CONNECT(self) -> None:
+        self._reply(403)
+
+    def do_GET(self) -> None:
+        self._handle()
+
+    def do_POST(self) -> None:
+        self._handle()
+
+    def do_DELETE(self) -> None:
+        self._reply(403)
+
+    def do_PUT(self) -> None:
+        self._reply(403)
+
+    def _handle(self) -> None:
+        server = self.server
+        if (not self.path.startswith("/") or "?" in self.path or "#" in self.path
+                or ".." in self.path or self.path.startswith("//")):
+            self._reply(403)
+            return
+        if (self.command, self.path) not in {("GET", "/v1/models"), ("POST", "/v1/chat/completions")}:
+            self._reply(404)
+            return
+        if self.headers.get_all("Authorization") != [f"Bearer {_PAGEINDEX_DUMMY}"]:
+            self._reply(401)
+            return
+        if self.headers.get("Transfer-Encoding"):
+            self._reply(403)
+            return
+        if time.monotonic() >= server.deadline:
+            self._reply(502)
+            return
+        body = None
+        forwarded: dict[str, str] = {}
+        if self.command == "POST":
+            if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+                self._reply(403)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+                if not 0 <= length <= _PAGEINDEX_REQUEST_MAX:
+                    self._reply(413)
+                    return
+                body = self.rfile.read(length)
+                if len(body) != length:
+                    raise ValueError("short body")
+                payload = json.loads(body)
+                if (not isinstance(payload, dict) or payload.get("model") != server.model
+                        or type(payload.get("stream", False)) is not bool or payload.get("stream", False)):
+                    self._reply(403)
+                    return
+            except (ValueError, UnicodeError, TimeoutError):
+                self._reply(403)
+                return
+            forwarded["Content-Type"] = "application/json"
+            forwarded["Content-Length"] = str(len(body))
+        if self.headers.get("Accept"):
+            forwarded["Accept"] = self.headers["Accept"]
+        try:
+            upstream_base = server.base.rstrip("/")
+            upstream_path = self.path.removeprefix("/v1") if upstream_base.endswith("/v1") else self.path
+            status, headers, result = _pageindex_response(
+                upstream_base + upstream_path, server.token, data=body, headers=forwarded,
+                timeout=_pageindex_request_timeout(server.deadline))
+            if server.token.encode() in result or server.token in str(headers) or 300 <= status < 400:
+                self._reply(502)
+            elif not 200 <= status < 300:
+                self._reply(status)
+            else:
+                content_type = headers.get("Content-Type")
+                self._reply(status, result, content_type)
+        except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException, Failed):
+            self._reply(502)
+
+
+_PAGEINDEX_BRIDGE = r'''
+import os, select, signal, socket, subprocess, sys, threading
+sock_path, python, script, questions, pdf_dir, out, model = sys.argv[1:]
+listener = socket.socket()
+listener.bind(("127.0.0.1", 0))
+listener.listen(32)
+listener.settimeout(.2)
+stop = threading.Event()
+def bridge(conn):
+    peer = socket.socket(socket.AF_UNIX)
+    try:
+        peer.connect(sock_path)
+        sockets = (conn, peer)
+        while not stop.is_set():
+            ready, _, _ = select.select(sockets, [], [], .2)
+            for source in ready:
+                chunk = source.recv(65536)
+                if not chunk:
+                    return
+                (peer if source is conn else conn).sendall(chunk)
+    except OSError:
+        pass
+    finally:
+        conn.close()
+        peer.close()
+workdir = os.getcwd()
+env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": workdir, "TMPDIR": workdir,
+       "OPENAI_API_KEY": "sk-local-dummy", "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+       "NO_PROXY": "127.0.0.1", "PYTHONDONTWRITEBYTECODE": "1",
+       "OPENAI_BASE_URL": "http://127.0.0.1:%s/v1" % listener.getsockname()[1]}
+child = None
+interrupted = None
+def on_signal(signum, _frame):
+    global interrupted
+    interrupted = 128 + signum
+    stop.set()
+    listener.close()
+    if child is not None and child.poll() is None:
+        child.terminate()
+signal.signal(signal.SIGTERM, on_signal)
+signal.signal(signal.SIGINT, on_signal)
+try:
+    child = subprocess.Popen([python, script, "run", "--questions", questions, "--pdf-dir", pdf_dir,
+                              "--model", model, "--out", out], env=env, cwd=workdir)
+    while child.poll() is None and not stop.is_set():
+        try:
+            conn, _ = listener.accept()
+        except socket.timeout:
+            continue
+        except OSError:
+            if stop.is_set():
+                break
+            raise
+        threading.Thread(target=bridge, args=(conn,), daemon=True).start()
+    raise SystemExit(interrupted or child.returncode)
+finally:
+    stop.set()
+    listener.close()
+    if child is not None and child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=5)
+'''
+
+
+def _pageindex_trusted_python(value: Any, paths: Paths) -> str:
+    if (not isinstance(value, str) or not Path(value).is_absolute()
+            or ".venv" in Path(value).parts or ".." in Path(value).parts):
+        raise Refused("PageIndex Python path is invalid")
+    path = Path(value)
+    roots = (paths.home / ".local" / "share", Path("/usr"), Path("/opt"))
+    root = next((candidate for candidate in roots if path.is_relative_to(candidate)), None)
+    if root is None:
+        raise Refused("PageIndex Python must be in a host-owned install directory")
+    try:
+        parent = open_dir(path.parent)
+        try:
+            st = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        finally:
+            os.close(parent)
+        for component in (root, *[root.joinpath(*path.relative_to(root).parts[:i])
+                                  for i in range(1, len(path.relative_to(root).parts))]):
+            component_st = os.stat(component, follow_symlinks=False)
+            if (not stat.S_ISDIR(component_st.st_mode) or component_st.st_uid not in (0, os.getuid())
+                    or component_st.st_mode & 0o022):
+                raise ValueError("untrusted interpreter directory")
+        if not stat.S_ISREG(st.st_mode) or st.st_uid not in (0, os.getuid()) or st.st_mode & 0o022 or not st.st_mode & 0o111:
+            raise ValueError("untrusted interpreter")
+    except (OSError, ValueError):
+        raise Refused("PageIndex Python must be a trusted executable") from None
+    return value
+
+
+def _pageindex_python_bind(python: str, paths: Paths) -> Path | None:
+    path = Path(python)
+    if path.is_relative_to(Path("/usr")) or path.is_relative_to(Path("/bin")):
+        return None
+    root = next((candidate for candidate in (paths.home / ".local" / "share", Path("/opt"))
+                 if path.is_relative_to(candidate)), None)
+    prefix = path.parent.parent
+    if root is None or prefix == root or not prefix.is_relative_to(root):
+        raise Refused("PageIndex Python prefix is outside trusted roots")
+    return prefix
+
+
+def _pageindex_stage(pdf_dir: Any, questions_file: Any, stage: Path,
+                     deadline: float | None = None) -> set[str]:
+    if not isinstance(pdf_dir, str) or not isinstance(questions_file, str):
+        raise Refused("PageIndex input paths are invalid")
+    pdf_path, question_path = Path(pdf_dir), Path(questions_file)
+    if (not pdf_path.is_absolute() or not question_path.is_absolute() or question_path.name == ".env"
+            or ".." in pdf_path.parts or ".." in question_path.parts):
+        raise Refused("PageIndex input paths must be absolute")
+    try:
+        root_fd = open_dir(pdf_path)
+        os.close(root_fd)
+        question_fd = open_dir(question_path.parent)
+        try:
+            question_bytes = read_regular(question_fd, question_path.name, 1 << 20)
+        finally:
+            os.close(question_fd)
+        questions = json.loads(question_bytes)
+        rows = questions.get("questions") if isinstance(questions, dict) else questions
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 500:
+            raise ValueError("question count")
+        ids = set()
+        for row in rows:
+            if (not isinstance(row, dict) or not isinstance(row.get("id"), str)
+                    or not 1 <= len(row["id"]) <= 128 or row["id"] in ids
+                    or not isinstance(row.get("query"), str) or not 1 <= len(row["query"]) <= 8192
+                    or not isinstance(row.get("expected_ids"), list) or not row["expected_ids"]
+                    or any(not isinstance(item, str) or not item or len(item) > 512
+                           for item in row["expected_ids"])):
+                raise ValueError("question schema")
+            ids.add(row["id"])
+        (stage / "questions.json").write_bytes(question_bytes)
+        target = stage / "pdf_dir"
+        target.mkdir(mode=0o700)
+        count, total, file_count, dir_count = 0, 0, 0, 0
+        def walk_error(exc: OSError) -> None:
+            raise exc
+        for current, dirs, files in os.walk(pdf_path, followlinks=False, onerror=walk_error):
+            relative = Path(current).relative_to(pdf_path)
+            dir_count += 1
+            if dir_count > 1000 or len(relative.parts) > 20 or (deadline is not None and time.monotonic() >= deadline):
+                raise ValueError("directory or time limit")
+            check_fd = open_dir(Path(current))
+            try:
+                for name in dirs + files:
+                    entry = os.stat(name, dir_fd=check_fd, follow_symlinks=False)
+                    if name == ".env" or stat.S_ISLNK(entry.st_mode):
+                        raise ValueError("unsafe input")
+                    if name in dirs and not stat.S_ISDIR(entry.st_mode):
+                        raise ValueError("unsafe directory")
+                    if name in files and not stat.S_ISREG(entry.st_mode):
+                        raise ValueError("unsafe file")
+                    if name in files:
+                        file_count += 1
+                        if file_count > 200:
+                            raise ValueError("file count limit")
+                    if name in files and name.lower().endswith(".pdf"):
+                        count += 1
+                        total += entry.st_size
+                        if count > 100 or total > 512 << 20 or entry.st_size > 64 << 20:
+                            raise ValueError("PDF input limit")
+                        dest = target / relative / name
+                        dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                        dest.write_bytes(read_regular(check_fd, name, 64 << 20))
+            finally:
+                os.close(check_fd)
+        if count == 0:
+            raise ValueError("no PDFs")
+        for current, _dirs, files in os.walk(stage):
+            os.chmod(current, 0o700)
+            for name in files:
+                os.chmod(Path(current) / name, 0o600)
+        return ids
+    except (OSError, ValueError, UnicodeError, json.JSONDecodeError):
+        raise Refused("PageIndex inputs are missing or unsafe") from None
+
+
+def _pageindex_project(data: Any, model: str, question_ids: set[str]) -> dict[str, Any]:
+    if not isinstance(data, dict) or data.get("arm") != "pageindex" or data.get("model") != model:
+        raise Failed("PageIndex output is invalid")
+    rows = data.get("questions")
+    if not isinstance(rows, list) or len(rows) != len(question_ids):
+        raise Failed("PageIndex output is invalid")
+    strings = ("arm", "model", "library_version", "retrieval_path", "prompt_version")
+    counts = ("index_calls", "index_tokens")
+    optional_counts = ("first_matching_rank", "range_width", "calls", "tokens")
+    def numeric(value: Any, *, integer: bool = False, nullable: bool = False) -> bool:
+        return (nullable and value is None) or (type(value) is int and value >= 0 if integer else
+                                                 type(value) in (int, float) and 0 <= value < 1e12)
+    if (any(data.get(key) is not None and (not isinstance(data[key], str) or len(data[key]) > 128)
+            for key in strings) or not numeric(data.get("index_build_seconds"))
+            or any(not numeric(data.get(key), integer=True, nullable=True) for key in counts)):
+        raise Failed("PageIndex output is invalid")
+    detail = {key: data.get(key) for key in strings}
+    detail.update({key: data.get(key) for key in ("index_build_seconds", *counts)})
+    projected = []
+    ids = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not 1 <= len(row["id"]) <= 128:
+            raise Failed("PageIndex output is invalid")
+        if row["id"] in ids or type(row.get("hit")) is not bool:
+            raise Failed("PageIndex output is invalid")
+        ids.add(row["id"])
+        if (any(not numeric(row.get(key), integer=True, nullable=True) for key in optional_counts)
+                or not numeric(row.get("wall_seconds"))):
+            raise Failed("PageIndex output is invalid")
+        error = row.get("error")
+        error_type = None
+        if error is not None:
+            if not isinstance(error, str):
+                raise Failed("PageIndex output is invalid")
+            candidate = error.split(":", 1)[0]
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", candidate):
+                raise Failed("PageIndex output is invalid")
+            error_type = candidate
+        projected.append({key: row.get(key) for key in ("id", "hit", *optional_counts, "wall_seconds")}
+                         | {"error_type": error_type})
+    if ids != question_ids:
+        raise Failed("PageIndex output is invalid")
+    detail["questions"] = projected
+    return detail
+
+
+def op_pageindex_bench_run(ctx: Context, *, _test_base: str | None = None) -> dict[str, Any]:
+    conf = ctx.conf("pageindex_bench.run")
+    args = ctx.request["args"]
+    if not isinstance(args, dict) or set(args) - {"bench"}:
+        raise Refused("PageIndex request arguments are invalid")
+    registry = conf.get("benchmarks")
+    if not isinstance(registry, dict) or not registry:
+        raise Refused("PageIndex benchmark is not registered")
+    bench_name = args.get("bench")
+    if bench_name is None and len(registry) == 1:
+        bench_name = next(iter(registry))
+    bench = registry.get(bench_name) if isinstance(bench_name, str) else None
+    if not isinstance(bench, dict):
+        raise Refused("PageIndex benchmark is not registered")
+    base = _loopback_base(bench.get("base_url"))
+    if base != (_test_base or _PAGEINDEX_BASE):
+        raise Refused("PageIndex base_url is not the pinned local endpoint")
+    model = bench.get("model")
+    if not isinstance(model, str) or not _EVAL_ID_RE.fullmatch(model):
+        raise Refused("PageIndex model is invalid")
+    python = _pageindex_trusted_python(bench.get("python"), ctx.paths)
+    python_root = _pageindex_python_bind(python, ctx.paths)
+    credential_path = bench.get("credential_file")
+    token = _eval_credential(credential_path, ctx.paths)
+    ctx.private_credential = token
+    try:
+        credential_fd = open_dir(Path(credential_path).parent)
+        try:
+            st = os.stat(Path(credential_path).name, dir_fd=credential_fd, follow_symlinks=False)
+            raw = read_regular(credential_fd, Path(credential_path).name, 4096).decode("utf-8")
+        finally:
+            os.close(credential_fd)
+    except (OSError, UnicodeError, ValueError):
+        raise Refused("PageIndex credential is invalid") from None
+    if stat.S_IMODE(st.st_mode) != 0o600 or raw != raw.strip():
+        raise Refused("PageIndex credential must be mode 0600 without whitespace")
+    timeout_s = bench.get("timeout_s", 1800)
+    if type(timeout_s) is not int or not 1 <= timeout_s <= 14400:
+        raise Refused("PageIndex timeout is invalid")
+    for key, pattern in (("memory_max", r"[1-9][0-9]*[MG]"), ("cpu_quota", r"[1-9][0-9]*%")):
+        if not isinstance(bench.get(key), str) or not re.fullmatch(pattern, bench[key]):
+            raise Refused("PageIndex resource policy is invalid")
+    tasks_max = bench.get("tasks_max")
+    if type(tasks_max) is not int or not 1 <= tasks_max <= 1024:
+        raise Refused("PageIndex resource policy is invalid")
+    deadline = time.monotonic() + timeout_s
+    state_fd = open_dir(ctx.paths.state, create=True)
+    try:
+        os.fchmod(state_fd, 0o700)
+        lock_fd = os.open("pageindex-bench.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=state_fd)
+    finally:
+        os.close(state_fd)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("PageIndex benchmark is already running") from None
+        _pageindex_readiness(base, model, token, timeout=min(15, max(0.1, deadline - time.monotonic())))
+        script = ctx.paths.install / "current" / "scripts" / "benchmarks" / "pageindex_bench.py"
+        try:
+            resolved = script.resolve(strict=True)
+        except FileNotFoundError:
+            raise Refused("PageIndex installed script is unavailable") from None
+        if not resolved.is_relative_to(ctx.paths.install / "releases") or not resolved.is_file():
+            raise Refused("PageIndex installed script is unavailable")
+        with tempfile.TemporaryDirectory(prefix="pageindex-", dir=ctx.paths.state) as tmp:
+            runtime = Path(tmp)
+            os.chmod(runtime, 0o700)
+            for name in ("sock", "stage", "output", "empty"):
+                (runtime / name).mkdir(mode=0o700)
+            question_ids = _pageindex_stage(bench.get("pdf_dir"), bench.get("questions_file"),
+                                            runtime / "stage", deadline)
+            if time.monotonic() >= deadline:
+                raise Failed("PageIndex benchmark timed out")
+            socket_path = runtime / "sock" / "proxy.sock"
+            proxy = _PageIndexProxy(str(socket_path), base, model, token, deadline)
+            server = threading.Thread(target=proxy.serve_forever, daemon=True)
+            try:
+                server.start()
+                argv = ["systemd-run", "--user", "--scope", "--quiet",
+                        "-p", f"MemoryMax={bench['memory_max']}", "-p", f"CPUQuota={bench['cpu_quota']}",
+                        "-p", f"TasksMax={tasks_max}", "--", "timeout", "-k", "15", str(timeout_s),
+                        "bwrap", "--unshare-net", "--die-with-parent", "--new-session", "--clearenv",
+                        "--ro-bind", "/usr", "/usr", "--ro-bind", "/bin", "/bin",
+                        "--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64",
+                        "--ro-bind", "/etc", "/etc", "--dev", "/dev", "--proc", "/proc",
+                        *(["--ro-bind", str(python_root), str(python_root)] if python_root else []),
+                        "--dir", "/bench",
+                        "--ro-bind", str(resolved.parent.parent), str(resolved.parent.parent),
+                        "--ro-bind", str(resolved), "/bench/pageindex_bench.py",
+                        "--ro-bind", str(runtime / "stage"), "/stage",
+                        "--bind", str(runtime / "output"), "/output",
+                        "--bind", str(runtime / "sock"), "/sock",
+                        "--bind", str(runtime / "empty"), "/empty", "--chdir", "/empty",
+                        "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
+                        "--", python, "-c", _PAGEINDEX_BRIDGE, "/sock/proxy.sock", python,
+                        "/bench/pageindex_bench.py", "/stage/questions.json", "/stage/pdf_dir",
+                        "/output/result.json", model]
+                proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        env=_host_env(), cwd=runtime / "empty", start_new_session=True)
+                try:
+                    while proc.poll() is None:
+                        if ctx.cancelled():
+                            raise Cancelled()
+                        if time.monotonic() >= deadline:
+                            raise Failed("PageIndex benchmark timed out")
+                        time.sleep(0.2)
+                finally:
+                    if proc.poll() is None:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                            proc.wait(timeout=5)
+                if proc.returncode:
+                    raise Failed("PageIndex benchmark failed")
+                output_fd = open_dir(runtime / "output")
+                try:
+                    raw_result = read_regular(output_fd, "result.json", _PAGEINDEX_RESULT_MAX)
+                finally:
+                    os.close(output_fd)
+                detail = _pageindex_project(json.loads(raw_result), model, question_ids)
+                if token in json.dumps(detail, ensure_ascii=False):
+                    raise Failed("PageIndex output is invalid")
+                return detail
+            finally:
+                if server.ident is not None:
+                    proxy.shutdown()
+                proxy.server_close()
+                if server.ident is not None:
+                    server.join(timeout=5)
+    finally:
+        os.close(lock_fd)
+
+
 OPERATIONS: dict[str, Callable[[Context], dict[str, Any]]] = {
     "slack.deliver": op_slack_deliver,
     "service.status": op_service_status,
@@ -2177,6 +2766,7 @@ OPERATIONS: dict[str, Callable[[Context], dict[str, Any]]] = {
     "http.smoke": op_http_smoke,
     "bench.run": op_bench_run,
     "local_eval.run": op_local_eval_run,
+    "pageindex_bench.run": op_pageindex_bench_run,
 }
 
 
@@ -3204,8 +3794,13 @@ class Executor:
                 outcome, error = "timeout", "a host command exceeded its time limit"
             except Exception as exc:  # noqa: BLE001 - every request ends in a receipt
                 outcome, error = "failed", f"executor error {type(exc).__name__}"
+            if request["op"] == "pageindex_bench.run" and ctx.private_credential:
+                serialized = json.dumps({"detail": detail, "error": error}, ensure_ascii=False)
+                if ctx.private_credential in serialized:
+                    outcome, detail, error = "failed", {}, None
             unlink_at(rfd, cancel)
-            self._finish(request, outcome, detail, error, started=now, policy_sha=policy_sha, request_raw=raw)
+            self._finish(request, outcome, detail, error, started=now, policy_sha=policy_sha, request_raw=raw,
+                         credential=ctx.private_credential if request["op"] == "pageindex_bench.run" else None)
             if request.get("op") == "release.install" and outcome != "ok":
                 self._recover_unsuccessful_install(request, outcome, error, ctx=ctx)
             self.restart_requested = ctx.restart_required
@@ -3218,7 +3813,8 @@ class Executor:
             os.close(done_fd)
 
     def _finish(self, request: dict[str, Any], outcome: str, detail: dict[str, Any], error: str | None, *,
-                started: datetime | None, policy_sha: str | None = None, request_raw: bytes = b"") -> None:
+                started: datetime | None, policy_sha: str | None = None, request_raw: bytes = b"",
+                credential: str | None = None) -> None:
         receipt = {"schema": RECEIPT_SCHEMA, "request_id": request["id"], "op": request.get("op"),
                    "args": request.get("args") if outcome != "refused" else {}, "sha": request.get("sha"),
                    "requested_at": request.get("requested_at"), "requester": request.get("requester"),
@@ -3228,6 +3824,23 @@ class Executor:
                    "executor": {"version": self.version, "host": socket.gethostname(),
                                 "policy_sha256": policy_sha}}
         data = canonical(receipt)
+        def contains_secret(value: Any) -> bool:
+            if isinstance(value, str):
+                return credential in value
+            if isinstance(value, dict):
+                return any(contains_secret(key) or contains_secret(item) for key, item in value.items())
+            if isinstance(value, (list, tuple)):
+                return any(contains_secret(item) for item in value)
+            return False
+        if credential and contains_secret(receipt):
+            # Request metadata is untrusted too; no secret may enter a signed receipt.
+            receipt["args"], receipt["requester"] = {}, None
+            receipt["sha"], receipt["error"], receipt["detail"] = None, None, {}
+            receipt["outcome"] = "failed"
+            data = canonical(receipt)
+            if contains_secret(receipt):
+                raise RuntimeError("credential appears in immutable receipt fields")
+        outcome, error = receipt["outcome"], receipt["error"]
         signature = sign(self.paths.key, data)
         done_fd = self._state_fd("done")
         try:
