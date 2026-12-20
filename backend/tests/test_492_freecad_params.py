@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import stat
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.bootstrap import initialize_storage
+from app.core.database import open_sqlite_connection
 from app.main import app as fastapi_app
 from app.modules.agents.hermes import broker_mcp
 from app.modules.agents.hermes import supervisor as supervisor_module
@@ -647,6 +649,29 @@ def test_http_routes_source_user_enforcement_single_call_and_history(freecad_pee
     assert apply_body["outcome"] == {"success": True, "mutation_outcome": "applied"}
     assert apply_body["parameters"][0]["value"] == 400.0
     assert fake_app.doc.sheet.getContents("B1") == "=height * 2"
+    applied_edit = apply_body["edits"][0]
+    assert applied_edit["before_expression"] == "1 m"
+    assert applied_edit["before_value"] == 1.0
+    assert applied_edit["before_unit"] == "m"
+    assert applied_edit["after_expression"] == "=height * 2"
+    assert applied_edit["after_value"] == 400.0
+    assert applied_edit["after_unit"] == "mm"
+
+    # Ledger event FreecadSpreadsheetParamsApplied carries before/after expression, value, and unit
+    with open_sqlite_connection(read_only=True) as connection:
+        row = connection.execute(
+            "SELECT payload FROM events WHERE workspace_id = ? AND event_type = 'FreecadSpreadsheetParamsApplied' ORDER BY rowid DESC LIMIT 1",
+            (workspace_id,),
+        ).fetchone()
+    assert row is not None
+    event_payload = json.loads(row["payload"])
+    event_edit = event_payload["edits"][0]
+    assert event_edit["before_expression"] == "1 m"
+    assert event_edit["before_value"] == 1.0
+    assert event_edit["before_unit"] == "m"
+    assert event_edit["after_expression"] == "=height * 2"
+    assert event_edit["after_value"] == 400.0
+    assert event_edit["after_unit"] == "mm"
 
     # History route returns the logged FreecadSpreadsheetParamsApplied event without host paths or tokens
     history_resp = client.get(f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/history")
@@ -657,8 +682,141 @@ def test_http_routes_source_user_enforcement_single_call_and_history(freecad_pee
     assert history[0]["document"] == "Demo"
     assert history[0]["sheet"] == "Params"
     assert history[0]["outcome"]["mutation_outcome"] == "applied"
+    hist_edit = history[0]["edits"][0]
+    assert hist_edit["before_expression"] == "1 m"
+    assert hist_edit["before_value"] == 1.0
+    assert hist_edit["before_unit"] == "m"
+    assert hist_edit["after_expression"] == "=height * 2"
+    assert hist_edit["after_value"] == 400.0
+    assert hist_edit["after_unit"] == "mm"
     assert token not in json.dumps(history)
     assert "/opt/fake-host" not in json.dumps(history)
+
+
+def test_snapshot_digest_refuses_when_non_edited_alias_changes(freecad_peer) -> None:
+    fake_app, _, _ = freecad_peer
+    initialize_storage()
+    workspace_id = list_workspaces()[0].id
+    client = TestClient(fastapi_app)
+
+    preview_resp = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/preview",
+        json={"document": "Demo", "sheet": "Params", "edits": [{"alias": "width", "expression": "2 m"}]},
+    )
+    assert preview_resp.status_code == 200
+    snapshot_digest = preview_resp.json()["snapshot_digest"]
+
+    # Mutate a different, non-edited alias ('height' in B2) after preview.
+    fake_app.doc.sheet.set("B2", "250 mm")
+    set_calls_before = len(fake_app.doc.sheet.last_set_calls)
+    recomputes_before = fake_app.doc.recompute_count
+
+    stale_resp = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/apply",
+        json={
+            "document": "Demo",
+            "sheet": "Params",
+            "snapshot_digest": snapshot_digest,
+            "edits": [{"alias": "width", "expected_expression": "1 m", "expression": "2 m"}],
+        },
+    )
+    assert stale_resp.status_code == 409
+    assert stale_resp.json()["detail"]["code"] == "FREECAD_STALE_PREVIEW"
+    # Refusal happened atomically before any write or recompute; sheet is unchanged.
+    assert len(fake_app.doc.sheet.last_set_calls) == set_calls_before
+    assert fake_app.doc.recompute_count == recomputes_before
+    assert fake_app.doc.sheet.getContents("B1") == "1 m"
+    assert fake_app.doc.sheet.getContents("B2") == "250 mm"
+
+
+def test_rolled_back_apply_logs_before_values_in_event_and_history(freecad_peer) -> None:
+    fake_app, _, _ = freecad_peer
+    initialize_storage()
+    workspace_id = list_workspaces()[0].id
+    client = TestClient(fastapi_app)
+
+    preview_resp = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/preview",
+        json={"document": "Demo", "sheet": "Params", "edits": [{"alias": "width", "expression": "999 mm"}]},
+    )
+    assert preview_resp.status_code == 200
+    snapshot_digest = preview_resp.json()["snapshot_digest"]
+
+    fake_app.doc.recompute_should_break_body = True
+    rb_resp = client.post(
+        f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/apply",
+        json={
+            "document": "Demo",
+            "sheet": "Params",
+            "snapshot_digest": snapshot_digest,
+            "edits": [{"alias": "width", "expected_expression": "1 m", "expression": "999 mm"}],
+        },
+    )
+    fake_app.doc.recompute_should_break_body = False
+    assert rb_resp.status_code == 200
+    rb_body = rb_resp.json()
+    assert rb_body["outcome"]["mutation_outcome"] == "rolled_back"
+    assert rb_body["edits"][0]["before_expression"] == "1 m"
+    assert rb_body["edits"][0]["before_value"] == 1.0
+    assert rb_body["edits"][0]["before_unit"] == "m"
+    assert rb_body["edits"][0]["after_expression"] is None
+    assert rb_body["edits"][0]["after_value"] is None
+
+    with open_sqlite_connection(read_only=True) as connection:
+        row = connection.execute(
+            "SELECT payload FROM events WHERE workspace_id = ? AND event_type = 'FreecadSpreadsheetParamsApplied' ORDER BY rowid DESC LIMIT 1",
+            (workspace_id,),
+        ).fetchone()
+    assert row is not None
+    ev_edit = json.loads(row["payload"])["edits"][0]
+    assert ev_edit["before_expression"] == "1 m"
+    assert ev_edit["before_value"] == 1.0
+    assert ev_edit["before_unit"] == "m"
+    assert ev_edit["after_expression"] is None
+    assert ev_edit["after_value"] is None
+
+    history_resp = client.get(f"/workspaces/{workspace_id}/bluecad/freecad/spreadsheets/history")
+    assert history_resp.status_code == 200
+    hist_edit = history_resp.json()[0]["edits"][0]
+    assert hist_edit["before_expression"] == "1 m"
+    assert hist_edit["before_value"] == 1.0
+    assert hist_edit["before_unit"] == "m"
+    assert hist_edit["after_expression"] is None
+    assert hist_edit["after_value"] is None
+
+
+def test_relay_unknown_error_code_maps_to_generic_error_without_echoing(
+    freecad_peer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_app, _calls, _token = freecad_peer
+    bridge = FreecadBridge()
+
+    for raw_payload in (
+        {"success": False, "code": "FREECAD_UNKNOWN_INTERNAL_LEAK", "message": "/secret/host/file.FCStd"},
+        {"success": False, "code": "RAW_UNLISTED_CODE", "message": "secret stack detail"},
+    ):
+        page = {
+            "has_more": False,
+            "page": [{"stream": "stdout", "text": "JARVIS_FREECAD_RESULT:" + json.dumps(raw_payload) + "\n"}],
+        }
+        monkeypatch.setattr(freecad_relay, "_http_call", lambda *_a, _p=page, **_kw: _p)
+        with pytest.raises(FreecadBridgeError) as err:
+            bridge.request("ping")
+        assert err.value.code == "FREECAD_BRIDGE_PROTOCOL_ERROR"
+        assert raw_payload["code"] not in err.value.code
+        assert raw_payload["code"] not in str(err.value)
+        assert raw_payload["message"] not in str(err.value)
+
+    # main() must also map unlisted exception strings to FREECAD_BRIDGE_PROTOCOL_ERROR without echoing.
+    monkeypatch.setattr(freecad_relay, "_call", lambda *_a, **_kw: (_ for _ in ()).throw(ValueError("FREECAD_SECRET_CODE /host/path")))
+    output = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"id": 1, "method": "ping", "params": {}, "token": "tok"})))
+    monkeypatch.setattr(sys, "stdout", output)
+    freecad_relay.main()
+    parsed = json.loads(output.getvalue())
+    assert parsed == {"id": 1, "ok": False, "error": {"code": "FREECAD_BRIDGE_PROTOCOL_ERROR"}}
+    assert "FREECAD_SECRET_CODE" not in output.getvalue()
+    assert "/host/path" not in output.getvalue()
 
 
 def test_hermes_ordinary_turn_tools_grants_and_confirm_tier_apply(freecad_peer) -> None:

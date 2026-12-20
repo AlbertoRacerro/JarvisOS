@@ -22,6 +22,32 @@ FREECAD_ALLOWLIST = (
     "set_spreadsheet_params",
 )
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_SNAPSHOT_DIGEST_RE = re.compile(r"^(?:sha256:)?[0-9a-f]{64}\Z")
+ALLOWED_ERROR_CODES = frozenset({
+    "FREECAD_ADDON_ERROR",
+    "FREECAD_ADDON_NOT_RUNNING",
+    "FREECAD_ALIAS_NOT_FOUND",
+    "FREECAD_BRIDGE_PROTOCOL_ERROR",
+    "FREECAD_CELL_EVAL_ERROR",
+    "FREECAD_CROSS_DOCUMENT_REFUSED",
+    "FREECAD_DOCUMENT_NOT_FOUND",
+    "FREECAD_EDIT_EXPIRED",
+    "FREECAD_INVALID_EDIT",
+    "FREECAD_INVALID_EXPRESSION",
+    "FREECAD_INVALID_IDENTIFIER",
+    "FREECAD_INVALID_REQUEST",
+    "FREECAD_MCP_DECLINED",
+    "FREECAD_MCP_PENDING",
+    "FREECAD_MCP_UNAUTHORIZED",
+    "FREECAD_METHOD_NOT_ALLOWED",
+    "FREECAD_OBJECT_NOT_FOUND",
+    "FREECAD_PROPERTY_NOT_EDITABLE",
+    "FREECAD_PROPERTY_UNIT_MISMATCH",
+    "FREECAD_RECOMPUTE_FAILED",
+    "FREECAD_ROLLBACK_FAILED",
+    "FREECAD_SHEET_NOT_FOUND",
+    "FREECAD_STALE_PREVIEW",
+})
 _HOST = "127.0.0.1"
 _PORT = 39280
 _PATH = "/mcp"
@@ -225,6 +251,7 @@ def _run():
 _run()
 ''',
     "set_spreadsheet_params": '''# Jarvis FreeCAD: set_spreadsheet_params
+import hashlib
 import math
 import time
 def _is_invalid(obj):
@@ -287,6 +314,43 @@ def _read_cell(sheet, cell, alias):
         "unit_signature": unit_signature,
         "recompute_error": recompute_error,
     }
+def _sheet_snapshot_digest(sheet):
+    aliases_by_cell = {}
+    for cell in sheet.getUsedCells():
+        try:
+            alias = sheet.getAlias(cell)
+        except Exception:
+            alias = None
+        if isinstance(alias, str) and alias:
+            aliases_by_cell[cell] = alias
+    for prop in getattr(sheet, "PropertiesList", ()):
+        try:
+            cell = sheet.getCellFromAlias(prop)
+        except Exception:
+            cell = None
+        if isinstance(cell, str) and cell and cell not in aliases_by_cell:
+            aliases_by_cell[cell] = prop
+    canonical = []
+    for cell, alias in sorted(aliases_by_cell.items(), key=lambda item: (item[1], item[0])):
+        row = _read_cell(sheet, cell, alias)
+        val = row["value"]
+        if val is not None and not isinstance(val, (str, int, float, bool)):
+            val = str(val)
+        unit = row["unit"]
+        internal_val = row["internal_value"]
+        sig = row["unit_signature"]
+        canonical.append({
+            "alias": row["alias"],
+            "cell": row["cell"],
+            "expression": row["expression"],
+            "value": val,
+            "unit": str(unit) if isinstance(unit, str) and unit else None,
+            "internal_value": float(internal_val) if isinstance(internal_val, (int, float)) and not isinstance(internal_val, bool) else None,
+            "unit_signature": str(sig) if isinstance(sig, str) and sig else None,
+            "recompute_error": row["recompute_error"],
+        })
+    payload = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 def _run():
     if time.time() > _params["expires_at"]:
         _emit({"success": False, "code": "FREECAD_EDIT_EXPIRED", "mutation_outcome": "unchanged"})
@@ -305,6 +369,7 @@ def _run():
     if units_mod is None:
         units_mod = getattr(App, "Units", None)
     plan = []
+    before_params = []
     for edit in _params["edits"]:
         alias = edit["alias"]
         expected_expr = edit["expected_expression"]
@@ -343,7 +408,17 @@ def _run():
             if not unit_ok:
                 _emit({"success": False, "code": "FREECAD_PROPERTY_UNIT_MISMATCH", "mutation_outcome": "unchanged", "failed_aliases": [{"alias": str(alias), "cell": str(cell), "error_code": "FREECAD_PROPERTY_UNIT_MISMATCH"}]})
                 return
+        before_params.append(_read_cell(sheet, cell, alias))
         plan.append((alias, cell, prior_expr, prior_unit, new_expr))
+    expected_digest = _params.get("snapshot_digest")
+    if expected_digest is not None:
+        if not isinstance(expected_digest, str):
+            _emit({"success": False, "code": "FREECAD_INVALID_EDIT", "mutation_outcome": "unchanged"})
+            return
+        norm_expected = expected_digest if expected_digest.startswith("sha256:") else "sha256:" + expected_digest
+        if _sheet_snapshot_digest(sheet) != norm_expected:
+            _emit({"success": False, "code": "FREECAD_STALE_PREVIEW", "mutation_outcome": "unchanged"})
+            return
     written = []
     failed_aliases = []
     failure_code = None
@@ -406,6 +481,7 @@ def _run():
                 "success": False,
                 "mutation_outcome": "rolled_back",
                 "error_code": failure_code,
+                "before_parameters": before_params,
                 "invalid_objects": invalid_objects_diag,
                 "failed_aliases": failed_aliases,
             })
@@ -415,6 +491,7 @@ def _run():
                 "code": "FREECAD_ROLLBACK_FAILED",
                 "mutation_outcome": "unknown",
                 "error_code": failure_code,
+                "before_parameters": before_params,
                 "invalid_objects": invalid_objects_diag,
                 "failed_aliases": failed_aliases,
             })
@@ -423,6 +500,7 @@ def _run():
     _emit({
         "success": True,
         "mutation_outcome": "applied",
+        "before_parameters": before_params,
         "parameters": applied_params,
         "invalid_objects": [],
         "failed_aliases": [],
@@ -458,7 +536,10 @@ def _validate(method: str, params: dict[str, Any]) -> None:
         "get_spreadsheet_params": ("doc_name", "sheet_name"),
         "set_spreadsheet_params": ("doc_name", "sheet_name", "edits"),
     }[method]
-    if set(params) != set(required):
+    if method == "set_spreadsheet_params":
+        if not ({"doc_name", "sheet_name", "edits"} <= set(params) <= {"doc_name", "sheet_name", "edits", "snapshot_digest"}):
+            raise ValueError("FREECAD_INVALID_REQUEST")
+    elif set(params) != set(required):
         raise ValueError("FREECAD_INVALID_REQUEST")
     for key in ("doc_name", "obj_name", "property", "sheet_name"):
         if key in params and not _identifier(params[key]):
@@ -470,6 +551,10 @@ def _validate(method: str, params: dict[str, Any]) -> None:
             if isinstance(params[key], float) and not math.isfinite(params[key]):
                 raise ValueError("FREECAD_INVALID_EDIT")
     elif method == "set_spreadsheet_params":
+        if "snapshot_digest" in params and params["snapshot_digest"] is not None:
+            sd = params["snapshot_digest"]
+            if not isinstance(sd, str) or _SNAPSHOT_DIGEST_RE.fullmatch(sd) is None:
+                raise ValueError("FREECAD_INVALID_EDIT")
         edits = params["edits"]
         if not isinstance(edits, list) or not (1 <= len(edits) <= 50):
             raise ValueError("FREECAD_INVALID_EDIT")
@@ -586,10 +671,11 @@ def _call(method: str, params: dict[str, Any], token: str) -> Any:
     for line in reversed(output.splitlines()):
         if line.startswith(_PREFIX):
             result = json.loads(line[len(_PREFIX):])
-            if isinstance(result, dict):
+            if isinstance(result, dict) and "code" in result and result.get("code") is not None:
                 code = result.get("code")
-                if isinstance(code, str) and code.startswith("FREECAD_"):
+                if isinstance(code, str) and code in ALLOWED_ERROR_CODES:
                     raise ValueError(code)
+                raise ValueError("FREECAD_BRIDGE_PROTOCOL_ERROR")
             return result
     raise ValueError("FREECAD_BRIDGE_PROTOCOL_ERROR")
 
@@ -609,7 +695,7 @@ def main() -> None:
         except (TimeoutError, ConnectionRefusedError, ConnectionError, OSError):
             response = {"id": request.get("id"), "ok": False, "error": {"code": "FREECAD_ADDON_NOT_RUNNING"}}
         except Exception as exc:
-            code = str(exc) if str(exc).startswith("FREECAD_") else "FREECAD_BRIDGE_PROTOCOL_ERROR"
+            code = str(exc) if str(exc) in ALLOWED_ERROR_CODES else "FREECAD_BRIDGE_PROTOCOL_ERROR"
             response = {"id": request.get("id"), "ok": False, "error": {"code": code}}
         sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
         sys.stdout.flush()

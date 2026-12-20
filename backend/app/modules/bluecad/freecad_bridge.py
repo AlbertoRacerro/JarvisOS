@@ -265,6 +265,12 @@ class FreecadBridge:
                 _validate_identifier(params[key])
         if method == "set_spreadsheet_params":
             validate_spreadsheet_edits(params.get("edits"), require_expected=True)
+            snapshot_digest = params.get("snapshot_digest")
+            if snapshot_digest is not None and (
+                not isinstance(snapshot_digest, str)
+                or re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", snapshot_digest) is None
+            ):
+                raise FreecadBridgeError("FREECAD_INVALID_EDIT", "snapshot_digest non valido.", 400)
         executable, _, reason = _configured_runtime()
         if reason or executable is None:
             raise FreecadBridgeError(reason or "FREECAD_BRIDGE_UNAVAILABLE", "Il collegamento a FreeCAD non è configurato.")

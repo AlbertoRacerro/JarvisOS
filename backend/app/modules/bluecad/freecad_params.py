@@ -16,11 +16,11 @@ from app.modules.bluecad.freecad_bridge import (
     _validate_identifier,
     validate_spreadsheet_edits,
 )
+from app.modules.bluecad.freecad_relay import ALLOWED_ERROR_CODES
 from app.modules.events.service import log_event
 
 EVENT_TYPE_SPREADSHEET_APPLIED = "FreecadSpreadsheetParamsApplied"
 _SNAPSHOT_DIGEST_RE = re.compile(r"^(?:sha256:)?[0-9a-f]{64}$")
-_SAFE_ERROR_CODE_RE = re.compile(r"^FREECAD_[A-Z0-9_]{1,64}$")
 _UREG: pint.UnitRegistry = pint.UnitRegistry()
 
 # Failures that prove the fixed set_spreadsheet_params script did not mutate the document.
@@ -57,7 +57,7 @@ def _get_bridge(bridge: FreecadBridge | None) -> FreecadBridge:
 
 
 def _safe_error_code(raw: Any) -> str | None:
-    if isinstance(raw, str) and _SAFE_ERROR_CODE_RE.fullmatch(raw):
+    if isinstance(raw, str) and raw in ALLOWED_ERROR_CODES:
         return raw
     return None
 
@@ -320,7 +320,7 @@ def _log_spreadsheet_apply(
     doc_name: str,
     sheet_name: str,
     source: Literal["user", "chat"],
-    edits: list[dict[str, str]],
+    edits: list[dict[str, Any]],
     outcome: dict[str, Any],
     document_unchanged: bool,
     invalid_objects: list[dict[str, Any]],
@@ -367,23 +367,37 @@ def apply_spreadsheet_params(
     require_workspace(workspace_id)
     cleaned_edits = validate_apply_inputs(doc_name, sheet_name, edits, snapshot_digest=snapshot_digest)
     active = _get_bridge(bridge)
+    request_payload: dict[str, Any] = {
+        "doc_name": doc_name,
+        "sheet_name": sheet_name,
+        "edits": cleaned_edits,
+    }
+    if snapshot_digest is not None:
+        request_payload["snapshot_digest"] = snapshot_digest
     try:
-        raw_outcome = active.request(
-            "set_spreadsheet_params",
-            {
-                "doc_name": doc_name,
-                "sheet_name": sheet_name,
-                "edits": cleaned_edits,
-            },
-        )
+        raw_outcome = active.request("set_spreadsheet_params", request_payload)
     except FreecadBridgeError as exc:
         err_mutation = "unchanged" if exc.code in _FREECAD_EDIT_NOT_RUN else "unknown"
+        err_edits = [
+            {
+                "alias": item["alias"],
+                "expected_expression": item["expected_expression"],
+                "expression": item["expression"],
+                "before_expression": item["expected_expression"],
+                "before_value": None,
+                "before_unit": None,
+                "after_expression": None,
+                "after_value": None,
+                "after_unit": None,
+            }
+            for item in cleaned_edits
+        ]
         _log_spreadsheet_apply(
             workspace_id,
             doc_name=doc_name,
             sheet_name=sheet_name,
             source=source,
-            edits=cleaned_edits,
+            edits=err_edits,
             outcome={"success": False, "mutation_outcome": err_mutation, "error_code": exc.code},
             document_unchanged=(err_mutation == "unchanged"),
             invalid_objects=[],
@@ -403,6 +417,12 @@ def apply_spreadsheet_params(
     error_code = _safe_error_code(raw_outcome.get("error_code"))
     invalid_objects = _sanitize_invalid_objects(raw_outcome.get("invalid_objects"))
     failed_aliases = _sanitize_failed_aliases(raw_outcome.get("failed_aliases"))
+    raw_before = raw_outcome.get("before_parameters")
+    before_params = (
+        [_sanitize_param(item) for item in raw_before]
+        if isinstance(raw_before, list)
+        else []
+    )
     raw_params = raw_outcome.get("parameters")
     parameters = (
         [_sanitize_param(item) for item in raw_params]
@@ -416,15 +436,25 @@ def apply_spreadsheet_params(
     }
     document_unchanged = (not success) and mutation_outcome in ("rolled_back", "unchanged")
 
+    before_by_alias = {item["alias"]: item for item in before_params}
     params_by_alias = {item["alias"]: item for item in parameters}
     logged_edits = []
     for item in cleaned_edits:
+        before = before_by_alias.get(item["alias"])
         post = params_by_alias.get(item["alias"])
         entry: dict[str, Any] = {
             "alias": item["alias"],
             "expected_expression": item["expected_expression"],
             "expression": item["expression"],
+            "before_expression": before["expression"] if before is not None else item["expected_expression"],
+            "before_value": before["value"] if before is not None else None,
+            "before_unit": before["unit"] if before is not None else None,
+            "after_expression": post["expression"] if post is not None else None,
+            "after_value": post["value"] if post is not None else None,
+            "after_unit": post["unit"] if post is not None else None,
         }
+        if before is not None:
+            entry["cell"] = before["cell"]
         if post is not None:
             entry["cell"] = post["cell"]
             entry["applied_expression"] = post["expression"]
