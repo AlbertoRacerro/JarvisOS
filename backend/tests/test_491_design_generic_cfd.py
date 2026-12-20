@@ -675,3 +675,14 @@ def test_events_log_redacts_paths_and_secrets_while_preserving_solver_text(
         assert "sk-test-secret-1234abcd" not in log_lines[0]
         assert "<path>" in log_lines[0]
         assert log_lines[1] == "SIMPLE solution converged in 42 iterations"
+
+
+def test_generic_cfd_log_sanitizer_covers_dot_numeric_paths_and_escaped_quotes() -> None:
+    from app.modules.bluecad.cfd_pipe.case_runs import _sanitize_log_line
+
+    for raw in ("/.env", "/123", "/secret", "/home/secret/work"):
+        assert raw not in _sanitize_log_line(f"reading {raw} now")
+    for raw in ('token="alpha \\" beta"', "password='alpha \\' beta'", 'secret="alpha beta'):
+        out = _sanitize_log_line(raw)
+        assert "alpha" not in out and "beta" not in out, out
+    assert _sanitize_log_line("Time = 1 U 1.2 m/s ratio 1/2") == "Time = 1 U 1.2 m/s ratio 1/2"

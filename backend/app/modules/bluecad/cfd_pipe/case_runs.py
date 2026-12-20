@@ -60,12 +60,13 @@ _INTERRUPTED = "The backend stopped while this case was running; no result was r
 _PATH_TEXT = re.compile(
     r"(?:[A-Za-z]:[\\/][^\s'\"]+|\\\\[^\s'\"]+|"
     r"(?<![A-Za-z0-9._-])/(?:[^\s'\"/]+/)+[^\s'\"]*|"
-    r"(?<![A-Za-z0-9._-])/[A-Za-z_][A-Za-z0-9._-]*(?![A-Za-z0-9._/-]))"
+    r"(?<![A-Za-z0-9._-])/[A-Za-z0-9._-]+(?![A-Za-z0-9._/-]))"
 )
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 _TOKEN_PREFIX_RE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pous]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,})")
 _SECRET_ASSIGN_RE = re.compile(
-    r"(?i)\b(api[_ -]?key|apikey|access_token|refresh_token|token|password|passwd|secret(?:_key)?|private_key|authorization)\s*([:=])\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;'\"]+)"
+    r"(?i)\b(api[_ -]?key|apikey|access_token|refresh_token|token|password|passwd|secret(?:_key)?|private_key|authorization)\s*([:=])\s*"
+    r"(?:\"(?:[^\"\\]|\\.)*\"?|'(?:[^'\\]|\\.)*'?|[^\s,;'\"]+)"
 )
 _lock = threading.RLock()
 _executor = ThreadPoolExecutor(max_workers=MAX_ACTIVE_GLOBAL, thread_name_prefix="cfd-case")
