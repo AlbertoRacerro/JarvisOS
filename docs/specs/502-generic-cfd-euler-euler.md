@@ -1,0 +1,143 @@
+# 502 — Generic Euler–Euler Two-Phase Airlift and Bubble-Column CFD
+
+Status: ready
+Depends on: 491
+Per il maintainer: simulazione bifase gas-liquido su mesh CAD verificate, controllabile da schermo e chat e validata su una colonna a bolle pubblica.
+
+## Goal
+
+Extend the generic CAD-to-CFD chain (Spec 491, 477 Stage 3) so the engineer and the assistant can configure, run, inspect, and compare transient isothermal gas–liquid Euler–Euler simulations (`twoPhaseEulerFoam` in OpenFOAM v2412) on any checked Spec 478 surface-conforming mesh (`kind="mesh"`, `state="finished"`, `mesh.status="meshed"`), with editable native OpenFOAM settings, source attribution, live Courant/phase-fraction/residual telemetry, Spec 470 physical coverage, stale-mesh/stale-geometry invalidation, Design → CFD → Physics UI controls, ordinary-turn Hermes AI tools with Undo, and real OpenFOAM v2412 public-case validation on a published bubble column.
+
+## Why
+
+Spec 491 (merged) delivers steady single-phase laminar/turbulent flow and Boussinesq heat transfer on checked Spec 478 meshes, but cannot model gas sparging, gas holdup, or buoyancy-driven liquid circulation in bubble columns and airlift geometries. Directive `L20261220080156-42df` item 4a (`req-d4b90268`, continuing `533c` Lane B item 1 and Spec 477 Stage 3) places Euler–Euler airlift CFD on a public bubble column immediately after 477 Stage 2 in the prototype physics block. Extending the existing generic CFD settings, execution, REST, Hermes, and UI contracts avoids duplicating run storage or adding a new SQLite migration.
+
+## Removes or replaces
+
+Nothing is deleted. Existing single-phase `simpleFoam` and `buoyantBoussinesqSimpleFoam` settings, digests, execution paths, and historical run records remain byte-identical and unchanged.
+
+## What you will see
+
+1. In Design → CFD → Physics, scegli `twoPhaseEulerFoam` sulla mesh verificata della geometria attuale, imposta proprietà gas/liquido, diametro bolla, modelli interfacciali (drag, lift, massa virtuale, dispersione), riempimento iniziale e passi temporali con tutti i parametri nativi visibili e modificabili, e avvia la simulazione vedendo tempo simulato, Courant, frazione di gas e log dal vivo.
+2. Nei risultati vedi holdup medio di gas, velocità superficiale gas, velocità media e massima del liquido, bilanci di massa gas e volume liquido, caduta di pressione mediata nel tempo, numero di Courant massimo, copertura fisica (inclusi gli effetti non modellati) e se geometria o mesh sono cambiate; puoi modificare un parametro e rilanciare subito.
+3. Dalla chat (in qualsiasi turno ordinario) l'assistente legge la configurazione bifase e i risultati, propone o applica modifiche tracciate come `"chat"` (annullabili con un clic) e può avviare o fermare la simulazione.
+
+## Code facts checked at `958b8fea`
+
+- `backend/app/modules/bluecad/cfd_pipe/generic_flow_settings.py::admit_generic_flow_settings` and `backend/app/modules/bluecad/cfd_pipe/generic_flow_settings.py::generic_flow_schema`: define `SOLVER_MODES = ("simpleFoam", "buoyantBoussinesqSimpleFoam")`, typed `GenericFlowField` with `applies_when`, `DEFERRED_SETTINGS`, and `generic_flow_setup_digest`.
+- `backend/app/modules/bluecad/cfd_pipe/generic_flow_execution.py::execute_generic_flow` and `backend/app/modules/bluecad/cfd_pipe/generic_flow_execution.py::_solver_tool_id`: dispatch solver tool IDs (`openfoam_simplefoam`, `openfoam_buoyantboussinesqsimplefoam`), verify the Spec 478 mesh run (`polymesh_sha256`, `candidate_digest`, `mesh_setup_digest`), write OpenFOAM v2412 dictionaries, run pinned tools under shared `run_limits` and `cancel`, stream events, parse observables, and produce a Spec 470 coverage manifest.
+- `backend/app/modules/bluecad/cfd_pipe/case_runs.py::start_generic_flow_run` and `backend/app/modules/bluecad/cfd_pipe/case_runs.py::_perform_generic_flow`: own `kind="generic_flow"` lifecycle, locking, event streaming, stop, restart recovery, and `simulation_reports.register_run`.
+- `backend/app/modules/workspaces/design_generic_cfd.py::GenericCfdSetupSet`: owns `design_component_generic_cfd_setups` and `design_component_generic_cfd_undo` persistence, optimistic revision checks, stale-run marking, and REST endpoints under `/workspaces/{project_id}/design-versions/{version_id}/components/{component_id}/generic-cfd-*`.
+- `backend/app/modules/agents/hermes/generic_cfd_tool.py`: exposes `jarvis_generic_cfd_read` and `jarvis_generic_cfd_act` (with `"chat"` attribution and Undo) directly over `design_generic_cfd.py`.
+- `backend/app/modules/bluecad/registry.py::run_tool`: automatically configures OpenFOAM environment variables (`WM_PROJECT_DIR`, `FOAM_CONFIG_ETC`, `WM_PROJECT_VERSION`, `LD_LIBRARY_PATH`, `PATH`) for any tool ID starting with `openfoam_`.
+- `frontend/src/pages/cfdGenericFlowSetup.ts::observableRows` and `frontend/src/pages/CfdGenericFlowPanel.tsx`: render schema-driven sections using `appliesWhenMet` and `groupedSchemaSections`, and format run observables.
+- Installed OpenFOAM v2412 environment (pinned via the operator tool registry): `twoPhaseEulerFoam` and `setFields` are installed alongside the standard `tutorials/multiphase/twoPhaseEulerFoam/RAS/bubbleColumn` layout (`phases (air water)`, `constant/phaseProperties`, `constant/thermophysicalProperties.{air,water}`, `constant/turbulenceProperties.{air,water}`, `system/setFieldsDict`, `system/fvSchemes`, `system/fvSolution`, `system/controlDict` with `fieldAverage`).
+
+## Scope and contract
+
+### 1. Native OpenFOAM v2412 settings (`generic_flow_settings.py`)
+
+- Extend `SOLVER_MODES` to `("simpleFoam", "buoyantBoussinesqSimpleFoam", "twoPhaseEulerFoam")`.
+- Preserve byte-identical admission, defaults, and `generic_flow_setup_digest` for all existing `simpleFoam` and `buoyantBoussinesqSimpleFoam` setups: every new Euler–Euler field declares `applies_when={"solver_mode": "twoPhaseEulerFoam"}` (plus sub-conditions where relevant) and is omitted from single-phase setup digests.
+- Editable native settings for `solver_mode == "twoPhaseEulerFoam"` (every setting visible and editable in UI and Hermes with per-field source attribution in `{"default", "local_model", "chat", "user"}`):
+  - **Phases & physical properties (`constant/phaseProperties`, `constant/thermophysicalProperties.{air,water}`, `constant/g`):**
+    - `gas_mol_weight_g_mol` (real `> 0`, default `28.9`, `g/mol`, `perfectGas` air phase),
+    - `gas_mu_pa_s` (real `> 0`, default `1.84e-5`, `Pa·s`),
+    - `gas_cp_j_kg_k` (real `> 0`, default `1007.0`, `J/(kg·K)`),
+    - `gas_pr` (real `> 0`, default `0.7`, dimensionless),
+    - `liquid_rho0_kg_m3` (real `> 0`, default `998.2`, `kg/m³`, `perfectFluid` liquid phase),
+    - `liquid_mu_pa_s` (real `> 0`, default `1.002e-3`, `Pa·s`),
+    - `liquid_cv_j_kg_k` (real `> 0`, default `4182.0`, `J/(kg·K)`),
+    - `liquid_pr` (real `> 0`, default `7.0`, dimensionless),
+    - `surface_tension_n_m` (real `> 0`, default `0.072`, `N/m`, `sigma`),
+    - `diameter_model` (enum `{"constant", "isothermal"}`, default `"constant"`),
+    - `bubble_diameter_m` (real in `[1e-4, 0.05]`, default `0.004`, `m`),
+    - `gravity_m_s2` (real3, non-zero vector, default `[0.0, 0.0, -9.81]`, `m/s²`; zero vector refused for `twoPhaseEulerFoam`).
+  - **Interphase closures (`constant/phaseProperties`):**
+    - `drag_model` (enum `{"SchillerNaumann", "IshiiZuber", "TomiyamaCorrelated"}`, default `"SchillerNaumann"`),
+    - `lift_model` (enum `{"none", "constantCoefficient", "Tomiyama"}`, default `"none"`),
+    - `lift_coeff` (real in `[-0.5, 0.5]`, default `0.5`, `applies_when={"solver_mode": "twoPhaseEulerFoam", "lift_model": "constantCoefficient"}`),
+    - `virtual_mass_coeff` (real in `[0.0, 1.0]`, default `0.5`, `Cvm`; `0.0` disables virtual mass),
+    - `turbulent_dispersion_model` (enum `{"none", "Burns"}`, default `"none"`),
+    - `p_min_pa` (real in `[1000.0, 90000.0]`, default `10000.0`, `Pa`, `pMin`).
+  - **Turbulence (`constant/turbulenceProperties.{air,water}`):**
+    - `two_phase_turbulence` (enum `{"laminar", "mixtureKEpsilon"}`, default `"mixtureKEpsilon"`).
+  - **Boundary & initial conditions (`0/*`, `system/setFieldsDict`):**
+    - `inlet_alpha_gas` (real in `(0.0, 1.0]`, default `0.5`, dimensionless `alpha.air` on `inlet` sparger patch),
+    - `inlet_gas_velocity_m_s` (real `> 0`, default `0.02`, `m/s`, inward normal speed of `U.air` on `inlet` patch; patch superficial gas velocity is `inlet_alpha_gas * inlet_gas_velocity_m_s`),
+    - `inlet_liquid_velocity_m_s` (real `>= 0`, default `0.0`, `m/s`, inward normal speed of `U.water` on `inlet` patch),
+    - `outlet_pressure_pa` (real `> p_min_pa`, default `101325.0`, `Pa`, `prghPressure` on `outlet` degassing patch),
+    - `initial_liquid_fill_fraction` (real in `(0.1, 1.0]`, default `0.85`, fraction of domain span along the anti-gravity axis initialized to liquid `alpha.air = 0` via `setFields`, with headspace above initialized to `alpha.air = 1`; `1.0` initializes the full domain to `alpha.air = 0` without running `setFields`),
+    - `operating_temp_k` (real in `[273.15, 373.15]`, default `293.15`, `K`, isothermal initial/boundary `T.air` and `T.water`).
+  - **Transient numerics & time-averaging (`system/controlDict`, `system/fvSchemes`, `system/fvSolution`):**
+    - `end_time_s` (real `> 0`, default `10.0`, `s`),
+    - `delta_t_s` (real `> 0` and `<= end_time_s`, default `0.005`, `s`),
+    - `adjust_time_step` (enum `{"yes", "no"}`, default `"yes"`),
+    - `max_co` (real in `[0.05, 1.0]`, default `0.5`),
+    - `max_delta_t_s` (real `>= delta_t_s` and `<= end_time_s`, default `0.05`, `s`),
+    - `write_interval_s` (real `> 0` and `<= end_time_s`, default `1.0`, `s`),
+    - `averaging_start_s` (real `>= 0` and `< end_time_s`, default `5.0`, `s`, `fieldAverage` `timeStart`),
+    - `n_outer_correctors` (int in `[1, 10]`, default `3`),
+    - `n_correctors` (int in `[1, 5]`, default `1`),
+    - `n_alpha_subcycles` (int in `[1, 8]`, default `2`).
+  - **Run limits & resources:** reuses `wall_seconds`, `memory_mb`, `disk_mb`, `processors` from Spec 491.
+- **Deferred native settings (explicitly refused for both user and AI with reasons):**
+  - Population balance and polydisperse bubble-size models (`populationBalance`, `IATE`, `velocityGroup`, `coalescence`, `breakup`): reserved for the dedicated Population Balances block (42df step 4b).
+  - Phase change, gas–liquid mass transfer, and reacting species (`reactingTwoPhaseEulerFoam`, `interphaseMassTransfer`, `Higbie`, `kLa`): deferred to a dedicated multiphase mass-transfer slice.
+  - Free-surface VOF (`interFoam`, `interIsoFoam`), multiphase LES, wall lubrication models (`wallLubrication`, `Antal`, `Frank`), >2 phases (`multiphaseEulerFoam`), and non-isothermal gas–liquid heat transfer validation: each requires its own validation contract in later 477 slices.
+
+### 2. Execution, telemetry, observables, and coverage (`euler_euler_execution.py`)
+
+- Add `backend/app/modules/bluecad/cfd_pipe/euler_euler_execution.py` and dispatch to it from `generic_flow_execution.py::execute_generic_flow` when `solver_mode == "twoPhaseEulerFoam"`.
+- Tool registry IDs: `openfoam_twophaseeulerfoam` (`twoPhaseEulerFoam`) and `openfoam_setfields` (`setFields`), resolved through `registry.py::resolve_tool` / `run_tool` (which already applies the OpenFOAM v2412 environment for `openfoam_*` tool IDs).
+- Reuse Spec 491's fail-closed mesh verification (`polymesh_sha256`, `candidate_digest`, `mesh_setup_digest`) and `2/polyMesh` copy into `constant/polyMesh`.
+- Compute the mesh bounding box from `constant/polyMesh/points` to construct `system/setFieldsDict` along the anti-gravity axis when `initial_liquid_fill_fraction < 1.0`, and to compute the unit inward normal on the `inlet` patch for `U.air` and `U.water` (derived from `polyMesh/faces`, `points`, `owner`, and `boundary` so arbitrary patch orientation works without assuming a fixed coordinate axis).
+- Write valid OpenFOAM v2412 dictionaries (`0/*`, `constant/*`, `system/*`), including `functionObjects` in `system/controlDict`:
+  - `fieldAverage` on `alpha.air`, `U.air`, `U.water`, `p_rgh` starting at `averaging_start_s`,
+  - `volFieldValue` (`volAverage`) on `alpha.air` (domain gas holdup) and `mag(U.water)` / liquid volume fraction,
+  - `surfaceFieldValue` (`sum` and `areaAverage`) on `inlet` and `outlet` for `phi.air`, `phi.water`, `alpha.air`, and `p_rgh`.
+- Execute `openfoam_setfields` (when `initial_liquid_fill_fraction < 1.0`), optional `openfoam_decomposepar`, `openfoam_twophaseeulerfoam` (or `openfoam_mpiexec` when `processors > 1`), and optional `openfoam_reconstructpar` under shared `run_limits` and cooperative `cancel`.
+- Stream progress events (`Time`, `Courant Number`, `Phase-1 volume fraction`, solver residuals) to `events.jsonl` and parse final/time-averaged observables:
+  - `mean_gas_holdup` (time-averaged over `[averaging_start_s, end_time_s]` in liquid zone / domain),
+  - `max_gas_holdup` (boundedness check, must satisfy `0 <= alpha <= 1.0 + 1e-3`),
+  - `superficial_gas_velocity_m_s` (inlet gas volumetric flux divided by cross-section/sparger reference area, explicitly labelled),
+  - `mean_liquid_velocity_m_s`, `max_liquid_velocity_m_s`,
+  - `gas_mass_flow_in_kg_s`, `gas_mass_flow_out_kg_s`, `gas_mass_imbalance_rel`,
+  - `liquid_volume_drift_rel` (relative change in $\int (1-\alpha_{\text{air}})\,dV$ between $t=0$ and $t_{\text{end}}$),
+  - `pressure_drop_pa` (time-averaged $\Delta p_{\text{rgh}}$ inlet-to-outlet, labelled explicitly),
+  - `final_time_s`, `max_courant_number`.
+- Emit a Spec 470 physical coverage manifest:
+  - `solved_domain`: checked Spec 478 mesh run, patches, and enclosed internal body (if present),
+  - `modelled_physics`: transient isothermal Euler–Euler gas–liquid two-phase flow, interphase drag (`drag_model`), virtual mass (`virtual_mass_coeff`), optional lift/turbulent dispersion, turbulence mode (`two_phase_turbulence`),
+  - `unmodelled_physics`: `population_balance_polydispersity`, `interphase_mass_transfer`, `free_surface_interface_tracking`, `thermal_heat_transfer`, `wall_roughness`, `non_newtonian_rheology`, `radiation`, `conjugate_heat_transfer`.
+
+### 3. Persistence, REST, Hermes AI tools, and UI
+
+- **Persistence & REST (`design_generic_cfd.py`):** zero SQLite schema changes; reuse existing `design_component_generic_cfd_setups`, `design_component_generic_cfd_undo`, and `/generic-cfd-*` routes. Add explicit cross-field validation (`outlet_pressure_pa > p_min_pa`, `averaging_start_s < end_time_s`, `delta_t_s <= max_delta_t_s <= end_time_s`, non-zero `gravity_m_s2`).
+- **Hermes AI tools (`generic_cfd_tool.py`):** `jarvis_generic_cfd_read` and `jarvis_generic_cfd_act` work seamlessly with `solver_mode="twoPhaseEulerFoam"`, returning all Euler–Euler settings, sources, observables, coverage, and one-click Undo.
+- **Design → CFD → Physics UI (`frontend/src/api/designProject.ts`, `frontend/src/pages/cfdGenericFlowSetup.ts`, `frontend/src/pages/CfdGenericFlowPanel.tsx`):**
+  - Add `twoPhaseEulerFoam` section grouping (`phases`, `interphase`, `two_phase_bc`, `transient_numerics`),
+  - Render multiphase observables in `observableRows` with clear units and labels,
+  - Keep existing `simpleFoam` and `buoyantBoussinesqSimpleFoam` UI behaviour and tests intact,
+  - Add/extend browser walk (`e2e/`) proving clean-profile reachability from `/` → Design → CFD → Physics → select `twoPhaseEulerFoam` → edit native interphase/bubble setting → save → run → inspect multiphase observables, coverage, and Undo.
+
+### 4. Public-case validation (Real OpenFOAM v2412, required before closure)
+
+Per `req-f75e488b`, offline fake-tool tests never close a CFD stage. Before closure, run real OpenFOAM v2412 (`twoPhaseEulerFoam` + `setFields`) on isolated data roots for two public cases:
+
+1. **Case 1 — Deen, Solberg & Hjertager (2001) Rectangular Bubble Column** (*Chem. Eng. Sci.* 56:6341–6349): $0.15\text{ m} \times 0.15\text{ m} \times 0.45\text{ m}$ liquid height ($0.55\text{ m}$ total column height with headspace), central bottom sparger, air–water at $293.15\text{ K}$, $d_b = 4\text{ mm}$, column superficial gas velocity $u_{sg} = 0.0049\text{ m/s}$, `SchillerNaumann` drag, `Cvm = 0.5`, `mixtureKEpsilon`.
+   - **Predeclared acceptance criteria:** solver completes cleanly to `end_time_s` with no divergence; $0 \le \alpha_{\text{air}} \le 1.001$; liquid volume drift $|\Delta V_L / V_{L,0}| \le 3\%$; quasi-steady time-averaged global gas holdup in the published Deen (2001) / drift-flux band $[0.012, 0.035]$; mean upward liquid circulation velocity $> 0.05\text{ m/s}$. Record exact settings, mesh count, wall time, and observables as evidence.
+2. **Case 2 — Generic Two-Part CAD Airlift (Enclosure + Internal Draft Baffle on a checked Spec 478 mesh):** proves end-to-end Spec 478 checked mesh → `twoPhaseEulerFoam` with positive gas holdup, buoyancy-driven liquid circulation around the internal body, mass/volume conservation checks, Spec 470 coverage manifest, and stale-mesh invalidation when geometry or mesh changes.
+
+## Acceptance criteria
+
+1. `generic_flow_settings.py` admits all `twoPhaseEulerFoam` native settings with bounds, units, dictionary targets, and per-field source attribution, refuses all deferred multiphase settings for both user and AI with explicit reasons, and keeps `simpleFoam` / `buoyantBoussinesqSimpleFoam` digests byte-identical.
+2. `euler_euler_execution.py` generates valid OpenFOAM v2412 dictionaries (including `setFieldsDict` when `initial_liquid_fill_fraction < 1.0`), verifies mesh/candidate/setup digests fail-closed, executes pinned tools with cancellation and limits, parses multiphase observables, and emits an honest Spec 470 coverage manifest.
+3. Offline tests cover settings admission/refusal, dictionary rendering, patch-normal/setFields geometry derivation, observable parsing, fake-tool end-to-end execution, REST routes, Hermes read/act/Undo, and stale-mesh invalidation.
+4. Frontend builds cleanly (`npm run build`), static `.mjs` tests cover the `twoPhaseEulerFoam` UI controls and observables, and an AI browser walk from `/` passes on a clean profile with evidence.
+5. Real OpenFOAM v2412 public-case validation (Case 1 Deen et al. 2001 bubble column and Case 2 Spec 478 two-part CAD airlift) executes on installed `twoPhaseEulerFoam` and `setFields`, meets its predeclared conservation and physical acceptance bands, and records honest evidence (including any mesh-resolution caveat).
+
+## Risk and review tier
+
+- **Risk:** High (external OpenFOAM v2412 solver execution and tool-registry pinning; no SQLite migration).
+- **Required evidence:** focused backend tests, `ruff`, `mypy` ratchet, `frontend` build, generated-file checks, clean-profile browser walk, real OpenFOAM v2412 public-case validation run, coordinator full diff review, and one independent High-risk review from a second qualified session.
