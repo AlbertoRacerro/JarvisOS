@@ -47,6 +47,7 @@ def default_state() -> dict[str, Any]:
         "parked_turns": [], "wait": None, "resumes": 0, "last_checkpoint_at": None, "network_outage": False,
         "network_outage_since": None,
         "unreadable_alerts": [],
+        "last_launch_error": None,
     }
 
 
@@ -60,7 +61,7 @@ STATE_TYPES: dict[str, tuple[type, ...]] = {
 }
 # Keys added after the first schema: a state written by an older release lacks them and gets their defaults on load.
 # A new key of `default_state()` goes here; any other absent key means a damaged file.
-ADDED_STATE_KEYS = ("parked_turns", "wait", "resumes", "last_checkpoint_at", "network_outage", "network_outage_since", "unreadable_alerts")
+ADDED_STATE_KEYS = ("parked_turns", "wait", "resumes", "last_checkpoint_at", "network_outage", "network_outage_since", "unreadable_alerts", "last_launch_error")
 PENDING_KEYS = ("nonce", "agent", "parent", "started_at", "pid", "pid_start", "fingerprint", "attempt")
 
 
@@ -98,6 +99,12 @@ def validate_state(data: dict[str, Any]) -> str | None:
         return "bad type for diagnostics"
     if not isinstance(data.get("unreadable_alerts", []), list):
         return "bad type for unreadable_alerts"
+    lle = data.get("last_launch_error")
+    if lle is not None:
+        if (not isinstance(lle, dict) or not isinstance(lle.get("message"), str)
+                or (lle.get("attempt_id") is not None and not isinstance(lle.get("attempt_id"), str))
+                or (lle.get("ts") is not None and (not isinstance(lle.get("ts"), str) or parse_ts(lle.get("ts")) is None))):
+            return "bad last_launch_error"
     if not isinstance(data.get("network_outage", False), bool):
         return "bad network_outage"
     nos = data.get("network_outage_since")

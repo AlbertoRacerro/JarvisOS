@@ -269,5 +269,6 @@
 
 /* Spec 240 supervisor controls */
 .coding-relay-controls, .coding-relay-questions { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-block: 0.75rem; }
+.coding-relay-launch-error { margin: 0 0 0.75rem; padding: 6px 10px; border: 1px solid var(--color-status-danger-text); border-radius: 5px; background: var(--color-bg-subtle); color: var(--color-status-danger-text); font-size: 12px; overflow-wrap: anywhere; }
 .coding-relay-questions { display: block; }
 .coding-relay-questions > div { margin-block: 0.75rem; }
