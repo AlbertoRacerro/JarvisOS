@@ -3,14 +3,14 @@ import { DESIGN_NODES, type DesignNode } from "../components/design/DesignCompon
 // The Design view lives in the URL (/design/project?stage=cad&component=<id>&node=geometry), so the shell's Back and
 // Forward walk it like pages: Plant, then the component opened from it, then a node of that component.
 // Dynamic sits next to Plant: both work on the version's Process draft, the stages after them on one component.
-export const STAGES = ["Plant", "Dynamic", "CAD", "Motion/Mechanics", "CFD", "Optics", "Reduced model", "Costi"] as const;
+export const STAGES = ["Plant", "Dynamic", "Materials", "CAD", "Motion/Mechanics", "CFD", "Optics", "Reduced model", "Costi"] as const;
 export type Stage = (typeof STAGES)[number];
 /** `draftId` is Dynamic's chosen Process draft (`&draft=<id>`); absent means the version's Plant draft. `axial` opens Axial O2 drawer. */
 export type DesignView = Readonly<{ stage: Stage; componentId: string | null; node: DesignNode; draftId?: string | null; axial?: boolean }>;
 
-const STAGE_SLUG: Record<Stage, string> = { Plant: "plant", Dynamic: "dynamic", CAD: "cad", "Motion/Mechanics": "mechanics", CFD: "cfd", Optics: "optics", "Reduced model": "reduced-model", Costi: "costs" };
+const STAGE_SLUG: Record<Stage, string> = { Plant: "plant", Dynamic: "dynamic", Materials: "materials", CAD: "cad", "Motion/Mechanics": "mechanics", CFD: "cfd", Optics: "optics", "Reduced model": "reduced-model", Costi: "costs" };
 /** The node each stage opens on; a link with a component but no node opens there too. */
-export const STAGE_NODE: Record<Stage, DesignNode> = { Plant: "Parameters", Dynamic: "Parameters", CAD: "Geometry", "Motion/Mechanics": "Physics", CFD: "Results", Optics: "Physics", "Reduced model": "Reduced model", Costi: "Parameters" };
+export const STAGE_NODE: Record<Stage, DesignNode> = { Plant: "Parameters", Dynamic: "Parameters", Materials: "Materials", CAD: "Geometry", "Motion/Mechanics": "Physics", CFD: "Results", Optics: "Physics", "Reduced model": "Reduced model", Costi: "Parameters" };
 const VIEW_PARAMS = ["stage", "component", "node", "draft", "axial"] as const;
 const nodeSlug = (node: DesignNode) => node.toLowerCase().replace(/ /g, "-");
 /** Retired node slugs that old links still carry: Studies merged into Results. */

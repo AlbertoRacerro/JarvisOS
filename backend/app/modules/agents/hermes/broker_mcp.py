@@ -513,6 +513,41 @@ _VERSIONS_ACT_TOOL = {
         "additionalProperties": False,
     },
 }
+_MATERIALS_READ_TOOL = {
+    "name": "jarvis_materials_read",
+    "description": "Read workspace material cards, sources, and missing canonical properties.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {"type": "string", "enum": ["list", "get", "missing"]},
+            "material_id": {"type": "string", "maxLength": 80},
+            "name": {"type": "string", "maxLength": 120},
+            "include_missing": {"type": "boolean"},
+        },
+        "required": ["grant_id"],
+        "additionalProperties": False,
+    },
+}
+_MATERIALS_ACT_TOOL = {
+    "name": "jarvis_materials_act",
+    "description": "Create or update material cards with cited sources and single-step undo.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {"type": "string", "enum": ["create_material", "upsert_properties", "remove_properties"]},
+            "material_id": {"type": "string", "maxLength": 80},
+            "name": {"type": "string", "maxLength": 120},
+            "family": {"type": "string", "enum": ["polymer", "glass", "metal", "composite", "other"]},
+            "notes": {"type": "string", "maxLength": 1000},
+            "properties": {"type": "array", "items": {"type": "object"}},
+            "remove_property_keys": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["grant_id", "op"],
+        "additionalProperties": False,
+    },
+}
 _ECONOMICS_READ_TOOL = {
     "name": "jarvis_economics_read",
     "description": "Read the active Design version's economics model, evaluation, and components.",
@@ -1032,6 +1067,7 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _BLUECAD_READ_TOOL, _BLUECAD_ACT_TOOL, _FREECAD_PARAMS_READ_TOOL, _FREECAD_PARAMS_ACT_TOOL,
           _CAD_DRAFT_READ_TOOL, _CAD_DRAFT_TOOL, _STUDIO_READ_TOOL, _STUDIO_ACT_TOOL,
           _VERSIONS_READ_TOOL, _VERSIONS_ACT_TOOL, _ECONOMICS_READ_TOOL, _ECONOMICS_ACT_TOOL,
+          _MATERIALS_READ_TOOL, _MATERIALS_ACT_TOOL,
           _GENERIC_CFD_READ_TOOL, _GENERIC_CFD_ACT_TOOL,
           _RECORDS_READ_TOOL, _RECORDS_ACT_TOOL,
           _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,

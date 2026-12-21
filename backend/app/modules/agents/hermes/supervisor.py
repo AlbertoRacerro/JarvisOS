@@ -118,6 +118,7 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_studio_read", "mcp__jarvis__jarvis_studio_act",
                                   "mcp__jarvis__jarvis_versions_read", "mcp__jarvis__jarvis_versions_act",
                                   "mcp__jarvis__jarvis_economics_read", "mcp__jarvis__jarvis_economics_act",
+                                  "mcp__jarvis__jarvis_materials_read", "mcp__jarvis__jarvis_materials_act",
                                   "mcp__jarvis__jarvis_generic_cfd_read", "jarvis_generic_cfd_read",
                                   "mcp__jarvis__jarvis_generic_cfd_act", "jarvis_generic_cfd_act",
                                   "mcp__jarvis__jarvis_records_read", "jarvis_records_read",
@@ -329,6 +330,8 @@ _TOOL_CAPABILITIES = {
     "jarvis_versions_act": "jarvis.versions_act",
     "jarvis_economics_read": "jarvis.economics_read",
     "jarvis_economics_act": "jarvis.economics_act",
+    "jarvis_materials_read": "jarvis.materials_read",
+    "jarvis_materials_act": "jarvis.materials_act",
     "jarvis_generic_cfd_read": "jarvis.generic_cfd_read",
     "mcp__jarvis__jarvis_generic_cfd_read": "jarvis.generic_cfd_read",
     "jarvis_generic_cfd_act": "jarvis.generic_cfd_act",
@@ -1311,6 +1314,14 @@ def dispatch_tool(
                     from app.modules.agents.hermes.economics_tool import dispatch_economics_act_tool
 
                     result, error = dispatch_economics_act_tool(call, scope.workspace_id, error)
+                elif call.capability_id == "jarvis.materials_read":
+                    from app.modules.agents.hermes.materials_tool import dispatch_materials_read_tool
+
+                    result, error = dispatch_materials_read_tool(call, scope.workspace_id, error)
+                elif call.capability_id == "jarvis.materials_act":
+                    from app.modules.agents.hermes.materials_tool import dispatch_materials_act_tool
+
+                    result, error = dispatch_materials_act_tool(call, scope.workspace_id, error)
                 elif call.capability_id == "jarvis.generic_cfd_read":
                     from app.modules.agents.hermes.generic_cfd_tool import dispatch_generic_cfd_read_tool
 

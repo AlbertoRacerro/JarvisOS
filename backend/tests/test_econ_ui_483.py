@@ -451,6 +451,8 @@ def test_surface_grants_and_turn_tools_economics_precedence() -> None:
                 "jarvis.bluecad_draft",
                 "jarvis.freecad_params_read",
                 "jarvis.freecad_params_act",
+                "jarvis.materials_read",
+                "jarvis.materials_act",
                 "jarvis.records_read",
                 "jarvis.records_act",
             }

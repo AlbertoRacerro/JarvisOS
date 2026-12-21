@@ -40,6 +40,7 @@ import DesignOpticsPanel from "./DesignOpticsPanel";
 import DesignDynamicPanel from "./DesignDynamicPanel";
 import DesignMotionPanel from "./DesignMotionPanel";
 import DesignEconomicsPanel from "./DesignEconomicsPanel";
+import DesignMaterialsPanel from "./DesignMaterialsPanel";
 import { listBenchRuns, type BenchRunRow } from "../api/benchRuns";
 import { buildVariantStageSummary, isTubularUnit } from "../components/design/physicsHandoff";
 import DesignSplitter, { clampDesignWidth, type DesignPanelBounds } from "../components/design/DesignSplitter";
@@ -58,7 +59,7 @@ function readWidths(): { left: number; right: number } {
   } catch { return { left: LEFT_BOUNDS.fallback, right: RIGHT_BOUNDS.fallback }; }
 }
 const STAGE_TARGET: Record<Stage, DesignTargetId> = {
-  Plant: "design.stage.plant", Dynamic: "design.stage.dynamic", CAD: "design.stage.cad", "Motion/Mechanics": "design.stage.mechanics",
+  Plant: "design.stage.plant", Dynamic: "design.stage.dynamic", Materials: "design.stage.materials", CAD: "design.stage.cad", "Motion/Mechanics": "design.stage.mechanics",
   CFD: "design.stage.cfd", Optics: "design.stage.optics", "Reduced model": "design.stage.reduced-model", Costi: "design.stage.costs"
 };
 const ATTACH_MODEL: DesignTargetId = "design.node.attach-model";
@@ -407,6 +408,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const plantMode = stage === "Plant" && !selected;
   const opticsMode = stage === "Optics";
   const dynamicMode = stage === "Dynamic";
+  const materialsMode = stage === "Materials";
   const motionMode = stage === "Motion/Mechanics";
   const costsMode = stage === "Costi";
   // The older surfaces read the app workspace, which is this project's first version's data context.
@@ -449,6 +451,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     : !currentVersion ? "Loading the active version and its Design state…"
     : stage === "Plant" ? "Plant shows the Process flowsheet. Select a unit there, then choose CAD, CFD or Reduced model."
     : stage === "Dynamic" ? "Dynamic works with this version's Process drafts. Choose a draft in this stage to inspect its dynamic setup."
+    : stage === "Materials" ? "Materials manages this workspace's engineering material cards, sources, missing data ('manca il dato'), and assistant undo."
     : stage === "Optics" ? "Optics shows available Process-unit optics inputs and runs for this version. Check the panel below for availability."
     : stage === "Motion/Mechanics" ? "Motion/Mechanics evaluates wave-induced motion and quasi-static mooring tension for the floating structure."
     : stage === "Costi" ? "Costi edits this version's CAPEX, OPEX and economic assumptions, runs dry-run TEA previews, and shows cost hotspots and missing items."
@@ -563,6 +566,8 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
       {active ? <DesignDynamicPanel key={active.id} workspaceId={active.data_workspace_id} plantDraftIds={plantDraftIds} requestedDraftId={view.draftId ?? null} openAxial={view.axial ?? false}
         onChooseDraft={(draftId, replace) => showView({ ...view, draftId }, replace)} onOpenPlant={() => showView({ stage: "Plant", componentId: null, node: STAGE_NODE.Plant })} />
         : <p>Loading the active version…</p>}
+    </div> : materialsMode ? <div className="design-project__body design-project__body--plant">
+      {active ? <DesignMaterialsPanel key={active.id} workspaceId={active.data_workspace_id} /> : <p>Loading the active version…</p>}
     </div> : motionMode ? <div className="design-project__body design-project__body--plant">
       {leftPane}
       {active ? <DesignMotionPanel workspaceId={active.data_workspace_id} selectedComponent={selected} /> : <p>Loading the active version…</p>}

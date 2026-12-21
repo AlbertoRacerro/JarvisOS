@@ -59,6 +59,8 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
             "jarvis_versions_act",
             "jarvis_economics_read",
             "jarvis_economics_act",
+            "jarvis_materials_read",
+            "jarvis_materials_act",
             "jarvis_decide",
         ),
     },
