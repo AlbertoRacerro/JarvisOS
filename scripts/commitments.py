@@ -25,6 +25,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 SCHEMA = "commitments.v1"
+V2_ROOT = "991641988a9080ad78fd6c2d0d255c3e03a965dc"
 KINDS = ("task", "rule")
 SURFACES = ("non-ui", "ui")
 STATUSES = ("open", "unverified", "done", "superseded")
@@ -2869,6 +2870,83 @@ def _contradiction_event(
     return ev
 
 
+def _pre_v2_imported_task(control: Path, repo: Path, req: dict[str, Any]) -> bool:
+    """Require unambiguous migrated provenance older than the v2 root."""
+    if not req.get("migration_batch") or not req.get("mapping_digest"):
+        return False
+    ancestor = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", V2_ROOT, "origin/master"],
+        cwd=repo, capture_output=True, check=False,
+    )
+    root = subprocess.run(
+        ["git", "show", "-s", "--format=%cI", V2_ROOT],
+        cwd=repo, capture_output=True, text=True, check=False,
+    )
+    if ancestor.returncode != 0 or root.returncode != 0:
+        return False
+    try:
+        cutoff = _parse_iso_utc(root.stdout.strip())
+        _, directives, _ = _read_ledger_directives(control)
+        origins = req.get("origins") or []
+        return bool(origins) and all(
+            origin in directives and _parse_iso_utc(str(directives[origin].get("ts") or "")) < cutoff
+            for origin in origins
+        )
+    except (ValueError, TypeError, OSError):
+        return False
+
+
+def _validate_pre_v2_history_proof(
+    repo: Path, req: dict[str, Any], rec: dict[str, Any], head: str,
+) -> dict[str, Any]:
+    guard = str(rec.get("guard") or "").strip()
+    _verify_guard_ref(repo, guard, ref=head)
+    evidence_ref = rec.get("execution_evidence") or rec.get("reachability_evidence")
+    if not isinstance(evidence_ref, str) or not evidence_ref.strip():
+        raise ValueError("pre-v2 proof requires execution or reachability evidence")
+    evidence_path = Path(evidence_ref)
+    target = evidence_path if evidence_path.is_absolute() else repo / evidence_path
+    if not target.is_file() or target.suffix.lower() != ".json":
+        raise ValueError("pre-v2 evidence must be a JSON report file")
+    try:
+        report = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("pre-v2 evidence is unreadable") from exc
+    if not isinstance(report, dict) or report.get("head") != head:
+        raise ValueError("pre-v2 evidence does not name the exact current head")
+    if report.get("exit_code") != 0 or isinstance(report.get("exit_code"), bool):
+        raise ValueError("pre-v2 evidence lacks a successful execution exit code")
+    if not _is_nonempty_str(report.get("command")):
+        raise ValueError("pre-v2 evidence lacks the recorded execution command")
+    ok, reason = _evaluate_json_evidence(report)
+    if not ok:
+        raise ValueError(reason)
+    proof: dict[str, Any] = {
+        "guard": guard, "exact_head": head, "restart_commit": head,
+        "note": "consegnato prima della v2", "evidence": evidence_ref.strip(),
+    }
+    test_ref = rec.get("test") or rec.get("test_ref")
+    if isinstance(test_ref, str) and test_ref.strip() and not any(rec.get(k) for k in ("implementation", "route", "ai_tool")):
+        _verify_named_test_ref(repo, test_ref, ref=head)
+        if report.get("test") != test_ref.strip() or test_ref.strip() not in report["command"]:
+            raise ValueError("execution report does not name the selected test")
+        proof.update({"test": test_ref.strip(), "basis": "passing_test"})
+    else:
+        implementation = rec.get("implementation")
+        route = rec.get("route")
+        ai_tool = rec.get("ai_tool")
+        if not all(isinstance(v, str) and v.strip() for v in (implementation, route, ai_tool)):
+            raise ValueError("reachability proof requires implementation, route and ai_tool")
+        code = _read_repo_text(repo, implementation, ref=head)
+        if code is None or route not in code or ai_tool not in code:
+            raise ValueError("implementation does not establish route and AI tool wiring")
+        if report.get("route") != route or report.get("ai_tool") != ai_tool:
+            raise ValueError("reachability report does not name route and AI tool")
+        proof.update({"implementation": implementation, "route": route, "ai_tool": ai_tool,
+                      "basis": "reachable_implementation"})
+    return proof
+
+
 def verify_history(
     control: Path,
     repo: Path | None = None,
@@ -2886,6 +2964,7 @@ def verify_history(
     )
     if ref_proc.returncode != 0:
         raise ValueError(f"origin/master ref is required in repository {repo_root}")
+    exact_head = ref_proc.stdout.strip()
 
     if events_path(control).is_file():
         state, warnings = load_state(control)
@@ -2954,18 +3033,23 @@ def verify_history(
                 raw_pr = prec.get("pr")
                 if raw_pr is not None and (isinstance(raw_pr, bool) or not isinstance(raw_pr, int)):
                     raise ValueError("pr must be a positive integer")
-                proof_obj = _validate_done_proof(
-                    repo_root,
-                    req,
-                    pr=raw_pr,
-                    test_ref=prec.get("test") if "test" in prec else prec.get("test_ref"),
-                    guard=str(prec.get("guard") or ""),
-                    ui_evidence=prec.get("ui_evidence"),
-                    ai_evidence=prec.get("ai_evidence"),
-                    ui=bool(prec.get("ui")),
-                    gh=gh,
-                    ref="origin/master",
-                )
+                if raw_pr is None and _pre_v2_imported_task(control, repo_root, req):
+                    proof_obj = _validate_pre_v2_history_proof(
+                        repo_root, req, prec, exact_head,
+                    )
+                else:
+                    proof_obj = _validate_done_proof(
+                        repo_root,
+                        req,
+                        pr=raw_pr,
+                        test_ref=prec.get("test") if "test" in prec else prec.get("test_ref"),
+                        guard=str(prec.get("guard") or ""),
+                        ui_evidence=prec.get("ui_evidence"),
+                        ai_evidence=prec.get("ai_evidence"),
+                        ui=bool(prec.get("ui")),
+                        gh=gh,
+                        ref="origin/master",
+                    )
                 pending_done.append({"schema": SCHEMA, "op": "done", "id": req_id, "proof": proof_obj, "ts": ts})
                 verified_ids.add(req_id)
                 continue
@@ -3054,6 +3138,12 @@ def verify_history(
                     ts=ts,
                 ))
 
+    current_head = subprocess.run(
+        ["git", "rev-parse", "--verify", "origin/master"],
+        cwd=repo_root, capture_output=True, text=True, check=False,
+    )
+    if current_head.returncode != 0 or current_head.stdout.strip() != exact_head:
+        raise ValueError("origin/master changed during historical verification")
     events_written = 0
     if apply and events_path(control).is_file() and (pending_done or pending_contradictions):
         def _op(live_state: dict[str, Any]) -> list[dict[str, Any]]:

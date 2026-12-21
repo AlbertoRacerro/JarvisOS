@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -711,6 +711,94 @@ def test_ac4_verify_history_against_origin_master_gates_and_contradictions(mig_e
     r_cli = _run_cli(control, repo, "verify-history", "--repo", str(repo))
     assert r_cli.returncode == 0, r_cli.stderr
     _assert_no_raw_ids_or_paths(r_cli.stdout)
+
+
+@pytest.mark.parametrize("basis", ["test", "reachability"])
+def test_pre_v2_imported_history_proof_requires_current_head_execution(
+    mig_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, basis: str,
+) -> None:
+    env, control, repo = mig_env["env"], mig_env["control"], mig_env["repo"]
+    monkeypatch.setattr(commitments, "V2_ROOT", mig_env["base"])
+    cutoff = datetime.fromisoformat(_git(repo, "show", "-s", "--format=%cI", mig_env["base"]))
+    env.now = cutoff - timedelta(days=1)
+    directive = devctx.record_directive(env, "1. Deliver alpha endpoint.", source="test", supersedes=None)
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(json.dumps([{"directive_id": directive["id"], "points": [
+        {"point": "1", "link": "new", "kind": "task", "text": "Deliver alpha endpoint", "lane": "backend"},
+    ]}]), encoding="utf-8")
+    commitments.migrate_history(control, mapping)
+    state, _ = commitments.load_state(control)
+    req_id = next(iter(state["requirements"]))
+    head = _git(repo, "rev-parse", "origin/master")
+    evidence = tmp_path / "execution.json"
+    proof = {"req_id": req_id, "guard": "backend/tests/test_synth_mig.py::test_beta_guard"}
+    report: dict = {"head": head, "passed": True, "errors": [], "exit_code": 0}
+    if basis == "test":
+        proof["test"] = "backend/tests/test_synth_mig.py::test_alpha_endpoint"
+        report["test"] = proof["test"]
+        report["command"] = "pytest " + proof["test"]
+    else:
+        _commit(repo, {"backend/app/alpha.py": "ROUTE = '/alpha'\nAI_TOOL = 'synth_tool'\n"}, "wire alpha")
+        _git(repo, "push", "-q", "origin", "master")
+        _git(repo, "fetch", "-q", "origin")
+        head = _git(repo, "rev-parse", "origin/master")
+        report["head"] = head
+        proof.update({"implementation": "backend/app/alpha.py", "route": "/alpha", "ai_tool": "synth_tool"})
+        report.update({"route": "/alpha", "ai_tool": "synth_tool"})
+        report["command"] = "run synthetic reachability check"
+    proof["execution_evidence" if basis == "test" else "reachability_evidence"] = str(evidence)
+
+    result, _ = commitments.verify_history(control, repo, proofs=[{k: v for k, v in proof.items()
+                                                              if not k.endswith("_evidence")}])
+    assert result["verified_count"] == 0
+
+    for bad_report in ({**report, "head": mig_env["base"] + "bad"},
+                       {**report, "passed": False},
+                       {k: v for k, v in report.items() if k != "passed"}):
+        evidence.write_text(json.dumps(bad_report), encoding="utf-8")
+        result, _ = commitments.verify_history(control, repo, proofs=[proof])
+        assert result["verified_count"] == 0
+    evidence.write_text(json.dumps(report), encoding="utf-8")
+    result, _ = commitments.verify_history(control, repo, proofs=[proof], apply=True)
+    assert result["verified_count"] == 1
+    state, _ = commitments.load_state(control)
+    stored = state["requirements"][req_id]["proof"]
+    assert stored["guard"] == proof["guard"]
+    assert stored["exact_head"] == head == stored["restart_commit"]
+    assert stored["note"] == "consegnato prima della v2"
+
+
+def test_pre_v2_exception_rejects_ambiguous_or_post_v2_origin(mig_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env, control, repo = mig_env["env"], mig_env["control"], mig_env["repo"]
+    monkeypatch.setattr(commitments, "V2_ROOT", mig_env["base"])
+    cutoff = datetime.fromisoformat(_git(repo, "show", "-s", "--format=%cI", mig_env["base"]))
+    env.now = cutoff + timedelta(days=1)
+    directive = devctx.record_directive(env, "1. Deliver alpha endpoint.", source="test", supersedes=None)
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(json.dumps([{"directive_id": directive["id"], "points": [
+        {"point": "1", "link": "new", "kind": "task", "text": "Deliver alpha endpoint", "lane": "backend"},
+    ]}]), encoding="utf-8")
+    commitments.migrate_history(control, mapping)
+    state, _ = commitments.load_state(control)
+    req = next(iter(state["requirements"].values()))
+    assert not commitments._pre_v2_imported_task(control, repo, req)
+    report_path = tmp_path / "execution.json"
+    test_ref = "backend/tests/test_synth_mig.py::test_alpha_endpoint"
+    report_path.write_text(json.dumps({
+        "head": _git(repo, "rev-parse", "origin/master"), "passed": True,
+        "exit_code": 0, "command": "pytest " + test_ref, "test": test_ref,
+    }), encoding="utf-8")
+    result, _ = commitments.verify_history(control, repo, proofs=[{
+        "req_id": req["id"], "test": test_ref,
+        "guard": "backend/tests/test_synth_mig.py::test_beta_guard",
+        "execution_evidence": str(report_path),
+    }])
+    assert result["verified_count"] == 0
+    req["origins"] = ["missing-origin"]
+    assert not commitments._pre_v2_imported_task(control, repo, req)
+    req["origins"] = [directive["id"]]
+    req.pop("migration_batch")
+    assert not commitments._pre_v2_imported_task(control, repo, req)
 
 
 def test_ac5_cross_directive_chains_review_intake_move_and_post_intake(mig_env, tmp_path: Path) -> None:
