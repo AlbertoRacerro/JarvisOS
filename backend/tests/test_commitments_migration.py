@@ -729,6 +729,9 @@ def test_pre_v2_imported_history_proof_requires_current_head_execution(
     commitments.migrate_history(control, mapping)
     state, _ = commitments.load_state(control)
     req_id = next(iter(state["requirements"]))
+    _commit(repo, {"backend/app/history_marker.py": "READY = True\n"}, "post root head")
+    _git(repo, "push", "-q", "origin", "master")
+    _git(repo, "fetch", "-q", "origin")
     head = _git(repo, "rev-parse", "origin/master")
     evidence = tmp_path / "execution.json"
     proof = {"req_id": req_id, "guard": "backend/tests/test_synth_mig.py::test_beta_guard"}
@@ -737,14 +740,23 @@ def test_pre_v2_imported_history_proof_requires_current_head_execution(
         proof["test"] = "backend/tests/test_synth_mig.py::test_alpha_endpoint"
         report["test"] = proof["test"]
         report["command"] = "pytest " + proof["test"]
+        report["tests"] = [{"nodeid": proof["test"], "outcome": "passed"}]
     else:
-        _commit(repo, {"backend/app/alpha.py": "ROUTE = '/alpha'\nAI_TOOL = 'synth_tool'\n"}, "wire alpha")
+        _commit(repo, {
+            "backend/app/alpha_routes.py": "@router.get('/alpha')\ndef alpha():\n    return run_alpha()\n",
+            "backend/app/alpha_tools.py": "register_ai_tool('synth_tool', run_alpha)\n",
+        }, "wire alpha")
         _git(repo, "push", "-q", "origin", "master")
         _git(repo, "fetch", "-q", "origin")
         head = _git(repo, "rev-parse", "origin/master")
         report["head"] = head
-        proof.update({"implementation": "backend/app/alpha.py", "route": "/alpha", "ai_tool": "synth_tool"})
+        proof.update({"implementation": ["backend/app/alpha_routes.py", "backend/app/alpha_tools.py"],
+                      "route": "/alpha", "ai_tool": "synth_tool"})
         report.update({"route": "/alpha", "ai_tool": "synth_tool"})
+        report["checks"] = [
+            {"route": "/alpha", "status": "passed"},
+            {"ai_tool": "synth_tool", "status": "passed"},
+        ]
         report["command"] = "run synthetic reachability check"
     proof["execution_evidence" if basis == "test" else "reachability_evidence"] = str(evidence)
 
@@ -758,13 +770,46 @@ def test_pre_v2_imported_history_proof_requires_current_head_execution(
         evidence.write_text(json.dumps(bad_report), encoding="utf-8")
         result, _ = commitments.verify_history(control, repo, proofs=[proof])
         assert result["verified_count"] == 0
+    if basis == "test":
+        for tests in ([], [{"nodeid": proof["test"], "outcome": "skipped"}],
+                      [{"nodeid": "other::test", "outcome": "passed"}]):
+            evidence.write_text(json.dumps({**report, "tests": tests}), encoding="utf-8")
+            result, _ = commitments.verify_history(control, repo, proofs=[proof])
+            assert result["verified_count"] == 0
+    else:
+        for checks in ([], [{"route": "/alpha", "status": "passed"}],
+                       [{"route": "/alpha", "status": "passed"},
+                        {"ai_tool": "synth_tool", "status": "skipped"}]):
+            evidence.write_text(json.dumps({**report, "checks": checks}), encoding="utf-8")
+            result, _ = commitments.verify_history(control, repo, proofs=[proof])
+            assert result["verified_count"] == 0
+        _commit(repo, {
+            "backend/app/alpha_routes.py": "# @router.get('/alpha')\nROUTE = '/alpha'\n",
+            "backend/app/alpha_tools.py": "# register_ai_tool('synth_tool', run_alpha)\nAI_TOOL = 'synth_tool'\n",
+        }, "remove alpha wiring")
+        _git(repo, "push", "-q", "origin", "master")
+        _git(repo, "fetch", "-q", "origin")
+        unwired_head = _git(repo, "rev-parse", "origin/master")
+        evidence.write_text(json.dumps({**report, "head": unwired_head}), encoding="utf-8")
+        result, _ = commitments.verify_history(control, repo, proofs=[proof])
+        assert result["verified_count"] == 0
+        _commit(repo, {
+            "backend/app/alpha_routes.py": "@router.get('/alpha')\ndef alpha():\n    return run_alpha()\n",
+            "backend/app/alpha_tools.py": "register_ai_tool('synth_tool', run_alpha)\n",
+        }, "restore alpha wiring")
+        _git(repo, "push", "-q", "origin", "master")
+        _git(repo, "fetch", "-q", "origin")
+        head = _git(repo, "rev-parse", "origin/master")
+        report["head"] = head
     evidence.write_text(json.dumps(report), encoding="utf-8")
     result, _ = commitments.verify_history(control, repo, proofs=[proof], apply=True)
     assert result["verified_count"] == 1
     state, _ = commitments.load_state(control)
     stored = state["requirements"][req_id]["proof"]
     assert stored["guard"] == proof["guard"]
-    assert stored["exact_head"] == head == stored["restart_commit"]
+    assert stored["exact_head"] == head
+    assert stored["restart_commit"] == mig_env["base"]
+    assert stored["exact_head"] != stored["restart_commit"]
     assert stored["note"] == "consegnato prima della v2"
 
 

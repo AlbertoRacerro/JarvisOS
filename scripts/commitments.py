@@ -2896,6 +2896,41 @@ def _pre_v2_imported_task(control: Path, repo: Path, req: dict[str, Any]) -> boo
         return False
 
 
+def _historical_wiring(repo: Path, paths: list[str], head: str, route: str, ai_tool: str) -> bool:
+    """Find executable route declarations and tool registration at the verified head."""
+    found_route = found_tool = False
+    for path in paths:
+        code = _read_repo_text(repo, path, ref=head)
+        if code is None or Path(path).suffix != ".py":
+            return False
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            return False
+        for definition in ast.walk(tree):
+            if not isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in definition.decorator_list:
+                if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                    continue
+                if (node.func.attr in {"get", "post", "put", "patch", "delete", "api_route"}
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id in {"router", "app"}
+                    and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == route):
+                    found_route = True
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if (node.func.attr in {"register", "register_tool", "register_ai_tool", "add_tool"}
+                and any(isinstance(arg, ast.Constant) and arg.value == ai_tool for arg in node.args)):
+                found_tool = True
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in {"register_tool", "register_ai_tool", "add_tool"}
+                and any(isinstance(arg, ast.Constant) and arg.value == ai_tool for arg in node.args)):
+                found_tool = True
+    return found_route and found_tool
+
+
 def _validate_pre_v2_history_proof(
     repo: Path, req: dict[str, Any], rec: dict[str, Any], head: str,
 ) -> dict[str, Any]:
@@ -2916,13 +2951,15 @@ def _validate_pre_v2_history_proof(
         raise ValueError("pre-v2 evidence does not name the exact current head")
     if report.get("exit_code") != 0 or isinstance(report.get("exit_code"), bool):
         raise ValueError("pre-v2 evidence lacks a successful execution exit code")
+    if report.get("passed") is not True:
+        raise ValueError("pre-v2 evidence lacks an explicit passing result")
     if not _is_nonempty_str(report.get("command")):
         raise ValueError("pre-v2 evidence lacks the recorded execution command")
     ok, reason = _evaluate_json_evidence(report)
     if not ok:
         raise ValueError(reason)
     proof: dict[str, Any] = {
-        "guard": guard, "exact_head": head, "restart_commit": head,
+        "guard": guard, "exact_head": head, "restart_commit": V2_ROOT,
         "note": "consegnato prima della v2", "evidence": evidence_ref.strip(),
     }
     test_ref = rec.get("test") or rec.get("test_ref")
@@ -2930,18 +2967,39 @@ def _validate_pre_v2_history_proof(
         _verify_named_test_ref(repo, test_ref, ref=head)
         if report.get("test") != test_ref.strip() or test_ref.strip() not in report["command"]:
             raise ValueError("execution report does not name the selected test")
+        tests = report.get("tests")
+        if not isinstance(tests, list) or not any(
+            isinstance(item, dict) and item.get("nodeid") == test_ref.strip()
+            and item.get("outcome") == "passed" for item in tests
+        ) or any(
+            not isinstance(item, dict) or item.get("outcome") != "passed" for item in tests
+        ):
+            raise ValueError("execution report must identify the named test as passed without skips")
         proof.update({"test": test_ref.strip(), "basis": "passing_test"})
     else:
         implementation = rec.get("implementation")
         route = rec.get("route")
         ai_tool = rec.get("ai_tool")
-        if not all(isinstance(v, str) and v.strip() for v in (implementation, route, ai_tool)):
+        if not all(isinstance(v, str) and v.strip() for v in (route, ai_tool)):
             raise ValueError("reachability proof requires implementation, route and ai_tool")
-        code = _read_repo_text(repo, implementation, ref=head)
-        if code is None or route not in code or ai_tool not in code:
+        paths = [implementation] if isinstance(implementation, str) else implementation
+        if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p.strip() for p in paths):
+            raise ValueError("reachability proof requires implementation file paths")
+        if not _historical_wiring(repo, paths, head, route, ai_tool):
             raise ValueError("implementation does not establish route and AI tool wiring")
         if report.get("route") != route or report.get("ai_tool") != ai_tool:
             raise ValueError("reachability report does not name route and AI tool")
+        checks = report.get("checks")
+        if not isinstance(checks, list) or any(
+            not isinstance(item, dict) or item.get("status") in ("skip", "skipped", "fail", "failed")
+            or item.get("pass") is False for item in checks
+        ) or not all(
+            any(isinstance(item, dict) and item.get(key) == value
+                and (item.get("pass") is True or item.get("status") in ("pass", "passed"))
+                for item in checks)
+            for key, value in (("route", route), ("ai_tool", ai_tool))
+        ):
+            raise ValueError("reachability report must pass separate route and AI tool checks")
         proof.update({"implementation": implementation, "route": route, "ai_tool": ai_tool,
                       "basis": "reachable_implementation"})
     return proof
