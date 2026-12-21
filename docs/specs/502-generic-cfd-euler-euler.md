@@ -80,7 +80,8 @@ Nothing is deleted. Existing single-phase `simpleFoam` and `buoyantBoussinesqSim
     - `averaging_start_s` (real `>= 0` and `< end_time_s`, default `5.0`, `s`, start of the deterministic written-field averaging window),
     - `n_outer_correctors` (int in `[1, 10]`, default `3`),
     - `n_correctors` (int in `[1, 5]`, default `1`),
-    - `n_alpha_subcycles` (int in `[1, 8]`, default `2`).
+    - `n_alpha_subcycles` (int in `[1, 8]`, default `2`),
+    - `face_momentum` (enum `{"yes", "no"}`, default `"yes"`; `PIMPLE/faceMomentum` in `system/fvSolution`). The face-based momentum formulation keeps the relative-velocity Courant number bounded at the resolved free surface; with `"no"` (the v2412 bubbleColumn tutorial value) the Deen column showed relative-velocity Courant spikes above 10 and a solver abort after about 2.2 s.
   - **Run limits & resources:** reuses `wall_seconds`, `memory_mb`, `disk_mb`, `processors` from Spec 491.
 - **Deferred native settings (explicitly refused for both user and AI with reasons):**
   - Population balance and polydisperse bubble-size models (`populationBalance`, `IATE`, `velocityGroup`, `coalescence`, `breakup`): reserved for the dedicated Population Balances block (42df step 4b).

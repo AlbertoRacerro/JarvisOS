@@ -302,6 +302,7 @@ SETTING_FIELDS.update({
     "averaging_start_s": _euler_field("transient_numerics", "system/controlDict", 5.0, "s", "real", ">= 0 and < end_time_s", _ge(0), minimum=0),
     "n_outer_correctors": _euler_field("transient_numerics", "system/fvSolution", 3, "iterations", "int", "1 to 10", _closed(1, 10), minimum=1, maximum=10),
     "n_correctors": _euler_field("transient_numerics", "system/fvSolution", 1, "iterations", "int", "1 to 5", _closed(1, 5), minimum=1, maximum=5),
+    "face_momentum": _euler_field("transient_numerics", "system/fvSolution", "yes", "switch", "enum", "yes or no", lambda v: v in ("yes", "no"), choices=("yes", "no")),
     "n_alpha_subcycles": _euler_field("transient_numerics", "system/fvSolution", 2, "iterations", "int", "1 to 8", _closed(1, 8), minimum=1, maximum=8),
 })
 EULER_FIELD_NAMES = frozenset(name for name, field in SETTING_FIELDS.items() if field.section in {

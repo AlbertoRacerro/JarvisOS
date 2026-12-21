@@ -212,7 +212,7 @@ def _fv_solution(v: Mapping[str, Any]) -> str:
  "e.*" {{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-7; relTol 0; minIter 1; }}
  "(k|epsilon|Theta).*" {{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-7; relTol 0; minIter 1; }}
 }}
-PIMPLE {{ nOuterCorrectors {v["n_outer_correctors"]}; nCorrectors {v["n_correctors"]}; nNonOrthogonalCorrectors 0; }}
+PIMPLE {{ faceMomentum {v["face_momentum"]}; nOuterCorrectors {v["n_outer_correctors"]}; nCorrectors {v["n_correctors"]}; nNonOrthogonalCorrectors 0; }}
 relaxationFactors {{ equations {{ ".*" 1; }} }}
 '''
 
