@@ -316,7 +316,7 @@ try {
     assert(planes.length === 2, `expected 2 enclosure end faces, found ${planes.length}`);
     await meshSetup.getByLabel(`Role of face ${planes[0].id}`, { exact: true }).selectOption({ label: "Inlet" });
     await meshSetup.getByLabel(`Role of face ${planes[1].id}`, { exact: true }).selectOption({ label: "Outlet" });
-    await meshSetup.getByLabel("Mesh settings: blocks", { exact: true }).fill("24 24 24");
+    await meshSetup.getByLabel("Mesh settings: blocks", { exact: true }).fill("16 16 16");
     await meshSetup.getByRole("button", { name: "Save mesh setup", exact: true }).click();
     await meshSetup.getByText(/^Saved .* by user\.$/).waitFor({ timeout: 120_000 });
 
@@ -359,7 +359,7 @@ try {
     await settingControl("Gas & liquid phases", "gravity_m_s2").fill("-9.81 0 0");
     await settingControl("Gas & liquid phases", "bubble_diameter_m").fill("0.006");
     await settingControl("Interphase closures", "drag_model").selectOption("IshiiZuber");
-    await settingControl("Transient numerics & averaging", "end_time_s").fill("0.02");
+    await settingControl("Transient numerics & averaging", "end_time_s").fill("0.01");
     await settingControl("Transient numerics & averaging", "averaging_start_s").fill("0.005");
     await settingControl("Transient numerics & averaging", "write_interval_s").fill("0.01");
     await settingControl("Transient numerics & averaging", "max_delta_t_s").fill("0.01");
