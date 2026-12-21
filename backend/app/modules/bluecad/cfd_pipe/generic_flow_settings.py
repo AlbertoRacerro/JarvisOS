@@ -305,9 +305,16 @@ SETTING_FIELDS.update({
     "face_momentum": _euler_field("transient_numerics", "system/fvSolution", "yes", "switch", "enum", "yes or no", lambda v: v in ("yes", "no"), choices=("yes", "no")),
     "n_alpha_subcycles": _euler_field("transient_numerics", "system/fvSolution", 2, "iterations", "int", "1 to 8", _closed(1, 8), minimum=1, maximum=8),
 })
+SETTING_FIELDS["log_mb"] = _euler_field(
+    "limits", "run_limits", int(LIMIT_FIELDS["output_bytes"].default) // MIB, "MiB", "int",
+    f"{int(LIMIT_FIELDS['output_bytes'].minimum) // MIB} to {int(LIMIT_FIELDS['output_bytes'].maximum) // MIB}",
+    _closed(int(LIMIT_FIELDS["output_bytes"].minimum) // MIB, int(LIMIT_FIELDS["output_bytes"].maximum) // MIB),
+    minimum=int(LIMIT_FIELDS["output_bytes"].minimum) // MIB,
+    maximum=int(LIMIT_FIELDS["output_bytes"].maximum) // MIB,
+)
 EULER_FIELD_NAMES = frozenset(name for name, field in SETTING_FIELDS.items() if field.section in {
     "phases", "interphase", "two_phase_bc", "transient_numerics",
-})
+}) | {"log_mb"}
 _EULER_SHARED = frozenset({"solver_mode", "gravity_m_s2", "outlet_pressure_pa",
                            "wall_seconds", "memory_mb", "disk_mb", "processors"})
 
@@ -587,6 +594,6 @@ def generic_flow_run_limits(
         wall_seconds=effective_wall,
         memory_bytes=int(admission.values["memory_mb"]) * MIB,
         disk_bytes=int(admission.values["disk_mb"]) * MIB,
-        output_bytes=int(LIMIT_FIELDS["output_bytes"].default),
+        output_bytes=int(admission.values.get("log_mb", int(LIMIT_FIELDS["output_bytes"].default) // MIB)) * MIB,
         disk_path=case_dir,
     )

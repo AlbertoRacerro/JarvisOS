@@ -26,6 +26,7 @@ from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
     DEFERRED_SETTINGS,
     GenericFlowSettingError,
     admit_generic_flow_settings,
+    generic_flow_run_limits,
 )
 from app.modules.bluecad.cfd_pipe.mesh_reading import face_geometry, read_polymesh
 from app.modules.bluecad.registry import ToolRunResult
@@ -41,6 +42,20 @@ from tests.test_491_generic_flow_execution import (
 def _admit(**updates: object):
     values = {"solver_mode": "twoPhaseEulerFoam", **updates}
     return admit_generic_flow_settings(values, {key: "user" for key in values})
+
+
+def test_log_mb_run_limit_is_euler_only_and_editable(tmp_path: Path) -> None:
+    mib = 1024 * 1024
+    assert generic_flow_run_limits(_admit(), tmp_path).output_bytes == 8 * mib
+    assert _admit().values["log_mb"] == 8
+    assert generic_flow_run_limits(_admit(log_mb=64), tmp_path).output_bytes == 64 * mib
+    assert _admit(log_mb=64).sources["log_mb"] == "user"
+    for bad in (0, 300):
+        with pytest.raises(GenericFlowSettingError):
+            _admit(log_mb=bad)
+    simple = admit_generic_flow_settings({"solver_mode": "simpleFoam"}, {"solver_mode": "user"})
+    assert "log_mb" not in simple.values
+    assert generic_flow_run_limits(simple, tmp_path).output_bytes == 8 * mib
 
 
 def test_euler_settings_and_deferred_refusal() -> None:

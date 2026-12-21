@@ -135,10 +135,10 @@ export function appliesWhenMet(field: GenericCfdFieldSchema, effective: Record<s
 export function visibleForSolver(name: string, field: GenericCfdFieldSchema, solverMode: unknown): boolean {
   const eulerSections = new Set(["phases", "interphase", "two_phase_bc", "transient_numerics"]);
   if (solverMode === "twoPhaseEulerFoam") {
-    return eulerSections.has(field.section) || ["solver_mode", "gravity_m_s2", "outlet_pressure_pa",
+    return eulerSections.has(field.section) || ["log_mb", "solver_mode", "gravity_m_s2", "outlet_pressure_pa",
       "wall_seconds", "memory_mb", "disk_mb", "processors"].includes(name);
   }
-  return !eulerSections.has(field.section);
+  return !eulerSections.has(field.section) && name !== "log_mb";
 }
 
 /** Update a single field in the draft, preserving "default" semantics when cleared or reverted. */

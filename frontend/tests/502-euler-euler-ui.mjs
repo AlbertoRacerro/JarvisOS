@@ -27,6 +27,10 @@ const old = { section: "inlet", dictionary: "0/U", default: 0.2, kind: "real" };
 assert(visibleForSolver("lift_model", euler, "twoPhaseEulerFoam"));
 assert(!visibleForSolver("inlet_velocity_m_s", old, "twoPhaseEulerFoam"));
 assert(visibleForSolver("inlet_velocity_m_s", old, "simpleFoam"));
+const logMb = { section: "limits", dictionary: "run_limits", default: 8, kind: "int", applies_when: { solver_mode: "twoPhaseEulerFoam" } };
+assert(visibleForSolver("log_mb", logMb, "twoPhaseEulerFoam"));
+assert(!visibleForSolver("log_mb", logMb, "simpleFoam"));
+assert(!visibleForSolver("log_mb", logMb, "buoyantBoussinesqSimpleFoam"));
 assert(appliesWhenMet(euler, { solver_mode: "twoPhaseEulerFoam" }));
 const schema = { settings: { solver_mode: { default: "simpleFoam", kind: "enum" },
   outlet_pressure_pa: { default: 0, kind: "real" } } };
