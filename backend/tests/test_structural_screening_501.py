@@ -807,6 +807,22 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
                 ],
             },
         )
+        # 11. Malformed screening_case metadata fails closed instead of crashing
+        _seed_persisted_fem_run(
+            conn,
+            ws.id,
+            "run-meta-not-object",
+            **geom,
+            screening_case="x",  # type: ignore[arg-type]
+            fem_summary={
+                "schema_version": "bluecad_result_summary_v0_1",
+                "verdict": "pass",
+                "analysis_type": "static",
+                "sampled_locations": [
+                    {"location": "inner_top", "stress_measure": "von_mises", "value_mpa": est_inner_top_mpa}
+                ],
+            },
+        )
         # 10. Support metadata contradicts the actual boundary conditions
         _seed_persisted_fem_run(
             conn,
@@ -854,7 +870,7 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
 
         for bad_run_id in (
             "run-global-only", "run-bad-geom", "run-other-ws", "nonexistent-run",
-            "run-meta-lies-load", "run-meta-lies-support",
+            "run-meta-lies-load", "run-meta-lies-support", "run-meta-not-object",
         ):
             res_bad = client.post(
                 f"/workspaces/{ws.id}/bluecad/structural-screening",

@@ -1709,7 +1709,10 @@ def _evaluate_fem_x10_check(
             inferred_support = "cantilever"
         if inferred_support != payload.support_condition:
             return _not_eval("FEM boundary conditions do not match screening support_condition.")
-        for declared in ((analysis_spec.get("screening_case") or {}).get("support_condition"), input_payload.get("support_condition")):
+        screening_case = analysis_spec.get("screening_case")
+        if screening_case is not None and not isinstance(screening_case, dict):
+            return _not_eval("FEM screening_case metadata must be a JSON object.")
+        for declared in ((screening_case or {}).get("support_condition"), input_payload.get("support_condition")):
             if declared is not None and declared != inferred_support:
                 return _not_eval("FEM support metadata conflicts with actual boundary conditions.")
         checks["support_matched"] = True
