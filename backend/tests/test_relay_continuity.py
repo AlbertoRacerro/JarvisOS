@@ -4435,19 +4435,28 @@ def test_concurrent_starts_never_exceed_the_job_limit(tmp_path: Path, monkeypatc
     job_env(tmp_path, monkeypatch)
     results: list[str] = []
 
-    def one(index: int) -> None:
+    def one(index: int, **resources: Any) -> None:
         try:
-            jobs.start(["true", str(index)], label="race", authority="spec 218", cwd=tmp_path, wall_hours=1,
-                       spawn=lambda c: time.sleep(0.05), wait=0)
+            jobs.start(["true", str(index)], label="race", authority="spec 218", cwd=tmp_path,
+                       wall_hours=1, spawn=lambda c: time.sleep(0.05), wait=0, **resources)
             results.append("ok")
         except ValueError:
             results.append("refused")
-    threads = [threading.Thread(target=one, args=(i,)) for i in range(3 * jobs.MAX_RUNNING)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert results.count("ok") == jobs.MAX_RUNNING  # unlaunched `starting` records hold their slots
+
+    def race(**resources: Any) -> int:
+        results.clear()
+        threads = [threading.Thread(target=one, args=(i,), kwargs=resources) for i in range(3 * jobs.MAX_RUNNING)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return results.count("ok")
+    # CPU-only one-core jobs: the job count is the binding limit; unlaunched `starting` records hold their slots.
+    assert race(job_type="compute", cores=1, gpus=0) == jobs.MAX_RUNNING
+    for path in jobs.jobs_dir().glob("*.json"):
+        path.unlink()
+    # An unqualified legacy start reserves the whole host, so exactly one wins the race.
+    assert race() == 1
 
 
 @pytest.mark.skipif(not Path("/proc/self/task").exists(), reason="Linux process table")
