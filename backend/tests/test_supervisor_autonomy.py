@@ -148,6 +148,101 @@ def test_a_pause_survives_a_restart(tmp_path: Path) -> None:
     assert len(env.relay.launches) == 2 and sum(env.clock.slept) < 16 * 60
 
 
+def test_a_pause_that_names_no_job_survives_a_restart(tmp_path: Path) -> None:
+    env, mission = cycle(tmp_path, says("RELAY_STATUS continue\n`NOTHING-ELSE: everything needs the maintainer`"), DONE)
+    sleep = env.clock.sleep
+
+    def stop_once(seconds: float) -> None:
+        sleep(seconds)
+        env.store.stop_path.write_text("stop")
+    env.host.sleep = stop_once
+    result, sup = run_mission(env, mission)
+    assert result == "stopped" and env.store.load()["wait"]["pause_reason"] == "everything needs the maintainer"
+    env.store.stop_path.unlink()
+    env.host.sleep = sleep
+    assert run_mission(env, mission, sup.state["head_session"])[0] == "idle" and len(env.relay.launches) == 2
+
+
+def test_an_empty_wait_without_a_pause_is_still_corrupt() -> None:
+    state = rc.default_state()
+    state["wait"] = {"jobs": [], "ci": [], "started_at": rc.iso(T0)}
+    assert rc.validate_state(state) == "bad wait record"
+    state["wait"]["pause_seconds"] = 900
+    assert rc.validate_state(state) is None
+
+
+def test_busy_turns_that_only_repeat_the_wait_settle_the_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rc.Supervisor, "_found_nothing", lambda self, report: None)  # every turn looks productive
+    env, mission = cycle(tmp_path, *[says(WAIT)] * (rc.MAX_TASK_CHECKPOINTS + 5))
+    result, sup = run_mission(env, mission)
+    assert result == "idle" and len(env.relay.launches) == rc.MAX_TASK_CHECKPOINTS
+    assert sup.state["mission"]["done"][0]["outcome"] == "cycle_settled" and sup.state["wait"] is None
+
+
+def test_a_wait_saved_by_the_older_supervisor_continues_with_the_directives_it_missed(tmp_path: Path) -> None:
+    env, mission = cycle(tmp_path, says(PAUSE), DONE)
+    sleep = env.clock.sleep
+
+    def stop_once(seconds: float) -> None:
+        sleep(seconds)
+        env.store.stop_path.write_text("stop")
+    env.host.sleep = stop_once
+    _, sup = run_mission(env, mission)
+    env.store.stop_path.unlink()
+    env.host.sleep = sleep
+    old = env.store.load()
+    for key in ("pause_seconds", "pause_reason"):
+        old["wait"].pop(key)
+    old.pop("directives_seen_at")
+    env.store.save(old, env.clock.now())
+    text = tmp_path / "directive.md"
+    text.write_text("Work in parallel.")
+    env.entries.append({"id": "L20261221221646-8e3b", "kind": "directive", "ts": rc.iso(env.clock.now()),
+                        "directive": {"path": str(text), "sha256": hashlib.sha256(text.read_bytes()).hexdigest()}})
+    slept = sum(env.clock.slept)
+    assert run_mission(env, mission, sup.state["head_session"])[0] == "idle"
+    assert sum(env.clock.slept) == slept and "Work in parallel." in env.relay.launches[1]["task"]
+
+
+def test_checks_that_turn_green_on_the_same_head_end_the_pause(tmp_path: Path) -> None:
+    text = f"RELAY_STATUS continue\nCI-WAIT: 42@{SHA}\nNOTHING-ELSE: the checks run again"
+    env, mission = cycle(tmp_path, says(text), says(text), DONE)
+
+    def checks(pr: int, sha: str) -> dict[str, Any]:
+        done = "success" if env.clock.now() >= T0 + timedelta(minutes=3) else "failure"
+        return {"observed_head": SHA, "state": "open", "required_checks": ["backend"],
+                "checks": [{"name": "backend", "status": "completed", "conclusion": done}]}
+    env.host.pr_ci_status = checks
+    assert run_mission(env, mission)[0] == "idle"
+    assert "check_failed" in env.relay.launches[1]["task"] and "PR checks finished" in env.relay.launches[2]["task"]
+    assert sum(env.clock.slept) < 5 * 60
+
+
+def test_the_next_turn_is_told_the_real_state_of_the_checks(tmp_path: Path) -> None:
+    env, mission = cycle(tmp_path, says(f"RELAY_STATUS continue\nCI-WAIT: 42@{SHA}"), DONE)
+    env.ci[(42, SHA)] = {"observed_head": SHA, "state": "open", "required_checks": ["backend"],
+                         "checks": [{"name": "backend", "status": "completed", "conclusion": "failure"}]}
+    assert run_mission(env, mission)[0] == "idle"
+    assert f"- CI PR #42@{SHA}: check_failed" in env.relay.launches[1]["task"] and sum(env.clock.slept) == 0
+
+
+def test_a_job_that_finished_while_the_owner_was_down_is_reported_as_finished(tmp_path: Path) -> None:
+    env, mission = cycle(tmp_path, says(PAUSE), DONE)
+    sleep = env.clock.sleep
+
+    def stop_once(seconds: float) -> None:
+        sleep(seconds)
+        env.store.stop_path.write_text("stop")
+    env.host.sleep = stop_once
+    _, sup = run_mission(env, mission)
+    env.store.stop_path.unlink()
+    env.host.sleep = sleep
+    env.jobs[JOB] = {"status": "succeeded"}
+    sleep(3600)
+    assert run_mission(env, mission, sup.state["head_session"])[0] == "idle"
+    assert "a job finished" in env.relay.launches[1]["task"] and f"{JOB}: succeeded" in env.relay.launches[1]["task"]
+
+
 def test_many_checkpoints_settle_a_cycle_instead_of_holding(tmp_path: Path) -> None:
     env, mission = cycle(tmp_path, *[says("checkpointed")] * rc.MAX_TASK_CHECKPOINTS)
     result, sup = run_mission(env, mission)
@@ -177,13 +272,13 @@ def test_closing_requirements_counts_as_progress(tmp_path: Path, monkeypatch: py
     register.parent.mkdir()
     register.write_text("one\n")
     rc.main(["roadmap", "start", "--authority", DIRECTIVE])
-    road.finish(road.step().split(":")[2])
-    assert road.step() == "roadmap:paused:no_progress"  # the first cycle has no earlier mark to compare with
-    rc.main(["roadmap", "start", "--authority", DIRECTIVE])
-    second = road.step().split(":")[2]
+    first = road.step().split(":")[2]
     register.write_text("one\ntwo\n")
-    road.finish(second)
-    assert road.step().startswith("roadmap:submitted:")
+    road.finish(first)
+    second = road.step()
+    assert second.startswith("roadmap:submitted:")
+    road.finish(second.split(":")[2])
+    assert road.step() == "roadmap:paused:no_progress"  # nothing was closed this time
 
 
 def test_a_directive_wakes_a_blocked_roadmap_that_also_waits_for_a_job(
@@ -200,4 +295,39 @@ def test_a_directive_wakes_a_blocked_roadmap_that_also_waits_for_a_job(
     assert road.step() == "roadmap:paused:coordinator_blocked"
     entries.append({"id": "L20261221223750-11e3", "kind": "directive", "author": "maintainer",
                     "ts": rc.iso(T0 + timedelta(hours=1))})
+    assert road.step().startswith("roadmap:submitted:")
+
+
+def test_a_blocked_roadmap_resumes_once_for_a_job_that_is_already_finished(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    road = Roadmap(tmp_path, monkeypatch, *["r0"] * 99)
+    rc.main(["roadmap", "start", "--authority", DIRECTIVE])
+    rc.relay_jobs.write_json_atomic(road.root / "jobs" / f"{JOB}.json", {
+        "schema": rc.relay_jobs.SCHEMA, "id": JOB, "status": "succeeded", "pid": None, "pid_start": None})
+    outcome = road.step()
+    for expected in ("roadmap:submitted:", "roadmap:paused:coordinator_blocked"):
+        mid = outcome.split(":")[2]
+        road.finish(mid, relay_status="blocked")
+        session = rc.mission_store(road.root, mid).load()["head_session"]
+        turn = rc.last_turn_dir(road.repo / ".agent-relay/sessions" / session)
+        (turn / "last-message.txt").write_text(f"JOB-WAIT: {JOB}\nRELAY_STATUS blocked")
+        assert road.step() == "roadmap:paused:coordinator_blocked"
+        assert (outcome := road.step()).startswith(expected)
+
+
+def test_a_directive_written_during_the_last_turn_wakes_the_roadmap(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    road = Roadmap(tmp_path, monkeypatch, *["r0"] * 9)
+    entries: list[dict[str, Any]] = [{"id": DIRECTIVE, "kind": "directive"}]
+    monkeypatch.setattr(rc.devctx, "read_ledger", lambda env: entries)
+    rc.main(["roadmap", "start", "--authority", DIRECTIVE])
+    first = road.step().split(":")[2]
+    road.finish(first, relay_status="blocked")
+    store = rc.mission_store(road.root, first)
+    state = store.load()
+    state["directives_seen_at"] = rc.iso(T0)
+    store.save(state, T0)
+    entries.append({"id": "L20261221223750-11e3", "kind": "directive", "author": "maintainer",
+                    "ts": rc.iso(T0 + timedelta(seconds=30))})
+    assert road.step() == "roadmap:paused:coordinator_blocked"
     assert road.step().startswith("roadmap:submitted:")

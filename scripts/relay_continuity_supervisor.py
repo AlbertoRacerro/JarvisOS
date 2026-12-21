@@ -155,8 +155,8 @@ CYCLE_WAKES = {
     "pause_elapsed": "Pause ended: nothing changed; look again for useful work.",
 }
 CYCLE_RESUME = ("Take the next useful work now: the register, the directives, open PRs, finished jobs. Delegate whole tasks "
-                "to several workers at once. If nothing useful can proceed, end with RELAY_STATUS continue, the wait lines "
-                "and `NOTHING-ELSE: <why>`.")
+                "to several workers at once. Only if nothing useful can proceed, end with RELAY_STATUS continue and a line "
+                "`NOTHING-ELSE: <why>` beside the wait lines.")
 MISSION_HEADER = "## Mission task"
 MISSION_PROMPT = """[relay-continuity attempt {{nonce}}]
 Supervised mission {mission}, task {number}/{total}, queued by the maintainer under directive {authority}.
@@ -189,7 +189,7 @@ def describe_check(check: dict[str, Any] | None) -> str:
 WORKER_ROUTING_BLOCK = """Worker routing
 {summary}
 Classify each delegable task by difficulty and risk, run `python3 scripts/worker_routing.py pick --difficulty D --risk R`, and delegate implementation to the returned worker. The launch line runs the worker as a durable registered job that outlives the coordinator turn, and a later turn collects it with `relay_jobs.py list`. Coordinators plan, review and integrate; do not implement delegable work yourself unless pick returns no_worker.
-Risk is the harm if the worker is wrong: low docs/tests/UI copy; medium feature code covered by tests; high security, auth, egress, migrations/data loss, supervisor/relay/sandbox code, irreversible operations. Review the returned worker's diff as `pick` requires."""
+Risk is the harm if the worker is wrong: low docs/tests/UI copy; medium feature code covered by tests; high security, auth, egress, migrations/data loss, supervisor/relay/sandbox code, irreversible operations. Review the returned worker's diff as `pick` requires. An independent review needs a fresh context, not another provider: when no other family has quota now, launch a fresh-context sub-agent of your own family at once, and never wait for a provider to come back."""
 
 
 def worker_routing_block(repo: Path | None = None) -> str:
@@ -1527,7 +1527,8 @@ class Supervisor:
                 self.state["wait"] = wait
                 if cycle:
                     if (why := nothing_else or self._found_nothing(report)) is None:
-                        return self._wake_wait("work_remains", wait, report, self._job_statuses(jobs), {})
+                        return self._wake_wait("work_remains", wait, report, self._job_statuses(jobs),
+                                               self._ci_statuses(ci_waits))
                     quiet = self.state["mission"].get("quiet_pauses", 0)
                     wait["pause_reason"] = why
                     wait["pause_seconds"] = min(CYCLE_PAUSE_SECONDS * 2 ** min(quiet, 8), CYCLE_PAUSE_MAX_SECONDS)
@@ -1839,6 +1840,31 @@ class Supervisor:
             return "the last turn found no other work"
         return None
 
+    def _directives_since(self) -> str | None:
+        """When the last launched turn started: directives recorded later are new to its session. A state written
+        before this mark existed falls back to the launch in the attempts journal."""
+        if isinstance(seen := self.state.get("directives_seen_at"), str):
+            return seen
+        try:
+            lines = self.store.journal_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return None
+        for line in reversed(lines):
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict) and record.get("event") == "launch":
+                return record.get("started_at")
+        return None
+
+    def _ci_statuses(self, ci_waits: list[tuple[int, str]]) -> dict[str, str]:
+        out = {}
+        for pr, sha in ci_waits:
+            kind, detail = evaluate_pr_ci(self._get_ci(pr, sha), sha, 0)
+            out[f"{pr}@{sha}"] = {"completed": "success", "immediate_wake": detail}.get(kind, kind)
+        return out
+
     def _job_statuses(self, jobs: list[str]) -> dict[str, str]:
         return {j: job_record_status(job) if (job := self._get_job(j)) is not None else "unregistered" for j in jobs}
 
@@ -1947,8 +1973,9 @@ class Supervisor:
                 rec["asked"] = reason == "work_remains"
                 # Each outcome ends one pause at most: a wait line that names it again cannot restart the turn at once.
                 told = set(rec.get("told", []))
-                told |= {j for j in wait.get("jobs", []) if job_statuses.get(j) in relay_jobs.TERMINAL or j == failed_job}
-                told |= {key for key, st in ci_statuses.items() if st == "success"} | ({failed_pr} if failed_pr else set())
+                told |= {f"{j}={st}" for j in wait.get("jobs", []) if (st := job_statuses.get(j)) in relay_jobs.TERMINAL}
+                told |= {f"{key}={st}" for key, st in ci_statuses.items() if st not in ("pending", "unreadable")}
+                told |= {f"{key}={reason}" for key in (failed_job, failed_pr) if key}
                 rec["told"] = sorted(told)
                 rec["quiet_pauses"] = rec.get("quiet_pauses", 0) + 1 if reason == "pause_elapsed" else 0
             elif reason == "satisfied":
@@ -1989,7 +2016,7 @@ class Supervisor:
             elif st == "success" or reason == "satisfied":
                 lines.append(f"- CI PR #{item['pr']}@{item['sha']}: success")
             elif reason in CYCLE_WAKES:
-                lines.append(f"- CI PR #{item['pr']}@{item['sha']}: not finished when last read")
+                lines.append(f"- CI PR #{item['pr']}@{item['sha']}: {st or 'not finished when last read'}")
             elif reason in ("wait_timeout", "remote_unreadable"):
                 lines.append(f"- CI PR #{item['pr']}@{item['sha']}: {reason} (uncertain)")
             else:
@@ -2028,6 +2055,10 @@ class Supervisor:
         time_limit = pause or WAIT_TIMEOUT_SECONDS
         last_ledger_poll: datetime | None = None
         told = set((self.state.get("mission") or {}).get("told", [])) if pause else set()
+        if pause is None and self._is_cycle():
+            # A wait saved before cycles stopped suspending: it is not waited for any more.
+            return self._wake_wait("work_remains", wait, report, self._job_statuses(jobs),
+                                   self._ci_statuses([(item["pr"], item["sha"]) for item in ci_items]))
 
         while True:
             if self.stop_requested():
@@ -2037,38 +2068,37 @@ class Supervisor:
 
             now = self.host.now()
             elapsed = (now - wait_started_at).total_seconds()
-            if pause and elapsed >= time_limit:
-                return self._wake_wait("pause_elapsed", wait, report, job_statuses, ci_statuses)
+            expired = bool(pause) and elapsed >= time_limit  # read everything once more before saying nothing changed
             if pause and (last_ledger_poll is None
                           or (now - last_ledger_poll).total_seconds() >= DIRECTIVE_POLL_SECONDS):
                 last_ledger_poll = now
                 # Counted from the launch of the last turn: what the maintainer wrote while it ran also wakes it.
-                if human_input_after(self._read_ledger(), self.state.get("directives_seen_at") or wait["started_at"]):
+                if human_input_after(self._read_ledger(), self._directives_since() or wait["started_at"]):
                     return self._wake_wait("new_directive", wait, report, job_statuses, ci_statuses)
-            if elapsed >= time_limit:
+            if not pause and elapsed >= time_limit:
                 unreadable_all = wait.get("unreadable_streak", False)
                 reason = "remote_unreadable" if unreadable_all else "wait_timeout"
                 return self._wake_wait(reason, wait, report, job_statuses, ci_statuses)
 
             job_poll_needed = bool(jobs and any(job_statuses.get(j) not in relay_jobs.TERMINAL for j in jobs))
-            if job_poll_needed and (last_job_poll is None or (now - last_job_poll).total_seconds() >= JOB_POLL_INTERVAL_SECONDS):
+            if job_poll_needed and (expired or last_job_poll is None or (now - last_job_poll).total_seconds() >= JOB_POLL_INTERVAL_SECONDS):
                 last_job_poll = now
                 wait["last_job_poll"] = iso(now)
                 for job_id in jobs:
                     if job_statuses.get(job_id) in relay_jobs.TERMINAL:
                         continue
                     job = self._get_job(job_id)
-                    if job is None and job_id in told:
+                    if job is None and f"{job_id}=unregistered_job" in told:
                         continue
                     if job is None:
                         return self._wake_wait("unregistered_job", wait, report, job_statuses, ci_statuses, failed_job=job_id)
                     st = job_record_status(job)
                     job_statuses[job_id] = st
-                if pause and any(job_statuses.get(j) in relay_jobs.TERMINAL and j not in told for j in jobs):
+                if pause and any((st := job_statuses.get(j)) in relay_jobs.TERMINAL and f"{j}={st}" not in told for j in jobs):
                     return self._wake_wait("job_finished", wait, report, job_statuses, ci_statuses)
 
             ci_poll_needed = bool(ci_items and any(ci_statuses.get(f"{item['pr']}@{item['sha']}") != "success" for item in ci_items))
-            if ci_poll_needed and (last_ci_poll is None or (now - last_ci_poll).total_seconds() >= CI_POLL_INTERVAL_SECONDS):
+            if ci_poll_needed and (expired or last_ci_poll is None or (now - last_ci_poll).total_seconds() >= CI_POLL_INTERVAL_SECONDS):
                 last_ci_poll = now
                 wait["last_ci_poll"] = iso(now)
                 unreadable_this_round = False
@@ -2078,7 +2108,7 @@ class Supervisor:
                         continue
                     ci_info = self._get_ci(item["pr"], item["sha"])
                     st_type, reason = evaluate_pr_ci(ci_info, item["sha"], elapsed)
-                    if st_type == "immediate_wake" and pr_key in told:
+                    if st_type == "immediate_wake" and f"{pr_key}={reason}" in told:
                         continue
                     if st_type == "immediate_wake":
                         return self._wake_wait(reason, wait, report, job_statuses, ci_statuses, failed_pr=pr_key)
@@ -2086,13 +2116,15 @@ class Supervisor:
                         unreadable_this_round = True
                     elif st_type == "completed":
                         ci_statuses[pr_key] = "success"
-                if pause and any(st == "success" and key not in told for key, st in ci_statuses.items()):
+                if pause and any(st == "success" and f"{key}=success" not in told for key, st in ci_statuses.items()):
                     return self._wake_wait("ci_finished", wait, report, job_statuses, ci_statuses)
                 if unreadable_this_round:
                     wait["unreadable_streak"] = True
                 else:
                     wait.pop("unreadable_streak", None)
 
+            if expired:
+                return self._wake_wait("pause_elapsed", wait, report, job_statuses, ci_statuses)
             wait["job_statuses"] = job_statuses
             wait["ci_statuses"] = ci_statuses
             self.save()
@@ -2329,7 +2361,7 @@ class Supervisor:
                 except Exception as exc:  # noqa: BLE001 - session context is optional; the turn still launches
                     self.host.log(f"session context skipped: {type(exc).__name__}")
         if not fresh and self._is_cycle():
-            block, new_ids = new_directives_block(self._read_ledger(), self.state.get("directives_seen_at"))
+            block, new_ids = new_directives_block(self._read_ledger(), self._directives_since())
             if block:
                 text += "\n\n" + block
                 session_journal["directives"] = new_ids
@@ -2588,9 +2620,19 @@ class Supervisor:
         turn = last_turn_dir(self.host.relay.sessions_dir() / session_id) if session_id else None
         reply = final_text(turn) if turn else ""
         jobs, ci_waits = parse_wait_directives(reply)
-        is_external_wait = status == "continue" and bool(jobs or ci_waits or (cycle and parse_nothing_else(reply)))
+        nothing_else = parse_nothing_else(reply) if cycle else None
+        is_external_wait = status == "continue" and bool(jobs or ci_waits or nothing_else)
 
-        if not is_external_wait:
+        if cycle and is_external_wait and nothing_else is None:
+            # Resumed at once, so counted: after enough turns the cycle settles, and the roadmap checks that commits,
+            # PRs, jobs or requirements really moved before it starts another one.
+            counts = rec.setdefault("checkpoints", {})
+            counts[str(index)] = counts.get(str(index), 0) + 1
+            self.store.journal({"event": "task_wait_continued", **event, "jobs": jobs,
+                                "ci": [f"{pr}@{sha}" for pr, sha in ci_waits], "checkpoints": counts[str(index)]})
+            if counts[str(index)] >= MAX_TASK_CHECKPOINTS and not self._verify(index):
+                self._record_done(index, session_id, report.agent, status)
+        elif not is_external_wait:
             rec.setdefault("unsatisfied_wakes", {}).pop(str(index), None)
             counts = rec.setdefault("checkpoints", {})
             counts[str(index)] = counts.get(str(index), 0) + 1
@@ -2612,8 +2654,7 @@ class Supervisor:
             rec["last_checkpoint_at"] = now_iso
             self.state["last_checkpoint_at"] = now_iso
         else:
-            self.store.journal({"event": "task_wait_continued" if cycle and not parse_nothing_else(reply)
-                                else "task_wait_suspended", **event, "jobs": jobs, "ci": [f"{pr}@{sha}" for pr, sha in ci_waits]})
+            self.store.journal({"event": "task_wait_suspended", **event, "jobs": jobs, "ci": [f"{pr}@{sha}" for pr, sha in ci_waits]})
 
         return None
 

@@ -114,9 +114,9 @@ def parse_nothing_else(text: str) -> str | None:
     """The reason of a final `NOTHING-ELSE: <reason>` line: the coordinator's own judgement that no useful work can
     proceed until something it waits for changes (directive L20261221223750-11e3). None when it said no such thing."""
     for raw_line in reversed(text.splitlines()):
-        line = raw_line.strip()
+        line = raw_line.strip().lstrip("-*`> ").rstrip("*` ")
         if line.startswith("NOTHING-ELSE:"):
-            return line.removeprefix("NOTHING-ELSE:").strip()[:300] or None
+            return line.removeprefix("NOTHING-ELSE:").strip("*` ")[:300] or None
     return None
 
 

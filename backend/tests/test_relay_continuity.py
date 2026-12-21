@@ -4614,7 +4614,7 @@ def test_prompts_keep_working_on_job_independent_work_while_a_job_runs() -> None
     assert "focused tests only, full suites to CI" in mission
     assert "a running job or CI blocks only the work that needs its result" in rc.ROADMAP_TASK
     assert "A running registered job never idles the cycle" not in rc.ROADMAP_TASK
-    assert "`JOB-WAIT:` or `CI-WAIT:` lines, which never suspend you" in rc.ROADMAP_TASK
+    assert "`JOB-WAIT: <job id>` or `CI-WAIT: <pr number>@<full 40-character head sha>`, which never " in rc.ROADMAP_TASK
     assert "`NOTHING-ELSE: <why>`" in rc.ROADMAP_TASK and "several workers" in rc.ROADMAP_TASK
     assert "next directive item" in rc.ROADMAP_TASK
 
