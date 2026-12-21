@@ -98,13 +98,14 @@ def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: M
         {"type": "calculated", "value": f"uniform {p}"}, {"type": "calculated", "value": f"uniform {p}"},
         {"type": "calculated", "value": f"uniform {p}"})
     if v["two_phase_turbulence"] == "mixtureKEpsilon":
-        for field, dims, value in (("k", "[0 2 -2 0 0 0 0]", "0.0001"),
-                                   ("epsilon", "[0 2 -3 0 0 0 0]", "0.0001")):
+        # Phase k/epsilon walls use the wall functions of the v2412 RAS bubbleColumn, consistent with nutkWallFunction.
+        for field, dims, value, wall_type in (("k", "[0 2 -2 0 0 0 0]", "0.0001", "kqRWallFunction"),
+                                              ("epsilon", "[0 2 -3 0 0 0 0]", "0.0001", "epsilonWallFunction")):
             for phase in ("air", "water"):
                 files[f"0/{field}.{phase}"] = _foam_field(f"{field}.{phase}", dims, f"uniform {value}", patches,
                     {"type": "fixedValue", "value": f"uniform {value}"},
                     {"type": "inletOutlet", "phi": f"phi.{phase}", "inletValue": f"uniform {value}", "value": f"uniform {value}"},
-                    {"type": "zeroGradient"})
+                    {"type": wall_type, "value": f"uniform {value}"})
         for field, dims in (("km", "[0 2 -2 0 0 0 0]"), ("epsilonm", "[0 2 -3 0 0 0 0]")):
             files[f"0/{field}"] = _foam_field(field, dims, "uniform 0.0001", patches,
                 {"type": "fixedValue", "value": "uniform 0.0001"},

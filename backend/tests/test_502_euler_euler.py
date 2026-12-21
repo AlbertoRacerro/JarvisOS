@@ -103,6 +103,12 @@ def test_mesh_normal_and_v2412_dictionary_targets(tmp_path: Path) -> None:
         _admit(face_momentum="no", gravity_m_s2=[-9.81, 0, 0]), CUSTOM_PATCHES, mesh, areas)["system/fvSolution"]
     with pytest.raises(GenericFlowSettingError):
         _admit(face_momentum="maybe")
+    for phase in ("air", "water"):  # v2412 RAS bubbleColumn wall functions on both wall patches
+        for field, wall_type in (("k", "kqRWallFunction"), ("epsilon", "epsilonWallFunction")):
+            text = " ".join(files[f"0/{field}.{phase}"].split())
+            for role in ("enclosure_wall", "solid_wall"):
+                assert f"{CUSTOM_PATCHES[role]} {{ type {wall_type}; value uniform 0.0001; }}" in text, (field, phase, role)
+    assert "type zeroGradient" in files["0/km"] and "WallFunction" not in files["0/km"]
     assert "boxToCell" in files["system/setFieldsDict"]
     assert "fieldFunctionObjects" not in files["system/controlDict"]
     for entry in files["system/postProcessDict"].splitlines():  # v2412 requires writeFields on fieldValue objects
