@@ -206,3 +206,21 @@ def test_d1_5_merged_pr_without_legacy_review_marker_does_not_stay_pending_or_un
     # Unmerged PRs with the same evidence still fail closed
     open_stage = _review_stage(comments, checks_with_pending_review, head_sha=HEAD, base_sha=BASE, merged=False)
     assert open_stage["state"] == "stale"
+
+
+def test_merged_pr_with_unavailable_or_partial_comments_fails_closed() -> None:
+    """Unavailable or partial review comment collections on a merged PR must remain unknown,
+    not be treated as closed/not_applicable without complete evidence."""
+    unavailable = _review_stage(None, None, head_sha=HEAD, base_sha=BASE, merged=True)
+    assert unavailable["state"] == "unknown"
+    assert unavailable["reason"] == "review_marker_evidence_unavailable"
+
+    partial_comments = _truth("pull_request_comments_truth", {"comments": []}, partial=True)
+    partial = _review_stage(partial_comments, None, head_sha=HEAD, base_sha=BASE, merged=True)
+    assert partial["state"] == "unknown"
+    assert partial["reason"] == "review_comment_collection_partial"
+
+    complete_empty = _truth("pull_request_comments_truth", {"comments": []}, partial=False)
+    merged_without_marker = _review_stage(complete_empty, None, head_sha=HEAD, base_sha=BASE, merged=True)
+    assert merged_without_marker["state"] == "not_applicable"
+    assert merged_without_marker["reason"] == "pr_merged_without_legacy_marker"

@@ -286,32 +286,34 @@ def _review_stage(
     base_sha: str,
     merged: bool = False,
 ) -> dict[str, object]:
-    if comments is not None and not comments.partial:
-        markers, stale_seen = _structured_markers(comments, head_sha=head_sha, base_sha=base_sha)
-        if markers:
-            for marker in markers:
-                findings = marker["findings"]
-                assert isinstance(findings, list)
-                blocked = marker["verdict"] == "REQUEST_CHANGES" or any(
-                    isinstance(finding, dict) and finding.get("disposition") == "BLOCK"
-                    for finding in findings
-                )
-                if blocked:
-                    return _stage(
-                        "independent_review",
-                        "blocked",
-                        "structured_review_blocks",
-                        {"comment_id": marker.get("comment_id"), "verdict": marker.get("verdict")},
-                    )
-            marker = markers[-1]
-            return _stage(
-                "independent_review",
-                "complete",
-                "structured_review_approved",
-                {"comment_id": marker.get("comment_id"), "verdict": marker.get("verdict")},
+    if comments is None:
+        return _stage("independent_review", "unknown", "review_marker_evidence_unavailable")
+    if comments.partial:
+        return _stage("independent_review", "unknown", "review_comment_collection_partial")
+
+    markers, stale_seen = _structured_markers(comments, head_sha=head_sha, base_sha=base_sha)
+    if markers:
+        for marker in markers:
+            findings = marker["findings"]
+            assert isinstance(findings, list)
+            blocked = marker["verdict"] == "REQUEST_CHANGES" or any(
+                isinstance(finding, dict) and finding.get("disposition") == "BLOCK"
+                for finding in findings
             )
-    else:
-        stale_seen = False
+            if blocked:
+                return _stage(
+                    "independent_review",
+                    "blocked",
+                    "structured_review_blocks",
+                    {"comment_id": marker.get("comment_id"), "verdict": marker.get("verdict")},
+                )
+        marker = markers[-1]
+        return _stage(
+            "independent_review",
+            "complete",
+            "structured_review_approved",
+            {"comment_id": marker.get("comment_id"), "verdict": marker.get("verdict")},
+        )
 
     if merged:
         return _stage(
@@ -319,10 +321,6 @@ def _review_stage(
             "not_applicable",
             "pr_merged_without_legacy_marker",
         )
-    if comments is None:
-        return _stage("independent_review", "unknown", "review_marker_evidence_unavailable")
-    if comments.partial:
-        return _stage("independent_review", "unknown", "review_comment_collection_partial")
     if stale_seen:
         return _stage("independent_review", "stale", "structured_review_identity_stale")
     for run in _check_runs(checks):

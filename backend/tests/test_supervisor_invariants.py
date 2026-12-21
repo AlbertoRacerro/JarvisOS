@@ -492,6 +492,57 @@ def test_invariant_release_wait_exceeded_resets_waiting_since(tmp_path: Path, mo
     assert reloaded["waiting_since"] != rc.iso(T0)
 
 
+def test_invariant_release_prelaunch_outage_wait_exceeded_resumes_waiting_not_rehold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Releasing a pre-launch wait_exceeded hold after a success turn must give a fresh max_wait window
+    on resume while still offline, instead of clearing waiting_since and re-holding immediately."""
+    max_wait = timedelta(hours=4)
+    repo = tmp_path / "repo"
+    (repo / ".agent-relay" / "sessions").mkdir(parents=True)
+    _write_turn(repo / ".agent-relay" / "sessions" / HEAD, _claude_success())
+    script = _make_success_script(tmp_path, "20261220-120000-unused")
+    relay = rc.RelayAdapter(repo, binary=str(script), env={"JARVISOS_ACCOUNT_MODEL_RESOLUTION": "0"}, turn_wall=10.0)
+    store = rc.Store(tmp_path / "control")
+    clk = _Clock(T0)
+    sent: list[str] = []
+    ledger: list[tuple[str, str]] = []
+
+    sup1 = _new_supervisor_for_restart(
+        store, relay, clk, reachable_fn=lambda: False, sent=sent, ledger=ledger, max_wait=max_wait
+    )
+    assert sup1.run(HEAD, task="follow up") == "waiting"
+    assert sup1.state["network_outage"] is True
+    assert sup1.state["network_outage_since"] == rc.iso(T0)
+    assert sup1.state["waiting_since"] == rc.iso(T0)
+
+    clk.sleep(int(max_wait.total_seconds()) + 60)
+    sup2 = _new_supervisor_for_restart(
+        store, relay, clk, reachable_fn=lambda: False, sent=sent, ledger=ledger, max_wait=max_wait
+    )
+    assert sup2.run(HEAD, task="follow up") == "held"
+    assert sup2.state["hold"]["reason"] == "wait_exceeded"
+    assert sup2.state["network_outage_since"] == rc.iso(T0)
+
+    monkeypatch.setenv("RELAY_CONTINUITY_DIR", str(store.root))
+    monkeypatch.setattr(rc, "repo_root", lambda: repo)
+    monkeypatch.setattr(rc, "make_host", lambda _repo: sup2.host)
+    monkeypatch.setattr(rc, "now_utc", clk.now)
+    args = type("Args", (), {"note": "retry wait", "mission": None, "advance": False, "clear_cooldown": None, "drop_pending": False})()
+    assert rc.command_release(args) == 0
+
+    released_at = clk.now()
+    sup3 = _new_supervisor_for_restart(
+        store, relay, clk, reachable_fn=lambda: False, sent=sent, ledger=ledger, max_wait=max_wait
+    )
+    assert sup3.run(HEAD, task="follow up") == "waiting"
+    assert sup3.state["phase"] == "waiting"
+    assert sup3.state["hold"] is None
+    assert sup3.state["network_outage"] is True
+    assert sup3.state["network_outage_since"] == rc.iso(T0)
+    assert sup3.state["waiting_since"] == rc.iso(released_at)
+
+
 def test_invariant_jobs_and_ci_waits_terminate_on_completion_or_deadline(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     relay = _NullAdapter(repo)

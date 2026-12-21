@@ -1449,7 +1449,8 @@ class Supervisor:
             counters.pop(f"transient_{failed_agent}", None)
             counters.pop(f"reading_clear_{failed_agent}", None)
             self.state["spend_caps"].pop(failed_agent, None)
-            self.state["waiting_since"] = None
+            if not self.state.get("network_outage"):
+                self.state["waiting_since"] = None
             if task is None and self.mission is not None:
                 self._reopen_legacy()
                 self._reverify_released()
@@ -1760,7 +1761,8 @@ class Supervisor:
             self.state["phase"] = "running"
             self._reading = None
             if (agent := self._choose(current)) is not None:
-                self.state["waiting_since"] = None
+                if not self.state.get("network_outage"):
+                    self.state["waiting_since"] = None
                 return agent, make_prompt(agent)
 
     def _get_job(self, job_id: str) -> dict[str, Any] | None:
