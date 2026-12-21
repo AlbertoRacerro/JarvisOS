@@ -422,14 +422,20 @@ def test_equivalent_units_normalized_across_user_assistant_and_adapters(
                     "unit": "%",
                     "source": "Spectrometer",
                 },
-                {
-                    "key": "o2_permeability",
-                    "category": "permeability",
-                    "label": "O2 permeability",
-                    "value": 0.2,
-                    "unit": "cm^3*cm/(m^2*day*atm)",
-                    "source": "Permeability handbook",
-                },
+                dict(
+                    zip(
+                        ("key", "category", "label", "value", "unit", "source"),
+                        (
+                            "o2_permeability",
+                            "permeability",
+                            "O2 permeability",
+                            0.2,
+                            "cm^3*cm/(m^2*day*atm)",
+                            "Permeability handbook",
+                        ),
+                        strict=True,
+                    )
+                ),
                 {
                     "key": "specific_heat",
                     "category": "custom",

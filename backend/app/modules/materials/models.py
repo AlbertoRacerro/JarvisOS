@@ -27,39 +27,34 @@ class CanonicalPropertyDef(BaseModel):
     value_type: Literal["number", "text"] = "number"
 
 
+def _canonical_def(
+    name: str,
+    category: MaterialCategory,
+    label: str,
+    default_unit: str | None = None,
+    value_type: Literal["number", "text"] = "number",
+) -> CanonicalPropertyDef:
+    return CanonicalPropertyDef(
+        key=name,
+        category=category,
+        label=label,
+        default_unit=default_unit,
+        value_type=value_type,
+    )
+
+
 CANONICAL_PROPERTIES: tuple[CanonicalPropertyDef, ...] = (
-    CanonicalPropertyDef(key="density", category="mechanical", label="Density", default_unit="kg/m3"),
-    CanonicalPropertyDef(key="youngs_modulus", category="mechanical", label="Young's modulus", default_unit="Pa"),
-    CanonicalPropertyDef(key="poisson_ratio", category="mechanical", label="Poisson's ratio", default_unit="1"),
-    CanonicalPropertyDef(key="yield_strength", category="mechanical", label="Yield strength", default_unit="Pa"),
-    CanonicalPropertyDef(
-        key="ultimate_tensile_strength",
-        category="mechanical",
-        label="Ultimate tensile strength",
-        default_unit="Pa",
-    ),
-    CanonicalPropertyDef(key="par_transmittance", category="optical", label="PAR transmittance", default_unit="1"),
-    CanonicalPropertyDef(key="refractive_index", category="optical", label="Refractive index", default_unit="1"),
-    CanonicalPropertyDef(
-        key="uv_resistance",
-        category="optical",
-        label="UV resistance",
-        default_unit=None,
-        value_type="text",
-    ),
-    CanonicalPropertyDef(
-        key="o2_permeability",
-        category="permeability",
-        label="O2 permeability",
-        default_unit="cm^3*mm/(m^2*day*atm)",
-    ),
-    CanonicalPropertyDef(
-        key="co2_permeability",
-        category="permeability",
-        label="CO2 permeability",
-        default_unit="cm^3*mm/(m^2*day*atm)",
-    ),
-    CanonicalPropertyDef(key="unit_price_kg", category="cost", label="Unit price", default_unit="EUR/kg"),
+    _canonical_def("density", "mechanical", "Density", "kg/m3"),
+    _canonical_def("youngs_modulus", "mechanical", "Young's modulus", "Pa"),
+    _canonical_def("poisson_ratio", "mechanical", "Poisson's ratio", "1"),
+    _canonical_def("yield_strength", "mechanical", "Yield strength", "Pa"),
+    _canonical_def("ultimate_tensile_strength", "mechanical", "Ultimate tensile strength", "Pa"),
+    _canonical_def("par_transmittance", "optical", "PAR transmittance", "1"),
+    _canonical_def("refractive_index", "optical", "Refractive index", "1"),
+    _canonical_def("uv_resistance", "optical", "UV resistance", None, "text"),
+    _canonical_def("o2_permeability", "permeability", "O2 permeability", "cm^3*mm/(m^2*day*atm)"),
+    _canonical_def("co2_permeability", "permeability", "CO2 permeability", "cm^3*mm/(m^2*day*atm)"),
+    _canonical_def("unit_price_kg", "cost", "Unit price", "EUR/kg"),
 )
 
 CANONICAL_PROPERTY_BY_KEY: dict[str, CanonicalPropertyDef] = {
