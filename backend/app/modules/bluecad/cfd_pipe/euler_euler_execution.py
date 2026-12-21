@@ -300,6 +300,8 @@ _ALPHA = re.compile(r"(?:Phase-1|alpha\.air) volume fraction.*?Min\(alpha.air\) 
 _RESIDUAL = re.compile(r"Solving for ([\w.]+), Initial residual = ([^,\s]+), Final residual = ([^,\s]+)")
 
 
+# MULES leaves round-off around the [0, 1] bounds (about 1e-20 in v2412 runs).
+ALPHA_MIN, ALPHA_MAX = -0.001, 1.001
 _TEARDOWN_SIGNALS = {-6: "SIGABRT", -11: "SIGSEGV"}
 
 
@@ -409,8 +411,8 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
     obs["pressure_drop_label"] = "Time-averaged inlet-to-outlet p_rgh drop"
     if max_co is None:
         errors.append("solver log has no Courant-number maximum")
-    if min_alpha is not None and (min_alpha < 0 or max_alpha is not None and max_alpha > 1.001):
-        errors.append("alpha.air exceeded the physical [0, 1.001] bound")
+    if min_alpha is not None and (min_alpha < ALPHA_MIN or max_alpha is not None and max_alpha > ALPHA_MAX):
+        errors.append("alpha.air exceeded the physical [-0.001, 1.001] bound")
     if final_time is None:
         errors.append("solver log has no final simulated time")
         return None, obs, tuple(errors)
@@ -420,7 +422,7 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
     holdup = samples("gasHoldup", "volFieldValue.dat")
     if holdup:
         obs["mean_gas_holdup"] = float(np.mean(holdup))
-        if not all(0 <= value <= 1.001 for value in holdup):
+        if not all(ALPHA_MIN <= value <= ALPHA_MAX for value in holdup):
             errors.append("time-averaged gasHoldup samples exceeded physical bounds")
     else:
         errors.append("time-averaged gasHoldup postProcessing samples are missing")
@@ -456,8 +458,8 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
     try:
         alpha = field("alpha.air")
         water = field("U.water", vector=True)
-        if (alpha < 0).any() or (alpha > 1.001).any():
-            errors.append("final alpha.air field exceeds [0, 1.001]")
+        if (alpha < ALPHA_MIN).any() or (alpha > ALPHA_MAX).any():
+            errors.append("final alpha.air field exceeds [-0.001, 1.001]")
         obs["max_gas_holdup"] = float(max(max_alpha or 0, np.max(alpha)))
         speeds = np.linalg.norm(water, axis=1)
         liquid_weight = volumes * (1 - alpha)
@@ -677,7 +679,7 @@ def execute_euler_euler(
         if not complete or final_time is None or final_time < float(v["end_time_s"]) - max(1e-8, float(v["delta_t_s"])):
             return refused("solver did not report completed end_time_s", **{**common, "tool_runs": tuple(tool_runs),
                            "iterations": rows})
-        if alpha_min is not None and (alpha_min < -0.001 or alpha_max is not None and alpha_max > 1.001):
+        if alpha_min is not None and (alpha_min < ALPHA_MIN or alpha_max is not None and alpha_max > ALPHA_MAX):
             return refused("alpha.air exceeded physical bounds", **{**common, "tool_runs": tuple(tool_runs),
                            "iterations": rows})
         if processors > 1:
