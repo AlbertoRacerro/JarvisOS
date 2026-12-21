@@ -27,7 +27,7 @@ Dalla chat puoi chiedere all'assistente di cercare e compilare una scheda materi
 - `backend/app/core/paths.py::build_paths` resolves `JARVISOS_DATA_ROOT` storage paths outside the repository.
 - `backend/app/modules/workspaces/service.py::get_workspace` validates workspace existence for workspace-scoped modules.
 - `backend/app/modules/bio_models/service.py::_unit_token` and `backend/app/modules/process_kernel/units.py::parse_unit_token` validate engineering units offline via `unit_registry()`.
-- `backend/app/modules/bluecad/models.py::_AnalysisMaterial` defines the CalculiX-safe static FEM material contract (`name`, `youngs_modulus_pa`, `poisson_ratio`, `density_kg_m3`, `yield_strength_pa`).
+- `backend/app/modules/bluecad/models.py::_AnalysisMaterial` defines the CalculiX-safe static FEM material contract (`name`, `E` in MPa, `nu` dimensionless, `rho` in tonne/mm³, `yield_strength` in MPa; CalculiX mm-N-s consistent units per `fem_verification_battery.py::MATERIAL`, `fem_pressure_integration.py::_deck_text`, and `test_fem_adapter.py`).
 - `backend/app/modules/economics/routes.py::get_workspace_economics` and `backend/app/modules/agents/hermes/economics_tool.py::dispatch_economics_read_tool` establish the workspace REST + Hermes `read`/`act` + one-click Undo pattern.
 - `backend/app/main.py::create_app` registers FastAPI routers for backend modules.
 - `frontend/src/pages/DesignProject.tsx::DesignProject` mounts Design stage panels (`DesignEconomicsPanel`, `DesignOpticsPanel`, `DesignMotionPanel`).
@@ -59,7 +59,7 @@ In scope:
      - Extensibility: any additional property key/category may be added to any card without schema changes.
    - `seed.py`: lean, source-attributed default seed of 7 generic engineering materials (`PET`, `ETFE`, `Borosilicate Glass`, `Polycarbonate`, `AISI 316L Stainless Steel`, `AISI 304 Stainless Steel`, `S235 Structural Carbon Steel`) using standard textbook/datasheet ranges with explicit source citations; unverified properties (such as permeability for metals or optical transmittance for opaque steels) remain explicitly absent (`"manca il dato"`).
    - `service.py`: workspace-scoped atomic JSON store under `build_paths().workspaces_dir / workspace_id / "materials_library.json"` with `RLock`, auto-seeding on first read if absent, CRUD for materials and properties, assistant-write Undo snapshots (`undo_token`, single-use), unit validation for numeric properties where a unit is supplied, and shared consumer adapters:
-     - `to_calculix_material(card)` -> returns dict compatible with `bluecad/models.py::_AnalysisMaterial` or raises a clear missing-property error listing missing keys.
+     - `to_calculix_material(card)` -> converts canonical SI card properties (`Pa`, `kg/m3`) to the CalculiX mm-N-s dict matching `bluecad/models.py::_AnalysisMaterial` (`name`, `E` in MPa, `nu`, `rho` in tonne/mm³, `yield_strength` in MPa) or raises a clear missing-property error listing missing keys.
      - `to_economics_material(card)` -> returns `density_kg_m3` and `price_per_kg` (or `None` when missing).
      - `to_optics_material(card)` -> returns `par_transmittance` and `refractive_index` (or `None` when missing).
    - `routes.py` + `module.toml`: REST routes under `/workspaces/{workspace_id}/materials`, registered in `backend/app/main.py::create_app`.

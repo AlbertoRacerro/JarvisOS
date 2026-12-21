@@ -4,7 +4,10 @@ from __future__ import annotations
 import math
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pint.errors import PintError
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.modules.process_kernel.units import ProcessKernelError, parse_unit_token, unit_registry
 
 MaterialCategory = Literal["mechanical", "optical", "permeability", "cost", "custom"]
 MaterialFamily = Literal["polymer", "glass", "metal", "composite", "other"]
@@ -82,6 +85,89 @@ def _validate_property_value(value: float | str | None) -> float | str | None:
     raise ValueError("Property value must be a finite number or non-empty string.")
 
 
+def validate_unit_token(unit: str, *, property_key: str) -> None:
+    """Validate that a unit token is supported by the shared Pint registry."""
+    try:
+        token = parse_unit_token(unit)
+        unit_registry().Unit(token)
+    except (ProcessKernelError, PintError, ValueError, TypeError) as exc:
+        raise ValueError(f"Unsupported unit '{unit}' for property '{property_key}': {exc}") from exc
+
+
+def convert_unit_value(
+    value: float,
+    *,
+    source_unit: str,
+    target_unit: str,
+    property_key: str,
+) -> float:
+    """Convert a finite numeric value between compatible units via the shared registry."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        raise ValueError(f"Property '{property_key}' numeric value must be finite.")
+    numeric = float(value)
+    registry = unit_registry()
+    try:
+        src_unit = registry.Unit(parse_unit_token(source_unit))
+        dst_unit = registry.Unit(parse_unit_token(target_unit))
+        if src_unit == dst_unit:
+            return numeric
+        converted = registry.Quantity(numeric, src_unit).to(dst_unit)
+    except (ProcessKernelError, PintError, ValueError, TypeError) as exc:
+        raise ValueError(
+            f"Unit '{source_unit}' is unsupported or incompatible with '{property_key}' ({target_unit}): {exc}"
+        ) from exc
+    magnitude = float(converted.magnitude)
+    if not math.isfinite(magnitude):
+        raise ValueError(f"Converted value for '{property_key}' is not finite.")
+    return magnitude
+
+
+def normalize_property_value_and_unit(
+    key: str,
+    value: float | str | None,
+    unit: str | None,
+) -> tuple[float | str | None, str | None]:
+    """Validate and normalize canonical property units to SI defaults while preserving valid custom units."""
+    cleaned_unit = unit.strip() or None if isinstance(unit, str) else None
+    canonical = CANONICAL_PROPERTY_BY_KEY.get(key)
+    if canonical is None:
+        if cleaned_unit is not None:
+            validate_unit_token(cleaned_unit, property_key=key)
+        return value, cleaned_unit
+
+    if canonical.value_type == "text":
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"Canonical property '{key}' requires a text value.")
+        if cleaned_unit is not None:
+            raise ValueError(f"Canonical text property '{key}' cannot specify a unit.")
+        return value, None
+
+    target_unit = canonical.default_unit
+    if target_unit is None:  # pragma: no cover - defensive guard for numeric canonical entries
+        raise ValueError(f"Canonical numeric property '{key}' has no default unit.")
+
+    if value is None:
+        if cleaned_unit is not None:
+            convert_unit_value(1.0, source_unit=cleaned_unit, target_unit=target_unit, property_key=key)
+            return None, target_unit
+        return None, None
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Canonical property '{key}' requires a finite numeric value.")
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        raise ValueError(f"Property '{key}' numeric value must be finite.")
+    if cleaned_unit is None:
+        return numeric, target_unit
+    normalized = convert_unit_value(
+        numeric,
+        source_unit=cleaned_unit,
+        target_unit=target_unit,
+        property_key=key,
+    )
+    return normalized, target_unit
+
+
 class MaterialPropertyEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -120,6 +206,15 @@ class MaterialPropertyEntry(BaseModel):
     @classmethod
     def _strip_text(cls, value: str) -> str:
         return value.strip()
+
+    @model_validator(mode="after")
+    def _normalize_and_validate_unit(self) -> MaterialPropertyEntry:
+        normalized_value, normalized_unit = normalize_property_value_and_unit(
+            self.key, self.value, self.unit
+        )
+        self.value = normalized_value
+        self.unit = normalized_unit
+        return self
 
 
 class MaterialPropertyWrite(BaseModel):
@@ -161,6 +256,17 @@ class MaterialPropertyWrite(BaseModel):
     @classmethod
     def _strip_text(cls, value: str) -> str:
         return value.strip()
+
+    @model_validator(mode="after")
+    def _normalize_and_validate_unit(self) -> MaterialPropertyWrite:
+        normalized_value, normalized_unit = normalize_property_value_and_unit(
+            self.key, self.value, self.unit
+        )
+        if normalized_value is None:
+            raise ValueError("Property value is required.")
+        self.value = normalized_value
+        self.unit = normalized_unit
+        return self
 
 
 class MaterialCard(BaseModel):

@@ -1,6 +1,7 @@
 """Tests for Spec 500 — Extensible Materials Library (MATERIALS-LIBRARY-1)."""
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.database import initialize_database, open_sqlite_connection
+from app.core.paths import build_paths
 from app.main import create_app
 from app.modules.agents.hermes.materials_tool import (
     dispatch_materials_act_tool,
@@ -19,6 +21,8 @@ from app.modules.materials.models import (
     ASSISTANT_PROVENANCE_BADGE,
     CANONICAL_PROPERTIES,
     MISSING_DATA_LABEL,
+    MaterialCard,
+    MaterialPropertyEntry,
 )
 from app.modules.materials.service import (
     list_materials,
@@ -268,11 +272,16 @@ def test_shared_adapters(workspace_env: tuple[TestClient, str]) -> None:
 
     by_id = {c.material_id: c for c in cards}
 
-    # CalculiX adapter matches bluecad._AnalysisMaterial
+    # CalculiX adapter matches bluecad._AnalysisMaterial in CalculiX mm-N-s units:
+    # Evidence: bluecad/fem_verification_battery.py::MATERIAL (E=200000.0 MPa, rho=7.85e-9 tonne/mm^3,
+    # yield_strength=250.0 MPa), tests/bluecad/test_fem_adapter.py::_spec, and
+    # bluecad/fem_pressure_integration.py::_deck_text (emits E, nu, rho raw to the .inp deck).
     ccx = to_calculix_material(by_id["aisi-316l"])
     validated = _AnalysisMaterial.model_validate(ccx)
-    assert math.isclose(validated.E, 1.93e11)
-    assert math.isclose(validated.rho, 8000.0)
+    assert math.isclose(validated.E, 193000.0)
+    assert math.isclose(validated.nu, 0.29)
+    assert math.isclose(validated.rho, 8.0e-9)
+    assert math.isclose(validated.yield_strength, 205.0)
 
     # Incomplete material reports missing keys clearly
     with pytest.raises(ValueError, match="yield_strength"):
@@ -291,3 +300,634 @@ def test_shared_adapters(workspace_env: tuple[TestClient, str]) -> None:
     optics_steel = to_optics_material(by_id["aisi-316l"])
     assert optics_steel == {"par_transmittance": None, "refractive_index": None}
     assert len(CANONICAL_PROPERTIES) == 11
+
+
+def test_equivalent_units_normalized_across_user_assistant_and_adapters(
+    workspace_env: tuple[TestClient, str],
+) -> None:
+    client, ws_id = workspace_env
+
+    # User REST path normalizes equivalent units to canonical SI and preserves valid custom units.
+    create_res = client.post(
+        f"/workspaces/{ws_id}/materials",
+        json={
+            "name": "Alloy Test",
+            "family": "metal",
+            "properties": [
+                {
+                    "key": "density",
+                    "category": "mechanical",
+                    "label": "Density",
+                    "value": 7.85,
+                    "unit": "g/cm3",
+                    "source": "Datasheet",
+                },
+                {
+                    "key": "youngs_modulus",
+                    "category": "mechanical",
+                    "label": "Young's modulus",
+                    "value": 200.0,
+                    "unit": "GPa",
+                    "source": "Datasheet",
+                },
+                {
+                    "key": "poisson_ratio",
+                    "category": "mechanical",
+                    "label": "Poisson's ratio",
+                    "value": 30.0,
+                    "unit": "%",
+                    "source": "Datasheet",
+                },
+                {
+                    "key": "yield_strength",
+                    "category": "mechanical",
+                    "label": "Yield strength",
+                    "value": 20.0,
+                    "unit": "MPa",
+                    "source": "Datasheet",
+                },
+                {
+                    "key": "thermal_conductivity",
+                    "category": "custom",
+                    "label": "Thermal conductivity",
+                    "value": 45.0,
+                    "unit": "W/(m*K)",
+                    "source": "Datasheet",
+                },
+                {
+                    "key": "flame_rating",
+                    "category": "custom",
+                    "label": "Flame rating",
+                    "value": "Non-combustible",
+                    "source": "Datasheet",
+                },
+            ],
+        },
+    )
+    assert create_res.status_code == 200, create_res.text
+    created = create_res.json()
+    props = created["properties"]
+    assert math.isclose(props["density"]["value"], 7850.0)
+    assert props["density"]["unit"] == "kg/m3"
+    assert math.isclose(props["youngs_modulus"]["value"], 2.0e11)
+    assert props["youngs_modulus"]["unit"] == "Pa"
+    assert math.isclose(props["poisson_ratio"]["value"], 0.30)
+    assert props["poisson_ratio"]["unit"] == "1"
+    assert math.isclose(props["yield_strength"]["value"], 2.0e7)
+    assert props["yield_strength"]["unit"] == "Pa"
+    assert props["thermal_conductivity"]["value"] == 45.0
+    assert props["thermal_conductivity"]["unit"] == "W/(m*K)"
+    assert props["flame_rating"]["value"] == "Non-combustible"
+    assert props["flame_rating"]["unit"] is None
+
+    # Assistant path normalizes equivalent units for cost, optics, permeability, and preserves custom units.
+    act_call = StructuredToolCall(
+        call_id="c-equiv",
+        capability_id="jarvis.materials_act",
+        grant_id="g1",
+        correlation_id="corr-equiv",
+        requested_at="2026-12-21T00:00:00Z",
+        deadline_at="2026-12-21T00:05:00Z",
+        arguments={
+            "op": "upsert_properties",
+            "material_id": "alloy-test",
+            "properties": [
+                {
+                    "key": "unit_price_kg",
+                    "category": "cost",
+                    "label": "Unit price",
+                    "value": 0.005,
+                    "unit": "EUR/g",
+                    "source": "Commodity index",
+                },
+                {
+                    "key": "par_transmittance",
+                    "category": "optical",
+                    "label": "PAR transmittance",
+                    "value": 88.0,
+                    "unit": "%",
+                    "source": "Spectrometer",
+                },
+                {
+                    "key": "o2_permeability",
+                    "category": "permeability",
+                    "label": "O2 permeability",
+                    "value": 0.2,
+                    "unit": "cm^3*cm/(m^2*day*atm)",
+                    "source": "Permeability handbook",
+                },
+                {
+                    "key": "specific_heat",
+                    "category": "custom",
+                    "label": "Specific heat",
+                    "value": 0.49,
+                    "unit": "kJ/(kg*K)",
+                    "source": "Handbook",
+                },
+            ],
+        },
+    )
+    act_payload, act_err = dispatch_materials_act_tool(act_call, ws_id, "")
+    assert act_err == ""
+    assert act_payload is not None
+    mat_props = act_payload["material"]["properties"]
+    assert math.isclose(mat_props["unit_price_kg"]["value"], 5.0)
+    assert mat_props["unit_price_kg"]["unit"] == "EUR/kg"
+    assert math.isclose(mat_props["par_transmittance"]["value"], 0.88)
+    assert mat_props["par_transmittance"]["unit"] == "1"
+    assert math.isclose(mat_props["o2_permeability"]["value"], 2.0)
+    assert mat_props["o2_permeability"]["unit"] == "cm^3*mm/(m^2*day*atm)"
+    assert mat_props["specific_heat"]["value"] == 0.49
+    assert mat_props["specific_heat"]["unit"] == "kJ/(kg*K)"
+
+    # All adapters read normalized values and CalculiX converts SI -> mm-N-s.
+    with open_sqlite_connection() as connection:
+        card = next(m for m in list_materials(connection, ws_id).materials if m.material_id == "alloy-test")
+
+    ccx = _AnalysisMaterial.model_validate(to_calculix_material(card))
+    assert math.isclose(ccx.E, 200000.0)
+    assert math.isclose(ccx.nu, 0.30)
+    assert math.isclose(ccx.rho, 7.85e-9)
+    assert math.isclose(ccx.yield_strength, 20.0)
+
+    econ = to_economics_material(card)
+    assert econ["density_kg_m3"] is not None and math.isclose(econ["density_kg_m3"], 7850.0)
+    assert econ["price_per_kg"] is not None and math.isclose(econ["price_per_kg"], 5.0)
+
+    optics = to_optics_material(card)
+    assert optics["par_transmittance"] is not None and math.isclose(optics["par_transmittance"], 0.88)
+    assert optics["refractive_index"] is None
+
+
+@pytest.mark.parametrize(
+    ("key", "category", "value", "unit"),
+    [
+        ("yield_strength", "mechanical", 20.0, "s"),
+        ("youngs_modulus", "mechanical", 200.0, "m"),
+        ("density", "mechanical", 10.0, "Pa"),
+        ("par_transmittance", "optical", 0.5, "kg"),
+        ("unit_price_kg", "cost", 4.5, "EUR/m"),
+        ("yield_strength", "mechanical", "20 MPa", "Pa"),
+        ("uv_resistance", "optical", "High", "s"),
+        ("uv_resistance", "optical", 10.0, None),
+        ("density", "mechanical", 1000.0, "not_a_real_unit"),
+        ("custom_prop", "custom", 10.0, "not_a_real_unit"),
+    ],
+)
+def test_incompatible_and_unsupported_units_rejected_user_and_assistant(
+    workspace_env: tuple[TestClient, str],
+    key: str,
+    category: str,
+    value: float | str,
+    unit: str | None,
+) -> None:
+    client, ws_id = workspace_env
+
+    # User PUT path -> 422
+    put_res = client.put(
+        f"/workspaces/{ws_id}/materials/aisi-316l",
+        json={
+            "upsert_properties": [
+                {
+                    "key": key,
+                    "category": category,
+                    "label": key,
+                    "value": value,
+                    "unit": unit,
+                    "source": "test",
+                }
+            ]
+        },
+    )
+    assert put_res.status_code == 422
+
+    # User POST path -> 422
+    post_res = client.post(
+        f"/workspaces/{ws_id}/materials",
+        json={
+            "name": f"Bad {key}",
+            "family": "other",
+            "properties": [
+                {
+                    "key": key,
+                    "category": category,
+                    "label": key,
+                    "value": value,
+                    "unit": unit,
+                    "source": "test",
+                }
+            ],
+        },
+    )
+    assert post_res.status_code == 422
+
+    # Assistant path -> invalid_arguments
+    act_call = StructuredToolCall(
+        call_id="c-bad",
+        capability_id="jarvis.materials_act",
+        grant_id="g1",
+        correlation_id="corr-bad",
+        requested_at="2026-12-21T00:00:00Z",
+        deadline_at="2026-12-21T00:05:00Z",
+        arguments={
+            "op": "upsert_properties",
+            "material_id": "aisi-316l",
+            "properties": [
+                {
+                    "key": key,
+                    "category": category,
+                    "label": key,
+                    "value": value,
+                    "unit": unit,
+                    "source": "test",
+                }
+            ],
+        },
+    )
+    payload, err = dispatch_materials_act_tool(act_call, ws_id, "")
+    assert payload is None
+    assert err == "invalid_arguments"
+
+
+def test_adapters_normalize_and_reject_unvalidated_cards() -> None:
+    # Even if a card bypassed Pydantic validation (e.g. model_construct), adapters normalize or reject.
+    valid_unnormalized = MaterialCard.model_construct(
+        material_id="constructed",
+        name="Constructed Steel",
+        family="metal",
+        notes="",
+        properties={
+            "youngs_modulus": MaterialPropertyEntry.model_construct(
+                key="youngs_modulus",
+                category="mechanical",
+                label="Young's modulus",
+                value=200.0,
+                unit="GPa",
+                source="test",
+                filled_by="user",
+                conditions="",
+                updated_at="2026-12-21T00:00:00Z",
+            ),
+            "poisson_ratio": MaterialPropertyEntry.model_construct(
+                key="poisson_ratio",
+                category="mechanical",
+                label="Poisson's ratio",
+                value=0.3,
+                unit="1",
+                source="test",
+                filled_by="user",
+                conditions="",
+                updated_at="2026-12-21T00:00:00Z",
+            ),
+            "density": MaterialPropertyEntry.model_construct(
+                key="density",
+                category="mechanical",
+                label="Density",
+                value=7.85,
+                unit="g/cm3",
+                source="test",
+                filled_by="user",
+                conditions="",
+                updated_at="2026-12-21T00:00:00Z",
+            ),
+            "yield_strength": MaterialPropertyEntry.model_construct(
+                key="yield_strength",
+                category="mechanical",
+                label="Yield strength",
+                value=250.0,
+                unit="MPa",
+                source="test",
+                filled_by="user",
+                conditions="",
+                updated_at="2026-12-21T00:00:00Z",
+            ),
+            "unit_price_kg": MaterialPropertyEntry.model_construct(
+                key="unit_price_kg",
+                category="cost",
+                label="Unit price",
+                value=0.004,
+                unit="EUR/g",
+                source="test",
+                filled_by="user",
+                conditions="",
+                updated_at="2026-12-21T00:00:00Z",
+            ),
+            "par_transmittance": MaterialPropertyEntry.model_construct(
+                key="par_transmittance",
+                category="optical",
+                label="PAR transmittance",
+                value=85.0,
+                unit="%",
+                source="test",
+                filled_by="user",
+                conditions="",
+                updated_at="2026-12-21T00:00:00Z",
+            ),
+        },
+        provenance_badge=None,
+        undo_token=None,
+        updated_at="2026-12-21T00:00:00Z",
+    )
+    ccx = _AnalysisMaterial.model_validate(to_calculix_material(valid_unnormalized))
+    assert math.isclose(ccx.E, 200000.0)
+    assert math.isclose(ccx.rho, 7.85e-9)
+    assert math.isclose(ccx.yield_strength, 250.0)
+
+    econ = to_economics_material(valid_unnormalized)
+    assert econ["density_kg_m3"] is not None and math.isclose(econ["density_kg_m3"], 7850.0)
+    assert econ["price_per_kg"] is not None and math.isclose(econ["price_per_kg"], 4.0)
+
+    optics = to_optics_material(valid_unnormalized)
+    assert optics["par_transmittance"] is not None and math.isclose(optics["par_transmittance"], 0.85)
+
+    bad_card = valid_unnormalized.model_copy(
+        update={
+            "properties": {
+                **valid_unnormalized.properties,
+                "yield_strength": MaterialPropertyEntry.model_construct(
+                    key="yield_strength",
+                    category="mechanical",
+                    label="Yield strength",
+                    value=20.0,
+                    unit="s",
+                    source="test",
+                    filled_by="user",
+                    conditions="",
+                    updated_at="2026-12-21T00:00:00Z",
+                ),
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="incompatible"):
+        to_calculix_material(bad_card)
+
+    bad_econ = valid_unnormalized.model_copy(
+        update={
+            "properties": {
+                "density": MaterialPropertyEntry.model_construct(
+                    key="density",
+                    category="mechanical",
+                    label="Density",
+                    value=10.0,
+                    unit="Pa",
+                    source="test",
+                    filled_by="user",
+                    conditions="",
+                    updated_at="2026-12-21T00:00:00Z",
+                )
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="incompatible"):
+        to_economics_material(bad_econ)
+
+    bad_optics = valid_unnormalized.model_copy(
+        update={
+            "properties": {
+                "par_transmittance": MaterialPropertyEntry.model_construct(
+                    key="par_transmittance",
+                    category="optical",
+                    label="PAR transmittance",
+                    value=0.8,
+                    unit="m",
+                    source="test",
+                    filled_by="user",
+                    conditions="",
+                    updated_at="2026-12-21T00:00:00Z",
+                )
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="incompatible"):
+        to_optics_material(bad_optics)
+
+
+def test_stored_cards_normalize_equivalent_and_reject_unsupported_units(
+    workspace_env: tuple[TestClient, str],
+) -> None:
+    client, ws_id = workspace_env
+    lib_path = build_paths().workspaces_dir / ws_id / "materials_library.json"
+    lib_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Stored card with equivalent units + valid custom property
+    lib_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "workspace_id": ws_id,
+                "updated_at": "2026-12-21T00:00:00Z",
+                "materials": [
+                    {
+                        "material_id": "stored-polymer",
+                        "name": "Stored Polymer",
+                        "family": "polymer",
+                        "notes": "",
+                        "provenance_badge": None,
+                        "undo_token": None,
+                        "updated_at": "2026-12-21T00:00:00Z",
+                        "properties": {
+                            "density": {
+                                "key": "density",
+                                "category": "mechanical",
+                                "label": "Density",
+                                "value": 1.38,
+                                "unit": "g/cm3",
+                                "source": "Stored datasheet",
+                                "filled_by": "user",
+                                "conditions": "",
+                                "updated_at": "2026-12-21T00:00:00Z",
+                            },
+                            "youngs_modulus": {
+                                "key": "youngs_modulus",
+                                "category": "mechanical",
+                                "label": "Young's modulus",
+                                "value": 2.9,
+                                "unit": "GPa",
+                                "source": "Stored datasheet",
+                                "filled_by": "user",
+                                "conditions": "",
+                                "updated_at": "2026-12-21T00:00:00Z",
+                            },
+                            "poisson_ratio": {
+                                "key": "poisson_ratio",
+                                "category": "mechanical",
+                                "label": "Poisson's ratio",
+                                "value": 0.38,
+                                "unit": "1",
+                                "source": "Stored datasheet",
+                                "filled_by": "user",
+                                "conditions": "",
+                                "updated_at": "2026-12-21T00:00:00Z",
+                            },
+                            "yield_strength": {
+                                "key": "yield_strength",
+                                "category": "mechanical",
+                                "label": "Yield strength",
+                                "value": 55.0,
+                                "unit": "MPa",
+                                "source": "Stored datasheet",
+                                "filled_by": "user",
+                                "conditions": "",
+                                "updated_at": "2026-12-21T00:00:00Z",
+                            },
+                            "par_transmittance": {
+                                "key": "par_transmittance",
+                                "category": "optical",
+                                "label": "PAR transmittance",
+                                "value": 88.0,
+                                "unit": "%",
+                                "source": "Stored datasheet",
+                                "filled_by": "user",
+                                "conditions": "",
+                                "updated_at": "2026-12-21T00:00:00Z",
+                            },
+                            "unit_price_kg": {
+                                "key": "unit_price_kg",
+                                "category": "cost",
+                                "label": "Unit price",
+                                "value": 0.004,
+                                "unit": "EUR/g",
+                                "source": "Stored datasheet",
+                                "filled_by": "user",
+                                "conditions": "",
+                                "updated_at": "2026-12-21T00:00:00Z",
+                            },
+                            "thermal_conductivity": {
+                                "key": "thermal_conductivity",
+                                "category": "custom",
+                                "label": "Thermal conductivity",
+                                "value": 0.21,
+                                "unit": "W/(m*K)",
+                                "source": "Stored datasheet",
+                                "filled_by": "user",
+                                "conditions": "",
+                                "updated_at": "2026-12-21T00:00:00Z",
+                            },
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    get_res = client.get(f"/workspaces/{ws_id}/materials")
+    assert get_res.status_code == 200
+    loaded = get_res.json()["materials"][0]
+    assert math.isclose(loaded["properties"]["density"]["value"], 1380.0)
+    assert loaded["properties"]["density"]["unit"] == "kg/m3"
+    assert math.isclose(loaded["properties"]["yield_strength"]["value"], 5.5e7)
+    assert loaded["properties"]["yield_strength"]["unit"] == "Pa"
+    assert math.isclose(loaded["properties"]["par_transmittance"]["value"], 0.88)
+    assert loaded["properties"]["par_transmittance"]["unit"] == "1"
+    assert math.isclose(loaded["properties"]["unit_price_kg"]["value"], 4.0)
+    assert loaded["properties"]["unit_price_kg"]["unit"] == "EUR/kg"
+    assert loaded["properties"]["thermal_conductivity"]["value"] == 0.21
+    assert loaded["properties"]["thermal_conductivity"]["unit"] == "W/(m*K)"
+
+    read_call = StructuredToolCall(
+        call_id="c-stored-read",
+        capability_id="jarvis.materials_read",
+        grant_id="g1",
+        correlation_id="corr-stored",
+        requested_at="2026-12-21T00:00:00Z",
+        deadline_at="2026-12-21T00:05:00Z",
+        arguments={"op": "get", "material_id": "stored-polymer"},
+    )
+    read_payload, read_err = dispatch_materials_read_tool(read_call, ws_id, "")
+    assert read_err == ""
+    assert read_payload is not None
+    assert math.isclose(read_payload["material"]["properties"]["youngs_modulus"]["value"], 2.9e9)
+
+    with open_sqlite_connection() as connection:
+        stored_card = list_materials(connection, ws_id).materials[0]
+    ccx = _AnalysisMaterial.model_validate(to_calculix_material(stored_card))
+    assert math.isclose(ccx.E, 2900.0)
+    assert math.isclose(ccx.rho, 1.38e-9)
+    assert math.isclose(ccx.yield_strength, 55.0)
+    econ = to_economics_material(stored_card)
+    assert econ["density_kg_m3"] is not None and math.isclose(econ["density_kg_m3"], 1380.0)
+    assert econ["price_per_kg"] is not None and math.isclose(econ["price_per_kg"], 4.0)
+    optics = to_optics_material(stored_card)
+    assert optics["par_transmittance"] is not None and math.isclose(optics["par_transmittance"], 0.88)
+
+    # Stored card with incompatible canonical unit (yield_strength=20 s) is rejected on read/write.
+    lib_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "workspace_id": ws_id,
+                "updated_at": "2026-12-21T00:00:00Z",
+                "materials": [
+                    {
+                        "material_id": "bad-stored",
+                        "name": "Bad Stored",
+                        "family": "metal",
+                        "notes": "",
+                        "provenance_badge": None,
+                        "undo_token": None,
+                        "updated_at": "2026-12-21T00:00:00Z",
+                        "properties": {
+                            "yield_strength": {
+                                "key": "yield_strength",
+                                "category": "mechanical",
+                                "label": "Yield strength",
+                                "value": 20.0,
+                                "unit": "s",
+                                "source": "Legacy",
+                                "filled_by": "user",
+                                "conditions": "",
+                                "updated_at": "2026-12-21T00:00:00Z",
+                            }
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert client.get(f"/workspaces/{ws_id}/materials").status_code == 422
+    bad_read_payload, bad_read_err = dispatch_materials_read_tool(read_call, ws_id, "")
+    assert bad_read_payload is None
+    assert bad_read_err == "materials_unavailable"
+    with open_sqlite_connection() as connection:
+        with pytest.raises(ValueError):
+            list_materials(connection, ws_id)
+
+    # Stored card with unsupported custom unit is also rejected.
+    lib_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "workspace_id": ws_id,
+                "updated_at": "2026-12-21T00:00:00Z",
+                "materials": [
+                    {
+                        "material_id": "bad-stored-custom",
+                        "name": "Bad Stored Custom",
+                        "family": "other",
+                        "notes": "",
+                        "provenance_badge": None,
+                        "undo_token": None,
+                        "updated_at": "2026-12-21T00:00:00Z",
+                        "properties": {
+                            "custom_x": {
+                                "key": "custom_x",
+                                "category": "custom",
+                                "label": "Custom X",
+                                "value": 10.0,
+                                "unit": "not_a_real_unit",
+                                "source": "Legacy",
+                                "filled_by": "user",
+                                "conditions": "",
+                                "updated_at": "2026-12-21T00:00:00Z",
+                            }
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert client.get(f"/workspaces/{ws_id}/materials").status_code == 422

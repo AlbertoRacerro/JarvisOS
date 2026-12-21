@@ -150,11 +150,19 @@ assert err == "", err
 
   await page.reload({ waitUntil: "networkidle" });
   await panel.getByRole("button", { name: /PMMA/i }).click();
-  await panel.getByText("scritto dall'assistente").waitFor({ state: "visible" });
+  await panel.getByText("scritto dall'assistente", { exact: true }).waitFor({ state: "visible" });
+  const unitPriceRow = panel.locator("tr", { hasText: "Unit price" });
+  await unitPriceRow.getByRole("cell", { name: "3.5", exact: true }).waitFor({ state: "visible" });
+  await unitPriceRow.getByText(/assistant/i).waitFor({ state: "visible" });
   await page.screenshot({ path: join(evidence, "03-materials-assistant-badge.png") });
 
   await panel.getByRole("button", { name: "Undo assistant edit" }).click();
   await panel.getByText("Reverted last assistant materials edit.").waitFor({ state: "visible" });
+  await unitPriceRow.getByRole("cell", { name: "3.5", exact: true }).waitFor({ state: "detached" });
+  await unitPriceRow.getByRole("cell", { name: "manca il dato", exact: true }).first().waitFor({ state: "visible" });
+  await unitPriceRow.getByRole("button", { name: "Fill", exact: true }).waitFor({ state: "visible" });
+  await panel.getByText("Thermal conductivity").waitFor({ state: "visible" });
+  await panel.getByText("0.19").waitFor({ state: "visible" });
   await page.screenshot({ path: join(evidence, "04-materials-after-undo.png") });
 
   assert(pageErrors.length === 0, `Page errors: ${pageErrors.join("; ")}`);

@@ -26,9 +26,10 @@ from app.modules.materials.models import (
     MaterialPropertyWrite,
     MaterialUpdateRequest,
     WorkspaceMaterialsResponse,
+    convert_unit_value,
+    normalize_property_value_and_unit,
 )
 from app.modules.materials.seed import build_default_seed_materials
-from app.modules.process_kernel.units import ProcessKernelError, parse_unit_token
 
 _STORE_LOCK = threading.RLock()
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
@@ -74,15 +75,6 @@ def _slugify_material_id(name: str) -> str:
     return slug[:80] or f"material-{uuid4().hex[:8]}"
 
 
-def _validate_unit_if_numeric(value: float | str, unit: str | None) -> None:
-    if unit is None or isinstance(value, str):
-        return
-    try:
-        parse_unit_token(unit)
-    except ProcessKernelError as exc:
-        raise ValueError(str(exc)) from exc
-
-
 def _build_property_entry(
     prop: MaterialPropertyWrite,
     *,
@@ -91,18 +83,17 @@ def _build_property_entry(
 ) -> MaterialPropertyEntry:
     if filled_by in ("seed", "assistant") and not prop.source.strip():
         raise ValueError(f"Property '{prop.key}' written by {filled_by} requires a non-empty source.")
-    _validate_unit_if_numeric(prop.value, prop.unit)
+    normalized_value, normalized_unit = normalize_property_value_and_unit(
+        prop.key, prop.value, prop.unit
+    )
     canonical = CANONICAL_PROPERTY_BY_KEY.get(prop.key)
     category = canonical.category if canonical is not None else prop.category
-    unit = prop.unit
-    if unit is None and canonical is not None and isinstance(prop.value, (int, float)):
-        unit = canonical.default_unit
     return MaterialPropertyEntry(
         key=prop.key,
         category=category,
         label=prop.label or (canonical.label if canonical is not None else prop.key),
-        value=prop.value,
-        unit=unit,
+        value=normalized_value,
+        unit=normalized_unit,
         source=prop.source,
         filled_by=filled_by,
         conditions=prop.conditions,
@@ -396,13 +387,16 @@ def undo_materials_edit(
 
 def _numeric_prop(card: MaterialCard, key: str) -> float | None:
     entry = card.properties.get(key)
-    if entry is None or entry.value is None or isinstance(entry.value, str):
+    if entry is None:
         return None
-    return float(entry.value)
+    normalized_value, _ = normalize_property_value_and_unit(key, entry.value, entry.unit)
+    if normalized_value is None or isinstance(normalized_value, str):
+        return None
+    return float(normalized_value)
 
 
 def to_calculix_material(card: MaterialCard) -> dict[str, Any]:
-    """Extract a CalculiX-safe static FEM material dict matching ``bluecad.models._AnalysisMaterial``."""
+    """Extract a CalculiX mm-N-s FEM material dict matching ``bluecad.models._AnalysisMaterial``."""
     required = {
         "youngs_modulus": "E",
         "poisson_ratio": "nu",
@@ -429,10 +423,25 @@ def to_calculix_material(card: MaterialCard) -> dict[str, Any]:
     safe_name = _CALCULIX_SAFE_RE.sub("_", card.name.strip()).strip("_") or card.material_id
     return {
         "name": safe_name,
-        "E": extracted["E"],
+        "E": convert_unit_value(
+            extracted["E"],
+            source_unit="Pa",
+            target_unit="MPa",
+            property_key="youngs_modulus",
+        ),
         "nu": extracted["nu"],
-        "rho": extracted["rho"],
-        "yield_strength": extracted["yield_strength"],
+        "rho": convert_unit_value(
+            extracted["rho"],
+            source_unit="kg/m3",
+            target_unit="tonne/mm^3",
+            property_key="density",
+        ),
+        "yield_strength": convert_unit_value(
+            extracted["yield_strength"],
+            source_unit="Pa",
+            target_unit="MPa",
+            property_key="yield_strength",
+        ),
     }
 
 
