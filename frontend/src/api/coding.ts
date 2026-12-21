@@ -254,6 +254,12 @@ export type RelayOpenQuestion = Readonly<{ id: string; at?: string | null; promp
 export type RelayControlAction = "pause" | "resume" | "graceful_restart" | "stop";
 export type RelayControlResult = Readonly<{ state: "ok" | "refused"; reason?: string; action?: RelayControlAction; decision_id?: string; question_id?: string; snapshot?: RelayMonitorSnapshot }>;
 
+export type RelayLaunchError = Readonly<{
+  message: string;
+  attempt_id?: string | null;
+  ts?: string | null;
+}>;
+
 export type RelayMonitorSnapshot = Readonly<{
   state: string;
   reason?: string | null;
@@ -264,6 +270,7 @@ export type RelayMonitorSnapshot = Readonly<{
   restart?: boolean;
   start_pending?: boolean;
   start_problem?: string | null;
+  launch_error?: RelayLaunchError | null;
   wait_kind?: "network" | "quota" | "jobs";
   mission?: Readonly<{ id: string; task?: string; label?: string | null; agent?: string | null }> | null;
   turn?: Readonly<{ turn?: string; status?: string | null; at?: string | null; reason?: string | null; next_step?: string | null; running?: boolean }>;

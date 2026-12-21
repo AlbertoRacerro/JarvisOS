@@ -97,6 +97,15 @@ export function RelayMonitorView({ snapshot, items, error, connected, timelineRe
   const canRestart = snapshot != null && snapshot.owner != null && (ownerStopped ? !startPending : snapshot.restart !== true || snapshot.stop === true);
   const mission = snapshot?.mission ?? null;
   const turn = snapshot?.turn ?? {};
+  const rawLaunchError = typeof snapshot?.launch_error?.message === "string"
+    ? snapshot.launch_error.message.replace(/\s+/g, " ").trim()
+    : "";
+  const launchError = rawLaunchError.length > 220
+    ? `${rawLaunchError.slice(0, 219).trimEnd()}…`
+    : rawLaunchError;
+  const visibleItems = launchError
+    ? items.filter((item) => !(item.kind === "error" && item.text.replace(/\s+/g, " ").trim() === launchError))
+    : items;
   const alerts = [...(snapshot?.incidents ?? []), ...(snapshot?.problems ?? [])];
   return <section className="coding-control-section coding-relay-monitor" aria-label="Relay owner">
     <header>
@@ -116,6 +125,7 @@ export function RelayMonitorView({ snapshot, items, error, connected, timelineRe
         <button type="button" disabled={busyAction != null} onClick={() => { setConfirmStop(false); onControl("stop"); }}>Conferma arresto</button></div> : null}
       {actionFeedback ? <span role="status">{actionFeedback}</span> : startErrorMessage ? <span role="status">{startErrorMessage}</span> : null}
     </div> : null}
+    {launchError ? <p className="coding-relay-launch-error" role="status">Errore avvio Relay: {launchError}</p> : null}
     {snapshot?.open_questions?.length ? <div className="coding-relay-questions" role="region" aria-label="Open maintainer questions">{snapshot.open_questions.map((question) => <div key={question.id}>
       <p>{question.prompt}</p>
       {question.options.map((option) => <div key={option.index}>{onAnswerQuestion ? <button type="button" disabled={busyAction != null} onClick={() => onAnswerQuestion(question.id, { option_index: option.index })}>{option.label}{option.recommended ? " (consigliata)" : ""}</button> : <span>{option.label}</span>}{option.consequence ? <span> · {option.consequence}</span> : null}</div>)}
@@ -132,7 +142,7 @@ export function RelayMonitorView({ snapshot, items, error, connected, timelineRe
       {snapshot?.question ? <><dt>Open question</dt><dd>{snapshot.question}</dd></> : null}
     </dl> : snapshot && state !== "unknown" ? <p className="coding-control-note">No mission is active{snapshot.roadmap?.enabled ? " · roadmap mode on" : ""}.</p> : null}
     {alerts.length ? <ul className="coding-relay-alerts">{alerts.map((code) => <li key={code}>{words(code)}</li>)}</ul> : null}
-    {items.length ? <ol className="coding-relay-timeline" aria-label="Owner timeline" ref={timelineRef}>{items.map((item) => {
+    {visibleItems.length ? <ol className="coding-relay-timeline" aria-label="Owner timeline" ref={timelineRef}>{visibleItems.map((item) => {
       const line = <><span className="coding-relay-mark" aria-hidden="true">{item.failed && item.kind === "output" ? "✗" : KIND_MARKS[item.kind] ?? item.mark}</span> {KIND_LABELS[item.kind] ? `${KIND_LABELS[item.kind]} ` : ""}{item.text}</>;
       return <li key={`${item.session}/${item.turn}/${item.offset}/${item.kind}/${item.text.slice(0, 40)}`} data-kind={item.kind} data-failed={item.failed ? "true" : undefined}>
         {item.detail ? <details><summary>{line}</summary><pre>{item.detail}</pre></details> : line}

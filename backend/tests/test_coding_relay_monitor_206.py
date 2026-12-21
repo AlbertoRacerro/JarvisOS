@@ -416,3 +416,42 @@ def test_monitor_takes_no_lock_and_writes_nothing(owner: tuple[Path, Path]) -> N
     client().get("/api/coding/relay-monitor", params={"repository": CANONICAL_RUNTIME_REPOSITORY})
     assert files(root) == before_root and files(repo) == before_repo
     assert not list(root.rglob("*.lock")) and not list(root.rglob("*.tmp"))
+
+
+def test_snapshot_exposes_scrubbed_launch_error_and_hides_when_absent(
+    owner: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _repo = owner
+    mission(root, M1)
+    monkeypatch.setattr(ro, "owner_alive", lambda _p: True)
+    monkeypatch.setattr(ro, "_ledger", lambda _r: [])
+
+    store_state(root, M1, phase="running", chain=[S1], head_session=S1, agent="claude", last_launch_error=None)
+    clean_snap = client().get("/api/coding/relay-monitor", params={"repository": CANONICAL_RUNTIME_REPOSITORY}).json()
+    assert clean_snap["launch_error"] is None
+
+    store_state(
+        root, M1, phase="held", chain=[S1], head_session=S1, agent="codex",
+        hold={"reason": "attempt_unresolved", "at": rc.iso(T0), "attempt": 1, "turn": None},
+        last_launch_error={
+            "message": f"OSError: /home/user/repo/.agent-relay/permissions.toml busy; {GHP} Bearer leak-tok-99",
+            "attempt_id": "rc-1",
+            "ts": rc.iso(T0),
+        },
+    )
+    err_snap = client().get("/api/coding/relay-monitor", params={"repository": CANONICAL_RUNTIME_REPOSITORY})
+    assert err_snap.status_code == 200
+    body = err_snap.json()
+    le = body["launch_error"]
+    assert isinstance(le, dict)
+    assert "ghp_" not in err_snap.text
+    assert "leak-tok-99" not in err_snap.text
+    assert "/home/user" not in err_snap.text
+    assert "…/permissions.toml" in le["message"]
+    assert len(le["message"]) <= 220
+
+    # If a secret slips past ro.snapshot directly, _checked refuses the payload instead of leaking.
+    monkeypatch.setattr(ro, "snapshot", lambda *_a: {"state": "held", "launch_error": {"message": f"leak {GHP}"}})
+    monkeypatch.setattr(ro, "incidents", lambda *_a: {})
+    assert relay_monitor.snapshot() == {"state": "refused", "reason": "secret_detected"}
+

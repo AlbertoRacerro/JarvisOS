@@ -116,3 +116,14 @@ assert.match(unknownOwner, /disabled=""[^>]*>Riavvia supervisore/);
 
 assert.ok(panel.includes("hostops_spool_unavailable") && panel.includes("start_already_requested") && panel.includes("hostops_request_refused"));
 assert.ok(render({ snapshot: { state: "stopped", stop: true } }).includes("annullare l&#x27;arresto") || render({ snapshot: { state: "stopped", stop: true } }).includes("annullare l'arresto"));
+
+// Spec 497: real redacted Relay launch_error renders short and once, deduplicated against timeline, and hides when null.
+const launchErrMsg = "OSError: Device or resource busy on permissions.toml";
+const withLaunchErr = render({
+  snapshot: { state: "held", reason: "attempt_unresolved", owner: true, launch_error: { message: launchErrMsg, attempt_id: "rc-1", ts: "2026-12-21T00:00:00Z" } },
+  items: [{ kind: "error", mark: "✗", text: launchErrMsg, session: "s1", turn: "t1", offset: 0 }],
+});
+assert.ok(withLaunchErr.includes("coding-relay-launch-error"));
+assert.equal(withLaunchErr.split(launchErrMsg).length - 1, 1, "launch_error.message must render exactly once");
+const withoutLaunchErr = render({ snapshot: { state: "running", owner: true, launch_error: null } });
+assert.ok(!withoutLaunchErr.includes("coding-relay-launch-error") && !withoutLaunchErr.includes("Errore avvio Relay"));

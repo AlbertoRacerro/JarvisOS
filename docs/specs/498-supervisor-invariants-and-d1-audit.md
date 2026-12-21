@@ -30,7 +30,7 @@ Nessuna modifica visiva all'interfaccia: il supervisore v2 è protetto da test i
 ## Code facts checked at `33bf5325`
 
 - `scripts/relay_continuity_probes.py::default_pr_ci_status` (lines 200–205) returns `{"unreadable": True}` on any non-zero `gh pr view` exit code without distinguishing missing PRs (`Could not resolve to a PullRequest` / `no pull requests found`).
-- `backend/app/modules/coding/repository_truth.py::_resolve_sha` (lines 398–414) requests `/repos/{repository}/commits/{safe_ref}` with default JSON `Accept` header, subjecting `repository_ref_truth` to `MAX_AGGREGATE_BYTES` (1 MiB) on commits with large diffs.
+- `backend/app/modules/coding/repository_truth.py::RepositoryTruthService._resolve_sha` (lines 398–414) requests `/repos/{repository}/commits/{safe_ref}` with default JSON `Accept` header, subjecting `repository_ref_truth` to `MAX_AGGREGATE_BYTES` (1 MiB) on commits with large diffs.
 - `scripts/host_ops.py::serve` (lines 4236–4275) calls `open_dir(paths.state, create=True)` and `executor.recover()` before the main loop `try/except`, so an unwritable spool/state directory raises an unhandled `PermissionError`/`OSError`.
 - `backend/app/modules/coding/pipeline_state.py::_review_stage` (lines 275–322) and `evaluate_pipeline_state` (lines 470–540) evaluate `independent_review` and `reconciliation` from `STATUS.md` rows and PR comments/check runs.
 - `scripts/relay_continuity_supervisor.py::Supervisor._launch` (lines 2082–2345) and `scripts/relay_continuity_adapters.py::RelayAdapter` execute real subprocesses via `RelayAdapter.start` / `finish`.
