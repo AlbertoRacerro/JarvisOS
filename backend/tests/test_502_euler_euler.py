@@ -191,6 +191,22 @@ def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
     # Default gravity is -z: only the z component of the mean liquid velocity (0.1, 0, 0.2) is upward.
     assert obs["dispersion_gas_holdup"] == pytest.approx(.056)
     assert obs["mean_upward_liquid_velocity_m_s"] == pytest.approx(.21)
+    no_alpha_log = "Time = 10\nCourant Number mean: 0.1 max: 0.4\nEnd\n"
+    _final, field_checked, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, no_alpha_log)
+    assert errors == ()
+    assert "all written alpha.air" in field_checked["alpha_bounds_basis"]
+    alpha_seven = case / "7/alpha.air"
+    original_alpha_seven = alpha_seven.read_text()
+    alpha_seven.write_text(original_alpha_seven.replace("internalField uniform 0.04", "internalField uniform 1.1"))
+    _final, _field_checked, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, no_alpha_log)
+    assert any("alpha.air field at time 7 exceeds" in error for error in errors)
+    alpha_seven.write_text(original_alpha_seven)
+    for t in range(5, 11):
+        phi = case / str(t) / "phi.air"
+        phi.write_text(phi.read_text().replace("value uniform 0.008", "value uniform -0.008"))
+    _final, backflow, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, log)
+    assert backflow["gas_mass_flow_out_kg_s"] is None
+    assert "outlet gas backflow: time-averaged outlet gas mass flow is negative" in errors
     (case / "postProcessing/liquidSpeedAverage/0/volFieldValue.dat").unlink()
     _final, missing, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, log)
     assert missing["mean_liquid_velocity_m_s"] is None
@@ -220,6 +236,8 @@ def test_fake_tool_execution_and_stale_mesh_refusal(monkeypatch, tmp_path: Path)
     def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
         calls.append(tool_id)
         if tool_id == "openfoam_twophaseeulerfoam":
+            if "volume fraction" not in log:
+                (cwd / "0/alpha.air").unlink()
             for index in range(0, len(log), 7):
                 on_stdout(log[index:index + 7])
         return ToolRunResult(0, log if tool_id == "openfoam_twophaseeulerfoam" else "ok\n", "")
@@ -239,6 +257,12 @@ def test_fake_tool_execution_and_stale_mesh_refusal(monkeypatch, tmp_path: Path)
     assert res.observables["mean_gas_holdup"] is None
     assert res.observable_errors
     assert any(e["id"] == "unmodelled.population_balance_polydispersity" for e in res.coverage["entries"])
+    log = "Time = 10\nCourant Number mean: 0.1 max: 0.4\nEnd\n"
+    no_telemetry = execute_generic_flow(admission, mesh_run_id=mesh_rec["run_id"], mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup, mesh_case_dir=mesh_dir, case_dir=tmp_path / "no_telemetry",
+        current_candidate_digest=CANDIDATE_DIGEST, current_mesh_setup_digest=MESH_SETUP_DIGEST)
+    assert no_telemetry.status == "refused"
+    assert any("alpha.air bounds unavailable" in error for error in no_telemetry.observable_errors)
     stale = execute_generic_flow(admission, mesh_run_id=mesh_rec["run_id"], mesh_run_record=mesh_rec,
         mesh_setup=mesh_setup, mesh_case_dir=mesh_dir, case_dir=tmp_path / "stale",
         current_candidate_digest="changed", current_mesh_setup_digest=MESH_SETUP_DIGEST)

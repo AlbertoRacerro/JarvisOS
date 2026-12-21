@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from threading import Event
-from typing import Any
+from typing import Any, overload
 
 import numpy as np
 
@@ -380,8 +380,18 @@ def _function_samples(case_dir: Path, function: str, filename: str, start: float
     return sorted(values.items())
 
 
+@overload
 def _window_mean(samples: list[tuple[float, float]], start: float, end: float,
-                 interval: float) -> float | None:
+                 interval: float) -> float | None: ...
+
+
+@overload
+def _window_mean(samples: list[tuple[float, np.ndarray]], start: float, end: float,
+                 interval: float) -> np.ndarray | None: ...
+
+
+def _window_mean(samples: list[tuple[float, float]] | list[tuple[float, np.ndarray]],
+                 start: float, end: float, interval: float) -> float | np.ndarray | None:
     """Integrate observed values over the declared window, refusing sparse output."""
     if len(samples) < 2 or end <= start:
         return None
@@ -393,8 +403,10 @@ def _window_mean(samples: list[tuple[float, float]], start: float, end: float,
         return None
     # Endpoint values extend only across the bounded edge gaps checked above.
     points = [(start, samples[0][1]), *samples, (end, samples[-1][1])]
-    return sum((b_t - a_t) * (a_v + b_v) / 2
-               for (a_t, a_v), (b_t, b_v) in zip(points, points[1:], strict=False)) / (end - start)
+    total: float | np.ndarray = 0.0
+    for (a_t, a_v), (b_t, b_v) in zip(points, points[1:], strict=False):
+        total = total + (b_t - a_t) * (a_v + b_v) / 2
+    return total / (end - start)
 
 
 def _gas_mass_samples(case_dir: Path, time_dirs: list[Path], patch: str, count: int,
@@ -484,8 +496,10 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
                        key=lambda p: _numeric_dir(p) or 0)
     final_dir = time_dirs[-1] if time_dirs else None
     field_time = _numeric_dir(final_dir) if final_dir is not None else None
-    if field_time is None or field_time > final_time + 1e-8 or final_time - field_time > interval + 1e-8:
-        errors.append("latest written volume fields are missing or outside the write interval")
+    if final_dir is None or field_time is None:
+        if min_alpha is None:
+            errors.append("alpha.air bounds unavailable: solver log has no alpha telemetry and written fields are unavailable")
+        errors.append("latest written volume fields are missing")
         return str(final_time), obs, tuple(errors)
     obs["field_sample_time_s"] = field_time
     centres, areas = face_geometry(mesh["points"], mesh["faces"])
@@ -502,6 +516,21 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
             raise ValueError(f"{name} cell count mismatch")
         return arr
     try:
+        if min_alpha is None:
+            alpha_dirs = [directory for directory in time_dirs if (directory / "alpha.air").is_file()]
+            if not alpha_dirs:
+                errors.append("alpha.air bounds unavailable: solver log has no alpha telemetry or written fields")
+            else:
+                obs["alpha_bounds_basis"] = "all written alpha.air internal fields (solver log has no alpha telemetry)"
+                for directory in alpha_dirs:
+                    written_alpha = field("alpha.air", base=directory)
+                    if not np.isfinite(written_alpha).all() or (written_alpha < ALPHA_MIN).any() or (written_alpha > ALPHA_MAX).any():
+                        errors.append(f"alpha.air field at time {directory.name} exceeds [-0.001, 1.001] or is non-finite")
+        else:
+            obs["alpha_bounds_basis"] = "solver log alpha.air minimum and maximum"
+        if field_time > final_time + 1e-8 or final_time - field_time > interval + 1e-8:
+            errors.append("latest written volume fields are outside the write interval")
+            return str(final_time), obs, tuple(errors)
         alpha = field("alpha.air")
         water = field("U.water", vector=True)
         if (alpha < ALPHA_MIN).any() or (alpha > ALPHA_MAX).any():
@@ -512,9 +541,9 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
         obs["max_liquid_velocity_m_s"] = float(np.max(speeds))
         # Written fields are integrated with the same window and coverage rule as function samples.
         def mean_field(name: str, *, vector: bool = False) -> np.ndarray:
-            measured = [(_numeric_dir(directory), field(name, vector=vector, base=directory))
-                        for directory in time_dirs if _numeric_dir(directory) is not None
-                        and start <= _numeric_dir(directory) <= end]
+            measured = [(t, field(name, vector=vector, base=directory))
+                        for directory in time_dirs if (t := _numeric_dir(directory)) is not None
+                        and start <= t <= end]
             averaged = _window_mean(measured, start, end, interval)
             if averaged is None:
                 raise ValueError(f"{name} written fields have insufficient averaging-window coverage")
@@ -552,10 +581,12 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
     if inlet_mass_mean is not None and outlet_mass_mean is not None:
         incoming, outgoing = -inlet_mass_mean, outlet_mass_mean
         obs["gas_mass_flow_in_kg_s"] = incoming
-        obs["gas_mass_flow_out_kg_s"] = outgoing
-        if incoming > 0:
+        obs["gas_mass_flow_out_kg_s"] = outgoing if outgoing >= 0 else None
+        if outgoing < 0:
+            errors.append("outlet gas backflow: time-averaged outlet gas mass flow is negative")
+        if incoming > 0 and outgoing >= 0:
             obs["gas_mass_imbalance_rel"] = (incoming - outgoing) / incoming
-        else:
+        if incoming <= 0:
             errors.append("inlet gas mass flux does not establish a positive inflow")
         obs["gas_mass_flow_basis"] = ("time-weighted sum of written phi.air × alpha.air × "
                                       "p/(R_specific × T.air) per patch face; molWeight from case thermophysicalProperties.air")
