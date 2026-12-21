@@ -620,7 +620,10 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
     ws = _make_ws()
     other_ws = _make_ws()
 
-    # Base screening case (fixed_fixed, internal_pressure=5e5, external=0, closed_end, no wave)
+    # BLUECAD v0 FEM applies only bore pressure (no gravity, no end caps), so a
+    # matched screening case is open-ended, has no external pressure and no net
+    # line load. Exact dyadic dimensions make the net load exactly zero:
+    # D=0.50, t=0.03125 -> 8000*(r_o^2 - r_i^2) == 1875.0*r_o^2.
     base_case = _base_kwargs(
         material_id="aisi-316l",
         youngs_modulus_pa=None,
@@ -629,21 +632,30 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
         yield_strength_pa=None,
         ultimate_tensile_strength_pa=None,
         support_condition="fixed_fixed",
+        outer_diameter_m=0.50,
+        wall_thickness_m=0.03125,
+        span_length_m=5.0,
+        fill_fraction=0.0,
+        extra_distributed_mass_kg_m=0.0,
+        external_water_density_kg_m3=1875.0,
         external_pressure_pa=0.0,
+        pressure_end_condition="open_end",
     )
     est_res = evaluate_structural_screening(
         StructuralScreeningInput(**{**base_case, "material_id": None, "youngs_modulus_pa": 1.93e11, "poisson_ratio": 0.29, "density_kg_m3": 8000.0, "yield_strength_pa": 2.05e8})
     )
+    assert est_res.static_bending.distributed_load_n_m == 0.0
     est_inner_top_pa = est_res.static_utilisation.locations_von_mises_pa["inner_top"]
     est_inner_top_mpa = est_inner_top_pa / 1.0e6
 
     matching_case_meta = {
         "internal_pressure_pa": 5.0e5,
         "external_pressure_pa": 0.0,
-        "pressure_end_condition": "closed_end",
+        "pressure_end_condition": "open_end",
         "wave_included": False,
         "support_condition": "fixed_fixed",
     }
+    geom = {"outer_d_mm": 500.0, "wall_t_mm": 31.25, "length_mm": 5000.0}
 
     with open_sqlite_connection() as conn:
         # 1. Matched run (within 10x)
@@ -651,6 +663,7 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
             conn,
             ws.id,
             "run-match",
+            **geom,
             screening_case=matching_case_meta,
             fem_summary={
                 "schema_version": "bluecad_result_summary_v0_1",
@@ -667,6 +680,7 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
             conn,
             ws.id,
             "run-exact-10x",
+            **geom,
             screening_case=matching_case_meta,
             fem_summary={
                 "schema_version": "bluecad_result_summary_v0_1",
@@ -682,6 +696,7 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
             conn,
             ws.id,
             "run-over-10x",
+            **geom,
             screening_case=matching_case_meta,
             fem_summary={
                 "schema_version": "bluecad_result_summary_v0_1",
@@ -697,6 +712,7 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
             conn,
             ws.id,
             "run-global-only",
+            **geom,
             screening_case=matching_case_meta,
         )
         # 5. Mismatched geometry -> not_evaluated
@@ -705,6 +721,8 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
             ws.id,
             "run-bad-geom",
             outer_d_mm=250.0,
+            wall_t_mm=31.25,
+            length_mm=5000.0,
             screening_case=matching_case_meta,
             fem_summary={
                 "schema_version": "bluecad_result_summary_v0_1",
@@ -720,6 +738,7 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
             conn,
             other_ws.id,
             "run-other-ws",
+            **geom,
             screening_case=matching_case_meta,
             fem_summary={
                 "schema_version": "bluecad_result_summary_v0_1",
@@ -735,6 +754,7 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
             conn,
             ws.id,
             "run-zero-fem",
+            **geom,
             screening_case=matching_case_meta,
             fem_summary={
                 "schema_version": "bluecad_result_summary_v0_1",
@@ -760,6 +780,7 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
             outer_d_mm=500.0,
             wall_t_mm=31.25,
             length_mm=5000.0,
+            loads=[{"port_label": "pipe1.bore", "type": "pressure", "pressure": 0.0}],
             screening_case=zero_case_meta,
             fem_summary={
                 "schema_version": "bluecad_result_summary_v0_1",
@@ -767,6 +788,39 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
                 "analysis_type": "static",
                 "sampled_locations": [
                     {"location": "inner_top", "stress_measure": "von_mises", "value_mpa": 0.0}
+                ],
+            },
+        )
+        # 9. Descriptive metadata claims a load case the solver did not run
+        _seed_persisted_fem_run(
+            conn,
+            ws.id,
+            "run-meta-lies-load",
+            **geom,
+            screening_case={**matching_case_meta, "external_pressure_pa": 1.0e5, "pressure_end_condition": "closed_end"},
+            fem_summary={
+                "schema_version": "bluecad_result_summary_v0_1",
+                "verdict": "pass",
+                "analysis_type": "static",
+                "sampled_locations": [
+                    {"location": "inner_top", "stress_measure": "von_mises", "value_mpa": est_inner_top_mpa}
+                ],
+            },
+        )
+        # 10. Support metadata contradicts the actual boundary conditions
+        _seed_persisted_fem_run(
+            conn,
+            ws.id,
+            "run-meta-lies-support",
+            **geom,
+            bcs=[{"port_label": "pipe1.port_a", "kind": "fixed"}],
+            screening_case=matching_case_meta,
+            fem_summary={
+                "schema_version": "bluecad_result_summary_v0_1",
+                "verdict": "pass",
+                "analysis_type": "static",
+                "sampled_locations": [
+                    {"location": "inner_top", "stress_measure": "von_mises", "value_mpa": est_inner_top_mpa}
                 ],
             },
         )
@@ -798,7 +852,10 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
         assert r_over["discrepancy_over_10x"] is True
         assert r_over["status"] == "warning"
 
-        for bad_run_id in ("run-global-only", "run-bad-geom", "run-other-ws", "nonexistent-run"):
+        for bad_run_id in (
+            "run-global-only", "run-bad-geom", "run-other-ws", "nonexistent-run",
+            "run-meta-lies-load", "run-meta-lies-support",
+        ):
             res_bad = client.post(
                 f"/workspaces/{ws.id}/bluecad/structural-screening",
                 json={**base_case, "fem_comparison": {"run_id": bad_run_id}},
@@ -821,15 +878,7 @@ def test_fem_x10_check_matched_edge_cases_and_fail_closed_negatives() -> None:
             f"/workspaces/{ws.id}/bluecad/structural-screening",
             json={
                 **base_case,
-                "outer_diameter_m": 0.50,
-                "wall_thickness_m": 0.03125,
-                "span_length_m": 5.0,
-                "fill_fraction": 0.0,
-                "extra_distributed_mass_kg_m": 0.0,
-                "external_water_density_kg_m3": 1875.0,
                 "internal_pressure_pa": 0.0,
-                "external_pressure_pa": 0.0,
-                "pressure_end_condition": "open_end",
                 "fem_comparison": {"run_id": "run-zero-zero", "sample_location": "inner_top"},
             },
         ).json()["fem_x10_check"]
@@ -976,3 +1025,65 @@ def test_deep_water_airy_wave_no_overflow() -> None:
     assert res.wave_bending.orbital_velocity_max_m_s is not None
     assert math.isfinite(res.wave_bending.orbital_velocity_max_m_s)
     assert res.wave_bending.orbital_velocity_max_m_s > 0.0
+
+
+def test_wave_crest_breaching_tube_top_is_never_a_pass() -> None:
+    """Review regression: the submergence gate uses the crest (SWL + H/2), not still water."""
+    breaching = evaluate_structural_screening(
+        StructuralScreeningInput(**_full_pass_kwargs(wave_height_m=0.30, submergence_depth_m=0.11))
+    )
+    assert breaching.wave_bending.status != "pass"
+    assert breaching.overall_verdict != "pass"
+    gate = next(g for g in breaching.wave_bending.gates if g.gate_name == "wave_submergence_below_swl")
+    assert gate.passed is False and math.isclose(gate.threshold, 0.10 + 0.15)
+
+    clear = evaluate_structural_screening(
+        StructuralScreeningInput(**_full_pass_kwargs(wave_height_m=0.30, submergence_depth_m=0.25))
+    )
+    gate = next(g for g in clear.wave_bending.gates if g.gate_name == "wave_submergence_below_swl")
+    assert gate.passed is True
+
+
+def test_supplied_zero_cyclic_range_cannot_hide_wave_cycling() -> None:
+    """Review regression: the larger of supplied and computed wave amplitude governs fatigue."""
+    wave_only = evaluate_structural_screening(StructuralScreeningInput(**_full_pass_kwargs()))
+    wave_amp = wave_only.wave_bending.cyclic_bending_stress_amplitude_pa
+    assert wave_only.wave_bending.status == "pass" and wave_amp and wave_amp > 0.0
+
+    with_zero = evaluate_structural_screening(
+        StructuralScreeningInput(**_full_pass_kwargs(cyclic_stress_range_pa=0.0))
+    )
+    assert with_zero.cyclic_utilisation.stress_amplitude_pa == wave_amp
+
+    larger = evaluate_structural_screening(
+        StructuralScreeningInput(**_full_pass_kwargs(cyclic_stress_range_pa=4.0 * wave_amp))
+    )
+    assert math.isclose(larger.cyclic_utilisation.stress_amplitude_pa, 2.0 * wave_amp)
+
+
+def test_calculix_parser_samples_bore_crown_only_with_proven_location() -> None:
+    """The FEM parser labels inner_top only from mesh coordinates on a single bore set."""
+    from app.modules.bluecad.fem_adapter_base import _sample_bore_midspan
+
+    coords: dict[int, tuple[float, float, float]] = {}
+    stress: dict[int, list[float]] = {}
+    node = 0
+    for x in (0.0, 500.0, 1000.0):  # tube along X, Z up, bore radius 45 mm
+        for angle in range(0, 360, 30):
+            node += 1
+            a = math.radians(angle)
+            coords[node] = (x, 45.0 * math.cos(a), 45.0 * math.sin(a))
+            stress[node] = [float(node), 0.0, 0.0, 0.0, 0.0, 0.0]
+    crown = next(n for n, (x, y, z) in coords.items() if x == 500.0 and math.isclose(z, 45.0))
+    mesh = {"node_coordinates": coords, "node_sets": {"LOAD_tube1_bore": set(coords)}}
+
+    samples = _sample_bore_midspan(stress, mesh)
+    assert len(samples) == 1
+    assert samples[0]["location"] == "inner_top" and samples[0]["node_id"] == crown
+    assert samples[0]["value_mpa"] == pytest.approx(float(crown))
+
+    vertical = {n: (y, z, x) for n, (x, y, z) in coords.items()}
+    assert _sample_bore_midspan(stress, {"node_coordinates": vertical, "node_sets": mesh["node_sets"]}) == []
+    two_sets = {"LOAD_a_bore": set(coords), "LOAD_b_bore": set(coords)}
+    assert _sample_bore_midspan(stress, {"node_coordinates": coords, "node_sets": two_sets}) == []
+    assert _sample_bore_midspan(stress, {"node_coordinates": coords, "node_sets": {}}) == []

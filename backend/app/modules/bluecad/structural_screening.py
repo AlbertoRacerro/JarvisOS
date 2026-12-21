@@ -986,12 +986,12 @@ def _evaluate_wave_bending(
         ),
         ValidityGate(
             gate_name="wave_submergence_below_swl",
-            evaluated_operands={"submergence_depth_m": z_sub, "outer_radius_m": r_o},
+            evaluated_operands={"submergence_depth_m": z_sub, "outer_radius_m": r_o, "wave_crest_elevation_m": h_w / 2.0},
             operator=">=",
-            threshold=r_o,
-            source="Archimedes / Airy submerged domain (cylinder top at or below SWL)",
-            passed=z_sub >= r_o,
-            detail="Cylinder must remain fully submerged (z_sub >= D/2).",
+            threshold=r_o + h_w / 2.0,
+            source="Archimedes / Airy submerged domain (cylinder top below the linear wave crest, eta_max = H/2)",
+            passed=z_sub >= r_o + h_w / 2.0,
+            detail="Cylinder top must stay below the wave crest (z_sub >= D/2 + H/2).",
         ),
         ValidityGate(
             gate_name="wave_seabed_clearance",
@@ -1314,12 +1314,18 @@ def _evaluate_cyclic_utilisation(
     if payload.design_cycles is None:
         missing.append("design_cycles")
 
-    sigma_a: float | None = None
-    if payload.cyclic_stress_range_pa is not None:
-        sigma_a = 0.5 * payload.cyclic_stress_range_pa
-    elif wave_b.status == "pass" and wave_b.cyclic_bending_stress_amplitude_pa is not None:
-        sigma_a = wave_b.cyclic_bending_stress_amplitude_pa
-    else:
+    supplied_amplitude = (
+        0.5 * payload.cyclic_stress_range_pa
+        if payload.cyclic_stress_range_pa is not None else None
+    )
+    wave_amplitude = (
+        wave_b.cyclic_bending_stress_amplitude_pa
+        if wave_b.status == "pass" else None
+    )
+    sigma_a = max(value for value in (supplied_amplitude, wave_amplitude) if value is not None) if (
+        supplied_amplitude is not None or wave_amplitude is not None
+    ) else None
+    if sigma_a is None:
         missing.append("cyclic_stress_range_pa_or_valid_wave_bending")
 
     data_gate = ValidityGate(
@@ -1472,57 +1478,37 @@ def _compare_loads_against_screening(
     static_b: StaticBendingResult,
     wave_b: WaveBendingResult,
 ) -> bool:
-    meta = (
-        analysis_spec.get("screening_case")
-        or input_payload.get("screening_case")
-        or analysis_spec.get("load_case")
-    )
-    if isinstance(meta, dict):
-        required = ("internal_pressure_pa", "external_pressure_pa", "pressure_end_condition")
-        if any(k not in meta for k in required):
-            return False
-        if not math.isclose(
-            float(meta["internal_pressure_pa"]),
-            payload.internal_pressure_pa,
-            rel_tol=_GEOMETRY_REL_TOL,
-            abs_tol=_LOAD_ABS_TOL_PA,
-        ):
-            return False
-        if not math.isclose(
-            float(meta["external_pressure_pa"]),
-            payload.external_pressure_pa,
-            rel_tol=_GEOMETRY_REL_TOL,
-            abs_tol=_LOAD_ABS_TOL_PA,
-        ):
-            return False
-        if meta["pressure_end_condition"] != payload.pressure_end_condition:
-            return False
-        wave_expected = payload.wave_height_m is not None
-        if "wave_included" in meta and bool(meta["wave_included"]) != wave_expected:
-            return False
-        if wave_expected and "wave_included" not in meta:
-            return False
-        if "distributed_load_n_m" in meta:
-            expected_q = static_b.distributed_load_n_m + (wave_b.q_wave_bound_n_m or 0.0)
-            if not math.isclose(
-                float(meta["distributed_load_n_m"]),
-                expected_q,
-                rel_tol=1.0e-3,
-                abs_tol=1.0e-3,
-            ):
-                return False
-        return True
-
-    # Fallback: raw BLUECAD pressure-only check when no wave, external pressure, bending, or closed-end axial load is active
+    # BLUECAD v0 can prove a pressure-only open-end case. Descriptive screening_case
+    # fields are consistency evidence, never a substitute for solver inputs.
     loads = analysis_spec.get("loads")
     if not isinstance(loads, list) or not loads:
         return False
     if payload.wave_height_m is not None or payload.external_pressure_pa > 0.0:
         return False
-    if payload.internal_pressure_pa <= 0.0:
+    if payload.pressure_end_condition != "open_end" or abs(static_b.distributed_load_n_m) > 1.0e-3:
         return False
-    if payload.pressure_end_condition != "open_end" or static_b.distributed_load_n_m > 1.0e-3:
-        return False
+    for meta in (analysis_spec.get("screening_case"), input_payload.get("screening_case"), analysis_spec.get("load_case")):
+        if meta is None:
+            continue
+        if not isinstance(meta, dict):
+            return False
+        for field, expected in (("internal_pressure_pa", payload.internal_pressure_pa), ("external_pressure_pa", 0.0)):
+            if field in meta:
+                try:
+                    value = float(meta[field])
+                except (TypeError, ValueError):
+                    return False
+                if not math.isfinite(value) or not math.isclose(value, expected, rel_tol=_GEOMETRY_REL_TOL, abs_tol=_LOAD_ABS_TOL_PA):
+                    return False
+        if meta.get("pressure_end_condition", "open_end") != "open_end" or meta.get("wave_included", False) is not False:
+            return False
+        if "distributed_load_n_m" in meta:
+            try:
+                q_meta = float(meta["distributed_load_n_m"])
+            except (TypeError, ValueError):
+                return False
+            if not math.isfinite(q_meta) or not math.isclose(q_meta, 0.0, abs_tol=1.0e-3):
+                return False
     if len(loads) != 1 or not isinstance(loads[0], dict):
         return False
     load = loads[0]
@@ -1530,11 +1516,12 @@ def _compare_loads_against_screening(
         return False
     if str(load.get("port_label", "")) not in {f"{part_id}.bore", f"{part_id}.inner", "bore", "inner"}:
         return False
-    return math.isclose(
-        float(load["pressure"]) * 1.0e6,
-        payload.internal_pressure_pa,
-        rel_tol=_GEOMETRY_REL_TOL,
-        abs_tol=_LOAD_ABS_TOL_PA,
+    try:
+        pressure = float(load["pressure"]) * 1.0e6
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(pressure) and math.isclose(
+        pressure, payload.internal_pressure_pa, rel_tol=_GEOMETRY_REL_TOL, abs_tol=_LOAD_ABS_TOL_PA,
     )
 
 
@@ -1708,16 +1695,8 @@ def _evaluate_fem_x10_check(
     checks["geometry_matched"] = True
 
     # Support condition check
-    explicit_support = (
-        (analysis_spec.get("screening_case") or {}).get("support_condition")
-        or input_payload.get("support_condition")
-    )
     bcs = analysis_spec.get("bcs")
-    if isinstance(explicit_support, str):
-        if explicit_support != payload.support_condition:
-            return _not_eval("FEM support_condition differs from screening support_condition.")
-        checks["support_matched"] = True
-    elif isinstance(bcs, list) and bcs:
+    if isinstance(bcs, list) and bcs and all(isinstance(bc, dict) and bc.get("kind") == "fixed" for bc in bcs):
         fixed_ports = {
             str(bc.get("port_label"))
             for bc in bcs
@@ -1730,9 +1709,12 @@ def _evaluate_fem_x10_check(
             inferred_support = "cantilever"
         if inferred_support != payload.support_condition:
             return _not_eval("FEM boundary conditions do not match screening support_condition.")
+        for declared in ((analysis_spec.get("screening_case") or {}).get("support_condition"), input_payload.get("support_condition")):
+            if declared is not None and declared != inferred_support:
+                return _not_eval("FEM support metadata conflicts with actual boundary conditions.")
         checks["support_matched"] = True
     else:
-        return _not_eval("FEM run lacks support/boundary metadata.")
+        return _not_eval("FEM run lacks supported actual boundary conditions.")
 
     # Material check (MPa -> Pa, tonne/mm^3 -> kg/m^3)
     fem_mat = analysis_spec.get("material")

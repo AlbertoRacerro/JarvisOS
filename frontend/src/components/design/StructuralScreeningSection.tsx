@@ -146,6 +146,10 @@ export default function StructuralScreeningSection({
   const [designCycles, setDesignCycles] = useState("");
   const [cyclicRangePa, setCyclicRangePa] = useState("");
   const [cyclicMeanPa, setCyclicMeanPa] = useState("");
+  const [fatigueExponentB, setFatigueExponentB] = useState("");
+  const [snMinCycles, setSnMinCycles] = useState("");
+  const [snMaxCycles, setSnMaxCycles] = useState("");
+  const [waterViscosity, setWaterViscosity] = useState("");
 
   // Optional workspace-scoped FEM 10x comparison
   const [selectedFemRunId, setSelectedFemRunId] = useState("");
@@ -228,6 +232,7 @@ export default function StructuralScreeningSection({
               wave_incidence: "normal" as const,
               drag_coeff_cd: Number(dragCoeffCd),
               inertia_coeff_cm: Number(inertiaCoeffCm),
+              ...(waterViscosity.trim() ? { water_kinematic_viscosity_m2_s: Number(waterViscosity) } : {}),
             }
           : {}),
         ...(includeFatigue
@@ -240,6 +245,9 @@ export default function StructuralScreeningSection({
               ...(designCycles.trim() ? { design_cycles: Number(designCycles) } : {}),
               ...(cyclicRangePa.trim() ? { cyclic_stress_range_pa: Number(cyclicRangePa) } : {}),
               ...(cyclicMeanPa.trim() ? { cyclic_mean_stress_pa: Number(cyclicMeanPa) } : {}),
+              ...(fatigueExponentB.trim() ? { fatigue_strength_exponent_b: Number(fatigueExponentB) } : {}),
+              ...(snMinCycles.trim() ? { sn_min_cycles: Number(snMinCycles) } : {}),
+              ...(snMaxCycles.trim() ? { sn_max_cycles: Number(snMaxCycles) } : {}),
             }
           : {}),
         ...(selectedFemRunId.trim()
@@ -614,6 +622,17 @@ export default function StructuralScreeningSection({
                       onValueChange={setInertiaCoeffCm}
                     />
                   </div>
+                  <div className="design-field-row">
+                    <label htmlFor="screening-nu-water">Water kinematic viscosity (m²/s, optional)</label>
+                    <NumericInput
+                      id="screening-nu-water"
+                      placeholder="Engine default if blank"
+                      value={waterViscosity}
+                      min={0}
+                      minExclusive
+                      onValueChange={setWaterViscosity}
+                    />
+                  </div>
                 </div>
               ) : (
                 <small className="design-empty">
@@ -710,6 +729,35 @@ export default function StructuralScreeningSection({
                       placeholder="Uses static axial stress if blank"
                       value={cyclicMeanPa}
                       onValueChange={setCyclicMeanPa}
+                    />
+                  </div>
+                  <div className="design-field-row">
+                    <label htmlFor="screening-fatigue-b">Fatigue strength exponent b (-, optional)</label>
+                    <NumericInput
+                      id="screening-fatigue-b"
+                      placeholder="Alternative to slope m (m = -1/b)"
+                      value={fatigueExponentB}
+                      onValueChange={setFatigueExponentB}
+                    />
+                  </div>
+                  <div className="design-field-row">
+                    <label htmlFor="screening-sn-min">S-N valid from cycles (-, optional)</label>
+                    <NumericInput
+                      id="screening-sn-min"
+                      value={snMinCycles}
+                      min={0}
+                      minExclusive
+                      onValueChange={setSnMinCycles}
+                    />
+                  </div>
+                  <div className="design-field-row">
+                    <label htmlFor="screening-sn-max">S-N valid up to cycles (-, optional)</label>
+                    <NumericInput
+                      id="screening-sn-max"
+                      value={snMaxCycles}
+                      min={0}
+                      minExclusive
+                      onValueChange={setSnMaxCycles}
                     />
                   </div>
                 </div>

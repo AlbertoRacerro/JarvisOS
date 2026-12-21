@@ -31,5 +31,8 @@ assert.match(section, /Persisted FEM run_id/);
 assert.match(section, /open_end/);
 assert.match(section, /closed_end/);
 assert.doesNotMatch(section, /geometry_match|load_case_match|support_match|peak_stress_mpa/, "Must not expose forged FEM match flags or free peak stress inputs");
+for (const field of ["water_kinematic_viscosity_m2_s", "fatigue_strength_exponent_b", "sn_min_cycles", "sn_max_cycles"]) {
+  assert.match(section, new RegExp(`${field}:`), `Form must let users edit engine input ${field}`);
+}
 
 console.log("501 structural_screening: PASS");
