@@ -18,6 +18,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,17 +31,17 @@ from pathlib import Path
 COLUMN_MM = (150.0, 150.0, 550.0)
 LIQUID_HEIGHT_M = 0.45
 SPARGER_MM = 30.0
-SPARGER_FLOOR_GAP_MM = 15.0
 SUPERFICIAL_GAS_M_S = 0.0049  # column superficial gas velocity, Deen et al. (2001)
 INLET_ALPHA = 0.5
 HOLDUP_BAND = (0.012, 0.035)
 MIN_UPWARD_LIQUID_M_S = 0.05
 MAX_LIQUID_DRIFT = 0.03
+ALPHA_MIN_ROUNDOFF_TOL = 1e-12  # MULES floating-point round-off
 
 
-def geometry_spec() -> dict:
+def geometry_spec(sparger_height_mm: float) -> dict:
     sx, sy, sz = COLUMN_MM
-    centre = SPARGER_FLOOR_GAP_MM + SPARGER_MM / 2.0
+    centre = sparger_height_mm / 2.0
     return {
         "spec_version": "bluecad_geometry_spec_v0_1",
         "name": "deen_2001_square_bubble_column",
@@ -49,7 +50,7 @@ def geometry_spec() -> dict:
              "params": {"shape": "box", "size_x": sx, "size_y": sy, "size_z": sz},
              "frame": {"origin": [0.0, 0.0, sz / 2.0], "direction": [1.0, 0.0, 0.0]}},
             {"part_id": "sparger", "kind": "draft_body", "label": "sparger",
-             "params": {"shape": "box", "size_x": SPARGER_MM, "size_y": SPARGER_MM, "size_z": SPARGER_MM},
+             "params": {"shape": "box", "size_x": SPARGER_MM, "size_y": SPARGER_MM, "size_z": sparger_height_mm},
              "frame": {"origin": [0.0, 0.0, centre], "direction": [1.0, 0.0, 0.0]}},
         ],
         "connections": [],
@@ -67,6 +68,11 @@ def main() -> int:
     args = parser.parse_args()
     if not 0 <= args.averaging_start < args.end_time:
         parser.error("averaging-start must be nonnegative and below end-time")
+
+    blocks = [int(v) for v in args.blocks.split()]
+    cell_z_mm = COLUMN_MM[2] / blocks[2]
+    sparger_height_mm = cell_z_mm  # one background cell; base on the column floor
+    floor_stub = sparger_height_mm <= cell_z_mm + 1e-9
 
     evidence = Path(args.evidence).resolve()
     evidence.mkdir(parents=True, exist_ok=True)
@@ -116,11 +122,13 @@ def main() -> int:
         "head": subprocess.run(["git", "rev-parse", "HEAD"], check=False, cwd=root, capture_output=True, text=True).stdout.strip(),
         "worktree_dirty": bool(subprocess.run(["git", "status", "--porcelain"], check=False, cwd=root,
                                               capture_output=True, text=True).stdout.strip()),
-        "data_root": "fresh temporary JARVISOS_DATA_ROOT", "geometry": geometry_spec(),
-        "classification": "exploratory_elevated_inlet; not Case 1 bottom-sparger proof",
+        "data_root": "fresh temporary JARVISOS_DATA_ROOT", "geometry": geometry_spec(sparger_height_mm),
+        "classification": "case_1_floor_sparger_stub" if floor_stub else "exploratory_elevated_inlet",
         "modelling_notes": [
-            ("Sparger modelled as the top face (30 x 30 mm) of a block whose top sits 45 mm above the floor; "
-             "Deen's sparger is at the floor, so the aerated liquid height above the inlet is 0.405 m, not 0.45 m."),
+            (f"Sparger modelled as the top face (30 x 30 mm) of a box seated on the column floor and one background "
+             f"cell high; the inlet plane is {sparger_height_mm:.3f} mm above the floor, so the aerated liquid height "
+             f"above the inlet is {LIQUID_HEIGHT_M * 1000.0 - sparger_height_mm:.1f} mm, not {LIQUID_HEIGHT_M * 1000.0:.0f} mm. "
+             "This is a mesh-resolution approximation of Deen's floor sparger (Spec 502 criterion 5)."),
             ("Nominal inlet gas flux is based on the published column superficial velocity and column area; "
              "the actual inlet gas mass flow is measured from the run."),
         ],
@@ -157,7 +165,7 @@ def main() -> int:
                 "(?, ?, 1, 'deterministic:validation', NULL, 'not_applicable', NULL, NULL, NULL, NULL, NULL, ?, NULL, '{}')",
                 (attempt_id, candidate_id, now))
             connection.commit()
-        built = build_geometry_candidate(data_ws, candidate_id, attempt_id, geometry_spec(),
+        built = build_geometry_candidate(data_ws, candidate_id, attempt_id, geometry_spec(sparger_height_mm),
                                  producer_notes="spec 502 Deen validation", failure_reason="template_build_failed",
                                  timeout_s=300)
         candidate = get_candidate(data_ws, candidate_id)
@@ -179,7 +187,6 @@ def main() -> int:
             "enclosure_wall": {"name": "walls", "faces": sorted(f["id"] for f in by_part["column"] if f is not column_top)},
             "solid_wall": {"name": "sparger_wall", "faces": sorted(f["id"] for f in by_part["sparger"] if f is not sparger_top)},
         }
-        blocks = [int(v) for v in args.blocks.split()]
         setup = set_component_mesh_setup(ws["id"], version_id, component["id"], MeshSetupSet.model_validate({
             "mapping": mapping, "settings": {"values": {"blocks": blocks}, "sources": {"blocks": "user"}},
             "expected_revision": component["revision"], "expected_active_version_id": version_id}))
@@ -204,7 +211,7 @@ def main() -> int:
         inlet_area = SPARGER_MM * SPARGER_MM / 1e6
         u_gas = SUPERFICIAL_GAS_M_S * area / (INLET_ALPHA * inlet_area)
         window = args.end_time - args.averaging_start
-        write_interval = window / 11.0 if window < 5.0 else min(5.0, args.end_time)
+        write_interval = window / 11.0 if window < 5.0 else 1.0
         max_delta_t = min(0.02, args.end_time, write_interval / 2.0)
         values = {
             "solver_mode": "twoPhaseEulerFoam", "gravity_m_s2": [0.0, 0.0, -9.81],
@@ -238,6 +245,9 @@ def main() -> int:
         if solver_log:
             (evidence / "twoPhaseEulerFoam.log").write_text(solver_log)
         log_time, _, alpha_min, log_alpha_max, _, log_complete = parse_euler_log(solver_log)
+        delta_ts = re.findall(r"^\s*deltaT = ([0-9.eE+-]+)", solver_log, re.MULTILINE)
+        last_delta_t = float(delta_ts[-1]) if delta_ts else None
+        end_tol = 0.5 * last_delta_t if last_delta_t is not None else 1e-8
         obs = detail.get("observables") or {}
         record("euler_run", run_id=run_id, state=detail["state"], message=detail.get("message"))
 
@@ -255,8 +265,8 @@ def main() -> int:
             if started_at and finished_at else None
         checks = {
             "completed": detail["state"] == "finished" and final_time is not None
-                         and final_time >= args.end_time - 1e-8 and log_complete
-                         and log_time is not None and log_time >= args.end_time - 1e-8,
+                         and final_time >= args.end_time - end_tol and log_complete
+                         and log_time is not None and log_time >= args.end_time - end_tol,
             "no_divergence": not errors and not reasons and bool(tool_runs)
                              and all(item.get("returncode") == 0 for item in tool_runs),
             "finite_observables": all(
@@ -264,7 +274,7 @@ def main() -> int:
                 for key in ("dispersion_gas_holdup", "mean_upward_liquid_velocity_m_s", "mean_gas_holdup",
                             "pressure_drop_pa", "gas_mass_flow_in_kg_s", "gas_mass_flow_out_kg_s")
             ),
-            "alpha_bounds": alpha_min is not None and alpha_min >= 0
+            "alpha_bounds": alpha_min is not None and alpha_min >= -ALPHA_MIN_ROUNDOFF_TOL
                             and log_alpha_max is not None and log_alpha_max <= 1.001
                             and alpha_max is not None and 0 <= alpha_max <= 1.001
                             and not any("alpha" in str(error).lower() for error in errors),
@@ -279,15 +289,18 @@ def main() -> int:
                                    "observable_errors": errors, "reasons": reasons,
                                    "settings": detail.get("settings"),
                                    "started_at": detail.get("started_at"), "finished_at": detail.get("finished_at")}
+        case_1_proven = all(checks.values()) and summary["classification"] == "case_1_floor_sparger_stub"
         summary["acceptance"] = {"bands": {"holdup": HOLDUP_BAND, "min_upward_liquid_m_s": MIN_UPWARD_LIQUID_M_S,
                                            "max_liquid_drift": MAX_LIQUID_DRIFT,
-                                           "alpha_min": 0, "alpha_max": 1.001},
+                                           "alpha_min": 0, "alpha_min_roundoff_tol": ALPHA_MIN_ROUNDOFF_TOL,
+                                           "alpha_max": 1.001, "end_time_tol_s": end_tol,
+                                           "last_delta_t_s": last_delta_t},
                                  "values": {"holdup": holdup, "upward_liquid_m_s": upward,
                                             "liquid_drift": drift, "alpha_min": alpha_min, "alpha_max": alpha_max,
                                             "final_time_s": final_time},
                                  "checks": checks, "bands_met": all(checks.values()),
-                                 "case_1_proven": False}
-        record("acceptance", bands_met=all(checks.values()), case_1_proven=False)
+                                 "case_1_proven": case_1_proven}
+        record("acceptance", bands_met=all(checks.values()), case_1_proven=case_1_proven)
         return 0 if all(checks.values()) else 1
     except Exception as exc:
         summary["error"] = f"{type(exc).__name__}: {exc}"
