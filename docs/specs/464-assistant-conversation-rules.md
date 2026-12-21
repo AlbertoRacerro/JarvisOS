@@ -1,6 +1,6 @@
 # 464 — ASSISTANT-CONVERSATION-RULES-1
 
-Status: ready
+Status: in_review
 Depends on: none
 
 Per il maintainer: un assistente che nel lavoro di progetto prima dice cosa ha capito, chiede lo scopo e propone una raccomandazione.

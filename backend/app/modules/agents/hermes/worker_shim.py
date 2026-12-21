@@ -229,13 +229,35 @@ ANSWER_FORMAT_TEXT = (
     "a final answer without tool calls: `Answer:` first (1-3 sentences), "
     "then `Numbers:`, `Sources:` and `Caveats:`"
 )
-COMPACT_METHODOLOGY = (
+METHODOLOGY_BODY = (
     "Do not calculate numbers mentally. Get every number and check from jarvis_python; print results. "
     "Read sources before citing; never invent a DOI or URL. "
     "Use every input; explain omissions. If checks find inconsistencies, fix them before answering. "
     "For standalone generic engineering questions, do not pull active-workspace numbers unless the user refers to the project. "
     "When required native solver, contact, or kinetic settings are absent, stop and hand off to the engineer naming the missing settings instead of looping or inventing a result. "
-    f"Finish with {ANSWER_FORMAT_TEXT}."
+)
+COMPACT_METHODOLOGY = f"{METHODOLOGY_BODY}Finish with {ANSWER_FORMAT_TEXT}."
+RULES_METHODOLOGY = (
+    f"{METHODOLOGY_BODY}Finish with a final answer without tool calls, in the format the conversation rules set for "
+    f"project questions; otherwise {ANSWER_FORMAT_TEXT}."
+)
+CONVERSATION_RULES = (
+    "Project or design questions only; generic questions keep Answer: and skip these rules. "
+    "On the first project question and whenever the configuration changes, start with `Understood:`. "
+    "`Understood:` text sketch of the configuration; `Assumptions:` at most three lines; `Questions:` numbered, 1 "
+    "asks which decision depends on this and the larger goal; end asking to proceed. No "
+    "computed result unless asked; then compute, stating assumptions. "
+    "Cite stored facts as `from the project:` fact (date); if none stored or reachable, say so; never invent. "
+    "Ask every question that changes the answer. "
+    "On replies to numbered points, mark each earlier point by number: accepted, changed, rejected or open; "
+    "unmentioned stay open unless all else was agreed; end with open ones. "
+    "Once confirmed: recommend first; name the binding constraint and margin, or unknown; check the problem exists "
+    "and its scale; each proposed calculation names the decision it informs and the result that would change it. "
+    "Raise what the user overlooks. "
+    "Tag actions exists / to connect / missing; number origins (measured, literature, tool, estimate, user); "
+    "horizons when relevant. Plain words; name same-unit quantities. "
+    "Recap on request: question, status, decisions, parked items with reopen condition, open points, next steps. "
+    "Blocked: missing capability as a general need, missing data as what to search; continue with bounds."
 )
 CHAT_WRITE_AUTHORITY = (
     "Change project state only by calling an act tool; if you have none, you cannot change it; each call is recorded. "
@@ -263,6 +285,17 @@ EMPTY_TOOL_STALL_NOTICE_MESSAGE = (
     "Repeated empty or failed results from the same tool produced no new information. "
     "Stop calling tools now. Answer with stated assumptions or explain the missing data and concrete options. "
     f"Use {ANSWER_FORMAT_TEXT}."
+)
+RULES_FORMAT_NOTICE = "give your final answer in the format your instructions set"
+STEP_CAP_MESSAGE_BY_RULES = f"Stop using tools now and {RULES_FORMAT_NOTICE}."
+STALL_NOTICE_MESSAGE_BY_RULES = (
+    "Repeated identical tool calls produced no new information. "
+    f"Stop using tools now and {RULES_FORMAT_NOTICE}."
+)
+EMPTY_TOOL_STALL_NOTICE_MESSAGE_BY_RULES = (
+    "Repeated empty or failed results from the same tool produced no new information. "
+    "Stop calling tools now. Answer with stated assumptions or explain the missing data and concrete options; "
+    f"{RULES_FORMAT_NOTICE}."
 )
 REPEATED_CALL_NOTICE = (
     "You already made this exact call. Its result was: {stored} Do not repeat it: change the input or answer."
@@ -784,6 +817,7 @@ class Worker:
         self.turn_cap: int = DEFAULT_TURN_CAP
         self.step_deadline_seconds: int = 240
         self.general_output_cap: int = DEFAULT_LOCAL_OUTPUT_CAP
+        self.format_by_rules: bool = False
         self.turn_research_count: int = 0
         self.research_budget: int | None = DEFAULT_RESEARCH_BUDGET
         self.consecutive_repeat_calls: int = 0
@@ -989,11 +1023,12 @@ class Worker:
                                 metadata["stall_reason"] = "repeated_empty_or_failed_tool"
                                 metadata["stalled_tool"] = worker.last_no_progress_tool
                                 metadata["consecutive_empty_tool_calls"] = worker.consecutive_empty_tool_calls
-                                notice = EMPTY_TOOL_STALL_NOTICE_MESSAGE
+                                notice = (EMPTY_TOOL_STALL_NOTICE_MESSAGE_BY_RULES if worker.format_by_rules
+                                          else EMPTY_TOOL_STALL_NOTICE_MESSAGE)
                             else:
                                 metadata["stall_reason"] = "repeated_identical_call"
                                 metadata["consecutive_repeat_calls"] = worker.consecutive_repeat_calls
-                                notice = STALL_NOTICE_MESSAGE
+                                notice = STALL_NOTICE_MESSAGE_BY_RULES if worker.format_by_rules else STALL_NOTICE_MESSAGE
                             if isinstance(messages, list):
                                 messages = [*messages, {"role": "user", "content": notice}]
                         if is_runaway_capped:
@@ -1237,6 +1272,7 @@ class Worker:
                 raise ValueError("invalid per-turn tools")
             sheldon_mode = bool(frame.get("sheldon_mode", False))
             ephemeral_attempt = bool(frame.get("ephemeral_attempt", False))
+            self.format_by_rules = bool(frame.get("format_by_rules", False))
             self.step_deadline_seconds = max(120, min(900, int(frame.get("step_deadline_seconds", 240))))
             self.general_output_cap = max(1, min(8192, int(frame.get("general_output_cap", DEFAULT_LOCAL_OUTPUT_CAP))))
             threading.Thread(target=self.run_turn,
