@@ -73,11 +73,12 @@ def test_mesh_normal_and_v2412_dictionary_targets(tmp_path: Path) -> None:
     _write_unit_cube_polymesh(poly)
     mesh = read_polymesh(poly)
     _centres, areas = face_geometry(mesh["points"], mesh["faces"])
-    inward, low, high, inlet_area = mesh_geometry(mesh, areas, CUSTOM_PATCHES["inlet"], (0, 0, -9.81))
+    inward, low, high, inlet_area = mesh_geometry(mesh, areas, CUSTOM_PATCHES["inlet"], (-9.81, 0, 0))
     assert inward.tolist() == pytest.approx([1, 0, 0])
     assert low.tolist() == [0, 0, 0] and high.tolist() == [1, 1, 1]
     assert inlet_area == pytest.approx(1)
-    files = euler_euler_dictionaries(_admit(bubble_diameter_m=.006), CUSTOM_PATCHES, mesh, areas)
+    files = euler_euler_dictionaries(
+        _admit(bubble_diameter_m=.006, gravity_m_s2=[-9.81, 0, 0]), CUSTOM_PATCHES, mesh, areas)
     assert "value uniform (0.02 0 0)" in files["0/U.air"]
     assert "d 0.006" in files["constant/phaseProperties"]
     assert "boxToCell" in files["system/setFieldsDict"]
@@ -93,9 +94,26 @@ def test_mesh_normal_and_v2412_dictionary_targets(tmp_path: Path) -> None:
     assert "liquidFraction" in files["system/controlDict"]
     assert "system/setFieldsDict" not in euler_euler_dictionaries(
         _admit(initial_liquid_fill_fraction=1.0), CUSTOM_PATCHES, mesh, areas)
-    tilted = euler_euler_dictionaries(_admit(gravity_m_s2=[0, -3, -4]), CUSTOM_PATCHES, mesh, areas)
+    tilted = euler_euler_dictionaries(
+        _admit(gravity_m_s2=[-4, -3, 0], initial_liquid_fill_fraction=0.5), CUSTOM_PATCHES, mesh, areas)
     assert "clipPlaneToCell" in tilted["system/setFieldsDict"]
     assert tilted["system/setFieldsDict"].count("{") == tilted["system/setFieldsDict"].count("}")
+
+
+def test_outlet_below_initial_liquid_level_is_refused(tmp_path: Path) -> None:
+    poly = tmp_path / "polyMesh"
+    _write_unit_cube_polymesh(poly)
+    mesh = read_polymesh(poly)
+    _centres, areas = face_geometry(mesh["points"], mesh["faces"])
+    for gravity in ([0, 0, -9.81], [0, -9.81, 0]):  # perpendicular to the inlet-outlet axis
+        with pytest.raises(ValueError, match="gravity_m_s2") as refused:
+            euler_euler_dictionaries(_admit(gravity_m_s2=gravity), CUSTOM_PATCHES, mesh, areas)
+        assert "initial_liquid_fill_fraction" in str(refused.value)
+        assert "partly below the initial liquid level" in str(refused.value)
+    assert "system/setFieldsDict" in euler_euler_dictionaries(
+        _admit(gravity_m_s2=[-9.81, 0, 0]), CUSTOM_PATCHES, mesh, areas)
+    assert "system/setFieldsDict" not in euler_euler_dictionaries(
+        _admit(gravity_m_s2=[0, 0, -9.81], initial_liquid_fill_fraction=1.0), CUSTOM_PATCHES, mesh, areas)
 
 
 def test_transient_log_fractional_time_and_bounds() -> None:
@@ -154,7 +172,7 @@ def test_fake_tool_execution_and_stale_mesh_refusal(monkeypatch, tmp_path: Path)
                 on_stdout(log[index:index + 7])
         return ToolRunResult(0, log if tool_id == "openfoam_twophaseeulerfoam" else "ok\n", "")
     monkeypatch.setattr(euler_euler_execution, "run_tool", fake_run)
-    admission = _admit()
+    admission = _admit(gravity_m_s2=[-9.81, 0, 0])
     progress: list[dict] = []
     residuals: list[int] = []
     res = execute_generic_flow(admission, mesh_run_id=mesh_rec["run_id"], mesh_run_record=mesh_rec,

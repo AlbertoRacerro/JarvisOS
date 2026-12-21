@@ -58,6 +58,8 @@ def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: M
     """Render the supported v2412 native controls, including arbitrary inlet orientation."""
     v = admission.values
     inward, _low, _high, _inlet_area = mesh_geometry(mesh, face_areas, patches["inlet"], v["gravity_m_s2"])
+    if v["initial_liquid_fill_fraction"] < 1:
+        _refuse_submerged_outlet(v, mesh, patches["outlet"])
 
     def vec(speed: float) -> str:
         return "uniform " + fmt_scalar(tuple(0.0 if abs(x * speed) < 1e-14 else float(x * speed) for x in inward))
@@ -241,12 +243,30 @@ def _control_dict(v: Mapping[str, Any], patches: Mapping[str, str]) -> str:
     }) + "functions {\n" + "\n".join(functions) + "\n}\n"
 
 
-def _set_fields(v: Mapping[str, Any], mesh: Mapping[str, Any]) -> str:
-    points = np.asarray(mesh["points"], dtype=float)
+def _liquid_level(v: Mapping[str, Any], points: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+    """Anti-gravity axis, point projections on it, and the initial liquid-level threshold along it."""
     gravity = np.asarray(v["gravity_m_s2"], dtype=float)
     axis = -gravity / math.hypot(*gravity)
     projections = points @ axis
     threshold = float(projections.min() + v["initial_liquid_fill_fraction"] * np.ptp(projections))
+    return axis, projections, threshold
+
+
+def _refuse_submerged_outlet(v: Mapping[str, Any], mesh: Mapping[str, Any], outlet: str) -> None:
+    points = np.asarray(mesh["points"], dtype=float)
+    axis, projections, threshold = _liquid_level(v, points)
+    start, count = mesh["patches"][outlet]
+    centres, _areas = face_geometry(points, mesh["faces"][start:start + count])
+    if (centres @ axis).min() < threshold - 1e-9 * float(np.ptp(projections)):
+        raise ValueError(
+            "outlet patch lies partly below the initial liquid level along gravity; the outlet must be the "
+            "degassing patch in the gas headspace: point gravity_m_s2 along the column axis toward the inlet, "
+            "or change initial_liquid_fill_fraction so the liquid level stays below the outlet")
+
+
+def _set_fields(v: Mapping[str, Any], mesh: Mapping[str, Any]) -> str:
+    points = np.asarray(mesh["points"], dtype=float)
+    axis, projections, threshold = _liquid_level(v, points)
     if np.ptp(projections) <= 0:
         raise ValueError("mesh has no span along the anti-gravity axis")
     # Use the tutorial's boxToCell for axis-aligned gravity. v2412 clipPlaneToCell

@@ -356,6 +356,7 @@ try {
     const schema = await get(`${compPath()}/generic-cfd-schema`);
     assert(schema.settings.solver_mode.choices.includes("twoPhaseEulerFoam"), "Euler-Euler solver is absent");
     await settingControl("Solver", "solver_mode").selectOption("twoPhaseEulerFoam");
+    await settingControl("Gas & liquid phases", "gravity_m_s2").fill("-9.81 0 0");
     await settingControl("Gas & liquid phases", "bubble_diameter_m").fill("0.006");
     await settingControl("Interphase closures", "drag_model").selectOption("IshiiZuber");
     await settingControl("Transient numerics & averaging", "end_time_s").fill("0.02");
@@ -367,6 +368,9 @@ try {
     const saved = await get(`${compPath()}/generic-cfd-setup`);
     assert(saved.settings.values.solver_mode === "twoPhaseEulerFoam", "Euler setup was not saved");
     assert(saved.settings.sources.bubble_diameter_m === "user", "bubble diameter lost its user source");
+    assert(JSON.stringify(saved.settings.values.gravity_m_s2) === JSON.stringify([-9.81, 0, 0]),
+      "vertical-column gravity was not saved");
+    assert(saved.settings.sources.gravity_m_s2 === "user", "gravity lost its user source");
     await view("04-euler-settings-saved", physicsSetup);
     return { setup_digest: saved.setup_digest, mesh_run_id: saved.mesh_run_id };
   });
