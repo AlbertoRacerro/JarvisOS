@@ -201,6 +201,38 @@ def test_worker_admission_requires_valid_live_quota_and_exact_command() -> None:
                                           {model.pool: wr.Pool(model.pool, {"5h": 0.5}, 0.5, source="snapshot")})
 
 
+def test_worker_admission_checks_live_catalog_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JARVISOS_CODEX_BIN", "/bin/true")
+    monkeypatch.setattr(wr, "resolve_worker_catalog", lambda model: model.model + "-trusted")
+    for kind in ("claude", "agy", "codex"):
+        model = next(m for m in wr.MODELS if m.kind == kind)
+        good = {model.pool: pool(model.pool, 0.5)}
+        for exact, expected in ((model.model + "-trusted", True), (model.model + "-forged", False)):
+            argv = ["bash", "-c", wr.bare_command(model, exact)]
+            assert wr.admitted_worker_command(model.key, exact, argv, good) is expected
+    model = next(m for m in wr.MODELS if m.kind == "copilot")
+    exact = "unexpected-model"
+    assert not wr.admitted_worker_command(model.key, exact,
+                                          ["bash", "-c", wr.bare_command(model, exact)],
+                                          {model.pool: pool(model.pool, 0.5)})
+    monkeypatch.setattr(wr, "resolve_worker_catalog", lambda model: (_ for _ in ()).throw(OSError("offline")))
+    claude = next(m for m in wr.MODELS if m.kind == "claude")
+    assert not wr.admitted_worker_command(claude.key, "claimed",
+                                          ["bash", "-c", wr.bare_command(claude, "claimed")],
+                                          {claude.pool: pool(claude.pool, 0.5)})
+
+
+def test_live_pool_parser_shape_passes_worker_admission() -> None:
+    model = next(m for m in wr.MODELS if m.kind == "claude")
+    now = datetime.now(UTC)
+    parsed = wr.parse_claude({"status": "ok", "as_of": now.isoformat(),
+                              "windows": [{"id": "session", "used_percent": 20},
+                                          {"id": "weekly", "used_percent": 30}]}, now=now)
+    assert parsed.windows == {"5h": 0.8, "weekly": 0.7}
+    assert wr.admitted_worker_command(model.key, None, ["bash", "-c", wr.bare_command(model)],
+                                      {"claude": parsed})
+
+
 def test_gemini_parse_requires_both_enabled_buckets() -> None:
     good = {"command": {"data": {"groups": [{"buckets": [
         {"id": "gemini-weekly", "remaining_fraction": 0.98}, {"id": "gemini-5h", "remaining_fraction": 1}]},

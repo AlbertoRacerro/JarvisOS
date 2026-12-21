@@ -2277,6 +2277,15 @@ def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[
     if not is_worker_command(worker, resolved_model, argv):
         return False
     model = next(item for item in all_models() if item.key == worker)
+    if model.kind in ("agy", "codex", "claude"):
+        if resolved_model is not None:
+            try:
+                if resolved_model != resolve_worker_catalog(model):
+                    return False
+            except Exception:  # noqa: BLE001 - unavailable catalog cannot authenticate an override
+                return False
+    elif resolved_model is not None:
+        return False
     pool = pools.get(model.pool)
     if not isinstance(pool, Pool) or pool.name != model.pool or pool.source != "live" or pool.reason is not None:
         return False
