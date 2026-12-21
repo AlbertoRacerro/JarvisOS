@@ -399,6 +399,8 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
         if not path.is_file():
             raise ValueError(f"input is not a file: {item}")
         digests[str(path)] = _digest(path)
+    if worker is not None and (len(input_paths) != 1 or len(digests) != 1):
+        raise ValueError("worker requires exactly one input file")
     created = now_utc()
     job_id = f"j-{created.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
     log = jobs_dir(root) / f"{job_id}.log"
@@ -505,10 +507,18 @@ def run_wrapper(job_id: str, root: Path | None = None, *, poll: float = POLL, gr
     job.update(**process_identity(os.getpid()), status="running", started_at=iso(now_utc()))
     write_json_atomic(job_path(job_id, root), job)
     deadline = datetime.strptime(job["deadline"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    child_env = dict(os.environ)
+    if job.get("job_type") == "worker":
+        if _validated_worker_pool(job) is None or len(job.get("inputs", {})) != 1:
+            job.update(status="failed", ended_at=iso(now_utc()), reason="invalid worker binding")
+            write_json_atomic(job_path(job_id, root), job)
+            return 1
+        child_env["TASK_FILE"] = next(iter(job["inputs"]))
+        child_env["WORKTREE"] = job["cwd"]
     with open(job["log"], "ab") as log:
         try:
             child = subprocess.Popen(job["argv"], cwd=job["cwd"], stdin=subprocess.DEVNULL, stdout=log,
-                                     stderr=subprocess.STDOUT, start_new_session=True,
+                                     stderr=subprocess.STDOUT, start_new_session=True, env=child_env,
                                      preexec_fn=lambda: os.nice(10))
         except OSError as exc:
             log.write(f"[relay-jobs] cannot start: {type(exc).__name__}: {exc}\n".encode())

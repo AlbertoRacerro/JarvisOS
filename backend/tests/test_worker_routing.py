@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
+import shlex
 import subprocess
 import sys
 import time
@@ -238,6 +239,27 @@ def test_worker_admission_checks_live_catalog_overrides(monkeypatch: pytest.Monk
     assert not wr.admitted_worker_command(claude.key, "claimed",
                                           ["bash", "-c", wr.bare_command(claude, "claimed")],
                                           {claude.pool: pool(claude.pool, 0.5)})
+
+
+@pytest.mark.parametrize("kind", ["copilot", "opencode"])
+def test_catalog_pick_for_unversioned_worker_is_admittable(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    model = (next(m for m in wr.MODELS if m.kind == "copilot") if kind == "copilot" else
+             wr.Model("temp-zen", "opencode", "zen-free", "temp-zen", 1))
+    monkeypatch.setattr(wr, "all_models", lambda outcomes=None: (model,))
+    monkeypatch.setattr(wr, "rank", lambda *args, **kwargs: ([{
+        "worker": model.key, "pool": model.pool, "model": model.model, "source": "live", "free": 0.5,
+    }], []))
+    monkeypatch.setattr(wr, "resolve_worker_catalog", lambda candidate: "incompatible-override")
+    decision = wr.decide("low", "low", {model.pool: pool(model.pool, 0.5)}, model_resolver=lambda m: "override")
+    assert decision["status"] == "ok"
+    assert decision["model"] == model.model
+    assert "--resolved-model" not in decision["command"]
+    launch = shlex.split(decision["command"])
+    argv = launch[launch.index("--") + 1:]
+    assert wr.admitted_worker_command(model.key, None, argv,
+                                      {model.pool: pool(model.pool, 0.5)}, model=model)
+    assert not wr.admitted_worker_command(model.key, "override", ["bash", "-c", wr.bare_command(model)],
+                                          {model.pool: pool(model.pool, 0.5)}, model=model)
 
 
 def test_live_pool_parser_shape_passes_worker_admission() -> None:

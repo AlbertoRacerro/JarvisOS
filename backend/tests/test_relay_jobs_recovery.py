@@ -359,6 +359,8 @@ def test_stale_unknown_records_do_not_fill_admission(
 
 def test_compute_and_workers_have_independent_admission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "control"
+    task = tmp_path / "task.txt"
+    task.write_text("task", encoding="utf-8")
     monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
     monkeypatch.setattr(jobs, "ledger", lambda *args: None)
     routing = jobs._sibling("worker_routing")
@@ -367,7 +369,7 @@ def test_compute_and_workers_have_independent_admission(tmp_path: Path, monkeypa
               "wall_hours": 1, "root": root, "spawn": lambda cmd: None, "wait": 0}
     models = [m for m in routing.MODELS if m.pool == "codex"]
     for model in models:
-        jobs.start(["bash", "-c", routing.bare_command(model)], worker=model.key, **common)
+        jobs.start(["bash", "-c", routing.bare_command(model)], worker=model.key, inputs=[task], **common)
     for i in range(4):
         jobs.start([f"compute-{i}"], job_type="compute", cores=6, gpus=int(i == 0), **common)
     with pytest.raises(ValueError, match="compute jobs already running"):
@@ -375,11 +377,58 @@ def test_compute_and_workers_have_independent_admission(tmp_path: Path, monkeypa
     # Saturating compute does not consume quota-admitted worker capacity.
     other = next(m for m in routing.MODELS if m.pool == "gemini")
     monkeypatch.setattr(routing, "read_pools", lambda: {"gemini": routing.Pool("gemini", {"5h": 0.5}, 0.5)})
-    jobs.start(["bash", "-c", routing.bare_command(other)], worker=other.key, **common)
+    jobs.start(["bash", "-c", routing.bare_command(other)], worker=other.key, inputs=[task], **common)
+
+
+def test_worker_binds_validated_input_and_cwd_at_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "control"
+    task = tmp_path / "task.txt"
+    task.write_text("admitted", encoding="utf-8")
+    extra = tmp_path / "extra.txt"
+    extra.write_text("extra", encoding="utf-8")
+    monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
+    monkeypatch.setattr(jobs, "ledger", lambda *args: None)
+    routing = jobs._sibling("worker_routing")
+    model = routing.MODELS[0]
+    monkeypatch.setattr(routing, "read_pools", lambda: {model.pool: routing.Pool(model.pool, {"5h": 0.5}, 0.5)})
+    common = {"label": "case", "authority": "admission regression", "cwd": tmp_path,
+              "wall_hours": 1, "root": root, "spawn": lambda cmd: None, "wait": 0}
+    argv = ["bash", "-c", routing.bare_command(model)]
+    for inputs in ([], [task, extra]):
+        with pytest.raises(ValueError, match="exactly one input"):
+            jobs.start(argv, worker=model.key, inputs=inputs, **common)
+    job = jobs.start(argv, worker=model.key, inputs=[task], **common)
+    monkeypatch.setenv("TASK_FILE", str(extra))
+    monkeypatch.setenv("WORKTREE", str(root))
+    monkeypatch.setattr(jobs, "become_subreaper", lambda: True)
+    monkeypatch.setattr(jobs.signal, "signal", lambda *args: None)
+    monkeypatch.setattr(jobs, "_stop_tree", lambda child, grace: 0)
+    seen = {}
+
+    class Child:
+        pid = 987654321
+
+        def poll(self):
+            return 0
+
+        def wait(self):
+            return 0
+
+    def popen(args, **kwargs):
+        seen.update(kwargs)
+        return Child()
+
+    monkeypatch.setattr(jobs.subprocess, "Popen", popen)
+    assert jobs.run_wrapper(job["id"], root) == 0
+    assert seen["env"]["TASK_FILE"] == str(task)
+    assert seen["env"]["WORKTREE"] == str(tmp_path)
+    assert seen["cwd"] == str(tmp_path)
 
 
 def test_workers_share_live_pool_admission_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "control"
+    task = tmp_path / "task.txt"
+    task.write_text("task", encoding="utf-8")
     monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
     monkeypatch.setattr(jobs, "ledger", lambda *args: None)
     routing = jobs._sibling("worker_routing")
@@ -391,7 +440,7 @@ def test_workers_share_live_pool_admission_budget(tmp_path: Path, monkeypatch: p
     })
     common = {"label": "case", "authority": "admission regression", "cwd": tmp_path,
               "wall_hours": 1, "root": root, "spawn": lambda cmd: None, "wait": 0}
-    first = jobs.start(["bash", "-c", routing.bare_command(model)], worker=model.key, **common)
+    first = jobs.start(["bash", "-c", routing.bare_command(model)], worker=model.key, inputs=[task], **common)
     first["status"] = "succeeded"
     jobs.write_json_atomic(jobs.job_path(first["id"], root), first)
     # Distinct historical jobs retain the same live reading while consuming its admission budget.
@@ -401,13 +450,15 @@ def test_workers_share_live_pool_admission_budget(tmp_path: Path, monkeypatch: p
         jobs.write_json_atomic(jobs.job_path(prior["id"], root), prior)
     with pytest.raises(ValueError, match="quota admission"):
         jobs.start(["bash", "-c", routing.bare_command(model)], worker=model.key,
-                   retry_reason="new attempt", **common)
-    jobs.start(["bash", "-c", routing.bare_command(other)], worker=other.key, **common)
+                   retry_reason="new attempt", inputs=[task], **common)
+    jobs.start(["bash", "-c", routing.bare_command(other)], worker=other.key, inputs=[task], **common)
 
 
 def test_worker_reservation_keeps_admitted_pool_after_catalog_churn(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "control"
+    task = tmp_path / "task.txt"
+    task.write_text("task", encoding="utf-8")
     monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
     monkeypatch.setattr(jobs, "ledger", lambda *args: None)
     routing = jobs._sibling("worker_routing")
@@ -415,12 +466,12 @@ def test_worker_reservation_keeps_admitted_pool_after_catalog_churn(
     common = {"label": "case", "authority": "admission regression", "cwd": tmp_path,
               "wall_hours": 1, "root": root, "spawn": lambda cmd: None, "wait": 0}
     original = routing.MODELS[0]
-    first = jobs.start(["bash", "-c", routing.bare_command(original)], worker=original.key, **common)
+    first = jobs.start(["bash", "-c", routing.bare_command(original)], worker=original.key, inputs=[task], **common)
     assert first["worker_identity"]["pool"] == "codex"
     changed = routing.Model("replacement", "codex", "new-model", "codex", 1)
     monkeypatch.setattr(routing, "all_models", lambda outcomes=None: (changed,))
     with pytest.raises(ValueError, match="quota admission"):
-        jobs.start(["bash", "-c", routing.bare_command(changed)], worker=changed.key, **common)
+        jobs.start(["bash", "-c", routing.bare_command(changed)], worker=changed.key, inputs=[task], **common)
     # Catalog changes must not turn a validated worker into a full-host compute reservation.
     jobs.start(["compute"], job_type="compute", cores=1, gpus=0, **common)
 
@@ -428,6 +479,8 @@ def test_worker_reservation_keeps_admitted_pool_after_catalog_churn(
 def test_legacy_or_damaged_worker_reserves_unknown_pool(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "control"
+    task = tmp_path / "task.txt"
+    task.write_text("task", encoding="utf-8")
     monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
     monkeypatch.setattr(jobs, "ledger", lambda *args: None)
     routing = jobs._sibling("worker_routing")
@@ -435,12 +488,12 @@ def test_legacy_or_damaged_worker_reserves_unknown_pool(
     monkeypatch.setattr(routing, "read_pools", lambda: {"codex": routing.Pool("codex", {"5h": 0.1}, 0.1)})
     common = {"label": "case", "authority": "admission regression", "cwd": tmp_path,
               "wall_hours": 1, "root": root, "spawn": lambda cmd: None, "wait": 0}
-    first = jobs.start(["bash", "-c", routing.bare_command(model)], worker=model.key, **common)
+    first = jobs.start(["bash", "-c", routing.bare_command(model)], worker=model.key, inputs=[task], **common)
     first["worker_identity"].pop("argv_sha256")
     jobs.write_json_atomic(jobs.job_path(first["id"], root), first)
     another = next(item for item in routing.MODELS if item.pool == model.pool and item.key != model.key)
     with pytest.raises(ValueError, match="quota admission"):
-        jobs.start(["bash", "-c", routing.bare_command(another)], worker=another.key, **common)
+        jobs.start(["bash", "-c", routing.bare_command(another)], worker=another.key, inputs=[task], **common)
     with pytest.raises(ValueError, match="resources exhausted"):
         jobs.start(["compute"], job_type="compute", cores=1, gpus=0, **common)
 
@@ -448,6 +501,8 @@ def test_legacy_or_damaged_worker_reserves_unknown_pool(
 def test_compute_resources_and_bad_worker_evidence_fail_closed(tmp_path: Path,
                                                                monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "control"
+    task = tmp_path / "task.txt"
+    task.write_text("task", encoding="utf-8")
     monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
     monkeypatch.setattr(jobs, "ledger", lambda *args: None)
     routing = jobs._sibling("worker_routing")
@@ -457,10 +512,10 @@ def test_compute_resources_and_bad_worker_evidence_fail_closed(tmp_path: Path,
               "wall_hours": 1, "root": root, "spawn": lambda cmd: None, "wait": 0}
     monkeypatch.setattr(routing, "read_pools", lambda: {})
     with pytest.raises(ValueError, match="quota admission"):
-        jobs.start(argv, worker=model.key, **common)
+        jobs.start(argv, worker=model.key, inputs=[task], **common)
     monkeypatch.setattr(routing, "read_pools", lambda: {"codex": routing.Pool("codex", {"5h": 0.5}, 0.5)})
     with pytest.raises(ValueError, match="quota admission"):
-        jobs.start(["bash", "-c", "true"], worker=model.key, **common)
+        jobs.start(["bash", "-c", "true"], worker=model.key, inputs=[task], **common)
     for kwargs in ({"cores": 0}, {"cores": 25}, {"cores": 1, "gpus": 2}, {}):
         with pytest.raises(ValueError, match="compute requires"):
             jobs.start(["bad-compute"], job_type="compute", **kwargs, **common)

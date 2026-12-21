@@ -2265,7 +2265,7 @@ def bare_command(model: Model, exact: str | None = None) -> str:
 
 def launch_command(model: Model, exact: str | None = None) -> str:
     # --input digests the task file, so a new task for the same worker and worktree is not refused as a duplicate.
-    resolved = f' --resolved-model {shlex.quote(exact)}' if exact else ''
+    resolved = f' --resolved-model {shlex.quote(exact)}' if exact and model.kind in ("agy", "codex", "claude") else ''
     return ('python3 scripts/relay_jobs.py start --label "$LABEL" --authority "$AUTHORITY" --spec "$SPEC" '
             f'--wall-hours "${{WALL_HOURS:-1}}" --cwd "$WORKTREE" --input "$TASK_FILE" '
             f'--worker {shlex.quote(model.key)}{resolved} -- bash -c '
@@ -2349,12 +2349,12 @@ def decide(difficulty: str, risk: str, pools: dict[str, Pool], review_of: str | 
         for candidate in eligible:
             try:
                 model_obj = by_key[candidate["worker"]]
-                exact = resolver(model_obj)
+                exact = resolver(model_obj) if model_obj.kind in ("agy", "codex", "claude") else None
                 cmd = launch_command(model_obj, exact)
             except account_models.Refused as exc:
                 skipped.append({**candidate, "skipped": exc.reason})
                 continue
-            verified.append({**candidate, "model": exact, "_command": cmd})
+            verified.append({**candidate, "model": exact or model_obj.model, "_command": cmd})
         eligible = verified
     if not eligible:
         reason = "wait_for_escalation_pool" if any(s.get("skipped") == "escalated_from_family" for s in skipped) else "no_worker"
