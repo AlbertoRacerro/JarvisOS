@@ -70,6 +70,52 @@ SYNTH_AI_TEST_PY = """def test_ui_ai_reachable():
     assert True
 """
 
+HISTORY_ROUTE = "/workspaces/{workspace_id}/process/drafts/cfd-runs"
+HISTORY_TOOL = "jarvis_generic_cfd_read"
+HISTORY_ROUTE_PATH = "backend/app/modules/process_stack/draft_routes.py"
+HISTORY_TOOL_PATH = "backend/app/modules/agents/hermes/supervisor.py"
+HISTORY_ROUTE_SOURCE = """from fastapi import APIRouter
+router = APIRouter(prefix='/workspaces/{workspace_id}/process/drafts')
+@router.get('/cfd-runs')
+def cfd_runs(workspace_id: str):
+    return case_runs.list_workspace_pipe_runs(workspace_id)
+"""
+HISTORY_TOOL_SOURCE = """_TOOL_CAPABILITIES = {
+    'jarvis_generic_cfd_read': 'jarvis.generic_cfd_read',
+    'jarvis_other_read': 'jarvis.other_read',
+}
+def dispatch_tool(call, scope):
+    if call.capability_id == 'jarvis.generic_cfd_read':
+        from app.modules.agents.hermes.generic_cfd_tool import dispatch_generic_cfd_read_tool
+        result, error = dispatch_generic_cfd_read_tool(call, scope.workspace_id, error)
+    elif call.capability_id == 'jarvis.other_read':
+        from app.modules.agents.hermes.other_tool import dispatch_other_tool
+        result, error = dispatch_other_tool(call, scope.workspace_id, error)
+"""
+
+
+def test_historical_wiring_requires_matching_route_and_tool_dispatch(mig_env) -> None:
+    repo = mig_env["repo"]
+    paths = [HISTORY_ROUTE_PATH, HISTORY_TOOL_PATH]
+    variants = [
+        (HISTORY_ROUTE_SOURCE, HISTORY_TOOL_SOURCE, True),
+        (HISTORY_ROUTE_SOURCE.replace("@router.get('/cfd-runs')", "@router.get('/other')"),
+         HISTORY_TOOL_SOURCE, False),
+        (HISTORY_ROUTE_SOURCE, HISTORY_TOOL_SOURCE.replace(
+            "'jarvis_generic_cfd_read': 'jarvis.generic_cfd_read'",
+            "'jarvis_generic_cfd_read': 'jarvis.unwired_read'"), False),
+        (HISTORY_ROUTE_SOURCE, HISTORY_TOOL_SOURCE.replace(
+            "if call.capability_id == 'jarvis.generic_cfd_read':",
+            "if call.capability_id == 'jarvis.unrelated_read':"), False),
+        (HISTORY_ROUTE_SOURCE, HISTORY_TOOL_SOURCE.replace(
+            "result, error = dispatch_generic_cfd_read_tool(call, scope.workspace_id, error)",
+            "result, error = dispatch_unrelated_tool(call, scope.workspace_id, error)"), False),
+    ]
+    for route_source, tool_source, expected in variants:
+        head = _commit(repo, {HISTORY_ROUTE_PATH: route_source, HISTORY_TOOL_PATH: tool_source},
+                       "check historical wiring fixture")
+        assert commitments._historical_wiring(repo, paths, head, HISTORY_ROUTE, HISTORY_TOOL) is expected
+
 
 class FakeGH:
     def __init__(self) -> None:
@@ -742,20 +788,18 @@ def test_pre_v2_imported_history_proof_requires_current_head_execution(
         report["command"] = "pytest " + proof["test"]
         report["tests"] = [{"nodeid": proof["test"], "outcome": "passed"}]
     else:
-        _commit(repo, {
-            "backend/app/alpha_routes.py": "@router.get('/alpha')\ndef alpha():\n    return run_alpha()\n",
-            "backend/app/alpha_tools.py": "register_ai_tool('synth_tool', run_alpha)\n",
-        }, "wire alpha")
+        _commit(repo, {HISTORY_ROUTE_PATH: HISTORY_ROUTE_SOURCE,
+                       HISTORY_TOOL_PATH: HISTORY_TOOL_SOURCE}, "wire historical reachability")
         _git(repo, "push", "-q", "origin", "master")
         _git(repo, "fetch", "-q", "origin")
         head = _git(repo, "rev-parse", "origin/master")
         report["head"] = head
-        proof.update({"implementation": ["backend/app/alpha_routes.py", "backend/app/alpha_tools.py"],
-                      "route": "/alpha", "ai_tool": "synth_tool"})
-        report.update({"route": "/alpha", "ai_tool": "synth_tool"})
+        proof.update({"implementation": [HISTORY_ROUTE_PATH, HISTORY_TOOL_PATH],
+                      "route": HISTORY_ROUTE, "ai_tool": HISTORY_TOOL})
+        report.update({"route": HISTORY_ROUTE, "ai_tool": HISTORY_TOOL})
         report["checks"] = [
-            {"route": "/alpha", "status": "passed"},
-            {"ai_tool": "synth_tool", "status": "passed"},
+            {"route": HISTORY_ROUTE, "status": "passed"},
+            {"ai_tool": HISTORY_TOOL, "status": "passed"},
         ]
         report["command"] = "run synthetic reachability check"
     proof["execution_evidence" if basis == "test" else "reachability_evidence"] = str(evidence)
@@ -777,26 +821,24 @@ def test_pre_v2_imported_history_proof_requires_current_head_execution(
             result, _ = commitments.verify_history(control, repo, proofs=[proof])
             assert result["verified_count"] == 0
     else:
-        for checks in ([], [{"route": "/alpha", "status": "passed"}],
-                       [{"route": "/alpha", "status": "passed"},
-                        {"ai_tool": "synth_tool", "status": "skipped"}]):
+        for checks in ([], [{"route": HISTORY_ROUTE, "status": "passed"}],
+                       [{"route": HISTORY_ROUTE, "status": "passed"},
+                        {"ai_tool": HISTORY_TOOL, "status": "skipped"}],
+                       [{"route": HISTORY_ROUTE, "ai_tool": HISTORY_TOOL, "status": "passed"}]):
             evidence.write_text(json.dumps({**report, "checks": checks}), encoding="utf-8")
             result, _ = commitments.verify_history(control, repo, proofs=[proof])
             assert result["verified_count"] == 0
-        _commit(repo, {
-            "backend/app/alpha_routes.py": "# @router.get('/alpha')\nROUTE = '/alpha'\n",
-            "backend/app/alpha_tools.py": "# register_ai_tool('synth_tool', run_alpha)\nAI_TOOL = 'synth_tool'\n",
-        }, "remove alpha wiring")
+        _commit(repo, {HISTORY_ROUTE_PATH: "# @router.get('/cfd-runs')\nROUTE = 'cfd-runs'\n",
+                       HISTORY_TOOL_PATH: "# _TOOL_CAPABILITIES = {'jarvis_generic_cfd_read': 'jarvis.generic_cfd_read'}\n"},
+                "remove historical wiring")
         _git(repo, "push", "-q", "origin", "master")
         _git(repo, "fetch", "-q", "origin")
         unwired_head = _git(repo, "rev-parse", "origin/master")
         evidence.write_text(json.dumps({**report, "head": unwired_head}), encoding="utf-8")
         result, _ = commitments.verify_history(control, repo, proofs=[proof])
         assert result["verified_count"] == 0
-        _commit(repo, {
-            "backend/app/alpha_routes.py": "@router.get('/alpha')\ndef alpha():\n    return run_alpha()\n",
-            "backend/app/alpha_tools.py": "register_ai_tool('synth_tool', run_alpha)\n",
-        }, "restore alpha wiring")
+        _commit(repo, {HISTORY_ROUTE_PATH: HISTORY_ROUTE_SOURCE,
+                       HISTORY_TOOL_PATH: HISTORY_TOOL_SOURCE}, "restore historical wiring")
         _git(repo, "push", "-q", "origin", "master")
         _git(repo, "fetch", "-q", "origin")
         head = _git(repo, "rev-parse", "origin/master")

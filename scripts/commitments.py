@@ -2897,7 +2897,7 @@ def _pre_v2_imported_task(control: Path, repo: Path, req: dict[str, Any]) -> boo
 
 
 def _historical_wiring(repo: Path, paths: list[str], head: str, route: str, ai_tool: str) -> bool:
-    """Find executable route declarations and tool registration at the verified head."""
+    """Find a FastAPI handler and Hermes tool mapping linked to dispatch at the head."""
     found_route = found_tool = False
     for path in paths:
         code = _read_repo_text(repo, path, ref=head)
@@ -2907,6 +2907,16 @@ def _historical_wiring(repo: Path, paths: list[str], head: str, route: str, ai_t
             tree = ast.parse(code)
         except SyntaxError:
             return False
+        prefixes = {
+            target.id: keyword.value.value
+            for assignment in ast.walk(tree) if isinstance(assignment, ast.Assign)
+            for target in assignment.targets if isinstance(target, ast.Name)
+            and isinstance(assignment.value, ast.Call)
+            and isinstance(assignment.value.func, ast.Name)
+            and assignment.value.func.id == "APIRouter"
+            for keyword in assignment.value.keywords if keyword.arg == "prefix"
+            and isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str)
+        }
         for definition in ast.walk(tree):
             if not isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
@@ -2914,20 +2924,38 @@ def _historical_wiring(repo: Path, paths: list[str], head: str, route: str, ai_t
                 if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
                     continue
                 if (node.func.attr in {"get", "post", "put", "patch", "delete", "api_route"}
-                    and isinstance(node.func.value, ast.Name) and node.func.value.id in {"router", "app"}
-                    and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == route):
+                    and isinstance(node.func.value, ast.Name)
+                    and node.args and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)
+                    and (prefixes.get(node.func.value.id, "") + node.args[0].value) == route
+                    and any(isinstance(call, ast.Call) for statement in definition.body for call in ast.walk(statement))):
                     found_route = True
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        capabilities = [value.value for node in ast.walk(tree)
+                        if isinstance(node, ast.Assign)
+                        and any(isinstance(target, ast.Name) and target.id == "_TOOL_CAPABILITIES"
+                                for target in node.targets)
+                        and isinstance(node.value, ast.Dict)
+                        for key, value in zip(node.value.keys, node.value.values)
+                        if isinstance(key, ast.Constant) and key.value == ai_tool
+                        and isinstance(value, ast.Constant) and isinstance(value.value, str)]
+        for definition in tree.body:
+            if not isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)) or definition.name != "dispatch_tool":
                 continue
-            if (node.func.attr in {"register", "register_tool", "register_ai_tool", "add_tool"}
-                and any(isinstance(arg, ast.Constant) and arg.value == ai_tool for arg in node.args)):
-                found_tool = True
-        for node in ast.walk(tree):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id in {"register_tool", "register_ai_tool", "add_tool"}
-                and any(isinstance(arg, ast.Constant) and arg.value == ai_tool for arg in node.args)):
-                found_tool = True
+            for branch in ast.walk(definition):
+                if not isinstance(branch, ast.If) or not isinstance(branch.test, ast.Compare):
+                    continue
+                test = branch.test
+                if not (isinstance(test.left, ast.Attribute) and test.left.attr == "capability_id"
+                        and isinstance(test.left.value, ast.Name) and test.left.value.id == "call"
+                        and len(test.ops) == len(test.comparators) == 1 and isinstance(test.ops[0], ast.Eq)
+                        and isinstance(test.comparators[0], ast.Constant)
+                        and test.comparators[0].value in capabilities):
+                    continue
+                imported = {alias.name for statement in branch.body
+                            if isinstance(statement, ast.ImportFrom) for alias in statement.names}
+                found_tool |= any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                                  and call.func.id in imported and call.func.id.startswith("dispatch_")
+                                  for statement in branch.body for call in ast.walk(statement))
     return found_route and found_tool
 
 
@@ -2993,12 +3021,11 @@ def _validate_pre_v2_history_proof(
         if not isinstance(checks, list) or any(
             not isinstance(item, dict) or item.get("status") in ("skip", "skipped", "fail", "failed")
             or item.get("pass") is False for item in checks
-        ) or not all(
-            any(isinstance(item, dict) and item.get(key) == value
-                and (item.get("pass") is True or item.get("status") in ("pass", "passed"))
-                for item in checks)
-            for key, value in (("route", route), ("ai_tool", ai_tool))
-        ):
+        ) or not all(any(item.get(key) == value and other not in item
+                         and (item.get("pass") is True or item.get("status") in ("pass", "passed"))
+                         for item in checks)
+                     for key, value, other in (("route", route, "ai_tool"),
+                                               ("ai_tool", ai_tool, "route"))):
             raise ValueError("reachability report must pass separate route and AI tool checks")
         proof.update({"implementation": implementation, "route": route, "ai_tool": ai_tool,
                       "basis": "reachable_implementation"})
