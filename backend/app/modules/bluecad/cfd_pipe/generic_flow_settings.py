@@ -305,12 +305,11 @@ SETTING_FIELDS.update({
     "face_momentum": _euler_field("transient_numerics", "system/fvSolution", "yes", "switch", "enum", "yes or no", lambda v: v in ("yes", "no"), choices=("yes", "no")),
     "n_alpha_subcycles": _euler_field("transient_numerics", "system/fvSolution", 2, "iterations", "int", "1 to 8", _closed(1, 8), minimum=1, maximum=8),
 })
+_LOG = LIMIT_FIELDS["output_bytes"]
+_LOG_MIN_MB, _LOG_MAX_MB = int(_LOG.minimum) // MIB, int(_LOG.maximum or 256 * MIB) // MIB
 SETTING_FIELDS["log_mb"] = _euler_field(
-    "limits", "run_limits", int(LIMIT_FIELDS["output_bytes"].default) // MIB, "MiB", "int",
-    f"{int(LIMIT_FIELDS['output_bytes'].minimum) // MIB} to {int(LIMIT_FIELDS['output_bytes'].maximum) // MIB}",
-    _closed(int(LIMIT_FIELDS["output_bytes"].minimum) // MIB, int(LIMIT_FIELDS["output_bytes"].maximum) // MIB),
-    minimum=int(LIMIT_FIELDS["output_bytes"].minimum) // MIB,
-    maximum=int(LIMIT_FIELDS["output_bytes"].maximum) // MIB,
+    "limits", "run_limits", int(_LOG.default) // MIB, "MiB", "int", f"{_LOG_MIN_MB} to {_LOG_MAX_MB}",
+    _closed(_LOG_MIN_MB, _LOG_MAX_MB), minimum=_LOG_MIN_MB, maximum=_LOG_MAX_MB,
 )
 EULER_FIELD_NAMES = frozenset(name for name, field in SETTING_FIELDS.items() if field.section in {
     "phases", "interphase", "two_phase_bc", "transient_numerics",
