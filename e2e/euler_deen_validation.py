@@ -9,7 +9,8 @@ The candidate uses the deterministic GeometrySpec build path; later steps call t
 route functions in process.
 
     PYTHONPATH=backend backend/.venv/bin/python e2e/euler_deen_validation.py <evidence-dir> \
-        --registry <operator registry yaml> [--end-time 40] [--averaging-start 15] [--processors N] [--log-mb 64]
+        --registry <operator registry yaml> [--end-time 40] [--averaging-start 15] [--processors N]
+        [--log-mb 64] [--disk-mb N]
 """
 
 from __future__ import annotations
@@ -97,6 +98,7 @@ def main(case=None) -> int:
     parser.add_argument("--timeout-s", type=float, default=4 * 3600)
     parser.add_argument("--processors", type=int, default=1)
     parser.add_argument("--log-mb", type=int, default=64, help="captured solver log limit in MiB (user-sourced setting)")
+    parser.add_argument("--disk-mb", type=int, help="disk limit in MiB (user-sourced setting when supplied)")
     args = parser.parse_args()
     if not 0 <= args.averaging_start < args.end_time:
         parser.error("averaging-start must be nonnegative and below end-time")
@@ -233,7 +235,6 @@ def main(case=None) -> int:
         u_gas = SUPERFICIAL_GAS_M_S * area / (INLET_ALPHA * inlet_area)
         window = args.end_time - args.averaging_start
         write_interval = window / 11.0 if window < 5.0 else 1.0
-        max_delta_t = min(0.02, args.end_time, write_interval / 2.0)
         values = {
             "solver_mode": "twoPhaseEulerFoam", "gravity_m_s2": [0.0, 0.0, -9.81],
             "bubble_diameter_m": 0.004, "drag_model": "SchillerNaumann", "virtual_mass_coeff": 0.5,
@@ -243,11 +244,14 @@ def main(case=None) -> int:
             "initial_liquid_fill_fraction": round(LIQUID_HEIGHT_M / (COLUMN_MM[2] / 1000.0), 6),
             "end_time_s": args.end_time, "averaging_start_s": args.averaging_start,
             "write_interval_s": write_interval,
-            "max_delta_t_s": max_delta_t, "delta_t_s": min(0.001, max_delta_t),
             "wall_seconds": int(args.timeout_s), "processors": args.processors, "log_mb": args.log_mb,
         }
+        if args.disk_mb is not None:
+            values["disk_mb"] = args.disk_mb
         if case:
             values.update(case.settings(args, blocks))
+        max_delta_t = min(0.02, args.end_time, values["write_interval_s"] / 2.0)
+        values.update(max_delta_t_s=max_delta_t, delta_t_s=min(0.001, max_delta_t))
         cfd = set_component_generic_cfd_setup(ws["id"], version_id, component["id"], GenericCfdSetupSet.model_validate({
             "mesh_run_id": mesh_id, "settings": {"values": values, "sources": {k: "user" for k in values}},
             "expected_revision": component["revision"], "expected_active_version_id": version_id}))

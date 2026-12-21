@@ -77,9 +77,12 @@ class AirliftCase:
         ]
 
     def settings(self, args, blocks: list[int]) -> dict:
+        window = args.end_time - args.averaging_start
         return {
             "inlet_gas_velocity_m_s": round(self.inlet_velocity(blocks), 8),
             "initial_liquid_fill_fraction": round(LIQUID_HEIGHT_M / 0.60, 6),
+            # Keep enough samples inside the window even when adaptive steps straddle both ends.
+            "write_interval_s": min(1.0, window / 16.0),
         }
 
     @staticmethod
