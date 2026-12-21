@@ -8237,6 +8237,113 @@ def test_settle_unresolved_with_empty_diagnostics_omits_detail(tmp_path: Path) -
     assert settle_entries and "detail" not in settle_entries[-1]
 
 
+@pytest.mark.parametrize(
+    "error_output",
+    [
+        "no pull requests found for branch impl/x",
+        "GraphQL: Could not resolve to a PullRequest with the number of 999.",
+    ],
+)
+def test_d1_3_missing_pr_returns_not_found_and_wakes_ci_wait(tmp_path: Path, error_output: str) -> None:
+    """D1.3: default_pr_ci_status distinguishes PR-specific missing evidence from generic HTTP 404 /
+    transient unreadable, and evaluate_pr_ci / _poll_external_wait wake immediately on not_found."""
+    head = "a" * 40
+
+    def missing_pr_run(cmd: list[str], **kwargs: Any) -> tuple[int, str]:
+        return 1, error_output
+
+    status = rc.default_pr_ci_status(tmp_path, 999, head, run=missing_pr_run)
+    assert status == {"not_found": True}
+    assert rc.evaluate_pr_ci(status, head, 0.0) == ("immediate_wake", "pr_not_found")
+
+    # Generic HTTP 404 and transient gateway failures remain {"unreadable": True}
+    for transient_out in ("gh: Not Found (HTTP 404)", "HTTP 404", "HTTP 502 Bad Gateway"):
+        transient = rc.default_pr_ci_status(tmp_path, 999, head, run=lambda _cmd, msg=transient_out, **_kw: (1, msg))
+        assert transient == {"unreadable": True}
+        assert rc.evaluate_pr_ci(transient, head, 0.0) == ("unreadable", "remote_unreadable")
+
+    # Supervisor _poll_external_wait wakes immediately on not_found without waiting WAIT_TIMEOUT_SECONDS
+    env = Env(tmp_path / "sup")
+    env.host.pr_ci_status = lambda _pr, _sha: {"not_found": True}
+    sup = env.supervisor()
+    wait = {
+        "jobs": [],
+        "ci": [{"pr": 999, "sha": head}],
+        "started_at": rc.iso(env.clock.now()),
+        "last_job_poll": None,
+        "last_ci_poll": None,
+    }
+    report = rc.TurnReport(outcome="success", agent="claude", detail="ok", turn_id=f"{HEAD}/turn-001")
+    res = sup._poll_external_wait(wait, report)
+    assert isinstance(res, tuple)
+    assert wait["wake_reason"] == "pr_not_found"
+    assert env.clock.slept == []
+
+
+def test_d1_5_job_wait_for_independent_review_terminates_on_completion_and_deadline(tmp_path: Path) -> None:
+    """D1.5: v2 JOB-WAIT for independent review jobs terminates cleanly on job completion,
+    on WAIT_TIMEOUT_SECONDS deadline, and enforces MAX_UNSATISFIED_WAKES."""
+    job_id = "j-20261220T090000Z-123456"
+
+    # 1. Terminal completion (succeeded) wakes satisfied
+    env_ok = Env(tmp_path / "ok")
+    polls = {"n": 0}
+
+    def job_status_ok(jid: str) -> dict[str, Any] | None:
+        polls["n"] += 1
+        return {"id": jid, "status": "running" if polls["n"] == 1 else "succeeded"}
+
+    env_ok.host.job_status = job_status_ok
+    sup_ok = env_ok.supervisor()
+    wait_ok = {
+        "jobs": [job_id],
+        "ci": [],
+        "started_at": rc.iso(env_ok.clock.now()),
+        "last_job_poll": None,
+        "last_ci_poll": None,
+    }
+    report = rc.TurnReport(outcome="success", agent="claude", detail="ok", turn_id=f"{HEAD}/turn-001")
+    res_ok = sup_ok._poll_external_wait(wait_ok, report)
+    assert isinstance(res_ok, tuple)
+    assert wait_ok["wake_reason"] == "satisfied"
+    assert f"JOB {job_id}: succeeded" in res_ok[1]
+
+    # 2. Stalled job hits WAIT_TIMEOUT_SECONDS deadline -> wait_timeout and bounded mission holds after MAX_UNSATISFIED_WAKES
+    env_to = Env(tmp_path / "timeout")
+    env_to.host.job_status = lambda jid: {"id": jid, "status": "running"}
+    sup_to = env_to.supervisor()
+    sup_to.mission = {
+        "id": "m-20261220T090000Z-abcdef",
+        "authority": "L20261220000000-1234",
+        "tasks": [{"text": "independent review", "check": {"kind": "path_exists", "path": "x"}}],
+    }
+    sup_to.state["mission"] = {"id": "m-20261220T090000Z-abcdef", "next": 0, "total": 1, "done": []}
+
+    for expected_wakes in range(1, rc.MAX_UNSATISFIED_WAKES + 1):
+        wait_to = {
+            "jobs": [job_id],
+            "ci": [],
+            "started_at": rc.iso(env_to.clock.now()),
+            "last_job_poll": None,
+            "last_ci_poll": None,
+        }
+        res_to = sup_to._poll_external_wait(wait_to, report)
+        assert isinstance(res_to, tuple)
+        assert wait_to["wake_reason"] == "wait_timeout"
+        assert sup_to.state["mission"]["unsatisfied_wakes"]["0"] == expected_wakes
+
+    # Next unsatisfied wake trips MAX_UNSATISFIED_WAKES -> hold("task_wait_limit")
+    wait_limit = {
+        "jobs": [job_id],
+        "ci": [],
+        "started_at": rc.iso(env_to.clock.now()),
+        "last_job_poll": None,
+        "last_ci_poll": None,
+    }
+    assert sup_to._poll_external_wait(wait_limit, report) == "held"
+    assert sup_to.state["hold"]["reason"] == "task_wait_limit"
+
+
 def test_last_launch_error_records_redacted_summary_and_clears_on_session_start(tmp_path: Path) -> None:
     env = Env(tmp_path)
     env.head(EAI)

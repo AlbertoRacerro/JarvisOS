@@ -217,6 +217,17 @@ def open_dir(path: Path, *, create: bool = False) -> int:
         raise
 
 
+def _ensure_writable_dir(path: Path) -> None:
+    fd = open_dir(path, create=True)
+    probe = f".write-probe.{os.getpid()}.{secrets.token_hex(4)}"
+    try:
+        pfd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        os.close(pfd)
+        os.unlink(probe, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
 def read_regular(dir_fd: int, name: str, limit: int) -> bytes:
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     try:
@@ -3634,11 +3645,24 @@ class Executor:
         with open(self.paths.state / "journal.jsonl", "a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, sort_keys=True) + "\n")
 
-    def recover(self) -> None:
+    def recover(self) -> bool:
         """A request in flight when the executor died gets an `interrupted` receipt; it is never re-executed."""
         if retry_owed_watcher_restore(self.paths, self.run):
             self.restart_requested = True
-        fd = self._state_fd("inflight")
+        for required_dir in (self.paths.state, self.paths.state / "inflight", self.paths.state / "done"):
+            try:
+                _ensure_writable_dir(required_dir)
+            except OSError as exc:
+                self.log(
+                    f"hostops: recovery refused, state directory not writable "
+                    f"({required_dir}: {type(exc).__name__}: {exc})"
+                )
+                return False
+        try:
+            fd = self._state_fd("inflight")
+        except OSError as exc:
+            self.log(f"hostops: recovery refused, state directory not writable ({type(exc).__name__}: {exc})")
+            return False
         try:
             names = [n for n in os.listdir(fd) if REQUEST_NAME_RE.fullmatch(n)]
             for name in names:
@@ -3677,8 +3701,12 @@ class Executor:
                     os.close(done_fd)
                 if complete:
                     unlink_at(fd, name)
+        except OSError as exc:
+            self.log(f"hostops: recovery refused, spool or state not writable ({type(exc).__name__}: {exc})")
+            return False
         finally:
             os.close(fd)
+        return True
 
     def heartbeat(self, policy_sha: str | None, problem: str | None) -> None:
         fd = open_dir(self.paths.spool, create=True)
@@ -4236,11 +4264,16 @@ class Executor:
 def serve(paths: Paths, interval: float) -> int:
     if os.environ.get("JARVIS_SANDBOX") or socket.gethostname() == "jarvis-sandbox":
         return 2
-    state_fd = open_dir(paths.state, create=True)
     try:
-        lock_fd = os.open("serve.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=state_fd)
-    finally:
-        os.close(state_fd)
+        state_fd = open_dir(paths.state, create=True)
+        try:
+            lock_fd = os.open("serve.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=state_fd)
+        finally:
+            os.close(state_fd)
+    except OSError as exc:
+        print(f"hostops: state directory not writable ({paths.state}): {type(exc).__name__}: {exc}",
+              file=sys.stderr, flush=True)
+        return 1
     import fcntl
 
     try:
@@ -4249,11 +4282,34 @@ def serve(paths: Paths, interval: float) -> int:
         print("another host-ops executor is running", file=sys.stderr)
         os.close(lock_fd)
         return 3
+    for label, required_dir in (
+        ("state", paths.state),
+        ("state", paths.state / "inflight"),
+        ("state", paths.state / "done"),
+        ("spool", paths.spool),
+        ("spool", paths.requests),
+        ("spool", paths.receipts),
+    ):
+        try:
+            _ensure_writable_dir(required_dir)
+        except OSError as exc:
+            print(f"hostops: {label} directory not writable ({required_dir}): {type(exc).__name__}: {exc}",
+                  file=sys.stderr, flush=True)
+            os.close(lock_fd)
+            return 1
     stop = {"flag": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
     signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
     executor = Executor(paths)
-    executor.recover()
+    try:
+        recovered = executor.recover()
+    except OSError as exc:
+        executor.log(f"hostops: recovery refused ({type(exc).__name__}: {exc})")
+        os.close(lock_fd)
+        return 1
+    if recovered is False:
+        os.close(lock_fd)
+        return 1
     if executor.restart_requested:
         os.close(lock_fd)
         return 75

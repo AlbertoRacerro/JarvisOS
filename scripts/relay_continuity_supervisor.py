@@ -1449,7 +1449,8 @@ class Supervisor:
             counters.pop(f"transient_{failed_agent}", None)
             counters.pop(f"reading_clear_{failed_agent}", None)
             self.state["spend_caps"].pop(failed_agent, None)
-            self.state["waiting_since"] = None
+            if not self.state.get("network_outage"):
+                self.state["waiting_since"] = None
             if task is None and self.mission is not None:
                 self._reopen_legacy()
                 self._reverify_released()
@@ -1504,15 +1505,11 @@ class Supervisor:
                 is_reachable = False
 
             if not is_reachable:
-                if not self.state.get("network_outage", False):
-                    self.state["network_outage"] = True
-                    self.record("finding", "relay-continuity: host offline mid-turn; waiting for network")
-                if not self.state.get("network_outage_since"):
-                    self.state["network_outage_since"] = iso(self.host.now())
-                self.host.log(f"turn ended with {report.outcome} while host offline; waiting without cooldown or strikes")
-                self.state["phase"] = "waiting"
-                self.save()
-                return "waiting"
+                return self._handle_network_outage(
+                    finding="relay-continuity: host offline mid-turn; waiting for network",
+                    log_msg=f"turn ended with {report.outcome} while host offline; waiting without cooldown or strikes",
+                    turn=report.turn_id,
+                )
 
         from_outage = bool(self.state.get("network_outage", False)) and is_network_like
 
@@ -1764,7 +1761,8 @@ class Supervisor:
             self.state["phase"] = "running"
             self._reading = None
             if (agent := self._choose(current)) is not None:
-                self.state["waiting_since"] = None
+                if not self.state.get("network_outage"):
+                    self.state["waiting_since"] = None
                 return agent, make_prompt(agent)
 
     def _get_job(self, job_id: str) -> dict[str, Any] | None:
@@ -2036,6 +2034,23 @@ class Supervisor:
                 return False
             self.host.sleep(min(5.0, remaining))
 
+    def _handle_network_outage(self, *, finding: str, log_msg: str, turn: str | None = None) -> str:
+        """Record/continue a network outage wait bounded by `limits.max_wait` without counting strikes."""
+        now = self.host.now()
+        if not self.state.get("network_outage", False):
+            self.state["network_outage"] = True
+            self.record("finding", finding)
+        if not self.state.get("network_outage_since"):
+            self.state["network_outage_since"] = iso(now)
+        since = parse_ts(self.state.get("waiting_since")) or parse_ts(self.state.get("network_outage_since")) or now
+        self.state["waiting_since"] = iso(since)
+        if now - since > self.limits.max_wait:
+            return self.hold("wait_exceeded", None, turn)
+        self.host.log(log_msg)
+        self.state["phase"] = "waiting"
+        self.save()
+        return "waiting"
+
     def _pre_launch_probe(self) -> str | None:
         """Probe reachability and coordinator conflicts before launching. None if clear to proceed."""
         if conflicts := self.host.conflicts({os.getpid()}):
@@ -2049,14 +2064,10 @@ class Supervisor:
         except Exception:  # noqa: BLE001
             reachable = False
         if not reachable:
-            if not self.state.get("network_outage", False):
-                self.state["network_outage"] = True
-                self.state["network_outage_since"] = iso(self.host.now())
-                self.record("finding", "relay-continuity: pre-launch probe failed (github.com:443 unreachable); waiting for network")
-            self.host.log("pre-launch network probe failed (github.com:443 unreachable); waiting")
-            self.state["phase"] = "waiting"
-            self.save()
-            return "waiting"
+            return self._handle_network_outage(
+                finding="relay-continuity: pre-launch probe failed (github.com:443 unreachable); waiting for network",
+                log_msg="pre-launch network probe failed (github.com:443 unreachable); waiting",
+            )
         if self.state.get("network_outage", False):
             ended_at = self.host.now()
             start_iso = self.state.get("network_outage_since")
@@ -2065,6 +2076,7 @@ class Supervisor:
             notice_text = f"Ero offline da {start_str} a {end_str}, riprendo."
             self.state["network_outage"] = False
             self.state["network_outage_since"] = None
+            self.state["waiting_since"] = None
             try:
                 self.notifier.send_text(
                     f"offline_resume|{start_iso or 'unknown'}|{iso(ended_at)}",

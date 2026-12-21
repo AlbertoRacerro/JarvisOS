@@ -1,6 +1,6 @@
 # 498 — Supervisor invariants & November D1 defect audit (`SUPERVISOR-INVARIANTS-D1-1`)
 
-Status: ready
+Status: in_review
 Depends on: none
 Per il maintainer: aggiunge test invarianti sul percorso reale del supervisore e verifica o corregge i vecchi difetti segnalati a novembre.
 

@@ -85,6 +85,17 @@ def validate_state(data: dict[str, Any]) -> str | None:
     pending = data["pending"]
     if pending is not None and (any(k not in pending for k in PENDING_KEYS) or not isinstance(pending["nonce"], str)):
         return "bad pending attempt"
+    hold = data["hold"]
+    if hold is not None:
+        if (
+            not isinstance(hold.get("reason"), str)
+            or not hold["reason"].strip()
+            or not isinstance(hold.get("at"), str)
+            or parse_ts(hold["at"]) is None
+        ):
+            return "bad hold record"
+    elif data.get("phase") == "held":
+        return "bad hold record"
     # Optional: written only by the earlier spec 197 controller; dropped on the next run.
     rec = data.get("reconcile")
     if rec is not None and (not isinstance(rec, dict) or not isinstance(rec.get("turn"), str)
