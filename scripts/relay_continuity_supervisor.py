@@ -1833,7 +1833,7 @@ class Supervisor:
         """A turn that was told work remains and came back at once, or changed nothing, answered the question: it
         pauses instead of being asked again in a loop."""
         rec = self.state["mission"]
-        if not rec.get("asked"):
+        if not (rec.get("asked") or rec.get("quiet_pauses")):
             return None
         if rec.get("last_turn_seconds", 0) < CYCLE_SHORT_TURN_SECONDS or not (report.effects or report.in_flight):
             return "the last turn found no other work"
@@ -1945,6 +1945,11 @@ class Supervisor:
             if self._is_cycle():
                 # The coordinator judges what a wake is worth; no count of them stops a cycle.
                 rec["asked"] = reason == "work_remains"
+                # Each outcome ends one pause at most: a wait line that names it again cannot restart the turn at once.
+                told = set(rec.get("told", []))
+                told |= {j for j in wait.get("jobs", []) if job_statuses.get(j) in relay_jobs.TERMINAL or j == failed_job}
+                told |= {key for key, st in ci_statuses.items() if st == "success"} | ({failed_pr} if failed_pr else set())
+                rec["told"] = sorted(told)
                 rec["quiet_pauses"] = rec.get("quiet_pauses", 0) + 1 if reason == "pause_elapsed" else 0
             elif reason == "satisfied":
                 rec.setdefault("unsatisfied_wakes", {}).pop(task_idx, None)
@@ -2022,6 +2027,7 @@ class Supervisor:
         pause = wait.get("pause_seconds")  # set only for a roadmap cycle: wake on the first event, not on the last
         time_limit = pause or WAIT_TIMEOUT_SECONDS
         last_ledger_poll: datetime | None = None
+        told = set((self.state.get("mission") or {}).get("told", [])) if pause else set()
 
         while True:
             if self.stop_requested():
@@ -2052,11 +2058,13 @@ class Supervisor:
                     if job_statuses.get(job_id) in relay_jobs.TERMINAL:
                         continue
                     job = self._get_job(job_id)
+                    if job is None and job_id in told:
+                        continue
                     if job is None:
                         return self._wake_wait("unregistered_job", wait, report, job_statuses, ci_statuses, failed_job=job_id)
                     st = job_record_status(job)
                     job_statuses[job_id] = st
-                if pause and any(job_statuses.get(j) in relay_jobs.TERMINAL for j in jobs):
+                if pause and any(job_statuses.get(j) in relay_jobs.TERMINAL and j not in told for j in jobs):
                     return self._wake_wait("job_finished", wait, report, job_statuses, ci_statuses)
 
             ci_poll_needed = bool(ci_items and any(ci_statuses.get(f"{item['pr']}@{item['sha']}") != "success" for item in ci_items))
@@ -2070,13 +2078,15 @@ class Supervisor:
                         continue
                     ci_info = self._get_ci(item["pr"], item["sha"])
                     st_type, reason = evaluate_pr_ci(ci_info, item["sha"], elapsed)
+                    if st_type == "immediate_wake" and pr_key in told:
+                        continue
                     if st_type == "immediate_wake":
                         return self._wake_wait(reason, wait, report, job_statuses, ci_statuses, failed_pr=pr_key)
                     elif st_type == "unreadable":
                         unreadable_this_round = True
                     elif st_type == "completed":
                         ci_statuses[pr_key] = "success"
-                if pause and "success" in ci_statuses.values():
+                if pause and any(st == "success" and key not in told for key, st in ci_statuses.items()):
                     return self._wake_wait("ci_finished", wait, report, job_statuses, ci_statuses)
                 if unreadable_this_round:
                     wait["unreadable_streak"] = True
@@ -2089,7 +2099,7 @@ class Supervisor:
 
             all_jobs_done = all(job_statuses.get(j) in relay_jobs.TERMINAL for j in jobs)
             all_ci_done = all(ci_statuses.get(f"{item['pr']}@{item['sha']}") == "success" for item in ci_items)
-            if all_jobs_done and all_ci_done and (jobs or ci_items):
+            if all_jobs_done and all_ci_done and not pause:
                 return self._wake_wait("satisfied", wait, report, job_statuses, ci_statuses)
 
             now = self.host.now()

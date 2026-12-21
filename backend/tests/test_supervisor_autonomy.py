@@ -88,6 +88,17 @@ def test_finished_checks_end_the_pause(tmp_path: Path) -> None:
     assert "PR checks finished" in env.relay.launches[1]["task"] and sum(env.clock.slept) < 5 * 60
 
 
+def test_an_outcome_already_told_never_ends_another_pause(tmp_path: Path) -> None:
+    text = f"{PAUSE}\nCI-WAIT: 42@{SHA}\nJOB-WAIT: {OTHER}"
+    env, mission = cycle(tmp_path, says(text), says(text), says(text), says(text), DONE)
+    env.jobs[JOB] = {"status": "failed"}  # finished, OTHER is not registered and the checks have failed
+    env.ci[(42, SHA)] = {"observed_head": SHA, "state": "open", "required_checks": ["backend"],
+                         "checks": [{"name": "backend", "status": "completed", "conclusion": "failure"}]}
+    result, sup = run_mission(env, mission)
+    assert result == "idle" and sup.state["hold"] is None
+    assert sum(env.clock.slept) >= rc.CYCLE_PAUSE_SECONDS
+
+
 def test_a_new_directive_ends_the_pause_and_reaches_the_resumed_turn(tmp_path: Path) -> None:
     env, mission = cycle(tmp_path, says(PAUSE), DONE)
     text = tmp_path / "directive.md"
@@ -117,8 +128,8 @@ def test_a_coordinator_that_only_repeats_the_wait_pauses_instead_of_spinning(tmp
     env, mission = cycle(tmp_path, *[says(WAIT)] * 5, DONE)
     result, sup = run_mission(env, mission)
     assert result == "idle" and sup.state["hold"] is None
-    # Turns 2 and 4 were told that work remains and returned at once: each is followed by a pause.
-    assert sum(env.clock.slept) >= 2 * rc.CYCLE_PAUSE_SECONDS
+    # Turn 2 was told that work remains and returned at once; from then on every empty turn pauses, longer each time.
+    assert sum(env.clock.slept) >= (1 + 2 + 4 + 8) * rc.CYCLE_PAUSE_SECONDS
 
 
 def test_a_pause_survives_a_restart(tmp_path: Path) -> None:
