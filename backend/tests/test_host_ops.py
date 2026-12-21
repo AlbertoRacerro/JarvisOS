@@ -6626,3 +6626,39 @@ def test_d1_2_executor_recover_handles_unwritable_state_and_receipts_cleanly(tmp
     assert inflight_file.exists()
     assert any("recovery refused" in msg for msg in logs)
 
+
+@pytest.mark.parametrize("readonly_sub", ["state", "inflight", "done"])
+def test_d1_2_serve_and_recover_probe_state_writability_with_existing_lock_and_inflight(
+    tmp_path, monkeypatch, capsys, readonly_sub
+):
+    """D1.2: serve() and Executor.recover() must still detect unwritable state/inflight/done
+    directories even when serve.lock, inflight/, and done/ already exist."""
+    paths = h.Paths(tmp_path)
+    monkeypatch.delenv("JARVIS_SANDBOX", raising=False)
+    monkeypatch.setattr(h.socket, "gethostname", lambda: "host")
+    monkeypatch.setattr(h.signal, "signal", lambda *args: None)
+
+    for d in (paths.state, paths.state / "inflight", paths.state / "done", paths.spool, paths.requests, paths.receipts):
+        d.mkdir(parents=True, exist_ok=True)
+    (paths.state / "serve.lock").write_text("", encoding="utf-8")
+
+    target = paths.state if readonly_sub == "state" else paths.state / readonly_sub
+    target.chmod(0o555)
+    before_fds = len(os.listdir("/proc/self/fd"))
+    try:
+        rc_code = h.serve(paths, 0.1)
+        logs: list[str] = []
+        ex = h.Executor(paths, log=logs.append)
+        recovered = ex.recover()
+    finally:
+        target.chmod(0o755)
+    after_fds = len(os.listdir("/proc/self/fd"))
+
+    assert rc_code == 1
+    assert recovered is False
+    assert after_fds == before_fds
+    captured = capsys.readouterr()
+    assert "not writable" in captured.err
+    assert "Traceback" not in captured.err
+    assert any("recovery refused" in msg and "not writable" in msg for msg in logs)
+

@@ -8242,12 +8242,11 @@ def test_settle_unresolved_with_empty_diagnostics_omits_detail(tmp_path: Path) -
     [
         "no pull requests found for branch impl/x",
         "GraphQL: Could not resolve to a PullRequest with the number of 999.",
-        "gh: Not Found (HTTP 404)",
     ],
 )
 def test_d1_3_missing_pr_returns_not_found_and_wakes_ci_wait(tmp_path: Path, error_output: str) -> None:
-    """D1.3: default_pr_ci_status distinguishes a missing PR from transient unreadable,
-    and evaluate_pr_ci / _poll_external_wait wake immediately instead of polling until timeout."""
+    """D1.3: default_pr_ci_status distinguishes PR-specific missing evidence from generic HTTP 404 /
+    transient unreadable, and evaluate_pr_ci / _poll_external_wait wake immediately on not_found."""
     head = "a" * 40
 
     def missing_pr_run(cmd: list[str], **kwargs: Any) -> tuple[int, str]:
@@ -8257,10 +8256,11 @@ def test_d1_3_missing_pr_returns_not_found_and_wakes_ci_wait(tmp_path: Path, err
     assert status == {"not_found": True}
     assert rc.evaluate_pr_ci(status, head, 0.0) == ("immediate_wake", "pr_not_found")
 
-    # Transient failure remains {"unreadable": True}
-    transient = rc.default_pr_ci_status(tmp_path, 999, head, run=lambda _cmd, **_kw: (1, "HTTP 502 Bad Gateway"))
-    assert transient == {"unreadable": True}
-    assert rc.evaluate_pr_ci(transient, head, 0.0) == ("unreadable", "remote_unreadable")
+    # Generic HTTP 404 and transient gateway failures remain {"unreadable": True}
+    for transient_out in ("gh: Not Found (HTTP 404)", "HTTP 404", "HTTP 502 Bad Gateway"):
+        transient = rc.default_pr_ci_status(tmp_path, 999, head, run=lambda _cmd, msg=transient_out, **_kw: (1, msg))
+        assert transient == {"unreadable": True}
+        assert rc.evaluate_pr_ci(transient, head, 0.0) == ("unreadable", "remote_unreadable")
 
     # Supervisor _poll_external_wait wakes immediately on not_found without waiting WAIT_TIMEOUT_SECONDS
     env = Env(tmp_path / "sup")

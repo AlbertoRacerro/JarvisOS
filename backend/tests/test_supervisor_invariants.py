@@ -213,7 +213,8 @@ def test_invariant_network_wait_is_bounded_and_wakes_when_reachable(tmp_path: Pa
     repo = tmp_path / "repo"
     reachable = [False]
     relay = _NullAdapter(repo)
-    sup, _store, _clk, _ledger = _make_supervisor(tmp_path, relay=relay)
+    sup, _store, clk, _ledger = _make_supervisor(tmp_path, relay=relay)
+    sup.limits.max_wait = timedelta(hours=4)
     sup.host.reachable = lambda: reachable[0]
     offline_report = rc.TurnReport(
         outcome="transient",
@@ -227,13 +228,268 @@ def test_invariant_network_wait_is_bounded_and_wakes_when_reachable(tmp_path: Pa
     assert sup._decide(offline_report, "task") == "waiting"
     assert sup.state["phase"] == "waiting"
     assert sup.state["network_outage"] is True
+    assert sup.state["network_outage_since"] == rc.iso(T0)
+    assert sup.state["waiting_since"] == rc.iso(T0)
     assert sup.state["counters"].get("transient_claude", 0) == 0
 
-    # Once reachable again, _pre_launch_probe clears outage and proceeds
+    # Once reachable again before max_wait, _pre_launch_probe clears outage and proceeds
+    clk.sleep(3600)
     reachable[0] = True
     assert sup._pre_launch_probe() is None
     assert sup.state["network_outage"] is False
     assert sup.state["network_outage_since"] is None
+    assert sup.state["waiting_since"] is None
+
+
+def _make_success_script(tmp_path: Path, sid: str) -> Path:
+    return _write_executable(
+        tmp_path / "relay-ok.py",
+        f"""#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+repo = Path(args[args.index("--repo") + 1])
+task = args[args.index("-t") + 1]
+sid = {sid!r}
+turn_dir = repo / ".agent-relay" / "sessions" / sid / "turns" / "turn-001"
+turn_dir.mkdir(parents=True, exist_ok=True)
+(turn_dir / "prompt.md").write_text(f"## Task\\n{{task}}\\n", encoding="utf-8")
+events = [
+    {{"type": "system", "subtype": "init"}},
+    {{"type": "assistant", "message": {{"content": [{{"type": "text", "text": "done"}}], "usage": {{"input_tokens": 120}}}}}},
+    {{"type": "result", "subtype": "success", "is_error": False, "result": "done\\nRELAY_STATUS: {{\\"status\\": \\"propose_done\\"}}", "terminal_reason": "completed"}},
+]
+(turn_dir / "output.jsonl").write_text("".join(json.dumps(e) + "\\n" for e in events), encoding="utf-8")
+(turn_dir / "last-message.txt").write_text("done\\nRELAY_STATUS: {{\\"status\\": \\"propose_done\\"}}\\n", encoding="utf-8")
+(turn_dir / "state.json").write_text(json.dumps({{"agent_key": "claude", "status": "propose_done"}}), encoding="utf-8")
+print(json.dumps({{"session_id": sid}}))
+""",
+    )
+
+
+def _new_supervisor_for_restart(
+    store: rc.Store,
+    relay: rc.RelayAdapter,
+    clk: _Clock,
+    *,
+    reachable_fn: Any,
+    sent: list[str],
+    ledger: list[tuple[str, str]],
+    max_wait: timedelta,
+) -> rc.Supervisor:
+    host = rc.Host(
+        relay=relay,
+        now=clk.now,
+        sleep=clk.sleep,
+        fingerprint=lambda: "fp0",
+        conflicts=lambda _own: [],
+        ledger=lambda kind, text: ledger.append((kind, text)) or "L-1",
+        permissions_digest=lambda: "perm-ok",
+        log=lambda _msg: None,
+        reachable=reachable_fn,
+    )
+    return rc.Supervisor(
+        store,
+        host,
+        rc.Limits(max_wait=max_wait),
+        sender=lambda text: sent.append(text) and None,
+        allow_renewal=False,
+    )
+
+
+def test_invariant_prelaunch_network_outage_bounded_across_restart_and_preserves_recovery(tmp_path: Path) -> None:
+    """Persistent pre-launch network outages are bounded by limits.max_wait across restarts via wait_exceeded,
+    while recovery before max_wait resumes cleanly with zero transient strikes."""
+    max_wait = timedelta(hours=4)
+
+    # Branch A: recovery before max_wait across restart
+    repo_a = tmp_path / "rec" / "repo"
+    (repo_a / ".agent-relay" / "sessions").mkdir(parents=True)
+    _write_turn(repo_a / ".agent-relay" / "sessions" / HEAD, _claude_success())
+    sid_a = "20261220-100000-rec001"
+    script_a = _make_success_script(tmp_path / "rec", sid_a)
+    relay_a = rc.RelayAdapter(repo_a, binary=str(script_a), env={"JARVISOS_ACCOUNT_MODEL_RESOLUTION": "0"}, turn_wall=10.0)
+    store_a = rc.Store(tmp_path / "rec" / "control")
+    clk_a = _Clock(T0)
+    reachable_a = [False]
+    sent_a: list[str] = []
+    ledger_a: list[tuple[str, str]] = []
+
+    sup1 = _new_supervisor_for_restart(
+        store_a, relay_a, clk_a, reachable_fn=lambda: reachable_a[0], sent=sent_a, ledger=ledger_a, max_wait=max_wait
+    )
+    assert sup1.run(HEAD, task="follow up") == "waiting"
+    assert sup1.state["network_outage"] is True
+    assert sup1.state["network_outage_since"] == rc.iso(T0)
+    assert sup1.state["waiting_since"] == rc.iso(T0)
+    assert sup1.state["counters"].get("transient_claude", 0) == 0
+    assert sup1.state["cooldowns"] == {}
+
+    clk_a.sleep(3600)
+    sup2 = _new_supervisor_for_restart(
+        store_a, relay_a, clk_a, reachable_fn=lambda: reachable_a[0], sent=sent_a, ledger=ledger_a, max_wait=max_wait
+    )
+    assert sup2.run(HEAD, task="follow up") == "waiting"
+    assert sup2.state["network_outage_since"] == rc.iso(T0)
+    assert sup2.state["waiting_since"] == rc.iso(T0)
+    assert sup2.state["counters"].get("transient_claude", 0) == 0
+
+    clk_a.sleep(3600)
+    reachable_a[0] = True
+    sup3 = _new_supervisor_for_restart(
+        store_a, relay_a, clk_a, reachable_fn=lambda: reachable_a[0], sent=sent_a, ledger=ledger_a, max_wait=max_wait
+    )
+    assert sup3.run(HEAD, task="follow up") == "idle"
+    assert sup3.state["head_session"] == sid_a
+    assert sup3.state["network_outage"] is False
+    assert sup3.state["network_outage_since"] is None
+    assert sup3.state["waiting_since"] is None
+    assert sup3.state["counters"].get("transient_claude", 0) == 0
+    assert sup3.state["cooldowns"] == {}
+    assert any("Ero offline da" in msg for msg in sent_a)
+
+    # Branch B: persistent outage past max_wait across restart holds with wait_exceeded and zero strikes
+    repo_b = tmp_path / "hold" / "repo"
+    (repo_b / ".agent-relay" / "sessions").mkdir(parents=True)
+    _write_turn(repo_b / ".agent-relay" / "sessions" / HEAD, _claude_success())
+    script_b = _make_success_script(tmp_path / "hold", "20261220-100000-unused")
+    relay_b = rc.RelayAdapter(repo_b, binary=str(script_b), env={"JARVISOS_ACCOUNT_MODEL_RESOLUTION": "0"}, turn_wall=10.0)
+    store_b = rc.Store(tmp_path / "hold" / "control")
+    clk_b = _Clock(T0)
+    sent_b: list[str] = []
+    ledger_b: list[tuple[str, str]] = []
+
+    sup_b1 = _new_supervisor_for_restart(
+        store_b, relay_b, clk_b, reachable_fn=lambda: False, sent=sent_b, ledger=ledger_b, max_wait=max_wait
+    )
+    assert sup_b1.run(HEAD, task="follow up") == "waiting"
+
+    clk_b.sleep(int(max_wait.total_seconds()) + 1)
+    sup_b2 = _new_supervisor_for_restart(
+        store_b, relay_b, clk_b, reachable_fn=lambda: False, sent=sent_b, ledger=ledger_b, max_wait=max_wait
+    )
+    assert sup_b2.run(HEAD, task="follow up") == "held"
+    assert sup_b2.state["phase"] == "held"
+    assert sup_b2.state["hold"]["reason"] == "wait_exceeded"
+    assert sup_b2.state["counters"].get("transient_claude", 0) == 0
+    assert sup_b2.state["cooldowns"] == {}
+
+
+def test_invariant_offline_turn_outage_bounded_across_restart_and_preserves_recovery(tmp_path: Path) -> None:
+    """Persistent network outages after an offline turn are bounded by limits.max_wait across restarts via
+    wait_exceeded, while recovery before max_wait resumes cleanly without transient strikes."""
+    max_wait = timedelta(hours=4)
+    offline_events = [
+        {"type": "system", "subtype": "init"},
+        {
+            "type": "result",
+            "subtype": "error",
+            "is_error": True,
+            "result": "API Error: Can't reach the API server — check your internet or DNS (EAI_AGAIN)",
+        },
+    ]
+
+    # Branch A: recovery before max_wait across restart after an offline turn
+    repo_a = tmp_path / "rec" / "repo"
+    (repo_a / ".agent-relay" / "sessions").mkdir(parents=True)
+    _write_turn(repo_a / ".agent-relay" / "sessions" / HEAD, offline_events, status="failed")
+    sid_a = "20261220-110000-rec002"
+    script_a = _make_success_script(tmp_path / "rec", sid_a)
+    relay_a = rc.RelayAdapter(repo_a, binary=str(script_a), env={"JARVISOS_ACCOUNT_MODEL_RESOLUTION": "0"}, turn_wall=10.0)
+    store_a = rc.Store(tmp_path / "rec" / "control")
+    clk_a = _Clock(T0)
+    reachable_a = [False]
+    sent_a: list[str] = []
+    ledger_a: list[tuple[str, str]] = []
+
+    sup1 = _new_supervisor_for_restart(
+        store_a, relay_a, clk_a, reachable_fn=lambda: reachable_a[0], sent=sent_a, ledger=ledger_a, max_wait=max_wait
+    )
+    assert sup1.run(HEAD) == "waiting"
+    assert sup1.state["network_outage"] is True
+    assert sup1.state["network_outage_since"] == rc.iso(T0)
+    assert sup1.state["waiting_since"] == rc.iso(T0)
+    assert sup1.state["counters"].get("transient_claude", 0) == 0
+    assert sup1.state["cooldowns"] == {}
+
+    clk_a.sleep(3600)
+    sup2 = _new_supervisor_for_restart(
+        store_a, relay_a, clk_a, reachable_fn=lambda: reachable_a[0], sent=sent_a, ledger=ledger_a, max_wait=max_wait
+    )
+    assert sup2.run(HEAD) == "waiting"
+    assert sup2.state["network_outage_since"] == rc.iso(T0)
+    assert sup2.state["waiting_since"] == rc.iso(T0)
+    assert sup2.state["counters"].get("transient_claude", 0) == 0
+
+    clk_a.sleep(3600)
+    reachable_a[0] = True
+    sup3 = _new_supervisor_for_restart(
+        store_a, relay_a, clk_a, reachable_fn=lambda: reachable_a[0], sent=sent_a, ledger=ledger_a, max_wait=max_wait
+    )
+    assert sup3.run(HEAD) == "idle"
+    assert sup3.state["head_session"] == sid_a
+    assert sup3.state["network_outage"] is False
+    assert sup3.state["network_outage_since"] is None
+    assert sup3.state["waiting_since"] is None
+    assert sup3.state["counters"].get("transient_claude", 0) == 0
+    assert sup3.state["cooldowns"] == {}
+    assert any("Ero offline da" in msg for msg in sent_a)
+
+    # Branch B: persistent outage past max_wait across restart after offline turn -> hold("wait_exceeded")
+    repo_b = tmp_path / "hold" / "repo"
+    (repo_b / ".agent-relay" / "sessions").mkdir(parents=True)
+    _write_turn(repo_b / ".agent-relay" / "sessions" / HEAD, offline_events, status="failed")
+    script_b = _make_success_script(tmp_path / "hold", "20261220-110000-unused")
+    relay_b = rc.RelayAdapter(repo_b, binary=str(script_b), env={"JARVISOS_ACCOUNT_MODEL_RESOLUTION": "0"}, turn_wall=10.0)
+    store_b = rc.Store(tmp_path / "hold" / "control")
+    clk_b = _Clock(T0)
+    sent_b: list[str] = []
+    ledger_b: list[tuple[str, str]] = []
+
+    sup_b1 = _new_supervisor_for_restart(
+        store_b, relay_b, clk_b, reachable_fn=lambda: False, sent=sent_b, ledger=ledger_b, max_wait=max_wait
+    )
+    assert sup_b1.run(HEAD) == "waiting"
+
+    clk_b.sleep(int(max_wait.total_seconds()) + 1)
+    sup_b2 = _new_supervisor_for_restart(
+        store_b, relay_b, clk_b, reachable_fn=lambda: False, sent=sent_b, ledger=ledger_b, max_wait=max_wait
+    )
+    assert sup_b2.run(HEAD) == "held"
+    assert sup_b2.state["phase"] == "held"
+    assert sup_b2.state["hold"]["reason"] == "wait_exceeded"
+    assert sup_b2.state["hold"]["turn"] == f"{HEAD}/turn-001"
+    assert sup_b2.state["counters"].get("transient_claude", 0) == 0
+    assert sup_b2.state["cooldowns"] == {}
+
+
+def test_invariant_release_wait_exceeded_resets_waiting_since(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".agent-relay" / "sessions").mkdir(parents=True)
+    store = rc.Store(tmp_path / "control")
+    state = rc.default_state()
+    state["phase"] = "held"
+    state["head_session"] = HEAD
+    state["network_outage"] = True
+    state["network_outage_since"] = rc.iso(T0)
+    state["waiting_since"] = rc.iso(T0)
+    state["hold"] = {"reason": "wait_exceeded", "at": rc.iso(T0 + timedelta(days=9)), "attempt": None, "turn": f"{HEAD}/turn-001"}
+    store.save(state, T0 + timedelta(days=9))
+
+    relay = _NullAdapter(repo)
+    sup, _, _, _ = _make_supervisor(tmp_path, relay=relay)
+    monkeypatch.setenv("RELAY_CONTINUITY_DIR", str(store.root))
+    monkeypatch.setattr(rc, "repo_root", lambda: repo)
+    monkeypatch.setattr(rc, "make_host", lambda _repo: sup.host)
+    args = type("Args", (), {"note": "retry wait", "mission": None, "advance": False, "clear_cooldown": None, "drop_pending": False})()
+    assert rc.command_release(args) == 0
+    reloaded = store.load()
+    assert reloaded["hold"] is None
+    assert reloaded["network_outage_since"] == rc.iso(T0)
+    assert reloaded["waiting_since"] is not None
+    assert reloaded["waiting_since"] != rc.iso(T0)
 
 
 def test_invariant_jobs_and_ci_waits_terminate_on_completion_or_deadline(tmp_path: Path) -> None:

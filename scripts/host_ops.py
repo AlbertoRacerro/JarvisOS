@@ -3649,6 +3649,15 @@ class Executor:
         """A request in flight when the executor died gets an `interrupted` receipt; it is never re-executed."""
         if retry_owed_watcher_restore(self.paths, self.run):
             self.restart_requested = True
+        for required_dir in (self.paths.state, self.paths.state / "inflight", self.paths.state / "done"):
+            try:
+                _ensure_writable_dir(required_dir)
+            except OSError as exc:
+                self.log(
+                    f"hostops: recovery refused, state directory not writable "
+                    f"({required_dir}: {type(exc).__name__}: {exc})"
+                )
+                return False
         try:
             fd = self._state_fd("inflight")
         except OSError as exc:
@@ -4273,11 +4282,18 @@ def serve(paths: Paths, interval: float) -> int:
         print("another host-ops executor is running", file=sys.stderr)
         os.close(lock_fd)
         return 3
-    for required_dir in (paths.spool, paths.requests, paths.receipts):
+    for label, required_dir in (
+        ("state", paths.state),
+        ("state", paths.state / "inflight"),
+        ("state", paths.state / "done"),
+        ("spool", paths.spool),
+        ("spool", paths.requests),
+        ("spool", paths.receipts),
+    ):
         try:
             _ensure_writable_dir(required_dir)
         except OSError as exc:
-            print(f"hostops: spool directory not writable ({required_dir}): {type(exc).__name__}: {exc}",
+            print(f"hostops: {label} directory not writable ({required_dir}): {type(exc).__name__}: {exc}",
                   file=sys.stderr, flush=True)
             os.close(lock_fd)
             return 1

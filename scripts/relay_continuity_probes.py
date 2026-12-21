@@ -55,7 +55,7 @@ PARKED_TEXT = ("UNRESOLVED (parked): it may have taken effect; never repeat it, 
 PERMISSION_RE = re.compile(r"(?i)permission denied|could not read username|authentication failed|gh auth login|"
                            r"not logged in|requires authentication|resource not accessible|HTTP 40[13]\b")
 PR_NOT_FOUND_RE = re.compile(
-    r"(?i)no pull requests found|could not resolve to a pullrequest|\bHTTP\s+404\b"
+    r"(?i)no pull requests found|could not resolve to a pullrequest"
 )
 PUSH_FLAGS = {"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--no-verify", "--porcelain", "--atomic",
               "--progress", "--no-progress", "-f", "--force", "--force-if-includes"}
