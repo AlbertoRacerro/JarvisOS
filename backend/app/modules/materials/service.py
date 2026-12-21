@@ -7,11 +7,19 @@ import os
 import re
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import HTTPException
+from pydantic import ValidationError
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
 
 from app.core.paths import build_paths
 from app.modules.events.service import log_event, utc_now
@@ -33,16 +41,47 @@ from app.modules.materials.models import (
 from app.modules.materials.seed import build_default_seed_materials
 
 _STORE_LOCK = threading.RLock()
+_LOCK_STATE = threading.local()
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _CALCULIX_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
 
+def _materials_dir(workspace_id: str) -> Path:
+    return build_paths().workspaces_dir / workspace_id
+
+
 def _library_path(workspace_id: str) -> Path:
-    return build_paths().workspaces_dir / workspace_id / "materials_library.json"
+    return _materials_dir(workspace_id) / "materials_library.json"
 
 
 def _undo_path(workspace_id: str) -> Path:
-    return build_paths().workspaces_dir / workspace_id / "materials_undo.json"
+    return _materials_dir(workspace_id) / "materials_undo.json"
+
+
+@contextmanager
+def _workspace_store_lock(workspace_id: str) -> Iterator[None]:
+    """Serialize in-process threads and cross-process writers per workspace."""
+    with _STORE_LOCK:
+        held: set[str] | None = getattr(_LOCK_STATE, "workspaces", None)
+        if held is None:
+            held = set()
+            _LOCK_STATE.workspaces = held
+        if workspace_id in held:
+            yield
+            return
+        lock_dir = _materials_dir(workspace_id)
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = lock_dir / "materials.lock"
+        with lock_path.open("a+b") as handle:
+            if fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            held.add(workspace_id)
+            try:
+                yield
+            finally:
+                held.discard(workspace_id)
+                if fcntl is not None:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -169,16 +208,45 @@ def _write_undo_snapshot_locked(
     previous_payload: dict[str, Any] | None,
     after_payload: dict[str, Any],
 ) -> None:
-    _write_json_atomic(
-        _undo_path(workspace_id),
-        {
-            "undo_token": undo_token,
-            "created_at": created_at,
-            "previous_exists": previous_exists,
-            "previous_payload": previous_payload,
-            "after_sha256": _payload_digest(after_payload),
-        },
+    snapshot: dict[str, Any] = {
+        "undo_token": undo_token,
+        "created_at": created_at,
+        "previous_exists": previous_exists,
+        "previous_payload": previous_payload,
+        "after_sha256": _payload_digest(after_payload),
+    }
+    if previous_exists and isinstance(previous_payload, dict):
+        snapshot["previous_sha256"] = _payload_digest(previous_payload)
+    _write_json_atomic(_undo_path(workspace_id), snapshot)
+
+
+def _validate_previous_payload_or_abort(
+    workspace_id: str,
+    snapshot: dict[str, Any],
+) -> dict[str, Any]:
+    previous_payload = snapshot.get("previous_payload")
+    expected_prev_sha = snapshot.get("previous_sha256")
+    schema_version = previous_payload.get("schema_version") if isinstance(previous_payload, dict) else None
+    valid = (
+        isinstance(previous_payload, dict)
+        and isinstance(schema_version, int)
+        and not isinstance(schema_version, bool)
+        and schema_version == 1
+        and previous_payload.get("workspace_id") == workspace_id
+        and isinstance(previous_payload.get("materials"), list)
+        and isinstance(expected_prev_sha, str)
+        and bool(expected_prev_sha)
+        and _payload_digest(previous_payload) == expected_prev_sha
     )
+    if valid and isinstance(previous_payload, dict):
+        try:
+            for item in previous_payload["materials"]:
+                MaterialCard.model_validate(item)
+            return previous_payload
+        except (ValidationError, ValueError, TypeError):
+            pass
+    _undo_path(workspace_id).unlink(missing_ok=True)
+    raise HTTPException(409, detail="Materials undo snapshot is corrupted.")
 
 
 def _load_or_seed_locked(workspace_id: str) -> tuple[list[MaterialCard], str]:
@@ -232,14 +300,14 @@ def _build_response(workspace_id: str, cards: list[MaterialCard], updated_at: st
 
 def list_materials(connection: sqlite3.Connection, workspace_id: str) -> WorkspaceMaterialsResponse:
     ensure_workspace_exists(connection, workspace_id)
-    with _STORE_LOCK:
+    with _workspace_store_lock(workspace_id):
         cards, updated_at = _load_or_seed_locked(workspace_id)
         return _build_response(workspace_id, cards, updated_at)
 
 
 def get_material(connection: sqlite3.Connection, workspace_id: str, material_id: str) -> MaterialCard:
     ensure_workspace_exists(connection, workspace_id)
-    with _STORE_LOCK:
+    with _workspace_store_lock(workspace_id):
         cards, _ = _load_or_seed_locked(workspace_id)
         active_token = _active_undo_token_locked(workspace_id)
         for card in cards:
@@ -264,7 +332,7 @@ def create_material(
     written_by: Literal["user", "assistant"] = "user",
 ) -> tuple[MaterialCard, str | None]:
     ensure_workspace_exists(connection, workspace_id)
-    with _STORE_LOCK:
+    with _workspace_store_lock(workspace_id):
         path = _library_path(workspace_id)
         previous_exists = path.is_file()
         previous_payload = json.loads(path.read_text(encoding="utf-8")) if previous_exists else None
@@ -322,7 +390,7 @@ def update_material(
     written_by: Literal["user", "assistant"] = "user",
 ) -> tuple[MaterialCard, str | None]:
     ensure_workspace_exists(connection, workspace_id)
-    with _STORE_LOCK:
+    with _workspace_store_lock(workspace_id):
         path = _library_path(workspace_id)
         previous_exists = path.is_file()
         previous_payload = json.loads(path.read_text(encoding="utf-8")) if previous_exists else None
@@ -382,7 +450,7 @@ def update_material(
 
 def delete_material(connection: sqlite3.Connection, workspace_id: str, material_id: str) -> WorkspaceMaterialsResponse:
     ensure_workspace_exists(connection, workspace_id)
-    with _STORE_LOCK:
+    with _workspace_store_lock(workspace_id):
         cards, _ = _load_or_seed_locked(workspace_id)
         remaining = [card for card in cards if card.material_id != material_id]
         if len(remaining) == len(cards):
@@ -404,7 +472,7 @@ def delete_material(connection: sqlite3.Connection, workspace_id: str, material_
 
 def seed_default_materials(connection: sqlite3.Connection, workspace_id: str) -> WorkspaceMaterialsResponse:
     ensure_workspace_exists(connection, workspace_id)
-    with _STORE_LOCK:
+    with _workspace_store_lock(workspace_id):
         cards, updated_at = _load_or_seed_locked(workspace_id)
         existing_ids = {card.material_id for card in cards}
         added = [card for card in build_default_seed_materials() if card.material_id not in existing_ids]
@@ -430,7 +498,7 @@ def undo_materials_edit(
     undo_token: str,
 ) -> WorkspaceMaterialsResponse:
     ensure_workspace_exists(connection, workspace_id)
-    with _STORE_LOCK:
+    with _workspace_store_lock(workspace_id):
         snapshot = _read_undo_snapshot(workspace_id)
         if snapshot is None or not undo_token or snapshot.get("undo_token") != undo_token:
             raise HTTPException(404, detail="Materials undo snapshot not found.")
@@ -450,9 +518,7 @@ def undo_materials_edit(
         lib_path = _library_path(workspace_id)
         previous_exists = bool(snapshot.get("previous_exists"))
         if previous_exists:
-            previous_payload = snapshot.get("previous_payload")
-            if not isinstance(previous_payload, dict):
-                raise HTTPException(404, detail="Materials undo snapshot is invalid.")
+            previous_payload = _validate_previous_payload_or_abort(workspace_id, snapshot)
             _write_json_atomic(lib_path, previous_payload)
         else:
             lib_path.unlink(missing_ok=True)

@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -29,6 +33,7 @@ from app.modules.materials.models import (
     MaterialUpdateRequest,
 )
 from app.modules.materials.service import (
+    _payload_digest,
     create_material,
     get_material,
     list_materials,
@@ -124,7 +129,7 @@ def test_crud_custom_property_and_validation(workspace_env: tuple[TestClient, st
                     "source": "ASTM D792",
                 },
                 {
-                    "key": "thermal_conductivity",
+                    "key": "thermal_k",
                     "category": "custom",
                     "label": "Thermal conductivity",
                     "value": 0.19,
@@ -137,8 +142,8 @@ def test_crud_custom_property_and_validation(workspace_env: tuple[TestClient, st
     assert update_res.status_code == 200
     updated = update_res.json()
     assert updated["properties"]["density"]["value"] == 1185.0
-    assert updated["properties"]["thermal_conductivity"]["category"] == "custom"
-    assert updated["properties"]["thermal_conductivity"]["value"] == 0.19
+    assert updated["properties"]["thermal_k"]["category"] == "custom"
+    assert updated["properties"]["thermal_k"]["value"] == 0.19
 
     # Invalid unit rejected
     bad_unit = client.put(
@@ -356,7 +361,7 @@ def test_equivalent_units_normalized_across_user_assistant_and_adapters(
                     "source": "Datasheet",
                 },
                 {
-                    "key": "thermal_conductivity",
+                    "key": "thermal_k",
                     "category": "custom",
                     "label": "Thermal conductivity",
                     "value": 45.0,
@@ -384,8 +389,8 @@ def test_equivalent_units_normalized_across_user_assistant_and_adapters(
     assert props["poisson_ratio"]["unit"] == "1"
     assert math.isclose(props["yield_strength"]["value"], 2.0e7)
     assert props["yield_strength"]["unit"] == "Pa"
-    assert props["thermal_conductivity"]["value"] == 45.0
-    assert props["thermal_conductivity"]["unit"] == "W/(m*K)"
+    assert props["thermal_k"]["value"] == 45.0
+    assert props["thermal_k"]["unit"] == "W/(m*K)"
     assert props["flame_rating"]["value"] == "Non-combustible"
     assert props["flame_rating"]["unit"] is None
 
@@ -801,8 +806,8 @@ def test_stored_cards_normalize_equivalent_and_reject_unsupported_units(
                                 "conditions": "",
                                 "updated_at": "2026-12-21T00:00:00Z",
                             },
-                            "thermal_conductivity": {
-                                "key": "thermal_conductivity",
+                            "thermal_k": {
+                                "key": "thermal_k",
                                 "category": "custom",
                                 "label": "Thermal conductivity",
                                 "value": 0.21,
@@ -831,8 +836,8 @@ def test_stored_cards_normalize_equivalent_and_reject_unsupported_units(
     assert loaded["properties"]["par_transmittance"]["unit"] == "1"
     assert math.isclose(loaded["properties"]["unit_price_kg"]["value"], 4.0)
     assert loaded["properties"]["unit_price_kg"]["unit"] == "EUR/kg"
-    assert loaded["properties"]["thermal_conductivity"]["value"] == 0.21
-    assert loaded["properties"]["thermal_conductivity"]["unit"] == "W/(m*K)"
+    assert loaded["properties"]["thermal_k"]["value"] == 0.21
+    assert loaded["properties"]["thermal_k"]["unit"] == "W/(m*K)"
 
     read_call = StructuredToolCall(
         call_id="c-stored-read",
@@ -1250,3 +1255,292 @@ def test_superseding_assistant_edits_and_normal_undo(
     assert undo3.status_code == 200
     assert undo3.json()["undo_token"] is None
     assert all(card["material_id"] != "abs" for card in undo3.json()["materials"])
+
+
+def test_corrupted_previous_payload_in_undo_snapshot_aborts_cleanly(
+    workspace_env: tuple[TestClient, str],
+) -> None:
+    """Corrupted or tampered previous_payload must return 409, leave library intact, and unlink undo."""
+    client, ws_id = workspace_env
+    ws_dir = build_paths().workspaces_dir / ws_id
+    lib_path = ws_dir / "materials_library.json"
+    undo_path = ws_dir / "materials_undo.json"
+
+    def _prepare_assistant_snapshot(tag: str) -> tuple[str, str]:
+        with open_sqlite_connection() as connection:
+            list_materials(connection, ws_id)
+            _, token = create_material(
+                connection,
+                ws_id,
+                _assistant_create_req(f"Corrupt Test {tag}", f"corrupt-{tag}"),
+                written_by="assistant",
+            )
+        assert token is not None
+        return token, lib_path.read_text(encoding="utf-8")
+
+    # Sanity check: valid snapshot records previous_sha256 matching previous_payload
+    token0, _ = _prepare_assistant_snapshot("0")
+    snap0 = json.loads(undo_path.read_text(encoding="utf-8"))
+    assert isinstance(snap0.get("previous_sha256"), str) and snap0["previous_sha256"]
+    assert snap0["previous_sha256"] == _payload_digest(snap0["previous_payload"])
+    assert client.post(f"/workspaces/{ws_id}/materials/undo/{token0}").status_code == 200
+
+    # Case 1: previous_payload is {}
+    token1, lib_before1 = _prepare_assistant_snapshot("1")
+    snap1 = json.loads(undo_path.read_text(encoding="utf-8"))
+    snap1["previous_payload"] = {}
+    undo_path.write_text(json.dumps(snap1), encoding="utf-8")
+    res1 = client.post(f"/workspaces/{ws_id}/materials/undo/{token1}")
+    assert res1.status_code == 409
+    assert lib_path.read_text(encoding="utf-8") == lib_before1
+    assert not undo_path.exists()
+
+    # Case 2: previous_payload missing/invalid materials list or wrong workspace_id
+    token2, lib_before2 = _prepare_assistant_snapshot("2")
+    snap2 = json.loads(undo_path.read_text(encoding="utf-8"))
+    snap2["previous_payload"]["materials"] = "not-a-list"
+    undo_path.write_text(json.dumps(snap2), encoding="utf-8")
+    res2 = client.post(f"/workspaces/{ws_id}/materials/undo/{token2}")
+    assert res2.status_code == 409
+    assert lib_path.read_text(encoding="utf-8") == lib_before2
+    assert not undo_path.exists()
+
+    # Case 3: previous_payload has invalid MaterialCard entry even with matching previous_sha256
+    token3, lib_before3 = _prepare_assistant_snapshot("3")
+    snap3 = json.loads(undo_path.read_text(encoding="utf-8"))
+    snap3["previous_payload"]["materials"].append({"material_id": "broken"})
+    snap3["previous_sha256"] = _payload_digest(snap3["previous_payload"])
+    undo_path.write_text(json.dumps(snap3), encoding="utf-8")
+    res3 = client.post(f"/workspaces/{ws_id}/materials/undo/{token3}")
+    assert res3.status_code == 409
+    assert lib_path.read_text(encoding="utf-8") == lib_before3
+    assert not undo_path.exists()
+
+    # Case 4: tampered previous_payload with mismatched previous_sha256
+    token4, lib_before4 = _prepare_assistant_snapshot("4")
+    snap4 = json.loads(undo_path.read_text(encoding="utf-8"))
+    snap4["previous_payload"]["materials"][0]["notes"] = "tampered"
+    undo_path.write_text(json.dumps(snap4), encoding="utf-8")
+    res4 = client.post(f"/workspaces/{ws_id}/materials/undo/{token4}")
+    assert res4.status_code == 409
+    assert lib_path.read_text(encoding="utf-8") == lib_before4
+    assert not undo_path.exists()
+
+    # Case 5: missing previous_sha256
+    token5, lib_before5 = _prepare_assistant_snapshot("5")
+    snap5 = json.loads(undo_path.read_text(encoding="utf-8"))
+    snap5.pop("previous_sha256", None)
+    undo_path.write_text(json.dumps(snap5), encoding="utf-8")
+    res5 = client.post(f"/workspaces/{ws_id}/materials/undo/{token5}")
+    assert res5.status_code == 409
+    assert lib_path.read_text(encoding="utf-8") == lib_before5
+    assert not undo_path.exists()
+
+
+def _wait_for_barrier(ready_paths: list[Path], go_path: Path, timeout_s: float = 15.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if all(p.exists() for p in ready_paths):
+            go_path.write_text("go", encoding="utf-8")
+            return
+        time.sleep(0.02)
+    raise TimeoutError("Timed out waiting for child worker processes to become ready")
+
+
+def test_cross_process_lock_prevents_lost_edits_and_undo_races(
+    workspace_env: tuple[TestClient, str],
+    tmp_path: Path,
+) -> None:
+    """Separate OS processes creating and undoing materials serialize via materials.lock without losing edits."""
+    _client, ws_id = workspace_env
+    data_root = build_paths().data_root
+    backend_dir = Path(__file__).resolve().parents[1]
+    child_env = {
+        **os.environ,
+        "JARVISOS_DATA_ROOT": str(data_root),
+        "PYTHONPATH": str(backend_dir),
+    }
+
+    with open_sqlite_connection() as connection:
+        initial = list_materials(connection, ws_id)
+        assert len(initial.materials) == 7
+
+    # 1. Concurrent cross-process creates across 4 separate Python processes
+    barrier_dir = tmp_path / "barrier-writes"
+    barrier_dir.mkdir()
+    go_file = barrier_dir / "go"
+    ready_files = [barrier_dir / f"ready-{i}" for i in range(4)]
+
+    writer_script = """
+import pathlib, sys, time
+from app.core.database import open_sqlite_connection
+from app.modules.materials.models import MaterialCreateRequest, MaterialPropertyWrite
+from app.modules.materials.service import create_material
+
+ws_id = sys.argv[1]
+worker_idx = int(sys.argv[2])
+ready_file = pathlib.Path(sys.argv[3])
+go_file = pathlib.Path(sys.argv[4])
+
+ready_file.write_text("1", encoding="utf-8")
+while not go_file.exists():
+    time.sleep(0.01)
+
+with open_sqlite_connection() as conn:
+    for item_idx in range(4):
+        mat_id = f"proc-{worker_idx}-{item_idx}"
+        create_material(
+            conn,
+            ws_id,
+            MaterialCreateRequest(
+                material_id=mat_id,
+                name=f"Proc {worker_idx} Mat {item_idx}",
+                family="polymer",
+                notes="Cross-process write",
+                properties=[
+                    MaterialPropertyWrite(
+                        key="density",
+                        category="mechanical",
+                        label="Density",
+                        value=1200.0 + worker_idx * 10 + item_idx,
+                        unit="kg/m3",
+                        source="Cross-process test",
+                    )
+                ],
+            ),
+            written_by="user",
+        )
+"""
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", writer_script, ws_id, str(i), str(ready_files[i]), str(go_file)],
+            cwd=str(backend_dir),
+            env=child_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for i in range(4)
+    ]
+    _wait_for_barrier(ready_files, go_file)
+    for proc in procs:
+        stdout, stderr = proc.communicate(timeout=30)
+        assert proc.returncode == 0, f"worker failed: stdout={stdout!r} stderr={stderr!r}"
+
+    with open_sqlite_connection() as connection:
+        after_writes = list_materials(connection, ws_id)
+    ids_after_writes = {c.material_id for c in after_writes.materials}
+    expected_new = {f"proc-{i}-{j}" for i in range(4) for j in range(4)}
+    assert expected_new <= ids_after_writes
+    assert len(after_writes.materials) == 7 + 16
+    assert (build_paths().workspaces_dir / ws_id / "materials.lock").exists()
+
+    # 2. Concurrent cross-process undo vs user create never loses the user's create
+    undo_script = """
+import pathlib, sys, time
+from fastapi import HTTPException
+from app.core.database import open_sqlite_connection
+from app.modules.materials.service import undo_materials_edit
+
+ws_id = sys.argv[1]
+token = sys.argv[2]
+ready_file = pathlib.Path(sys.argv[3])
+go_file = pathlib.Path(sys.argv[4])
+
+ready_file.write_text("1", encoding="utf-8")
+while not go_file.exists():
+    time.sleep(0.01)
+
+with open_sqlite_connection() as conn:
+    try:
+        undo_materials_edit(conn, ws_id, token)
+        print("undone")
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        print("stale")
+"""
+    user_create_script = """
+import pathlib, sys, time
+from app.core.database import open_sqlite_connection
+from app.modules.materials.models import MaterialCreateRequest, MaterialPropertyWrite
+from app.modules.materials.service import create_material
+
+ws_id = sys.argv[1]
+mat_id = sys.argv[2]
+ready_file = pathlib.Path(sys.argv[3])
+go_file = pathlib.Path(sys.argv[4])
+
+ready_file.write_text("1", encoding="utf-8")
+while not go_file.exists():
+    time.sleep(0.01)
+
+with open_sqlite_connection() as conn:
+    create_material(
+        conn,
+        ws_id,
+        MaterialCreateRequest(
+            material_id=mat_id,
+            name=f"User {mat_id}",
+            family="metal",
+            notes="Concurrent user create",
+            properties=[
+                MaterialPropertyWrite(
+                    key="density",
+                    category="mechanical",
+                    label="Density",
+                    value=4500.0,
+                    unit="kg/m3",
+                    source="MatWeb",
+                )
+            ],
+        ),
+        written_by="user",
+    )
+print("created")
+"""
+    for round_idx in range(3):
+        with open_sqlite_connection() as connection:
+            _, ast_token = create_material(
+                connection,
+                ws_id,
+                _assistant_create_req(f"Race Ast {round_idx}", f"race-ast-{round_idx}"),
+                written_by="assistant",
+            )
+        assert ast_token is not None
+        r_dir = tmp_path / f"barrier-race-{round_idx}"
+        r_dir.mkdir()
+        r_ready = [r_dir / "ready-undo", r_dir / "ready-create"]
+        r_go = r_dir / "go"
+        user_id = f"race-usr-{round_idx}"
+
+        p_undo = subprocess.Popen(
+            [sys.executable, "-c", undo_script, ws_id, ast_token, str(r_ready[0]), str(r_go)],
+            cwd=str(backend_dir),
+            env=child_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        p_create = subprocess.Popen(
+            [sys.executable, "-c", user_create_script, ws_id, user_id, str(r_ready[1]), str(r_go)],
+            cwd=str(backend_dir),
+            env=child_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        _wait_for_barrier(r_ready, r_go)
+        undo_out, undo_err = p_undo.communicate(timeout=30)
+        create_out, create_err = p_create.communicate(timeout=30)
+        assert p_undo.returncode == 0, f"undo failed: {undo_out!r} {undo_err!r}"
+        assert p_create.returncode == 0, f"create failed: {create_out!r} {create_err!r}"
+
+        with open_sqlite_connection() as connection:
+            ids = {c.material_id for c in list_materials(connection, ws_id).materials}
+        assert user_id in ids
+        if undo_out.strip() == "undone":
+            assert f"race-ast-{round_idx}" not in ids
+        else:
+            assert undo_out.strip() == "stale"
+            assert f"race-ast-{round_idx}" in ids

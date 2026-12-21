@@ -27,7 +27,7 @@ Dalla chat puoi chiedere all'assistente di cercare e compilare una scheda materi
 - `backend/app/core/paths.py::build_paths` resolves `JARVISOS_DATA_ROOT` storage paths outside the repository.
 - `backend/app/modules/workspaces/service.py::get_workspace` validates workspace existence for workspace-scoped modules.
 - `backend/app/modules/bio_models/service.py::_unit_token` and `backend/app/modules/process_kernel/units.py::parse_unit_token` validate engineering units offline via `unit_registry()`.
-- `backend/app/modules/bluecad/models.py::_AnalysisMaterial` defines the CalculiX-safe static FEM material contract (`name`, `E` in MPa, `nu` dimensionless, `rho` in tonne/mm³, `yield_strength` in MPa; CalculiX mm-N-s consistent units per `fem_verification_battery.py::MATERIAL`, `fem_pressure_integration.py::_deck_text`, and `test_fem_adapter.py`).
+- `backend/app/modules/bluecad/models.py::_AnalysisMaterial` defines the CalculiX-safe static FEM material contract (`name`, `E` in MPa, `nu` dimensionless, `rho` in tonne/mm³, `yield_strength` in MPa; CalculiX mm-N-s consistent units per `backend/app/modules/bluecad/fem_verification_battery.py::MATERIAL`, `backend/app/modules/bluecad/fem_pressure_integration.py::_deck_text`, and `test_fem_adapter.py`).
 - `backend/app/modules/economics/routes.py::get_workspace_economics` and `backend/app/modules/agents/hermes/economics_tool.py::dispatch_economics_read_tool` establish the workspace REST + Hermes `read`/`act` + one-click Undo pattern.
 - `backend/app/main.py::create_app` registers FastAPI routers for backend modules.
 - `frontend/src/pages/DesignProject.tsx::DesignProject` mounts Design stage panels (`DesignEconomicsPanel`, `DesignOpticsPanel`, `DesignMotionPanel`).
