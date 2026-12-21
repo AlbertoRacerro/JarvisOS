@@ -1,6 +1,6 @@
 # 500 — Extensible Materials Library (`MATERIALS-LIBRARY-1`)
 
-Status: ready
+Status: merged (#637)
 Depends on: none
 Per il maintainer: libreria materiali estensibile con schede compilabili anche dall'assistente, fonti per ogni dato e valori condivisi tra CAD, FEM, ottica e costi.
 
