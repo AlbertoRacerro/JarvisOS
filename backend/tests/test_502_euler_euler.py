@@ -193,6 +193,40 @@ def test_fake_tool_execution_and_stale_mesh_refusal(monkeypatch, tmp_path: Path)
     assert stale.status == "refused" and "candidate_digest" in stale.reasons[0]
 
 
+def _run_with_solver_exit(monkeypatch, tmp_path: Path, returncode: int, stdout_tail: str):
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    monkeypatch.setattr(euler_euler_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+    log = ("Time = 10\nCourant Number mean: 0.1 max: 0.4\n"
+           "Phase-1 volume fraction = 0.05 Min(alpha.air) = 0 Max(alpha.air) = 0.6\n"
+           "smoothSolver: Solving for U.airx, Initial residual = 0.005, Final residual = 0.0005, No Iterations 2\n"
+           + stdout_tail)
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        if tool_id == "openfoam_twophaseeulerfoam":
+            on_stdout(log)
+            return ToolRunResult(returncode, log, "Duplicate entry in runtime table\n")
+        return ToolRunResult(0, "ok\n", "")
+    monkeypatch.setattr(euler_euler_execution, "run_tool", fake_run)
+    return execute_generic_flow(_admit(gravity_m_s2=[-9.81, 0, 0]), mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec, mesh_setup=mesh_setup, mesh_case_dir=mesh_dir, case_dir=tmp_path / "euler",
+        current_candidate_digest=CANDIDATE_DIGEST, current_mesh_setup_digest=MESH_SETUP_DIGEST)
+
+
+def test_teardown_crash_after_end_is_accepted_and_recorded(monkeypatch, tmp_path: Path) -> None:
+    res = _run_with_solver_exit(monkeypatch, tmp_path, -6, "End\n\n")
+    assert res.status == "finished"
+    solver = next(run for run in res.tool_runs if run["tool"] == "openfoam_twophaseeulerfoam")
+    assert solver["returncode"] == -6 and solver["teardown_signal"] == "SIGABRT"
+    assert ("twoPhaseEulerFoam crashed during process teardown after End (SIGABRT); "
+            "results were written before the crash") in res.observable_errors
+
+
+def test_nonzero_exit_without_end_or_with_other_code_is_refused(monkeypatch, tmp_path: Path) -> None:
+    no_end = _run_with_solver_exit(monkeypatch, tmp_path / "a", -6, "")
+    assert no_end.status == "refused" and "exit_-6" in no_end.reasons[0]
+    other = _run_with_solver_exit(monkeypatch, tmp_path / "b", 1, "End\n")
+    assert other.status == "refused" and "exit_1" in other.reasons[0]
+
+
 def test_hermes_forwards_euler_values_with_chat_source_and_undo(monkeypatch) -> None:
     monkeypatch.setattr(generic_cfd_tool, "open_sqlite_connection", lambda **_kw: nullcontext(object()))
     monkeypatch.setattr(generic_cfd_tool, "_resolve_active_version", lambda *_a: ("project", "version"))

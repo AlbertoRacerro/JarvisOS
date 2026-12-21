@@ -300,6 +300,19 @@ _ALPHA = re.compile(r"Phase-1 volume fraction.*?Min\(alpha.air\) = ([^\s]+) Max\
 _RESIDUAL = re.compile(r"Solving for ([\w.]+), Initial residual = ([^,\s]+), Final residual = ([^,\s]+)")
 
 
+_TEARDOWN_SIGNALS = {-6: "SIGABRT", -11: "SIGSEGV"}
+
+
+def _teardown_crash(result: Any) -> str | None:
+    """Signal name when the solver crashed only after printing End on stdout, else None."""
+    if result.limit is not None or result.code is not None or result.survivors:
+        return None
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if not lines or lines[-1] != "End":
+        return None
+    return _TEARDOWN_SIGNALS.get(result.returncode)
+
+
 def parse_euler_log(text: str, on_progress: Callable[[dict[str, Any]], None] | None = None,
                     on_residual: Callable[[IterationResiduals], None] | None = None,
                     iteration_offset: int = 0) -> tuple[float | None, float | None, float | None, float | None, list[IterationResiduals], bool]:
@@ -653,9 +666,14 @@ def execute_euler_euler(
         args = mpi_args if processors > 1 else ["-case", str(case_dir)]
         res, log_text = run_step(tool, args, "twoPhaseEulerFoam.log")
         final_time, max_co, alpha_min, alpha_max, rows, complete = parse_euler_log(log_text)
-        if reason := failure(res, tool):
+        teardown = _teardown_crash(res) if tool == "openfoam_twophaseeulerfoam" else None
+        if teardown is not None and not (cancel is not None and cancel.is_set()):
+            tool_runs[-1]["teardown_signal"] = teardown
+        elif reason := failure(res, tool):
             return refused(reason, **{**common, "tool_runs": tuple(tool_runs), "limit": res.limit,
                                       "iterations": rows})
+        else:
+            teardown = None
         if not complete or final_time is None or final_time < float(v["end_time_s"]) - max(1e-8, float(v["delta_t_s"])):
             return refused("solver did not report completed end_time_s", **{**common, "tool_runs": tuple(tool_runs),
                            "iterations": rows})
@@ -673,6 +691,9 @@ def execute_euler_euler(
     final_label, obs, errors = parse_euler_observables(case_dir, admission, patches, mesh, face_areas, log_text)
     if max_co is not None:
         obs["max_courant_number"] = max_co
+    if teardown is not None:
+        errors = (*errors, f"twoPhaseEulerFoam crashed during process teardown after End ({teardown}); "
+                  "results were written before the crash")
     if any("exceed" in error for error in errors):
         return refused(*errors, **{**common, "tool_runs": tuple(tool_runs), "iterations": rows,
                                    "observables": obs, "observable_errors": errors})
