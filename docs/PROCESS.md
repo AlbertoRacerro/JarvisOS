@@ -162,6 +162,11 @@ are away. Operations manual: `docs/implementation/relay-continuity-runbook.md`.
 - **Long work** (solvers, studies, benchmarks) runs as a registered durable job: `python3 scripts/relay_jobs.py start ...`.
   Never keep a turn open waiting for a job or for CI: checkpoint, end the turn, and a later turn collects the result.
   A running job blocks only the work that depends on it.
+- **The coordinator orchestrates, the supervisor guards.** What to do next, in what order, how much in parallel, when to
+  retry, pause or park is the coordinator's judgement. The supervisor keeps it running and enforces the fixed limits:
+  private data, secrets, quotas and spend, destructive or irreversible actions, CI and cross-family review before merge.
+  In a roadmap cycle `JOB-WAIT:` and `CI-WAIT:` lines never suspend work; only the coordinator's own
+  `NOTHING-ELSE: <why>` line pauses, until the first job or CI result, a maintainer directive, or a short recheck.
 - **Ending a supervised turn.** End with `RELAY_STATUS propose_done` when the work is merged or checkpointed,
   `RELAY_STATUS continue` after a durable checkpoint, or `RELAY_STATUS blocked` after recording a `question` or `blocker`
   note and only when no authorized useful work remains.

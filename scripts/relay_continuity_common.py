@@ -67,6 +67,14 @@ MAX_TASK_CHARS = 8000
 MAX_TASK_CHECKPOINTS = 12  # spec 204: durable checkpoints of one task before it holds, across owner restarts
 MAX_UNSATISFIED_WAKES = 3  # spec 279: non-satisfied wakes of one task before it holds, across owner restarts
 WAIT_TIMEOUT_SECONDS = 7200  # spec 267: elapsed wall-clock seconds before an external wait terminates (2 hours)
+# Directive L20261221223750-11e3: a roadmap cycle is never suspended by a wait line. It pauses only when the coordinator says that nothing
+# else can proceed, wakes on the first event, and a pause without events doubles up to the cap.
+CYCLE_PAUSE_SECONDS = 900
+CYCLE_PAUSE_MAX_SECONDS = 7200
+CYCLE_SHORT_TURN_SECONDS = 180  # a turn told "work remains" that ends this fast found nothing: it pauses
+DIRECTIVE_POLL_SECONDS = 60
+ROADMAP_RECHECK_SECONDS = 1800  # a blocked or idle roadmap is looked at again on its own, doubling up to the cap
+ROADMAP_RECHECK_MAX_SECONDS = 14_400
 CI_POLL_INTERVAL_SECONDS = 60  # spec 267: minimum seconds between PR CI check queries
 JOB_POLL_INTERVAL_SECONDS = 15  # spec 267: minimum seconds between job status queries
 class UnmeasurableContextTokens(int):

@@ -28,6 +28,8 @@ if "relay_continuity_common" not in sys.modules:
 from relay_continuity_common import (  # noqa: E402
     EXIT_RESTART,
     MISSION_SCHEMA,
+    ROADMAP_RECHECK_MAX_SECONDS,
+    ROADMAP_RECHECK_SECONDS,
     devctx,
     host_ops,
     iso,
@@ -73,6 +75,7 @@ from relay_continuity_probes import (  # noqa: E402
     Runner,
     final_relay_status,
     final_text,
+    human_input_after,
 )
 
 load_sibling("relay_continuity_supervisor", "relay_continuity_supervisor.py")
@@ -109,21 +112,27 @@ from relay_continuity_missions import (  # noqa: E402
 ROADMAP_NO_PROGRESS = 1  # a ledger-only cycle must not launch another model turn
 ROADMAP_LOCK_WAIT = 120.0  # seconds `roadmap start|stop` waits for an owner step (bounded by its ls-remote)
 ROADMAP_TASK = (
-    "Roadmap continuation cycle {cycle}. Act as the coordinator described in docs/PROCESS.md for this repository. "
-    "Fresh GitHub state and docs/specs/STATUS.md are the backlog; the maintainer directives and holds shown by `devctx.py recover` bind you. "
-    "When an operator mission brief is attached, it states what the work is for: judge value against it, and say in the cycle note when you depart from its suggested order. "
-    "Recover existing PRs, worktrees and claims before creating new ones. Choose the highest-value authorized work "
-    "and drive it to a verified, merged and reconciled result, or to a durable checkpoint (a pushed branch or PR "
-    "and a ledger note) when it cannot finish in this turn. While a registered job runs, take the next item in the order the standing directives give; only when none is left, other authorized work. To wait for your own job or PR checks, end with `RELAY_STATUS continue` and a `JOB-WAIT:` or `CI-WAIT:` line; the supervisor resumes you when it completes. End the turn with a wait line, never a sleeping command. Run `devctx.py recover` once at cycle start (never in "
-    "parallel) and start from its Last cycle handoff; before ending, record a `devctx.py note` naming the head, "
-    "remaining items, the next directive item and next step. Do not submit missions or change roadmap mode: the "
-    "mission owner schedules the next cycle. End with RELAY_STATUS propose_done when this cycle's work is merged "
-    "or checkpointed. End with RELAY_STATUS blocked, after recording a `devctx.py note question` or `blocker`, "
-    "only when no authorized useful work remains across the relevant lanes. A human-dependent step blocks only "
-    "its dependent work: record the question and continue safe disjoint authorized work under docs/PROCESS.md, "
-    "including owed live activation and investigation/planning/readiness for the "
-    "maintainer's already-directed next goal. Planned product implementation starts from `ready`; readiness is yours to give after your own critical review (docs/PROCESS.md section 3), and with nothing ready you prepare the next item of the directive. "
-    "Apply only the maintainer interruption classes in docs/PROCESS.md; ordinary reversible technical decisions are yours."
+    "Roadmap continuation cycle {cycle}. You are the coordinator described in docs/PROCESS.md for this repository. "
+    "Your goal is to get the maintainer's directives and register done, well and without wasted hours: while useful work "
+    "is open, somebody is working on it. What to do next, in what order, how much in parallel, when to retry and when to "
+    "park are your judgement; the supervisor only keeps you running and enforces the safety limits. "
+    "Run `devctx.py recover` once at cycle start (never in parallel) and start from its Last cycle handoff; recover "
+    "existing PRs, worktrees and claims before creating new ones. Follow the order the standing directives give, and when "
+    "an operator mission brief is attached judge value against it; say in the cycle note when you depart from either. "
+    "Work on several fronts at once: delegate whole tasks (readiness, implementation, tests, PR, CI fixes) to several "
+    "workers, each in its own worktree on files nobody else is editing, and keep choosing, reviewing, integrating and "
+    "merging yourself. Launch long runs as registered jobs and go on: a running job or CI blocks only the work that needs "
+    "its result, and a problem or a question parks only its own task. In doubt on a reversible choice take the option you "
+    "would recommend and note it. Planned product implementation starts from `ready`; readiness is yours to give after "
+    "your own critical review (docs/PROCESS.md section 3), and with nothing ready you prepare the next item. "
+    "Apply only the maintainer interruption classes in docs/PROCESS.md. Do not submit missions or change roadmap mode. "
+    "Before ending, push and record a `devctx.py note` naming the head, what is still running, the remaining items, the "
+    "next directive item and next step. End with RELAY_STATUS propose_done when this cycle's work is merged or "
+    "checkpointed: the next cycle starts at once. RELAY_STATUS continue keeps this session going; list what you left "
+    "running with `JOB-WAIT:` or `CI-WAIT:` lines, which never suspend you. Only when nothing useful can proceed add "
+    "`NOTHING-ELSE: <why>`: you then pause until a job or CI finishes or the maintainer writes, and are asked again within "
+    "minutes. RELAY_STATUS blocked, after a `devctx.py note question` or `blocker`, is for when every remaining "
+    "item needs the maintainer."
 )
 
 
@@ -155,6 +164,14 @@ def roadmap_job_ids(root: Path) -> list[str]:
 
 def roadmap_job_states(root: Path) -> dict[str, str]:
     return {job["id"]: relay_jobs.effective_status(job) for job in relay_jobs.all_jobs(root)}
+
+
+def roadmap_register_mark(root: Path) -> int:
+    """Size of the append-only commitment register: requirements verified or closed are progress too (directive L20261221223750-11e3)."""
+    try:
+        return (root.parent / "commitments" / "events.jsonl").stat().st_size
+    except OSError:
+        return 0
 
 
 def roadmap_pr_ids(repo: Path, run: Runner = devctx.run) -> list[int] | None:
@@ -194,14 +211,6 @@ def roadmap_lock(root: Path, wait: float = 0.0) -> Lock | None:
     return lock
 
 
-def _human_answer_author(author: object) -> bool:
-    name = str(author or "")
-    if name.startswith("relay-"):
-        return False
-    session = re.fullmatch(r"(\S+) pid \d+", name)
-    return session is None or session.group(1) not in devctx.AGENT_NAMES
-
-
 def _ledger_human_after(repo: Path, paused_at: str | None) -> bool | None:
     """Human ledger input after the pause; None means the ledger could not be read."""
     if not paused_at:
@@ -210,25 +219,7 @@ def _ledger_human_after(repo: Path, paused_at: str | None) -> bool | None:
         entries = devctx.read_ledger(devctx.default_env(repo))
     except OSError:
         return None
-    answerable_ids: set[str] = set()
-    for entry in entries:
-        kind = entry.get("kind")
-        if str(entry.get("ts") or "") > paused_at:
-            if (kind == "directive" and
-                    (str(entry.get("author") or "").startswith("maintainer") or
-                     isinstance(entry.get("directive"), dict))):
-                return True
-            if kind == "decision":
-                text = str(entry.get("text") or "")
-                if (str(entry.get("author") or "").startswith("maintainer (") and
-                        text.startswith("Maintainer answer to question ")):
-                    return True
-                if _human_answer_author(entry.get("author")) and any(ref in answerable_ids for ref in re.findall(
-                        r"(?<![A-Za-z0-9])L\d{14}-[0-9a-f]{4}(?![A-Za-z0-9])", text)):
-                    return True
-        if kind in ("blocker", "question"):
-            answerable_ids.add(str(entry.get("id") or ""))
-    return False
+    return human_input_after(entries, paused_at)
 
 
 def maintainer_or_hostops_after(repo: Path, paused_at: str | None) -> bool:
@@ -295,28 +286,34 @@ def _roadmap_step(root: Path, repo: Path, *, fingerprint: Callable[[], str | Non
                 observation_key = os.readlink("/proc/self/ns/pid") + ":" + ",".join(sorted(uncertain))
             except OSError:
                 pass
+        # The first job to finish gives the coordinator something to do; it never waits for the slowest one.
+        finished = [i for i in jobs if observed_jobs.get(i) in relay_jobs.TERMINAL
+                    and i not in road.get("job_wait_done", [])] if isinstance(jobs, list) else []
+        recheck = parse_ts(road.get("recheck_at"))
+
+        def resume(event: str, *, quiet: bool = False, **fields: Any) -> None:
+            road.update(paused=None, paused_at=None)
+            for key in ("hostops_wait", "job_wait", "job_wait_done", "recheck_at"):
+                road.pop(key, None)
+            if not quiet:
+                road.pop("quiet_pauses", None)
+            write_json_atomic(roadmap_path(root), road)
+            missions_journal(root, {"event": event, "at": iso(now()), **fields})
+
         if (road["paused"] == "coordinator_blocked" and isinstance(waits, list) and waits
                 and all(isinstance(i, str) and host_ops.ID_RE.fullmatch(i)
                         and host_ops.load_receipt(host_ops.Paths(Path.home()), i)[0] for i in waits)):
-            road.update(paused=None, paused_at=None)
-            road.pop("hostops_wait", None)
-            write_json_atomic(roadmap_path(root), road)
-            missions_journal(root, {"event": "roadmap_hostops_resumed", "at": iso(now()), "ids": waits})
-        elif road["paused"] == "coordinator_blocked" and isinstance(jobs, list) and jobs and all(
+            resume("roadmap_hostops_resumed", ids=waits)
+        elif road["paused"] == "coordinator_blocked" and isinstance(jobs, list) and jobs and (finished or all(
                 isinstance(i, str) and relay_jobs.ID_RE.fullmatch(i) and (observed_jobs.get(i) in relay_jobs.TERMINAL or i in uncertain) for i in jobs) and (
-                not uncertain or observation_key and observation_key not in road.get("job_observations", [])):
-            road.update(paused=None, paused_at=None)
-            road.pop("job_wait", None)
-            if uncertain:
+                not uncertain or observation_key and observation_key not in road.get("job_observations", []))):
+            if uncertain and observation_key is not None:
                 road.setdefault("job_observations", []).append(observation_key)
-            write_json_atomic(roadmap_path(root), road)
-            missions_journal(root, {"event": "roadmap_jobs_resumed", "at": iso(now()), "ids": jobs,
-                                    "uncertain": uncertain})
-        elif (road["paused"] == "coordinator_blocked" and not waits and not jobs and
-              _ledger_human_after(repo, road.get("paused_at"))):
-            road.update(paused=None, paused_at=None)
-            write_json_atomic(roadmap_path(root), road)
-            missions_journal(root, {"event": "roadmap_answer_resumed", "at": iso(now())})
+            resume("roadmap_jobs_resumed", ids=jobs, uncertain=uncertain)
+        elif road["paused"] == "coordinator_blocked" and _ledger_human_after(repo, road.get("paused_at")):
+            resume("roadmap_answer_resumed")
+        elif road["paused"] == "coordinator_blocked" and recheck is not None and now() >= recheck:
+            resume("roadmap_rechecked", quiet=True)
         elif road["paused"] == "no_progress":
             human_wake = maintainer_or_hostops_after(repo, road.get("paused_at"))
             heads = fingerprint()
@@ -330,6 +327,7 @@ def _roadmap_step(root: Path, repo: Path, *, fingerprint: Callable[[], str | Non
                 wake = wake or bool(set(pr_ids) - set(road["pr_ids"]))
             if not wake and (deadline := parse_ts(road.get("wake_at"))) is not None:
                 wake = now() >= deadline
+            timed = not wake and recheck is not None and now() >= recheck
             last_ci_check = parse_ts(road.get("ci_checked_at"))
             if not wake and (last_ci_check is None or now() - last_ci_check >= timedelta(minutes=1)):
                 ci = roadmap_ci_fingerprint(repo)
@@ -339,12 +337,14 @@ def _roadmap_step(root: Path, repo: Path, *, fingerprint: Callable[[], str | Non
                 elif ci is not None and ci != road.get("ci_fingerprint"):
                     wake = True
                 write_json_atomic(roadmap_path(root), road)
-            if not wake:
+            if not wake and not timed:
                 return "roadmap:paused:no_progress"
+            if wake:
+                road.pop("quiet_pauses", None)
             road.update(paused=None, paused_at=None, no_progress=0,
                         fingerprint=heads if heads is not None else road.get("fingerprint"),
                         job_ids=sorted(job_states), pr_ids=pr_ids)
-            for key in ("job_states", "ci_fingerprint", "ci_checked_at", "wake_at"):
+            for key in ("job_states", "ci_fingerprint", "ci_checked_at", "wake_at", "recheck_at"):
                 road.pop(key, None)
             write_json_atomic(roadmap_path(root), road)
             missions_journal(root, {"event": "roadmap_progress_resumed", "at": iso(now())})
@@ -353,6 +353,11 @@ def _roadmap_step(root: Path, repo: Path, *, fingerprint: Callable[[], str | Non
 
     def pause(reason: str) -> str:
         road["paused"], road["paused_at"] = reason, iso(now())
+        if reason in ("coordinator_blocked", "no_progress"):
+            quiet = road.get("quiet_pauses", 0)
+            road["quiet_pauses"] = quiet + 1
+            road["recheck_at"] = iso(now() + timedelta(seconds=min(ROADMAP_RECHECK_SECONDS * 2 ** min(quiet, 8),
+                                                                   ROADMAP_RECHECK_MAX_SECONDS)))
         if reason == "no_progress":
             road["job_states"] = roadmap_job_states(root)
             road["pr_ids"] = roadmap_pr_ids(repo)
@@ -407,8 +412,11 @@ def _roadmap_step(root: Path, repo: Path, *, fingerprint: Callable[[], str | Non
             jobs = sorted(set(re.findall(r"JOB-WAIT: (j-\d{8}T\d{6}Z-[0-9a-f]{6})(?![0-9a-f])", final_text(turn)))) if turn else []
             if jobs and not waits:
                 road["job_wait"] = jobs
+                states = roadmap_job_states(root)
+                road["job_wait_done"] = [i for i in jobs if states.get(i) in relay_jobs.TERMINAL]
             else:
                 road.pop("job_wait", None)
+                road.pop("job_wait_done", None)
             return pause("coordinator_blocked")
         if not remote_readable():
             return "roadmap:waiting:remote_unreadable"  # nothing written: this cycle is settled again later
@@ -416,12 +424,16 @@ def _roadmap_step(root: Path, repo: Path, *, fingerprint: Callable[[], str | Non
         previous_jobs = road.get("job_ids", [])
         prs = roadmap_pr_ids(repo)
         previous_prs = road.get("pr_ids")
-        progressed = (fresh["heads"] != road.get("fingerprint") or bool(set(jobs) - set(previous_jobs))
+        register = roadmap_register_mark(root)
+        progressed = (register != road.get("register_mark", register) or fresh["heads"] != road.get("fingerprint") or bool(set(jobs) - set(previous_jobs))
                       or (prs is not None and previous_prs is not None and bool(set(prs) - set(previous_prs))))
         road["no_progress"] = 0 if progressed else road.get("no_progress", 0) + 1
         road["fingerprint"] = fresh["heads"]
         road["job_ids"] = jobs
         road["pr_ids"] = prs
+        road["register_mark"] = register
+        if progressed:
+            road.pop("quiet_pauses", None)
         if road["no_progress"] >= ROADMAP_NO_PROGRESS:
             return pause("no_progress")
     if not remote_readable():
