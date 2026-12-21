@@ -51,6 +51,24 @@ def test_estimate_vs_calc_flags_10x_and_passes_agreeing_pairs() -> None:
     assert "estimate_vs_calc" not in _kinds(clean_incompat)
 
 
+def test_estimate_vs_calc_pairs_results_without_crossing_quantities() -> None:
+    for answer in (
+        "Estimate: 1 W; calculated: 1 W. Estimate: 100 W; calculated: 100 W.",
+        "Estimated pump power: 1 W; calculated motor power: 120 W.",
+        "Calculated pump power: 1200 W; estimated pump power: 1 kW.",
+        "Potenza pompa calcolata: 1200 W; potenza pompa stimata: 1 kW.",
+    ):
+        assert "estimate_vs_calc" not in _kinds(verify_answer(answer)), answer
+
+    for answer in (
+        "Estimate: 1 W; calculated: 1 W. Estimate: 100 W; calculated: 1000 W.",
+        "Estimated pump power: 1 W; calculated pump power: 120 W.",
+        "Calculated pump power: 12000 W; estimated pump power: 1 kW.",
+        "Potenza pompa calcolata: 12000 W; potenza pompa stimata: 1 kW.",
+    ):
+        assert "estimate_vs_calc" in _kinds(verify_answer(answer)), answer
+
+
 def test_verified_reference_values_and_checks() -> None:
     required_names = {
         "freshwater_density",
@@ -68,11 +86,12 @@ def test_verified_reference_values_and_checks() -> None:
         assert entry["tolerance_factor"] > 1.0
         assert entry["aliases"]
 
-    # Clean textbook values pass
+    # Clean textbook values pass (including adjacent comma-separated constants with same units)
     clean = verify_answer(
-        "Freshwater density is 1000 kg/m3, seawater density is 1025 kg/m3, "
-        "standard gravity is 9.81 m/s2, standard atmospheric pressure is 101.325 kPa, "
-        "water specific heat capacity is 4184 J/(kg*K), and air density is 1.204 kg/m3."
+        "Freshwater density is 1000 kg/m3, air density is 1.204 kg/m3, "
+        "seawater density is 1025 kg/m3, standard gravity is 9.81 m/s2, "
+        "standard atmospheric pressure is 101.325 kPa, and "
+        "water specific heat capacity is 4184 J/(kg*K)."
     )
     assert clean["status"] == "passed"
 

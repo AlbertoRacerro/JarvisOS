@@ -373,18 +373,23 @@ def verify_answer(final_response: str, turn_tool_outputs: list[dict[str, Any]] |
                 continue
             raw_ctx = text[max(0, pos - 70):pos].lower()
             clause_ctx = re.split(r"[\n;]|\.\s+", raw_ctx)[-1]
+            best_match: tuple[int, int, dict[str, Any]] | None = None
             for alias, ref in _REFERENCE_ALIAS_INDEX:
-                if alias in clause_ctx:
-                    converted_ref = _convert_magnitude(registry, ref["value"], ref["unit"], unit)
-                    if converted_ref is None or converted_ref == 0:
-                        break
+                idx = clause_ctx.rfind(alias)
+                if idx != -1:
+                    candidate = (idx + len(alias), len(alias), ref)
+                    if best_match is None or (candidate[0], candidate[1]) > (best_match[0], best_match[1]):
+                        best_match = candidate
+            if best_match is not None:
+                ref = best_match[2]
+                converted_ref = _convert_magnitude(registry, ref["value"], ref["unit"], unit)
+                if converted_ref is not None and converted_ref != 0:
                     tol = float(ref["tolerance_factor"])
                     if value <= 0 or abs(value / converted_ref) >= tol or abs(value / converted_ref) <= 1.0 / tol:
                         warn(
                             "reference_value",
                             "An explicitly labelled physical constant differs by at least 10x from its verified reference value.",
                         )
-                    break
 
         # Check paired back-of-envelope estimates vs calculated results (10x threshold).
         pair_items: list[tuple[str, float, str, int, int, str]] = []
