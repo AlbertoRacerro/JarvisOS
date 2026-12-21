@@ -364,6 +364,7 @@ try {
     await settingControl("Transient numerics & averaging", "write_interval_s").fill("0.001");
     await settingControl("Transient numerics & averaging", "delta_t_s").fill("0.0005");
     await settingControl("Transient numerics & averaging", "max_delta_t_s").fill("0.0005");
+    await settingControl("Run limits & resources", "log_mb").fill("16");
     await physicsSetup.getByRole("button", { name: "Save physics setup", exact: true }).click();
     await physicsSetup.getByText(/^Saved .* by user\.$/).waitFor({ timeout: 30_000 });
     const saved = await get(`${compPath()}/generic-cfd-setup`);
@@ -372,6 +373,8 @@ try {
     assert(JSON.stringify(saved.settings.values.gravity_m_s2) === JSON.stringify([-9.81, 0, 0]),
       "vertical-column gravity was not saved");
     assert(saved.settings.sources.gravity_m_s2 === "user", "gravity lost its user source");
+    assert(saved.settings.values.log_mb === 16 && saved.settings.sources.log_mb === "user",
+      "solver log limit was not saved from the run limits table");
     await view("04-euler-settings-saved", physicsSetup);
     return { setup_digest: saved.setup_digest, mesh_run_id: saved.mesh_run_id };
   });
