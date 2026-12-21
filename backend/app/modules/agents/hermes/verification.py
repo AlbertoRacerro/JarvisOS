@@ -31,6 +31,70 @@ _CALC_MARKER = re.compile(
     re.I,
 )
 _ESTIMATE_OVERRIDE = re.compile(r"\b(?:estimated\s+(?:result|value|calculation)|risultato\s+stimat[oa])\b", re.I)
+_SENTENCE_BOUNDARY = re.compile(r"(?<!\bapprox)(?<!\bca)(?<!\be\.g)(?<!\bi\.e)\.\s+|\n+")
+_QUANTITY_FILLER_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "amount",
+        "approx",
+        "approximately",
+        "are",
+        "as",
+        "at",
+        "by",
+        "ca",
+        "con",
+        "da",
+        "degli",
+        "dei",
+        "del",
+        "della",
+        "delle",
+        "dello",
+        "di",
+        "e",
+        "equal",
+        "equals",
+        "era",
+        "final",
+        "finale",
+        "for",
+        "from",
+        "give",
+        "gives",
+        "gli",
+        "i",
+        "il",
+        "in",
+        "is",
+        "la",
+        "le",
+        "lo",
+        "number",
+        "of",
+        "output",
+        "per",
+        "quantity",
+        "real",
+        "reale",
+        "result",
+        "risultato",
+        "sono",
+        "the",
+        "to",
+        "un",
+        "una",
+        "uno",
+        "valore",
+        "value",
+        "was",
+        "were",
+        "with",
+    }
+)
+_MAX_PAIR_LOOKAHEAD = 8
+_MAX_PAIR_CHAR_DISTANCE = 500
 
 _MARKDOWN_LINK = re.compile(r"\[[^\]]+\]\(([^)]*)\)")
 _BARE_URL = re.compile(r"https?://([^\s)\]>\"']*)")
@@ -170,6 +234,76 @@ def _classify_clause(clause: str) -> str | None:
     return "estimate" if last_est > last_calc else "calc"
 
 
+def _extract_quantity_label(clause: str) -> str:
+    segment = re.split(r"[;\n]|\.\s+", clause)[-1]
+    cleaned = _ESTIMATE_OVERRIDE.sub(" ", segment)
+    cleaned = _ESTIMATE_MARKER.sub(" ", cleaned)
+    cleaned = _CALC_MARKER.sub(" ", cleaned)
+    tokens = [
+        tok
+        for tok in re.findall(r"[a-zà-ü0-9_]+", cleaned.lower())
+        if tok not in _QUANTITY_FILLER_WORDS
+    ]
+    return " ".join(tokens)
+
+
+def _labels_compatible(label_a: str, label_b: str) -> bool:
+    if not label_a or not label_b:
+        return True
+    return label_a == label_b
+
+
+def _has_estimate_calc_mismatch(
+    registry: Any,
+    items: list[tuple[str, float, str, int, int, str]],
+) -> bool:
+    """Pair estimate and calc items structurally without reuse and check 10x divergence.
+
+    Each item is (role, value, unit, pos, sentence_id, quantity_label).
+    Pass 1 pairs within the same sentence; Pass 2 pairs remaining unpaired items
+    within a bounded character distance. Both preserve forward and reverse order.
+    """
+    n = len(items)
+    used = [False] * n
+
+    def pair_pass(*, same_sentence_only: bool) -> bool:
+        for i in range(n):
+            if used[i]:
+                continue
+            role_i, val_i, unit_i, pos_i, sent_i, label_i = items[i]
+            if val_i == 0:
+                continue
+            lookahead_end = min(n, i + 1 + _MAX_PAIR_LOOKAHEAD)
+            for j in range(i + 1, lookahead_end):
+                if used[j]:
+                    continue
+                role_j, val_j, unit_j, pos_j, sent_j, label_j = items[j]
+                if pos_j - pos_i > _MAX_PAIR_CHAR_DISTANCE:
+                    break
+                if same_sentence_only and sent_j != sent_i:
+                    break
+                if role_j == role_i or val_j == 0:
+                    continue
+                if not _labels_compatible(label_i, label_j):
+                    continue
+                if role_i == "estimate":
+                    est_val, est_unit, calc_val, calc_unit = val_i, unit_i, val_j, unit_j
+                else:
+                    est_val, est_unit, calc_val, calc_unit = val_j, unit_j, val_i, unit_i
+                converted_est = _convert_magnitude(registry, est_val, est_unit, calc_unit)
+                if converted_est is None or converted_est == 0:
+                    continue
+                used[i] = True
+                used[j] = True
+                ratio = abs(calc_val / converted_est)
+                if ratio >= 10 or ratio <= 0.1:
+                    return True
+                break
+        return False
+
+    return pair_pass(same_sentence_only=True) or pair_pass(same_sentence_only=False)
+
+
 def _has_malformed_link(text: str) -> bool:
     for match in _MARKDOWN_LINK.finditer(text):
         target = match.group(1).strip()
@@ -253,40 +387,26 @@ def verify_answer(final_response: str, turn_tool_outputs: list[dict[str, Any]] |
                     break
 
         # Check paired back-of-envelope estimates vs calculated results (10x threshold).
-        estimates: list[tuple[float, str, int]] = []
-        calcs: list[tuple[float, str, int]] = []
+        pair_items: list[tuple[str, float, str, int, int, str]] = []
         prev_end = 0
+        sentence_id = 0
         for value, unit, pos, end in quantities:
+            if _SENTENCE_BOUNDARY.search(text[prev_end:pos]):
+                sentence_id += 1
             if unit == "%":
                 prev_end = end
                 continue
             clause = text[max(prev_end, pos - 80):pos]
             prev_end = end
             role = _classify_clause(clause)
-            if role == "estimate":
-                estimates.append((value, unit, pos))
-            elif role == "calc":
-                calcs.append((value, unit, pos))
+            if role is not None:
+                pair_items.append((role, value, unit, pos, sentence_id, _extract_quantity_label(clause)))
 
-        for est_val, est_unit, est_pos in estimates:
-            if est_val == 0:
-                continue
-            compatible_calcs = [
-                (calc_val, calc_unit, calc_pos, _convert_magnitude(registry, est_val, est_unit, calc_unit))
-                for calc_val, calc_unit, calc_pos in calcs
-                if calc_val != 0 and abs(calc_pos - est_pos) <= 500
-            ]
-            compatible_calcs = [item for item in compatible_calcs if item[3] is not None and item[3] != 0]
-            if not compatible_calcs:
-                continue
-            calc_val, _calc_unit, _calc_pos, converted_est = min(compatible_calcs, key=lambda item: abs(item[2] - est_pos))
-            ratio = abs(calc_val / converted_est)
-            if ratio >= 10 or ratio <= 0.1:
-                warn(
-                    "estimate_vs_calc",
-                    "A calculated result differs by at least 10x from its paired back-of-envelope estimate.",
-                )
-                break
+        if _has_estimate_calc_mismatch(registry, pair_items):
+            warn(
+                "estimate_vs_calc",
+                "A calculated result differs by at least 10x from its paired back-of-envelope estimate.",
+            )
 
         # Compare only a labelled answer quantity with a numeric value under the
         # same key and unit in a succeeded tool result. This avoids accidental
