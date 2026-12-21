@@ -378,6 +378,33 @@ def test_compute_and_workers_have_independent_admission(tmp_path: Path, monkeypa
     jobs.start(["bash", "-c", routing.bare_command(other)], worker=other.key, **common)
 
 
+def test_workers_share_live_pool_admission_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "control"
+    monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
+    monkeypatch.setattr(jobs, "ledger", lambda *args: None)
+    routing = jobs._sibling("worker_routing")
+    model = next(m for m in routing.MODELS if m.pool == "codex")
+    other = next(m for m in routing.MODELS if m.pool == "gemini")
+    monkeypatch.setattr(routing, "read_pools", lambda: {
+        "codex": routing.Pool("codex", {"5h": 0.5}, 0.5),
+        "gemini": routing.Pool("gemini", {"5h": 0.5}, 0.5),
+    })
+    common = {"label": "case", "authority": "admission regression", "cwd": tmp_path,
+              "wall_hours": 1, "root": root, "spawn": lambda cmd: None, "wait": 0}
+    first = jobs.start(["bash", "-c", routing.bare_command(model)], worker=model.key, **common)
+    first["status"] = "succeeded"
+    jobs.write_json_atomic(jobs.job_path(first["id"], root), first)
+    # Distinct historical jobs retain the same live reading while consuming its admission budget.
+    for i in range(9):
+        prior = {**first, "id": f"j-20261221T120000Z-{i:06x}", "cwd": str(tmp_path / f"prior-{i}")}
+        prior["status"] = "starting"
+        jobs.write_json_atomic(jobs.job_path(prior["id"], root), prior)
+    with pytest.raises(ValueError, match="quota admission"):
+        jobs.start(["bash", "-c", routing.bare_command(model)], worker=model.key,
+                   retry_reason="new attempt", **common)
+    jobs.start(["bash", "-c", routing.bare_command(other)], worker=other.key, **common)
+
+
 def test_compute_resources_and_bad_worker_evidence_fail_closed(tmp_path: Path,
                                                                monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "control"

@@ -199,6 +199,9 @@ def test_worker_admission_requires_valid_live_quota_and_exact_command() -> None:
                                           {model.pool: wr.Pool(model.pool, {"5h": float("nan")}, float("nan"))})
     assert not wr.admitted_worker_command(model.key, None, argv,
                                           {model.pool: wr.Pool(model.pool, {"5h": 0.5}, 0.5, source="snapshot")})
+    assert wr.admitted_worker_command(model.key, None, argv, good, 8)
+    assert not wr.admitted_worker_command(model.key, None, argv, good, 9)
+    assert not wr.admitted_worker_command(model.key, None, argv, good, -1)
 
 
 def test_worker_admission_checks_live_catalog_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -433,12 +436,14 @@ def test_resolve_pools_reads_live_first_and_cli_marks_the_snapshot_source(
     quota.write_text(json.dumps({"schema": wr.SNAPSHOT_SCHEMA, "as_of": fresh, "pools": {
         "codex": {"as_of": fresh, "windows": {"5h": 1.0, "weekly": 0.7}}}}))
     monkeypatch.setattr(wr, "read_pools", lambda: {"codex": wr.unreadable("codex", "timeout"), "gemini": pool("gemini", 0.0)})
-    assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", "--json", "--quota-file", str(quota)]) == 0
+    assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", "--json", "--quota-file", str(quota)]) == 3
     data = json.loads(capsys.readouterr().out)
     assert data["worker"] == "terra" and data["source"] == "snapshot"
+    assert data["status"] == "snapshot_only" and data["command"] is None
     assert {a["worker"]: a["source"] for a in data["alternatives"]} == {"sol": "snapshot"}
-    assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", "--quota-file", str(quota)]) == 0
-    assert "quota from snapshot" in capsys.readouterr().out
+    assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", "--quota-file", str(quota)]) == 3
+    rendered = capsys.readouterr().out
+    assert "diagnostic only" in rendered and "launch:" not in rendered
     monkeypatch.setattr(wr, "read_pools", lambda: pools(codex=pool("codex", 0.5)))  # live now readable: it wins
     assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", "--json", "--quota-file", str(quota)]) == 0
     assert json.loads(capsys.readouterr().out)["source"] == "live"
@@ -2408,10 +2413,11 @@ def test_temp_pool_rejected_live_never_restored_from_snapshot_and_not_persisted(
 
     # cmd_pick: temp pool rejected live is not picked; codex (terra) is chosen via snapshot fallback
     wr._cache.update(at=None, line=None, ttl=0.0)
-    assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", "--json", "--quota-file", str(quota)]) == 0
+    assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", "--json", "--quota-file", str(quota)]) == 3
     data = json.loads(capsys.readouterr().out)
     assert data["worker"] == "terra"
     assert data["source"] == "snapshot"
+    assert data["status"] == "snapshot_only" and data["command"] is None
     assert not any(a["worker"] == "temp-zen" for a in data.get("alternatives", []))
     assert any(s["worker"] == "temp-zen" and s["skipped"] == "probe_404" for s in data.get("skipped", []))
     wr._cache.update(at=None, line=None, ttl=0.0)

@@ -2272,8 +2272,11 @@ def launch_command(model: Model, exact: str | None = None) -> str:
 
 
 def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[str],
-                            pools: dict[str, Pool]) -> bool:
-    """Only a router-produced command with a valid live reading may enter the agent lane."""
+                            pools: dict[str, Pool], active_in_pool: int = 0) -> bool:
+    """Admit against live quota, reserving one pool reserve per active and new worker.
+
+    This is an admission budget, not an estimate of actual task cost or an OS quota.
+    """
     if not is_worker_command(worker, resolved_model, argv):
         return False
     model = next(item for item in all_models() if item.key == worker)
@@ -2296,7 +2299,14 @@ def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[
         return False
     if not math.isfinite(pool.free) or not 0 <= pool.free <= 1 or pool.free != min(pool.windows.values()):
         return False
-    return not below_reserve(pool)
+    if type(active_in_pool) is not int or active_in_pool < 0:
+        return False
+    budget = RESERVES.get(model.pool, RESERVE)
+    now = datetime.now(UTC)
+    return all((remaining := free - (active_in_pool + 1) * budget) > budget
+               or math.isclose(remaining, budget, rel_tol=0, abs_tol=1e-12)
+               or (remaining > 0 and _reset_ok(pool, label, now, SPEND_DOWN))
+               for label, free in pool.windows.items())
 
 
 def is_worker_command(worker: str, resolved_model: str | None, argv: list[str]) -> bool:
@@ -2348,8 +2358,10 @@ def decide(difficulty: str, risk: str, pools: dict[str, Pool], review_of: str | 
     low = chosen["pool"] == "claude" and chosen["free"] < CLAUDE_LOW_FREE
     command = chosen.get("_command") or launch_command(by_key[chosen["worker"]])
     alternatives = [{k: v for k, v in item.items() if k != "_command"} for item in eligible[1:]]
-    return {**decision, "status": "ok", "worker": chosen["worker"], "model": chosen["model"], "pool": chosen["pool"],
-            "source": chosen["source"], "command": command,
+    diagnostic = chosen["source"] != "live"
+    return {**decision, "status": "snapshot_only" if diagnostic else "ok", "worker": chosen["worker"],
+            "model": chosen["model"], "pool": chosen["pool"],
+            "source": chosen["source"], "command": None if diagnostic else command,
             "claude_pool_low": low, **({"note": CLAUDE_LOW_NOTE} if low else {}),
             "measured_cost": chosen.get("measured_cost"), "record_count": chosen.get("record_count", 0),
             **({"pacing": chosen["pacing"]} if chosen.get("pacing") else {}),
@@ -2419,6 +2431,9 @@ def _format_cost(cost: float | None, count: int) -> str:
 
 
 def render(decision: dict[str, Any]) -> str:
+    if decision["status"] == "snapshot_only":
+        return (f"snapshot selection: {decision['worker']} ({decision['model']}, pool {decision['pool']}); "
+                "diagnostic only. Live quota admission is required before launch.")
     if decision["status"] != "ok":
         skipped = ", ".join(f"{s['worker']}({s['skipped']})" for s in decision["skipped"]) or "none adequate"
         prefix = f"no_worker ({decision['reason']})" if decision.get("reason") and decision["reason"] != "no_worker" else "no_worker"

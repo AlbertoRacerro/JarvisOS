@@ -10,6 +10,10 @@ has to watch it. A later turn reads the result with `list`/`show`/`log`.
 Jobs live inside the owner's process namespace. Missing wrappers are never solver outcomes;
 readers distinguish verified loss, surviving children and uncertain namespace visibility.
 Stdlib only.
+
+For CPU-only work, use `start --job-type compute --cores N --gpus 0 -- COMMAND`.
+Core and GPU values reserve admission capacity; they do not enforce OS CPU or GPU limits.
+An unqualified legacy compute start reserves the full host conservatively.
 """
 
 from __future__ import annotations
@@ -411,8 +415,14 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
         compute = [j for j, kind in classified if kind == "compute"]
         if worker is not None:
             try:
+                models = {model.key: model for model in routing.all_models()}
+                model = models.get(worker)
+                active_in_pool = sum(1 for existing, kind in classified
+                                     if kind == "worker" and models.get(existing.get("worker")) is not None
+                                     and model is not None and models[existing["worker"]].pool == model.pool)
                 admitted = (routing.is_worker_command(worker, resolved_model, argv)
-                            and routing.admitted_worker_command(worker, resolved_model, argv, routing.read_pools()))
+                            and routing.admitted_worker_command(worker, resolved_model, argv, routing.read_pools(),
+                                                                active_in_pool))
             except Exception:  # noqa: BLE001 - a broken quota reader cannot admit a worker
                 admitted = False
             if not admitted:
@@ -618,9 +628,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cwd", type=Path, default=Path.cwd())
     p.add_argument("--input", type=Path, action="append", default=[], help="input file to digest (repeatable)")
     p.add_argument("--retry-reason", help="technical reason for repeating a completed command/commit/input set")
-    p.add_argument("--cores", type=int, help="cores the command is expected to use (recorded)")
-    p.add_argument("--gpus", type=int, help="GPUs reserved by a compute job")
-    p.add_argument("--job-type", choices=("compute",), help="separate compute lane with resource admission")
+    p.add_argument("--cores", type=int, help="CPU cores reserved at admission; no OS CPU enforcement")
+    p.add_argument("--gpus", type=int, help="GPUs reserved at admission (0 for CPU-only); no OS GPU enforcement")
+    p.add_argument("--job-type", choices=("compute",),
+                   help="compute lane; CPU-only: --job-type compute --cores N --gpus 0; reservations are not OS limits")
     p.add_argument("--worker", help="router worker key; command and live quota are checked at admission")
     p.add_argument("--resolved-model", help="exact model returned by the router")
     p.add_argument("command", nargs=argparse.REMAINDER)
