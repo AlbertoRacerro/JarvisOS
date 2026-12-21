@@ -171,8 +171,11 @@ The maintainer then exits the REPL: the owner starts only once the coordinator l
 
 - **Pauses.** Roadmap mode pauses, and sends a Slack `roadmap_paused` notification, in three cases:
   - a cycle ends with `RELAY_STATUS blocked`: the coordinator needs you, or no authorized work remains, and it records why with `devctx.py note question` or `blocker`;
-  - three cycles in a row leave the remote branch heads unchanged (`no_progress`);
-  - a cycle is cancelled (`cycle_cancelled`).
+  - a cycle leaves no commit, PR, registered job or register entry (`no_progress`);
+  - a cycle is cancelled (`cycle_cancelled`): only `roadmap start` resumes it.
+
+  The first two resume on any event (a finished job, a directive or answer, a push, CI) and otherwise after 30 minutes, doubling up to 4 hours while nothing changes.
+- **Waits inside a cycle** (directive L20261221223750-11e3). A turn that ends `continue` with `JOB-WAIT:` or `CI-WAIT:` lines is resumed at once with the state of those jobs. It pauses only with a `NOTHING-ELSE: <why>` line, or when a turn that was told work remains returns within 3 minutes or changes nothing. The pause ends at the first finished job or CI result, a new directive or answer, or after 15 minutes, doubling up to 2 hours. A resumed turn receives the full text of directives recorded since the previous launch. A cycle never holds for its number of checkpoints or waits. Explicitly submitted missions keep the older behaviour: a wait suspends them until every item finishes or 2 hours pass.
 
   While `git ls-remote` fails, the owner submits nothing. A held mission blocks the queue as usual.
 - **Commands.** `$RC roadmap status` (also shown by `$RC missions`) reports the state. `$RC roadmap stop --note ...` pauses after the running cycle; to stop that turn too, use `$RC stop`. To resume, run `roadmap start` again.

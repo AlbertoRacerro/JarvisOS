@@ -34,7 +34,11 @@ from relay_continuity_common import (  # noqa: E402
     AGENTS,
     CATALOG_DETAIL,
     CI_POLL_INTERVAL_SECONDS,
+    CYCLE_PAUSE_MAX_SECONDS,
+    CYCLE_PAUSE_SECONDS,
+    CYCLE_SHORT_TURN_SECONDS,
     DEFAULT_CONTROL,
+    DIRECTIVE_POLL_SECONDS,
     HOLD_REASONS,
     JOB_POLL_INTERVAL_SECONDS,
     MAX_SESSION_RESUMES,
@@ -114,7 +118,9 @@ from relay_continuity_probes import (  # noqa: E402
     evaluate_pr_ci,
     final_relay_status,
     final_text,
+    human_input_after,
     job_record_status,
+    parse_nothing_else,
     parse_wait_directives,
     probe_call,
     turn_context_tokens,
@@ -140,13 +146,24 @@ PROCESSES_STOPPED = ("Nothing the previous turn started is still running, except
 PROCESSES_UNKNOWN = ("The previous turn ran outside this supervisor's ownership (before a restart), so processes it "
                      "started may still be running: check them (`ps`, listening ports, worker lanes) before starting a "
                      "server or worker again, and never run a second copy beside a live one.")
+# Why a roadmap cycle that ended with wait lines runs again (directive L20261221223750-11e3).
+CYCLE_WAKES = {
+    "work_remains": "You are not suspended. Still in the background:",
+    "job_finished": "Pause ended: a job finished.",
+    "ci_finished": "Pause ended: PR checks finished.",
+    "new_directive": "Pause ended: the maintainer wrote (a directive or an answer).",
+    "pause_elapsed": "Pause ended: nothing changed; look again for useful work.",
+}
+CYCLE_RESUME = ("Take the next useful work now: the register, the directives, open PRs, finished jobs. Delegate whole tasks "
+                "to several workers at once. Only if nothing useful can proceed, end with RELAY_STATUS continue and a line "
+                "`NOTHING-ELSE: <why>` beside the wait lines.")
 MISSION_HEADER = "## Mission task"
 MISSION_PROMPT = """[relay-continuity attempt {{nonce}}]
 Supervised mission {mission}, task {number}/{total}, queued by the maintainer under directive {authority}.
 The task text below is the maintainer's; it grants no authority beyond that directive. Approval gates, review requirements and authority boundaries are unchanged.
 Before acting, run `python3 scripts/devctx.py recover` and verify fresh Git/GitHub state: earlier tasks of this mission, or an interrupted attempt at this one, may already have taken effect.
 If the task needs a maintainer decision, stop and report instead of continuing.
-Long bounded work (solver runs, studies, benchmarks) goes through `python3 scripts/relay_jobs.py start`, which survives this turn; `relay_jobs.py list` shows earlier jobs and their results. Before launching a scientific case, inspect registered jobs and existing result/partial evidence for the same commit and inputs; reuse them and never duplicate a live or completed case without a documented technical reason. A failed/lost job or an uncertain observation after namespace replacement returns to you for diagnosis, not automatically to the maintainer. Unknown/orphaned job records reserve their slot: inspect prior logs, results and partial evidence; do not rerun them or infer success/failure from missing PIDs. Repeating the same uncertain JOB-WAIT cannot trigger repeated diagnostic turns in the same namespace. To wait for your own job or PR checks, end the turn with a wait line, never a sleeping command: end with `RELAY_STATUS continue` and a `JOB-WAIT:` or `CI-WAIT:` line; the supervisor resumes you when it completes. Commit and push in a separate short command, never chained with a long test run, well before the turn deadline; checkpoint and end the turn, and a later turn collects. A running job blocks only the work that depends on its result: meanwhile continue with other authorized work that does not depend on it, on its own worktree and files, delegating per docs/PROCESS.md, and keep it light on the machine (focused tests only, full suites to CI, no extra solver beyond the cores the job left free). As a roadmap cycle, end blocked with `JOB-WAIT: <job id>` lines, which pause roadmap mode until those jobs finish, only when no such job-independent authorized work remains.
+Long bounded work (solver runs, studies, benchmarks) goes through `python3 scripts/relay_jobs.py start`, which survives this turn; `relay_jobs.py list` shows earlier jobs and their results. Before launching a scientific case, inspect registered jobs and existing result/partial evidence for the same commit and inputs; reuse them and never duplicate a live or completed case without a documented technical reason. A failed/lost job or an uncertain observation after namespace replacement returns to you for diagnosis, not automatically to the maintainer. Unknown/orphaned job records reserve their slot: inspect prior logs, results and partial evidence; do not rerun them or infer success/failure from missing PIDs. Repeating the same uncertain JOB-WAIT cannot trigger repeated diagnostic turns in the same namespace. To wait for your own job or PR checks, end the turn with a wait line, never a sleeping command: end with `RELAY_STATUS continue` and a `JOB-WAIT:` or `CI-WAIT:` line; the supervisor resumes you when it completes. Commit and push in a separate short command, never chained with a long test run, well before the turn deadline; checkpoint and end the turn, and a later turn collects. A running job blocks only the work that depends on its result: meanwhile continue with other authorized work that does not depend on it, on its own worktree and files, delegating per docs/PROCESS.md, and keep it light on the machine (focused tests only, full suites to CI, no extra solver beyond the cores the job left free). In a roadmap cycle a wait line never suspends you: you are resumed at once for the next useful work, and only `NOTHING-ELSE: <why>` pauses.
 {contract}
 End with RELAY_STATUS propose_done only when that evidence exists, RELAY_STATUS continue after a durable checkpoint (the task stays pending and is resumed, never recorded complete), or RELAY_STATUS blocked after recording a `devctx.py note blocker` or `question`.
 
@@ -172,7 +189,7 @@ def describe_check(check: dict[str, Any] | None) -> str:
 WORKER_ROUTING_BLOCK = """Worker routing
 {summary}
 Classify each delegable task by difficulty and risk, run `python3 scripts/worker_routing.py pick --difficulty D --risk R`, and delegate implementation to the returned worker. The launch line runs the worker as a durable registered job that outlives the coordinator turn, and a later turn collects it with `relay_jobs.py list`. Coordinators plan, review and integrate; do not implement delegable work yourself unless pick returns no_worker.
-Risk is the harm if the worker is wrong: low docs/tests/UI copy; medium feature code covered by tests; high security, auth, egress, migrations/data loss, supervisor/relay/sandbox code, irreversible operations. Review the returned worker's diff as `pick` requires."""
+Risk is the harm if the worker is wrong: low docs/tests/UI copy; medium feature code covered by tests; high security, auth, egress, migrations/data loss, supervisor/relay/sandbox code, irreversible operations. Review the returned worker's diff as `pick` requires. An independent review needs a fresh context, not another provider: when no other family has quota now, launch a fresh-context sub-agent of your own family at once, and never wait for a provider to come back."""
 
 
 def worker_routing_block(repo: Path | None = None) -> str:
@@ -195,6 +212,36 @@ BRIEF_HEADER = (
     "it grants no authority beyond the recorded directives."
 )
 DIRECTIVES_HEADER = "Standing maintainer directives for this mission (full text, oldest first):"
+
+
+def new_directives_block(ledger: list[dict[str, Any]], since: str | None) -> tuple[str, list[str]]:
+    """Full text of the maintainer directives recorded after `since`, for a turn that resumes an older context and so
+    would not see them (directive L20261221223750-11e3)."""
+    if not since:
+        return "", []
+    superseded = {ref for e in ledger for ref in e.get("supersedes", [])}
+    parts: list[str] = []
+    ids: list[str] = []
+    size = 0
+    for e in ledger:
+        d_id, info = e.get("id"), e.get("directive")
+        if e.get("kind") != "directive" or not d_id or d_id in superseded or str(e.get("ts") or "") <= since:
+            continue
+        body = None
+        try:
+            raw = Path(info["path"]).read_bytes() if isinstance(info, dict) and info.get("path") else b""
+            if raw and hashlib.sha256(raw).hexdigest() == info.get("sha256"):
+                body = raw.decode("utf-8", errors="replace").strip()
+        except OSError:
+            body = None
+        if body is None or size + len(body.encode()) > DIRECTIVES_MAX_BYTES:
+            body = "text not attached here; read it with `python3 scripts/devctx.py recover`"
+        size += len(body.encode())
+        parts.append(f"### Directive {d_id}\n{body}")
+        ids.append(d_id)
+    if not parts:
+        return "", []
+    return "Maintainer directives recorded since your last turn:\n" + "\n\n".join(parts), ids
 
 
 def session_context_block(
@@ -1464,7 +1511,9 @@ class Supervisor:
             status = final_relay_status(self.host.relay.repo, session_id)
             jobs, ci_waits = parse_wait_directives(reply)
 
-            if status == "continue" and (jobs or ci_waits):
+            cycle = self._is_cycle()
+            nothing_else = parse_nothing_else(reply) if cycle else None
+            if status == "continue" and (jobs or ci_waits or nothing_else):
                 if "gate" not in waive and parked:
                     return self.hold("effects_uncertain", None, report.turn_id)
                 wait = {
@@ -1476,6 +1525,14 @@ class Supervisor:
                     "turn": report.turn_id,
                 }
                 self.state["wait"] = wait
+                if cycle:
+                    if (why := nothing_else or self._found_nothing(report)) is None:
+                        return self._wake_wait("work_remains", wait, report, self._job_statuses(jobs),
+                                               self._ci_statuses(ci_waits))
+                    quiet = self.state["mission"].get("quiet_pauses", 0)
+                    wait["pause_reason"] = why
+                    wait["pause_seconds"] = min(CYCLE_PAUSE_SECONDS * 2 ** min(quiet, 8), CYCLE_PAUSE_MAX_SECONDS)
+                    self.host.log(f"cycle pause up to {wait['pause_seconds']}s: {why}")
                 self.state["phase"] = "waiting"
                 self.save()
                 return self._poll_external_wait(wait, report)
@@ -1765,6 +1822,52 @@ class Supervisor:
                     self.state["waiting_since"] = None
                 return agent, make_prompt(agent)
 
+    def _is_cycle(self, index: int | None = None) -> bool:
+        """Whether the current (or given) mission task is a roadmap coordinator cycle."""
+        rec = self.state.get("mission")
+        if self.mission is None or rec is None:
+            return False
+        index = rec["next"] if index is None else index
+        return index < rec["total"] and (self._task_check(index) or {}).get("kind") == "coordinator_cycle"
+
+    def _found_nothing(self, report: TurnReport) -> str | None:
+        """A turn that was told work remains and came back at once, or changed nothing, answered the question: it
+        pauses instead of being asked again in a loop."""
+        rec = self.state["mission"]
+        if not (rec.get("asked") or rec.get("quiet_pauses")):
+            return None
+        if rec.get("last_turn_seconds", 0) < CYCLE_SHORT_TURN_SECONDS or not (report.effects or report.in_flight):
+            return "the last turn found no other work"
+        return None
+
+    def _directives_since(self) -> str | None:
+        """When the last launched turn started: directives recorded later are new to its session. A state written
+        before this mark existed falls back to the launch in the attempts journal."""
+        if isinstance(seen := self.state.get("directives_seen_at"), str):
+            return seen
+        try:
+            lines = self.store.journal_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return None
+        for line in reversed(lines):
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict) and record.get("event") == "launch":
+                return record.get("started_at")
+        return None
+
+    def _ci_statuses(self, ci_waits: list[tuple[int, str]]) -> dict[str, str]:
+        out = {}
+        for pr, sha in ci_waits:
+            kind, detail = evaluate_pr_ci(self._get_ci(pr, sha), sha, 0)
+            out[f"{pr}@{sha}"] = {"completed": "success", "immediate_wake": detail}.get(kind, kind)
+        return out
+
+    def _job_statuses(self, jobs: list[str]) -> dict[str, str]:
+        return {j: job_record_status(job) if (job := self._get_job(j)) is not None else "unregistered" for j in jobs}
+
     def _get_job(self, job_id: str) -> dict[str, Any] | None:
         if self.host.job_status is not None:
             return self.host.job_status(job_id)
@@ -1800,8 +1903,8 @@ class Supervisor:
     def _make_wake_prompt(self, chosen: str, wait: dict[str, Any]) -> str:
         reason = wait.get("wake_reason") or "satisfied"
         items_text = wait.get("wake_items")
-        outcome_header = ("External wait satisfied:" if reason == "satisfied"
-                          else f"External wait terminated ({reason}):")
+        outcome_header = CYCLE_WAKES.get(reason) or ("External wait satisfied:" if reason == "satisfied"
+                                                     else f"External wait terminated ({reason}):")
         if items_text is None:
             wake_prompt = wait.get("wake_prompt", "")
             if outcome_header in wake_prompt:
@@ -1821,6 +1924,8 @@ class Supervisor:
             mission_line = f"Resume work on mission {self.mission['id']} task {rec['next'] + 1}/{rec['total']}."
         else:
             mission_line = "Resume work."
+        if self._is_cycle():
+            mission_line += "\n" + CYCLE_RESUME
 
         short_resume_prompt = (
             f"[relay-continuity resume {{nonce}}]\n"
@@ -1848,7 +1953,7 @@ class Supervisor:
             self.state["force_fresh_context"] = True
             self._log_resume_decision("wake", tokens, resume=False)
             task_text = self._mission_task() if (self.mission and rec) else None
-            handoff = f"{outcome_header}\n{items_text}"
+            handoff = f"{outcome_header}\n{items_text}" + (f"\n{CYCLE_RESUME}" if self._is_cycle() else "")
             if task_text:
                 full_prompt = f"{task_text}\n\n[Durable handoff summary]\n{handoff}"
             else:
@@ -1863,7 +1968,17 @@ class Supervisor:
         rec = self.state.get("mission")
         if rec and self.mission:
             task_idx = str(rec["next"])
-            if reason == "satisfied":
+            if self._is_cycle():
+                # The coordinator judges what a wake is worth; no count of them stops a cycle.
+                rec["asked"] = reason == "work_remains"
+                # Each outcome ends one pause at most: a wait line that names it again cannot restart the turn at once.
+                told = set(rec.get("told", []))
+                told |= {f"{j}={st}" for j in wait.get("jobs", []) if (st := job_statuses.get(j)) in relay_jobs.TERMINAL}
+                told |= {f"{key}={st}" for key, st in ci_statuses.items() if st not in ("pending", "unreadable")}
+                told |= {f"{key}={reason}" for key in (failed_job, failed_pr) if key}
+                rec["told"] = sorted(told)
+                rec["quiet_pauses"] = rec.get("quiet_pauses", 0) + 1 if reason == "pause_elapsed" else 0
+            elif reason == "satisfied":
                 rec.setdefault("unsatisfied_wakes", {}).pop(task_idx, None)
             elif not wait.get("counted"):
                 # Counted once per wait: a pass that waits for an agent or is stopped before launching re-uses it.
@@ -1883,6 +1998,8 @@ class Supervisor:
                 lines.append(f"- JOB {j}: {st}")
             elif reason == "satisfied":
                 lines.append(f"- JOB {j}: {st or 'succeeded'}")
+            elif reason in CYCLE_WAKES:
+                lines.append(f"- JOB {j}: {st or 'not read yet'}")
             elif reason in ("wait_timeout", "remote_unreadable"):
                 lines.append(f"- JOB {j}: {reason} (uncertain)")
             else:
@@ -1898,6 +2015,8 @@ class Supervisor:
                     lines.append(f"- CI PR #{item['pr']}@{item['sha']}: {reason} (uncertain)")
             elif st == "success" or reason == "satisfied":
                 lines.append(f"- CI PR #{item['pr']}@{item['sha']}: success")
+            elif reason in CYCLE_WAKES:
+                lines.append(f"- CI PR #{item['pr']}@{item['sha']}: {st or 'not finished when last read'}")
             elif reason in ("wait_timeout", "remote_unreadable"):
                 lines.append(f"- CI PR #{item['pr']}@{item['sha']}: {reason} (uncertain)")
             else:
@@ -1932,6 +2051,14 @@ class Supervisor:
         last_job_poll = parse_ts(wait.get("last_job_poll"))
         last_ci_poll = parse_ts(wait.get("last_ci_poll"))
         last_renewal_poll: datetime | None = None
+        pause = wait.get("pause_seconds")  # set only for a roadmap cycle: wake on the first event, not on the last
+        time_limit = pause or WAIT_TIMEOUT_SECONDS
+        last_ledger_poll: datetime | None = None
+        told = set((self.state.get("mission") or {}).get("told", [])) if pause else set()
+        if pause is None and self._is_cycle():
+            # A wait saved before cycles stopped suspending: it is not waited for any more.
+            return self._wake_wait("work_remains", wait, report, self._job_statuses(jobs),
+                                   self._ci_statuses([(item["pr"], item["sha"]) for item in ci_items]))
 
         while True:
             if self.stop_requested():
@@ -1941,26 +2068,37 @@ class Supervisor:
 
             now = self.host.now()
             elapsed = (now - wait_started_at).total_seconds()
-            if elapsed >= WAIT_TIMEOUT_SECONDS:
+            expired = bool(pause) and elapsed >= time_limit  # read everything once more before saying nothing changed
+            if pause and (last_ledger_poll is None
+                          or (now - last_ledger_poll).total_seconds() >= DIRECTIVE_POLL_SECONDS):
+                last_ledger_poll = now
+                # Counted from the launch of the last turn: what the maintainer wrote while it ran also wakes it.
+                if human_input_after(self._read_ledger(), self._directives_since() or wait["started_at"]):
+                    return self._wake_wait("new_directive", wait, report, job_statuses, ci_statuses)
+            if not pause and elapsed >= time_limit:
                 unreadable_all = wait.get("unreadable_streak", False)
                 reason = "remote_unreadable" if unreadable_all else "wait_timeout"
                 return self._wake_wait(reason, wait, report, job_statuses, ci_statuses)
 
             job_poll_needed = bool(jobs and any(job_statuses.get(j) not in relay_jobs.TERMINAL for j in jobs))
-            if job_poll_needed and (last_job_poll is None or (now - last_job_poll).total_seconds() >= JOB_POLL_INTERVAL_SECONDS):
+            if job_poll_needed and (expired or last_job_poll is None or (now - last_job_poll).total_seconds() >= JOB_POLL_INTERVAL_SECONDS):
                 last_job_poll = now
                 wait["last_job_poll"] = iso(now)
                 for job_id in jobs:
                     if job_statuses.get(job_id) in relay_jobs.TERMINAL:
                         continue
                     job = self._get_job(job_id)
+                    if job is None and f"{job_id}=unregistered_job" in told:
+                        continue
                     if job is None:
                         return self._wake_wait("unregistered_job", wait, report, job_statuses, ci_statuses, failed_job=job_id)
                     st = job_record_status(job)
                     job_statuses[job_id] = st
+                if pause and any((st := job_statuses.get(j)) in relay_jobs.TERMINAL and f"{j}={st}" not in told for j in jobs):
+                    return self._wake_wait("job_finished", wait, report, job_statuses, ci_statuses)
 
             ci_poll_needed = bool(ci_items and any(ci_statuses.get(f"{item['pr']}@{item['sha']}") != "success" for item in ci_items))
-            if ci_poll_needed and (last_ci_poll is None or (now - last_ci_poll).total_seconds() >= CI_POLL_INTERVAL_SECONDS):
+            if ci_poll_needed and (expired or last_ci_poll is None or (now - last_ci_poll).total_seconds() >= CI_POLL_INTERVAL_SECONDS):
                 last_ci_poll = now
                 wait["last_ci_poll"] = iso(now)
                 unreadable_this_round = False
@@ -1970,24 +2108,30 @@ class Supervisor:
                         continue
                     ci_info = self._get_ci(item["pr"], item["sha"])
                     st_type, reason = evaluate_pr_ci(ci_info, item["sha"], elapsed)
+                    if st_type == "immediate_wake" and f"{pr_key}={reason}" in told:
+                        continue
                     if st_type == "immediate_wake":
                         return self._wake_wait(reason, wait, report, job_statuses, ci_statuses, failed_pr=pr_key)
                     elif st_type == "unreadable":
                         unreadable_this_round = True
                     elif st_type == "completed":
                         ci_statuses[pr_key] = "success"
+                if pause and any(st == "success" and f"{key}=success" not in told for key, st in ci_statuses.items()):
+                    return self._wake_wait("ci_finished", wait, report, job_statuses, ci_statuses)
                 if unreadable_this_round:
                     wait["unreadable_streak"] = True
                 else:
                     wait.pop("unreadable_streak", None)
 
+            if expired:
+                return self._wake_wait("pause_elapsed", wait, report, job_statuses, ci_statuses)
             wait["job_statuses"] = job_statuses
             wait["ci_statuses"] = ci_statuses
             self.save()
 
             all_jobs_done = all(job_statuses.get(j) in relay_jobs.TERMINAL for j in jobs)
             all_ci_done = all(ci_statuses.get(f"{item['pr']}@{item['sha']}") == "success" for item in ci_items)
-            if all_jobs_done and all_ci_done:
+            if all_jobs_done and all_ci_done and not pause:
                 return self._wake_wait("satisfied", wait, report, job_statuses, ci_statuses)
 
             now = self.host.now()
@@ -2004,7 +2148,9 @@ class Supervisor:
                     sleeps.append(max(0.1, rem_ci))
                 else:
                     sleeps.append(CI_POLL_INTERVAL_SECONDS)
-            rem_timeout = WAIT_TIMEOUT_SECONDS - (now - wait_started_at).total_seconds()
+            rem_timeout = time_limit - (now - wait_started_at).total_seconds()
+            if pause:
+                sleeps.append(DIRECTIVE_POLL_SECONDS)
             sleeps.append(max(0.1, rem_timeout))
             if ci_items and (now - wait_started_at).total_seconds() < 120.0:
                 rem_120 = 120.0 - (now - wait_started_at).total_seconds()
@@ -2214,6 +2360,11 @@ class Supervisor:
                         session_journal["directives"] = fields.get("directives", [])
                 except Exception as exc:  # noqa: BLE001 - session context is optional; the turn still launches
                     self.host.log(f"session context skipped: {type(exc).__name__}")
+        if not fresh and self._is_cycle():
+            block, new_ids = new_directives_block(self._read_ledger(), self._directives_since())
+            if block:
+                text += "\n\n" + block
+                session_journal["directives"] = new_ids
         if self.host.worker_routing is not None:
             try:
                 text += "\n\n" + self.host.worker_routing()
@@ -2231,8 +2382,7 @@ class Supervisor:
         self.save()
         launch_journal = {"event": "launch", **{k: v for k, v in pending.items() if k != "fingerprint"},
                           **({"resume": resume} if resume else {})}
-        if self.host.session_context is not None:
-            launch_journal.update(session_journal)
+        launch_journal.update(session_journal)
         self.store.journal(launch_journal)
         try:
             launch_options = {"resume": resume} if resume else {}
@@ -2259,6 +2409,7 @@ class Supervisor:
             self._record_launch_error(f"{type(exc).__name__}: {exc}", attempt_id=nonce, fallback="Relay invocation failed")
             self.store.journal({"event": "settle", "nonce": nonce, "session": None, "outcome": "not_started"})
             return self.hold("relay_invocation_failed", self.attempts)
+        self.state["directives_seen_at"] = pending["started_at"]
         pending["pid"] = getattr(proc, "pid", None)
         pending["pid_start"] = devctx.pid_start(pending["pid"]) if pending["pid"] else None
         if (retry_agent := pending.get("transient_retry")) and not pending.get("strike_counted"):
@@ -2446,6 +2597,9 @@ class Supervisor:
         if self.mission is None or rec is None or report.outcome != "success" or pending.get("task") != rec["next"]:
             return None
         index = rec["next"]
+        cycle = self._is_cycle(index)
+        started = parse_ts(pending.get("started_at"))
+        rec["last_turn_seconds"] = (self.host.now() - started).total_seconds() if started else 0
         status = final_relay_status(self.host.relay.repo, session_id)
         event = {"at": iso(self.host.now()), "mission": self.mission["id"], "task": index, "session": session_id}
         if status == "blocked" and not self._settles(index, status):
@@ -2466,14 +2620,28 @@ class Supervisor:
         turn = last_turn_dir(self.host.relay.sessions_dir() / session_id) if session_id else None
         reply = final_text(turn) if turn else ""
         jobs, ci_waits = parse_wait_directives(reply)
-        is_external_wait = status == "continue" and bool(jobs or ci_waits)
+        nothing_else = parse_nothing_else(reply) if cycle else None
+        is_external_wait = status == "continue" and bool(jobs or ci_waits or nothing_else)
 
-        if not is_external_wait:
+        if cycle and is_external_wait and nothing_else is None:
+            # Resumed at once, so counted: after enough turns the cycle settles, and the roadmap checks that commits,
+            # PRs, jobs or requirements really moved before it starts another one.
+            counts = rec.setdefault("checkpoints", {})
+            counts[str(index)] = counts.get(str(index), 0) + 1
+            self.store.journal({"event": "task_wait_continued", **event, "jobs": jobs,
+                                "ci": [f"{pr}@{sha}" for pr, sha in ci_waits], "checkpoints": counts[str(index)]})
+            if counts[str(index)] >= MAX_TASK_CHECKPOINTS and not self._verify(index):
+                self._record_done(index, session_id, report.agent, status)
+        elif not is_external_wait:
             rec.setdefault("unsatisfied_wakes", {}).pop(str(index), None)
             counts = rec.setdefault("checkpoints", {})
             counts[str(index)] = counts.get(str(index), 0) + 1
             self.store.journal({"event": "task_checkpointed", **event, "checkpoints": counts[str(index)]})
-            if counts[str(index)] >= MAX_TASK_CHECKPOINTS:
+            if cycle and counts[str(index)] >= MAX_TASK_CHECKPOINTS and not self._verify(index):
+                # A long cycle is not a problem for the maintainer: it settles here and the next one starts fresh.
+                self._record_done(index, session_id, report.agent, status)
+                return None
+            if not cycle and counts[str(index)] >= MAX_TASK_CHECKPOINTS:
                 return self.hold("task_checkpoint_limit", pending.get("attempt"), report.turn_id)
 
             last_cp = parse_ts(self.state.get("last_checkpoint_at") or rec.get("last_checkpoint_at") or pending.get("started_at"))

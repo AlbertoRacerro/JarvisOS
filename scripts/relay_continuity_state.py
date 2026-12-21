@@ -133,7 +133,11 @@ def validate_state(data: dict[str, Any]) -> str | None:
             return "bad wait record"
         jobs = wait.get("jobs")
         ci = wait.get("ci")
-        if not isinstance(jobs, list) or not isinstance(ci, list) or (not jobs and not ci):
+        pause = wait.get("pause_seconds")
+        if pause is not None and (isinstance(pause, bool) or not isinstance(pause, int) or pause <= 0):
+            return "bad wait record"
+        # A cycle may pause without naming any job or PR (its NOTHING-ELSE line is the reason).
+        if not isinstance(jobs, list) or not isinstance(ci, list) or (not jobs and not ci and pause is None):
             return "bad wait record"
         if any(not isinstance(j, str) or not JOB_WAIT_LINE_RE.match(f"JOB-WAIT: {j}") for j in jobs):
             return "bad wait record"

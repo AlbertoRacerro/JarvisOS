@@ -11,7 +11,7 @@ otherwise. Candidates are ordered by another family than `--review-of` first (ne
 surplus (effort follows the task), then the gemini family, then the quota that would expire unused soonest (binding
 window's free fraction per hour to its reset), then most free quota, then table order. One `agy /quota` reading feeds
 the gemini, argon (plus its own weekly bucket) and agy3p (third-party Sonnet/Opus) pools. Nothing qualifying exits 3
-with reason `no_worker`: the coordinator then does the work itself or waits.
+with reason `no_worker`: the coordinator then does the work itself, and never waits for a provider.
 
 Quota is read without a model turn: Codex through `codex app-server` `account/rateLimits/read`, Gemini through
 `agy -p /quota`, Copilot through `gh api copilot_internal/user`, Claude through `agent-relay --json limits --refresh`. This tool only reads quota and prints a decision; it launches nothing, writes nothing and holds no
@@ -2444,7 +2444,8 @@ def render(decision: dict[str, Any]) -> str:
         prefix = f"no_worker ({decision['reason']})" if decision.get("reason") and decision["reason"] != "no_worker" else "no_worker"
         return (f"{prefix}: nothing adequate for tier {decision['required_tier']} "
                 f"(difficulty {decision['difficulty']}, risk {decision['risk']}); skipped: {skipped}\n"
-                "The coordinator does the work itself or waits.")
+                "Do it yourself now, or with a sub-agent of your own family; for a review, one with a fresh context. "
+                "Do not wait for a provider.")
     show_measured = decision.get("kind") is not None or decision.get("measured_cost") is not None or bool(decision.get("record_count"))
     worker_desc = f"{decision['model']}, pool {decision['pool']}"
     if decision["source"] == "snapshot":
