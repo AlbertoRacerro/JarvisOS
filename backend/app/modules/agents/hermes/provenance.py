@@ -46,6 +46,7 @@ _READ_TOOL_NAMES = frozenset({
     "jarvis_economics_read",
     "jarvis_materials_read",
     "jarvis_generic_cfd_read",
+    "jarvis_structural_screening_read",
     "jarvis_records_read",
     "jarvis_bench_read", "jarvis_paper_search", "paper_search", "jarvis_patent_read", "patent_read",
     "jarvis_browser_page_read", "browser_page_read", "jarvis_paper_pdf_read", "paper_pdf_read",
@@ -363,6 +364,10 @@ def derive_source_ref_and_route(
     if norm_name in {"jarvis_generic_cfd_read", "jarvis_generic_cfd_act"}:
         return f"generic_cfd:{call_id}"[:MAX_SOURCE_REF_LEN], "/design/project"
 
+    # Structural screening tool -> /design/project
+    if norm_name == "jarvis_structural_screening_read":
+        return f"structural_screening:{call_id}"[:MAX_SOURCE_REF_LEN], "/design/project"
+
     # Records tools -> /development/roadmap/timeline
     if norm_name in {"jarvis_records_read", "jarvis_records_act"}:
         return f"records:{call_id}"[:MAX_SOURCE_REF_LEN], "/development/roadmap/timeline"
@@ -413,6 +418,7 @@ def extract_tool_numeric_evidence(
         "jarvis_materials_act",
         "jarvis_generic_cfd_read",
         "jarvis_generic_cfd_act",
+        "jarvis_structural_screening_read",
         "jarvis_records_read",
         "jarvis_records_act",
         "jarvis_freecad_params_read",

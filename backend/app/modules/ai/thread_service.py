@@ -1021,6 +1021,11 @@ _GENERIC_CFD_KEYWORDS = frozenset({
     "mesh", "residual", "residuals", "residui", "yplus", "solver", "convection",
     "adiabatic", "adiabatico", "komegasst", "kepsilon", "simulation", "simulazione",
 })
+_STRUCTURAL_SCREENING_KEYWORDS = frozenset({
+    "structural", "screening", "hoop", "lame", "buckling", "collapse", "buoyancy",
+    "bending", "morison", "airy", "fatigue", "strutturale", "flessione", "fatica",
+    "anello", "spinta", "roark",
+})
 
 
 def _has_economics_keywords(question: Any) -> bool:
@@ -1035,6 +1040,13 @@ def _has_generic_cfd_keywords(question: Any) -> bool:
         return False
     words = set(re.findall(r"[a-z]+", question.lower()))
     return bool(words & _GENERIC_CFD_KEYWORDS)
+
+
+def _has_structural_screening_keywords(question: Any) -> bool:
+    if not isinstance(question, str):
+        return False
+    words = set(re.findall(r"[a-z]+", question.lower()))
+    return bool(words & _STRUCTURAL_SCREENING_KEYWORDS)
 
 
 def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_id: str,
@@ -1156,6 +1168,19 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
             f"mcp__jarvis__jarvis_generic_cfd_read grant_id={cfd_read_grant_id}; "
             f"mcp__jarvis__jarvis_generic_cfd_act grant_id={cfd_act_grant_id}."
         )
+    include_structural_screening = (
+        _has_structural_screening_keywords(question)
+        or getattr(brief, "surface", None) in {"bluecad", "mechanics"}
+        or getattr(surface_ref, "route_id", None) in {"design-bluecad", "design-mechanics", "design-project"}
+    )
+    if include_structural_screening:
+        screening_grant_id = str(uuid4())
+        worker.live_grants[screening_grant_id] = CapabilityGrantRef(
+            grant_id=screening_grant_id, capability_id="jarvis.structural_screening_read", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        calc_line = f"{calc_line} mcp__jarvis__jarvis_structural_screening_read grant_id={screening_grant_id}."
     if brief.surface not in {"process", "bluecad", "studio", "versions"}:
         return calc_line
     prefix = brief.surface
@@ -1317,12 +1342,13 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
     records_match = not explicit_retrieval and bool(words & _RECORDS_KEYWORDS)
     economics = _has_economics_keywords(question)
     generic_cfd = _has_generic_cfd_keywords(question)
+    structural_screening = _has_structural_screening_keywords(question)
     local_scope = words & {"local", "saved", "project", "workspace", "our", "my"}
     record_terms = words & {
         "record", "records", "entry", "entries", "document", "documents",
         "literature", "paper", "papers", "study", "studies", "decision", "decisions",
     }
-    retrieval = not economics and not records_match and not generic_cfd and bool(
+    retrieval = not economics and not records_match and not generic_cfd and not structural_screening and bool(
         explicit_retrieval
         or (words & {"project", "workspace"} and words & {"record", "records", "document", "documents"})
         or (local_scope and record_terms)
@@ -1338,6 +1364,8 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
         specialized.extend(["economics_read", "economics_act"])
     if generic_cfd:
         specialized.extend(["generic_cfd_read", "generic_cfd_act"])
+    if structural_screening:
+        specialized.append("structural_screening_read")
     if words & {"patent", "patents", "prior", "claims", "invention"}:
         specialized.append("patent_read")
     if words & {"code", "repo", "repository", "source", "file", "files", "python", "bug"}:
@@ -1884,6 +1912,7 @@ _TOOL_ACTIVITY = {
     "jarvis_economics_act": "Updating economics model…",
     "jarvis_materials_read": "Reading materials library…",
     "jarvis_materials_act": "Updating materials library…",
+    "jarvis_structural_screening_read": "Running closed-form structural screening…",
     "jarvis_records_read": "Reading roadmap, reminders & decisions…",
     "jarvis_records_act": "Writing record…",
     "jarvis_blocker_coverage_act": "Updating blocker coverage…",
