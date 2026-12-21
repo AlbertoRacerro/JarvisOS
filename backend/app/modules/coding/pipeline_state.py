@@ -60,6 +60,7 @@ class StatusRow:
     implementation_pr: int | None
     name: str
     depends_on: str
+    implementation_prs: tuple[int, ...] = ()
 
 
 def _warning(code: str) -> str:
@@ -87,13 +88,15 @@ def _cells(line: str) -> list[str] | None:
     return [cell.strip() for cell in stripped[1:-1].split("|")]
 
 
-def _implementation_pr(cell: str) -> int | None:
+def _implementation_prs(cell: str) -> tuple[int, ...]:
     if cell in {"", "—", "-"}:
-        return None
-    match = _PR_LINK_RE.search(cell)
-    if match is None:
-        return None
-    return int(match.group(1))
+        return ()
+    return tuple(dict.fromkeys(int(match) for match in _PR_LINK_RE.findall(cell)))
+
+
+def _implementation_pr(cell: str) -> int | None:
+    prs = _implementation_prs(cell)
+    return prs[0] if prs else None
 
 
 def _parse_status_row(text: object, spec_id: str) -> tuple[StatusRow | None, str]:
@@ -112,8 +115,9 @@ def _parse_status_row(text: object, spec_id: str) -> tuple[StatusRow | None, str
     status = row[1]
     if status not in _RECOGNIZED_STATUS:
         return None, "status_value_unknown"
-    implementation_pr = _implementation_pr(row[2])
-    if row[2] not in {"", "—", "-"} and implementation_pr is None:
+    implementation_prs = _implementation_prs(row[2])
+    implementation_pr = implementation_prs[0] if implementation_prs else None
+    if row[2] not in {"", "—", "-"} and not implementation_prs:
         return None, "implementation_pr_malformed"
     return (
         StatusRow(
@@ -122,6 +126,7 @@ def _parse_status_row(text: object, spec_id: str) -> tuple[StatusRow | None, str
             implementation_pr=implementation_pr,
             name=row[3],
             depends_on=row[4],
+            implementation_prs=implementation_prs,
         ),
         "status_row_exact",
     )
@@ -279,34 +284,45 @@ def _review_stage(
     *,
     head_sha: str,
     base_sha: str,
+    merged: bool = False,
 ) -> dict[str, object]:
+    if comments is not None and not comments.partial:
+        markers, stale_seen = _structured_markers(comments, head_sha=head_sha, base_sha=base_sha)
+        if markers:
+            for marker in markers:
+                findings = marker["findings"]
+                assert isinstance(findings, list)
+                blocked = marker["verdict"] == "REQUEST_CHANGES" or any(
+                    isinstance(finding, dict) and finding.get("disposition") == "BLOCK"
+                    for finding in findings
+                )
+                if blocked:
+                    return _stage(
+                        "independent_review",
+                        "blocked",
+                        "structured_review_blocks",
+                        {"comment_id": marker.get("comment_id"), "verdict": marker.get("verdict")},
+                    )
+            marker = markers[-1]
+            return _stage(
+                "independent_review",
+                "complete",
+                "structured_review_approved",
+                {"comment_id": marker.get("comment_id"), "verdict": marker.get("verdict")},
+            )
+    else:
+        stale_seen = False
+
+    if merged:
+        return _stage(
+            "independent_review",
+            "not_applicable",
+            "pr_merged_without_legacy_marker",
+        )
     if comments is None:
         return _stage("independent_review", "unknown", "review_marker_evidence_unavailable")
     if comments.partial:
         return _stage("independent_review", "unknown", "review_comment_collection_partial")
-    markers, stale_seen = _structured_markers(comments, head_sha=head_sha, base_sha=base_sha)
-    if markers:
-        for marker in markers:
-            findings = marker["findings"]
-            assert isinstance(findings, list)
-            blocked = marker["verdict"] == "REQUEST_CHANGES" or any(
-                isinstance(finding, dict) and finding.get("disposition") == "BLOCK"
-                for finding in findings
-            )
-            if blocked:
-                return _stage(
-                    "independent_review",
-                    "blocked",
-                    "structured_review_blocks",
-                    {"comment_id": marker.get("comment_id"), "verdict": marker.get("verdict")},
-                )
-        marker = markers[-1]
-        return _stage(
-            "independent_review",
-            "complete",
-            "structured_review_approved",
-            {"comment_id": marker.get("comment_id"), "verdict": marker.get("verdict")},
-        )
     if stale_seen:
         return _stage("independent_review", "stale", "structured_review_identity_stale")
     for run in _check_runs(checks):
@@ -476,7 +492,7 @@ class DevelopmentPipelineStateService:
         elif head_row is None:
             implementation = _stage("implementation", "unknown", head_row_reason)
         elif (
-            head_row.implementation_pr == pr_number
+            pr_number in head_row.implementation_prs
             and head_row.status in {"in_review", "merged"}
         ):
             implementation = _stage(
@@ -503,7 +519,13 @@ class DevelopmentPipelineStateService:
             if head_moved
             else _stage("independent_review", "stale", "pr_base_identity_changed")
             if base_moved
-            else _review_stage(comments, checks, head_sha=head_sha, base_sha=base_sha)
+            else _review_stage(
+                comments,
+                checks,
+                head_sha=head_sha,
+                base_sha=base_sha,
+                merged=(pr.get("merged") is True),
+            )
         )
         merge = _merge_stage(pr)
 
@@ -515,7 +537,7 @@ class DevelopmentPipelineStateService:
             reconciliation = _stage("reconciliation", "stale", "master_identity_changed")
         elif master_row is None:
             reconciliation = _stage("reconciliation", "unknown", master_row_reason)
-        elif master_row.implementation_pr != pr_number:
+        elif pr_number not in master_row.implementation_prs:
             reconciliation = _stage(
                 "reconciliation", "unknown", "canonical_implementation_pr_mismatch"
             )

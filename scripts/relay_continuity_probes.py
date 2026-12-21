@@ -54,6 +54,9 @@ PARKED_TEXT = ("UNRESOLVED (parked): it may have taken effect; never repeat it, 
                "and park only the work that depends on it")
 PERMISSION_RE = re.compile(r"(?i)permission denied|could not read username|authentication failed|gh auth login|"
                            r"not logged in|requires authentication|resource not accessible|HTTP 40[13]\b")
+PR_NOT_FOUND_RE = re.compile(
+    r"(?i)no pull requests found|could not resolve to a pullrequest|\bHTTP\s+404\b"
+)
 PUSH_FLAGS = {"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--no-verify", "--porcelain", "--atomic",
               "--progress", "--no-progress", "-f", "--force", "--force-if-includes"}
 GH_VALUE_OPTS = {  # per subcommand: `gh pr merge -m` is --merge, `gh pr create -m` takes a milestone
@@ -202,6 +205,8 @@ def default_pr_ci_status(repo: Path, pr_number: int, expected_head: str, run: Ru
     code, out = run(["gh", "pr", "view", str(pr_number), "--json", "state,headRefOid,baseRefName,statusCheckRollup"],
                     cwd=repo, timeout=30)
     if code != 0:
+        if code is not None and PR_NOT_FOUND_RE.search(out or ""):
+            return {"not_found": True}
         return {"unreadable": True}
     try:
         data = json.loads(out)
@@ -286,7 +291,11 @@ def default_pr_ci_status(repo: Path, pr_number: int, expected_head: str, run: Ru
 def evaluate_pr_ci(ci_info: dict[str, Any], expected_head: str, elapsed_wait: float) -> tuple[str, str]:
     """Evaluate PR status and required checks against acceptance criteria.
     Returns (status_type, detail) where status_type is 'immediate_wake', 'completed', 'pending', or 'unreadable'."""
-    if not isinstance(ci_info, dict) or ci_info.get("unreadable"):
+    if not isinstance(ci_info, dict):
+        return "unreadable", "remote_unreadable"
+    if ci_info.get("not_found"):
+        return "immediate_wake", "pr_not_found"
+    if ci_info.get("unreadable"):
         return "unreadable", "remote_unreadable"
 
     observed_head = ci_info.get("observed_head")
