@@ -361,8 +361,9 @@ try {
     await settingControl("Interphase closures", "drag_model").selectOption("IshiiZuber");
     await settingControl("Transient numerics & averaging", "end_time_s").fill("0.01");
     await settingControl("Transient numerics & averaging", "averaging_start_s").fill("0.005");
-    await settingControl("Transient numerics & averaging", "write_interval_s").fill("0.01");
-    await settingControl("Transient numerics & averaging", "max_delta_t_s").fill("0.01");
+    await settingControl("Transient numerics & averaging", "write_interval_s").fill("0.001");
+    await settingControl("Transient numerics & averaging", "delta_t_s").fill("0.0005");
+    await settingControl("Transient numerics & averaging", "max_delta_t_s").fill("0.0005");
     await physicsSetup.getByRole("button", { name: "Save physics setup", exact: true }).click();
     await physicsSetup.getByText(/^Saved .* by user\.$/).waitFor({ timeout: 30_000 });
     const saved = await get(`${compPath()}/generic-cfd-setup`);
@@ -385,6 +386,14 @@ try {
     assert(run.status === "finished", `Euler-Euler run failed: ${JSON.stringify(run.reasons ?? run.message)}`);
     assert(run.tool_runs.some((item) => item.tool === "openfoam_setfields"), "setFields was not executed");
     assert(run.tool_runs.some((item) => item.tool === "openfoam_twophaseeulerfoam"), "solver was not executed");
+    assert(run.tool_runs.every((item) => item.returncode === 0), "a tool exited unsuccessfully");
+    assert(Array.isArray(run.observable_errors) && run.observable_errors.length === 0,
+      `observable errors: ${JSON.stringify(run.observable_errors)}`);
+    assert(!(run.reasons?.length), `solver errors: ${JSON.stringify(run.reasons)}`);
+    for (const key of ["dispersion_gas_holdup", "mean_upward_liquid_velocity_m_s", "mean_gas_holdup",
+      "pressure_drop_pa", "gas_mass_flow_in_kg_s", "gas_mass_flow_out_kg_s"]) {
+      assert(Number.isFinite(run.observables?.[key]), `${key} was not measured as a finite value`);
+    }
     assert(Number.isFinite(run.observables?.mean_gas_holdup), "mean gas holdup was not measured");
     assert(Number.isFinite(run.observables?.max_courant_number), "maximum Courant number was not measured");
     assert(run.coverage?.entries?.some((entry) => entry.id === "unmodelled.population_balance_polydispersity"),

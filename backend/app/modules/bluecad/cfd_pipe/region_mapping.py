@@ -63,6 +63,7 @@ class CheckedRegion:
     enclosure: NativeCadSolid
     solid: NativeCadSolid
     faces: dict[str, Any]
+    face_sources: dict[str, NativeCadSolid]
     tolerance_m: float
     clearance_m: float
     fluid_volume_m3: float
@@ -149,6 +150,8 @@ def check_region(mapping: RegionMapping, enclosure: NativeCadSolid, solid: Nativ
     enclosure_faces = face_catalogue(enclosure)
     solid_faces = face_catalogue(solid)
     all_faces = {**enclosure_faces, **solid_faces}
+    face_sources = {**{identity: enclosure for identity in enclosure_faces},
+                    **{identity: solid for identity in solid_faces}}
     patches = (mapping.inlet, mapping.outlet, mapping.enclosure_wall, mapping.solid_wall)
     names = [patch.name for patch in patches]
     if len(set(names)) != len(names):
@@ -191,7 +194,7 @@ def check_region(mapping: RegionMapping, enclosure: NativeCadSolid, solid: Nativ
         raise RegionMappingError("containment_unverified", [enclosure.part_id, solid.part_id], "Solid intersects or is too close to enclosure")
     if not connected:
         raise RegionMappingError("disconnected_fluid", [enclosure.part_id, solid.part_id], "Fluid is not one connected region")
-    return CheckedRegion(mapping, enclosure, solid, all_faces, tolerance, clearance,
+    return CheckedRegion(mapping, enclosure, solid, all_faces, face_sources, tolerance, clearance,
                          float(fluid.volume), getattr(bd, "__version__", "unknown"))
 
 

@@ -1,0 +1,302 @@
+"""Spec 502 Case 1: Deen, Solberg & Hjertager (2001) square bubble column on real OpenFOAM v2412.
+
+Drives the product chain in-process on a fresh temporary data root: native CAD candidate
+(two draft_body boxes: the 0.15 x 0.15 x 0.55 m column and a 30 mm sparger block whose top
+face is the gas inlet) -> Design component -> checked Spec 478 mesh -> Euler-Euler setup ->
+twoPhaseEulerFoam run. It then judges the predeclared Spec 502 acceptance bands and writes
+summary.json. The elevated inlet is exploratory and cannot prove the specified bottom sparger.
+The candidate uses the deterministic GeometrySpec build path; later steps call the typed
+route functions in process.
+
+    PYTHONPATH=backend backend/.venv/bin/python e2e/euler_deen_validation.py <evidence-dir> \
+        --registry <operator registry yaml> [--end-time 40] [--averaging-start 15]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+COLUMN_MM = (150.0, 150.0, 550.0)
+LIQUID_HEIGHT_M = 0.45
+SPARGER_MM = 30.0
+SPARGER_FLOOR_GAP_MM = 15.0
+SUPERFICIAL_GAS_M_S = 0.0049  # column superficial gas velocity, Deen et al. (2001)
+INLET_ALPHA = 0.5
+HOLDUP_BAND = (0.012, 0.035)
+MIN_UPWARD_LIQUID_M_S = 0.05
+MAX_LIQUID_DRIFT = 0.03
+
+
+def geometry_spec() -> dict:
+    sx, sy, sz = COLUMN_MM
+    centre = SPARGER_FLOOR_GAP_MM + SPARGER_MM / 2.0
+    return {
+        "spec_version": "bluecad_geometry_spec_v0_1",
+        "name": "deen_2001_square_bubble_column",
+        "parts": [
+            {"part_id": "column", "kind": "draft_body", "label": "column",
+             "params": {"shape": "box", "size_x": sx, "size_y": sy, "size_z": sz},
+             "frame": {"origin": [0.0, 0.0, sz / 2.0], "direction": [1.0, 0.0, 0.0]}},
+            {"part_id": "sparger", "kind": "draft_body", "label": "sparger",
+             "params": {"shape": "box", "size_x": SPARGER_MM, "size_y": SPARGER_MM, "size_z": SPARGER_MM},
+             "frame": {"origin": [0.0, 0.0, centre], "direction": [1.0, 0.0, 0.0]}},
+        ],
+        "connections": [],
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("evidence")
+    parser.add_argument("--registry", required=True)
+    parser.add_argument("--end-time", type=float, default=40.0)
+    parser.add_argument("--averaging-start", type=float, default=15.0)
+    parser.add_argument("--blocks", default="15 15 55")
+    parser.add_argument("--timeout-s", type=float, default=4 * 3600)
+    args = parser.parse_args()
+    if not 0 <= args.averaging_start < args.end_time:
+        parser.error("averaging-start must be nonnegative and below end-time")
+
+    evidence = Path(args.evidence).resolve()
+    evidence.mkdir(parents=True, exist_ok=True)
+    registry = evidence / "operator_registry.yaml"
+    shutil.copyfile(args.registry, registry)
+    data_root = Path(tempfile.mkdtemp(prefix="jarvisos-502-deen-"))
+    (data_root / "host").mkdir(mode=0o700)
+    os.environ.update({
+        "JARVISOS_DATA_ROOT": str(data_root), "JARVISOS_BLUECAD_TOOL_REGISTRY": str(registry),
+        "XDG_STATE_HOME": str(data_root / "host"), "LOCALAPPDATA": str(data_root / "host"),
+        "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+    })
+    root = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(root / "backend"))
+
+    from app.core.database import initialize_database, open_sqlite_connection
+    from app.modules.bluecad.candidate_build import build_geometry_candidate
+    from app.modules.bluecad.cfd_pipe.euler_euler_execution import parse_euler_log
+    from app.modules.bluecad.ledger import get_candidate
+    from app.modules.workspaces.design_components import (
+        ComponentCreate,
+        GeometryAttachment,
+        attach_component_geometry,
+        create_design_component,
+        list_design_components,
+    )
+    from app.modules.workspaces.design_generic_cfd import (
+        GenericCfdSetupSet,
+        get_component_generic_cfd_run,
+        set_component_generic_cfd_setup,
+        start_component_generic_cfd_run,
+    )
+    from app.modules.workspaces.design_mesh import (
+        MeshSetupSet,
+        component_mesh_faces,
+        get_component_mesh_run,
+        set_component_mesh_setup,
+        start_component_mesh_run,
+    )
+    from app.modules.workspaces.design_versions import list_design_versions
+    from app.modules.workspaces.models import WorkspaceCreate
+    from app.modules.workspaces.routes import create_workspace_endpoint
+
+    initialize_database()
+    summary: dict = {
+        "spec": "502", "case": "Deen, Solberg & Hjertager (2001) square bubble column",
+        "head": subprocess.run(["git", "rev-parse", "HEAD"], check=False, cwd=root, capture_output=True, text=True).stdout.strip(),
+        "worktree_dirty": bool(subprocess.run(["git", "status", "--porcelain"], check=False, cwd=root,
+                                              capture_output=True, text=True).stdout.strip()),
+        "data_root": "fresh temporary JARVISOS_DATA_ROOT", "geometry": geometry_spec(),
+        "classification": "exploratory_elevated_inlet; not Case 1 bottom-sparger proof",
+        "modelling_notes": [
+            ("Sparger modelled as the top face (30 x 30 mm) of a block whose top sits 45 mm above the floor; "
+             "Deen's sparger is at the floor, so the aerated liquid height above the inlet is 0.405 m, not 0.45 m."),
+            ("Nominal inlet gas flux is based on the published column superficial velocity and column area; "
+             "the actual inlet gas mass flow is measured from the run."),
+        ],
+        "steps": [],
+    }
+
+    def record(name: str, **data) -> None:
+        summary["steps"].append({"name": name, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **data})
+        (evidence / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True))
+
+    try:
+        ws = create_workspace_endpoint(WorkspaceCreate(name="Spec 502 Deen", slug=f"deen-{uuid.uuid4().hex[:8]}")).model_dump()
+        versions = list_design_versions(ws["id"]).model_dump()
+        version_id = versions["active_version_id"]
+        with open_sqlite_connection() as connection:
+            data_ws = connection.execute("SELECT data_workspace_id FROM design_project_versions WHERE id = ?",
+                                         (version_id,)).fetchone()[0]
+        component = create_design_component(ws["id"], version_id, ComponentCreate(
+            name="Deen column", parent_id=None, expected_active_version_id=version_id)).model_dump()
+
+        candidate_id, attempt_id = str(uuid.uuid4()), str(uuid.uuid4())
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open_sqlite_connection() as connection:
+            connection.execute(
+                "INSERT INTO bluecad_candidates (id, workspace_id, brief_text, brief_digest, status, parked_reason, "
+                "spec_artifact_id, glb_artifact_id, report_artifact_id, promoted_decision_id, origin, "
+                "parent_candidate_id, loop_config_json, created_at, updated_at, notes) VALUES "
+                "(?, ?, 'Deen 2001 validation column', 'deen', 'generating', NULL, NULL, NULL, NULL, NULL, "
+                "'template', NULL, '{}', ?, ?, 'spec 502 validation driver')", (candidate_id, data_ws, now, now))
+            connection.execute(
+                "INSERT INTO bluecad_attempts (id, candidate_id, attempt_no, route_class, proposal_ai_job_id, "
+                "proposal_outcome, build_outcome, validation_verdict, spec_artifact_id, report_artifact_id, "
+                "manifest_artifact_id, started_at, finished_at, error_detail_json) VALUES "
+                "(?, ?, 1, 'deterministic:validation', NULL, 'not_applicable', NULL, NULL, NULL, NULL, NULL, ?, NULL, '{}')",
+                (attempt_id, candidate_id, now))
+            connection.commit()
+        built = build_geometry_candidate(data_ws, candidate_id, attempt_id, geometry_spec(),
+                                 producer_notes="spec 502 Deen validation", failure_reason="template_build_failed",
+                                 timeout_s=300)
+        candidate = get_candidate(data_ws, candidate_id)
+        if not built or candidate is None or candidate.status != "valid":
+            raise RuntimeError(f"candidate not valid: {candidate}")
+        component = attach_component_geometry(ws["id"], version_id, component["id"], GeometryAttachment(
+            candidate_id=candidate_id, expected_revision=component["revision"],
+            expected_active_version_id=version_id)).model_dump()
+        record("cad_candidate", candidate_id=candidate_id)
+
+        faces = component_mesh_faces(ws["id"], version_id, component["id"])
+        by_part = {solid["part_id"]: solid["faces"] for solid in faces["solids"]}
+        column_top = max(by_part["column"], key=lambda f: f["center"][2])
+        sparger_top = max(by_part["sparger"], key=lambda f: f["center"][2])
+        mapping = {
+            "candidate_digest": faces["candidate_digest"], "enclosure_id": "column", "solid_id": "sparger",
+            "inlet": {"name": "inlet", "faces": [sparger_top["id"]]},
+            "outlet": {"name": "outlet", "faces": [column_top["id"]]},
+            "enclosure_wall": {"name": "walls", "faces": sorted(f["id"] for f in by_part["column"] if f is not column_top)},
+            "solid_wall": {"name": "sparger_wall", "faces": sorted(f["id"] for f in by_part["sparger"] if f is not sparger_top)},
+        }
+        blocks = [int(v) for v in args.blocks.split()]
+        setup = set_component_mesh_setup(ws["id"], version_id, component["id"], MeshSetupSet.model_validate({
+            "mapping": mapping, "settings": {"values": {"blocks": blocks}, "sources": {"blocks": "user"}},
+            "expected_revision": component["revision"], "expected_active_version_id": version_id}))
+        record("mesh_setup", mapping=mapping, setup_digest=setup.get("setup_digest"))
+        component = next(item.model_dump() for item in list_design_components(ws["id"], version_id)
+                         if item.id == component["id"])
+        mesh_run = start_component_mesh_run(ws["id"], version_id, component["id"])
+        mesh_id = mesh_run["run_id"]
+        deadline = time.time() + 1800
+        while True:
+            mesh = get_component_mesh_run(ws["id"], version_id, component["id"], mesh_id)
+            if mesh["state"] not in ("queued", "running"):
+                break
+            if time.time() > deadline:
+                raise RuntimeError("mesh run timed out")
+            time.sleep(5)
+        record("mesh_run", run_id=mesh_id, state=mesh["state"], mesh=mesh.get("mesh"), message=mesh.get("message"))
+        if mesh["state"] != "finished" or (mesh.get("mesh") or {}).get("status") != "meshed":
+            raise RuntimeError(f"mesh not finished/meshed: {mesh.get('state')} {mesh.get('message')}")
+
+        area = COLUMN_MM[0] * COLUMN_MM[1] / 1e6
+        inlet_area = SPARGER_MM * SPARGER_MM / 1e6
+        u_gas = SUPERFICIAL_GAS_M_S * area / (INLET_ALPHA * inlet_area)
+        window = args.end_time - args.averaging_start
+        write_interval = window / 11.0 if window < 5.0 else min(5.0, args.end_time)
+        max_delta_t = min(0.02, args.end_time, write_interval / 2.0)
+        values = {
+            "solver_mode": "twoPhaseEulerFoam", "gravity_m_s2": [0.0, 0.0, -9.81],
+            "bubble_diameter_m": 0.004, "drag_model": "SchillerNaumann", "virtual_mass_coeff": 0.5,
+            "two_phase_turbulence": "mixtureKEpsilon", "operating_temp_k": 293.15,
+            "inlet_alpha_gas": INLET_ALPHA, "inlet_gas_velocity_m_s": round(u_gas, 6),
+            "inlet_liquid_velocity_m_s": 0.0,
+            "initial_liquid_fill_fraction": round(LIQUID_HEIGHT_M / (COLUMN_MM[2] / 1000.0), 6),
+            "end_time_s": args.end_time, "averaging_start_s": args.averaging_start,
+            "write_interval_s": write_interval,
+            "max_delta_t_s": max_delta_t, "delta_t_s": min(0.001, max_delta_t),
+            "wall_seconds": int(args.timeout_s),
+        }
+        cfd = set_component_generic_cfd_setup(ws["id"], version_id, component["id"], GenericCfdSetupSet.model_validate({
+            "mesh_run_id": mesh_id, "settings": {"values": values, "sources": {k: "user" for k in values}},
+            "expected_revision": component["revision"], "expected_active_version_id": version_id}))
+        record("euler_setup", values=values, settings=cfd.get("settings"))
+        run = start_component_generic_cfd_run(ws["id"], version_id, component["id"])
+        run_id = run["run_id"]
+        deadline = time.time() + args.timeout_s + 600
+        while True:
+            detail = get_component_generic_cfd_run(ws["id"], version_id, component["id"], run_id)
+            if detail["state"] not in ("queued", "running"):
+                break
+            if time.time() > deadline:
+                raise RuntimeError("Euler-Euler run timed out")
+            time.sleep(15)
+        (evidence / "run_detail.json").write_text(json.dumps(detail, indent=2, sort_keys=True))
+        logs = list(data_root.rglob("twoPhaseEulerFoam.log"))
+        solver_log = logs[0].read_text(errors="replace") if len(logs) == 1 else ""
+        if solver_log:
+            (evidence / "twoPhaseEulerFoam.log").write_text(solver_log)
+        log_time, _, alpha_min, log_alpha_max, _, log_complete = parse_euler_log(solver_log)
+        obs = detail.get("observables") or {}
+        record("euler_run", run_id=run_id, state=detail["state"], message=detail.get("message"))
+
+        holdup = obs.get("dispersion_gas_holdup")
+        upward = obs.get("mean_upward_liquid_velocity_m_s")
+        drift = obs.get("liquid_volume_drift_rel")
+        alpha_max = obs.get("max_gas_holdup")
+        errors = detail.get("observable_errors") or []
+        reasons = detail.get("reasons") or []
+        tool_runs = detail.get("tool_runs") or []
+        final_time = obs.get("final_time_s")
+        started_at, finished_at = detail.get("started_at"), detail.get("finished_at")
+        wall_time_s = (datetime.fromisoformat(finished_at)
+                       - datetime.fromisoformat(started_at)).total_seconds() \
+            if started_at and finished_at else None
+        checks = {
+            "completed": detail["state"] == "finished" and final_time is not None
+                         and final_time >= args.end_time - 1e-8 and log_complete
+                         and log_time is not None and log_time >= args.end_time - 1e-8,
+            "no_divergence": not errors and not reasons and bool(tool_runs)
+                             and all(item.get("returncode") == 0 for item in tool_runs),
+            "finite_observables": all(
+                isinstance(obs.get(key), (int, float)) and math.isfinite(obs[key])
+                for key in ("dispersion_gas_holdup", "mean_upward_liquid_velocity_m_s", "mean_gas_holdup",
+                            "pressure_drop_pa", "gas_mass_flow_in_kg_s", "gas_mass_flow_out_kg_s")
+            ),
+            "alpha_bounds": alpha_min is not None and alpha_min >= 0
+                            and log_alpha_max is not None and log_alpha_max <= 1.001
+                            and alpha_max is not None and 0 <= alpha_max <= 1.001
+                            and not any("alpha" in str(error).lower() for error in errors),
+            "holdup_in_band": holdup is not None and HOLDUP_BAND[0] <= holdup <= HOLDUP_BAND[1],
+            "upward_liquid_velocity": upward is not None and upward > MIN_UPWARD_LIQUID_M_S,
+            "liquid_volume_drift": drift is not None and abs(drift) <= MAX_LIQUID_DRIFT,
+        }
+        summary["observables"] = obs
+        summary["run_evidence"] = {"mesh_cells": (mesh.get("mesh") or {}).get("cells"),
+                                   "wall_time_s": wall_time_s, "tool_runs": tool_runs,
+                                   "solver_log_found": len(logs) == 1,
+                                   "observable_errors": errors, "reasons": reasons,
+                                   "settings": detail.get("settings"),
+                                   "started_at": detail.get("started_at"), "finished_at": detail.get("finished_at")}
+        summary["acceptance"] = {"bands": {"holdup": HOLDUP_BAND, "min_upward_liquid_m_s": MIN_UPWARD_LIQUID_M_S,
+                                           "max_liquid_drift": MAX_LIQUID_DRIFT,
+                                           "alpha_min": 0, "alpha_max": 1.001},
+                                 "values": {"holdup": holdup, "upward_liquid_m_s": upward,
+                                            "liquid_drift": drift, "alpha_min": alpha_min, "alpha_max": alpha_max,
+                                            "final_time_s": final_time},
+                                 "checks": checks, "bands_met": all(checks.values()),
+                                 "case_1_proven": False}
+        record("acceptance", bands_met=all(checks.values()), case_1_proven=False)
+        return 0 if all(checks.values()) else 1
+    except Exception as exc:
+        summary["error"] = f"{type(exc).__name__}: {exc}"
+        record("error")
+        raise
+    finally:
+        summary["data_root_kept"] = str(data_root)
+        (evidence / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

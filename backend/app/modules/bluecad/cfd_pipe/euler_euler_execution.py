@@ -256,8 +256,8 @@ def _refuse_submerged_outlet(v: Mapping[str, Any], mesh: Mapping[str, Any], outl
     points = np.asarray(mesh["points"], dtype=float)
     axis, projections, threshold = _liquid_level(v, points)
     start, count = mesh["patches"][outlet]
-    centres, _areas = face_geometry(points, mesh["faces"][start:start + count])
-    if (centres @ axis).min() < threshold - 1e-9 * float(np.ptp(projections)):
+    vertices = {index for face in mesh["faces"][start:start + count] for index in face}
+    if not vertices or min(projections[list(vertices)]) < threshold - 1e-9 * float(np.ptp(projections)):
         raise ValueError(
             "outlet patch lies partly below the initial liquid level along gravity; the outlet must be the "
             "degassing patch in the gas headspace: point gravity_m_s2 along the column axis toward the inlet, "
@@ -303,16 +303,6 @@ _RESIDUAL = re.compile(r"Solving for ([\w.]+), Initial residual = ([^,\s]+), Fin
 # MULES leaves round-off around the [0, 1] bounds (about 1e-20 in v2412 runs).
 ALPHA_MIN, ALPHA_MAX = -0.001, 1.001
 _TEARDOWN_SIGNALS = {-6: "SIGABRT", -11: "SIGSEGV"}
-
-
-def _teardown_crash(result: Any) -> str | None:
-    """Signal name when the solver crashed only after printing End on stdout, else None."""
-    if result.limit is not None or result.code is not None or result.survivors:
-        return None
-    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-    if not lines or lines[-1] != "End":
-        return None
-    return _TEARDOWN_SIGNALS.get(result.returncode)
 
 
 def parse_euler_log(text: str, on_progress: Callable[[dict[str, Any]], None] | None = None,
@@ -368,7 +358,7 @@ def parse_euler_log(text: str, on_progress: Callable[[dict[str, Any]], None] | N
 
 
 def _function_samples(case_dir: Path, function: str, filename: str, start: float,
-                      end: float) -> list[float]:
+                      end: float) -> list[tuple[float, float]]:
     base = case_dir / "postProcessing" / function
     values: dict[float, float] = {}
     if base.is_dir():
@@ -386,9 +376,26 @@ def _function_samples(case_dir: Path, function: str, filename: str, start: float
                     t, value = float(parts[0]), float(parts[1])
                 except ValueError:
                     continue
-                if start <= t <= end + 1e-8 and math.isfinite(value):
+                if start <= t <= end and math.isfinite(value):
                     values[t] = value
-    return [values[t] for t in sorted(values)]
+    return sorted(values.items())
+
+
+def _window_mean(samples: list[tuple[float, float]], start: float, end: float,
+                 interval: float) -> float | None:
+    """Integrate observed values over the declared window, refusing sparse output."""
+    if len(samples) < 2 or end <= start:
+        return None
+    times = [t for t, _ in samples]
+    tolerance = max(1e-8, end * 1e-8)
+    if (times[0] - start > interval + tolerance or end - times[-1] > interval + tolerance
+            or times[-1] - times[0] < 0.8 * (end - start) - tolerance
+            or any(b - a > interval + tolerance for a, b in zip(times, times[1:], strict=False))):
+        return None
+    # Endpoint values extend only across the bounded edge gaps checked above.
+    points = [(start, samples[0][1]), *samples, (end, samples[-1][1])]
+    return sum((b_t - a_t) * (a_v + b_v) / 2
+               for (a_t, a_v), (b_t, b_v) in zip(points, points[1:], strict=False)) / (end - start)
 
 
 def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmission,
@@ -417,25 +424,29 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
     if final_time is None:
         errors.append("solver log has no final simulated time")
         return None, obs, tuple(errors)
-    start = v["averaging_start_s"]
-    def samples(func: str, filename: str) -> list[float]:
-        return _function_samples(case_dir, func, filename, start, final_time)
-    holdup = samples("gasHoldup", "volFieldValue.dat")
-    if holdup:
-        obs["mean_gas_holdup"] = float(np.mean(holdup))
-        if not all(ALPHA_MIN <= value <= ALPHA_MAX for value in holdup):
+    start, end = float(v["averaging_start_s"]), float(v["end_time_s"])
+    interval = float(v["write_interval_s"]) + float(v["max_delta_t_s"])
+    def samples(func: str, filename: str) -> tuple[list[tuple[float, float]], float | None]:
+        measured = _function_samples(case_dir, func, filename, start, end)
+        return measured, _window_mean(measured, start, end, interval)
+    holdup, holdup_mean = samples("gasHoldup", "volFieldValue.dat")
+    if holdup_mean is not None:
+        obs["mean_gas_holdup"] = holdup_mean
+        if not all(ALPHA_MIN <= value <= ALPHA_MAX for _, value in holdup):
             errors.append("time-averaged gasHoldup samples exceeded physical bounds")
     else:
-        errors.append("time-averaged gasHoldup postProcessing samples are missing")
-    liquid_speed = samples("liquidSpeedAverage", "volFieldValue.dat")
-    if liquid_speed:
-        obs["mean_liquid_velocity_m_s"] = float(np.mean(liquid_speed))
-    inlet_p = samples("inletp_rgh", "surfaceFieldValue.dat")
-    outlet_p = samples("outletp_rgh", "surfaceFieldValue.dat")
-    if inlet_p and outlet_p:
-        obs["pressure_drop_pa"] = float(np.mean(inlet_p) - np.mean(outlet_p))
+        errors.append("time-averaged gasHoldup postProcessing samples are missing or have insufficient coverage")
+    _liquid_speed, liquid_speed_mean = samples("liquidSpeedAverage", "volFieldValue.dat")
+    if liquid_speed_mean is not None:
+        obs["mean_liquid_velocity_m_s"] = liquid_speed_mean
     else:
-        errors.append("time-averaged inlet/outlet p_rgh samples are missing")
+        errors.append("time-averaged liquid speed samples are missing or have insufficient coverage")
+    _inlet_p, inlet_p_mean = samples("inletp_rgh", "surfaceFieldValue.dat")
+    _outlet_p, outlet_p_mean = samples("outletp_rgh", "surfaceFieldValue.dat")
+    if inlet_p_mean is not None and outlet_p_mean is not None:
+        obs["pressure_drop_pa"] = inlet_p_mean - outlet_p_mean
+    else:
+        errors.append("time-averaged inlet/outlet p_rgh samples are missing or have insufficient coverage")
     # Field values at the reconstructed final time are measured using checked cell volumes.
     time_dirs = sorted((p for p in case_dir.iterdir() if p.is_dir() and _numeric_dir(p) is not None),
                        key=lambda p: _numeric_dir(p) or 0)
@@ -464,8 +475,6 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
         obs["max_gas_holdup"] = float(max(max_alpha or 0, np.max(alpha)))
         speeds = np.linalg.norm(water, axis=1)
         liquid_weight = volumes * (1 - alpha)
-        if liquid_weight.sum() > 0 and obs["mean_liquid_velocity_m_s"] is None:
-            obs["mean_liquid_velocity_m_s"] = float(np.average(speeds, weights=liquid_weight))
         obs["max_liquid_velocity_m_s"] = float(np.max(speeds))
         # Published holdup and circulation are measured in the aerated liquid, not the gas headspace:
         # cells whose time-mean gas fraction is below one half, from the fieldAverage means.
@@ -488,17 +497,27 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
             obs["liquid_volume_drift_rel"] = float((liquid_weight.sum() - initial_liquid) / initial_liquid)
     except (OSError, ValueError, KeyError) as exc:
         errors.append(f"volume-field observables unavailable: {exc}")
-    inlet_mass = samples("inletalphaRhoPhi_air", "surfaceFieldValue.dat")
-    outlet_mass = samples("outletalphaRhoPhi_air", "surfaceFieldValue.dat")
-    if inlet_mass and outlet_mass:
-        incoming, outgoing = -float(np.mean(inlet_mass)), float(np.mean(outlet_mass))
+    _inlet_mass, inlet_mass_mean = samples("inletalphaRhoPhi_air", "surfaceFieldValue.dat")
+    _outlet_mass, outlet_mass_mean = samples("outletalphaRhoPhi_air", "surfaceFieldValue.dat")
+    if inlet_mass_mean is not None and outlet_mass_mean is not None:
+        incoming, outgoing = -inlet_mass_mean, outlet_mass_mean
         obs["gas_mass_flow_in_kg_s"] = incoming
         obs["gas_mass_flow_out_kg_s"] = outgoing
         if incoming > 0:
             obs["gas_mass_imbalance_rel"] = (incoming - outgoing) / incoming
+        else:
+            errors.append("inlet alphaRhoPhi.air mass flux does not establish a positive inflow")
         obs["gas_mass_flow_basis"] = "time-averaged alphaRhoPhi.air on inlet and outlet patches"
     else:
-        errors.append("inlet/outlet alphaRhoPhi.air mass-flux samples are missing")
+        errors.append("inlet/outlet alphaRhoPhi.air mass-flux samples are missing or have insufficient coverage")
+    required = ("mean_gas_holdup", "max_gas_holdup", "mean_liquid_velocity_m_s",
+                "max_liquid_velocity_m_s", "gas_mass_flow_in_kg_s", "gas_mass_flow_out_kg_s",
+                "gas_mass_imbalance_rel", "liquid_volume_drift_rel", "pressure_drop_pa",
+                "final_time_s", "max_courant_number")
+    for key in required:
+        value = obs[key]
+        if value is None or not math.isfinite(value):
+            errors.append(f"required measurement {key} is missing or non-finite")
     return str(final_time), obs, tuple(errors)
 
 
@@ -684,14 +703,11 @@ def execute_euler_euler(
         args = mpi_args if processors > 1 else ["-case", str(case_dir)]
         res, log_text = run_step(tool, args, "twoPhaseEulerFoam.log")
         final_time, max_co, alpha_min, alpha_max, rows, complete = parse_euler_log(log_text)
-        teardown = _teardown_crash(res) if tool == "openfoam_twophaseeulerfoam" else None
-        if teardown is not None and not (cancel is not None and cancel.is_set()):
-            tool_runs[-1]["teardown_signal"] = teardown
-        elif reason := failure(res, tool):
+        if res.returncode in _TEARDOWN_SIGNALS:
+            tool_runs[-1]["teardown_signal"] = _TEARDOWN_SIGNALS[res.returncode]
+        if reason := failure(res, tool):
             return refused(reason, **{**common, "tool_runs": tuple(tool_runs), "limit": res.limit,
-                                      "iterations": rows})
-        else:
-            teardown = None
+                                      "iterations": rows, "observable_errors": (reason,)})
         if not complete or final_time is None or final_time < float(v["end_time_s"]) - max(1e-8, float(v["delta_t_s"])):
             return refused("solver did not report completed end_time_s", **{**common, "tool_runs": tuple(tool_runs),
                            "iterations": rows})
@@ -709,10 +725,7 @@ def execute_euler_euler(
     final_label, obs, errors = parse_euler_observables(case_dir, admission, patches, mesh, face_areas, log_text)
     if max_co is not None:
         obs["max_courant_number"] = max_co
-    if teardown is not None:
-        errors = (*errors, f"twoPhaseEulerFoam crashed during process teardown after End ({teardown}); "
-                  "results were written before the crash")
-    if any("exceed" in error for error in errors):
+    if errors:
         return refused(*errors, **{**common, "tool_runs": tuple(tool_runs), "iterations": rows,
                                    "observables": obs, "observable_errors": errors})
     return GenericFlowExecution(status="finished", **identity, patches=patches,

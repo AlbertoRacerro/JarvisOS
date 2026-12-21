@@ -15,6 +15,7 @@ from app.modules.agents.hermes.generic_cfd_tool import (
 )
 from app.modules.bluecad.cfd_pipe import euler_euler_execution
 from app.modules.bluecad.cfd_pipe.euler_euler_execution import (
+    _window_mean,
     euler_euler_dictionaries,
     mesh_geometry,
     parse_euler_log,
@@ -114,6 +115,13 @@ def test_outlet_below_initial_liquid_level_is_refused(tmp_path: Path) -> None:
         _admit(gravity_m_s2=[-9.81, 0, 0]), CUSTOM_PATCHES, mesh, areas)
     assert "system/setFieldsDict" not in euler_euler_dictionaries(
         _admit(gravity_m_s2=[0, 0, -9.81], initial_liquid_fill_fraction=1.0), CUSTOM_PATCHES, mesh, areas)
+    # One low corner is submerged even though its face centre stays above the level.
+    start, _count = mesh["patches"][CUSTOM_PATCHES["outlet"]]
+    mesh["points"][mesh["faces"][start][0]][0] = 0.1
+    centres, _areas = face_geometry(mesh["points"], mesh["faces"][start:start + 1])
+    assert centres[0][0] > 0.5
+    with pytest.raises(ValueError, match="partly below"):
+        euler_euler_dictionaries(_admit(gravity_m_s2=[-9.81, 0, 0]), CUSTOM_PATCHES, mesh, areas)
 
 
 def test_transient_log_fractional_time_and_bounds() -> None:
@@ -146,12 +154,12 @@ def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
     (case / "10/U.water").write_text("internalField uniform (0 0 0.3);\n")
     (case / "10/alpha.airMean").write_text("internalField uniform 0.04;\n")
     (case / "10/U.waterMean").write_text("internalField uniform (0.1 0 0.2);\n")
-    for name, value in (("gasHoldup", .15), ("inletp_rgh", 110), ("outletp_rgh", 100),
+    for name, value in (("gasHoldup", .15), ("liquidSpeedAverage", .3), ("inletp_rgh", 110), ("outletp_rgh", 100),
                         ("inletalphaRhoPhi_air", -.003), ("outletalphaRhoPhi_air", .002)):
         directory = case / "postProcessing" / name / "0"
         directory.mkdir(parents=True)
-        filename = "volFieldValue.dat" if name == "gasHoldup" else "surfaceFieldValue.dat"
-        (directory / filename).write_text(f"# Time value\n10 {value}\n")
+        filename = "volFieldValue.dat" if name in {"gasHoldup", "liquidSpeedAverage"} else "surfaceFieldValue.dat"
+        (directory / filename).write_text("# Time value\n" + "".join(f"{t} {value}\n" for t in range(5, 11)))
     log = ("Time = 10\nCourant Number mean: 0.1 max: 0.4\n"
            "Phase-1 volume fraction = 0.1 Min(alpha.air) = 0 Max(alpha.air) = 0.6\nEnd\n")
     final, obs, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, log)
@@ -165,6 +173,18 @@ def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
     # Default gravity is -z: only the z component of the mean liquid velocity (0.1, 0, 0.2) is upward.
     assert obs["dispersion_gas_holdup"] == pytest.approx(.04)
     assert obs["mean_upward_liquid_velocity_m_s"] == pytest.approx(.2)
+    (case / "postProcessing/liquidSpeedAverage/0/volFieldValue.dat").unlink()
+    _final, missing, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, log)
+    assert missing["mean_liquid_velocity_m_s"] is None
+    assert any("liquid speed samples are missing" in error for error in errors)
+
+
+def test_adaptive_samples_are_time_weighted_and_require_window_coverage() -> None:
+    adaptive = [(5, 0), (6, 0), (6.5, 0), (7.5, 0), (8.5, 0), (9.5, 0), (10, 1)]
+    assert _window_mean(adaptive, 5, 10, 1.05) == pytest.approx(.05)
+    assert _window_mean([(5, 0), (6, 0), (10, 1)], 5, 10, 1.05) is None
+    assert _window_mean([(9, 1), (10, 1)], 5, 10, 1.05) is None
+    assert _window_mean([(5, 1)], 5, 10, 1.05) is None
 
 
 def test_fake_tool_execution_and_stale_mesh_refusal(monkeypatch, tmp_path: Path) -> None:
@@ -190,7 +210,7 @@ def test_fake_tool_execution_and_stale_mesh_refusal(monkeypatch, tmp_path: Path)
         mesh_setup=mesh_setup, mesh_case_dir=mesh_dir, case_dir=tmp_path / "euler",
         current_candidate_digest=CANDIDATE_DIGEST, current_mesh_setup_digest=MESH_SETUP_DIGEST,
         on_progress=progress.append, on_residual=lambda row: residuals.append(row.iteration))
-    assert res.status == "finished"
+    assert res.status == "refused"
     assert calls == ["openfoam_setfields", "openfoam_twophaseeulerfoam"]
     assert res.observables["max_courant_number"] == .4
     assert [row["time_s"] for row in progress] == [5, 10]
@@ -222,13 +242,13 @@ def _run_with_solver_exit(monkeypatch, tmp_path: Path, returncode: int, stdout_t
         current_candidate_digest=CANDIDATE_DIGEST, current_mesh_setup_digest=MESH_SETUP_DIGEST)
 
 
-def test_teardown_crash_after_end_is_accepted_and_recorded(monkeypatch, tmp_path: Path) -> None:
+def test_teardown_crash_after_end_is_refused_and_recorded(monkeypatch, tmp_path: Path) -> None:
     res = _run_with_solver_exit(monkeypatch, tmp_path, -6, "End\n\n")
-    assert res.status == "finished"
+    assert res.status == "refused" and "exit_-6" in res.reasons[0]
     solver = next(run for run in res.tool_runs if run["tool"] == "openfoam_twophaseeulerfoam")
     assert solver["returncode"] == -6 and solver["teardown_signal"] == "SIGABRT"
-    assert ("twoPhaseEulerFoam crashed during process teardown after End (SIGABRT); "
-            "results were written before the crash") in res.observable_errors
+    assert res.observable_errors == res.reasons
+    assert solver["log"] == "twoPhaseEulerFoam.log"
 
 
 def test_nonzero_exit_without_end_or_with_other_code_is_refused(monkeypatch, tmp_path: Path) -> None:
@@ -236,6 +256,8 @@ def test_nonzero_exit_without_end_or_with_other_code_is_refused(monkeypatch, tmp
     assert no_end.status == "refused" and "exit_-6" in no_end.reasons[0]
     other = _run_with_solver_exit(monkeypatch, tmp_path / "b", 1, "End\n")
     assert other.status == "refused" and "exit_1" in other.reasons[0]
+    segv = _run_with_solver_exit(monkeypatch, tmp_path / "c", -11, "End\n")
+    assert segv.status == "refused" and segv.tool_runs[-1]["teardown_signal"] == "SIGSEGV"
 
 
 def test_hermes_forwards_euler_values_with_chat_source_and_undo(monkeypatch) -> None:
