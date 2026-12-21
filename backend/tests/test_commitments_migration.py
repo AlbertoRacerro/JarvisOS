@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -69,6 +69,52 @@ def test_beta_guard():
 SYNTH_AI_TEST_PY = """def test_ui_ai_reachable():
     assert True
 """
+
+HISTORY_ROUTE = "/workspaces/{workspace_id}/process/drafts/cfd-runs"
+HISTORY_TOOL = "jarvis_generic_cfd_read"
+HISTORY_ROUTE_PATH = "backend/app/modules/process_stack/draft_routes.py"
+HISTORY_TOOL_PATH = "backend/app/modules/agents/hermes/supervisor.py"
+HISTORY_ROUTE_SOURCE = """from fastapi import APIRouter
+router = APIRouter(prefix='/workspaces/{workspace_id}/process/drafts')
+@router.get('/cfd-runs')
+def cfd_runs(workspace_id: str):
+    return case_runs.list_workspace_pipe_runs(workspace_id)
+"""
+HISTORY_TOOL_SOURCE = """_TOOL_CAPABILITIES = {
+    'jarvis_generic_cfd_read': 'jarvis.generic_cfd_read',
+    'jarvis_other_read': 'jarvis.other_read',
+}
+def dispatch_tool(call, scope):
+    if call.capability_id == 'jarvis.generic_cfd_read':
+        from app.modules.agents.hermes.generic_cfd_tool import dispatch_generic_cfd_read_tool
+        result, error = dispatch_generic_cfd_read_tool(call, scope.workspace_id, error)
+    elif call.capability_id == 'jarvis.other_read':
+        from app.modules.agents.hermes.other_tool import dispatch_other_tool
+        result, error = dispatch_other_tool(call, scope.workspace_id, error)
+"""
+
+
+def test_historical_wiring_requires_matching_route_and_tool_dispatch(mig_env) -> None:
+    repo = mig_env["repo"]
+    paths = [HISTORY_ROUTE_PATH, HISTORY_TOOL_PATH]
+    variants = [
+        (HISTORY_ROUTE_SOURCE, HISTORY_TOOL_SOURCE, True),
+        (HISTORY_ROUTE_SOURCE.replace("@router.get('/cfd-runs')", "@router.get('/other')"),
+         HISTORY_TOOL_SOURCE, False),
+        (HISTORY_ROUTE_SOURCE, HISTORY_TOOL_SOURCE.replace(
+            "'jarvis_generic_cfd_read': 'jarvis.generic_cfd_read'",
+            "'jarvis_generic_cfd_read': 'jarvis.unwired_read'"), False),
+        (HISTORY_ROUTE_SOURCE, HISTORY_TOOL_SOURCE.replace(
+            "if call.capability_id == 'jarvis.generic_cfd_read':",
+            "if call.capability_id == 'jarvis.unrelated_read':"), False),
+        (HISTORY_ROUTE_SOURCE, HISTORY_TOOL_SOURCE.replace(
+            "result, error = dispatch_generic_cfd_read_tool(call, scope.workspace_id, error)",
+            "result, error = dispatch_unrelated_tool(call, scope.workspace_id, error)"), False),
+    ]
+    for route_source, tool_source, expected in variants:
+        head = _commit(repo, {HISTORY_ROUTE_PATH: route_source, HISTORY_TOOL_PATH: tool_source},
+                       "check historical wiring fixture")
+        assert commitments._historical_wiring(repo, paths, head, HISTORY_ROUTE, HISTORY_TOOL) is expected
 
 
 class FakeGH:
@@ -711,6 +757,172 @@ def test_ac4_verify_history_against_origin_master_gates_and_contradictions(mig_e
     r_cli = _run_cli(control, repo, "verify-history", "--repo", str(repo))
     assert r_cli.returncode == 0, r_cli.stderr
     _assert_no_raw_ids_or_paths(r_cli.stdout)
+
+
+def test_registered_pytest_accepts_verbose_progress_and_warning_counts() -> None:
+    selected = "backend/tests/test_packs.py::test_zero_packs_gives_generic_defaults"
+    job = {"argv": ["python3", "-m", "pytest", "-vv", selected]}
+    log = ("============================= test session starts ==============================\n"
+           "collecting ... collected 1 item\n\n"
+           f"{selected} PASSED [100%]\n\n"
+           "=============================== warnings summary ===============================\n"
+           "starlette/testclient.py:40: DeprecationWarning: deprecated alias\n"
+           "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n"
+           "========================= 1 passed, 1 warning in 0.28s =========================\n"
+           "[relay-jobs] succeeded (exit 0)\n")
+    commitments._verify_registered_pytest(job, log, [selected])
+    commitments._verify_registered_pytest(
+        job, log.replace("1 warning", "2 warnings"), [selected],
+    )
+    for bad_log in (
+        log.replace(f"{selected} PASSED [100%]", f"{selected} SKIPPED [100%]"),
+        log.replace(f"{selected} PASSED [100%]", f"{selected} FAILED [100%]"),
+        log.replace(f"{selected} PASSED [100%]", "other::test PASSED [100%]"),
+        log.replace(f"{selected} PASSED [100%]", f"{selected} PASSED [50%]\nother::test PASSED [100%]"),
+        log.replace("1 passed, 1 warning", "1 passed, 1 skipped, 1 warning"),
+        log.replace("1 passed, 1 warning", "1 passed, 1 deselected, 1 warning"),
+    ):
+        with pytest.raises(ValueError):
+            commitments._verify_registered_pytest(job, bad_log, [selected])
+    with pytest.raises(ValueError, match="command differs"):
+        commitments._verify_registered_pytest(
+            {"argv": ["python3", "-m", "pytest", "-vv", "other::test"]}, log, [selected],
+        )
+
+
+@pytest.mark.parametrize("basis", ["test", "reachability"])
+def test_pre_v2_imported_history_proof_requires_current_head_execution(
+    mig_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, basis: str,
+) -> None:
+    env, control, repo = mig_env["env"], mig_env["control"], mig_env["repo"]
+    monkeypatch.setattr(commitments, "V2_ROOT", mig_env["base"])
+    cutoff = datetime.fromisoformat(_git(repo, "show", "-s", "--format=%cI", mig_env["base"]))
+    env.now = cutoff - timedelta(days=1)
+    directive = devctx.record_directive(env, "1. Deliver alpha endpoint.", source="test", supersedes=None)
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(json.dumps([{"directive_id": directive["id"], "points": [
+        {"point": "1", "link": "new", "kind": "task", "text": "Deliver alpha endpoint", "lane": "backend"},
+    ]}]), encoding="utf-8")
+    commitments.migrate_history(control, mapping)
+    state, _ = commitments.load_state(control)
+    req_id = next(iter(state["requirements"]))
+    _commit(repo, {"backend/app/history_marker.py": "READY = True\n"}, "post root head")
+    _git(repo, "push", "-q", "origin", "master")
+    _git(repo, "fetch", "-q", "origin")
+    head = _git(repo, "rev-parse", "origin/master")
+    proof = {"req_id": req_id, "guard": "backend/tests/test_synth_mig.py::test_beta_guard"}
+    proof["coverage_review"] = {"req_id": req_id, "reviewer": "independent reviewer",
+                                "rationale": "The selected runtime checks cover the alpha endpoint."}
+    job_id = "j-20261221T000000Z-a1b2c3"
+    proof["job_id"] = job_id
+    jobs = tmp_path / "jobs-root" / "jobs"
+    jobs.mkdir(parents=True)
+    monkeypatch.setenv("RELAY_CONTINUITY_DIR", str(jobs.parent))
+    if basis == "test":
+        proof["test"] = "backend/tests/test_synth_mig.py::test_alpha_endpoint"
+        selected = [proof["test"]]
+    else:
+        _commit(repo, {HISTORY_ROUTE_PATH: HISTORY_ROUTE_SOURCE,
+                       HISTORY_TOOL_PATH: HISTORY_TOOL_SOURCE,
+                       "backend/tests/test_history_runtime.py":
+                       f"def test_route():\n    client.get('{HISTORY_ROUTE}')\n\n"
+                       f"def test_tool():\n    dispatch_tool('{HISTORY_TOOL}')\n"},
+                "wire historical reachability")
+        _git(repo, "push", "-q", "origin", "master")
+        _git(repo, "fetch", "-q", "origin")
+        head = _git(repo, "rev-parse", "origin/master")
+        proof.update({"implementation": [HISTORY_ROUTE_PATH, HISTORY_TOOL_PATH],
+                      "route": HISTORY_ROUTE, "ai_tool": HISTORY_TOOL,
+                      "route_test": "backend/tests/test_history_runtime.py::test_route",
+                      "ai_tool_test": "backend/tests/test_history_runtime.py::test_tool"})
+        selected = [proof["route_test"], proof["ai_tool_test"]]
+    argv = ["python3", "-m", "pytest", "-vv", *selected]
+    log_path = jobs / f"{job_id}.log"
+    job = {"schema": "relay-jobs.v1", "id": job_id, "status": "succeeded", "exit_code": 0,
+           "cwd": str(repo.resolve()), "git": {"head": head, "dirty": False},
+           "authority": req_id, "argv": argv, "log": str(log_path)}
+
+    def write_job() -> None:
+        (jobs / f"{job_id}.json").write_text(json.dumps(job), encoding="utf-8")
+        log_path.write_text("\n".join([*(f"{name} PASSED" for name in selected),
+                                       f"====== {len(selected)} passed in 0.01s ======",
+                                       "[relay-jobs] succeeded (exit 0)"]) + "\n", encoding="utf-8")
+
+    write_job()
+    result, _ = commitments.verify_history(control, repo, proofs=[{k: v for k, v in proof.items()
+                                                              if k != "job_id"}])
+    assert result["verified_count"] == 0
+    forged = tmp_path / "self_authored.json"
+    forged.write_text(json.dumps({"head": head, "passed": True, "exit_code": 0,
+                                  "command": "pytest", "tests": [
+                                      {"nodeid": name, "outcome": "passed"} for name in selected]}),
+                      encoding="utf-8")
+    result, _ = commitments.verify_history(control, repo, proofs=[{
+        **proof, "job_id": "", "execution_evidence": str(forged)}])
+    assert result["verified_count"] == 0
+    for bad_review in ({"req_id": "unrelated", "reviewer": "reviewer", "rationale": "covered"},
+                       {"req_id": req_id, "reviewer": "", "rationale": "covered"}):
+        result, _ = commitments.verify_history(control, repo, proofs=[{
+            **proof, "coverage_review": bad_review}])
+        assert result["verified_count"] == 0
+    for changed in ({"git": {"head": mig_env["base"], "dirty": False}},
+                    {"git": {"head": head, "dirty": True}}, {"exit_code": 1},
+                    {"argv": ["python3", "-m", "pytest", "-vv", "other::test"]}):
+        original = dict(job)
+        job.update(changed)
+        write_job()
+        result, _ = commitments.verify_history(control, repo, proofs=[proof])
+        assert result["verified_count"] == 0
+        job = original
+    write_job()
+    for bad_log in ("", f"{selected[0]} SKIPPED\n====== 1 skipped ======\n",
+                    "other::test PASSED\n====== 1 passed in 0.01s ======\n"):
+        log_path.write_text(bad_log + "[relay-jobs] succeeded (exit 0)\n", encoding="utf-8")
+        result, _ = commitments.verify_history(control, repo, proofs=[proof])
+        assert result["verified_count"] == 0
+    write_job()
+    result, _ = commitments.verify_history(control, repo, proofs=[proof], apply=True)
+    assert result["verified_count"] == 1
+    state, _ = commitments.load_state(control)
+    stored = state["requirements"][req_id]["proof"]
+    assert stored["guard"] == proof["guard"]
+    assert stored["exact_head"] == head
+    assert stored["restart_commit"] == mig_env["base"]
+    assert stored["exact_head"] != stored["restart_commit"]
+    assert stored["note"] == "consegnato prima della v2"
+
+
+def test_pre_v2_exception_rejects_ambiguous_or_post_v2_origin(mig_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env, control, repo = mig_env["env"], mig_env["control"], mig_env["repo"]
+    monkeypatch.setattr(commitments, "V2_ROOT", mig_env["base"])
+    cutoff = datetime.fromisoformat(_git(repo, "show", "-s", "--format=%cI", mig_env["base"]))
+    env.now = cutoff + timedelta(days=1)
+    directive = devctx.record_directive(env, "1. Deliver alpha endpoint.", source="test", supersedes=None)
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(json.dumps([{"directive_id": directive["id"], "points": [
+        {"point": "1", "link": "new", "kind": "task", "text": "Deliver alpha endpoint", "lane": "backend"},
+    ]}]), encoding="utf-8")
+    commitments.migrate_history(control, mapping)
+    state, _ = commitments.load_state(control)
+    req = next(iter(state["requirements"].values()))
+    assert not commitments._pre_v2_imported_task(control, repo, req)
+    report_path = tmp_path / "execution.json"
+    test_ref = "backend/tests/test_synth_mig.py::test_alpha_endpoint"
+    report_path.write_text(json.dumps({
+        "head": _git(repo, "rev-parse", "origin/master"), "passed": True,
+        "exit_code": 0, "command": "pytest " + test_ref, "test": test_ref,
+    }), encoding="utf-8")
+    result, _ = commitments.verify_history(control, repo, proofs=[{
+        "req_id": req["id"], "test": test_ref,
+        "guard": "backend/tests/test_synth_mig.py::test_beta_guard",
+        "execution_evidence": str(report_path),
+    }])
+    assert result["verified_count"] == 0
+    req["origins"] = ["missing-origin"]
+    assert not commitments._pre_v2_imported_task(control, repo, req)
+    req["origins"] = [directive["id"]]
+    req.pop("migration_batch")
+    assert not commitments._pre_v2_imported_task(control, repo, req)
 
 
 def test_ac5_cross_directive_chains_review_intake_move_and_post_intake(mig_env, tmp_path: Path) -> None:
