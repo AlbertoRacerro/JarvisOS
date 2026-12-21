@@ -6,7 +6,7 @@ import json
 import os
 import subprocess
 import sys
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -426,6 +426,56 @@ def test_ac5_done_requires_proof_reopen_and_rules_refuse_done(reg_env) -> None:
     commitments.mark_done(control, tid, pr=102, test_ref=real_test, guard=real_guard, repo=repo, gh=gh)
     state, _ = commitments.load_state(control)
     assert state["requirements"][tid]["status"] == "done"
+
+
+def test_a_task_moves_to_the_head_of_its_lane_with_a_reason(reg_env, capsys) -> None:
+    control = reg_env["control"]
+    ids = [commitments.add_requirement(control, kind="task", text=f"Task {n}", origins=["dir-synth-1"], lane="B")[0]["id"]
+           for n in range(3)]
+    commitments.move_requirement(control, ids[2], lane="B", first=True, reason="Serve prima al prototipo")
+    state, _ = commitments.load_state(control)
+    assert state["lanes"]["B"] == [ids[2], ids[0], ids[1]]
+    assert [m["reason"] for m in state["moves"]] == ["Serve prima al prototipo"]
+    with pytest.raises(ValueError):
+        commitments.move_requirement(control, ids[2], lane="B", first=True, after=ids[0])
+    with pytest.raises(SystemExit):  # the command line never changes the order without saying why
+        commitments.main(["move", ids[1], "--lane", "B", "--first"])
+
+
+# Copied from the live control root on 2026-12-22 (steps shortened).
+REAL_PLAN = """{
+  "schema": "plan.v1",
+  "goal": "Collegare i risultati di Design, Processo e Costi in un percorso verificabile",
+  "updated_at": "2026-12-14T15:34:40.482424+00:00",
+  "steps": [
+    {"title": "Confrontare le versioni per un risultato principale", "state": "done",
+     "note": "Il confronto mostra il risultato fisico principale accanto ai costi disponibili.", "specs": ["472"]},
+    {"title": "Ripetere i casi di letteratura dentro Jarvis", "state": "in_progress",
+     "note": "Restano da riprodurre le condizioni e il calcolo del caso.", "specs": ["485"]}
+  ]
+}"""
+
+
+def test_the_recovery_packet_opens_with_the_coordinators_plan(reg_env) -> None:
+    env, control = reg_env["env"], reg_env["control"]
+    for n in range(40):
+        commitments.add_requirement(control, kind="rule", text=f"Rule {n}. " + "words " * 60, origins=["dir-synth-1"])
+    assert "## Your plan" not in devctx.render(devctx.build_packet(env, fetch=True))
+    path = control / "continuity" / "plan.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(REAL_PLAN, encoding="utf-8")
+    env.now = datetime(2026, 12, 15, tzinfo=UTC)
+    packet = devctx.build_packet(env, fetch=True)
+    text = devctx.render(packet)  # kept even when the rules alone exceed the budget
+    assert text.index("## Last cycle handoff") < text.index("## Your plan") < text.index("## Live rules")
+    assert "- [in_progress] Ripetere i casi di letteratura dentro Jarvis -- Restano" in text
+    assert "Confrontare le versioni per un risultato principale" not in text
+    assert not [w for w in packet["warnings"] if w.startswith("plan:")]
+    env.now = datetime(2026, 12, 22, tzinfo=UTC)
+    assert [w for w in devctx.build_packet(env, fetch=True)["warnings"] if w.startswith("plan: not updated")]
+    path.write_text('{"steps": 3}', encoding="utf-8")
+    broken = devctx.build_packet(env, fetch=True)
+    assert broken["plan"] is None and [w for w in broken["warnings"] if w.startswith("plan: unreadable")]
 
 
 def test_ac6_devctx_recover_register_and_fallback(reg_env) -> None:

@@ -577,6 +577,11 @@ def commitments_digest_lines(control_dir: Path, repo: Path, now: datetime, state
                          if not d.get("new_id") or reg["requirements"].get(d["new_id"], {}).get("status") in ("open", "unverified")]
         if disagreements:
             lines.append(f"{len(disagreements)} punti della revisione richiedono ancora attenzione")
+        moves = [m["reason"] for m in reg["moves"] if m["ts"] > (since or rc.iso(now - timedelta(days=1)))]
+        for reason in list(dict.fromkeys(moves))[-3:]:
+            text = clean(reason, 180)
+            if text and not machine_marker(text) and not _ISSUE_REF_RE.search(text):
+                lines.append(f"Ordine dei lavori cambiato: {text}")
         untraced = module.trace_check(control_dir, repo, since=since or None)
         if untraced:
             lines.append(f"{len(untraced)} lavori conclusi senza collegamento a una richiesta")

@@ -167,6 +167,10 @@ def _validate_event(item: Any) -> str | None:
             return "move missing 'id' or 'lane'"
         if "after" in item and item["after"] is not None and not _is_nonempty_str(item["after"]):
             return f"move has invalid after {item.get('after')!r}"
+        if "first" in item and not isinstance(item["first"], bool):
+            return "move has invalid 'first'"
+        if "reason" in item and not _is_nonempty_str(item["reason"]):
+            return "move has invalid 'reason'"
         return None
     if op == "link_origin":
         if not _is_nonempty_str(item.get("id")) or not _is_nonempty_str(item.get("origin")):
@@ -285,6 +289,7 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
     intakes: dict[str, dict[str, Any]] = {}
     reviews: list[dict[str, Any]] = []
     contradictions: list[dict[str, Any]] = []
+    moves: list[dict[str, Any]] = []
     seen_contradictions: set[tuple[str | None, str, str]] = set()
 
     for ev in _filter_committed_tx(events):
@@ -386,10 +391,14 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
                     req["surface"] = "ui"
                 lane_list = lanes.setdefault(target_lane, [])
                 after = ev.get("after")
-                if isinstance(after, str) and after in lane_list:
+                if ev.get("first"):
+                    lane_list.insert(0, req_id)
+                elif isinstance(after, str) and after in lane_list:
                     lane_list.insert(lane_list.index(after) + 1, req_id)
                 else:
                     lane_list.append(req_id)
+                if ev.get("reason"):
+                    moves.append({"id": req_id, "ts": ev.get("ts", ""), "reason": ev["reason"]})
 
         elif op == "link_origin":
             req = requirements.get(ev.get("id", ""))
@@ -443,6 +452,7 @@ def replay(events: list[dict[str, Any]]) -> dict[str, Any]:
         "intakes": intakes,
         "reviews": reviews,
         "contradictions": contradictions,
+        "moves": moves,
     }
 
 
@@ -1698,6 +1708,8 @@ def move_requirement(
     *,
     lane: str,
     after: str | None = None,
+    first: bool = False,
+    reason: str | None = None,
     origin: str | None = None,
     now: datetime | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
@@ -1708,6 +1720,9 @@ def move_requirement(
         _reject_secret(origin.strip(), "move origin")
     if after and after == req_id:
         raise ValueError("--after cannot refer to the requirement itself")
+    if after and first:
+        raise ValueError("choose either --after or --first")
+    clean_reason = _reject_secret((reason or "").strip(), "move reason")
     ts = iso(now or now_utc())
 
     def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1728,6 +1743,10 @@ def move_requirement(
         ev: dict[str, Any] = {"schema": SCHEMA, "op": "move", "id": req_id, "lane": target_lane, "ts": ts}
         if after:
             ev["after"] = after
+        if first:
+            ev["first"] = True
+        if clean_reason:
+            ev["reason"] = clean_reason
         if origin and origin.strip():
             ev["origin"] = origin.strip()
         return [ev]
@@ -3411,7 +3430,11 @@ def main(argv: list[str] | None = None) -> int:
     p_move = sub.add_parser("move", help="move a task to a lane or after another task")
     p_move.add_argument("req_id")
     p_move.add_argument("--lane", required=True)
-    p_move.add_argument("--after")
+    place = p_move.add_mutually_exclusive_group()
+    place.add_argument("--after")
+    place.add_argument("--first", action="store_true", help="put it at the head of the lane")
+    p_move.add_argument("--reason", required=True,
+                        help="why, in one plain Italian sentence without codes: the maintainer reads it in the digest")
     p_move.add_argument("--origin")
     p_move.add_argument("--json", action="store_true")
 
@@ -3529,7 +3552,7 @@ def main(argv: list[str] | None = None) -> int:
 
         elif args.action == "move":
             ev, warnings = move_requirement(
-                control, args.req_id, lane=args.lane, after=args.after, origin=args.origin,
+                control, args.req_id, lane=args.lane, after=args.after, first=args.first, reason=args.reason, origin=args.origin,
             )
             print(json.dumps(ev, indent=1, ensure_ascii=False) if args.json else ev["id"])
 

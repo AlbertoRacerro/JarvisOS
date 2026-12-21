@@ -681,6 +681,27 @@ def _safe_parse_ts(value: Any) -> datetime | None:
         return None
 
 
+PLAN_STALE_DAYS = 2
+
+
+def coordinator_plan(env: Env) -> tuple[dict[str, Any] | None, str | None]:
+    """The coordinator's own plan (``plan.json`` in the control root, shown to the maintainer as "Il percorso") and
+    a warning when it cannot orient anybody."""
+    path = env.control / "continuity" / "plan.json"
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+        steps = [{"title": s["title"], "state": s["state"], "note": s.get("note")} for s in plan["steps"]]
+        updated = _safe_parse_ts(plan.get("updated_at"))
+        summary = {"goal": plan["goal"], "updated_at": plan.get("updated_at"), "steps": steps}
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return None, f"plan: unreadable ({type(exc).__name__}); rewrite it"
+    if updated is None or env.now - updated > timedelta(days=PLAN_STALE_DAYS):
+        return summary, "plan: not updated for days; bring it up to date before choosing work"
+    return summary, None
+
+
 def commitments_summary(env: Env, active: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, list[str]]:
     reg_file = env.control / "commitments" / "events.jsonl"
     if not reg_file.exists():
@@ -830,6 +851,9 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
         if tree.get("merged") and tree.get("dirty"):
             warnings.append(f"worktree {tree['path']} is merged into master but has {tree['dirty']} uncommitted change(s)")
     commitments_data, reg_warnings = commitments_summary(env, active)
+    plan, plan_warning = coordinator_plan(env)
+    if plan_warning:
+        reg_warnings = [*reg_warnings, plan_warning]
     warnings.extend(reg_warnings)
     return {
         "schema": SCHEMA, "generated_at": iso(env.now), "repo": str(env.repo), "control_dir": str(env.control),
@@ -837,7 +861,7 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
         "open_prs": open_prs, "recent_merged": gh_state["merged"][:10], "status_in_flight": in_flight,
         "status_ready": ready, "worktrees": trees, "lanes": lanes, "processes": procs,
         "gpu": env.gpu() if env.gpu else None, "ledger": active, "handoff": handoff,
-        "commitments": commitments_data,
+        "commitments": commitments_data, "plan": plan,
         "superseded_count": len(superseded & {i["id"] for i in ledger}),
         "unrecorded_prompts": unrecorded, "progress_md": progress_note, "warnings": warnings,
         "candidates": candidates, "elapsed_s": round(time.monotonic() - started, 2),
@@ -881,6 +905,11 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
                    + (f" ({hrefs})" if hrefs else "") + f" -- {hand['freshness']['why']}")
     else:
         out.append("- none recorded")
+    if plan := packet.get("plan"):
+        out += ["", f"## Your plan (updated {plan['updated_at']})", f"Goal: {plan['goal']}"]
+        for step in plan["steps"]:
+            if step["state"] != "done":
+                out.append(f"- [{step['state']}] {step['title']}" + (f" -- {step['note']}" if step.get("note") else ""))
     reg_end = handoff_start
     if (reg := packet.get("commitments")) is not None:
         out += ["", "## Live rules"]

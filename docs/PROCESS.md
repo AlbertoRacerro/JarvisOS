@@ -18,8 +18,8 @@ file is fixed in the same change.
 | Durable architecture decisions | `docs/DECISIONS.md` |
 
 READMEs, chat handoffs, old comments, branch names and model summaries are context, not authority. A current explicit
-maintainer directive sets priorities, goals and process rules; `docs/specs/STATUS.md` remains the live registry of spec
-state, dependencies and implementation PRs.
+maintainer directive sets goals, outcomes and process rules; the order of work it gives is a starting point unless it is
+called binding (section 2). `docs/specs/STATUS.md` remains the live registry of spec state.
 
 ## 2. Roles
 
@@ -41,7 +41,7 @@ python3 scripts/worker_routing.py pick --difficulty D --risk R --kind K
 ```
 
 and delegates to the worker it returns: the cheapest adequate one whose subscription pool has headroom. `no_worker`
-means the coordinator does the work itself. The router only reads quota; it launches nothing and grants no authority.
+means the coordinator does the work itself. The router launches nothing.
 The coordinator reviews the worker's diff in proportion to risk before adopting it, and runs the checks itself.
 Record every worker outcome with `python3 scripts/worker_routing.py record` (pass `--evidence <dir>` for each agy worker run). On a model failure, escalate with salvage (the next worker starts from the
 failed branch or diff plus the findings, unless the coordinator records why the approach is wrong).
@@ -50,13 +50,19 @@ Worker routing rules (ADR-062): Gemini first for workers at every tier, with eff
 low, medium or high; Argon medium or high when its own bucket has room). Claude and GPT workers are used only when the
 gemini pool is below its reserve, when the measured record says Flash is not adequate for that kind of task, or as the
 escalation after a Flash attempt on the same task failed its checks; never loop cheap attempts.
-There is no model-identity bias: the gates (CI, spec proofs, browser walk, the coordinator's review,
-risk rules) are the quality guarantee for every model. An independent review prefers another family (`pick --review-of
+An independent review prefers another family (`pick --review-of
 FAMILY`) but never waits for it: a fresh context is what counts. Coordinators are not changed by these rules.
 
-A coordinator owns ordinary reversible technical decisions: method, touch set, refactors, tests, docs, planning
-compression, technical merge. It does not own branch protection, rulesets, required checks, credentials, spending or
-anything in section 7.
+**The coordinator is the senior developer responsible for JarvisOS; the maintainer is its CEO.** The maintainer says what
+is wanted, why, and what matters most. The coordinator decides how, when, in what order and with whom, technical merge
+included, and answers for the whole:
+
+- It weighs every new request against the whole plan: what it unblocks, makes urgent, replaces, or needs first.
+- It reorders the queue itself, with one written reason (`commitments.py move --reason`), which the maintainer reads and
+  may undo. It does not reshuffle without new information.
+- It says when a request is wrong or a better way exists, recommends one, and goes on with the rest.
+
+It does not own branch protection, rulesets, required checks, credentials, spending or anything in section 7.
 
 ## 3. Specs
 
@@ -136,10 +142,9 @@ Rules:
    replaced by a review.
 8. **Merge** is an explicit act by the coordinator, never GitHub auto-merge. Immediately before it, check only what can
    invalidate it: the head SHA is the one that was checked and reviewed, required checks are green on it, no P0 or P1 is
-   open, the registry row is truthful, and the PR is mergeable against the current base. Then merge, verify the base
-   branch; the registry already says `merged` when the PR wrote it; otherwise update it in the next PR that touches the
-   registry (no PR only for that). Continue with the next authorized goal. Do not launch one more review after every
-   condition is met.
+   open, the registry row is truthful, and the PR is mergeable against the current base. Then merge and verify the base
+   branch; if the registry does not say `merged` yet, the next PR that touches it does (no PR only for that). Continue with the next authorized goal. No further review once every condition is
+   met.
 9. **A head change invalidates only the evidence it affects.** Reuse the rest.
 
 ## 5. Supervisor and Relay
@@ -152,17 +157,16 @@ are away. Operations manual: `docs/implementation/relay-continuity-runbook.md`.
 - **Missions and roadmap mode.** A mission is an ordered task list queued under a recorded maintainer directive and run
   one task at a time. In roadmap mode the supervisor keeps one coordinator cycle queued; the cycle reads `docs/specs/STATUS.md` and
   the fresh GitHub state, picks the highest-value authorized work, and drives it to a merged and reconciled result or to a
-  durable checkpoint (a pushed branch or PR plus a ledger note). After an implementation PR merges its row stays `in_review` until the next PR that edits STATUS.md writes `merged`; no PR is opened only for that word; a PR that sets a dependent spec `in_review` writes `merged` for its done dependencies because the CI spec gate still requires it.
+  durable checkpoint (a pushed branch or PR plus a ledger note). A PR that sets a dependent spec `in_review` writes `merged` for its done dependencies: the CI spec gate requires it.
 - Every coordinator turn records a maintainer update with `python3 scripts/devctx.py note note --lane maintainer "Sto … . Prossimo: …"`: one or two plain Italian sentences about what the maintainer sees, naming a feature by its visible name or a spec by its subject, without ids, SHAs, paths or codenames.
-- The coordinator keeps `<control_root>/plan.json` (shown as "Il percorso" under Up next on the Runtime page) true when a directive's order or a step's state changes: plain Italian, no internal codes.
+- **The plan** is `<control_root>/plan.json`, written by the coordinator: "Il percorso" for the maintainer (plain Italian, no codes) and the coordinator's memory between sessions. It holds the goal, the steps, and why each stands there.
 - **Recovery packet.** Start every resumed session with `python3 scripts/devctx.py recover` for fresh Git, GitHub,
   `docs/specs/STATUS.md`, worktree, lane, and control-ledger state. Record what code cannot show with `devctx.py note`
   (`question`, `blocker`) and `devctx.py directive`, not chat handoffs; directives and holds bind you.
 - **Commitment register.** Once migrated, `scripts/commitments.py` drives the queue.
 - **Long work** (solvers, studies, benchmarks) runs as a registered durable job: `python3 scripts/relay_jobs.py start ...`.
   Never keep a turn open waiting for a job or CI: it blocks only the work that depends on it.
-- **The coordinator decides order, parallelism, retries and pauses; the supervisor enforces the fixed limits.** In a
-  cycle only `NOTHING-ELSE: <why>` pauses.
+- **Pauses.** In a cycle only `NOTHING-ELSE: <why>` pauses; the supervisor enforces the fixed limits.
 - **Ending a supervised turn.** End with `RELAY_STATUS propose_done` when the work is merged or checkpointed,
   `RELAY_STATUS continue` after a durable checkpoint, or `RELAY_STATUS blocked` after recording a `question` or `blocker`
   note and only when no authorized useful work remains.
@@ -183,7 +187,7 @@ Before building a new capability, look for a mature existing library or tool and
 Finish rather than keep finding reasons not to finish. Before adding infrastructure, a workflow, a state store, a
 governance rule or a general abstraction, answer: is it needed for the accepted criterion, can the criterion be reached
 without it, and what concrete risk justifies the new surface? If the criterion is reachable without it, do not build it.
-A slow or unavailable reviewer is not a reason to build review machinery; use another qualified session or, for a risk
+A slow or unavailable reviewer does not justify review machinery; use another qualified session or, for a risk
 tier that does not require independence, the coordinator review plus the required execution evidence.
 
 ## 7. When to contact the maintainer
@@ -209,6 +213,3 @@ A technical obstacle opens engineering work; it is not by itself a block.
 `AGENTS.md` and this file change on the maintainer's request, or when repeated measured delivery failure shows a rule is
 the problem. Prefer deleting duplicated rules to adding new ones, and keep one source for each fact. Rules that must hold
 every time belong in CI or in tool permissions, not in prose.
-
-Backlog: an informative (non-blocking) report of dead code, unused dependencies and cross-module imports, to be read by
-the coordinator periodically; promote a check to blocking only if the same problem keeps coming back.
