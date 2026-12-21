@@ -39,9 +39,9 @@ MAX_LIQUID_DRIFT = 0.03
 ALPHA_MIN_ROUNDOFF_TOL = 1e-12  # MULES floating-point round-off
 
 
-def geometry_spec(sparger_height_mm: float) -> dict:
+def geometry_spec(sparger_height_mm: float, floor_gap_mm: float) -> dict:
     sx, sy, sz = COLUMN_MM
-    centre = sparger_height_mm / 2.0
+    centre = floor_gap_mm + sparger_height_mm / 2.0
     return {
         "spec_version": "bluecad_geometry_spec_v0_1",
         "name": "deen_2001_square_bubble_column",
@@ -71,8 +71,12 @@ def main() -> int:
 
     blocks = [int(v) for v in args.blocks.split()]
     cell_z_mm = COLUMN_MM[2] / blocks[2]
-    sparger_height_mm = cell_z_mm  # one background cell; base on the column floor
-    floor_stub = sparger_height_mm <= cell_z_mm + 1e-9
+    # The internal body must clear the enclosure (Spec 478 containment), so the sparger box is one background
+    # cell high and floats one cell above the floor: the closest resolvable approximation of a floor sparger.
+    sparger_height_mm = cell_z_mm
+    floor_gap_mm = cell_z_mm
+    inlet_height_mm = floor_gap_mm + sparger_height_mm
+    near_floor = inlet_height_mm <= 2.0 * cell_z_mm + 1e-9
 
     evidence = Path(args.evidence).resolve()
     evidence.mkdir(parents=True, exist_ok=True)
@@ -122,12 +126,13 @@ def main() -> int:
         "head": subprocess.run(["git", "rev-parse", "HEAD"], check=False, cwd=root, capture_output=True, text=True).stdout.strip(),
         "worktree_dirty": bool(subprocess.run(["git", "status", "--porcelain"], check=False, cwd=root,
                                               capture_output=True, text=True).stdout.strip()),
-        "data_root": "fresh temporary JARVISOS_DATA_ROOT", "geometry": geometry_spec(sparger_height_mm),
-        "classification": "case_1_floor_sparger_stub" if floor_stub else "exploratory_elevated_inlet",
+        "data_root": "fresh temporary JARVISOS_DATA_ROOT", "geometry": geometry_spec(sparger_height_mm, floor_gap_mm),
+        "classification": "case_1_near_floor_sparger" if near_floor else "exploratory_elevated_inlet",
         "modelling_notes": [
-            (f"Sparger modelled as the top face (30 x 30 mm) of a box seated on the column floor and one background "
-             f"cell high; the inlet plane is {sparger_height_mm:.3f} mm above the floor, so the aerated liquid height "
-             f"above the inlet is {LIQUID_HEIGHT_M * 1000.0 - sparger_height_mm:.1f} mm, not {LIQUID_HEIGHT_M * 1000.0:.0f} mm. "
+            (f"Sparger modelled as the top face (30 x 30 mm) of a box one background cell high whose base sits "
+             f"{floor_gap_mm:.3f} mm above the column floor (an internal body must clear the enclosure); the inlet "
+             f"plane is {inlet_height_mm:.3f} mm above the floor, so the aerated liquid height above the inlet is "
+             f"{LIQUID_HEIGHT_M * 1000.0 - inlet_height_mm:.1f} mm, not {LIQUID_HEIGHT_M * 1000.0:.0f} mm. "
              "This is a mesh-resolution approximation of Deen's floor sparger (Spec 502 criterion 5)."),
             ("Nominal inlet gas flux is based on the published column superficial velocity and column area; "
              "the actual inlet gas mass flow is measured from the run."),
@@ -165,7 +170,7 @@ def main() -> int:
                 "(?, ?, 1, 'deterministic:validation', NULL, 'not_applicable', NULL, NULL, NULL, NULL, NULL, ?, NULL, '{}')",
                 (attempt_id, candidate_id, now))
             connection.commit()
-        built = build_geometry_candidate(data_ws, candidate_id, attempt_id, geometry_spec(sparger_height_mm),
+        built = build_geometry_candidate(data_ws, candidate_id, attempt_id, geometry_spec(sparger_height_mm, floor_gap_mm),
                                  producer_notes="spec 502 Deen validation", failure_reason="template_build_failed",
                                  timeout_s=300)
         candidate = get_candidate(data_ws, candidate_id)
