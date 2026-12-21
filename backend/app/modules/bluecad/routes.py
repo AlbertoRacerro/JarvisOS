@@ -43,6 +43,11 @@ from app.modules.bluecad.print_handoff import (
 )
 from app.modules.bluecad.read_model import BluecadCandidateAggregateRead, get_bluecad_candidate_aggregate
 from app.modules.bluecad.sketch_render import resolve_sketch_dir, validate_sketch_id
+from app.modules.bluecad.structural_screening import (
+    StructuralScreeningInput,
+    StructuralScreeningResult,
+    run_workspace_structural_screening,
+)
 from app.modules.bluecad.studio_references import (
     ReferenceCreate,
     ReferenceError,
@@ -796,3 +801,11 @@ def replace_part_endpoint(workspace_id: str, candidate_id: str, payload: Replace
         return replace_part_in_candidate(workspace_id, candidate_id, payload.part, payload.kind, payload.params)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+
+
+@router.post("/structural-screening", response_model=StructuralScreeningResult)
+def structural_screening_endpoint(
+    workspace_id: str,
+    payload: StructuralScreeningInput,
+) -> StructuralScreeningResult:
+    return run_workspace_structural_screening(workspace_id, payload)

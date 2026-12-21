@@ -15,6 +15,7 @@ import type { Profile, ProfileValues } from "../components/environment/types";
 import type { DesignComponent } from "../api/designProject";
 import NumericInput from "../components/ui/NumericInput";
 import { DesignStatus } from "../components/design/DesignStatus";
+import StructuralScreeningSection from "../components/design/StructuralScreeningSection";
 import {
   deriveMotionDefaults,
   type MotionDefaults,
@@ -510,6 +511,8 @@ export default function DesignMotionPanel({
           </div>
         </div>
       </div>
+
+      <StructuralScreeningSection workspaceId={workspaceId} />
     </section>
   );
 }
