@@ -10,7 +10,7 @@ route functions in process.
 
     PYTHONPATH=backend backend/.venv/bin/python e2e/euler_deen_validation.py <evidence-dir> \
         --registry <operator registry yaml> [--end-time 40] [--averaging-start 15] [--processors N]
-        [--log-mb 64] [--disk-mb N]
+        [--log-mb 64] [--disk-mb N] [--column-height-mm 550]
 """
 
 from __future__ import annotations
@@ -89,12 +89,16 @@ def build_candidate(data_ws: str, geometry: dict, label: str) -> str:
 
 
 def main(case=None) -> int:
+    global COLUMN_MM
     parser = argparse.ArgumentParser()
     parser.add_argument("evidence")
     parser.add_argument("--registry", required=True)
     parser.add_argument("--end-time", type=float, default=40.0)
     parser.add_argument("--averaging-start", type=float, default=15.0)
-    parser.add_argument("--blocks", default=case.blocks if case else "15 15 55")
+    parser.add_argument("--blocks", default=case.blocks if case else None,
+                        help="background blocks; default keeps 10 mm vertical cells for the column height")
+    parser.add_argument("--column-height-mm", type=float, default=COLUMN_MM[2],
+                        help="total column height including headspace (Deen case only)")
     parser.add_argument("--timeout-s", type=float, default=4 * 3600)
     parser.add_argument("--processors", type=int, default=1)
     parser.add_argument("--log-mb", type=int, default=64, help="captured solver log limit in MiB (user-sourced setting)")
@@ -103,7 +107,11 @@ def main(case=None) -> int:
     if not 0 <= args.averaging_start < args.end_time:
         parser.error("averaging-start must be nonnegative and below end-time")
 
-    blocks = [int(v) for v in args.blocks.split()]
+    if not case:
+        if args.column_height_mm <= LIQUID_HEIGHT_M * 1000.0:
+            parser.error("column-height-mm must exceed the liquid height")
+        COLUMN_MM = (COLUMN_MM[0], COLUMN_MM[1], args.column_height_mm)
+    blocks = [int(v) for v in (args.blocks or f"15 15 {round(COLUMN_MM[2] / 10.0)}").split()]
     cell_z_mm = COLUMN_MM[2] / blocks[2]
     # The internal body must clear the enclosure (Spec 478 containment), so the sparger box is one background
     # cell high and floats one cell above the floor: the closest resolvable approximation of a floor sparger.
