@@ -2098,7 +2098,7 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
     if models is None:
         models = all_models(outcomes)
     by_key = {m.key: m for m in models}
-    eligible: list[tuple[tuple[int, int, int, int, float, float, int], dict[str, Any]]] = []
+    eligible: list[tuple[tuple[int, int, int, int, int, float, float, int], dict[str, Any]]] = []
     skipped: list[dict[str, Any]] = []
 
     failed_families: set[str] = set()
@@ -2201,13 +2201,14 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
             entry["same"] = same
             first = 0 if model.pool in FIRST_POOLS else 1
             paced = 0 if behind_pace(pool, now) else 1
-            eligible.append(((same, eff_cap - required, paced, first, -expiry_score(pool, now), -pool.free,
+            eligible.append(((int(pool.source != "live"), same, eff_cap - required, paced, first,
+                              -expiry_score(pool, now), -pool.free,
                               index), entry))
 
     ordered = sorted(eligible, key=lambda item: item[0])
     today_sorted = [entry for _, entry in ordered]
     if ordered:
-        unpaced = min(eligible, key=lambda item: item[0][:2] + item[0][3:])[1]
+        unpaced = min(eligible, key=lambda item: item[0][:3] + item[0][4:])[1]
         if unpaced is not ordered[0][1]:
             ordered[0][1]["pacing"] = "behind_pace"
     result_list = list(today_sorted)
@@ -2272,14 +2273,17 @@ def launch_command(model: Model, exact: str | None = None) -> str:
 
 
 def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[str],
-                            pools: dict[str, Pool], active_in_pool: int = 0) -> bool:
+                            pools: dict[str, Pool], active_in_pool: int = 0,
+                            model: Model | None = None) -> bool:
     """Admit against live quota, reserving one pool reserve per active and new worker.
 
     This is an admission budget, not an estimate of actual task cost or an OS quota.
     """
-    if not is_worker_command(worker, resolved_model, argv):
+    if not is_worker_command(worker, resolved_model, argv, model):
         return False
-    model = next(item for item in all_models() if item.key == worker)
+    model = model or next((item for item in all_models() if item.key == worker), None)
+    if model is None:
+        return False
     if model.kind in ("agy", "codex", "claude"):
         if resolved_model is not None:
             try:
@@ -2309,9 +2313,10 @@ def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[
                for label, free in pool.windows.items())
 
 
-def is_worker_command(worker: str, resolved_model: str | None, argv: list[str]) -> bool:
-    model = next((item for item in all_models() if item.key == worker), None)
-    return model is not None and argv == ["bash", "-c", bare_command(model, resolved_model)]
+def is_worker_command(worker: str, resolved_model: str | None, argv: list[str],
+                      model: Model | None = None) -> bool:
+    model = model or next((item for item in all_models() if item.key == worker), None)
+    return model is not None and model.key == worker and argv == ["bash", "-c", bare_command(model, resolved_model)]
 
 
 def resolve_worker_catalog(model: Model) -> str:

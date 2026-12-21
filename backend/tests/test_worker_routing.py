@@ -92,6 +92,21 @@ def test_pool_priority_then_headroom_then_table_order_break_a_capability_tie() -
     assert [e["worker"] for e in ranked] == ["b", "c", "a"]
 
 
+def test_live_eligible_source_precedes_better_ranked_snapshot() -> None:
+    models = (wr.Model("snapshot", "codex", "old", "codex", 1),
+              wr.Model("live", "agy", "current", "gemini", 2))
+    readings = {"codex": wr.Pool("codex", {"5h": 0.9}, 0.9, source="snapshot"),
+                "gemini": pool("gemini", 0.5)}
+    ranked, _ = wr.rank(1, readings, models=models)
+    assert [(entry["worker"], entry["source"]) for entry in ranked] == [
+        ("live", "live"), ("snapshot", "snapshot")]
+    decision = wr.decide("low", "low", pools(
+        gemini=wr.Pool("gemini", {"5h": 0.9}, 0.9, source="snapshot"),
+        codex=pool("codex", 0.5)))
+    assert decision["status"] == "ok" and decision["source"] == "live"
+    assert decision["worker"] in {"luna", "haiku"}
+
+
 def test_pool_free_fraction_is_the_minimum_over_its_windows() -> None:
     decision = wr.decide("low", "low", pools(gemini=pool("gemini", 1.0, 0.30)))
     assert decision["worker"] == "hydrogen-low" and "luna" in [a["worker"] for a in decision["alternatives"]]

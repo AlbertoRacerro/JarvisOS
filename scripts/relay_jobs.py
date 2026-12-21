@@ -63,6 +63,7 @@ STOP_GRACE = 30.0  # seconds a job gets to exit on SIGTERM before SIGKILL
 POLL = 2.0
 LOST_GRACE = timedelta(minutes=15)
 LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.:/+-]{0,79}")
+POOL_RE = re.compile(r"[a-z][a-z0-9_-]*")
 
 
 def control_root() -> Path:
@@ -123,6 +124,29 @@ def all_jobs(root: Path | None = None) -> list[dict[str, Any]]:
         if (job := load(path.stem, root)) is not None:
             found.append(job)
     return found
+
+
+def _worker_command_digest(argv: list[str]) -> str:
+    return hashlib.sha256(json.dumps(argv, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def _validated_worker_pool(job: dict[str, Any]) -> str | None:
+    """Use admission evidence without consulting a mutable model catalog."""
+    identity = job.get("worker_identity")
+    argv = job.get("argv")
+    if (job.get("job_type") != "worker" or job.get("worker_validated") is not True
+            or not isinstance(identity, dict) or set(identity) != {"worker", "pool", "resolved_model", "argv_sha256"}
+            or not isinstance(job.get("worker"), str) or not job["worker"]
+            or job.get("cores") is not None or job.get("gpus") is not None
+            or (job.get("resolved_model") is not None
+                and (not isinstance(job["resolved_model"], str) or not job["resolved_model"].strip()))
+            or not isinstance(identity.get("pool"), str) or not POOL_RE.fullmatch(identity["pool"])
+            or not isinstance(argv, list) or not all(isinstance(arg, str) for arg in argv)
+            or not isinstance(identity.get("argv_sha256"), str)
+            or identity["worker"] != job["worker"] or identity["resolved_model"] != job.get("resolved_model")
+            or identity["argv_sha256"] != _worker_command_digest(argv)):
+        return None
+    return identity["pool"]
 
 
 # Cache only PID translations; every use revalidates identity. Missing mappings are
@@ -402,32 +426,27 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
         if duplicate is not None and (duplicate in running or not retry_reason or not retry_reason.strip()):
             raise ValueError(f"matching job already running or recorded: {duplicate['id']} (inspect its evidence before retrying)")
         routing = _sibling("worker_routing")
-        def category(existing: dict[str, Any]) -> str:
-            if existing.get("job_type") == "worker" and existing.get("worker_validated") is True:
-                try:
-                    if routing.is_worker_command(existing.get("worker"), existing.get("resolved_model"),
-                                                 existing.get("argv")):
-                        return "worker"
-                except Exception:  # noqa: BLE001 - malformed old evidence must use conservative admission
-                    return "compute"
-            return "compute"
-        classified = [(j, category(j)) for j in running]
-        compute = [j for j, kind in classified if kind == "compute"]
+        # A legacy or damaged worker reservation consumes compute capacity and one
+        # reservation in every worker pool: its actual pool is no longer provable.
+        classified = [(j, _validated_worker_pool(j)) for j in running]
+        compute = [j for j, pool in classified if pool is None]
+        unknown_workers = sum(1 for j, pool in classified if j.get("job_type") == "worker" and pool is None)
         if worker is not None:
             try:
                 models = {model.key: model for model in routing.all_models()}
                 model = models.get(worker)
-                active_in_pool = sum(1 for existing, kind in classified
-                                     if kind == "worker" and models.get(existing.get("worker")) is not None
-                                     and model is not None and models[existing["worker"]].pool == model.pool)
-                admitted = (routing.is_worker_command(worker, resolved_model, argv)
+                active_in_pool = unknown_workers + sum(1 for _, pool in classified
+                                                       if model is not None and pool == model.pool)
+                admitted = (model is not None and POOL_RE.fullmatch(model.pool) is not None
                             and routing.admitted_worker_command(worker, resolved_model, argv, routing.read_pools(),
-                                                                active_in_pool))
+                                                                active_in_pool, model=model))
             except Exception:  # noqa: BLE001 - a broken quota reader cannot admit a worker
                 admitted = False
             if not admitted:
                 raise ValueError("worker command or live quota admission invalid")
             job["worker_validated"] = True
+            job["worker_identity"] = {"worker": model.key, "pool": model.pool, "resolved_model": resolved_model,
+                                      "argv_sha256": _worker_command_digest(argv)}
         else:
             if len(compute) >= MAX_RUNNING:
                 raise ValueError(f"{len(compute)} compute jobs already running (limit {MAX_RUNNING})")
