@@ -296,7 +296,7 @@ def _set_fields(v: Mapping[str, Any], mesh: Mapping[str, Any]) -> str:
 
 _TIME = re.compile(r"^Time = ([0-9.eE+-]+)$", re.MULTILINE)
 _COURANT = re.compile(r"Courant Number mean: [^\s]+ max: ([0-9.eE+-]+)")
-_ALPHA = re.compile(r"Phase-1 volume fraction.*?Min\(alpha.air\) = ([^\s]+) Max\(alpha.air\) = ([^\s]+)")
+_ALPHA = re.compile(r"(?:Phase-1|alpha\.air) volume fraction.*?Min\(alpha.air\) = ([^\s]+)\s+Max\(alpha.air\) = ([^\s]+)")
 _RESIDUAL = re.compile(r"Solving for ([\w.]+), Initial residual = ([^,\s]+), Final residual = ([^,\s]+)")
 
 
@@ -361,7 +361,7 @@ def parse_euler_log(text: str, on_progress: Callable[[dict[str, Any]], None] | N
             continue
     last_time = float(blocks[-1].group(1)) if blocks else None
     final_time = last_time if last_time is not None and math.isfinite(last_time) else None
-    complete = bool(re.search(r"^End\s*$", text, re.MULTILINE)) and not bool(re.search(r"FOAM FATAL|sigFpe|\bnan\b", text, re.IGNORECASE))
+    complete = bool(re.search(r"^End\s*$", text, re.MULTILINE)) and not bool(re.search(r"FOAM FATAL|sigFpe::sigHandler|\b[Nn]a[Nn]\b|\bnan\b", text))
     return final_time, max_co, min_alpha, max_alpha, rows, complete
 
 
@@ -677,7 +677,7 @@ def execute_euler_euler(
         if not complete or final_time is None or final_time < float(v["end_time_s"]) - max(1e-8, float(v["delta_t_s"])):
             return refused("solver did not report completed end_time_s", **{**common, "tool_runs": tuple(tool_runs),
                            "iterations": rows})
-        if alpha_min is not None and (alpha_min < 0 or alpha_max is not None and alpha_max > 1.001):
+        if alpha_min is not None and (alpha_min < -0.001 or alpha_max is not None and alpha_max > 1.001):
             return refused("alpha.air exceeded physical bounds", **{**common, "tool_runs": tuple(tool_runs),
                            "iterations": rows})
         if processors > 1:

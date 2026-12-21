@@ -125,6 +125,12 @@ def test_transient_log_fractional_time_and_bounds() -> None:
     final, co, amin, amax, rows, complete = parse_euler_log(log, on_progress=progress.append)
     assert complete and final == .01 and co == .7 and amin == 0 and amax == .6
     assert rows[0].iteration == 1 and len(progress) == 2
+    # v2412 banner and phase line as printed by the installed solver.
+    real = ("trapFpe: Floating point exception trapping enabled (FOAM_SIGFPE).\nTime = 0.01\n"
+            "alpha.air volume fraction = 0.16296  Min(alpha.air) = -7.6e-20  Max(alpha.air) = 1\nEnd\n")
+    final, _co, amin, amax, _rows, complete = parse_euler_log(real)
+    assert complete and final == .01 and amin == -7.6e-20 and amax == 1
+    assert not parse_euler_log(real + "#1  Foam::sigFpe::sigHandler(int)\n")[5]
 
 
 def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
