@@ -1,6 +1,6 @@
 # 497 — Real Relay launch error in supervisor panel & Linux data-root fix (`RELAY-ERROR-LINUX-DATA-ROOT-1`)
 
-Status: in_review
+Status: merged
 Depends on: none
 Per il maintainer: mostra l'errore reale e breve di Relay nel pannello supervisore e corregge il percorso dati Linux fuori dal repository.
 
