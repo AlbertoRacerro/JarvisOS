@@ -213,6 +213,9 @@ def _write_undo_snapshot_locked(
         "created_at": created_at,
         "previous_exists": previous_exists,
         "previous_payload": previous_payload,
+        "previous_state_sha256": _payload_digest(
+            {"previous_exists": previous_exists, "previous_payload": previous_payload}
+        ),
         "after_sha256": _payload_digest(after_payload),
     }
     if previous_exists and isinstance(previous_payload, dict):
@@ -220,31 +223,44 @@ def _write_undo_snapshot_locked(
     _write_json_atomic(_undo_path(workspace_id), snapshot)
 
 
-def _validate_previous_payload_or_abort(
+def _validate_previous_state_or_abort(
     workspace_id: str,
     snapshot: dict[str, Any],
-) -> dict[str, Any]:
+) -> tuple[bool, dict[str, Any] | None]:
+    raw_prev_exists = snapshot.get("previous_exists")
     previous_payload = snapshot.get("previous_payload")
-    expected_prev_sha = snapshot.get("previous_sha256")
-    schema_version = previous_payload.get("schema_version") if isinstance(previous_payload, dict) else None
-    valid = (
-        isinstance(previous_payload, dict)
-        and isinstance(schema_version, int)
-        and not isinstance(schema_version, bool)
-        and schema_version == 1
-        and previous_payload.get("workspace_id") == workspace_id
-        and isinstance(previous_payload.get("materials"), list)
-        and isinstance(expected_prev_sha, str)
-        and bool(expected_prev_sha)
-        and _payload_digest(previous_payload) == expected_prev_sha
+    expected_state_sha = snapshot.get("previous_state_sha256")
+    state_digest_ok = (
+        isinstance(raw_prev_exists, bool)
+        and isinstance(expected_state_sha, str)
+        and bool(expected_state_sha)
+        and _payload_digest({"previous_exists": raw_prev_exists, "previous_payload": previous_payload})
+        == expected_state_sha
     )
-    if valid and isinstance(previous_payload, dict):
-        try:
-            for item in previous_payload["materials"]:
-                MaterialCard.model_validate(item)
-            return previous_payload
-        except (ValidationError, ValueError, TypeError):
-            pass
+    if state_digest_ok and raw_prev_exists is False:
+        if previous_payload is None and "previous_sha256" not in snapshot:
+            return False, None
+    elif state_digest_ok and raw_prev_exists is True:
+        expected_prev_sha = snapshot.get("previous_sha256")
+        schema_version = previous_payload.get("schema_version") if isinstance(previous_payload, dict) else None
+        valid = (
+            isinstance(previous_payload, dict)
+            and isinstance(schema_version, int)
+            and not isinstance(schema_version, bool)
+            and schema_version == 1
+            and previous_payload.get("workspace_id") == workspace_id
+            and isinstance(previous_payload.get("materials"), list)
+            and isinstance(expected_prev_sha, str)
+            and bool(expected_prev_sha)
+            and _payload_digest(previous_payload) == expected_prev_sha
+        )
+        if valid and isinstance(previous_payload, dict):
+            try:
+                for item in previous_payload["materials"]:
+                    MaterialCard.model_validate(item)
+                return True, previous_payload
+            except (ValidationError, ValueError, TypeError):
+                pass
     _undo_path(workspace_id).unlink(missing_ok=True)
     raise HTTPException(409, detail="Materials undo snapshot is corrupted.")
 
@@ -516,9 +532,9 @@ def undo_materials_edit(
                 detail="Materials undo snapshot is stale because newer edits exist.",
             )
         lib_path = _library_path(workspace_id)
-        previous_exists = bool(snapshot.get("previous_exists"))
+        previous_exists, previous_payload = _validate_previous_state_or_abort(workspace_id, snapshot)
         if previous_exists:
-            previous_payload = _validate_previous_payload_or_abort(workspace_id, snapshot)
+            assert previous_payload is not None
             _write_json_atomic(lib_path, previous_payload)
         else:
             lib_path.unlink(missing_ok=True)

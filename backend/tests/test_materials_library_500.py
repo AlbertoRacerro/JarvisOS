@@ -1311,11 +1311,14 @@ def test_corrupted_previous_payload_in_undo_snapshot_aborts_cleanly(
     assert lib_path.read_text(encoding="utf-8") == lib_before2
     assert not undo_path.exists()
 
-    # Case 3: previous_payload has invalid MaterialCard entry even with matching previous_sha256
+    # Case 3: previous_payload has invalid MaterialCard entry even with matching digests
     token3, lib_before3 = _prepare_assistant_snapshot("3")
     snap3 = json.loads(undo_path.read_text(encoding="utf-8"))
     snap3["previous_payload"]["materials"].append({"material_id": "broken"})
     snap3["previous_sha256"] = _payload_digest(snap3["previous_payload"])
+    snap3["previous_state_sha256"] = _payload_digest(
+        {"previous_exists": snap3["previous_exists"], "previous_payload": snap3["previous_payload"]}
+    )
     undo_path.write_text(json.dumps(snap3), encoding="utf-8")
     res3 = client.post(f"/workspaces/{ws_id}/materials/undo/{token3}")
     assert res3.status_code == 409
@@ -1340,6 +1343,28 @@ def test_corrupted_previous_payload_in_undo_snapshot_aborts_cleanly(
     res5 = client.post(f"/workspaces/{ws_id}/materials/undo/{token5}")
     assert res5.status_code == 409
     assert lib_path.read_text(encoding="utf-8") == lib_before5
+    assert not undo_path.exists()
+
+    # Case 6: previous_exists tampered from True to False (must not unlink library)
+    token6, lib_before6 = _prepare_assistant_snapshot("6")
+    snap6 = json.loads(undo_path.read_text(encoding="utf-8"))
+    snap6["previous_exists"] = False
+    undo_path.write_text(json.dumps(snap6), encoding="utf-8")
+    res6 = client.post(f"/workspaces/{ws_id}/materials/undo/{token6}")
+    assert res6.status_code == 409
+    assert lib_path.read_text(encoding="utf-8") == lib_before6
+    assert not undo_path.exists()
+
+    # Case 7: previous_exists tampered from True to False with cleared payload/previous_sha256
+    token7, lib_before7 = _prepare_assistant_snapshot("7")
+    snap7 = json.loads(undo_path.read_text(encoding="utf-8"))
+    snap7["previous_exists"] = False
+    snap7["previous_payload"] = None
+    snap7.pop("previous_sha256", None)
+    undo_path.write_text(json.dumps(snap7), encoding="utf-8")
+    res7 = client.post(f"/workspaces/{ws_id}/materials/undo/{token7}")
+    assert res7.status_code == 409
+    assert lib_path.read_text(encoding="utf-8") == lib_before7
     assert not undo_path.exists()
 
 
