@@ -303,3 +303,11 @@ Each entry must contain:
 - **Disposition:** PARK / non-blocking: all settings, sources, refusals and run evidence are shown and editable; these are usability refinements.
 - **Expected benefit:** quicker recovery from form mistakes and cleaner refusal and evidence reading.
 - **Likely surface:** `frontend/src/pages/CfdMeshPanel.tsx`, `frontend/src/pages/cfdMeshSetup.ts`, `backend/app/modules/workspaces/design_mesh.py`.
+
+### F43 — Real-run 10x FEM comparison for structural screening — PARK
+
+- **Origin:** spec 501 (structural screening) severe reviews, 2026-12-21.
+- **Observation:** the 10x FEM cross-check compares only load cases the solver actually ran. BLUECAD v0 decks carry bore pressure only, `tube_run` exposes only end ports (box-selected surfaces), and fixed end faces restrain axial strain while the screening's `open_end` assumes zero axial stress. Genuine runs therefore report `not_evaluated`.
+- **Disposition:** PARK / non-blocking: the check fails closed with its reason; nothing is misreported.
+- **Expected benefit:** the back-of-envelope screening is checked against real CalculiX runs of ordinary (not neutrally buoyant) tubes.
+- **Likely surface:** a bore-surface port in `backend/app/modules/bluecad/builders.py` and `mesh_adapter.py`; a pressure-only screening stress and axial-restraint matching in `backend/app/modules/bluecad/structural_screening.py`; gravity load in the FEM deck.

@@ -121,6 +121,7 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_materials_read", "mcp__jarvis__jarvis_materials_act",
                                   "mcp__jarvis__jarvis_generic_cfd_read", "jarvis_generic_cfd_read",
                                   "mcp__jarvis__jarvis_generic_cfd_act", "jarvis_generic_cfd_act",
+                                  "mcp__jarvis__jarvis_structural_screening_read", "jarvis_structural_screening_read",
                                   "mcp__jarvis__jarvis_records_read", "jarvis_records_read",
                                   "mcp__jarvis__jarvis_records_act", "jarvis_records_act",
                                   "mcp__jarvis__jarvis_blocker_coverage_act", "jarvis_blocker_coverage_act",
@@ -215,6 +216,10 @@ _HERMES_GENERIC_CFD_READ_CAPABILITY = JarvisCapabilityDescriptor(
 _HERMES_GENERIC_CFD_ACT_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.generic_cfd_act", route_id="ai-threads", action_class="PROPOSE",
     label="Configure, start, or stop generic CFD flow/heat simulations with Undo",
+)
+_HERMES_STRUCTURAL_SCREENING_READ_CAPABILITY = JarvisCapabilityDescriptor(
+    capability_id="jarvis.structural_screening_read", route_id="ai-threads", action_class="READ",
+    label="Run deterministic pre-FEM closed-form structural screening",
 )
 _HERMES_RECORDS_READ_CAPABILITY = JarvisCapabilityDescriptor(
     capability_id="jarvis.records_read", route_id="ai-threads", action_class="READ",
@@ -336,6 +341,8 @@ _TOOL_CAPABILITIES = {
     "mcp__jarvis__jarvis_generic_cfd_read": "jarvis.generic_cfd_read",
     "jarvis_generic_cfd_act": "jarvis.generic_cfd_act",
     "mcp__jarvis__jarvis_generic_cfd_act": "jarvis.generic_cfd_act",
+    "jarvis_structural_screening_read": "jarvis.structural_screening_read",
+    "mcp__jarvis__jarvis_structural_screening_read": "jarvis.structural_screening_read",
     "jarvis_records_read": "jarvis.records_read",
     "mcp__jarvis__jarvis_records_read": "jarvis.records_read",
     "jarvis_records_act": "jarvis.records_act",
@@ -357,6 +364,7 @@ for _descriptor in (_HERMES_PROCESS_READ_CAPABILITY, _HERMES_PROCESS_ACT_CAPABIL
                     _HERMES_VERSIONS_ACT_CAPABILITY, _HERMES_ECONOMICS_READ_CAPABILITY,
                     _HERMES_ECONOMICS_ACT_CAPABILITY,
                     _HERMES_GENERIC_CFD_READ_CAPABILITY, _HERMES_GENERIC_CFD_ACT_CAPABILITY,
+                    _HERMES_STRUCTURAL_SCREENING_READ_CAPABILITY,
                     _HERMES_RECORDS_READ_CAPABILITY, _HERMES_RECORDS_ACT_CAPABILITY, _HERMES_BLOCKER_COVERAGE_ACT_CAPABILITY, _HERMES_ENVIRONMENT_FETCH_CAPABILITY, _HERMES_BENCH_READ_CAPABILITY,
                     _HERMES_DEV_READ_CAPABILITY, _HERMES_REPO_READ_CAPABILITY,
                     _HERMES_KNOWLEDGE_READ_CAPABILITY,
@@ -1332,6 +1340,12 @@ def dispatch_tool(
                     result, error = dispatch_generic_cfd_act_tool(
                         call, scope.workspace_id, error, ai_job_id=ai_job_id
                     )
+                elif call.capability_id == "jarvis.structural_screening_read":
+                    from app.modules.agents.hermes.structural_screening_tool import (
+                        dispatch_structural_screening_read_tool,
+                    )
+
+                    result, error = dispatch_structural_screening_read_tool(call, scope.workspace_id, error)
                 elif call.capability_id == "jarvis.records_read":
                     from app.modules.agents.hermes.records_tool import dispatch_records_read_tool
 
