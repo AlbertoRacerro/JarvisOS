@@ -52,6 +52,7 @@ Nothing is deleted. Existing single-phase `simpleFoam` and `buoyantBoussinesqSim
     - `surface_tension_n_m` (real `> 0`, default `0.072`, `N/m`, `sigma`),
     - `diameter_model` (enum `{"constant", "isothermal"}`, default `"constant"`),
     - `bubble_diameter_m` (real in `[1e-4, 0.05]`, default `0.004`, `m`),
+    - `gas_residual_alpha` and `liquid_residual_alpha` (each real in `[1e-6, 0.1]`, default `0.01`, dimensionless; `residualAlpha` for the respective phase in `constant/phaseProperties`). The separate controls regularize the vanishing-phase equations at the gas/liquid interface; v2412's bubbleColumn tutorial uses `1e-6`, but the resolved Deen free surface needs stronger regularization.
     - `gravity_m_s2` (real3, non-zero vector, default `[0.0, 0.0, -9.81]`, `m/s²`; zero vector refused for `twoPhaseEulerFoam`).
   - **Interphase closures (`constant/phaseProperties`):**
     - `drag_model` (enum `{"SchillerNaumann", "IshiiZuber", "TomiyamaCorrelated"}`, default `"SchillerNaumann"`),

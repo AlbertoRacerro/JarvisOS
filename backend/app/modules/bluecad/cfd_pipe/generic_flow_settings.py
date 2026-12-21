@@ -279,6 +279,8 @@ SETTING_FIELDS.update({
     "surface_tension_n_m": _euler_field("phases", "constant/phaseProperties", 0.072, "N/m", "real", "> 0", _gt(0), minimum=0),
     "diameter_model": _euler_field("phases", "constant/phaseProperties", "constant", "model", "enum", "constant or isothermal", lambda v: v in ("constant", "isothermal"), choices=("constant", "isothermal")),
     "bubble_diameter_m": _euler_field("phases", "constant/phaseProperties", 0.004, "m", "real", "0.0001 to 0.05", _closed(1e-4, .05), minimum=1e-4, maximum=.05),
+    "gas_residual_alpha": _euler_field("phases", "constant/phaseProperties", 0.01, "dimensionless", "real", "1e-6 to 0.1", _closed(1e-6, .1), minimum=1e-6, maximum=.1),
+    "liquid_residual_alpha": _euler_field("phases", "constant/phaseProperties", 0.01, "dimensionless", "real", "1e-6 to 0.1", _closed(1e-6, .1), minimum=1e-6, maximum=.1),
     "drag_model": _euler_field("interphase", "constant/phaseProperties", "SchillerNaumann", "model", "enum", "SchillerNaumann, IshiiZuber, or TomiyamaCorrelated", lambda v: v in ("SchillerNaumann", "IshiiZuber", "TomiyamaCorrelated"), choices=("SchillerNaumann", "IshiiZuber", "TomiyamaCorrelated")),
     "lift_model": _euler_field("interphase", "constant/phaseProperties", "none", "model", "enum", "none, constantCoefficient, or Tomiyama", lambda v: v in ("none", "constantCoefficient", "Tomiyama"), choices=("none", "constantCoefficient", "Tomiyama")),
     "lift_coeff": _euler_field("interphase", "constant/phaseProperties", 0.5, "dimensionless", "real", "-0.5 to 0.5", _closed(-.5, .5), minimum=-.5, maximum=.5, applies_when={**_EULER, "lift_model": "constantCoefficient"}),

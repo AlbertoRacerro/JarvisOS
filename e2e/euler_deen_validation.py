@@ -9,7 +9,7 @@ The candidate uses the deterministic GeometrySpec build path; later steps call t
 route functions in process.
 
     PYTHONPATH=backend backend/.venv/bin/python e2e/euler_deen_validation.py <evidence-dir> \
-        --registry <operator registry yaml> [--end-time 40] [--averaging-start 15]
+        --registry <operator registry yaml> [--end-time 40] [--averaging-start 15] [--processors N]
 """
 
 from __future__ import annotations
@@ -65,6 +65,7 @@ def main() -> int:
     parser.add_argument("--averaging-start", type=float, default=15.0)
     parser.add_argument("--blocks", default="15 15 55")
     parser.add_argument("--timeout-s", type=float, default=4 * 3600)
+    parser.add_argument("--processors", type=int, default=1)
     args = parser.parse_args()
     if not 0 <= args.averaging_start < args.end_time:
         parser.error("averaging-start must be nonnegative and below end-time")
@@ -228,7 +229,7 @@ def main() -> int:
             "end_time_s": args.end_time, "averaging_start_s": args.averaging_start,
             "write_interval_s": write_interval,
             "max_delta_t_s": max_delta_t, "delta_t_s": min(0.001, max_delta_t),
-            "wall_seconds": int(args.timeout_s),
+            "wall_seconds": int(args.timeout_s), "processors": args.processors,
         }
         cfd = set_component_generic_cfd_setup(ws["id"], version_id, component["id"], GenericCfdSetupSet.model_validate({
             "mesh_run_id": mesh_id, "settings": {"values": values, "sources": {k: "user" for k in values}},

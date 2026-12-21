@@ -52,7 +52,15 @@ def test_euler_settings_and_deferred_refusal() -> None:
     admission = _admit()
     assert admission.values["outlet_pressure_pa"] == 101325
     assert admission.values["bubble_diameter_m"] == 0.004
+    assert admission.values["gas_residual_alpha"] == 0.01
+    assert admission.values["liquid_residual_alpha"] == 0.01
     assert admission.sources["bubble_diameter_m"] == "default"
+    assert admission.sources["gas_residual_alpha"] == "default"
+    assert _admit(gas_residual_alpha=0.005).sources["gas_residual_alpha"] == "user"
+    for field in ("gas_residual_alpha", "liquid_residual_alpha"):
+        for value in (0, 0.11):
+            with pytest.raises(GenericFlowSettingError):
+                _admit(**{field: value})
     with pytest.raises(GenericFlowSettingError, match="SETTING_INCONSISTENT"):
         _admit(nu=1e-6)
     for key in ("populationBalance", "IATE", "velocityGroup", "coalescence", "breakup",
@@ -82,6 +90,13 @@ def test_mesh_normal_and_v2412_dictionary_targets(tmp_path: Path) -> None:
         _admit(bubble_diameter_m=.006, gravity_m_s2=[-9.81, 0, 0]), CUSTOM_PATCHES, mesh, areas)
     assert "value uniform (0.02 0 0)" in files["0/U.air"]
     assert "d 0.006" in files["constant/phaseProperties"]
+    assert "air { diameterModel constant; constantCoeffs { d 0.006; } residualAlpha 0.01; }" in files["constant/phaseProperties"]
+    assert "water { diameterModel constant; constantCoeffs { d 1e-4; } residualAlpha 0.01; }" in files["constant/phaseProperties"]
+    changed = euler_euler_dictionaries(
+        _admit(gas_residual_alpha=0.005, liquid_residual_alpha=0.02,
+               bubble_diameter_m=.006, gravity_m_s2=[-9.81, 0, 0]), CUSTOM_PATCHES, mesh, areas)
+    assert "residualAlpha 0.005" in changed["constant/phaseProperties"]
+    assert "residualAlpha 0.02" in changed["constant/phaseProperties"]
     assert "boxToCell" in files["system/setFieldsDict"]
     assert "fieldFunctionObjects" not in files["system/controlDict"]
     for entry in files["system/postProcessDict"].splitlines():  # v2412 requires writeFields on fieldValue objects

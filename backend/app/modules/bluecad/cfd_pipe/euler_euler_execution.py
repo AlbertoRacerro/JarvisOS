@@ -160,8 +160,8 @@ def _phase_properties(v: Mapping[str, Any]) -> str:
         f"(air in water) {{ type constantCoefficient; Cvm {fmt_scalar(v['virtual_mass_coeff'])}; }} "
         f"(water in air) {{ type constantCoefficient; Cvm {fmt_scalar(v['virtual_mass_coeff'])}; }}")
     body = f"""phases (air water);
-air {{ {diameter} residualAlpha 1e-6; }}
-water {{ diameterModel constant; constantCoeffs {{ d 1e-4; }} residualAlpha 1e-6; }}
+air {{ {diameter} residualAlpha {fmt_scalar(v['gas_residual_alpha'])}; }}
+water {{ diameterModel constant; constantCoeffs {{ d 1e-4; }} residualAlpha {fmt_scalar(v['liquid_residual_alpha'])}; }}
 blending {{ default {{ type linear; maxFullyDispersedAlpha.air 0.3; maxPartlyDispersedAlpha.air 0.5;
  maxFullyDispersedAlpha.water 0.3; maxPartlyDispersedAlpha.water 0.5; }} }}
 sigma ((air and water) {fmt_scalar(v['surface_tension_n_m'])});
