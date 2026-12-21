@@ -31,13 +31,14 @@ import {
   effectiveValues,
   eligibleMeshRuns,
   formatStaleReasons,
-  groupedSchemaSections,
+  formatObservableValue,
   hasChatAttribution,
   isothermalWallConflict,
   observableRows,
   resetSetting,
   runBlocked,
   setupPayload,
+  sectionsForSolver,
   type GenericFlowDraft,
 } from "./cfdGenericFlowSetup";
 import { flatRows, logNotice, refusalOf, valueText, type DraftValue, type Refusal } from "./cfdMeshSetup";
@@ -152,6 +153,8 @@ function SettingSectionTable({
           <tbody>
             {fields.map(([name, field]) => {
               const entry = draft[name] ?? { text: "", source: "default" };
+              const displayDefault = name === "outlet_pressure_pa" && effective.solver_mode === "twoPhaseEulerFoam"
+                ? (field.solver_defaults?.twoPhaseEulerFoam ?? 101325) : field.default;
               const active = appliesWhenMet(field, effective);
               const isRefused = refusedField === name;
               const ceiling =
@@ -182,12 +185,12 @@ function SettingSectionTable({
                       <input
                         aria-label={`${title}: ${name}`}
                         value={entry.text}
-                        placeholder={valueText(field.default) || "none"}
+                        placeholder={valueText(displayDefault) || "none"}
                         onChange={(event) => onEdit(name, event.target.value)}
                       />
                     )}
                   </td>
-                  <td>{valueText(field.default) || <Empty />}</td>
+                  <td>{valueText(displayDefault) || <Empty />}</td>
                   <td>{field.unit}</td>
                   <td>
                     {field.domain}
@@ -294,7 +297,7 @@ function GenericCfdRunEvidence({
         Setup {shortDigest(run.setup_digest)} · mesh {run.mesh_run_id.slice(0, 8)} · geometry{" "}
         {shortDigest(run.candidate_digest)} · saved by {run.source}
         {run.final_time ? ` · final time ${run.final_time}` : ""}
-        {run.residual_converged !== undefined
+        {run.solver_mode !== "twoPhaseEulerFoam" && run.residual_converged !== undefined
           ? ` · ${run.residual_converged ? "residuals converged" : "residuals not converged"}`
           : ""}
         {run.stale ? ` · stale: ${formatStaleReasons(run.stale_reasons)}` : ""}
@@ -568,7 +571,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
     () => (schema && draft ? effectiveValues(schema, draft) : {}),
     [schema, draft],
   );
-  const sections = useMemo(() => (schema ? groupedSchemaSections(schema) : []), [schema]);
+  const sections = useMemo(() => (schema ? sectionsForSolver(schema, effective.solver_mode) : []), [schema, effective]);
   const wallConflict = !!(schema && draft && isothermalWallConflict(schema, draft));
   const blocked = runBlocked(saved, dirty, live);
 
@@ -697,7 +700,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
   return (
     <div aria-label="CFD physics flow and heat">
       <section ref={setupSectionRef} aria-label="Generic CFD physics setup">
-        <h3>Flow &amp; heat transfer physics (Spec 491)</h3>
+        <h3>Flow, heat &amp; two-phase physics</h3>
         {loadError ? (
           <p role="alert" className="design-project__error">
             {loadError}
@@ -983,6 +986,14 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
             {consoleError ? (
               <p role="alert" className="design-project__error">
                 {consoleError}
+              </p>
+            ) : null}
+            {logRun?.solver_mode === "twoPhaseEulerFoam" && consoleState.progress ? (
+              <p role="status" aria-label="Live two-phase progress">
+                Time {formatObservableValue(consoleState.progress.time_s)} s · Courant max{" "}
+                {formatObservableValue(consoleState.progress.courant_max) || "pending"} · gas fraction min/max{" "}
+                {formatObservableValue(consoleState.progress.alpha_min) || "pending"} /{" "}
+                {formatObservableValue(consoleState.progress.alpha_max) || "pending"}
               </p>
             ) : null}
             {residualRows.length ? (

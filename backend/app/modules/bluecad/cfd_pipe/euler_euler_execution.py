@@ -1,0 +1,662 @@
+"""Checked-mesh, pinned OpenFOAM v2412 twoPhaseEulerFoam case execution (spec 502)."""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from threading import Event
+from typing import Any
+
+import numpy as np
+
+from app.modules.bluecad.cfd_pipe.foam_dict import fmt_scalar, render
+from app.modules.bluecad.cfd_pipe.generic_flow_execution import (
+    GenericFlowExecution,
+    parse_foam_field,
+    verify_checked_mesh,
+)
+from app.modules.bluecad.cfd_pipe.generic_flow_settings import GenericFlowSettingsAdmission, generic_flow_run_limits
+from app.modules.bluecad.cfd_pipe.mesh_reading import cell_geometry, face_geometry
+from app.modules.bluecad.cfd_pipe.residuals import IterationResiduals
+from app.modules.bluecad.cfd_pipe.snappy_execution import POLYMESH_FILES
+from app.modules.bluecad.cfd_pipe.solver_execution import PARALLEL_TOOLS, mpi_solver_args
+from app.modules.bluecad.registry import ToolRegistryError, resolve_tool, run_tool
+
+
+def mesh_geometry(mesh: Mapping[str, Any], face_areas: np.ndarray, inlet: str,
+                  gravity: tuple[float, float, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """Use owner-oriented boundary face areas for inward velocity, and project points against gravity."""
+    start, count = mesh["patches"][inlet]
+    area = np.sum(face_areas[start:start + count], axis=0)
+    norm = float(np.linalg.norm(area))
+    total_area = float(np.linalg.norm(face_areas[start:start + count], axis=1).sum())
+    if norm <= 1e-12 or total_area <= 0 or norm / total_area < 0.9:
+        raise ValueError("inlet patch has no stable inward normal")
+    points = np.asarray(mesh["points"], dtype=float)
+    if not np.isfinite(points).all():
+        raise ValueError("mesh points are not finite")
+    axis = -np.asarray(gravity, dtype=float)
+    axis /= math.hypot(*axis)
+    return -area / norm, points.min(axis=0), points.max(axis=0), total_area
+
+
+def _foam_field(name: str, dims: str, internal: str, patches: Mapping[str, str],
+                inlet: dict[str, Any], outlet: dict[str, Any], wall: dict[str, Any]) -> str:
+    boundary = {patches["inlet"]: inlet, patches["outlet"]: outlet,
+                patches["enclosure_wall"]: wall, patches["solid_wall"]: wall,
+                "background": {"type": "zeroGradient"}}
+    return render("volVectorField" if name.startswith("U.") else "volScalarField", "0", name,
+                  {"dimensions": dims, "internalField": internal, "boundaryField": boundary})
+
+
+def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: Mapping[str, str],
+                             mesh: Mapping[str, Any], face_areas: np.ndarray) -> dict[str, str]:
+    """Render the supported v2412 native controls, including arbitrary inlet orientation."""
+    v = admission.values
+    inward, _low, _high, _inlet_area = mesh_geometry(mesh, face_areas, patches["inlet"], v["gravity_m_s2"])
+
+    def vec(speed: float) -> str:
+        return "uniform " + fmt_scalar(tuple(0.0 if abs(x * speed) < 1e-14 else float(x * speed) for x in inward))
+    zero = "uniform (0 0 0)"
+    p = fmt_scalar(v["outlet_pressure_pa"])
+    temp = fmt_scalar(v["operating_temp_k"])
+    files: dict[str, str] = {}
+    files["0/alpha.air"] = _foam_field("alpha.air", "[0 0 0 0 0 0 0]", "uniform 0", patches,
+        {"type": "fixedValue", "value": f"uniform {fmt_scalar(v['inlet_alpha_gas'])}"},
+        {"type": "inletOutlet", "phi": "phi.air", "inletValue": "uniform 1", "value": "uniform 1"},
+        {"type": "zeroGradient"})
+    for phase, speed in (("air", v["inlet_gas_velocity_m_s"]), ("water", v["inlet_liquid_velocity_m_s"])):
+        files[f"0/U.{phase}"] = _foam_field(f"U.{phase}", "[0 1 -1 0 0 0 0]", zero, patches,
+            {"type": "fixedValue", "value": vec(speed)},
+            {"type": "pressureInletOutletVelocity", "phi": f"phi.{phase}", "value": zero},
+            {"type": "fixedValue", "value": zero})
+        files[f"0/T.{phase}"] = _foam_field(f"T.{phase}", "[0 0 0 1 0 0 0]", f"uniform {temp}", patches,
+            {"type": "fixedValue", "value": f"uniform {temp}"},
+            {"type": "inletOutlet", "phi": f"phi.{phase}", "inletValue": f"uniform {temp}", "value": f"uniform {temp}"},
+            {"type": "zeroGradient"})
+        for field, dims, value in (("nut", "[0 2 -1 0 0 0 0]", "0"),
+                                   ("alphat", "[1 -1 -1 0 0 0 0]", "0")):
+            files[f"0/{field}.{phase}"] = _foam_field(f"{field}.{phase}", dims, f"uniform {value}", patches,
+                {"type": "calculated", "value": f"uniform {value}"},
+                {"type": "calculated", "value": f"uniform {value}"},
+                ({"type": "nutkWallFunction", "value": f"uniform {value}"} if field == "nut" else
+                 {"type": "alphatWallFunction", "Prt": 0.85, "value": f"uniform {value}"}))
+            if field == "alphat":
+                files[f"0/{field}.{phase}"] = files[f"0/{field}.{phase}"].replace(
+                    "type alphatWallFunction;", "type compressible::alphatWallFunction;")
+    files["0/p_rgh"] = _foam_field("p_rgh", "[1 -1 -2 0 0 0 0]", f"uniform {p}", patches,
+        {"type": "fixedFluxPressure", "value": f"uniform {p}"},
+        {"type": "prghPressure", "p": f"uniform {p}", "value": f"uniform {p}"},
+        {"type": "fixedFluxPressure", "value": f"uniform {p}"})
+    files["0/p"] = _foam_field("p", "[1 -1 -2 0 0 0 0]", f"uniform {p}", patches,
+        {"type": "calculated", "value": f"uniform {p}"}, {"type": "calculated", "value": f"uniform {p}"},
+        {"type": "calculated", "value": f"uniform {p}"})
+    if v["two_phase_turbulence"] == "mixtureKEpsilon":
+        for field, dims, value in (("k", "[0 2 -2 0 0 0 0]", "0.0001"),
+                                   ("epsilon", "[0 2 -3 0 0 0 0]", "0.0001")):
+            for phase in ("air", "water"):
+                files[f"0/{field}.{phase}"] = _foam_field(f"{field}.{phase}", dims, f"uniform {value}", patches,
+                    {"type": "fixedValue", "value": f"uniform {value}"},
+                    {"type": "inletOutlet", "phi": f"phi.{phase}", "inletValue": f"uniform {value}", "value": f"uniform {value}"},
+                    {"type": "zeroGradient"})
+        for field, dims in (("km", "[0 2 -2 0 0 0 0]"), ("epsilonm", "[0 2 -3 0 0 0 0]")):
+            files[f"0/{field}"] = _foam_field(field, dims, "uniform 0.0001", patches,
+                {"type": "fixedValue", "value": "uniform 0.0001"},
+                {"type": "inletOutlet", "phi": "phim", "inletValue": "uniform 0.0001", "value": "uniform 0.0001"},
+                {"type": "zeroGradient"})
+        files["0/Theta"] = _foam_field("Theta", "[0 2 -2 0 0 0 0]", "uniform 0", patches,
+            {"type": "fixedValue", "value": "uniform 1e-7"},
+            {"type": "inletOutlet", "inletValue": "uniform 1e-7", "value": "uniform 1e-7"},
+            {"type": "zeroGradient"})
+
+    files["constant/g"] = render("uniformDimensionedVectorField", "constant", "g",
+        {"dimensions": "[0 1 -2 0 0 0 0]", "value": tuple(v["gravity_m_s2"])})
+    air_thermo = {"type": "heRhoThermo", "mixture": "pureMixture", "transport": "const", "thermo": "hConst",
+                  "equationOfState": "perfectGas", "specie": "specie", "energy": "sensibleInternalEnergy"}
+    water_thermo = {**air_thermo, "thermo": "eConst", "equationOfState": "perfectFluid"}
+    files["constant/thermophysicalProperties.air"] = render("dictionary", "constant", "thermophysicalProperties.air", {
+        "thermoType": air_thermo, "mixture": {"specie": {"molWeight": v["gas_mol_weight_g_mol"]},
+        "thermodynamics": {"Cp": v["gas_cp_j_kg_k"], "Hf": 0},
+        "transport": {"mu": v["gas_mu_pa_s"], "Pr": v["gas_pr"]}}})
+    files["constant/thermophysicalProperties.water"] = render("dictionary", "constant", "thermophysicalProperties.water", {
+        "thermoType": water_thermo, "mixture": {"specie": {"molWeight": 18},
+        "equationOfState": {"R": 3000, "rho0": v["liquid_rho0_kg_m3"]},
+        "thermodynamics": {"Cv": v["liquid_cv_j_kg_k"], "Hf": 0},
+        "transport": {"mu": v["liquid_mu_pa_s"], "Pr": v["liquid_pr"]}}})
+    turbulence = ({"simulationType": "laminar"} if v["two_phase_turbulence"] == "laminar" else
+                  {"simulationType": "RAS", "RAS": {"RASModel": "mixtureKEpsilon", "turbulence": "on", "printCoeffs": "on"}})
+    for phase in ("air", "water"):
+        files[f"constant/turbulenceProperties.{phase}"] = render("dictionary", "constant", f"turbulenceProperties.{phase}", turbulence)
+    files["constant/phaseProperties"] = _phase_properties(v)
+    files["system/fvSchemes"] = _fv_schemes()
+    files["system/fvSolution"] = _fv_solution(v)
+    files["system/controlDict"] = _control_dict(v, patches)
+    if v["initial_liquid_fill_fraction"] < 1:
+        files["system/setFieldsDict"] = _set_fields(v, mesh)
+    if v["processors"] > 1:
+        files["system/decomposeParDict"] = render("dictionary", "system", "decomposeParDict", {
+            "numberOfSubdomains": v["processors"], "method": "scotch"})
+    return files
+
+
+def _phase_properties(v: Mapping[str, Any]) -> str:
+    diameter = (f"diameterModel constant; constantCoeffs {{ d {fmt_scalar(v['bubble_diameter_m'])}; }}" if
+                v["diameter_model"] == "constant" else
+                f"diameterModel isothermal; isothermalCoeffs {{ d0 {fmt_scalar(v['bubble_diameter_m'])}; p0 1e5; }}")
+    drag = v["drag_model"]
+    lift = ""
+    if v["lift_model"] != "none":
+        coeff = f"Cl {fmt_scalar(v['lift_coeff'])};" if v["lift_model"] == "constantCoefficient" else ""
+        lift = f"(air in water) {{ type {v['lift_model']}; {coeff} }}"
+    dispersion = "" if v["turbulent_dispersion_model"] == "none" else "(air in water) { type Burns; sigma 1; }"
+    vm = "" if v["virtual_mass_coeff"] == 0 else (
+        f"(air in water) {{ type constantCoefficient; Cvm {fmt_scalar(v['virtual_mass_coeff'])}; }} "
+        f"(water in air) {{ type constantCoefficient; Cvm {fmt_scalar(v['virtual_mass_coeff'])}; }}")
+    body = f"""phases (air water);
+air {{ {diameter} residualAlpha 1e-6; }}
+water {{ diameterModel constant; constantCoeffs {{ d 1e-4; }} residualAlpha 1e-6; }}
+blending {{ default {{ type linear; maxFullyDispersedAlpha.air 0.3; maxPartlyDispersedAlpha.air 0.5;
+ maxFullyDispersedAlpha.water 0.3; maxPartlyDispersedAlpha.water 0.5; }} }}
+sigma ((air and water) {fmt_scalar(v['surface_tension_n_m'])});
+aspectRatio ((air in water) {{ type constant; E0 1; }} (water in air) {{ type constant; E0 1; }});
+drag ((air in water) {{ type {drag}; residualRe 1e-3; swarmCorrection {{ type none; }} }}
+ (water in air) {{ type {drag}; residualRe 1e-3; swarmCorrection {{ type none; }} }}
+ (air and water) {{ type segregated; m 0.5; n 8; swarmCorrection {{ type none; }} }});
+virtualMass ({vm});
+heatTransfer ((air in water) {{ type RanzMarshall; residualAlpha 1e-4; }}
+ (water in air) {{ type RanzMarshall; residualAlpha 1e-4; }});
+lift ({lift});
+wallLubrication ();
+turbulentDispersion ({dispersion});
+pMin {fmt_scalar(v['p_min_pa'])};
+"""
+    return render("dictionary", "constant", "phaseProperties", {}) + body
+
+
+def _fv_schemes() -> str:
+    # Expressions mirror the pinned v2412 RAS/bubbleColumn tutorial.
+    return render("dictionary", "system", "fvSchemes", {}) + r'''ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes {
+ default none;
+ div(phi,alpha.air) Gauss vanLeer;
+ div(phir,alpha.air) Gauss vanLeer;
+ "div\(alphaRhoPhi.*,U.*\)" Gauss limitedLinearV 1;
+ "div\(phi.*,U.*\)" Gauss limitedLinearV 1;
+ "div\(alphaRhoPhi.*,(h|e).*\)" Gauss limitedLinear 1;
+ "div\(alphaRhoPhi.*,K.*\)" Gauss limitedLinear 1;
+ "div\(alphaPhi.*,p\)" Gauss limitedLinear 1;
+ "div\(alphaRhoPhi.*,(k|epsilon).*\)" Gauss limitedLinear 1;
+ "div\(phim,(k|epsilon)m\)" Gauss limitedLinear 1;
+ "div\(\(\(\(alpha.*\*thermo:rho.*\)\*nuEff.*\)\*dev2\(T\(grad\(U.*\)\)\)\)\)" Gauss linear;
+}
+laplacianSchemes { default Gauss linear uncorrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default uncorrected; }
+'''
+
+
+def _fv_solution(v: Mapping[str, Any]) -> str:
+    return render("dictionary", "system", "fvSolution", {}) + f'''solvers {{
+ alpha.air {{ nAlphaCorr 1; nAlphaSubCycles {v["n_alpha_subcycles"]}; }}
+ p_rgh {{ solver GAMG; smoother DIC; tolerance 1e-8; relTol 0; }}
+ p_rghFinal {{ $p_rgh; relTol 0; }}
+ "U.*" {{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-7; relTol 0; minIter 1; }}
+ "e.*" {{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-7; relTol 0; minIter 1; }}
+ "(k|epsilon|Theta).*" {{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-7; relTol 0; minIter 1; }}
+}}
+PIMPLE {{ nOuterCorrectors {v["n_outer_correctors"]}; nCorrectors {v["n_correctors"]}; nNonOrthogonalCorrectors 0; }}
+relaxationFactors {{ equations {{ ".*" 1; }} }}
+'''
+
+
+def _control_dict(v: Mapping[str, Any], patches: Mapping[str, str]) -> str:
+    names = ("alpha.air", "U.air", "U.water", "p_rgh")
+    fields = " ".join(f"{name} {{ mean on; prime2Mean off; base time; }}" for name in names)
+    functions = [f'''fieldAverage1 {{ type fieldAverage; libs (fieldFunctionObjects);
+ timeStart {fmt_scalar(v["averaging_start_s"])}; writeControl writeTime; fields ({fields}); }}''']
+    functions.append('gasHoldup { type volFieldValue; libs (fieldFunctionObjects); operation volAverage; fields (alpha.air); writeControl writeTime; }')
+    functions.append('liquidFraction { type volFieldValue; libs (fieldFunctionObjects); operation volAverage; fields (alpha.water); writeControl writeTime; }')
+    functions.append('magLiquidVelocity { type mag; libs (fieldFunctionObjects); field U.water; result magUwater; writeControl writeTime; }')
+    functions.append('liquidSpeedAverage { type volFieldValue; libs (fieldFunctionObjects); operation volAverage; fields (magUwater); writeControl writeTime; }')
+    for role in ("inlet", "outlet"):
+        patch = patches[role]
+        for field, operation in (("phi.air", "sum"), ("phi.water", "sum"),
+                                 ("alphaRhoPhi.air", "sum"),
+                                 ("alpha.air", "areaAverage"), ("p_rgh", "areaAverage")):
+            name = role + field.replace(".", "_")
+            functions.append(f'{name} {{ type surfaceFieldValue; libs (fieldFunctionObjects);'
+                             f' regionType patch; name {patch}; operation {operation}; fields ({field});'
+                             ' writeControl writeTime; }')
+    return render("dictionary", "system", "controlDict", {
+        "application": "twoPhaseEulerFoam", "startFrom": "startTime", "startTime": 0,
+        "stopAt": "endTime", "endTime": v["end_time_s"], "deltaT": v["delta_t_s"],
+        "writeControl": "runTime", "writeInterval": v["write_interval_s"],
+        "writeFormat": "ascii", "timeFormat": "general", "runTimeModifiable": "yes",
+        "adjustTimeStep": v["adjust_time_step"], "maxCo": v["max_co"], "maxDeltaT": v["max_delta_t_s"],
+    }) + "functions {\n" + "\n".join(functions) + "\n}\n"
+
+
+def _set_fields(v: Mapping[str, Any], mesh: Mapping[str, Any]) -> str:
+    points = np.asarray(mesh["points"], dtype=float)
+    gravity = np.asarray(v["gravity_m_s2"], dtype=float)
+    axis = -gravity / math.hypot(*gravity)
+    projections = points @ axis
+    threshold = float(projections.min() + v["initial_liquid_fill_fraction"] * np.ptp(projections))
+    if np.ptp(projections) <= 0:
+        raise ValueError("mesh has no span along the anti-gravity axis")
+    # Use the tutorial's boxToCell for axis-aligned gravity. v2412 clipPlaneToCell
+    # selects cell centres on the normal side for an oblique gravity vector.
+    dominant = int(np.argmax(np.abs(axis)))
+    if abs(axis[dominant]) < 0.999:
+        point = tuple(float(x * threshold) for x in axis)
+        normal = tuple(float(-x) for x in axis)
+        return render("dictionary", "system", "setFieldsDict", {}) + (
+            "defaultFieldValues (volScalarFieldValue alpha.air 1);\n"
+            f"regions (clipPlaneToCell {{ point {fmt_scalar(point)}; normal {fmt_scalar(normal)};"
+            " fieldValues (volScalarFieldValue alpha.air 0); }});\n")
+    low, high = points.min(axis=0).copy(), points.max(axis=0).copy()
+    if axis[dominant] > 0:
+        high[dominant] = threshold
+    else:
+        low[dominant] = -threshold
+    span = points.max(axis=0) - points.min(axis=0)
+    pad = np.maximum(span * 1e-6, 1e-9)
+    low -= pad
+    high += pad
+    return render("dictionary", "system", "setFieldsDict", {}) + (
+        "defaultFieldValues (volScalarFieldValue alpha.air 1);\n"
+        f"regions (boxToCell {{ box {fmt_scalar(tuple(low))} {fmt_scalar(tuple(high))};"
+        " fieldValues (volScalarFieldValue alpha.air 0); }});\n")
+
+
+_TIME = re.compile(r"^Time = ([0-9.eE+-]+)$", re.MULTILINE)
+_COURANT = re.compile(r"Courant Number mean: [^\s]+ max: ([0-9.eE+-]+)")
+_ALPHA = re.compile(r"Phase-1 volume fraction.*?Min\(alpha.air\) = ([^\s]+) Max\(alpha.air\) = ([^\s]+)")
+_RESIDUAL = re.compile(r"Solving for ([\w.]+), Initial residual = ([^,\s]+), Final residual = ([^,\s]+)")
+
+
+def parse_euler_log(text: str, on_progress: Callable[[dict[str, Any]], None] | None = None,
+                    on_residual: Callable[[IterationResiduals], None] | None = None,
+                    iteration_offset: int = 0) -> tuple[float | None, float | None, float | None, float | None, list[IterationResiduals], bool]:
+    """Accept fractional transient times and report only finite, observed telemetry."""
+    rows: list[IterationResiduals] = []
+    max_co: float | None = None
+    min_alpha: float | None = None
+    max_alpha: float | None = None
+    blocks = list(_TIME.finditer(text))
+    for index, match in enumerate(blocks):
+        try:
+            t = float(match.group(1))
+            if not math.isfinite(t) or t < 0:
+                continue
+            end = blocks[index + 1].start() if index + 1 < len(blocks) else len(text)
+            block = text[match.end():end]
+            progress: dict[str, Any] = {"time_s": t}
+            co = _COURANT.search(block)
+            if co:
+                value = float(co.group(1))
+                if math.isfinite(value):
+                    max_co = value if max_co is None else max(max_co, value)
+                    progress["courant_max"] = value
+            alpha = _ALPHA.search(block)
+            if alpha:
+                amin, amax = float(alpha.group(1)), float(alpha.group(2))
+                if math.isfinite(amin) and math.isfinite(amax):
+                    min_alpha = amin if min_alpha is None else min(min_alpha, amin)
+                    max_alpha = amax if max_alpha is None else max(max_alpha, amax)
+                    progress.update({"alpha_min": amin, "alpha_max": amax})
+            initial: dict[str, float] = {}
+            final: dict[str, float] = {}
+            for solve in _RESIDUAL.finditer(block):
+                a, b = float(solve.group(2)), float(solve.group(3))
+                if math.isfinite(a) and math.isfinite(b):
+                    initial.setdefault(solve.group(1), a)
+                    final[solve.group(1)] = b
+            if initial:
+                row = IterationResiduals(iteration=iteration_offset + index + 1, initial=initial, final=final)
+                rows.append(row)
+                if on_residual:
+                    on_residual(row)
+            if on_progress:
+                on_progress(progress)
+        except ValueError:
+            continue
+    last_time = float(blocks[-1].group(1)) if blocks else None
+    final_time = last_time if last_time is not None and math.isfinite(last_time) else None
+    complete = bool(re.search(r"^End\s*$", text, re.MULTILINE)) and not bool(re.search(r"FOAM FATAL|sigFpe|\bnan\b", text, re.IGNORECASE))
+    return final_time, max_co, min_alpha, max_alpha, rows, complete
+
+
+def _function_samples(case_dir: Path, function: str, filename: str, start: float,
+                      end: float) -> list[float]:
+    base = case_dir / "postProcessing" / function
+    values: dict[float, float] = {}
+    if base.is_dir():
+        for directory in base.iterdir():
+            path = directory / filename
+            if not path.is_file():
+                continue
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.lstrip().startswith("#"):
+                    continue
+                parts = line.split()
+                if len(parts) < 2:
+                    continue
+                try:
+                    t, value = float(parts[0]), float(parts[1])
+                except ValueError:
+                    continue
+                if start <= t <= end + 1e-8 and math.isfinite(value):
+                    values[t] = value
+    return [values[t] for t in sorted(values)]
+
+
+def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmission,
+                            patches: Mapping[str, str], mesh: Mapping[str, Any],
+                            face_areas: np.ndarray, log_text: str) -> tuple[str | None, dict[str, Any], tuple[str, ...]]:
+    v = admission.values
+    final_time, max_co, min_alpha, max_alpha, _rows, _complete = parse_euler_log(log_text)
+    keys = ("mean_gas_holdup", "max_gas_holdup", "superficial_gas_velocity_m_s",
+            "mean_liquid_velocity_m_s", "max_liquid_velocity_m_s", "gas_mass_flow_in_kg_s",
+            "gas_mass_flow_out_kg_s", "gas_mass_imbalance_rel", "liquid_volume_drift_rel",
+            "pressure_drop_pa", "final_time_s", "max_courant_number")
+    obs: dict[str, Any] = dict.fromkeys(keys)
+    errors: list[str] = []
+    obs["final_time_s"] = final_time
+    obs["max_courant_number"] = max_co
+    obs["max_gas_holdup"] = max_alpha
+    obs["superficial_gas_velocity_m_s"] = v["inlet_alpha_gas"] * v["inlet_gas_velocity_m_s"]
+    obs["superficial_gas_velocity_basis"] = "inlet patch area"
+    obs["pressure_drop_kind"] = "p_rgh"
+    obs["pressure_drop_label"] = "Time-averaged inlet-to-outlet p_rgh drop"
+    if max_co is None:
+        errors.append("solver log has no Courant-number maximum")
+    if min_alpha is not None and (min_alpha < 0 or max_alpha is not None and max_alpha > 1.001):
+        errors.append("alpha.air exceeded the physical [0, 1.001] bound")
+    if final_time is None:
+        errors.append("solver log has no final simulated time")
+        return None, obs, tuple(errors)
+    start = v["averaging_start_s"]
+    def samples(func: str, filename: str) -> list[float]:
+        return _function_samples(case_dir, func, filename, start, final_time)
+    holdup = samples("gasHoldup", "volFieldValue.dat")
+    if holdup:
+        obs["mean_gas_holdup"] = float(np.mean(holdup))
+        if not all(0 <= value <= 1.001 for value in holdup):
+            errors.append("time-averaged gasHoldup samples exceeded physical bounds")
+    else:
+        errors.append("time-averaged gasHoldup postProcessing samples are missing")
+    liquid_speed = samples("liquidSpeedAverage", "volFieldValue.dat")
+    if liquid_speed:
+        obs["mean_liquid_velocity_m_s"] = float(np.mean(liquid_speed))
+    inlet_p = samples("inletp_rgh", "surfaceFieldValue.dat")
+    outlet_p = samples("outletp_rgh", "surfaceFieldValue.dat")
+    if inlet_p and outlet_p:
+        obs["pressure_drop_pa"] = float(np.mean(inlet_p) - np.mean(outlet_p))
+    else:
+        errors.append("time-averaged inlet/outlet p_rgh samples are missing")
+    # Field values at the reconstructed final time are measured using checked cell volumes.
+    time_dirs = sorted((p for p in case_dir.iterdir() if p.is_dir() and _numeric_dir(p) is not None),
+                       key=lambda p: _numeric_dir(p) or 0)
+    final_dir = time_dirs[-1] if time_dirs else None
+    if final_dir is None or not math.isclose(_numeric_dir(final_dir) or -1, final_time, rel_tol=1e-6, abs_tol=1e-8):
+        errors.append("reconstructed final-time volume fields are missing")
+        return str(final_time), obs, tuple(errors)
+    centres, areas = face_geometry(mesh["points"], mesh["faces"])
+    _cells, volumes = cell_geometry(dict(mesh), centres, areas)
+    def field(name: str, *, vector: bool = False, base: Path = final_dir) -> np.ndarray:
+        parsed = parse_foam_field((base / name).read_text(encoding="utf-8"), vector=vector)["internalField"]
+        if parsed is None:
+            raise ValueError(f"{name} lacks internalField")
+        kind, data = parsed
+        arr = np.asarray(data, dtype=float)
+        if kind == "uniform":
+            arr = np.broadcast_to(arr, (len(volumes), 3) if vector else (len(volumes),))
+        if arr.shape != ((len(volumes), 3) if vector else (len(volumes),)):
+            raise ValueError(f"{name} cell count mismatch")
+        return arr
+    try:
+        alpha = field("alpha.air")
+        water = field("U.water", vector=True)
+        if (alpha < 0).any() or (alpha > 1.001).any():
+            errors.append("final alpha.air field exceeds [0, 1.001]")
+        obs["max_gas_holdup"] = float(max(max_alpha or 0, np.max(alpha)))
+        speeds = np.linalg.norm(water, axis=1)
+        liquid_weight = volumes * (1 - alpha)
+        if liquid_weight.sum() > 0 and obs["mean_liquid_velocity_m_s"] is None:
+            obs["mean_liquid_velocity_m_s"] = float(np.average(speeds, weights=liquid_weight))
+        obs["max_liquid_velocity_m_s"] = float(np.max(speeds))
+        initial = field("alpha.air", base=case_dir / "0")
+        initial_liquid = float(np.dot(volumes, 1 - initial))
+        if initial_liquid > 0:
+            obs["liquid_volume_drift_rel"] = float((liquid_weight.sum() - initial_liquid) / initial_liquid)
+    except (OSError, ValueError, KeyError) as exc:
+        errors.append(f"volume-field observables unavailable: {exc}")
+    inlet_mass = samples("inletalphaRhoPhi_air", "surfaceFieldValue.dat")
+    outlet_mass = samples("outletalphaRhoPhi_air", "surfaceFieldValue.dat")
+    if inlet_mass and outlet_mass:
+        incoming, outgoing = -float(np.mean(inlet_mass)), float(np.mean(outlet_mass))
+        obs["gas_mass_flow_in_kg_s"] = incoming
+        obs["gas_mass_flow_out_kg_s"] = outgoing
+        if incoming > 0:
+            obs["gas_mass_imbalance_rel"] = (incoming - outgoing) / incoming
+        obs["gas_mass_flow_basis"] = "time-averaged alphaRhoPhi.air on inlet and outlet patches"
+    else:
+        errors.append("inlet/outlet alphaRhoPhi.air mass-flux samples are missing")
+    return str(final_time), obs, tuple(errors)
+
+
+def _numeric_dir(path: Path) -> float | None:
+    try:
+        value = float(path.name)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def euler_coverage(admission: GenericFlowSettingsAdmission, mesh_run_id: str,
+                   mesh_run_record: Mapping[str, Any], mesh_setup: Mapping[str, Any],
+                   patches: Mapping[str, str]) -> dict[str, Any]:
+    v = admission.values
+    mapping = mesh_setup.get("mapping") or {}
+    domain = {"kind": "checked_spec_478_mesh", "mesh_run_id": mesh_run_id,
+              "cells": (mesh_run_record.get("mesh") or {}).get("cells"), "patches": dict(patches),
+              "enclosure_id": mapping.get("enclosure_id"), "solid_id": mapping.get("solid_id")}
+    modelled = ("transient Euler-Euler air-water flow with isothermal initial and boundary temperatures; "
+                f"drag={v['drag_model']}, virtual mass Cvm={v['virtual_mass_coeff']}, "
+                f"lift={v['lift_model']}, turbulent dispersion={v['turbulent_dispersion_model']}, "
+                f"turbulence={v['two_phase_turbulence']}; phase heat transfer is not validated")
+    entries = [
+        {"id": "solved_domain", "category": "solved_domain", "label": "solved domain", "state": "known",
+         "status": "covered", "detail": f"checked Spec 478 mesh {mesh_run_id}; patches {dict(patches)}",
+         "source": f"candidate_digest {mesh_run_record.get('candidate_digest')}", "affected_outputs": []},
+        {"id": "modelled_physics", "category": "modelled_physics", "label": "modelled physics", "state": "known",
+         "status": "covered", "detail": modelled, "source": admission.setup_digest, "affected_outputs": []},
+    ]
+    for effect in ("population_balance_polydispersity", "interphase_mass_transfer",
+                   "free_surface_interface_tracking", "thermal_heat_transfer", "wall_roughness",
+                   "non_newtonian_rheology", "radiation", "conjugate_heat_transfer"):
+        entries.append({"id": f"unmodelled.{effect}", "category": "unmodelled_physics",
+                        "label": effect.replace("_", " "), "state": "known", "status": "skipped",
+                        "detail": f"{effect} is outside this isothermal two-phase solver contract",
+                        "source": admission.setup_digest, "affected_outputs": []})
+    entries.extend((
+        {"id": "wider_component", "category": "wider_component", "label": "wider component", "state": "unknown",
+         "status": "missing", "detail": "unmapped bodies and connected piping are excluded from the checked fluid mesh",
+         "source": f"mesh_run_id {mesh_run_id}", "affected_outputs": []},
+        {"id": "required_inputs", "category": "required_inputs", "label": "required inputs", "state": "known",
+         "status": "none", "detail": "supported native settings and run limits were validated before execution",
+         "source": admission.setup_digest, "affected_outputs": []},
+        {"id": "validity_range", "category": "validity_range", "label": "solver assumptions", "state": "known",
+         "status": "covered", "detail": "two Newtonian phases, prescribed bubble diameter, no validated interphase heat or mass transfer",
+         "source": admission.setup_digest, "affected_outputs": []},
+    ))
+    return {"state": "known", "reason": None, "basis": "verified", "scope": {
+        "domain": domain, "physics": {"phase": "gas_liquid_two_phase", "time": "transient",
+        "solver_mode": "twoPhaseEulerFoam", "simulationType": v["two_phase_turbulence"],
+        "heat_transfer": False}}, "entries": entries}
+
+
+def execute_euler_euler(
+    admission: GenericFlowSettingsAdmission, *, mesh_run_id: str,
+    mesh_run_record: Mapping[str, Any], mesh_setup: Mapping[str, Any],
+    mesh_case_dir: Path, case_dir: Path, current_candidate_digest: str,
+    current_mesh_setup_digest: str, expected_setup_digest: str | None = None,
+    registry_path: Path | None = None, cancel: Event | None = None,
+    on_log: Callable[[str, str], None] | None = None,
+    on_residual: Callable[[IterationResiduals], None] | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> GenericFlowExecution:
+    """Use the Spec 491 mesh trust boundary and shared limits for every pinned tool."""
+    case_dir = Path(case_dir).resolve()
+    v = admission.values
+    identity: dict[str, Any] = {"solver_mode": "twoPhaseEulerFoam", "settings": {"values": dict(v), "sources": dict(admission.sources)},
+                "setup_digest": admission.setup_digest, "mesh_run_id": mesh_run_id,
+                "candidate_digest": current_candidate_digest, "mesh_setup_digest": current_mesh_setup_digest}
+    def refused(*reasons: str, **extras: Any) -> GenericFlowExecution:
+        return GenericFlowExecution(status="refused", reasons=reasons, **identity, **extras)
+    if expected_setup_digest is not None and admission.setup_digest != expected_setup_digest:
+        return refused("setup_digest mismatch: settings changed since requested")
+    if case_dir.exists() and any(case_dir.iterdir()):
+        return refused("case directory is not empty; execution requires a fresh case directory")
+    try:
+        patches, mesh, _centres, face_areas, verified = verify_checked_mesh(
+            mesh_run_record, mesh_setup, mesh_case_dir,
+            current_candidate_digest=current_candidate_digest,
+            current_mesh_setup_digest=current_mesh_setup_digest)
+        dictionaries = euler_euler_dictionaries(admission, patches, mesh, face_areas)
+    except ValueError as exc:
+        return refused(str(exc))
+    coverage = euler_coverage(admission, mesh_run_id, mesh_run_record, mesh_setup, patches)
+    processors = int(v["processors"])
+    needed = ["openfoam_twophaseeulerfoam"]
+    if v["initial_liquid_fill_fraction"] < 1:
+        needed.append("openfoam_setfields")
+    if processors > 1:
+        needed.extend(PARALLEL_TOOLS)
+    try:
+        resolved = {name: resolve_tool(name, registry_path) for name in needed}
+    except ToolRegistryError as exc:
+        return refused(f"{exc.code}: {exc}", patches=patches, coverage=coverage)
+    versions = {name: info["version_pin"] for name, info in resolved.items()}
+    mpi_args = mpi_solver_args(resolved["openfoam_twophaseeulerfoam"], processors, case_dir) if processors > 1 else []
+    if processors > 1 and not Path(mpi_args[2]).is_file():
+        return refused("MPI Pstream library is missing", patches=patches, coverage=coverage, tool_versions=versions)
+    if cancel is not None and cancel.is_set():
+        return refused("CANCELLED", patches=patches, coverage=coverage, tool_versions=versions)
+    dst = case_dir / "constant" / "polyMesh"
+    dst.mkdir(parents=True, exist_ok=True)
+    for name in POLYMESH_FILES:
+        (dst / name).write_bytes(verified[name])
+        if hashlib.sha256((dst / name).read_bytes()).digest() != hashlib.sha256(verified[name]).digest():
+            return refused(f"constant/polyMesh/{name} digest mismatch after copy")
+    for relative, content in dictionaries.items():
+        target = case_dir / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    files = {path.relative_to(case_dir).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+             for path in sorted(case_dir.rglob("*")) if path.is_file()}
+    wall = float(v["wall_seconds"])
+    started = time.monotonic()
+    tool_runs: list[dict[str, Any]] = []
+    def run_step(tool_id: str, args: list[str], log_name: str) -> tuple[Any, str]:
+        remaining = wall - (time.monotonic() - started)
+        if remaining <= 0:
+            raise TimeoutError("wall_seconds: run limit reached between tools")
+        pending = ""
+        current_block = ""
+        live_step = 0
+
+        def emit_block() -> None:
+            nonlocal current_block, live_step
+            if _TIME.search(current_block):
+                parse_euler_log(current_block, on_progress, on_residual, iteration_offset=live_step)
+                live_step += 1
+            current_block = ""
+
+        def forward(chunk: str) -> None:
+            nonlocal pending, current_block
+            if on_log:
+                on_log(tool_id, chunk)
+            if tool_id not in {"openfoam_twophaseeulerfoam", "openfoam_mpiexec"}:
+                return
+            pending += chunk
+            while "\n" in pending:
+                line, pending = pending.split("\n", 1)
+                if line.startswith("Time = ") and current_block:
+                    emit_block()
+                current_block += line + "\n"
+                if line.strip() == "End":
+                    emit_block()
+
+        result = run_tool(tool_id, args, case_dir, remaining, registry_path, cancel=cancel,
+                          on_stdout=forward,
+                          limits=generic_flow_run_limits(admission, case_dir, remaining))
+        if pending:
+            current_block += pending
+        if current_block:
+            emit_block()
+        output = result.stdout + result.stderr
+        (case_dir / log_name).write_text(output, encoding="utf-8")
+        tool_runs.append({"tool": tool_id, "log": log_name,
+                          "log_sha256": hashlib.sha256(output.encode()).hexdigest(),
+                          "returncode": result.returncode, "code": result.code,
+                          "usage": result.usage, "survivors": list(result.survivors)})
+        return result, output
+    def failure(result: Any, tool_id: str) -> str | None:
+        if result.limit is not None or result.code is not None or result.returncode != 0:
+            return f"{tool_id}: {result.code or f'exit_{result.returncode}'}"
+        if result.survivors:
+            return f"{tool_id}: processes remained in its session"
+        if cancel is not None and cancel.is_set():
+            return "CANCELLED"
+        return None
+    common = {"patches": patches, "coverage": coverage, "tool_versions": versions,
+              "tool_runs": tuple(tool_runs), "files": files}
+    try:
+        if v["initial_liquid_fill_fraction"] < 1:
+            res, _ = run_step("openfoam_setfields", ["-case", str(case_dir)], "setFields.log")
+            if reason := failure(res, "openfoam_setfields"):
+                return refused(reason, **{**common, "tool_runs": tuple(tool_runs), "limit": res.limit})
+            alpha_file = case_dir / "0" / "alpha.air"
+            files["0/alpha.air"] = hashlib.sha256(alpha_file.read_bytes()).hexdigest()
+        if processors > 1:
+            res, _ = run_step("openfoam_decomposepar", ["-case", str(case_dir)], "decomposePar.log")
+            if reason := failure(res, "openfoam_decomposepar"):
+                return refused(reason, **{**common, "tool_runs": tuple(tool_runs), "limit": res.limit})
+        tool = "openfoam_mpiexec" if processors > 1 else "openfoam_twophaseeulerfoam"
+        args = mpi_args if processors > 1 else ["-case", str(case_dir)]
+        res, log_text = run_step(tool, args, "twoPhaseEulerFoam.log")
+        final_time, max_co, alpha_min, alpha_max, rows, complete = parse_euler_log(log_text)
+        if reason := failure(res, tool):
+            return refused(reason, **{**common, "tool_runs": tuple(tool_runs), "limit": res.limit,
+                                      "iterations": rows})
+        if not complete or final_time is None or final_time < float(v["end_time_s"]) - max(1e-8, float(v["delta_t_s"])):
+            return refused("solver did not report completed end_time_s", **{**common, "tool_runs": tuple(tool_runs),
+                           "iterations": rows})
+        if alpha_min is not None and (alpha_min < 0 or alpha_max is not None and alpha_max > 1.001):
+            return refused("alpha.air exceeded physical bounds", **{**common, "tool_runs": tuple(tool_runs),
+                           "iterations": rows})
+        if processors > 1:
+            res, _ = run_step("openfoam_reconstructpar", ["-latestTime", "-case", str(case_dir)], "reconstructPar.log")
+            if reason := failure(res, "openfoam_reconstructpar"):
+                return refused(reason, **{**common, "tool_runs": tuple(tool_runs), "limit": res.limit,
+                                          "iterations": rows})
+    except TimeoutError as exc:
+        return refused(str(exc), **{**common, "tool_runs": tuple(tool_runs),
+                                    "limit": {"name": "wall_seconds", "value": wall}})
+    final_label, obs, errors = parse_euler_observables(case_dir, admission, patches, mesh, face_areas, log_text)
+    if max_co is not None:
+        obs["max_courant_number"] = max_co
+    if any("exceed" in error for error in errors):
+        return refused(*errors, **{**common, "tool_runs": tuple(tool_runs), "iterations": rows,
+                                   "observables": obs, "observable_errors": errors})
+    return GenericFlowExecution(status="finished", **identity, patches=patches,
+                                tool_versions=versions, tool_runs=tuple(tool_runs), files=files,
+                                iterations=rows, final_time=final_label, observables=obs,
+                                observable_errors=errors, coverage=coverage)

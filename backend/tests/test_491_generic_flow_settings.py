@@ -37,7 +37,7 @@ def test_defaults_sources_schema_and_digest_determinism() -> None:
     assert schema["sources"] == ["chat", "default", "local_model", "user"]
     assert schema["deferred_settings"] == DEFERRED_SETTINGS
     assert schema["host_ceilings"]["memory_mb"] == 32 * 1024
-    assert schema["settings"]["solver_mode"]["choices"] == ["simpleFoam", "buoyantBoussinesqSimpleFoam"]
+    assert schema["settings"]["solver_mode"]["choices"] == ["simpleFoam", "buoyantBoussinesqSimpleFoam", "twoPhaseEulerFoam"]
 
 
 def test_source_attribution_and_digest_sensitivity() -> None:
@@ -89,7 +89,7 @@ def test_source_errors_are_refused() -> None:
 @pytest.mark.parametrize(
     ("field", "value", "code"),
     [
-        ("solver_mode", "interFoam", "SETTING_OUT_OF_DOMAIN"),
+        ("solver_mode", "interFoam", "SETTING_DEFERRED"),
         ("solver_mode", 123, "SETTING_WRONG_TYPE"),
         ("simulationType", "inviscid", "SETTING_OUT_OF_DOMAIN"),
         ("RASModel", "SpalartAllmaras", "SETTING_OUT_OF_DOMAIN"),

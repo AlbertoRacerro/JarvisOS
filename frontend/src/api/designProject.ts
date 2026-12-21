@@ -233,6 +233,8 @@ export type CfdRunMeasurement =
   | { status: "unmeasured"; reason: string | null };
 export type CfdRunEvent =
   | { seq: number; kind: "log"; emitted_at: string; stream: string; line: string }
+  | { seq: number; kind: "progress"; emitted_at: string; time_s: number;
+      courant_max?: number; alpha_min?: number; alpha_max?: number }
   | { seq: number; kind: "residual"; emitted_at: string; iteration: number; initial: Record<string, number | null>;
     final: Record<string, number | null>; max_normalized_residual: number | null };
 export type CfdRunEvents = { run_id: string; state: CfdRunState; live: boolean; events: CfdRunEvent[]; cursor: number };
@@ -348,6 +350,7 @@ export type GenericCfdFieldSchema = {
   minimum?: number | null;
   maximum?: number | null;
   applies_when?: Record<string, unknown>;
+  solver_defaults?: Record<string, unknown>;
 };
 export type GenericCfdSchema = {
   version: string;
@@ -384,6 +387,19 @@ export type GenericCfdUndoResult = {
   setup: GenericCfdSetup | null;
 };
 export type GenericCfdObservables = {
+  mean_gas_holdup?: number | null;
+  max_gas_holdup?: number | null;
+  superficial_gas_velocity_m_s?: number | null;
+  mean_liquid_velocity_m_s?: number | null;
+  max_liquid_velocity_m_s?: number | null;
+  gas_mass_flow_in_kg_s?: number | null;
+  gas_mass_flow_out_kg_s?: number | null;
+  gas_mass_imbalance_rel?: number | null;
+  liquid_volume_drift_rel?: number | null;
+  final_time_s?: number | null;
+  max_courant_number?: number | null;
+  superficial_gas_velocity_basis?: string;
+  gas_mass_flow_basis?: string;
   pressure_drop_kind?: string;
   pressure_drop_label?: string;
   pressure_drop_pa?: number | null;

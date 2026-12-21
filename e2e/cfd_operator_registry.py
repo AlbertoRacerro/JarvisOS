@@ -29,6 +29,8 @@ TOOLS = {
     "openfoam_checkmesh": ("openfoam", "checkMesh"),
     "openfoam_simplefoam": ("openfoam", "simpleFoam"),
     "openfoam_buoyantboussinesqsimplefoam": ("openfoam", "buoyantBoussinesqSimpleFoam"),
+    "openfoam_setfields": ("openfoam", "setFields"),
+    "openfoam_twophaseeulerfoam": ("openfoam", "twoPhaseEulerFoam"),
     "openfoam_decomposepar": ("openfoam", "decomposePar"),
     "openfoam_reconstructpar": ("openfoam", "reconstructPar"),
     "openfoam_mpiexec": ("mpich", "mpiexec"),

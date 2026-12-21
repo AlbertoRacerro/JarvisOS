@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from app.core.config import get_settings
 from app.core.database import open_sqlite_connection
 from app.modules.ai.agent_contracts import StructuredToolCall
-from app.modules.bluecad.cfd_pipe.generic_flow_settings import generic_flow_schema
+from app.modules.bluecad.cfd_pipe.generic_flow_settings import generic_flow_schema, generic_flow_setting_active
 from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitError, read_host
 from app.modules.workspaces.design_generic_cfd import (
     GenericCfdSetupSet,
@@ -243,6 +243,14 @@ def dispatch_generic_cfd_act_tool(
             for key, val in (raw_settings or {}).items():
                 values[key] = val
                 sources[key] = "chat"
+            target_mode = values.get("solver_mode", "simpleFoam")
+            if isinstance(target_mode, str):
+                if any(not generic_flow_setting_active(key, target_mode) for key in (raw_settings or {})):
+                    return None, "setting_inconsistent"
+                for key in list(values):
+                    if not generic_flow_setting_active(key, target_mode):
+                        values.pop(key)
+                        sources.pop(key, None)
 
             payload = GenericCfdSetupSet(
                 mesh_run_id=target_mesh_run_id,

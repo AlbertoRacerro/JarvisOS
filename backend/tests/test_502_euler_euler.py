@@ -1,0 +1,204 @@
+"""Offline contract checks for the v2412 Euler-Euler extension."""
+
+from __future__ import annotations
+
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app.modules.agents.hermes import generic_cfd_tool
+from app.modules.agents.hermes.generic_cfd_tool import (
+    dispatch_generic_cfd_act_tool,
+    dispatch_generic_cfd_read_tool,
+)
+from app.modules.bluecad.cfd_pipe import euler_euler_execution
+from app.modules.bluecad.cfd_pipe.euler_euler_execution import (
+    euler_euler_dictionaries,
+    mesh_geometry,
+    parse_euler_log,
+    parse_euler_observables,
+)
+from app.modules.bluecad.cfd_pipe.generic_flow_execution import execute_generic_flow
+from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
+    DEFERRED_SETTINGS,
+    GenericFlowSettingError,
+    admit_generic_flow_settings,
+)
+from app.modules.bluecad.cfd_pipe.mesh_reading import face_geometry, read_polymesh
+from app.modules.bluecad.registry import ToolRunResult
+from tests.test_491_generic_flow_execution import (
+    CANDIDATE_DIGEST,
+    CUSTOM_PATCHES,
+    MESH_SETUP_DIGEST,
+    _mesh_fixture,
+    _write_unit_cube_polymesh,
+)
+
+
+def _admit(**updates: object):
+    values = {"solver_mode": "twoPhaseEulerFoam", **updates}
+    return admit_generic_flow_settings(values, {key: "user" for key in values})
+
+
+def test_euler_settings_and_deferred_refusal() -> None:
+    assert admit_generic_flow_settings(None, None).setup_digest == (
+        "sha256:317225d0b2f5794f372223e6940985627397760e8176331bd0e559237a7ba7e2")
+    assert admit_generic_flow_settings({"solver_mode": "buoyantBoussinesqSimpleFoam"},
+                                       {"solver_mode": "user"}).setup_digest == (
+        "sha256:0d7a24106705d52a77d8578aaaa527ba07d2e7ff333b0339e29c5110d8a251f5")
+    admission = _admit()
+    assert admission.values["outlet_pressure_pa"] == 101325
+    assert admission.values["bubble_diameter_m"] == 0.004
+    assert admission.sources["bubble_diameter_m"] == "default"
+    with pytest.raises(GenericFlowSettingError, match="SETTING_INCONSISTENT"):
+        _admit(nu=1e-6)
+    for key in ("populationBalance", "IATE", "velocityGroup", "coalescence", "breakup",
+                "reactingTwoPhaseEulerFoam", "interphaseMassTransfer", "Higbie", "kLa",
+                "interFoam", "interIsoFoam", "wallLubrication", "multiphaseEulerFoam"):
+        assert key in DEFERRED_SETTINGS
+        for source in ("user", "chat"):
+            with pytest.raises(GenericFlowSettingError, match="SETTING_DEFERRED"):
+                admit_generic_flow_settings({"solver_mode": "twoPhaseEulerFoam", key: 1},
+                                            {"solver_mode": source, key: source})
+    for changes in ({"gravity_m_s2": [0, 0, 0]}, {"outlet_pressure_pa": 10000},
+                    {"averaging_start_s": 10}, {"max_delta_t_s": 11}, {"delta_t_s": 1}):
+        with pytest.raises(GenericFlowSettingError, match="SETTING_INCONSISTENT"):
+            _admit(**changes)
+
+
+def test_mesh_normal_and_v2412_dictionary_targets(tmp_path: Path) -> None:
+    poly = tmp_path / "polyMesh"
+    _write_unit_cube_polymesh(poly)
+    mesh = read_polymesh(poly)
+    _centres, areas = face_geometry(mesh["points"], mesh["faces"])
+    inward, low, high, inlet_area = mesh_geometry(mesh, areas, CUSTOM_PATCHES["inlet"], (0, 0, -9.81))
+    assert inward.tolist() == pytest.approx([1, 0, 0])
+    assert low.tolist() == [0, 0, 0] and high.tolist() == [1, 1, 1]
+    assert inlet_area == pytest.approx(1)
+    files = euler_euler_dictionaries(_admit(bubble_diameter_m=.006), CUSTOM_PATCHES, mesh, areas)
+    assert "value uniform (0.02 0 0)" in files["0/U.air"]
+    assert "d 0.006" in files["constant/phaseProperties"]
+    assert "boxToCell" in files["system/setFieldsDict"]
+    assert "fieldAverage" in files["system/controlDict"]
+    assert "surfaceFieldValue" in files["system/controlDict"]
+    assert "volFieldValue" in files["system/controlDict"]
+    assert "liquidSpeedAverage" in files["system/controlDict"]
+    assert "liquidFraction" in files["system/controlDict"]
+    assert "system/setFieldsDict" not in euler_euler_dictionaries(
+        _admit(initial_liquid_fill_fraction=1.0), CUSTOM_PATCHES, mesh, areas)
+    tilted = euler_euler_dictionaries(_admit(gravity_m_s2=[0, -3, -4]), CUSTOM_PATCHES, mesh, areas)
+    assert "clipPlaneToCell" in tilted["system/setFieldsDict"]
+
+
+def test_transient_log_fractional_time_and_bounds() -> None:
+    log = ("Time = 0.005\nCourant Number mean: 0.1 max: 0.4\n"
+           "Phase-1 volume fraction = 0.05 Min(alpha.air) = 0 Max(alpha.air) = 0.6\n"
+           "smoothSolver: Solving for U.airx, Initial residual = 0.001, Final residual = 1e-5, No Iterations 2\n"
+           "Time = 0.01\nCourant Number mean: 0.2 max: 0.7\nEnd\n")
+    progress: list[dict] = []
+    final, co, amin, amax, rows, complete = parse_euler_log(log, on_progress=progress.append)
+    assert complete and final == .01 and co == .7 and amin == 0 and amax == .6
+    assert rows[0].iteration == 1 and len(progress) == 2
+
+
+def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
+    poly = tmp_path / "polyMesh"
+    _write_unit_cube_polymesh(poly)
+    mesh = read_polymesh(poly)
+    _centres, areas = face_geometry(mesh["points"], mesh["faces"])
+    case = tmp_path / "case"
+    (case / "0").mkdir(parents=True)
+    (case / "10").mkdir()
+    (case / "0/alpha.air").write_text("internalField uniform 0;\n")
+    (case / "10/alpha.air").write_text("internalField uniform 0.2;\n")
+    (case / "10/U.water").write_text("internalField uniform (0 0 0.3);\n")
+    for name, value in (("gasHoldup", .15), ("inletp_rgh", 110), ("outletp_rgh", 100),
+                        ("inletalphaRhoPhi_air", -.003), ("outletalphaRhoPhi_air", .002)):
+        directory = case / "postProcessing" / name / "0"
+        directory.mkdir(parents=True)
+        filename = "volFieldValue.dat" if name == "gasHoldup" else "surfaceFieldValue.dat"
+        (directory / filename).write_text(f"# Time value\n10 {value}\n")
+    log = ("Time = 10\nCourant Number mean: 0.1 max: 0.4\n"
+           "Phase-1 volume fraction = 0.1 Min(alpha.air) = 0 Max(alpha.air) = 0.6\nEnd\n")
+    final, obs, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, log)
+    assert float(final) == 10 and errors == ()
+    assert obs["mean_gas_holdup"] == pytest.approx(.15)
+    assert obs["max_gas_holdup"] == pytest.approx(.6)
+    assert obs["mean_liquid_velocity_m_s"] == pytest.approx(.3)
+    assert obs["liquid_volume_drift_rel"] == pytest.approx(-.2)
+    assert obs["pressure_drop_pa"] == pytest.approx(10)
+    assert obs["gas_mass_imbalance_rel"] == pytest.approx(1 / 3)
+
+
+def test_fake_tool_execution_and_stale_mesh_refusal(monkeypatch, tmp_path: Path) -> None:
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    monkeypatch.setattr(euler_euler_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+    calls: list[str] = []
+    log = ("Time = 5\nCourant Number mean: 0.1 max: 0.2\n"
+           "smoothSolver: Solving for U.airx, Initial residual = 0.01, Final residual = 0.001, No Iterations 2\n"
+           "Time = 10\nCourant Number mean: 0.1 max: 0.4\n"
+           "Phase-1 volume fraction = 0.05 Min(alpha.air) = 0 Max(alpha.air) = 0.6\n"
+           "smoothSolver: Solving for U.airx, Initial residual = 0.005, Final residual = 0.0005, No Iterations 2\nEnd\n")
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        calls.append(tool_id)
+        if tool_id == "openfoam_twophaseeulerfoam":
+            for index in range(0, len(log), 7):
+                on_stdout(log[index:index + 7])
+        return ToolRunResult(0, log if tool_id == "openfoam_twophaseeulerfoam" else "ok\n", "")
+    monkeypatch.setattr(euler_euler_execution, "run_tool", fake_run)
+    admission = _admit()
+    progress: list[dict] = []
+    residuals: list[int] = []
+    res = execute_generic_flow(admission, mesh_run_id=mesh_rec["run_id"], mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup, mesh_case_dir=mesh_dir, case_dir=tmp_path / "euler",
+        current_candidate_digest=CANDIDATE_DIGEST, current_mesh_setup_digest=MESH_SETUP_DIGEST,
+        on_progress=progress.append, on_residual=lambda row: residuals.append(row.iteration))
+    assert res.status == "finished"
+    assert calls == ["openfoam_setfields", "openfoam_twophaseeulerfoam"]
+    assert res.observables["max_courant_number"] == .4
+    assert [row["time_s"] for row in progress] == [5, 10]
+    assert residuals == [1, 2]
+    assert res.observables["mean_gas_holdup"] is None
+    assert res.observable_errors
+    assert any(e["id"] == "unmodelled.population_balance_polydispersity" for e in res.coverage["entries"])
+    stale = execute_generic_flow(admission, mesh_run_id=mesh_rec["run_id"], mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup, mesh_case_dir=mesh_dir, case_dir=tmp_path / "stale",
+        current_candidate_digest="changed", current_mesh_setup_digest=MESH_SETUP_DIGEST)
+    assert stale.status == "refused" and "candidate_digest" in stale.reasons[0]
+
+
+def test_hermes_forwards_euler_values_with_chat_source_and_undo(monkeypatch) -> None:
+    monkeypatch.setattr(generic_cfd_tool, "open_sqlite_connection", lambda **_kw: nullcontext(object()))
+    monkeypatch.setattr(generic_cfd_tool, "_resolve_active_version", lambda *_a: ("project", "version"))
+    monkeypatch.setattr(generic_cfd_tool, "_resolve_component", lambda *_a: ("component", 1, None))
+    monkeypatch.setattr(generic_cfd_tool, "get_component_generic_cfd_setup", lambda *_a: None)
+    captured: dict = {}
+    def save(*args, **kwargs):
+        captured["payload"] = args[3]
+        captured["kwargs"] = kwargs
+        return {"settings": {"values": args[3].settings.values, "sources": args[3].settings.sources},
+                "undo_token": "undo-502"}
+    monkeypatch.setattr(generic_cfd_tool, "record_generic_cfd_setup", save)
+    def call(args: dict) -> SimpleNamespace:
+        return SimpleNamespace(arguments=args)
+    created, error = dispatch_generic_cfd_act_tool(
+        call({"op": "set_setup", "component_id": "component", "mesh_run_id": "mesh",
+              "settings": {"solver_mode": "twoPhaseEulerFoam", "bubble_diameter_m": .006}}),
+        "project", "", ai_job_id="test-502")
+    assert not error and created is not None and created["undo_token"] == "undo-502"
+    assert captured["payload"].settings.sources == {"solver_mode": "chat", "bubble_diameter_m": "chat"}
+    assert captured["kwargs"]["create_undo"] is True
+    monkeypatch.setattr(generic_cfd_tool, "get_component_generic_cfd_setup", lambda *_a: {
+        "mesh_run_id": "mesh", "settings": {"values": {"solver_mode": "simpleFoam", "inlet_velocity_m_s": .2},
+                                            "sources": {"solver_mode": "user", "inlet_velocity_m_s": "user"}}})
+    switched, error = dispatch_generic_cfd_act_tool(
+        call({"op": "set_setup", "component_id": "component",
+              "settings": {"solver_mode": "twoPhaseEulerFoam", "bubble_diameter_m": .005}}), "project", "")
+    assert not error and switched is not None
+    assert "inlet_velocity_m_s" not in captured["payload"].settings.values
+    monkeypatch.setattr(generic_cfd_tool, "get_component_generic_cfd_setup", lambda *_a: created)
+    read, error = dispatch_generic_cfd_read_tool(call({"op": "get_setup", "component_id": "component"}), "project", "")
+    assert not error and read is not None
+    assert read["setup"]["settings"]["values"]["solver_mode"] == "twoPhaseEulerFoam"
