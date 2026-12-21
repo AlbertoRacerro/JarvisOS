@@ -759,6 +759,37 @@ def test_ac4_verify_history_against_origin_master_gates_and_contradictions(mig_e
     _assert_no_raw_ids_or_paths(r_cli.stdout)
 
 
+def test_registered_pytest_accepts_verbose_progress_and_warning_counts() -> None:
+    selected = "backend/tests/test_packs.py::test_zero_packs_gives_generic_defaults"
+    job = {"argv": ["python3", "-m", "pytest", "-vv", selected]}
+    log = ("============================= test session starts ==============================\n"
+           "collecting ... collected 1 item\n\n"
+           f"{selected} PASSED [100%]\n\n"
+           "=============================== warnings summary ===============================\n"
+           "starlette/testclient.py:40: DeprecationWarning: deprecated alias\n"
+           "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n"
+           "========================= 1 passed, 1 warning in 0.28s =========================\n"
+           "[relay-jobs] succeeded (exit 0)\n")
+    commitments._verify_registered_pytest(job, log, [selected])
+    commitments._verify_registered_pytest(
+        job, log.replace("1 warning", "2 warnings"), [selected],
+    )
+    for bad_log in (
+        log.replace(f"{selected} PASSED [100%]", f"{selected} SKIPPED [100%]"),
+        log.replace(f"{selected} PASSED [100%]", f"{selected} FAILED [100%]"),
+        log.replace(f"{selected} PASSED [100%]", "other::test PASSED [100%]"),
+        log.replace(f"{selected} PASSED [100%]", f"{selected} PASSED [50%]\nother::test PASSED [100%]"),
+        log.replace("1 passed, 1 warning", "1 passed, 1 skipped, 1 warning"),
+        log.replace("1 passed, 1 warning", "1 passed, 1 deselected, 1 warning"),
+    ):
+        with pytest.raises(ValueError):
+            commitments._verify_registered_pytest(job, bad_log, [selected])
+    with pytest.raises(ValueError, match="command differs"):
+        commitments._verify_registered_pytest(
+            {"argv": ["python3", "-m", "pytest", "-vv", "other::test"]}, log, [selected],
+        )
+
+
 @pytest.mark.parametrize("basis", ["test", "reachability"])
 def test_pre_v2_imported_history_proof_requires_current_head_execution(
     mig_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, basis: str,
@@ -779,71 +810,77 @@ def test_pre_v2_imported_history_proof_requires_current_head_execution(
     _git(repo, "push", "-q", "origin", "master")
     _git(repo, "fetch", "-q", "origin")
     head = _git(repo, "rev-parse", "origin/master")
-    evidence = tmp_path / "execution.json"
     proof = {"req_id": req_id, "guard": "backend/tests/test_synth_mig.py::test_beta_guard"}
-    report: dict = {"head": head, "passed": True, "errors": [], "exit_code": 0}
+    proof["coverage_review"] = {"req_id": req_id, "reviewer": "independent reviewer",
+                                "rationale": "The selected runtime checks cover the alpha endpoint."}
+    job_id = "j-20261221T000000Z-a1b2c3"
+    proof["job_id"] = job_id
+    jobs = tmp_path / "jobs-root" / "jobs"
+    jobs.mkdir(parents=True)
+    monkeypatch.setenv("RELAY_CONTINUITY_DIR", str(jobs.parent))
     if basis == "test":
         proof["test"] = "backend/tests/test_synth_mig.py::test_alpha_endpoint"
-        report["test"] = proof["test"]
-        report["command"] = "pytest " + proof["test"]
-        report["tests"] = [{"nodeid": proof["test"], "outcome": "passed"}]
+        selected = [proof["test"]]
     else:
         _commit(repo, {HISTORY_ROUTE_PATH: HISTORY_ROUTE_SOURCE,
-                       HISTORY_TOOL_PATH: HISTORY_TOOL_SOURCE}, "wire historical reachability")
+                       HISTORY_TOOL_PATH: HISTORY_TOOL_SOURCE,
+                       "backend/tests/test_history_runtime.py":
+                       f"def test_route():\n    client.get('{HISTORY_ROUTE}')\n\n"
+                       f"def test_tool():\n    dispatch_tool('{HISTORY_TOOL}')\n"},
+                "wire historical reachability")
         _git(repo, "push", "-q", "origin", "master")
         _git(repo, "fetch", "-q", "origin")
         head = _git(repo, "rev-parse", "origin/master")
-        report["head"] = head
         proof.update({"implementation": [HISTORY_ROUTE_PATH, HISTORY_TOOL_PATH],
-                      "route": HISTORY_ROUTE, "ai_tool": HISTORY_TOOL})
-        report.update({"route": HISTORY_ROUTE, "ai_tool": HISTORY_TOOL})
-        report["checks"] = [
-            {"route": HISTORY_ROUTE, "status": "passed"},
-            {"ai_tool": HISTORY_TOOL, "status": "passed"},
-        ]
-        report["command"] = "run synthetic reachability check"
-    proof["execution_evidence" if basis == "test" else "reachability_evidence"] = str(evidence)
+                      "route": HISTORY_ROUTE, "ai_tool": HISTORY_TOOL,
+                      "route_test": "backend/tests/test_history_runtime.py::test_route",
+                      "ai_tool_test": "backend/tests/test_history_runtime.py::test_tool"})
+        selected = [proof["route_test"], proof["ai_tool_test"]]
+    argv = ["python3", "-m", "pytest", "-vv", *selected]
+    log_path = jobs / f"{job_id}.log"
+    job = {"schema": "relay-jobs.v1", "id": job_id, "status": "succeeded", "exit_code": 0,
+           "cwd": str(repo.resolve()), "git": {"head": head, "dirty": False},
+           "authority": req_id, "argv": argv, "log": str(log_path)}
 
+    def write_job() -> None:
+        (jobs / f"{job_id}.json").write_text(json.dumps(job), encoding="utf-8")
+        log_path.write_text("\n".join([*(f"{name} PASSED" for name in selected),
+                                       f"====== {len(selected)} passed in 0.01s ======",
+                                       "[relay-jobs] succeeded (exit 0)"]) + "\n", encoding="utf-8")
+
+    write_job()
     result, _ = commitments.verify_history(control, repo, proofs=[{k: v for k, v in proof.items()
-                                                              if not k.endswith("_evidence")}])
+                                                              if k != "job_id"}])
     assert result["verified_count"] == 0
-
-    for bad_report in ({**report, "head": mig_env["base"] + "bad"},
-                       {**report, "passed": False},
-                       {k: v for k, v in report.items() if k != "passed"}):
-        evidence.write_text(json.dumps(bad_report), encoding="utf-8")
+    forged = tmp_path / "self_authored.json"
+    forged.write_text(json.dumps({"head": head, "passed": True, "exit_code": 0,
+                                  "command": "pytest", "tests": [
+                                      {"nodeid": name, "outcome": "passed"} for name in selected]}),
+                      encoding="utf-8")
+    result, _ = commitments.verify_history(control, repo, proofs=[{
+        **proof, "job_id": "", "execution_evidence": str(forged)}])
+    assert result["verified_count"] == 0
+    for bad_review in ({"req_id": "unrelated", "reviewer": "reviewer", "rationale": "covered"},
+                       {"req_id": req_id, "reviewer": "", "rationale": "covered"}):
+        result, _ = commitments.verify_history(control, repo, proofs=[{
+            **proof, "coverage_review": bad_review}])
+        assert result["verified_count"] == 0
+    for changed in ({"git": {"head": mig_env["base"], "dirty": False}},
+                    {"git": {"head": head, "dirty": True}}, {"exit_code": 1},
+                    {"argv": ["python3", "-m", "pytest", "-vv", "other::test"]}):
+        original = dict(job)
+        job.update(changed)
+        write_job()
         result, _ = commitments.verify_history(control, repo, proofs=[proof])
         assert result["verified_count"] == 0
-    if basis == "test":
-        for tests in ([], [{"nodeid": proof["test"], "outcome": "skipped"}],
-                      [{"nodeid": "other::test", "outcome": "passed"}]):
-            evidence.write_text(json.dumps({**report, "tests": tests}), encoding="utf-8")
-            result, _ = commitments.verify_history(control, repo, proofs=[proof])
-            assert result["verified_count"] == 0
-    else:
-        for checks in ([], [{"route": HISTORY_ROUTE, "status": "passed"}],
-                       [{"route": HISTORY_ROUTE, "status": "passed"},
-                        {"ai_tool": HISTORY_TOOL, "status": "skipped"}],
-                       [{"route": HISTORY_ROUTE, "ai_tool": HISTORY_TOOL, "status": "passed"}]):
-            evidence.write_text(json.dumps({**report, "checks": checks}), encoding="utf-8")
-            result, _ = commitments.verify_history(control, repo, proofs=[proof])
-            assert result["verified_count"] == 0
-        _commit(repo, {HISTORY_ROUTE_PATH: "# @router.get('/cfd-runs')\nROUTE = 'cfd-runs'\n",
-                       HISTORY_TOOL_PATH: "# _TOOL_CAPABILITIES = {'jarvis_generic_cfd_read': 'jarvis.generic_cfd_read'}\n"},
-                "remove historical wiring")
-        _git(repo, "push", "-q", "origin", "master")
-        _git(repo, "fetch", "-q", "origin")
-        unwired_head = _git(repo, "rev-parse", "origin/master")
-        evidence.write_text(json.dumps({**report, "head": unwired_head}), encoding="utf-8")
+        job = original
+    write_job()
+    for bad_log in ("", f"{selected[0]} SKIPPED\n====== 1 skipped ======\n",
+                    "other::test PASSED\n====== 1 passed in 0.01s ======\n"):
+        log_path.write_text(bad_log + "[relay-jobs] succeeded (exit 0)\n", encoding="utf-8")
         result, _ = commitments.verify_history(control, repo, proofs=[proof])
         assert result["verified_count"] == 0
-        _commit(repo, {HISTORY_ROUTE_PATH: HISTORY_ROUTE_SOURCE,
-                       HISTORY_TOOL_PATH: HISTORY_TOOL_SOURCE}, "restore historical wiring")
-        _git(repo, "push", "-q", "origin", "master")
-        _git(repo, "fetch", "-q", "origin")
-        head = _git(repo, "rev-parse", "origin/master")
-        report["head"] = head
-    evidence.write_text(json.dumps(report), encoding="utf-8")
+    write_job()
     result, _ = commitments.verify_history(control, repo, proofs=[proof], apply=True)
     assert result["verified_count"] == 1
     state, _ = commitments.load_state(control)

@@ -2959,50 +2959,104 @@ def _historical_wiring(repo: Path, paths: list[str], head: str, route: str, ai_t
     return found_route and found_tool
 
 
+def _load_relay_jobs() -> Any:
+    if "relay_jobs" in sys.modules:
+        return sys.modules["relay_jobs"]
+    path = Path(__file__).resolve().parent / "relay_jobs.py"
+    spec = importlib.util.spec_from_file_location("relay_jobs", path)
+    if spec is None or spec.loader is None:
+        raise ValueError("registered job reader is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["relay_jobs"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _verify_registered_pytest(job: dict[str, Any], log: str, tests: list[str]) -> None:
+    argv = job.get("argv")
+    executable = Path(str(argv[0])).name if isinstance(argv, list) and argv else ""
+    if (not isinstance(argv, list) or not argv
+            or not re.fullmatch(r"python(?:3(?:\.\d+)?)?|pytest", executable)):
+        raise ValueError("registered job has no exact pytest command")
+    expected = (["-m", "pytest", "-vv"] if executable != "pytest" else ["-vv"])
+    if argv[1:] != expected + tests:
+        raise ValueError("registered job command differs from selected tests")
+    if re.search(r"\b(?:SKIPPED|XFAIL|XPASS|FAILED|ERROR|deselected)\b", log, re.IGNORECASE):
+        raise ValueError("pytest log contains skipped, failed or unrelated outcomes")
+    outcomes = re.findall(
+        r"(?m)^(\S+::\S+)[ \t]+(PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)"
+        r"(?:[ \t]+\[[ \t]*\d+%\])?[ \t]*$", log,
+    )
+    if outcomes != [(selected, "PASSED") for selected in tests]:
+        raise ValueError("pytest log lacks exactly the selected passing test outcomes")
+    if not re.search(
+        rf"(?m)^=+[ \t]+{len(tests)} passed(?:, \d+ warnings?)? in [^\n]+[ \t]+=+$", log,
+    ):
+        raise ValueError("pytest summary does not match selected tests")
+
+
+def _runtime_test_calls(repo: Path, ref: str, selected: str, marker: str, call_name: str) -> bool:
+    path, symbol = _split_file_and_symbol(selected)
+    source = _read_repo_text(repo, path, ref=ref)
+    if not source or not symbol or "::" in symbol:
+        return False
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name != symbol:
+            continue
+        return any(
+            isinstance(call, ast.Call)
+            and ((isinstance(call.func, ast.Name) and call.func.id == call_name)
+                 or (isinstance(call.func, ast.Attribute) and call.func.attr == call_name))
+            and any(isinstance(arg, ast.Constant) and arg.value == marker for arg in call.args)
+            for call in ast.walk(node)
+        )
+    return False
+
+
 def _validate_pre_v2_history_proof(
     repo: Path, req: dict[str, Any], rec: dict[str, Any], head: str,
 ) -> dict[str, Any]:
     guard = str(rec.get("guard") or "").strip()
     _verify_guard_ref(repo, guard, ref=head)
-    evidence_ref = rec.get("execution_evidence") or rec.get("reachability_evidence")
-    if not isinstance(evidence_ref, str) or not evidence_ref.strip():
-        raise ValueError("pre-v2 proof requires execution or reachability evidence")
-    evidence_path = Path(evidence_ref)
-    target = evidence_path if evidence_path.is_absolute() else repo / evidence_path
-    if not target.is_file() or target.suffix.lower() != ".json":
-        raise ValueError("pre-v2 evidence must be a JSON report file")
+    review = rec.get("coverage_review")
+    if (not isinstance(review, dict) or review.get("req_id") != req["id"]
+            or not _is_nonempty_str(review.get("rationale"))
+            or not _is_nonempty_str(review.get("reviewer"))):
+        raise ValueError("pre-v2 proof requires reviewed coverage rationale for this requirement")
+    # Read a completed runner record. A supplied JSON report is never execution evidence.
+    relay_jobs = _load_relay_jobs()
+    job_id = rec.get("job_id")
+    if not isinstance(job_id, str) or not relay_jobs.ID_RE.fullmatch(job_id):
+        raise ValueError("pre-v2 proof requires a registered job id")
+    job = relay_jobs.load(job_id)
+    if (job is None or job.get("status") != "succeeded" or job.get("exit_code") != 0
+            or isinstance(job.get("exit_code"), bool)
+            or job.get("cwd") != str(repo.resolve())
+            or job.get("git") != {"head": head, "dirty": False}
+            or not _has_exact_ref(str(job.get("authority") or ""), req["id"])):
+        raise ValueError("registered job did not succeed on a clean exact master head for this requirement")
+    log_path = relay_jobs.jobs_dir() / f"{job_id}.log"
+    if job.get("log") != str(log_path):
+        raise ValueError("registered job log path is invalid")
     try:
-        report = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise ValueError("pre-v2 evidence is unreadable") from exc
-    if not isinstance(report, dict) or report.get("head") != head:
-        raise ValueError("pre-v2 evidence does not name the exact current head")
-    if report.get("exit_code") != 0 or isinstance(report.get("exit_code"), bool):
-        raise ValueError("pre-v2 evidence lacks a successful execution exit code")
-    if report.get("passed") is not True:
-        raise ValueError("pre-v2 evidence lacks an explicit passing result")
-    if not _is_nonempty_str(report.get("command")):
-        raise ValueError("pre-v2 evidence lacks the recorded execution command")
-    ok, reason = _evaluate_json_evidence(report)
-    if not ok:
-        raise ValueError(reason)
+        log = log_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError("registered job log is unavailable") from exc
+    if not re.search(r"\[relay-jobs\] succeeded \(exit 0\)\s*$", log):
+        raise ValueError("registered runner completion is absent from log")
     proof: dict[str, Any] = {
         "guard": guard, "exact_head": head, "restart_commit": V2_ROOT,
-        "note": "consegnato prima della v2", "evidence": evidence_ref.strip(),
+        "note": "consegnato prima della v2", "job_id": job_id,
+        "coverage_review": review,
     }
     test_ref = rec.get("test") or rec.get("test_ref")
     if isinstance(test_ref, str) and test_ref.strip() and not any(rec.get(k) for k in ("implementation", "route", "ai_tool")):
         _verify_named_test_ref(repo, test_ref, ref=head)
-        if report.get("test") != test_ref.strip() or test_ref.strip() not in report["command"]:
-            raise ValueError("execution report does not name the selected test")
-        tests = report.get("tests")
-        if not isinstance(tests, list) or not any(
-            isinstance(item, dict) and item.get("nodeid") == test_ref.strip()
-            and item.get("outcome") == "passed" for item in tests
-        ) or any(
-            not isinstance(item, dict) or item.get("outcome") != "passed" for item in tests
-        ):
-            raise ValueError("execution report must identify the named test as passed without skips")
+        _verify_registered_pytest(job, log, [test_ref.strip()])
         proof.update({"test": test_ref.strip(), "basis": "passing_test"})
     else:
         implementation = rec.get("implementation")
@@ -3015,19 +3069,16 @@ def _validate_pre_v2_history_proof(
             raise ValueError("reachability proof requires implementation file paths")
         if not _historical_wiring(repo, paths, head, route, ai_tool):
             raise ValueError("implementation does not establish route and AI tool wiring")
-        if report.get("route") != route or report.get("ai_tool") != ai_tool:
-            raise ValueError("reachability report does not name route and AI tool")
-        checks = report.get("checks")
-        if not isinstance(checks, list) or any(
-            not isinstance(item, dict) or item.get("status") in ("skip", "skipped", "fail", "failed")
-            or item.get("pass") is False for item in checks
-        ) or not all(any(item.get(key) == value and other not in item
-                         and (item.get("pass") is True or item.get("status") in ("pass", "passed"))
-                         for item in checks)
-                     for key, value, other in (("route", route, "ai_tool"),
-                                               ("ai_tool", ai_tool, "route"))):
-            raise ValueError("reachability report must pass separate route and AI tool checks")
+        route_test, tool_test = rec.get("route_test"), rec.get("ai_tool_test")
+        if not isinstance(route_test, str) or not isinstance(tool_test, str) or route_test == tool_test:
+            raise ValueError("reachability requires distinct runtime route and AI tool tests")
+        for selected, marker, call in ((route_test, route, "get"), (tool_test, ai_tool, "dispatch_tool")):
+            _verify_named_test_ref(repo, selected, ref=head)
+            if not _runtime_test_calls(repo, head, selected, marker, call):
+                raise ValueError("runtime test is not tied to the selected implementation")
+        _verify_registered_pytest(job, log, [route_test, tool_test])
         proof.update({"implementation": implementation, "route": route, "ai_tool": ai_tool,
+                      "route_test": route_test, "ai_tool_test": tool_test,
                       "basis": "reachable_implementation"})
     return proof
 
