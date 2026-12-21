@@ -356,3 +356,56 @@ def test_stale_unknown_records_do_not_fill_admission(
         with pytest.raises(ValueError, match=f"{jobs.MAX_RUNNING} jobs already running"):
             jobs.start(["true"], **common)
 
+
+def test_compute_and_workers_have_independent_admission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "control"
+    monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
+    monkeypatch.setattr(jobs, "ledger", lambda *args: None)
+    routing = jobs._sibling("worker_routing")
+    monkeypatch.setattr(routing, "read_pools", lambda: {"codex": routing.Pool("codex", {"5h": 0.5}, 0.5)})
+    common = {"label": "case", "authority": "spec 951 regression", "cwd": tmp_path,
+              "wall_hours": 1, "root": root, "spawn": lambda cmd: None, "wait": 0}
+    models = [m for m in routing.MODELS if m.pool == "codex"]
+    for model in models:
+        jobs.start(["bash", "-c", routing.bare_command(model)], worker=model.key, **common)
+    for i in range(4):
+        jobs.start([f"compute-{i}"], job_type="compute", cores=6, gpus=int(i == 0), **common)
+    with pytest.raises(ValueError, match="compute jobs already running"):
+        jobs.start(["compute-extra"], job_type="compute", cores=1, **common)
+    # Saturating compute does not consume quota-admitted worker capacity.
+    other = next(m for m in routing.MODELS if m.pool == "gemini")
+    monkeypatch.setattr(routing, "read_pools", lambda: {"gemini": routing.Pool("gemini", {"5h": 0.5}, 0.5)})
+    jobs.start(["bash", "-c", routing.bare_command(other)], worker=other.key, **common)
+
+
+def test_compute_resources_and_bad_worker_evidence_fail_closed(tmp_path: Path,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "control"
+    monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
+    monkeypatch.setattr(jobs, "ledger", lambda *args: None)
+    routing = jobs._sibling("worker_routing")
+    model = routing.MODELS[0]
+    argv = ["bash", "-c", routing.bare_command(model)]
+    common = {"label": "case", "authority": "spec 951 regression", "cwd": tmp_path,
+              "wall_hours": 1, "root": root, "spawn": lambda cmd: None, "wait": 0}
+    monkeypatch.setattr(routing, "read_pools", lambda: {})
+    with pytest.raises(ValueError, match="quota admission"):
+        jobs.start(argv, worker=model.key, **common)
+    monkeypatch.setattr(routing, "read_pools", lambda: {"codex": routing.Pool("codex", {"5h": 0.5}, 0.5)})
+    with pytest.raises(ValueError, match="quota admission"):
+        jobs.start(["bash", "-c", "true"], worker=model.key, **common)
+    for kwargs in ({"cores": 0}, {"cores": 25}, {"cores": 1, "gpus": 2}, {}):
+        with pytest.raises(ValueError, match="compute requires"):
+            jobs.start(["bad-compute"], job_type="compute", **kwargs, **common)
+    jobs.start(["gpu"], job_type="compute", cores=12, gpus=1, **common)
+    with pytest.raises(ValueError, match="resources exhausted"):
+        jobs.start(["second-gpu"], job_type="compute", cores=1, gpus=1, **common)
+    with pytest.raises(ValueError, match="resources exhausted"):
+        jobs.start(["too-many-cores"], job_type="compute", cores=13, **common)
+    # A malformed claimed worker record consumes legacy capacity, never a free worker exemption.
+    bad = jobs.start(["legacy"], **common)
+    bad.update(job_type="worker", worker=model.key, argv=["bash", "-c", "true"])
+    jobs.write_json_atomic(jobs.job_path(bad["id"], root), bad)
+    with pytest.raises(ValueError, match="resources exhausted"):
+        jobs.start(["after-malformed"], job_type="compute", cores=1, **common)
+

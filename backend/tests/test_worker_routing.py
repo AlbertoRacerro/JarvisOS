@@ -165,7 +165,8 @@ def test_launch_commands() -> None:
     for model in wr.MODELS:
         command = wr.launch_command(model)
         assert command.startswith('python3 scripts/relay_jobs.py start --label "$LABEL" --authority "$AUTHORITY" --spec "$SPEC" '
-                                  '--wall-hours "${WALL_HOURS:-1}" --cwd "$WORKTREE" --input "$TASK_FILE" -- bash -c ')
+                                  '--wall-hours "${WALL_HOURS:-1}" --cwd "$WORKTREE" --input "$TASK_FILE" '
+                                  f'--worker {model.key} -- bash -c ')
         assert wr.bare_command(model) in command
 
 
@@ -182,6 +183,22 @@ def test_launch_command_shell_round_trip(monkeypatch: pytest.MonkeyPatch) -> Non
     args = [line[4:] for line in lines if line.startswith("arg ")]
     assert args[args.index("--input") + 1] == "/tmp/task file" and args[args.index("--wall-hours") + 1] == "1"
     assert args[args.index("--label") + 1] == "test job" and args[args.index("--cwd") + 1] == "/tmp/work tree"
+    assert args[args.index("--worker") + 1] == wr.MODELS[0].key
+
+
+def test_worker_admission_requires_valid_live_quota_and_exact_command() -> None:
+    model = wr.MODELS[0]
+    argv = ["bash", "-c", wr.bare_command(model)]
+    good = {model.pool: pool(model.pool, 0.5)}
+    assert wr.admitted_worker_command(model.key, None, argv, good)
+    assert not wr.admitted_worker_command(model.key, None, ["bash", "-c", "true"], good)
+    assert not wr.admitted_worker_command("unknown", None, argv, good)
+    assert not wr.admitted_worker_command(model.key, None, argv, {})
+    assert not wr.admitted_worker_command(model.key, None, argv, {model.pool: pool(model.pool, 0.01)})
+    assert not wr.admitted_worker_command(model.key, None, argv,
+                                          {model.pool: wr.Pool(model.pool, {"5h": float("nan")}, float("nan"))})
+    assert not wr.admitted_worker_command(model.key, None, argv,
+                                          {model.pool: wr.Pool(model.pool, {"5h": 0.5}, 0.5, source="snapshot")})
 
 
 def test_gemini_parse_requires_both_enabled_buckets() -> None:

@@ -52,6 +52,8 @@ ACTIVE = ("starting", "running")
 UNRESOLVED = ("orphaned", "unknown")
 TERMINAL = ("succeeded", "failed", "cancelled", "timeout", "interrupted", "lost")
 MAX_RUNNING = 4
+MAX_CORES = 24
+MAX_GPUS = 1
 MAX_WALL_HOURS = 24.0
 STOP_GRACE = 30.0  # seconds a job gets to exit on SIGTERM before SIGKILL
 POLL = 2.0
@@ -333,7 +335,9 @@ def ledger(kind: str, text: str, refs: dict[str, Any]) -> None:
 
 def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours: float, spec: str | None = None,
           inputs: list[Path] | None = None, cores: int | None = None, root: Path | None = None,
-          spawn: Callable[[list[str]], Any] | None = None, wait: float = 10.0, retry_reason: str | None = None) -> dict[str, Any]:
+          spawn: Callable[[list[str]], Any] | None = None, wait: float = 10.0, retry_reason: str | None = None,
+          job_type: str | None = None, worker: str | None = None, resolved_model: str | None = None,
+          gpus: int = 0) -> dict[str, Any]:
     """Register and launch one job. Raises ValueError on a refused request; returns the job record."""
     if not argv:
         raise ValueError("no command given")
@@ -343,6 +347,17 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
         raise ValueError("authority must name the spec/directive/ledger entry that authorizes this job (<= 300 chars)")
     if not (0 < wall_hours <= MAX_WALL_HOURS):
         raise ValueError(f"wall-hours must be in (0, {MAX_WALL_HOURS:g}]")
+    if job_type not in (None, "compute") or (worker is not None and job_type is not None):
+        raise ValueError("invalid job type")
+    if resolved_model is not None and (not worker or not resolved_model.strip()):
+        raise ValueError("resolved model requires a worker")
+    if worker is not None and (cores is not None or gpus):
+        raise ValueError("worker jobs cannot reserve compute resources")
+    if job_type == "compute":
+        if type(cores) is not int or not 1 <= cores <= MAX_CORES or type(gpus) is not int or gpus not in (0, 1):
+            raise ValueError("compute requires 1-24 cores and 0-1 GPUs")
+    elif gpus or (cores is not None and (type(cores) is not int or cores < 1)):
+        raise ValueError("invalid legacy compute resources")
     cwd = cwd.resolve()
     if not cwd.is_dir() or not _within(cwd, allowed_roots()):
         raise ValueError(f"cwd must be a directory under {', '.join(str(r) for r in allowed_roots())}")
@@ -361,6 +376,8 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
     job: dict[str, Any] = {
         "schema": SCHEMA, "id": job_id, "label": label, "authority": authority.strip(), "spec": spec,
         "argv": argv, "cwd": str(cwd), "git": _git_state(cwd), "inputs": digests, "cores": cores,
+        "job_type": "worker" if worker else job_type, "worker": worker, "resolved_model": resolved_model,
+        "gpus": gpus,
         "wall_s": int(wall_hours * 3600), "created_at": iso(created),
         "deadline": iso(created + timedelta(seconds=int(wall_hours * 3600))),
         "requester": f"pid {os.getppid()}", "log": str(log), "status": "starting",
@@ -378,7 +395,41 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
                           and j.get("inputs") == digests and j.get("git") == job["git"]), None)
         if duplicate is not None and (duplicate in running or not retry_reason or not retry_reason.strip()):
             raise ValueError(f"matching job already running or recorded: {duplicate['id']} (inspect its evidence before retrying)")
-        if len(running) >= MAX_RUNNING:
+        routing = _sibling("worker_routing")
+        def category(existing: dict[str, Any]) -> str | None:
+            if existing.get("job_type") == "worker":
+                try:
+                    if routing.is_worker_command(existing.get("worker"), existing.get("resolved_model"),
+                                                 existing.get("argv")):
+                        return "worker"
+                except Exception:  # noqa: BLE001 - malformed old evidence must use conservative admission
+                    return None
+            if (existing.get("job_type") == "compute" and type(existing.get("cores")) is int
+                    and 1 <= existing["cores"] <= MAX_CORES and type(existing.get("gpus")) is int
+                    and existing["gpus"] in (0, 1)):
+                return "compute"
+            return None
+        classified = [(j, category(j)) for j in running]
+        legacy = [j for j, kind in classified if kind is None]
+        compute = [j for j, kind in classified if kind == "compute"]
+        if worker is not None:
+            try:
+                admitted = (routing.is_worker_command(worker, resolved_model, argv)
+                            and routing.admitted_worker_command(worker, resolved_model, argv, routing.read_pools()))
+            except Exception:  # noqa: BLE001 - a broken quota reader cannot admit a worker
+                admitted = False
+            if not admitted:
+                raise ValueError("worker command or live quota admission invalid")
+        elif job_type == "compute":
+            occupied = legacy + compute
+            if len(occupied) >= MAX_RUNNING:
+                raise ValueError(f"{len(occupied)} compute jobs already running (limit {MAX_RUNNING})")
+            # Old records do not state resources. Reserve the entire machine until they finish.
+            used_cores = len(legacy) * MAX_CORES + sum(j["cores"] for j in compute)
+            used_gpus = len(legacy) * MAX_GPUS + sum(j["gpus"] for j in compute)
+            if used_cores + cores > MAX_CORES or used_gpus + gpus > MAX_GPUS:
+                raise ValueError("compute resources exhausted")
+        elif len(running) >= MAX_RUNNING:
             raise ValueError(f"{len(running)} jobs already running (limit {MAX_RUNNING}): "
                              + ", ".join(j["id"] for j in running))
         write_json_atomic(job_path(job_id, root), job)
@@ -564,6 +615,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--input", type=Path, action="append", default=[], help="input file to digest (repeatable)")
     p.add_argument("--retry-reason", help="technical reason for repeating a completed command/commit/input set")
     p.add_argument("--cores", type=int, help="cores the command is expected to use (recorded)")
+    p.add_argument("--gpus", type=int, default=0, help="GPUs reserved by a compute job")
+    p.add_argument("--job-type", choices=("compute",), help="separate compute lane with resource admission")
+    p.add_argument("--worker", help="router worker key; command and live quota are checked at admission")
+    p.add_argument("--resolved-model", help="exact model returned by the router")
     p.add_argument("command", nargs=argparse.REMAINDER)
     p = sub.add_parser("list", help="every job with its effective status")
     p.add_argument("--json", action="store_true")
@@ -583,7 +638,8 @@ def main(argv: list[str] | None = None) -> int:
             command = args.command[1:] if args.command[:1] == ["--"] else args.command
             job = start(command, label=args.label, authority=args.authority, cwd=args.cwd,
                         wall_hours=args.wall_hours, spec=args.spec, inputs=args.input, cores=args.cores,
-                        retry_reason=args.retry_reason)
+                        retry_reason=args.retry_reason, job_type=args.job_type, worker=args.worker,
+                        resolved_model=args.resolved_model, gpus=args.gpus)
             print(summary(job))
             return 1 if job.get("status") == "starting" else 0  # still starting: the wrapper never came up
         if args.cmd == "_run":

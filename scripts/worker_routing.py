@@ -2264,9 +2264,35 @@ def bare_command(model: Model, exact: str | None = None) -> str:
 
 def launch_command(model: Model, exact: str | None = None) -> str:
     # --input digests the task file, so a new task for the same worker and worktree is not refused as a duplicate.
+    resolved = f' --resolved-model {shlex.quote(exact)}' if exact else ''
     return ('python3 scripts/relay_jobs.py start --label "$LABEL" --authority "$AUTHORITY" --spec "$SPEC" '
-            '--wall-hours "${WALL_HOURS:-1}" --cwd "$WORKTREE" --input "$TASK_FILE" -- bash -c '
+            f'--wall-hours "${{WALL_HOURS:-1}}" --cwd "$WORKTREE" --input "$TASK_FILE" '
+            f'--worker {shlex.quote(model.key)}{resolved} -- bash -c '
             + shlex.quote(bare_command(model, exact) if exact else bare_command(model)))
+
+
+def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[str],
+                            pools: dict[str, Pool]) -> bool:
+    """Only a router-produced command with a valid live reading may enter the agent lane."""
+    if not is_worker_command(worker, resolved_model, argv):
+        return False
+    model = next(item for item in all_models() if item.key == worker)
+    pool = pools.get(model.pool)
+    if not isinstance(pool, Pool) or pool.name != model.pool or pool.source != "live" or pool.reason is not None:
+        return False
+    if not isinstance(pool.windows, dict) or not pool.windows or not isinstance(pool.free, (int, float)) or isinstance(pool.free, bool):
+        return False
+    if any(not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value)
+           or not 0 <= value <= 1 for value in pool.windows.values()):
+        return False
+    if not math.isfinite(pool.free) or not 0 <= pool.free <= 1 or pool.free != min(pool.windows.values()):
+        return False
+    return not below_reserve(pool)
+
+
+def is_worker_command(worker: str, resolved_model: str | None, argv: list[str]) -> bool:
+    model = next((item for item in all_models() if item.key == worker), None)
+    return model is not None and argv == ["bash", "-c", bare_command(model, resolved_model)]
 
 
 def resolve_worker_catalog(model: Model) -> str:
