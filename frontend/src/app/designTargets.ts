@@ -35,6 +35,7 @@ export const DESIGN_TARGETS = {
   "design.stages": { role: "navigation", name: "Design stages", surface: "design" },
   "design.stage.plant": { role: "button", name: "Plant", surface: "design" },
   "design.stage.dynamic": { role: "button", name: "Dynamic", surface: "design" },
+  "design.stage.materials": { role: "button", name: "Materials", surface: "design" },
   "design.stage.cad": { role: "button", name: "CAD", surface: "design" },
   "design.stage.mechanics": { role: "button", name: "Motion/Mechanics", surface: "design" },
   "design.stage.cfd": { role: "button", name: "CFD", surface: "design" },
@@ -75,6 +76,7 @@ export const DESIGN_TARGETS = {
   "design.workshop.notes": { role: "button", name: "Contract & notes", surface: "design", when: "Workshop focused Explanation & code" },
   "design.workshop.splitter": { role: "separator", name: "Resize explanation and code", surface: "design", when: "Workshop side by side" },
   "design.panel.reduced-model": { role: "region", name: "CFD reduced models", surface: "design", when: "Reduced model node" },
+  "design.panel.materials": { role: "region", name: "Materials", surface: "design", when: "Materials stage" },
   "design.panel.costs": { role: "region", name: "Costi", surface: "design", when: "Costi stage" },
   "design.panel.optics": { role: "region", name: "Optics and prediction", surface: "design", when: "Optics stage" },
   "design.panel.optics-inputs": { role: "region", name: "Optics inputs", surface: "design", when: "Optics stage" },
@@ -106,7 +108,7 @@ export function componentTargetId(name: string, taken: Set<string>): string {
   return id;
 }
 
-export type DesignStageName = "Plant" | "Dynamic" | "CAD" | "Motion/Mechanics" | "CFD" | "Optics" | "Reduced model" | "Costi";
+export type DesignStageName = "Plant" | "Dynamic" | "Materials" | "CAD" | "Motion/Mechanics" | "CFD" | "Optics" | "Reduced model" | "Costi";
 
 export type StagePostcondition = Readonly<{
   /** Target that must be visible once the stage is reached. */
@@ -124,6 +126,9 @@ export const DESIGN_STAGE_POSTCONDITIONS: Readonly<Record<DesignStageName, reado
   Dynamic: [
     { target: "design.panel.dynamic", holds: "one sentence says what the simulation does and the Tier 1 lumped, unqualified notice is shown once" },
     { target: "design.dynamic.steps", holds: "the numbered steps Scenario, Schedule & controllers, Run, Results & compare each show the chosen draft's state and open their section" }
+  ],
+  Materials: [
+    { target: "design.panel.materials", holds: "workspace material cards, missing canonical properties ('manca il dato'), sources, and assistant undo are shown" }
   ],
   CAD: [
     { target: "design.tree.node.geometry", holds: "the Geometry node of the selected component is current" },

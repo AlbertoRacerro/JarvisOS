@@ -44,6 +44,7 @@ _READ_TOOL_NAMES = frozenset({
     "jarvis_knowledge_read", "knowledge_read", "jarvis_dev_read", "jarvis_repo_read",
     "jarvis_process_read", "jarvis_bluecad_read", "jarvis_freecad_params_read", "jarvis_cad_draft_read", "jarvis_studio_read", "jarvis_versions_read",
     "jarvis_economics_read",
+    "jarvis_materials_read",
     "jarvis_generic_cfd_read",
     "jarvis_records_read",
     "jarvis_bench_read", "jarvis_paper_search", "paper_search", "jarvis_patent_read", "patent_read",
@@ -354,6 +355,10 @@ def derive_source_ref_and_route(
     if norm_name in {"jarvis_economics_read", "jarvis_economics_act"}:
         return f"economics:{call_id}"[:MAX_SOURCE_REF_LEN], "/design/project"
 
+    # Materials tools -> /design/project
+    if norm_name in {"jarvis_materials_read", "jarvis_materials_act"}:
+        return f"materials:{call_id}"[:MAX_SOURCE_REF_LEN], "/design/project"
+
     # Generic CFD tools -> /design/project
     if norm_name in {"jarvis_generic_cfd_read", "jarvis_generic_cfd_act"}:
         return f"generic_cfd:{call_id}"[:MAX_SOURCE_REF_LEN], "/design/project"
@@ -404,6 +409,8 @@ def extract_tool_numeric_evidence(
         "turn_plan",
         "jarvis_economics_read",
         "jarvis_economics_act",
+        "jarvis_materials_read",
+        "jarvis_materials_act",
         "jarvis_generic_cfd_read",
         "jarvis_generic_cfd_act",
         "jarvis_records_read",

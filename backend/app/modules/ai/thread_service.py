@@ -1087,12 +1087,26 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
         scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
         issued_at=now, expires_at=now + lifetime,
     )
+    materials_read_grant_id = str(uuid4())
+    worker.live_grants[materials_read_grant_id] = CapabilityGrantRef(
+        grant_id=materials_read_grant_id, capability_id="jarvis.materials_read", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        issued_at=now, expires_at=now + lifetime,
+    )
+    materials_act_grant_id = str(uuid4())
+    worker.live_grants[materials_act_grant_id] = CapabilityGrantRef(
+        grant_id=materials_act_grant_id, capability_id="jarvis.materials_act", issuer="jarvis_policy",
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        issued_at=now, expires_at=now + lifetime,
+    )
     calc_line = (
         f"mcp__jarvis__jarvis_python grant_id={calc_grant_id}. "
         f"mcp__jarvis__jarvis_cad_draft_read grant_id={cad_draft_grant_id}; "
         f"mcp__jarvis__jarvis_cad_draft grant_id={cad_draft_grant_id}; "
         f"mcp__jarvis__jarvis_freecad_params_read grant_id={freecad_params_read_grant_id}; "
         f"mcp__jarvis__jarvis_freecad_params_act grant_id={freecad_params_act_grant_id}; "
+        f"mcp__jarvis__jarvis_materials_read grant_id={materials_read_grant_id}; "
+        f"mcp__jarvis__jarvis_materials_act grant_id={materials_act_grant_id}; "
         f"mcp__jarvis__jarvis_records_read grant_id={records_read_grant_id}; "
         f"mcp__jarvis__jarvis_records_act grant_id={records_act_grant_id}."
     )
@@ -1868,6 +1882,8 @@ _TOOL_ACTIVITY = {
     "jarvis_versions_act": "Updating KPI preferences…",
     "jarvis_economics_read": "Reading economics model…",
     "jarvis_economics_act": "Updating economics model…",
+    "jarvis_materials_read": "Reading materials library…",
+    "jarvis_materials_act": "Updating materials library…",
     "jarvis_records_read": "Reading roadmap, reminders & decisions…",
     "jarvis_records_act": "Writing record…",
     "jarvis_blocker_coverage_act": "Updating blocker coverage…",
