@@ -391,7 +391,9 @@ try {
       "population-balance gap is absent from coverage");
     const evBox = physicsRunsRegion.locator("details[aria-label='Generic CFD run evidence']").first();
     const obsTable = evBox.getByRole("table", { name: "Flow and heat observables" });
-    await obsTable.getByText("Mean gas holdup (averaging window)").waitFor();
+    await obsTable.getByText("Gas holdup in the aerated liquid (time-mean)").waitFor();
+    await obsTable.getByText("Mean gas fraction, whole domain with headspace (averaging window)").waitFor();
+    await obsTable.getByText("Mean upward liquid velocity in the aerated liquid (time-mean)").waitFor();
     await obsTable.getByText("Maximum Courant number").waitFor();
     await evBox.getByText(/population balance polydispersity/).waitFor();
     await view("05-euler-evidence-and-coverage", evBox);
