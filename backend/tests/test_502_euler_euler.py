@@ -81,6 +81,11 @@ def test_mesh_normal_and_v2412_dictionary_targets(tmp_path: Path) -> None:
     assert "value uniform (0.02 0 0)" in files["0/U.air"]
     assert "d 0.006" in files["constant/phaseProperties"]
     assert "boxToCell" in files["system/setFieldsDict"]
+    for entry in files["system/controlDict"].splitlines():  # v2412 requires writeFields on fieldValue objects
+        if "type volFieldValue" in entry or "type surfaceFieldValue" in entry:
+            assert "writeFields false;" in entry, entry
+    for name, text in files.items():  # v2412 rejects unbalanced dictionaries (setFields exit 1)
+        assert text.count("{") == text.count("}") and text.count("(") == text.count(")"), name
     assert "fieldAverage" in files["system/controlDict"]
     assert "surfaceFieldValue" in files["system/controlDict"]
     assert "volFieldValue" in files["system/controlDict"]
@@ -90,6 +95,7 @@ def test_mesh_normal_and_v2412_dictionary_targets(tmp_path: Path) -> None:
         _admit(initial_liquid_fill_fraction=1.0), CUSTOM_PATCHES, mesh, areas)
     tilted = euler_euler_dictionaries(_admit(gravity_m_s2=[0, -3, -4]), CUSTOM_PATCHES, mesh, areas)
     assert "clipPlaneToCell" in tilted["system/setFieldsDict"]
+    assert tilted["system/setFieldsDict"].count("{") == tilted["system/setFieldsDict"].count("}")
 
 
 def test_transient_log_fractional_time_and_bounds() -> None:

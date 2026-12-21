@@ -27,6 +27,9 @@ from app.modules.bluecad.registry import DEFAULT_REGISTRY_PATH, load_registry
 TOOLS = {
     "openfoam_blockmesh": ("openfoam", "blockMesh"),
     "openfoam_checkmesh": ("openfoam", "checkMesh"),
+    "openfoam_surfacecheck": ("openfoam", "surfaceCheck"),
+    "openfoam_surfacefeatureextract": ("openfoam", "surfaceFeatureExtract"),
+    "openfoam_snappyhexmesh": ("openfoam", "snappyHexMesh"),
     "openfoam_simplefoam": ("openfoam", "simpleFoam"),
     "openfoam_buoyantboussinesqsimplefoam": ("openfoam", "buoyantBoussinesqSimpleFoam"),
     "openfoam_setfields": ("openfoam", "setFields"),

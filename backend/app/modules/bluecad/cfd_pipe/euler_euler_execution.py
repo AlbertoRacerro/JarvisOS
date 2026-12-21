@@ -219,17 +219,17 @@ def _control_dict(v: Mapping[str, Any], patches: Mapping[str, str]) -> str:
     fields = " ".join(f"{name} {{ mean on; prime2Mean off; base time; }}" for name in names)
     functions = [f'''fieldAverage1 {{ type fieldAverage; libs (fieldFunctionObjects);
  timeStart {fmt_scalar(v["averaging_start_s"])}; writeControl writeTime; fields ({fields}); }}''']
-    functions.append('gasHoldup { type volFieldValue; libs (fieldFunctionObjects); operation volAverage; fields (alpha.air); writeControl writeTime; }')
-    functions.append('liquidFraction { type volFieldValue; libs (fieldFunctionObjects); operation volAverage; fields (alpha.water); writeControl writeTime; }')
+    functions.append('gasHoldup { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (alpha.air); writeControl writeTime; }')
+    functions.append('liquidFraction { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (alpha.water); writeControl writeTime; }')
     functions.append('magLiquidVelocity { type mag; libs (fieldFunctionObjects); field U.water; result magUwater; writeControl writeTime; }')
-    functions.append('liquidSpeedAverage { type volFieldValue; libs (fieldFunctionObjects); operation volAverage; fields (magUwater); writeControl writeTime; }')
+    functions.append('liquidSpeedAverage { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (magUwater); writeControl writeTime; }')
     for role in ("inlet", "outlet"):
         patch = patches[role]
         for field, operation in (("phi.air", "sum"), ("phi.water", "sum"),
                                  ("alphaRhoPhi.air", "sum"),
                                  ("alpha.air", "areaAverage"), ("p_rgh", "areaAverage")):
             name = role + field.replace(".", "_")
-            functions.append(f'{name} {{ type surfaceFieldValue; libs (fieldFunctionObjects);'
+            functions.append(f'{name} {{ type surfaceFieldValue; libs (fieldFunctionObjects); writeFields false;'
                              f' regionType patch; name {patch}; operation {operation}; fields ({field});'
                              ' writeControl writeTime; }')
     return render("dictionary", "system", "controlDict", {
@@ -258,7 +258,7 @@ def _set_fields(v: Mapping[str, Any], mesh: Mapping[str, Any]) -> str:
         return render("dictionary", "system", "setFieldsDict", {}) + (
             "defaultFieldValues (volScalarFieldValue alpha.air 1);\n"
             f"regions (clipPlaneToCell {{ point {fmt_scalar(point)}; normal {fmt_scalar(normal)};"
-            " fieldValues (volScalarFieldValue alpha.air 0); }});\n")
+            " fieldValues (volScalarFieldValue alpha.air 0); });\n")
     low, high = points.min(axis=0).copy(), points.max(axis=0).copy()
     if axis[dominant] > 0:
         high[dominant] = threshold
@@ -271,7 +271,7 @@ def _set_fields(v: Mapping[str, Any], mesh: Mapping[str, Any]) -> str:
     return render("dictionary", "system", "setFieldsDict", {}) + (
         "defaultFieldValues (volScalarFieldValue alpha.air 1);\n"
         f"regions (boxToCell {{ box {fmt_scalar(tuple(low))} {fmt_scalar(tuple(high))};"
-        " fieldValues (volScalarFieldValue alpha.air 0); }});\n")
+        " fieldValues (volScalarFieldValue alpha.air 0); });\n")
 
 
 _TIME = re.compile(r"^Time = ([0-9.eE+-]+)$", re.MULTILINE)
