@@ -57,13 +57,43 @@ def geometry_spec(sparger_height_mm: float, floor_gap_mm: float) -> dict:
     }
 
 
-def main() -> int:
+def build_candidate(data_ws: str, geometry: dict, label: str) -> str:
+    """Build a deterministic native CAD candidate in the current temporary data root."""
+    from app.core.database import open_sqlite_connection
+    from app.modules.bluecad.candidate_build import build_geometry_candidate
+    from app.modules.bluecad.ledger import get_candidate
+
+    candidate_id, attempt_id = str(uuid.uuid4()), str(uuid.uuid4())
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with open_sqlite_connection() as connection:
+        connection.execute(
+            "INSERT INTO bluecad_candidates (id, workspace_id, brief_text, brief_digest, status, parked_reason, "
+            "spec_artifact_id, glb_artifact_id, report_artifact_id, promoted_decision_id, origin, "
+            "parent_candidate_id, loop_config_json, created_at, updated_at, notes) VALUES "
+            "(?, ?, ?, 'spec-502', 'generating', NULL, NULL, NULL, NULL, NULL, "
+            "'template', NULL, '{}', ?, ?, 'spec 502 validation driver')", (candidate_id, data_ws, label, now, now))
+        connection.execute(
+            "INSERT INTO bluecad_attempts (id, candidate_id, attempt_no, route_class, proposal_ai_job_id, "
+            "proposal_outcome, build_outcome, validation_verdict, spec_artifact_id, report_artifact_id, "
+            "manifest_artifact_id, started_at, finished_at, error_detail_json) VALUES "
+            "(?, ?, 1, 'deterministic:validation', NULL, 'not_applicable', NULL, NULL, NULL, NULL, NULL, ?, NULL, '{}')",
+            (attempt_id, candidate_id, now))
+        connection.commit()
+    built = build_geometry_candidate(data_ws, candidate_id, attempt_id, geometry,
+                                     producer_notes=label, failure_reason="template_build_failed", timeout_s=300)
+    candidate = get_candidate(data_ws, candidate_id)
+    if not built or candidate is None or candidate.status != "valid":
+        raise RuntimeError(f"candidate not valid: {candidate}")
+    return candidate_id
+
+
+def main(case=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("evidence")
     parser.add_argument("--registry", required=True)
     parser.add_argument("--end-time", type=float, default=40.0)
     parser.add_argument("--averaging-start", type=float, default=15.0)
-    parser.add_argument("--blocks", default="15 15 55")
+    parser.add_argument("--blocks", default=case.blocks if case else "15 15 55")
     parser.add_argument("--timeout-s", type=float, default=4 * 3600)
     parser.add_argument("--processors", type=int, default=1)
     args = parser.parse_args()
@@ -83,7 +113,7 @@ def main() -> int:
     evidence.mkdir(parents=True, exist_ok=True)
     registry = evidence / "operator_registry.yaml"
     shutil.copyfile(args.registry, registry)
-    data_root = Path(tempfile.mkdtemp(prefix="jarvisos-502-deen-"))
+    data_root = Path(tempfile.mkdtemp(prefix="jarvisos-502-airlift-" if case else "jarvisos-502-deen-"))
     (data_root / "host").mkdir(mode=0o700)
     os.environ.update({
         "JARVISOS_DATA_ROOT": str(data_root), "JARVISOS_BLUECAD_TOOL_REGISTRY": str(registry),
@@ -94,9 +124,7 @@ def main() -> int:
     sys.path.insert(0, str(root / "backend"))
 
     from app.core.database import initialize_database, open_sqlite_connection
-    from app.modules.bluecad.candidate_build import build_geometry_candidate
     from app.modules.bluecad.cfd_pipe.euler_euler_execution import parse_euler_log
-    from app.modules.bluecad.ledger import get_candidate
     from app.modules.workspaces.design_components import (
         ComponentCreate,
         GeometryAttachment,
@@ -123,11 +151,12 @@ def main() -> int:
 
     initialize_database()
     summary: dict = {
-        "spec": "502", "case": "Deen, Solberg & Hjertager (2001) square bubble column",
+        "spec": "502", "case": case.name if case else "Deen, Solberg & Hjertager (2001) square bubble column",
         "head": subprocess.run(["git", "rev-parse", "HEAD"], check=False, cwd=root, capture_output=True, text=True).stdout.strip(),
         "worktree_dirty": bool(subprocess.run(["git", "status", "--porcelain"], check=False, cwd=root,
                                               capture_output=True, text=True).stdout.strip()),
-        "data_root": "fresh temporary JARVISOS_DATA_ROOT", "geometry": geometry_spec(sparger_height_mm, floor_gap_mm),
+        "data_root": "fresh temporary JARVISOS_DATA_ROOT",
+        "geometry": case.geometry(blocks) if case else geometry_spec(sparger_height_mm, floor_gap_mm),
         "classification": "case_1_near_floor_sparger" if near_floor else "exploratory_elevated_inlet",
         "modelling_notes": [
             (f"Sparger modelled as the top face (30 x 30 mm) of a box one background cell high whose base sits "
@@ -140,43 +169,28 @@ def main() -> int:
         ],
         "steps": [],
     }
+    if case:
+        summary["classification"] = "case_2_two_part_airlift"
+        summary["modelling_notes"] = case.notes(blocks)
 
     def record(name: str, **data) -> None:
         summary["steps"].append({"name": name, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **data})
         (evidence / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True))
 
     try:
-        ws = create_workspace_endpoint(WorkspaceCreate(name="Spec 502 Deen", slug=f"deen-{uuid.uuid4().hex[:8]}")).model_dump()
+        ws = create_workspace_endpoint(WorkspaceCreate(
+            name="Spec 502 Airlift" if case else "Spec 502 Deen",
+            slug=f"{'airlift' if case else 'deen'}-{uuid.uuid4().hex[:8]}")).model_dump()
         versions = list_design_versions(ws["id"]).model_dump()
         version_id = versions["active_version_id"]
         with open_sqlite_connection() as connection:
             data_ws = connection.execute("SELECT data_workspace_id FROM design_project_versions WHERE id = ?",
                                          (version_id,)).fetchone()[0]
         component = create_design_component(ws["id"], version_id, ComponentCreate(
-            name="Deen column", parent_id=None, expected_active_version_id=version_id)).model_dump()
+            name="Airlift column" if case else "Deen column", parent_id=None,
+            expected_active_version_id=version_id)).model_dump()
 
-        candidate_id, attempt_id = str(uuid.uuid4()), str(uuid.uuid4())
-        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        with open_sqlite_connection() as connection:
-            connection.execute(
-                "INSERT INTO bluecad_candidates (id, workspace_id, brief_text, brief_digest, status, parked_reason, "
-                "spec_artifact_id, glb_artifact_id, report_artifact_id, promoted_decision_id, origin, "
-                "parent_candidate_id, loop_config_json, created_at, updated_at, notes) VALUES "
-                "(?, ?, 'Deen 2001 validation column', 'deen', 'generating', NULL, NULL, NULL, NULL, NULL, "
-                "'template', NULL, '{}', ?, ?, 'spec 502 validation driver')", (candidate_id, data_ws, now, now))
-            connection.execute(
-                "INSERT INTO bluecad_attempts (id, candidate_id, attempt_no, route_class, proposal_ai_job_id, "
-                "proposal_outcome, build_outcome, validation_verdict, spec_artifact_id, report_artifact_id, "
-                "manifest_artifact_id, started_at, finished_at, error_detail_json) VALUES "
-                "(?, ?, 1, 'deterministic:validation', NULL, 'not_applicable', NULL, NULL, NULL, NULL, NULL, ?, NULL, '{}')",
-                (attempt_id, candidate_id, now))
-            connection.commit()
-        built = build_geometry_candidate(data_ws, candidate_id, attempt_id, geometry_spec(sparger_height_mm, floor_gap_mm),
-                                 producer_notes="spec 502 Deen validation", failure_reason="template_build_failed",
-                                 timeout_s=300)
-        candidate = get_candidate(data_ws, candidate_id)
-        if not built or candidate is None or candidate.status != "valid":
-            raise RuntimeError(f"candidate not valid: {candidate}")
+        candidate_id = build_candidate(data_ws, summary["geometry"], summary["case"])
         component = attach_component_geometry(ws["id"], version_id, component["id"], GeometryAttachment(
             candidate_id=candidate_id, expected_revision=component["revision"],
             expected_active_version_id=version_id)).model_dump()
@@ -185,8 +199,8 @@ def main() -> int:
         faces = component_mesh_faces(ws["id"], version_id, component["id"])
         by_part = {solid["part_id"]: solid["faces"] for solid in faces["solids"]}
         column_top = max(by_part["column"], key=lambda f: f["center"][2])
-        sparger_top = max(by_part["sparger"], key=lambda f: f["center"][2])
-        mapping = {
+        sparger_top = max(by_part["sparger"], key=lambda f: f["center"][2]) if not case else None
+        mapping = case.mapping(faces) if case else {
             "candidate_digest": faces["candidate_digest"], "enclosure_id": "column", "solid_id": "sparger",
             "inlet": {"name": "inlet", "faces": [sparger_top["id"]]},
             "outlet": {"name": "outlet", "faces": [column_top["id"]]},
@@ -231,6 +245,8 @@ def main() -> int:
             "max_delta_t_s": max_delta_t, "delta_t_s": min(0.001, max_delta_t),
             "wall_seconds": int(args.timeout_s), "processors": args.processors,
         }
+        if case:
+            values.update(case.settings(args, blocks))
         cfd = set_component_generic_cfd_setup(ws["id"], version_id, component["id"], GenericCfdSetupSet.model_validate({
             "mesh_run_id": mesh_id, "settings": {"values": values, "sources": {k: "user" for k in values}},
             "expected_revision": component["revision"], "expected_active_version_id": version_id}))
@@ -295,6 +311,17 @@ def main() -> int:
                                    "observable_errors": errors, "reasons": reasons,
                                    "settings": detail.get("settings"),
                                    "started_at": detail.get("started_at"), "finished_at": detail.get("finished_at")}
+        if case:
+            assessment = case.assess(
+                args=args, data_root=data_root, data_ws=data_ws, project_id=ws["id"],
+                version_id=version_id, component=component, mesh=mesh, mesh_id=mesh_id, run_id=run_id,
+                detail=detail, obs=obs, alpha_min=alpha_min, log_alpha_max=log_alpha_max,
+                log_time=log_time, log_complete=log_complete, end_tol=end_tol,
+                build_candidate=build_candidate, record=record,
+            )
+            summary["acceptance"] = assessment
+            record("acceptance", bands_met=assessment["bands_met"])
+            return 0 if assessment["bands_met"] else 1
         case_1_proven = all(checks.values()) and summary["classification"] == "case_1_floor_sparger_stub"
         summary["acceptance"] = {"bands": {"holdup": HOLDUP_BAND, "min_upward_liquid_m_s": MIN_UPWARD_LIQUID_M_S,
                                            "max_liquid_drift": MAX_LIQUID_DRIFT,
