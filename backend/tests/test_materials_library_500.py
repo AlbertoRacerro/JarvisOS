@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.core.database import initialize_database, open_sqlite_connection
@@ -22,13 +23,21 @@ from app.modules.materials.models import (
     CANONICAL_PROPERTIES,
     MISSING_DATA_LABEL,
     MaterialCard,
+    MaterialCreateRequest,
     MaterialPropertyEntry,
+    MaterialPropertyWrite,
+    MaterialUpdateRequest,
 )
 from app.modules.materials.service import (
+    create_material,
+    get_material,
     list_materials,
+    seed_default_materials,
     to_calculix_material,
     to_economics_material,
     to_optics_material,
+    undo_materials_edit,
+    update_material,
 )
 from app.modules.workspaces.service import create_workspace, default_workspace_payload
 
@@ -931,3 +940,313 @@ def test_stored_cards_normalize_equivalent_and_reject_unsupported_units(
         encoding="utf-8",
     )
     assert client.get(f"/workspaces/{ws_id}/materials").status_code == 422
+
+
+def _assistant_create_req(name: str, material_id: str) -> MaterialCreateRequest:
+    return MaterialCreateRequest(
+        material_id=material_id,
+        name=name,
+        family="polymer",
+        notes="Assistant-added card",
+        properties=[
+            MaterialPropertyWrite(
+                key="density",
+                category="mechanical",
+                label="Density",
+                value=1250.0,
+                unit="kg/m3",
+                source="Polymer Handbook",
+            )
+        ],
+    )
+
+
+def _user_create_req(name: str, material_id: str) -> MaterialCreateRequest:
+    return MaterialCreateRequest(
+        material_id=material_id,
+        name=name,
+        family="metal",
+        notes="User-added card",
+        properties=[
+            MaterialPropertyWrite(
+                key="density",
+                category="mechanical",
+                label="Density",
+                value=4500.0,
+                unit="kg/m3",
+                source="MatWeb",
+            )
+        ],
+    )
+
+
+def test_stale_assistant_undo_after_user_create_rejected_without_data_loss(
+    workspace_env: tuple[TestClient, str],
+) -> None:
+    """Regression test for L20261221040433-a34c: user create invalidates assistant undo and returns 409."""
+    client, ws_id = workspace_env
+
+    # Service-level reproduction of exact L20261221040433-a34c sequence
+    with open_sqlite_connection() as connection:
+        initial = list_materials(connection, ws_id)
+        assert initial.undo_token is None
+
+        assistant_card, undo_token = create_material(
+            connection,
+            ws_id,
+            _assistant_create_req("PEEK", "peek"),
+            written_by="assistant",
+        )
+        assert undo_token is not None
+        assert assistant_card.undo_token == undo_token
+
+        user_card, user_token = create_material(
+            connection,
+            ws_id,
+            _user_create_req("Titanium Grade 5", "ti-6al-4v"),
+            written_by="user",
+        )
+        assert user_token is None
+        assert user_card.undo_token is None
+
+        listed = list_materials(connection, ws_id)
+        assert listed.undo_token is None
+        assert all(card.undo_token is None for card in listed.materials)
+        assert get_material(connection, ws_id, "peek").undo_token is None
+        assert get_material(connection, ws_id, "ti-6al-4v").undo_token is None
+
+        with pytest.raises(HTTPException) as exc_info:
+            undo_materials_edit(connection, ws_id, undo_token)
+        assert exc_info.value.status_code == 409
+
+        after_rejected = list_materials(connection, ws_id)
+        by_id = {c.material_id: c for c in after_rejected.materials}
+        assert "peek" in by_id
+        assert "ti-6al-4v" in by_id
+        assert by_id["ti-6al-4v"].properties["density"].value == 4500.0
+        assert by_id["peek"].properties["density"].value == 1250.0
+
+    # REST-level reproduction on a second fresh workspace
+    ws2 = create_workspace(
+        default_workspace_payload().model_copy(update={"name": "Workspace 2", "slug": "workspace-2"})
+    )
+    with open_sqlite_connection() as connection:
+        list_materials(connection, ws2.id)
+        _, rest_undo_token = create_material(
+            connection,
+            ws2.id,
+            _assistant_create_req("PVDF", "pvdf"),
+            written_by="assistant",
+        )
+        assert rest_undo_token is not None
+    user_res = client.post(
+        f"/workspaces/{ws2.id}/materials",
+        json={
+            "material_id": "inconel-718",
+            "name": "Inconel 718",
+            "family": "metal",
+            "notes": "User superalloy",
+            "properties": [
+                {
+                    "key": "density",
+                    "category": "mechanical",
+                    "label": "Density",
+                    "value": 8190.0,
+                    "unit": "kg/m3",
+                    "source": "ASM",
+                }
+            ],
+        },
+    )
+    assert user_res.status_code == 200
+
+    list_res = client.get(f"/workspaces/{ws2.id}/materials")
+    assert list_res.status_code == 200
+    assert list_res.json()["undo_token"] is None
+    assert all(card["undo_token"] is None for card in list_res.json()["materials"])
+
+    undo_res = client.post(f"/workspaces/{ws2.id}/materials/undo/{rest_undo_token}")
+    assert undo_res.status_code == 409
+
+    after_res = client.get(f"/workspaces/{ws2.id}/materials")
+    assert after_res.status_code == 200
+    ids_after = {card["material_id"] for card in after_res.json()["materials"]}
+    assert {"pvdf", "inconel-718"} <= ids_after
+
+
+def test_stale_assistant_undo_rejected_after_user_update_delete_seed_and_external_edit(
+    workspace_env: tuple[TestClient, str],
+) -> None:
+    client, ws_id = workspace_env
+
+    # 1. User update_material invalidates assistant undo and preserves user edit
+    with open_sqlite_connection() as connection:
+        list_materials(connection, ws_id)
+        _, undo_after_create = create_material(
+            connection,
+            ws_id,
+            _assistant_create_req("POM", "pom"),
+            written_by="assistant",
+        )
+        assert undo_after_create is not None
+
+    update_res = client.put(
+        f"/workspaces/{ws_id}/materials/pom",
+        json={
+            "notes": "User verified notes",
+            "upsert_properties": [
+                {
+                    "key": "density",
+                    "category": "mechanical",
+                    "label": "Density",
+                    "value": 1410.0,
+                    "unit": "kg/m3",
+                    "source": "User datasheet",
+                }
+            ],
+        },
+    )
+    assert update_res.status_code == 200
+    assert update_res.json()["undo_token"] is None
+
+    assert client.get(f"/workspaces/{ws_id}/materials").json()["undo_token"] is None
+    assert client.get(f"/workspaces/{ws_id}/materials/pom").json()["undo_token"] is None
+    assert client.post(f"/workspaces/{ws_id}/materials/undo/{undo_after_create}").status_code == 409
+
+    pom_after = client.get(f"/workspaces/{ws_id}/materials/pom").json()
+    assert pom_after["notes"] == "User verified notes"
+    assert pom_after["properties"]["density"]["value"] == 1410.0
+
+    # 2. User delete_material invalidates assistant undo and keeps deletion intact
+    with open_sqlite_connection() as connection:
+        _, undo_before_delete = update_material(
+            connection,
+            ws_id,
+            "pom",
+            MaterialUpdateRequest(notes="Assistant note"),
+            written_by="assistant",
+        )
+        assert undo_before_delete is not None
+
+    del_res = client.delete(f"/workspaces/{ws_id}/materials/etfe")
+    assert del_res.status_code == 200
+    assert del_res.json()["undo_token"] is None
+    assert all(card["undo_token"] is None for card in del_res.json()["materials"])
+    assert client.post(f"/workspaces/{ws_id}/materials/undo/{undo_before_delete}").status_code == 409
+
+    ids_after_del = {c["material_id"] for c in client.get(f"/workspaces/{ws_id}/materials").json()["materials"]}
+    assert "etfe" not in ids_after_del
+    assert "pom" in ids_after_del
+
+    # 3. seed_default_materials when adding missing defaults invalidates assistant undo
+    with open_sqlite_connection() as connection:
+        _, undo_before_seed = update_material(
+            connection,
+            ws_id,
+            "pom",
+            MaterialUpdateRequest(notes="Assistant note 2"),
+            written_by="assistant",
+        )
+        assert undo_before_seed is not None
+
+        # Calling seed when no defaults are missing is a no-op and keeps undo active
+        # (first re-add etfe via seed below; test no-op separately after)
+    seed_res = client.post(f"/workspaces/{ws_id}/materials/seed-defaults")
+    assert seed_res.status_code == 200
+    assert seed_res.json()["undo_token"] is None
+    assert all(card["undo_token"] is None for card in seed_res.json()["materials"])
+    assert client.post(f"/workspaces/{ws_id}/materials/undo/{undo_before_seed}").status_code == 409
+
+    ids_after_seed = {c["material_id"] for c in client.get(f"/workspaces/{ws_id}/materials").json()["materials"]}
+    assert {"etfe", "pom"} <= ids_after_seed
+
+    # No-op seed does not invalidate an active assistant undo
+    with open_sqlite_connection() as connection:
+        _, undo_noop_seed = update_material(
+            connection,
+            ws_id,
+            "pom",
+            MaterialUpdateRequest(notes="Assistant note 3"),
+            written_by="assistant",
+        )
+        assert undo_noop_seed is not None
+        noop_seeded = seed_default_materials(connection, ws_id)
+        assert noop_seeded.undo_token == undo_noop_seed
+
+    # 4. External modification of materials_library.json invalidates assistant undo
+    lib_path = build_paths().workspaces_dir / ws_id / "materials_library.json"
+    raw = json.loads(lib_path.read_text(encoding="utf-8"))
+    for item in raw["materials"]:
+        if item["material_id"] == "pom":
+            item["notes"] = "Edited externally on disk"
+    lib_path.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+
+    listed_after_ext = client.get(f"/workspaces/{ws_id}/materials").json()
+    assert listed_after_ext["undo_token"] is None
+    assert all(card["undo_token"] is None for card in listed_after_ext["materials"])
+    assert client.get(f"/workspaces/{ws_id}/materials/pom").json()["undo_token"] is None
+    assert client.post(f"/workspaces/{ws_id}/materials/undo/{undo_noop_seed}").status_code == 409
+    assert client.get(f"/workspaces/{ws_id}/materials/pom").json()["notes"] == "Edited externally on disk"
+
+
+def test_superseding_assistant_edits_and_normal_undo(
+    workspace_env: tuple[TestClient, str],
+) -> None:
+    client, ws_id = workspace_env
+
+    # First assistant create -> token1
+    with open_sqlite_connection() as connection:
+        list_materials(connection, ws_id)
+        card1, token1 = create_material(
+            connection,
+            ws_id,
+            _assistant_create_req("PTFE", "ptfe"),
+            written_by="assistant",
+        )
+        assert token1 is not None
+        assert card1.undo_token == token1
+
+        # Second assistant update on another card -> token2 supersedes token1
+        card2, token2 = update_material(
+            connection,
+            ws_id,
+            "aisi-316l",
+            MaterialUpdateRequest(notes="Updated by assistant"),
+            written_by="assistant",
+        )
+        assert token2 is not None
+        assert token2 != token1
+        assert card2.undo_token == token2
+
+        listed = list_materials(connection, ws_id)
+        assert listed.undo_token == token2
+        by_id = {c.material_id: c for c in listed.materials}
+        assert by_id["ptfe"].undo_token is None
+        assert by_id["aisi-316l"].undo_token == token2
+
+    # Superseded token1 -> 404
+    assert client.post(f"/workspaces/{ws_id}/materials/undo/{token1}").status_code == 404
+
+    # Active token2 -> 200 and restores aisi-316l without dropping ptfe, and clears stale token1 on ptfe
+    undo2 = client.post(f"/workspaces/{ws_id}/materials/undo/{token2}")
+    assert undo2.status_code == 200
+    body2 = undo2.json()
+    assert body2["undo_token"] is None
+    assert all(card["undo_token"] is None for card in body2["materials"])
+    by_id2 = {c["material_id"]: c for c in body2["materials"]}
+    assert "ptfe" in by_id2
+    assert by_id2["aisi-316l"]["notes"] != "Updated by assistant"
+
+    # Normal (non-stale) undo of assistant create_material also works cleanly
+    with open_sqlite_connection() as connection:
+        _, token3 = create_material(
+            connection,
+            ws_id,
+            _assistant_create_req("ABS", "abs"),
+            written_by="assistant",
+        )
+        assert token3 is not None
+    undo3 = client.post(f"/workspaces/{ws_id}/materials/undo/{token3}")
+    assert undo3.status_code == 200
+    assert undo3.json()["undo_token"] is None
+    assert all(card["material_id"] != "abs" for card in undo3.json()["materials"])

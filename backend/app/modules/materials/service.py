@@ -1,6 +1,7 @@
 """Workspace-scoped Materials Library store, assistant undo, and typed adapters (spec 500)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -112,6 +113,74 @@ def _read_undo_snapshot(workspace_id: str) -> dict[str, Any] | None:
     return raw if isinstance(raw, dict) else None
 
 
+def _payload_digest(payload: dict[str, Any]) -> str:
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _read_library_payload_locked(workspace_id: str) -> dict[str, Any] | None:
+    path = _library_path(workspace_id)
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _clear_card_undo_tokens(cards: list[MaterialCard]) -> list[MaterialCard]:
+    return [
+        card.model_copy(update={"undo_token": None}) if card.undo_token is not None else card
+        for card in cards
+    ]
+
+
+def _sanitize_card_undo_token(card: MaterialCard, active_token: str | None) -> MaterialCard:
+    if card.undo_token is not None and card.undo_token != active_token:
+        return card.model_copy(update={"undo_token": None})
+    return card
+
+
+def _active_undo_token_locked(workspace_id: str) -> str | None:
+    snapshot = _read_undo_snapshot(workspace_id)
+    if snapshot is None:
+        return None
+    token = snapshot.get("undo_token")
+    expected_sha256 = snapshot.get("after_sha256")
+    if not isinstance(token, str) or not token:
+        return None
+    if not isinstance(expected_sha256, str) or not expected_sha256:
+        return None
+    current_payload = _read_library_payload_locked(workspace_id)
+    if current_payload is None:
+        return None
+    if _payload_digest(current_payload) != expected_sha256:
+        return None
+    return token
+
+
+def _write_undo_snapshot_locked(
+    workspace_id: str,
+    *,
+    undo_token: str,
+    created_at: str,
+    previous_exists: bool,
+    previous_payload: dict[str, Any] | None,
+    after_payload: dict[str, Any],
+) -> None:
+    _write_json_atomic(
+        _undo_path(workspace_id),
+        {
+            "undo_token": undo_token,
+            "created_at": created_at,
+            "previous_exists": previous_exists,
+            "previous_payload": previous_payload,
+            "after_sha256": _payload_digest(after_payload),
+        },
+    )
+
+
 def _load_or_seed_locked(workspace_id: str) -> tuple[list[MaterialCard], str]:
     path = _library_path(workspace_id)
     if not path.is_file():
@@ -131,25 +200,29 @@ def _load_or_seed_locked(workspace_id: str) -> tuple[list[MaterialCard], str]:
     return cards, updated_at
 
 
-def _save_cards_locked(workspace_id: str, cards: list[MaterialCard], *, updated_at: str | None = None) -> str:
+def _save_cards_locked(
+    workspace_id: str,
+    cards: list[MaterialCard],
+    *,
+    updated_at: str | None = None,
+) -> tuple[str, dict[str, Any]]:
     now = updated_at or utc_now()
-    payload = {
+    payload: dict[str, Any] = {
         "schema_version": 1,
         "workspace_id": workspace_id,
         "updated_at": now,
         "materials": [card.model_dump(mode="json") for card in cards],
     }
     _write_json_atomic(_library_path(workspace_id), payload)
-    return now
+    return now, payload
 
 
 def _build_response(workspace_id: str, cards: list[MaterialCard], updated_at: str | None) -> WorkspaceMaterialsResponse:
-    snapshot = _read_undo_snapshot(workspace_id)
-    token = snapshot.get("undo_token") if snapshot is not None else None
-    active_token = str(token) if isinstance(token, str) and token else None
+    active_token = _active_undo_token_locked(workspace_id)
+    sanitized_cards = [_sanitize_card_undo_token(card, active_token) for card in cards]
     return WorkspaceMaterialsResponse(
         workspace_id=workspace_id,
-        materials=cards,
+        materials=sanitized_cards,
         canonical_properties=list(CANONICAL_PROPERTIES),
         missing_label=MISSING_DATA_LABEL,
         updated_at=updated_at,
@@ -168,9 +241,10 @@ def get_material(connection: sqlite3.Connection, workspace_id: str, material_id:
     ensure_workspace_exists(connection, workspace_id)
     with _STORE_LOCK:
         cards, _ = _load_or_seed_locked(workspace_id)
+        active_token = _active_undo_token_locked(workspace_id)
         for card in cards:
             if card.material_id == material_id:
-                return card
+                return _sanitize_card_undo_token(card, active_token)
     raise HTTPException(404, detail=f"Material '{material_id}' not found.")
 
 
@@ -203,18 +277,8 @@ def create_material(
         for prop_write in payload.properties:
             entry = _build_property_entry(prop_write, filled_by=written_by, now=now)
             props[entry.key] = entry
-        undo_token: str | None = None
-        if written_by == "assistant":
-            undo_token = uuid4().hex
-            _write_json_atomic(
-                _undo_path(workspace_id),
-                {
-                    "undo_token": undo_token,
-                    "created_at": now,
-                    "previous_exists": previous_exists,
-                    "previous_payload": previous_payload,
-                },
-            )
+        undo_token = uuid4().hex if written_by == "assistant" else None
+        cards = _clear_card_undo_tokens(cards)
         card = MaterialCard(
             material_id=material_id,
             name=payload.name,
@@ -226,7 +290,16 @@ def create_material(
             updated_at=now,
         )
         cards.append(card)
-        _save_cards_locked(workspace_id, cards, updated_at=now)
+        _, saved_payload = _save_cards_locked(workspace_id, cards, updated_at=now)
+        if undo_token is not None:
+            _write_undo_snapshot_locked(
+                workspace_id,
+                undo_token=undo_token,
+                created_at=now,
+                previous_exists=previous_exists,
+                previous_payload=previous_payload,
+                after_payload=saved_payload,
+            )
         log_event(
             connection,
             event_type="MaterialCreated",
@@ -265,18 +338,8 @@ def update_material(
         for prop_write in payload.upsert_properties:
             entry = _build_property_entry(prop_write, filled_by=written_by, now=now)
             updated_props[entry.key] = entry
-        undo_token: str | None = None
-        if written_by == "assistant":
-            undo_token = uuid4().hex
-            _write_json_atomic(
-                _undo_path(workspace_id),
-                {
-                    "undo_token": undo_token,
-                    "created_at": now,
-                    "previous_exists": previous_exists,
-                    "previous_payload": previous_payload,
-                },
-            )
+        undo_token = uuid4().hex if written_by == "assistant" else None
+        cards = _clear_card_undo_tokens(cards)
         updated_card = current.model_copy(
             update={
                 "name": payload.name if payload.name is not None else current.name,
@@ -289,7 +352,16 @@ def update_material(
             }
         )
         cards[idx] = updated_card
-        _save_cards_locked(workspace_id, cards, updated_at=now)
+        _, saved_payload = _save_cards_locked(workspace_id, cards, updated_at=now)
+        if undo_token is not None:
+            _write_undo_snapshot_locked(
+                workspace_id,
+                undo_token=undo_token,
+                created_at=now,
+                previous_exists=previous_exists,
+                previous_payload=previous_payload,
+                after_payload=saved_payload,
+            )
         log_event(
             connection,
             event_type="MaterialUpdated",
@@ -315,7 +387,8 @@ def delete_material(connection: sqlite3.Connection, workspace_id: str, material_
         remaining = [card for card in cards if card.material_id != material_id]
         if len(remaining) == len(cards):
             raise HTTPException(404, detail=f"Material '{material_id}' not found.")
-        now = _save_cards_locked(workspace_id, remaining)
+        remaining = _clear_card_undo_tokens(remaining)
+        now, _ = _save_cards_locked(workspace_id, remaining)
         log_event(
             connection,
             event_type="MaterialDeleted",
@@ -336,8 +409,8 @@ def seed_default_materials(connection: sqlite3.Connection, workspace_id: str) ->
         existing_ids = {card.material_id for card in cards}
         added = [card for card in build_default_seed_materials() if card.material_id not in existing_ids]
         if added:
-            cards = [*cards, *added]
-            updated_at = _save_cards_locked(workspace_id, cards)
+            cards = _clear_card_undo_tokens([*cards, *added])
+            updated_at, _ = _save_cards_locked(workspace_id, cards)
             log_event(
                 connection,
                 event_type="MaterialsSeeded",
@@ -361,6 +434,19 @@ def undo_materials_edit(
         snapshot = _read_undo_snapshot(workspace_id)
         if snapshot is None or not undo_token or snapshot.get("undo_token") != undo_token:
             raise HTTPException(404, detail="Materials undo snapshot not found.")
+        expected_sha256 = snapshot.get("after_sha256")
+        current_payload = _read_library_payload_locked(workspace_id)
+        if (
+            not isinstance(expected_sha256, str)
+            or not expected_sha256
+            or current_payload is None
+            or _payload_digest(current_payload) != expected_sha256
+        ):
+            _undo_path(workspace_id).unlink(missing_ok=True)
+            raise HTTPException(
+                409,
+                detail="Materials undo snapshot is stale because newer edits exist.",
+            )
         lib_path = _library_path(workspace_id)
         previous_exists = bool(snapshot.get("previous_exists"))
         if previous_exists:

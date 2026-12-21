@@ -35,3 +35,6 @@ assert.match(panel, /manca il dato/);
 assert.match(panel, /Add material/);
 assert.match(panel, /Save property/);
 assert.match(panel, /Undo assistant edit/);
+assert.match(panel, /activeUndoToken\s*=\s*data\?\.undo_token\s*\?\?\s*null/);
+assert.doesNotMatch(panel, /selectedCard\?\.undo_token/);
+assert.match(panel, /await load\(selectedId\)/);

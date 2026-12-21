@@ -87,7 +87,7 @@ export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: str
   );
 
   const missingLabel = data?.missing_label ?? "manca il dato";
-  const activeUndoToken = selectedCard?.undo_token ?? data?.undo_token ?? null;
+  const activeUndoToken = data?.undo_token ?? null;
 
   const handleCreateMaterial = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -169,7 +169,9 @@ export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: str
       );
       setStatusMessage("Reverted last assistant materials edit.");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not undo materials edit.");
+      const message = cause instanceof Error ? cause.message : "Could not undo materials edit.";
+      await load(selectedId);
+      setError(message);
     } finally {
       setBusy(false);
     }
