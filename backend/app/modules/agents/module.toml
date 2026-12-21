@@ -7,6 +7,7 @@ owner = "maintainer"
 "GET /agents/hermes/status" = "pending maintainer decision (480)"
 "hermes/routes.py" = "pending maintainer decision (480)"
 "hermes/session_pool.py" = "service started by backend/app/main.py at startup"
+"hermes/checker_qualification.py" = "offline CLI and grading qualification harness for Hermes deterministic answer checkers (Spec 499)"
 
 [audit]
 public_case = "n/a"

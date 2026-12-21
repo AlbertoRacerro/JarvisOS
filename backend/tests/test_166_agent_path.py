@@ -93,6 +93,8 @@ def test_surface_grants_and_instructions_are_scoped_to_brief() -> None:
     assert {grant.capability_id for grant in worker.live_grants.values()} == {
         "jarvis.bluecad_read", "jarvis.bluecad_act", "jarvis.bluecad_draft",
         "jarvis.freecad_params_read", "jarvis.freecad_params_act",
+        "jarvis.materials_read", "jarvis.materials_act",
+        "jarvis.structural_screening_read",
         "jarvis.bench_read", "jarvis.bench_run",
         "jarvis.calc_run", "jarvis.records_read", "jarvis.records_act",
     }
@@ -106,6 +108,8 @@ def test_surface_grants_and_instructions_are_scoped_to_brief() -> None:
                    "jarvis.calc_run", "jarvis.economics_read", "jarvis.economics_act",
                    "jarvis.records_read", "jarvis.records_act", "jarvis.bluecad_draft",
                    "jarvis.freecad_params_read", "jarvis.freecad_params_act",
+                   "jarvis.materials_read", "jarvis.materials_act",
+                   "jarvis.structural_screening_read",
                })
     read_grant = next(grant for grant in worker.live_grants.values()
                       if grant.capability_id == "jarvis.bluecad_read")

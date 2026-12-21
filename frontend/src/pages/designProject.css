@@ -274,3 +274,28 @@
 .design-project__badge-warn { padding: .1rem .4rem; border-radius: .3rem; font-size: var(--font-size-caption); font-weight: 600; background: var(--color-status-warning-bg); color: var(--color-status-warning-text); }
 .design-project__pareto-secondary { margin-top: .9rem; padding-top: .65rem; border-top: 1px solid var(--color-border-default); }
 .design-project__pareto-secondary > summary { cursor: pointer; font-weight: 600; color: var(--color-text-secondary); }
+
+/* Spec 501: Structural screening (pre-FEM) in Motion/Mechanics */
+.structural-screening { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--color-border-default); display: grid; gap: 1rem; }
+.structural-screening__head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .75rem 1rem; }
+.structural-screening__head h3 { margin: 0 0 .25rem; }
+.structural-screening__overall-badge { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.structural-screening__recommendation { font-size: var(--font-size-caption); color: var(--color-text-secondary); font-family: var(--font-mono); }
+.structural-screening__fieldset { border: 1px solid var(--color-border-default); border-radius: .45rem; padding: .65rem .75rem; margin: 0 0 .75rem; display: grid; gap: .5rem; }
+.structural-screening__fieldset legend { font-weight: 600; font-size: var(--font-size-label); padding: 0 .25rem; }
+.structural-screening__radio-row { display: flex; flex-wrap: wrap; gap: 1rem; font-size: var(--font-size-label); }
+.structural-screening__radio-row label { display: flex; align-items: center; gap: .35rem; }
+.structural-screening__blocking { padding: .6rem .75rem; border: 1px solid var(--color-status-warning-text); border-radius: .45rem; background: var(--color-status-warning-bg); color: var(--color-status-warning-text); font-size: var(--font-size-label); }
+.structural-screening__blocking ul { margin: .35rem 0 0; padding-left: 1.2rem; }
+.structural-screening__card { border: 1px solid var(--color-border-default); border-radius: .5rem; padding: .7rem .8rem; background: var(--color-bg-surface-raised); display: grid; gap: .45rem; }
+.structural-screening__card-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.structural-screening__card-head h4 { margin: 0; }
+.check-badge--warning { background: var(--color-status-warning-bg); color: var(--color-status-warning-text); }
+.check-badge--not_evaluated { background: var(--color-status-neutral-bg); color: var(--color-status-neutral-text); }
+.structural-screening__details { font-size: var(--font-size-caption); }
+.structural-screening__details summary { cursor: pointer; color: var(--color-text-secondary); font-weight: 600; }
+.structural-screening__gates, .structural-screening__formulas { list-style: none; padding: 0; margin: .4rem 0 0; display: grid; gap: .35rem; }
+.structural-screening__gates li, .structural-screening__formulas li { padding: .35rem .45rem; border: 1px solid var(--color-border-default); border-radius: .35rem; background: var(--color-bg-surface); display: grid; gap: .15rem; }
+.structural-screening__gate-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.structural-screening__gate-meta { display: grid; gap: .1rem; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.structural-screening__formula-source { color: var(--color-text-secondary); }

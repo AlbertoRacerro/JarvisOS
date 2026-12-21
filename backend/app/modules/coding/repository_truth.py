@@ -4,6 +4,7 @@ import base64
 import binascii
 import hashlib
 import http.client
+import inspect
 import json
 import logging
 import re
@@ -116,7 +117,23 @@ class HttpResponse:
     body: bytes
 
 
-Transport = Callable[[str], HttpResponse]
+Transport = Callable[..., HttpResponse]
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param.name == name and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -166,7 +183,9 @@ def _github_read_token() -> str | None:
     return token
 
 
-def _github_request(path: str) -> HttpResponse:
+def _github_request(
+    path: str, *, accept: str = "application/vnd.github+json"
+) -> HttpResponse:
     """Read one fixed-host GitHub API path without following redirects.
 
     Sends no credentials unless the optional read-only token (``GITHUB_READ_TOKEN_REF``) is configured.
@@ -174,7 +193,7 @@ def _github_request(path: str) -> HttpResponse:
     if not path.startswith("/") or "://" in path or _CONTROL_RE.search(path):
         raise RepositoryTruthError("unsupported_host", "provider path is not a fixed-host API path")
     request_headers = {
-        "Accept": "application/vnd.github+json",
+        "Accept": accept,
         "User-Agent": "JarvisOS-repository-truth/1",
         "X-GitHub-Api-Version": "2022-11-28",
     }
@@ -327,14 +346,20 @@ class RepositoryTruthService:
         *,
         budget: _Budget,
         resolved_sha: str | None = None,
+        accept: str | None = None,
     ) -> HttpResponse:
         attempts = 0
         outcome = "provider_error"
         response_bytes = 0
+        pass_accept = accept is not None and _accepts_kwarg(self._transport, "accept")
         try:
             while True:
                 try:
-                    response = self._transport(path)
+                    response = (
+                        self._transport(path, accept=accept)
+                        if pass_accept
+                        else self._transport(path)
+                    )
                     response_bytes = len(response.body)
                     budget.consume(response.body)
                 except RepositoryTruthError as exc:
@@ -409,7 +434,11 @@ class RepositoryTruthService:
             operation,
             f"/repos/{repository}/commits/{safe_ref}",
             budget=budget,
+            accept="application/vnd.github.sha",
         )
+        text = response.body.decode("utf-8", errors="replace").strip()
+        if _SHA_RE.fullmatch(text):
+            return text.lower()
         payload = _json_object(response)
         return _validate_sha(payload.get("sha", ""))
 

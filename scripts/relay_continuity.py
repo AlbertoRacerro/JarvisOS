@@ -443,6 +443,8 @@ def command_release(args: argparse.Namespace) -> int:
         if (released or {}).get("reason") in ("task_checkpoint_limit", "task_wait_limit") and (rec := state.get("mission")):
             (rec.get("checkpoints") or {}).pop(str(rec["next"]), None)  # the maintainer allows a fresh bound
             (rec.get("unsatisfied_wakes") or {}).pop(str(rec["next"]), None)
+        if (released or {}).get("reason") == "wait_exceeded":
+            state["waiting_since"] = iso(now_utc()) if state.get("network_outage") else None
         held_turn = (released or {}).get("turn")
         previous = state.get("acknowledged") or {}
         if held_turn:

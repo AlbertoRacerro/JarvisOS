@@ -195,7 +195,7 @@ def snapshot(now: datetime | None = None) -> dict[str, Any]:
         root, hostops_spool(), now
     )
     return _checked(
-        {**snap, "delivered": delivered, "incidents": sorted(found),
+        {**snap, "launch_error": snap.get("launch_error"), "delivered": delivered, "incidents": sorted(found),
          "start_pending": start_pending, "start_problem": start_problem},
         snapshot_paths=True,
     )

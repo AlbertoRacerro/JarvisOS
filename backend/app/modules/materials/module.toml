@@ -1,0 +1,8 @@
+purpose = "Extensible workspace-scoped engineering materials library with provenanced properties, missing-data tracking, and shared CAD/FEM/optics/economics adapters."
+status = "live"
+owner = "maintainer"
+
+[audit]
+public_case = "n/a"
+alpha_target = "meets"
+note = "Extensible materials library (mechanical, optical, permeability, cost, custom properties, assistant undo, and typed adapters)."

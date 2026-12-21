@@ -8237,6 +8237,189 @@ def test_settle_unresolved_with_empty_diagnostics_omits_detail(tmp_path: Path) -
     assert settle_entries and "detail" not in settle_entries[-1]
 
 
+@pytest.mark.parametrize(
+    "error_output",
+    [
+        "no pull requests found for branch impl/x",
+        "GraphQL: Could not resolve to a PullRequest with the number of 999.",
+    ],
+)
+def test_d1_3_missing_pr_returns_not_found_and_wakes_ci_wait(tmp_path: Path, error_output: str) -> None:
+    """D1.3: default_pr_ci_status distinguishes PR-specific missing evidence from generic HTTP 404 /
+    transient unreadable, and evaluate_pr_ci / _poll_external_wait wake immediately on not_found."""
+    head = "a" * 40
+
+    def missing_pr_run(cmd: list[str], **kwargs: Any) -> tuple[int, str]:
+        return 1, error_output
+
+    status = rc.default_pr_ci_status(tmp_path, 999, head, run=missing_pr_run)
+    assert status == {"not_found": True}
+    assert rc.evaluate_pr_ci(status, head, 0.0) == ("immediate_wake", "pr_not_found")
+
+    # Generic HTTP 404 and transient gateway failures remain {"unreadable": True}
+    for transient_out in ("gh: Not Found (HTTP 404)", "HTTP 404", "HTTP 502 Bad Gateway"):
+        transient = rc.default_pr_ci_status(tmp_path, 999, head, run=lambda _cmd, msg=transient_out, **_kw: (1, msg))
+        assert transient == {"unreadable": True}
+        assert rc.evaluate_pr_ci(transient, head, 0.0) == ("unreadable", "remote_unreadable")
+
+    # Supervisor _poll_external_wait wakes immediately on not_found without waiting WAIT_TIMEOUT_SECONDS
+    env = Env(tmp_path / "sup")
+    env.host.pr_ci_status = lambda _pr, _sha: {"not_found": True}
+    sup = env.supervisor()
+    wait = {
+        "jobs": [],
+        "ci": [{"pr": 999, "sha": head}],
+        "started_at": rc.iso(env.clock.now()),
+        "last_job_poll": None,
+        "last_ci_poll": None,
+    }
+    report = rc.TurnReport(outcome="success", agent="claude", detail="ok", turn_id=f"{HEAD}/turn-001")
+    res = sup._poll_external_wait(wait, report)
+    assert isinstance(res, tuple)
+    assert wait["wake_reason"] == "pr_not_found"
+    assert env.clock.slept == []
+
+
+def test_d1_5_job_wait_for_independent_review_terminates_on_completion_and_deadline(tmp_path: Path) -> None:
+    """D1.5: v2 JOB-WAIT for independent review jobs terminates cleanly on job completion,
+    on WAIT_TIMEOUT_SECONDS deadline, and enforces MAX_UNSATISFIED_WAKES."""
+    job_id = "j-20261220T090000Z-123456"
+
+    # 1. Terminal completion (succeeded) wakes satisfied
+    env_ok = Env(tmp_path / "ok")
+    polls = {"n": 0}
+
+    def job_status_ok(jid: str) -> dict[str, Any] | None:
+        polls["n"] += 1
+        return {"id": jid, "status": "running" if polls["n"] == 1 else "succeeded"}
+
+    env_ok.host.job_status = job_status_ok
+    sup_ok = env_ok.supervisor()
+    wait_ok = {
+        "jobs": [job_id],
+        "ci": [],
+        "started_at": rc.iso(env_ok.clock.now()),
+        "last_job_poll": None,
+        "last_ci_poll": None,
+    }
+    report = rc.TurnReport(outcome="success", agent="claude", detail="ok", turn_id=f"{HEAD}/turn-001")
+    res_ok = sup_ok._poll_external_wait(wait_ok, report)
+    assert isinstance(res_ok, tuple)
+    assert wait_ok["wake_reason"] == "satisfied"
+    assert f"JOB {job_id}: succeeded" in res_ok[1]
+
+    # 2. Stalled job hits WAIT_TIMEOUT_SECONDS deadline -> wait_timeout and bounded mission holds after MAX_UNSATISFIED_WAKES
+    env_to = Env(tmp_path / "timeout")
+    env_to.host.job_status = lambda jid: {"id": jid, "status": "running"}
+    sup_to = env_to.supervisor()
+    sup_to.mission = {
+        "id": "m-20261220T090000Z-abcdef",
+        "authority": "L20261220000000-1234",
+        "tasks": [{"text": "independent review", "check": {"kind": "path_exists", "path": "x"}}],
+    }
+    sup_to.state["mission"] = {"id": "m-20261220T090000Z-abcdef", "next": 0, "total": 1, "done": []}
+
+    for expected_wakes in range(1, rc.MAX_UNSATISFIED_WAKES + 1):
+        wait_to = {
+            "jobs": [job_id],
+            "ci": [],
+            "started_at": rc.iso(env_to.clock.now()),
+            "last_job_poll": None,
+            "last_ci_poll": None,
+        }
+        res_to = sup_to._poll_external_wait(wait_to, report)
+        assert isinstance(res_to, tuple)
+        assert wait_to["wake_reason"] == "wait_timeout"
+        assert sup_to.state["mission"]["unsatisfied_wakes"]["0"] == expected_wakes
+
+    # Next unsatisfied wake trips MAX_UNSATISFIED_WAKES -> hold("task_wait_limit")
+    wait_limit = {
+        "jobs": [job_id],
+        "ci": [],
+        "started_at": rc.iso(env_to.clock.now()),
+        "last_job_poll": None,
+        "last_ci_poll": None,
+    }
+    assert sup_to._poll_external_wait(wait_limit, report) == "held"
+    assert sup_to.state["hold"]["reason"] == "task_wait_limit"
+
+
+def test_last_launch_error_records_redacted_summary_and_clears_on_session_start(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.head(EAI)
+    sup = env.supervisor()
+    sup.state["permissions_digest"] = env.host.permissions_digest()
+    pending_fail = {
+        "nonce": "rc-20261221T000000Z-fail0001",
+        "agent": "codex",
+        "parent": HEAD,
+        "started_at": rc.iso(T0),
+        "pid": None,
+        "pid_start": None,
+        "fingerprint": "fp0",
+        "attempt": 1,
+    }
+    fake_sk = "sk-" + "secret99999999999999999999"
+    fake_aws = "AKIA" + "IOSFODNN7EXAMPLE"
+    diagnostics = (
+        "Traceback (most recent call last):\n"
+        "  File 'permissions.py', line 271, in save\n"
+        "OSError: [Errno 16] Device or resource busy: '/repo/.agent-relay/permissions.toml'\n"
+        f"OPENAI_API_KEY={fake_sk} Bearer bearer-tok-123 {fake_aws}\n"
+    )
+    assert sup._settle(pending_fail, session_id=None, diagnostics=diagnostics) == "held"
+    lle = sup.state["last_launch_error"]
+    assert isinstance(lle, dict)
+    assert lle["attempt_id"] == "rc-20261221T000000Z-fail0001"
+    assert lle["ts"] == rc.iso(T0)
+    assert "\n" not in lle["message"] and "\r" not in lle["message"]
+    assert len(lle["message"]) <= 220
+    assert "Device or resource busy" in lle["message"]
+    for secret in (fake_sk, "bearer-tok-123", fake_aws):
+        assert secret not in lle["message"]
+    assert rc.devctx.find_secret(lle["message"]) is None
+
+    # Session without turns also records concise redacted last_launch_error.
+    empty_sid = "20261221-000100-noturn"
+    (env.relay.sessions_dir() / empty_sid).mkdir(parents=True, exist_ok=True)
+    pending_noturn = {**pending_fail, "nonce": "rc-20261221T000100Z-noturn02", "attempt": 2}
+    report = sup._settle(pending_noturn, session_id=empty_sid, diagnostics="error: unexpected argument --bad\npassword=verysecretpass")
+    assert report.outcome == "crash"
+    lle2 = sup.state["last_launch_error"]
+    assert lle2 is not None and lle2["attempt_id"] == "rc-20261221T000100Z-noturn02"
+    assert "unexpected argument --bad" in lle2["message"]
+    assert "verysecretpass" not in lle2["message"]
+    assert len(lle2["message"]) <= 220
+
+    # A subsequent launch that starts a real session with turns clears last_launch_error automatically.
+    ok_sid = "20261221-000200-good01"
+    write_turn(env.relay.sessions_dir() / ok_sid, SUCCESS, agent="claude", status="propose_done")
+    pending_ok = {**pending_fail, "nonce": "rc-20261221T000200Z-good0003", "agent": "claude", "attempt": 3}
+    ok_report = sup._settle(pending_ok, session_id=ok_sid)
+    assert ok_report.outcome == "success"
+    assert sup.state["last_launch_error"] is None
+    assert env.store.load()["last_launch_error"] is None
+
+
+def test_launch_oserror_records_last_launch_error(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.head(EAI)
+    sup = env.supervisor()
+    sup.state["permissions_digest"] = env.host.permissions_digest()
+
+    def broken_start(*_args: Any, **_kwargs: Any) -> Any:
+        raise FileNotFoundError(2, "No such file or directory", "agent-relay")
+
+    env.relay.start = broken_start  # type: ignore[method-assign]
+    assert sup._launch("claude", "run task", rc.TurnReport(outcome="success", agent="claude", detail="ok")) == "held"
+    assert sup.state["hold"]["reason"] == "relay_invocation_failed"
+    lle = sup.state["last_launch_error"]
+    assert lle is not None
+    assert "FileNotFoundError" in lle["message"]
+    assert len(lle["message"]) <= 220
+
+
+
 
 
 

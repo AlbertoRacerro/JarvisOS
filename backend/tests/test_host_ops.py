@@ -6557,3 +6557,108 @@ def test_preflight_release_requires_all_relay_continuity_siblings(tmp_path):
                 _write_release_file((scripts_dir / name), "# stub\n", encoding="utf-8")
         with pytest.raises(h.Refused, match=f"release missing {missing_name}"):
             h._preflight_release(release_dir, paths)
+
+
+@pytest.mark.parametrize("readonly_target", ["state", "spool", "requests", "receipts"])
+def test_d1_2_serve_exits_cleanly_without_crash_loop_on_unwritable_paths(
+    tmp_path, monkeypatch, capsys, readonly_target
+):
+    """D1.2: serve() must log a clear diagnostic and return non-zero cleanly (no unhandled
+    traceback and no leaked descriptors) when state or spool directories are unwritable."""
+    paths = h.Paths(tmp_path)
+    monkeypatch.delenv("JARVIS_SANDBOX", raising=False)
+    monkeypatch.setattr(h.socket, "gethostname", lambda: "host")
+    monkeypatch.setattr(h.signal, "signal", lambda *args: None)
+
+    for d in (paths.state, paths.spool, paths.requests, paths.receipts):
+        d.mkdir(parents=True, exist_ok=True)
+
+    target = getattr(paths, readonly_target)
+    target.chmod(0o555)
+    before_fds = len(os.listdir("/proc/self/fd"))
+    try:
+        rc_code = h.serve(paths, 0.1)
+    finally:
+        target.chmod(0o755)
+    after_fds = len(os.listdir("/proc/self/fd"))
+
+    assert rc_code == 1
+    assert after_fds == before_fds
+    captured = capsys.readouterr()
+    assert "not writable" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_d1_2_executor_recover_handles_unwritable_state_and_receipts_cleanly(tmp_path, host):
+    """D1.2: Executor.recover() handles unwritable state/receipts with diagnostic log and False return."""
+    paths_ro = h.Paths(tmp_path)
+    logs_ro: list[str] = []
+    ex_ro = h.Executor(paths_ro, log=logs_ro.append)
+
+    # Case 1: state directory itself unwritable (cannot create inflight/)
+    paths_ro.state.mkdir(parents=True, exist_ok=True)
+    paths_ro.state.chmod(0o555)
+    try:
+        assert ex_ro.recover() is False
+    finally:
+        paths_ro.state.chmod(0o755)
+    assert any("recovery refused" in msg for msg in logs_ro)
+
+    # Case 2: inflight request present while receipts directory is unwritable
+    paths, ex, _ = host
+    logs: list[str] = []
+    ex.log = logs.append
+    inflight_dir = paths.state / "inflight"
+    inflight_dir.mkdir(parents=True, exist_ok=True)
+    (paths.state / "done").mkdir(parents=True, exist_ok=True)
+    paths.receipts.mkdir(parents=True, exist_ok=True)
+    req_id = "a" * 32
+    inflight_file = inflight_dir / f"{req_id}.json"
+    inflight_file.write_text(
+        json.dumps({"id": req_id, "op": "service.status", "args": {}, "sha": None, "requested_at": "2026-12-20T08:00:00Z"}),
+        encoding="utf-8",
+    )
+    paths.receipts.chmod(0o555)
+    try:
+        assert ex.recover() is False
+    finally:
+        paths.receipts.chmod(0o755)
+    assert inflight_file.exists()
+    assert any("recovery refused" in msg for msg in logs)
+
+
+@pytest.mark.parametrize("readonly_sub", ["state", "inflight", "done"])
+def test_d1_2_serve_and_recover_probe_state_writability_with_existing_lock_and_inflight(
+    tmp_path, monkeypatch, capsys, readonly_sub
+):
+    """D1.2: serve() and Executor.recover() must still detect unwritable state/inflight/done
+    directories even when serve.lock, inflight/, and done/ already exist."""
+    paths = h.Paths(tmp_path)
+    monkeypatch.delenv("JARVIS_SANDBOX", raising=False)
+    monkeypatch.setattr(h.socket, "gethostname", lambda: "host")
+    monkeypatch.setattr(h.signal, "signal", lambda *args: None)
+
+    for d in (paths.state, paths.state / "inflight", paths.state / "done", paths.spool, paths.requests, paths.receipts):
+        d.mkdir(parents=True, exist_ok=True)
+    (paths.state / "serve.lock").write_text("", encoding="utf-8")
+
+    target = paths.state if readonly_sub == "state" else paths.state / readonly_sub
+    target.chmod(0o555)
+    before_fds = len(os.listdir("/proc/self/fd"))
+    try:
+        rc_code = h.serve(paths, 0.1)
+        logs: list[str] = []
+        ex = h.Executor(paths, log=logs.append)
+        recovered = ex.recover()
+    finally:
+        target.chmod(0o755)
+    after_fds = len(os.listdir("/proc/self/fd"))
+
+    assert rc_code == 1
+    assert recovered is False
+    assert after_fds == before_fds
+    captured = capsys.readouterr()
+    assert "not writable" in captured.err
+    assert "Traceback" not in captured.err
+    assert any("recovery refused" in msg and "not writable" in msg for msg in logs)
+

@@ -40,6 +40,7 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
             "jarvis_cad_draft",
             "jarvis_generic_cfd_read",
             "jarvis_generic_cfd_act",
+            "jarvis_structural_screening_read",
         ),
     },
     "process": {
@@ -59,6 +60,8 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
             "jarvis_versions_act",
             "jarvis_economics_read",
             "jarvis_economics_act",
+            "jarvis_materials_read",
+            "jarvis_materials_act",
             "jarvis_decide",
         ),
     },

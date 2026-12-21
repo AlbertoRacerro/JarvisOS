@@ -441,6 +441,13 @@ _DIAGNOSTICS_TOKEN_RE = re.compile(
 )
 
 
+_LAUNCH_ERROR_MAX_CHARS = 220
+_TRACEBACK_FRAME_RE = re.compile(r'^(?:Traceback \(most recent call last\):|File\s+["\'].*["\'],\s*line\s+\d+.*)$')
+_REDACTED_FRAGMENT_RE = re.compile(
+    r"(?i)(?:[A-Za-z0-9_.-]+\s*[:=]\s*|\b(?:bearer|basic)\s+)?\[redacted\]"
+)
+
+
 def _redact_diagnostics(diagnostics: str) -> str:
     """Strip, redact likely secret tokens/credentials, and bound to the last 2000 characters."""
     text = diagnostics.strip()
@@ -449,7 +456,43 @@ def _redact_diagnostics(diagnostics: str) -> str:
     text = _DIAGNOSTICS_AUTH_RE.sub(r"\1 [redacted]", text)
     text = _DIAGNOSTICS_KV_RE.sub(r"\1\2[redacted]", text)
     text = _DIAGNOSTICS_TOKEN_RE.sub("[redacted]", text)
+    for pattern in devctx.SECRET_PATTERNS:
+        text = pattern.sub("[redacted]", text)
     return text[-2000:]
+
+
+def _is_only_redacted(line: str) -> bool:
+    return _REDACTED_FRAGMENT_RE.sub("", line).strip(" ,;:\"'") == ""
+
+
+def _format_launch_error(raw: str, *, fallback: str | None = None) -> str | None:
+    """Return a concise, single-line, secret-scrubbed launch error summary (<= 220 chars)."""
+    redacted = _redact_diagnostics(raw)
+    lines: list[str] = []
+    for raw_line in redacted.splitlines():
+        line = re.sub(r"[\x00-\x1f\x7f]+", " ", raw_line)
+        line = re.sub(r"\s+", " ", line).strip()
+        if line:
+            lines.append(line)
+    if not lines:
+        lines = [fallback] if fallback else []
+    if not lines:
+        return None
+    meaningful = [line for line in lines if not _TRACEBACK_FRAME_RE.match(line)]
+    if meaningful:
+        lines = meaningful
+    non_redacted = [line for line in lines if not _is_only_redacted(line)]
+    if non_redacted:
+        lines = non_redacted
+    summary = lines[-1]
+    if len(lines) >= 2 and len(lines[-2]) <= 80 and len(lines[-2]) + len(summary) + 2 <= _LAUNCH_ERROR_MAX_CHARS:
+        summary = f"{lines[-2]}; {summary}"
+    summary = re.sub(r"\s+", " ", summary).strip()
+    if len(summary) > _LAUNCH_ERROR_MAX_CHARS:
+        summary = summary[: _LAUNCH_ERROR_MAX_CHARS - 1].rstrip() + "…"
+    if devctx.find_secret(summary):
+        return "Relay launch failed (details redacted)"
+    return summary
 
 
 @dataclass
@@ -917,6 +960,20 @@ class Supervisor:
                                f"automatic continuation refused until `relay_continuity.py release`.")
         self.host.log(f"hold: {reason}")
         return "held"
+
+    def _record_launch_error(self, raw: str, *, attempt_id: str | None = None, fallback: str | None = None) -> None:
+        message = _format_launch_error(raw, fallback=fallback)
+        if not message:
+            return
+        self.state["last_launch_error"] = {
+            "message": message,
+            "attempt_id": attempt_id or f"attempt-{self.attempts}",
+            "ts": iso(self.host.now()),
+        }
+
+    def _clear_launch_error(self) -> None:
+        if self.state.get("last_launch_error") is not None:
+            self.state["last_launch_error"] = None
 
     # -- provider availability
     def _raw_reading(self, agent: str) -> dict[str, Any] | None:
@@ -1392,7 +1449,8 @@ class Supervisor:
             counters.pop(f"transient_{failed_agent}", None)
             counters.pop(f"reading_clear_{failed_agent}", None)
             self.state["spend_caps"].pop(failed_agent, None)
-            self.state["waiting_since"] = None
+            if not self.state.get("network_outage"):
+                self.state["waiting_since"] = None
             if task is None and self.mission is not None:
                 self._reopen_legacy()
                 self._reverify_released()
@@ -1447,15 +1505,11 @@ class Supervisor:
                 is_reachable = False
 
             if not is_reachable:
-                if not self.state.get("network_outage", False):
-                    self.state["network_outage"] = True
-                    self.record("finding", "relay-continuity: host offline mid-turn; waiting for network")
-                if not self.state.get("network_outage_since"):
-                    self.state["network_outage_since"] = iso(self.host.now())
-                self.host.log(f"turn ended with {report.outcome} while host offline; waiting without cooldown or strikes")
-                self.state["phase"] = "waiting"
-                self.save()
-                return "waiting"
+                return self._handle_network_outage(
+                    finding="relay-continuity: host offline mid-turn; waiting for network",
+                    log_msg=f"turn ended with {report.outcome} while host offline; waiting without cooldown or strikes",
+                    turn=report.turn_id,
+                )
 
         from_outage = bool(self.state.get("network_outage", False)) and is_network_like
 
@@ -1707,7 +1761,8 @@ class Supervisor:
             self.state["phase"] = "running"
             self._reading = None
             if (agent := self._choose(current)) is not None:
-                self.state["waiting_since"] = None
+                if not self.state.get("network_outage"):
+                    self.state["waiting_since"] = None
                 return agent, make_prompt(agent)
 
     def _get_job(self, job_id: str) -> dict[str, Any] | None:
@@ -1979,6 +2034,23 @@ class Supervisor:
                 return False
             self.host.sleep(min(5.0, remaining))
 
+    def _handle_network_outage(self, *, finding: str, log_msg: str, turn: str | None = None) -> str:
+        """Record/continue a network outage wait bounded by `limits.max_wait` without counting strikes."""
+        now = self.host.now()
+        if not self.state.get("network_outage", False):
+            self.state["network_outage"] = True
+            self.record("finding", finding)
+        if not self.state.get("network_outage_since"):
+            self.state["network_outage_since"] = iso(now)
+        since = parse_ts(self.state.get("waiting_since")) or parse_ts(self.state.get("network_outage_since")) or now
+        self.state["waiting_since"] = iso(since)
+        if now - since > self.limits.max_wait:
+            return self.hold("wait_exceeded", None, turn)
+        self.host.log(log_msg)
+        self.state["phase"] = "waiting"
+        self.save()
+        return "waiting"
+
     def _pre_launch_probe(self) -> str | None:
         """Probe reachability and coordinator conflicts before launching. None if clear to proceed."""
         if conflicts := self.host.conflicts({os.getpid()}):
@@ -1992,14 +2064,10 @@ class Supervisor:
         except Exception:  # noqa: BLE001
             reachable = False
         if not reachable:
-            if not self.state.get("network_outage", False):
-                self.state["network_outage"] = True
-                self.state["network_outage_since"] = iso(self.host.now())
-                self.record("finding", "relay-continuity: pre-launch probe failed (github.com:443 unreachable); waiting for network")
-            self.host.log("pre-launch network probe failed (github.com:443 unreachable); waiting")
-            self.state["phase"] = "waiting"
-            self.save()
-            return "waiting"
+            return self._handle_network_outage(
+                finding="relay-continuity: pre-launch probe failed (github.com:443 unreachable); waiting for network",
+                log_msg="pre-launch network probe failed (github.com:443 unreachable); waiting",
+            )
         if self.state.get("network_outage", False):
             ended_at = self.host.now()
             start_iso = self.state.get("network_outage_since")
@@ -2008,6 +2076,7 @@ class Supervisor:
             notice_text = f"Ero offline da {start_str} a {end_str}, riprendo."
             self.state["network_outage"] = False
             self.state["network_outage_since"] = None
+            self.state["waiting_since"] = None
             try:
                 self.notifier.send_text(
                     f"offline_resume|{start_iso or 'unknown'}|{iso(ended_at)}",
@@ -2178,14 +2247,16 @@ class Supervisor:
             self.state["pending"] = None
             if prior_wait is not None:
                 self.state["wait"] = prior_wait
+            self._record_launch_error(str(exc), attempt_id=nonce, fallback=f"{CATALOG_DETAIL}{exc}")
             self.store.journal({"event": "settle", "nonce": nonce, "session": None, "outcome": "not_started"})
             self.save()
             return TurnReport(outcome="quota", agent=agent, detail=f"{CATALOG_DETAIL}{exc}", terminal=True)
-        except OSError:
+        except OSError as exc:
             # Relay could not be executed at all: nothing started, so the attempt settles as not started.
             self.state["pending"] = None
             if prior_wait is not None:
                 self.state["wait"] = prior_wait
+            self._record_launch_error(f"{type(exc).__name__}: {exc}", attempt_id=nonce, fallback="Relay invocation failed")
             self.store.journal({"event": "settle", "nonce": nonce, "session": None, "outcome": "not_started"})
             return self.hold("relay_invocation_failed", self.attempts)
         pending["pid"] = getattr(proc, "pid", None)
@@ -2248,6 +2319,11 @@ class Supervisor:
             # nothing: the attempt's outcome is unknown and only the maintainer can resolve it. The hold is
             # saved together with the cleared pending record, and only then is the attempt journalled settled.
             detail = _redact_diagnostics(diagnostics) or None
+            self._record_launch_error(
+                diagnostics,
+                attempt_id=str(pending.get("nonce") or f"attempt-{pending.get('attempt', self.attempts)}"),
+                fallback="Relay exited before creating a session",
+            )
             result = self.hold("attempt_unresolved", pending.get("attempt"), detail=detail)
             settle_entry: dict[str, Any] = {
                 "event": "settle",
@@ -2260,6 +2336,14 @@ class Supervisor:
             self.store.journal(settle_entry)
             return result
         turn = last_turn_dir(self.host.relay.sessions_dir() / session_id)
+        if turn is None:
+            self._record_launch_error(
+                diagnostics,
+                attempt_id=str(pending.get("nonce") or f"attempt-{pending.get('attempt', self.attempts)}"),
+                fallback="Relay session started without turns",
+            )
+        else:
+            self._clear_launch_error()
         report = classify_turn(turn, diagnostics=diagnostics, timed_out=timed_out) if turn else TurnReport(
             outcome="unknown" if (timed_out and pending.get("agent") in NATIVE_AGENTS) else "crash",
             agent=pending["agent"],
@@ -2430,6 +2514,7 @@ class Supervisor:
         rec["next"] = index + 1
         rec["done"].append({"task": index, "session": session_id, "agent": agent, "at": iso(now), "outcome": outcome,
                             "check": check, "status": status})
+        self._clear_launch_error()
         self.save()
         self.store.journal({"event": "task_completed", "at": iso(now), "mission": self.mission["id"], "task": index,
                             "session": session_id, "agent": agent, "outcome": outcome, "check": check})
@@ -2469,6 +2554,7 @@ class Supervisor:
         outcomes = [task_outcome(d) for d in rec["done"]]
         rec["completed_at"] = rec.get("completed_at") or iso(now)
         self.state["phase"] = "idle"
+        self._clear_launch_error()
         self.save()
         self.store.journal({"event": "mission_completed", "at": iso(now), "mission": self.mission["id"],
                             "outcomes": outcomes})

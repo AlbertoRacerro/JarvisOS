@@ -81,11 +81,75 @@ def _parse_outputs(frd_path: Path, dat_path: Path, mesh: dict[str, Any]) -> dict
     if not adjacent:
         raise ValueError(f"stress node {max_vm_node} is not attached to a volume element")
     reactions = _parse_reactions(dat_path) if dat_path.exists() else []
-    return {
+    result = {
         "max_displacement": {"node_id": max_u_node, "value": max_u},
         "max_von_mises": {"element_id": adjacent[0], "node_id": max_vm_node, "value": max_vm},
         "reactions": reactions,
     }
+    # Only label a stress when mesh coordinates and a bore surface set prove
+    # the physical position. The global maximum has no such location claim.
+    samples = _sample_bore_midspan(stress, mesh)
+    if samples:
+        result["sampled_locations"] = samples
+    return result
+
+
+def _sample_bore_midspan(stress: dict[int, list[float]], mesh: dict[str, Any]) -> list[dict[str, Any]]:
+    coords = mesh.get("node_coordinates")
+    sets = mesh.get("node_sets")
+    if not isinstance(coords, dict) or not isinstance(sets, dict):
+        return []
+    bore_sets = [nodes for name, nodes in sets.items() if str(name).startswith("LOAD_") and str(name).endswith("_bore")]
+    if len(bore_sets) != 1:
+        return []
+    bore = sorted(node for node in bore_sets[0] if node in stress and node in coords)
+    if not bore:
+        return []
+    try:
+        points = {node: tuple(float(value) for value in coords[node][:3]) for node in bore}
+        lows = [min(point[i] for point in points.values()) for i in range(3)]
+        highs = [max(point[i] for point in points.values()) for i in range(3)]
+        # Z is vertical. The tube axis is the longest horizontal extent of the
+        # bore; a vertical tube has no "top" and gets no sample.
+        axis = 0 if highs[0] - lows[0] >= highs[1] - lows[1] else 1
+        side = 1 - axis
+        span = highs[axis] - lows[axis]
+        if span <= highs[2] - lows[2]:
+            return []
+        mid = (lows[axis] + highs[axis]) / 2.0
+        c_side = (lows[side] + highs[side]) / 2.0
+        c_z = (lows[2] + highs[2]) / 2.0
+        radii = [math.hypot(point[side] - c_side, point[2] - c_z) for point in points.values()]
+        radius = max(radii)
+        if span <= 0.0 or radius <= 0.0 or min(radii) < 0.98 * radius:
+            return []
+        node = min(bore, key=lambda item: (
+            abs(points[item][axis] - mid) / span
+            + abs(points[item][side] - c_side) / radius
+            + abs(points[item][2] - c_z - radius) / radius,
+            item,
+        ))
+        x, y, z = points[node]
+        point = points[node]
+        if (
+            abs(point[axis] - mid) > 0.05 * span
+            or abs(point[side] - c_side) > 0.05 * radius
+            or abs(point[2] - c_z - radius) > 0.05 * radius
+        ):
+            return []
+        value = _von_mises(stress[node])
+        if not math.isfinite(value):
+            return []
+    except (TypeError, ValueError, IndexError):
+        return []
+    return [{
+        "location": "inner_top",
+        "stress_measure": "von_mises",
+        "value_mpa": value,
+        "node_id": node,
+        "coordinates_mm": [x, y, z],
+        "selection": "bore surface node nearest the crown at midspan (Z up)",
+    }]
 
 
 def _parse_native_frd(text: str) -> tuple[dict[int, list[float]], dict[int, list[float]]]:
