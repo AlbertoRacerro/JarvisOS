@@ -37,7 +37,7 @@ Anche l'assistente in chat può eseguire la stessa verifica tramite strumento de
 - `backend/app/modules/bluecad/routes.py` mounts `/bluecad/*` FastAPI routes.
 - `backend/app/modules/agents/hermes/verification.py::verify_answer` implements the deterministic 10× `estimate_vs_calc` discrepancy check (merged in #634).
 - `frontend/src/pages/DesignMotionPanel.tsx::DesignMotionPanel` renders the Design → Motion/Mechanics stage panel.
-- `docs/specs/500-materials-library.md` defines `backend/app/modules/materials/service.py::to_calculix_material` (dependency).
+- `backend/app/modules/bluecad/models.py::_AnalysisMaterial` defines the CalculiX static FEM material contract (`name`, `youngs_modulus_pa`, `poisson_ratio`, `density_kg_m3`, `yield_strength_pa`) that Spec 500 (`docs/specs/500-materials-library.md`, dependency) adapts from the Materials Library.
 
 ## Capability map entries touched
 
