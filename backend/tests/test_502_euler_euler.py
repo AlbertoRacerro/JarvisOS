@@ -83,16 +83,18 @@ def test_mesh_normal_and_v2412_dictionary_targets(tmp_path: Path) -> None:
     assert "value uniform (0.02 0 0)" in files["0/U.air"]
     assert "d 0.006" in files["constant/phaseProperties"]
     assert "boxToCell" in files["system/setFieldsDict"]
-    for entry in files["system/controlDict"].splitlines():  # v2412 requires writeFields on fieldValue objects
+    assert "fieldFunctionObjects" not in files["system/controlDict"]
+    for entry in files["system/postProcessDict"].splitlines():  # v2412 requires writeFields on fieldValue objects
         if "type volFieldValue" in entry or "type surfaceFieldValue" in entry:
             assert "writeFields false;" in entry, entry
     for name, text in files.items():  # v2412 rejects unbalanced dictionaries (setFields exit 1)
         assert text.count("{") == text.count("}") and text.count("(") == text.count(")"), name
-    assert "fieldAverage" in files["system/controlDict"]
-    assert "surfaceFieldValue" in files["system/controlDict"]
-    assert "volFieldValue" in files["system/controlDict"]
-    assert "liquidSpeedAverage" in files["system/controlDict"]
-    assert "liquidFraction" in files["system/controlDict"]
+    assert "fieldAverage" not in files["system/postProcessDict"]
+    assert "surfaceFieldValue" in files["system/postProcessDict"]
+    assert "volFieldValue" in files["system/postProcessDict"]
+    assert "liquidSpeedAverage" in files["system/postProcessDict"]
+    assert "liquidFraction" in files["system/postProcessDict"]
+    assert "alphaRhoPhi" not in files["system/postProcessDict"]
     assert "system/setFieldsDict" not in euler_euler_dictionaries(
         _admit(initial_liquid_fill_fraction=1.0), CUSTOM_PATCHES, mesh, areas)
     tilted = euler_euler_dictionaries(
@@ -152,10 +154,23 @@ def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
     (case / "0/alpha.air").write_text("internalField uniform 0;\n")
     (case / "10/alpha.air").write_text("internalField uniform 0.2;\n")
     (case / "10/U.water").write_text("internalField uniform (0 0 0.3);\n")
-    (case / "10/alpha.airMean").write_text("internalField uniform 0.04;\n")
-    (case / "10/U.waterMean").write_text("internalField uniform (0.1 0 0.2);\n")
+    (case / "constant").mkdir()
+    (case / "constant/thermophysicalProperties.air").write_text("molWeight 28.9;\n")
+    for t in range(5, 11):
+        directory = case / str(t)
+        directory.mkdir(exist_ok=True)
+        for name, value in (("alpha.air", "0.04"), ("U.water", "(0.1 0 0.2)"), ("p_rgh", "100")):
+            if t != 10 or name == "p_rgh":
+                (directory / name).write_text(f"internalField uniform {value};\n")
+        for name, inlet, outlet in (("phi.air", "-0.01", "0.008"),
+                                    ("p", "101325", "101325"), ("T.air", "293.15", "293.15")):
+            (directory / name).write_text(f"boundaryField {{ {CUSTOM_PATCHES['inlet']} {{ value uniform {inlet}; }} "
+                                          f"{CUSTOM_PATCHES['outlet']} {{ value uniform {outlet}; }} }}\n")
+        with (directory / "alpha.air").open("a") as output:
+            output.write(f"boundaryField {{ {CUSTOM_PATCHES['inlet']} {{ value uniform 0.5; }} "
+                         f"{CUSTOM_PATCHES['outlet']} {{ value uniform 0.25; }} }}\n")
     for name, value in (("gasHoldup", .15), ("liquidSpeedAverage", .3), ("inletp_rgh", 110), ("outletp_rgh", 100),
-                        ("inletalphaRhoPhi_air", -.003), ("outletalphaRhoPhi_air", .002)):
+                        ):
         directory = case / "postProcessing" / name / "0"
         directory.mkdir(parents=True)
         filename = "volFieldValue.dat" if name in {"gasHoldup", "liquidSpeedAverage"} else "surfaceFieldValue.dat"
@@ -169,14 +184,20 @@ def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
     assert obs["mean_liquid_velocity_m_s"] == pytest.approx(.3)
     assert obs["liquid_volume_drift_rel"] == pytest.approx(-.2)
     assert obs["pressure_drop_pa"] == pytest.approx(10)
-    assert obs["gas_mass_imbalance_rel"] == pytest.approx(1 / 3)
+    assert obs["gas_mass_imbalance_rel"] == pytest.approx(.6)
+    assert "phi.air" in obs["gas_mass_flow_basis"]
+    assert obs["field_sample_time_s"] == 10
+    assert obs["mean_p_rgh_pa"] == pytest.approx(100)
     # Default gravity is -z: only the z component of the mean liquid velocity (0.1, 0, 0.2) is upward.
-    assert obs["dispersion_gas_holdup"] == pytest.approx(.04)
-    assert obs["mean_upward_liquid_velocity_m_s"] == pytest.approx(.2)
+    assert obs["dispersion_gas_holdup"] == pytest.approx(.056)
+    assert obs["mean_upward_liquid_velocity_m_s"] == pytest.approx(.21)
     (case / "postProcessing/liquidSpeedAverage/0/volFieldValue.dat").unlink()
     _final, missing, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, log)
     assert missing["mean_liquid_velocity_m_s"] is None
     assert any("liquid speed samples are missing" in error for error in errors)
+    (case / "7/U.water").unlink()
+    _final, _missing, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, log)
+    assert any("volume-field observables unavailable" in error for error in errors)
 
 
 def test_adaptive_samples_are_time_weighted_and_require_window_coverage() -> None:
@@ -211,7 +232,7 @@ def test_fake_tool_execution_and_stale_mesh_refusal(monkeypatch, tmp_path: Path)
         current_candidate_digest=CANDIDATE_DIGEST, current_mesh_setup_digest=MESH_SETUP_DIGEST,
         on_progress=progress.append, on_residual=lambda row: residuals.append(row.iteration))
     assert res.status == "refused"
-    assert calls == ["openfoam_setfields", "openfoam_twophaseeulerfoam"]
+    assert calls == ["openfoam_setfields", "openfoam_twophaseeulerfoam", "openfoam_postprocess"]
     assert res.observables["max_courant_number"] == .4
     assert [row["time_s"] for row in progress] == [5, 10]
     assert residuals == [1, 2]
@@ -242,11 +263,11 @@ def _run_with_solver_exit(monkeypatch, tmp_path: Path, returncode: int, stdout_t
         current_candidate_digest=CANDIDATE_DIGEST, current_mesh_setup_digest=MESH_SETUP_DIGEST)
 
 
-def test_teardown_crash_after_end_is_refused_and_recorded(monkeypatch, tmp_path: Path) -> None:
+def test_solver_crash_after_end_is_refused(monkeypatch, tmp_path: Path) -> None:
     res = _run_with_solver_exit(monkeypatch, tmp_path, -6, "End\n\n")
     assert res.status == "refused" and "exit_-6" in res.reasons[0]
     solver = next(run for run in res.tool_runs if run["tool"] == "openfoam_twophaseeulerfoam")
-    assert solver["returncode"] == -6 and solver["teardown_signal"] == "SIGABRT"
+    assert solver["returncode"] == -6
     assert res.observable_errors == res.reasons
     assert solver["log"] == "twoPhaseEulerFoam.log"
 
@@ -257,7 +278,27 @@ def test_nonzero_exit_without_end_or_with_other_code_is_refused(monkeypatch, tmp
     other = _run_with_solver_exit(monkeypatch, tmp_path / "b", 1, "End\n")
     assert other.status == "refused" and "exit_1" in other.reasons[0]
     segv = _run_with_solver_exit(monkeypatch, tmp_path / "c", -11, "End\n")
-    assert segv.status == "refused" and segv.tool_runs[-1]["teardown_signal"] == "SIGSEGV"
+    assert segv.status == "refused" and segv.tool_runs[-1]["returncode"] == -11
+
+
+def test_postprocess_nonzero_exit_refuses_run(monkeypatch, tmp_path: Path) -> None:
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    monkeypatch.setattr(euler_euler_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+    log = "Time = 10\nCourant Number mean: 0.1 max: 0.4\nEnd\n"
+    calls = []
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        calls.append((tool_id, args))
+        if tool_id == "openfoam_postprocess":
+            return ToolRunResult(1, "", "postProcess failed")
+        return ToolRunResult(0, log if tool_id == "openfoam_twophaseeulerfoam" else "ok", "")
+    monkeypatch.setattr(euler_euler_execution, "run_tool", fake_run)
+    res = execute_generic_flow(_admit(gravity_m_s2=[-9.81, 0, 0]), mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec, mesh_setup=mesh_setup, mesh_case_dir=mesh_dir, case_dir=tmp_path / "euler",
+        current_candidate_digest=CANDIDATE_DIGEST, current_mesh_setup_digest=MESH_SETUP_DIGEST)
+    assert res.status == "refused" and "openfoam_postprocess: exit_1" in res.reasons
+    assert calls[-1][0] == "openfoam_postprocess"
+    assert "-dict" in calls[-1][1]
+    assert res.tool_runs[-1]["returncode"] == 1
 
 
 def test_hermes_forwards_euler_values_with_chat_source_and_undo(monkeypatch) -> None:

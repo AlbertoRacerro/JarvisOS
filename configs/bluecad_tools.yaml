@@ -186,6 +186,20 @@ tools:
     provenance_url: null
     capabilities: [transient_euler_euler_gas_liquid]
     health_check: null
+  - id: openfoam_postprocess
+    kind: mesher
+    integration_mode: subprocess
+    version_pin: "v2412"
+    license:
+      spdx: GPL-3.0-or-later
+      boundary: C
+      verified_date: "2026-12-21"
+    enabled: false
+    entrypoint: null
+    binary_sha256: null
+    provenance_url: null
+    capabilities: [two_phase_field_observables]
+    health_check: null
   # Spec 216 MPI execution: domain decomposition/reconstruction from the same
   # OpenFOAM install, and the MPICH launcher shipped in that conda environment.
   - id: openfoam_decomposepar

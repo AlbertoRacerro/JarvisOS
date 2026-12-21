@@ -386,6 +386,7 @@ try {
     assert(run.status === "finished", `Euler-Euler run failed: ${JSON.stringify(run.reasons ?? run.message)}`);
     assert(run.tool_runs.some((item) => item.tool === "openfoam_setfields"), "setFields was not executed");
     assert(run.tool_runs.some((item) => item.tool === "openfoam_twophaseeulerfoam"), "solver was not executed");
+    assert(run.tool_runs.some((item) => item.tool === "openfoam_postprocess"), "postProcess was not executed");
     assert(run.tool_runs.every((item) => item.returncode === 0), "a tool exited unsuccessfully");
     assert(Array.isArray(run.observable_errors) && run.observable_errors.length === 0,
       `observable errors: ${JSON.stringify(run.observable_errors)}`);

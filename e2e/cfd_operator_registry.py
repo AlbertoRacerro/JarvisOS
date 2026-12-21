@@ -33,6 +33,7 @@ TOOLS = {
     "openfoam_simplefoam": ("openfoam", "simpleFoam"),
     "openfoam_buoyantboussinesqsimplefoam": ("openfoam", "buoyantBoussinesqSimpleFoam"),
     "openfoam_setfields": ("openfoam", "setFields"),
+    "openfoam_postprocess": ("openfoam", "postProcess"),
     "openfoam_twophaseeulerfoam": ("openfoam", "twoPhaseEulerFoam"),
     "openfoam_decomposepar": ("openfoam", "decomposePar"),
     "openfoam_reconstructpar": ("openfoam", "reconstructPar"),

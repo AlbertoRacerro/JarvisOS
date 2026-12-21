@@ -136,7 +136,8 @@ def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: M
     files["constant/phaseProperties"] = _phase_properties(v)
     files["system/fvSchemes"] = _fv_schemes()
     files["system/fvSolution"] = _fv_solution(v)
-    files["system/controlDict"] = _control_dict(v, patches)
+    files["system/controlDict"] = _control_dict(v)
+    files["system/postProcessDict"] = _postprocess_dict(patches)
     if v["initial_liquid_fill_fraction"] < 1:
         files["system/setFieldsDict"] = _set_fields(v, mesh)
     if v["processors"] > 1:
@@ -216,31 +217,30 @@ relaxationFactors {{ equations {{ ".*" 1; }} }}
 '''
 
 
-def _control_dict(v: Mapping[str, Any], patches: Mapping[str, str]) -> str:
-    names = ("alpha.air", "U.air", "U.water", "p_rgh")
-    fields = " ".join(f"{name} {{ mean on; prime2Mean off; base time; }}" for name in names)
-    functions = [f'''fieldAverage1 {{ type fieldAverage; libs (fieldFunctionObjects);
- timeStart {fmt_scalar(v["averaging_start_s"])}; writeControl writeTime; fields ({fields}); }}''']
-    functions.append('gasHoldup { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (alpha.air); writeControl writeTime; }')
-    functions.append('liquidFraction { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (alpha.water); writeControl writeTime; }')
-    functions.append('magLiquidVelocity { type mag; libs (fieldFunctionObjects); field U.water; result magUwater; writeControl writeTime; }')
-    functions.append('liquidSpeedAverage { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (magUwater); writeControl writeTime; }')
-    for role in ("inlet", "outlet"):
-        patch = patches[role]
-        for field, operation in (("phi.air", "sum"), ("phi.water", "sum"),
-                                 ("alphaRhoPhi.air", "sum"),
-                                 ("alpha.air", "areaAverage"), ("p_rgh", "areaAverage")):
-            name = role + field.replace(".", "_")
-            functions.append(f'{name} {{ type surfaceFieldValue; libs (fieldFunctionObjects); writeFields false;'
-                             f' regionType patch; name {patch}; operation {operation}; fields ({field});'
-                             ' writeControl writeTime; }')
+def _control_dict(v: Mapping[str, Any]) -> str:
     return render("dictionary", "system", "controlDict", {
         "application": "twoPhaseEulerFoam", "startFrom": "startTime", "startTime": 0,
         "stopAt": "endTime", "endTime": v["end_time_s"], "deltaT": v["delta_t_s"],
         "writeControl": "runTime", "writeInterval": v["write_interval_s"],
         "writeFormat": "ascii", "timeFormat": "general", "runTimeModifiable": "yes",
         "adjustTimeStep": v["adjust_time_step"], "maxCo": v["max_co"], "maxDeltaT": v["max_delta_t_s"],
-    }) + "functions {\n" + "\n".join(functions) + "\n}\n"
+    })
+
+
+def _postprocess_dict(patches: Mapping[str, str]) -> str:
+    functions = ['gasHoldup { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (alpha.air); writeControl writeTime; }']
+    functions.append('liquidFraction { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (alpha.water); writeControl writeTime; }')
+    functions.append('magLiquidVelocity { type mag; libs (fieldFunctionObjects); field U.water; result magUwater; writeControl writeTime; }')
+    functions.append('liquidSpeedAverage { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (magUwater); writeControl writeTime; }')
+    for role in ("inlet", "outlet"):
+        patch = patches[role]
+        for field, operation in (("phi.air", "sum"), ("phi.water", "sum"),
+                                 ("alpha.air", "areaAverage"), ("p_rgh", "areaAverage")):
+            name = role + field.replace(".", "_")
+            functions.append(f'{name} {{ type surfaceFieldValue; libs (fieldFunctionObjects); writeFields false;'
+                             f' regionType patch; name {patch}; operation {operation}; fields ({field});'
+                             ' writeControl writeTime; }')
+    return render("dictionary", "system", "postProcessDict", {}) + "functions {\n" + "\n".join(functions) + "\n}\n"
 
 
 def _liquid_level(v: Mapping[str, Any], points: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
@@ -302,7 +302,6 @@ _RESIDUAL = re.compile(r"Solving for ([\w.]+), Initial residual = ([^,\s]+), Fin
 
 # MULES leaves round-off around the [0, 1] bounds (about 1e-20 in v2412 runs).
 ALPHA_MIN, ALPHA_MAX = -0.001, 1.001
-_TEARDOWN_SIGNALS = {-6: "SIGABRT", -11: "SIGSEGV"}
 
 
 def parse_euler_log(text: str, on_progress: Callable[[dict[str, Any]], None] | None = None,
@@ -398,6 +397,39 @@ def _window_mean(samples: list[tuple[float, float]], start: float, end: float,
                for (a_t, a_v), (b_t, b_v) in zip(points, points[1:], strict=False)) / (end - start)
 
 
+def _gas_mass_samples(case_dir: Path, time_dirs: list[Path], patch: str, count: int,
+                      start: float, end: float) -> list[tuple[float, float]]:
+    """Integrate face gas volume flux against face density from the written case."""
+    thermo = (case_dir / "constant" / "thermophysicalProperties.air").read_text(encoding="utf-8")
+    match = re.search(r"\bmolWeight\s+([0-9.eE+-]+)\s*;", thermo)
+    if match is None or float(match.group(1)) <= 0:
+        raise ValueError("air molWeight is missing or invalid")
+    gas_constant = 8314.46261815324 / float(match.group(1))  # J/(kg K), molWeight in g/mol
+    result = []
+    for directory in time_dirs:
+        t = _numeric_dir(directory)
+        if t is None or not start <= t <= end:
+            continue
+        def patch_values(name: str, directory: Path = directory, t: float = t) -> np.ndarray:
+            parsed = parse_foam_field((directory / name).read_text(encoding="utf-8"))
+            entry = parsed["boundaryField"].get(patch, {})
+            if "value" not in entry:
+                raise ValueError(f"{name} lacks {patch} patch values at time {t}")
+            kind, data = entry["value"]
+            values = np.full(count, data, dtype=float) if kind == "uniform" else np.asarray(data, dtype=float)
+            if values.shape != (count,) or not np.isfinite(values).all():
+                raise ValueError(f"{name} has invalid {patch} patch values at time {t}")
+            return values
+        phi = patch_values("phi.air")
+        alpha = patch_values("alpha.air")
+        pressure = patch_values("p")
+        temperature = patch_values("T.air")
+        if (temperature <= 0).any() or (pressure <= 0).any():
+            raise ValueError(f"nonphysical air density inputs at time {t}")
+        result.append((t, float(np.sum(phi * alpha * pressure / (gas_constant * temperature)))))
+    return result
+
+
 def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmission,
                             patches: Mapping[str, str], mesh: Mapping[str, Any],
                             face_areas: np.ndarray, log_text: str) -> tuple[str | None, dict[str, Any], tuple[str, ...]]:
@@ -451,9 +483,11 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
     time_dirs = sorted((p for p in case_dir.iterdir() if p.is_dir() and _numeric_dir(p) is not None),
                        key=lambda p: _numeric_dir(p) or 0)
     final_dir = time_dirs[-1] if time_dirs else None
-    if final_dir is None or not math.isclose(_numeric_dir(final_dir) or -1, final_time, rel_tol=1e-6, abs_tol=1e-8):
-        errors.append("reconstructed final-time volume fields are missing")
+    field_time = _numeric_dir(final_dir) if final_dir is not None else None
+    if field_time is None or field_time > final_time + 1e-8 or final_time - field_time > interval + 1e-8:
+        errors.append("latest written volume fields are missing or outside the write interval")
         return str(final_time), obs, tuple(errors)
+    obs["field_sample_time_s"] = field_time
     centres, areas = face_geometry(mesh["points"], mesh["faces"])
     _cells, volumes = cell_geometry(dict(mesh), centres, areas)
     def field(name: str, *, vector: bool = False, base: Path = final_dir) -> np.ndarray:
@@ -476,29 +510,45 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
         speeds = np.linalg.norm(water, axis=1)
         liquid_weight = volumes * (1 - alpha)
         obs["max_liquid_velocity_m_s"] = float(np.max(speeds))
-        # Published holdup and circulation are measured in the aerated liquid, not the gas headspace:
-        # cells whose time-mean gas fraction is below one half, from the fieldAverage means.
-        if (final_dir / "alpha.airMean").is_file() and (final_dir / "U.waterMean").is_file():
-            mean_alpha = field("alpha.airMean")
-            mean_water = field("U.waterMean", vector=True)
-            dispersion = mean_alpha < 0.5
-            if dispersion.any():
-                weights = volumes[dispersion]
-                obs["dispersion_gas_holdup"] = float(np.average(mean_alpha[dispersion], weights=weights))
-                g = np.asarray(v["gravity_m_s2"], dtype=float)
-                upward = mean_water[dispersion] @ (-g / np.linalg.norm(g))
-                rising = upward > 0
-                liquid = weights * (1 - mean_alpha[dispersion])
-                if rising.any():
-                    obs["mean_upward_liquid_velocity_m_s"] = float(np.average(upward[rising], weights=liquid[rising]))
+        # Written fields are integrated with the same window and coverage rule as function samples.
+        def mean_field(name: str, *, vector: bool = False) -> np.ndarray:
+            measured = [(_numeric_dir(directory), field(name, vector=vector, base=directory))
+                        for directory in time_dirs if _numeric_dir(directory) is not None
+                        and start <= _numeric_dir(directory) <= end]
+            averaged = _window_mean(measured, start, end, interval)
+            if averaged is None:
+                raise ValueError(f"{name} written fields have insufficient averaging-window coverage")
+            return averaged
+        mean_alpha = mean_field("alpha.air")
+        mean_water = mean_field("U.water", vector=True)
+        mean_p_rgh = mean_field("p_rgh")
+        obs["mean_p_rgh_pa"] = float(np.average(mean_p_rgh, weights=volumes))
+        dispersion = mean_alpha < 0.5
+        if dispersion.any():
+            weights = volumes[dispersion]
+            obs["dispersion_gas_holdup"] = float(np.average(mean_alpha[dispersion], weights=weights))
+            g = np.asarray(v["gravity_m_s2"], dtype=float)
+            upward = mean_water[dispersion] @ (-g / np.linalg.norm(g))
+            rising = upward > 0
+            liquid = weights * (1 - mean_alpha[dispersion])
+            if rising.any():
+                obs["mean_upward_liquid_velocity_m_s"] = float(np.average(upward[rising], weights=liquid[rising]))
         initial = field("alpha.air", base=case_dir / "0")
         initial_liquid = float(np.dot(volumes, 1 - initial))
         if initial_liquid > 0:
             obs["liquid_volume_drift_rel"] = float((liquid_weight.sum() - initial_liquid) / initial_liquid)
     except (OSError, ValueError, KeyError) as exc:
         errors.append(f"volume-field observables unavailable: {exc}")
-    _inlet_mass, inlet_mass_mean = samples("inletalphaRhoPhi_air", "surfaceFieldValue.dat")
-    _outlet_mass, outlet_mass_mean = samples("outletalphaRhoPhi_air", "surfaceFieldValue.dat")
+    try:
+        inlet_patch = patches["inlet"]
+        outlet_patch = patches["outlet"]
+        inlet_mass_mean = _window_mean(_gas_mass_samples(case_dir, time_dirs, inlet_patch,
+            mesh["patches"][inlet_patch][1], start, end), start, end, interval)
+        outlet_mass_mean = _window_mean(_gas_mass_samples(case_dir, time_dirs, outlet_patch,
+            mesh["patches"][outlet_patch][1], start, end), start, end, interval)
+    except (OSError, ValueError, KeyError) as exc:
+        inlet_mass_mean = outlet_mass_mean = None
+        errors.append(f"gas mass flux unavailable: {exc}")
     if inlet_mass_mean is not None and outlet_mass_mean is not None:
         incoming, outgoing = -inlet_mass_mean, outlet_mass_mean
         obs["gas_mass_flow_in_kg_s"] = incoming
@@ -506,10 +556,11 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
         if incoming > 0:
             obs["gas_mass_imbalance_rel"] = (incoming - outgoing) / incoming
         else:
-            errors.append("inlet alphaRhoPhi.air mass flux does not establish a positive inflow")
-        obs["gas_mass_flow_basis"] = "time-averaged alphaRhoPhi.air on inlet and outlet patches"
+            errors.append("inlet gas mass flux does not establish a positive inflow")
+        obs["gas_mass_flow_basis"] = ("time-weighted sum of written phi.air × alpha.air × "
+                                      "p/(R_specific × T.air) per patch face; molWeight from case thermophysicalProperties.air")
     else:
-        errors.append("inlet/outlet alphaRhoPhi.air mass-flux samples are missing or have insufficient coverage")
+        errors.append("inlet/outlet written gas mass-flux samples are missing or have insufficient coverage")
     required = ("mean_gas_holdup", "max_gas_holdup", "mean_liquid_velocity_m_s",
                 "max_liquid_velocity_m_s", "gas_mass_flow_in_kg_s", "gas_mass_flow_out_kg_s",
                 "gas_mass_imbalance_rel", "liquid_volume_drift_rel", "pressure_drop_pa",
@@ -604,7 +655,7 @@ def execute_euler_euler(
         return refused(str(exc))
     coverage = euler_coverage(admission, mesh_run_id, mesh_run_record, mesh_setup, patches)
     processors = int(v["processors"])
-    needed = ["openfoam_twophaseeulerfoam"]
+    needed = ["openfoam_twophaseeulerfoam", "openfoam_postprocess"]
     if v["initial_liquid_fill_fraction"] < 1:
         needed.append("openfoam_setfields")
     if processors > 1:
@@ -703,8 +754,6 @@ def execute_euler_euler(
         args = mpi_args if processors > 1 else ["-case", str(case_dir)]
         res, log_text = run_step(tool, args, "twoPhaseEulerFoam.log")
         final_time, max_co, alpha_min, alpha_max, rows, complete = parse_euler_log(log_text)
-        if res.returncode in _TEARDOWN_SIGNALS:
-            tool_runs[-1]["teardown_signal"] = _TEARDOWN_SIGNALS[res.returncode]
         if reason := failure(res, tool):
             return refused(reason, **{**common, "tool_runs": tuple(tool_runs), "limit": res.limit,
                                       "iterations": rows, "observable_errors": (reason,)})
@@ -715,10 +764,15 @@ def execute_euler_euler(
             return refused("alpha.air exceeded physical bounds", **{**common, "tool_runs": tuple(tool_runs),
                            "iterations": rows})
         if processors > 1:
-            res, _ = run_step("openfoam_reconstructpar", ["-latestTime", "-case", str(case_dir)], "reconstructPar.log")
+            res, _ = run_step("openfoam_reconstructpar", ["-case", str(case_dir)], "reconstructPar.log")
             if reason := failure(res, "openfoam_reconstructpar"):
                 return refused(reason, **{**common, "tool_runs": tuple(tool_runs), "limit": res.limit,
                                           "iterations": rows})
+        res, _ = run_step("openfoam_postprocess", ["-case", str(case_dir), "-dict", "system/postProcessDict",
+            "-fields", "(alpha.air alpha.water U.water p_rgh phi.air phi.water)"], "postProcess.log")
+        if reason := failure(res, "openfoam_postprocess"):
+            return refused(reason, **{**common, "tool_runs": tuple(tool_runs), "limit": res.limit,
+                                      "iterations": rows, "observable_errors": (reason,)})
     except TimeoutError as exc:
         return refused(str(exc), **{**common, "tool_runs": tuple(tool_runs),
                                     "limit": {"name": "wall_seconds", "value": wall}})

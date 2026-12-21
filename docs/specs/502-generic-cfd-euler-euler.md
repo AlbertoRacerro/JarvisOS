@@ -31,7 +31,7 @@ Nothing is deleted. Existing single-phase `simpleFoam` and `buoyantBoussinesqSim
 - `backend/app/modules/agents/hermes/generic_cfd_tool.py`: exposes `jarvis_generic_cfd_read` and `jarvis_generic_cfd_act` (with `"chat"` attribution and Undo) directly over `design_generic_cfd.py`.
 - `backend/app/modules/bluecad/registry.py::run_tool`: automatically configures OpenFOAM environment variables (`WM_PROJECT_DIR`, `FOAM_CONFIG_ETC`, `WM_PROJECT_VERSION`, `LD_LIBRARY_PATH`, `PATH`) for any tool ID starting with `openfoam_`.
 - `frontend/src/pages/cfdGenericFlowSetup.ts::observableRows` and `frontend/src/pages/CfdGenericFlowPanel.tsx`: render schema-driven sections using `appliesWhenMet` and `groupedSchemaSections`, and format run observables.
-- Installed OpenFOAM v2412 environment (pinned via the operator tool registry): `twoPhaseEulerFoam` and `setFields` are installed alongside the standard `tutorials/multiphase/twoPhaseEulerFoam/RAS/bubbleColumn` layout (`phases (air water)`, `constant/phaseProperties`, `constant/thermophysicalProperties.{air,water}`, `constant/turbulenceProperties.{air,water}`, `system/setFieldsDict`, `system/fvSchemes`, `system/fvSolution`, `system/controlDict` with `fieldAverage`).
+- Installed OpenFOAM v2412 environment (pinned via the operator tool registry): `twoPhaseEulerFoam`, `setFields`, and `postProcess` are installed alongside the standard `tutorials/multiphase/twoPhaseEulerFoam/RAS/bubbleColumn` layout (`phases (air water)`, `constant/phaseProperties`, `constant/thermophysicalProperties.{air,water}`, `constant/turbulenceProperties.{air,water}`, `system/setFieldsDict`, `system/fvSchemes`, `system/fvSolution`, `system/controlDict`).
 
 ## Scope and contract
 
@@ -76,7 +76,7 @@ Nothing is deleted. Existing single-phase `simpleFoam` and `buoyantBoussinesqSim
     - `max_co` (real in `[0.05, 1.0]`, default `0.5`),
     - `max_delta_t_s` (real `>= delta_t_s` and `<= end_time_s`, default `0.05`, `s`),
     - `write_interval_s` (real `> 0` and `<= end_time_s`, default `1.0`, `s`),
-    - `averaging_start_s` (real `>= 0` and `< end_time_s`, default `5.0`, `s`, `fieldAverage` `timeStart`),
+    - `averaging_start_s` (real `>= 0` and `< end_time_s`, default `5.0`, `s`, start of the deterministic written-field averaging window),
     - `n_outer_correctors` (int in `[1, 10]`, default `3`),
     - `n_correctors` (int in `[1, 5]`, default `1`),
     - `n_alpha_subcycles` (int in `[1, 8]`, default `2`).
@@ -89,21 +89,21 @@ Nothing is deleted. Existing single-phase `simpleFoam` and `buoyantBoussinesqSim
 ### 2. Execution, telemetry, observables, and coverage (`euler_euler_execution.py`)
 
 - Add `backend/app/modules/bluecad/cfd_pipe/euler_euler_execution.py` and dispatch to it from `generic_flow_execution.py::execute_generic_flow` when `solver_mode == "twoPhaseEulerFoam"`.
-- Tool registry IDs: `openfoam_twophaseeulerfoam` (`twoPhaseEulerFoam`) and `openfoam_setfields` (`setFields`), resolved through `registry.py::resolve_tool` / `run_tool` (which already applies the OpenFOAM v2412 environment for `openfoam_*` tool IDs).
+- Tool registry IDs: `openfoam_twophaseeulerfoam` (`twoPhaseEulerFoam`), `openfoam_setfields` (`setFields`), and `openfoam_postprocess` (`postProcess`), resolved through `registry.py::resolve_tool` / `run_tool` (which already applies the OpenFOAM v2412 environment for `openfoam_*` tool IDs).
 - Reuse Spec 491's fail-closed mesh verification (`polymesh_sha256`, `candidate_digest`, `mesh_setup_digest`) and `2/polyMesh` copy into `constant/polyMesh`.
 - Compute the mesh bounding box from `constant/polyMesh/points` to construct `system/setFieldsDict` along the anti-gravity axis when `initial_liquid_fill_fraction < 1.0`, and to compute the unit inward normal on the `inlet` patch for `U.air` and `U.water` (derived from `polyMesh/faces`, `points`, `owner`, and `boundary` so arbitrary patch orientation works without assuming a fixed coordinate axis).
-- Write valid OpenFOAM v2412 dictionaries (`0/*`, `constant/*`, `system/*`), including `functionObjects` in `system/controlDict`:
-  - `fieldAverage` on `alpha.air`, `U.air`, `U.water`, `p_rgh` starting at `averaging_start_s`,
+- Write valid OpenFOAM v2412 dictionaries (`0/*`, `constant/*`, `system/*`). The solver `system/controlDict` contains no field function objects. A separate `system/postProcessDict` runs function objects after a clean solver exit:
+  - Time-weighted means of written `alpha.air`, `U.water`, and `p_rgh` fields over the averaging window are calculated in Python with bounded gap and coverage checks,
   - `volFieldValue` (`volAverage`) on `alpha.air` (domain gas holdup) and `mag(U.water)` / liquid volume fraction,
   - `surfaceFieldValue` (`sum` and `areaAverage`) on `inlet` and `outlet` for `phi.air`, `phi.water`, `alpha.air`, and `p_rgh`.
-- Execute `openfoam_setfields` (when `initial_liquid_fill_fraction < 1.0`), optional `openfoam_decomposepar`, `openfoam_twophaseeulerfoam` (or `openfoam_mpiexec` when `processors > 1`), and optional `openfoam_reconstructpar` under shared `run_limits` and cooperative `cancel`.
+- Execute `openfoam_setfields` (when `initial_liquid_fill_fraction < 1.0`), optional `openfoam_decomposepar`, `openfoam_twophaseeulerfoam` (or `openfoam_mpiexec` when `processors > 1`), optional `openfoam_reconstructpar`, and `openfoam_postprocess` under shared `run_limits` and cooperative `cancel`. Every tool must exit zero; the solver must also print `End`.
 - Stream progress events (`Time`, `Courant Number`, `Phase-1 volume fraction`, solver residuals) to `events.jsonl` and parse final/time-averaged observables:
   - `mean_gas_holdup` (time-averaged over `[averaging_start_s, end_time_s]` in liquid zone / domain),
   - `max_gas_holdup` (boundedness check, must satisfy `0 <= alpha <= 1.0 + 1e-3`),
   - `superficial_gas_velocity_m_s` (inlet gas volumetric flux divided by cross-section/sparger reference area, explicitly labelled),
   - `mean_liquid_velocity_m_s`, `max_liquid_velocity_m_s`,
-  - `gas_mass_flow_in_kg_s`, `gas_mass_flow_out_kg_s`, `gas_mass_imbalance_rel`,
-  - `liquid_volume_drift_rel` (relative change in $\int (1-\alpha_{\text{air}})\,dV$ between $t=0$ and $t_{\text{end}}$),
+  - `gas_mass_flow_in_kg_s`, `gas_mass_flow_out_kg_s`, `gas_mass_imbalance_rel`: time-weighted patch-face sums of written `phi.air * alpha.air * p/(R_specific*T.air)`, with gas molar weight read from the case's `thermophysicalProperties.air` and the basis reported in `gas_mass_flow_basis`,
+  - `liquid_volume_drift_rel` (relative change in $\int (1-\alpha_{\text{air}})\,dV$ between $t=0$ and the latest written field time, reported as `field_sample_time_s`; that time must be within one write interval of the solver's final time),
   - `pressure_drop_pa` (time-averaged $\Delta p_{\text{rgh}}$ inlet-to-outlet, labelled explicitly),
   - `final_time_s`, `max_courant_number`.
 - Emit a Spec 470 physical coverage manifest:
