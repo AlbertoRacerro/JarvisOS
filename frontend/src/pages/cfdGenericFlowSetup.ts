@@ -309,10 +309,12 @@ export function observableRows(obs: GenericCfdObservables | undefined, solverMod
   if (!obs) return [];
   if (solverMode === "twoPhaseEulerFoam") {
     const definitions: [string, string, string][] = [
-      ["mean_gas_holdup", "Mean gas holdup (averaging window)", "fraction"],
+      ["dispersion_gas_holdup", "Gas holdup in the aerated liquid (time-mean)", "fraction"],
+      ["mean_gas_holdup", "Mean gas fraction, whole domain with headspace (averaging window)", "fraction"],
       ["max_gas_holdup", "Maximum gas holdup", "fraction"],
       ["superficial_gas_velocity_m_s", "Superficial gas velocity (inlet patch area)", "m/s"],
       ["mean_liquid_velocity_m_s", "Mean liquid speed", "m/s"],
+      ["mean_upward_liquid_velocity_m_s", "Mean upward liquid velocity in the aerated liquid (time-mean)", "m/s"],
       ["max_liquid_velocity_m_s", "Maximum liquid speed", "m/s"],
       ["gas_mass_flow_in_kg_s", "Gas mass flow in", "kg/s"],
       ["gas_mass_flow_out_kg_s", "Gas mass flow out", "kg/s"],

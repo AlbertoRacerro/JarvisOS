@@ -36,9 +36,10 @@ assert.equal(effectiveValues(schema, draft).outlet_pressure_pa, 101325);
 const switched = { settings: { ...draft.settings, inlet_velocity_m_s: { text: "0.2", source: "user" } }, meshRunId: "mesh" };
 assert(!("inlet_velocity_m_s" in setupPayload(switched, { settings: { ...schema.settings,
   inlet_velocity_m_s: old } }).settings.values));
-const rows = observableRows({ mean_gas_holdup: .02, superficial_gas_velocity_m_s: .0049,
+const rows = observableRows({ mean_gas_holdup: .2, dispersion_gas_holdup: .02, superficial_gas_velocity_m_s: .0049,
   max_courant_number: .5, pressure_drop_pa: 42 }, "twoPhaseEulerFoam");
-assert(rows.some((row) => row.label.includes("Mean gas holdup") && row.value === "0.02"));
+assert(rows.some((row) => row.label.includes("aerated liquid") && row.value === "0.02"));
+assert(rows.some((row) => row.label.includes("with headspace") && row.value === "0.2"));
 assert(rows.some((row) => row.label.includes("inlet patch area")));
 assert(rows.some((row) => row.label.includes("p_rgh")));
 assert(rows.some((row) => row.label.includes("Courant")));

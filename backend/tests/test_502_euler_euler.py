@@ -144,6 +144,8 @@ def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
     (case / "0/alpha.air").write_text("internalField uniform 0;\n")
     (case / "10/alpha.air").write_text("internalField uniform 0.2;\n")
     (case / "10/U.water").write_text("internalField uniform (0 0 0.3);\n")
+    (case / "10/alpha.airMean").write_text("internalField uniform 0.04;\n")
+    (case / "10/U.waterMean").write_text("internalField uniform (0.1 0 0.2);\n")
     for name, value in (("gasHoldup", .15), ("inletp_rgh", 110), ("outletp_rgh", 100),
                         ("inletalphaRhoPhi_air", -.003), ("outletalphaRhoPhi_air", .002)):
         directory = case / "postProcessing" / name / "0"
@@ -160,6 +162,9 @@ def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
     assert obs["liquid_volume_drift_rel"] == pytest.approx(-.2)
     assert obs["pressure_drop_pa"] == pytest.approx(10)
     assert obs["gas_mass_imbalance_rel"] == pytest.approx(1 / 3)
+    # Default gravity is -z: only the z component of the mean liquid velocity (0.1, 0, 0.2) is upward.
+    assert obs["dispersion_gas_holdup"] == pytest.approx(.04)
+    assert obs["mean_upward_liquid_velocity_m_s"] == pytest.approx(.2)
 
 
 def test_fake_tool_execution_and_stale_mesh_refusal(monkeypatch, tmp_path: Path) -> None:

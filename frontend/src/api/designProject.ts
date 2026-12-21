@@ -388,6 +388,8 @@ export type GenericCfdUndoResult = {
 };
 export type GenericCfdObservables = {
   mean_gas_holdup?: number | null;
+  dispersion_gas_holdup?: number | null;
+  mean_upward_liquid_velocity_m_s?: number | null;
   max_gas_holdup?: number | null;
   superficial_gas_velocity_m_s?: number | null;
   mean_liquid_velocity_m_s?: number | null;

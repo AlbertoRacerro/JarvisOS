@@ -85,9 +85,9 @@ export function setupPayload(draft: MeshDraft, faces: MeshFaces, schema: MeshSch
   };
 }
 
-/** Faces a role may take: inlet and outlet sit on the enclosure, the body wall on the body. */
+/** Faces a role may take: inlet and outlet on either part (a sparger on the body), each wall on its own part. */
 export const rolesFor = (partId: string, draft: MeshDraft): MeshRole[] =>
-  partId === draft.solidId ? ["solid_wall"] : ["inlet", "outlet", "enclosure_wall"];
+  partId === draft.solidId ? ["inlet", "outlet", "solid_wall"] : ["inlet", "outlet", "enclosure_wall"];
 
 /** Swap which part is the enclosure; every face goes back to its part's wall. */
 export function swapParts(draft: MeshDraft, faces: MeshFaces): MeshDraft {

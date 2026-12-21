@@ -399,7 +399,8 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
     keys = ("mean_gas_holdup", "max_gas_holdup", "superficial_gas_velocity_m_s",
             "mean_liquid_velocity_m_s", "max_liquid_velocity_m_s", "gas_mass_flow_in_kg_s",
             "gas_mass_flow_out_kg_s", "gas_mass_imbalance_rel", "liquid_volume_drift_rel",
-            "pressure_drop_pa", "final_time_s", "max_courant_number")
+            "pressure_drop_pa", "final_time_s", "max_courant_number",
+            "dispersion_gas_holdup", "mean_upward_liquid_velocity_m_s")
     obs: dict[str, Any] = dict.fromkeys(keys)
     errors: list[str] = []
     obs["final_time_s"] = final_time
@@ -466,6 +467,21 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
         if liquid_weight.sum() > 0 and obs["mean_liquid_velocity_m_s"] is None:
             obs["mean_liquid_velocity_m_s"] = float(np.average(speeds, weights=liquid_weight))
         obs["max_liquid_velocity_m_s"] = float(np.max(speeds))
+        # Published holdup and circulation are measured in the aerated liquid, not the gas headspace:
+        # cells whose time-mean gas fraction is below one half, from the fieldAverage means.
+        if (final_dir / "alpha.airMean").is_file() and (final_dir / "U.waterMean").is_file():
+            mean_alpha = field("alpha.airMean")
+            mean_water = field("U.waterMean", vector=True)
+            dispersion = mean_alpha < 0.5
+            if dispersion.any():
+                weights = volumes[dispersion]
+                obs["dispersion_gas_holdup"] = float(np.average(mean_alpha[dispersion], weights=weights))
+                g = np.asarray(v["gravity_m_s2"], dtype=float)
+                upward = mean_water[dispersion] @ (-g / np.linalg.norm(g))
+                rising = upward > 0
+                liquid = weights * (1 - mean_alpha[dispersion])
+                if rising.any():
+                    obs["mean_upward_liquid_velocity_m_s"] = float(np.average(upward[rising], weights=liquid[rising]))
         initial = field("alpha.air", base=case_dir / "0")
         initial_liquid = float(np.dot(volumes, 1 - initial))
         if initial_liquid > 0:

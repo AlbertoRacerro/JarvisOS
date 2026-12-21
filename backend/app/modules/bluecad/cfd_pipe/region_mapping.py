@@ -154,7 +154,8 @@ def check_region(mapping: RegionMapping, enclosure: NativeCadSolid, solid: Nativ
     if len(set(names)) != len(names):
         raise RegionMappingError("duplicate_patch_name", names, "Patch names must be unique")
     assigned: dict[str, str] = {}
-    for patch, allowed in zip(patches, (enclosure_faces, enclosure_faces, enclosure_faces, solid_faces), strict=True):
+    # Inlet and outlet may sit on either part (a sparger or nozzle on an internal body); walls stay on their own part.
+    for patch, allowed in zip(patches, (all_faces, all_faces, enclosure_faces, solid_faces), strict=True):
         for identity in patch.faces:
             if identity not in allowed:
                 raise RegionMappingError("wrong_or_unknown_face", [identity], f"Face is not on {patch.name}")

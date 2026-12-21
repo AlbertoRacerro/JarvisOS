@@ -177,6 +177,24 @@ def test_unresolved_face_identifies_bad_binding():
     assert error.value.identities == [unresolved]
 
 
+def test_inlet_may_sit_on_the_body_but_walls_stay_on_their_part():
+    box, body = geometry()
+    base = mapping(box, body)
+    body_faces = sorted(face_catalogue(body))
+    top = max(body_faces, key=lambda key: face_catalogue(body)[key].center().Z)
+    enclosure_inlet = base.inlet.faces
+    sparger = base.model_copy(update={
+        "inlet": NamedPatch(name="inlet", faces=(top,)),
+        "enclosure_wall": NamedPatch(name="walls", faces=tuple(sorted(base.enclosure_wall.faces + enclosure_inlet))),
+        "solid_wall": NamedPatch(name="body_wall", faces=tuple(f for f in body_faces if f != top)),
+    })
+    assert check_region(sparger, box, body).fluid_volume_m3 > 0
+    misplaced = sparger.model_copy(update={"solid_wall": NamedPatch(name="body_wall", faces=(body_faces[0], *enclosure_inlet))})
+    with pytest.raises(RegionMappingError) as error:
+        check_region(misplaced, box, body)
+    assert error.value.code == "wrong_or_unknown_face"
+
+
 def test_sphere_enclosed_in_box_passes_and_exports(tmp_path: Path):
     box = NativeCadSolid("enclosure", bd.Pos(500, 500, 500) * bd.Box(1000, 1000, 1000),
                          "mm", translation(500, 500, 500))

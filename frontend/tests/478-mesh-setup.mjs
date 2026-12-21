@@ -23,7 +23,7 @@ const schema = {
 const draft = draftFrom(faces, schema, null);
 assert.equal(draft.enclosureId, "box"); assert.equal(draft.solidId, "body");
 assert.deepEqual(draft.roles, { b1: "solid_wall", e1: "enclosure_wall", e2: "enclosure_wall", e3: "enclosure_wall" });
-assert.deepEqual(rolesFor("body", draft), ["solid_wall"]);
+assert.deepEqual(rolesFor("body", draft), ["inlet", "outlet", "solid_wall"]);
 assert.deepEqual(rolesFor("box", draft), ["inlet", "outlet", "enclosure_wall"]);
 assert.equal(draft.settings.surfaceLevel.source, "default");
 
