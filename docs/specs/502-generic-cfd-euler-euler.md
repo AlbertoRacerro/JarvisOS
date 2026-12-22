@@ -128,7 +128,7 @@ Nothing is deleted. Existing single-phase `simpleFoam` and `buoyantBoussinesqSim
 Per `req-f75e488b`, offline fake-tool tests never close a CFD stage. Before closure, run real OpenFOAM v2412 (`twoPhaseEulerFoam` + `setFields`) on isolated data roots for two public cases:
 
 1. **Case 1 — Deen, Solberg & Hjertager (2001) Rectangular Bubble Column** (*Chem. Eng. Sci.* 56:6341–6349): $0.15\text{ m} \times 0.15\text{ m} \times 0.45\text{ m}$ liquid height ($0.55\text{ m}$ total column height with headspace), central bottom sparger, air–water at $293.15\text{ K}$, $d_b = 4\text{ mm}$, column superficial gas velocity $u_{sg} = 0.0049\text{ m/s}$, `SchillerNaumann` drag, `Cvm = 0.5`, `mixtureKEpsilon`.
-   - **Predeclared acceptance criteria:** solver completes cleanly to `end_time_s` with no divergence; $0 \le \alpha_{\text{air}} \le 1.001$; liquid volume drift $|\Delta V_L / V_{L,0}| \le 3\%$; quasi-steady time-averaged global gas holdup in the published Deen (2001) / drift-flux band $[0.012, 0.035]$; mean upward liquid circulation velocity $> 0.05\text{ m/s}$. Record exact settings, mesh count, wall time, and observables as evidence.
+   - **Predeclared acceptance criteria:** solver completes cleanly to `end_time_s` with no divergence; $\alpha_{\text{air}}$ within $[0, 1]$ up to a round-off tolerance of $0.001$ (code bounds $[-0.001, 1.001]$); liquid volume drift $|\Delta V_L / V_{L,0}| \le 3\%$; quasi-steady time-averaged global gas holdup in the published Deen (2001) / drift-flux band $[0.012, 0.035]$; mean upward liquid circulation velocity $> 0.05\text{ m/s}$. Record exact settings, mesh count, wall time, and observables as evidence.
 2. **Case 2 — Generic Two-Part CAD Airlift (Enclosure + Internal Draft Baffle on a checked Spec 478 mesh):** proves end-to-end Spec 478 checked mesh → `twoPhaseEulerFoam` with positive gas holdup, buoyancy-driven liquid circulation around the internal body, mass/volume conservation checks, Spec 470 coverage manifest, and stale-mesh invalidation when geometry or mesh changes.
 
 ## Native settings: editable and not yet editable
@@ -167,8 +167,8 @@ Names are the keys of `SETTING_FIELDS` in `generic_flow_settings.py`; the fixed 
 | Linear-solver tolerances (`system/fvSolution`) | p_rgh GAMG/DIC tolerance 1e-8; U, e, turbulence smoothSolver tolerance 1e-7; relTol 0; minIter 1 | Tutorial values; tolerance changes are not validated. |
 | Alpha, correctors and relaxation (`system/fvSolution`) | nAlphaCorr 1; nNonOrthogonalCorrectors 0; all relaxation factors 1 | No under-relaxation or extra correctors until validated. |
 | Parallel decomposition (`system/decomposeParDict`) | method scotch | Decomposition method is fixed. |
-| Observable functions (`system/postProcessDict`) | gasHoldup, liquidFraction, magLiquidVelocity, liquidSpeedAverage; inlet and outlet phi sums and area averages | These functions define the observable and coverage contract. |
-| Analysis constants (Python) | alpha bounds [-0.001, 1.001]; averaging interval write_interval + max_delta_t; 80 % window coverage; R = 8314.46 J/(mol·K) | Acceptance constants of this spec, not user settings. |
+| Observable functions (`system/postProcessDict`) | gasHoldup, liquidFraction, magLiquidVelocity, liquidSpeedAverage (alpha.water-weighted); inlet and outlet phi sums and area averages | These functions define the observable and coverage contract. |
+| Analysis constants (Python) | alpha bounds [-0.001, 1.001]; averaging interval write_interval + max_delta_t; 80 % window coverage; R = 8314.46 J/(mol·K); MAX_LIQUID_VOLUME_DRIFT 0.03 (spec band); MAX_GAS_MASS_IMBALANCE 0.10 (engineering limit on the time-averaged patch balance, not a published band; a run whose holdup still grows in the averaging window can exceed it); MIN_LIQUID_ALPHA_FOR_VELOCITY 0.5 | Acceptance constants of this spec, not user settings. |
 
 ## Acceptance criteria
 

@@ -10,6 +10,7 @@ from typing import Any
 
 from app.modules.bluecad.cfd_pipe import case_runs
 from app.modules.bluecad.cfd_pipe.contract import Regime, contract_digest
+from app.modules.bluecad.cfd_pipe.generic_flow_execution import judged_complete
 from app.modules.bluecad.cfd_pipe.mesh_study import MeshStudyError, refinement_ratios, three_mesh_study
 from app.modules.bluecad.cfd_pipe.reduced_model import (
     Discretization,
@@ -47,7 +48,7 @@ def _load(workspace_id: str, component_id: str, run_id: str) -> tuple[StudyPoint
     if reasons or not isinstance(gradient, float | int):
         return None, reasons or [f"run {run_id} recorded no pressure gradient"]
     point = StudyPoint(run_id=run_id, contract=contract, case_manifest_digest=measurement["case_manifest_digest"],
-                       status="measured", residual_converged=bool(record.get("residual_converged")),
+                       status="measured", residual_converged=judged_complete(record),
                        pressure_gradient_pa_m=float(gradient), tool_versions=measurement.get("tool_versions") or {})
     return point, []
 

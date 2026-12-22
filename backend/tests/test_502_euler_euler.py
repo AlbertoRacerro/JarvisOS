@@ -368,10 +368,27 @@ def test_tilted_gravity_uses_clip_plane_not_box(tmp_path: Path) -> None:
 
 def test_transient_euler_report_is_judged_by_its_own_completion() -> None:
     """D4: a finished Euler run is not labelled non-converged for lacking a steady residual flag."""
-    from app.modules.coding.simulation_reports import _generic_flow_judged_complete
+    from app.modules.bluecad.cfd_pipe.generic_flow_execution import judged_complete as _generic_flow_judged_complete
     assert _generic_flow_judged_complete({"solver_mode": "twoPhaseEulerFoam", "residual_converged": False})
     assert not _generic_flow_judged_complete({"solver_mode": "simpleFoam", "residual_converged": False})
     assert _generic_flow_judged_complete({"solver_mode": "simpleFoam", "residual_converged": True})
+
+
+def test_euler_run_quality_and_study_use_the_shared_judgement() -> None:
+    from app.modules.bluecad.cfd_pipe import run_quality
+    euler = {"solver_mode": "twoPhaseEulerFoam", "state": "finished", "residual_converged": False}
+    check = run_quality._residual(euler, None)
+    assert check["status"] == "not_applicable"
+    steady = {"solver_mode": "simpleFoam", "state": "finished", "residual_converged": False}
+    assert run_quality._residual(steady, None)["status"] == "fail"
+
+
+def test_euler_report_keeps_raw_residual_flag_and_adds_completion_checks() -> None:
+    import inspect
+
+    from app.modules.coding import simulation_reports
+    src = inspect.getsource(simulation_reports)
+    assert '"residual_converged": record.get("residual_converged"),\n            "completion_checks_passed": judged_complete(record)' in src
 
 
 def test_adaptive_samples_are_time_weighted_and_require_window_coverage() -> None:
