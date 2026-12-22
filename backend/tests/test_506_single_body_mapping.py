@@ -473,3 +473,59 @@ def test_design_mesh_refuses_a_null_pair_on_a_two_part_candidate() -> None:
         assert response.json()["detail"]["code"] == "internal_body_unmapped"
         assert response.json()["detail"]["identities"] == ["body"]
         assert client.get(f"{base}/{component_id}/cfd-mesh/setup").json() is None
+
+
+# --- Mesh run with fake pinned tools: the same checks on three patches (criterion 3) ------------------------------
+
+THREE_FACES = {"background": 0, "inlet": 40, "outlet": 40, "walls": 160}
+
+
+def _snappy(monkeypatch, tmp_path: Path, tools, settings=None, limits=None):
+    from app.modules.bluecad.cfd_pipe import snappy_execution
+    from app.modules.bluecad.cfd_pipe.mesh_limits import admit_mesh_limits
+
+    box = unit_box()
+    monkeypatch.setattr(snappy_execution, "resolve_tool", tools.resolve)
+    monkeypatch.setattr(snappy_execution, "run_tool", tools.run)
+    monkeypatch.setattr(snappy_execution, "read_mesh_against_cad", tools.read)
+    return snappy_execution.run_snappy_mesh(
+        check_region(enclosure_only(box), box, None), settings or admit_mesh_settings(None, None),
+        limits or admit_mesh_limits(None, None, HOST), tmp_path / "case")
+
+
+def test_mesh_run_without_a_body_checks_three_surfaces_and_meshes(monkeypatch, tmp_path: Path) -> None:
+    from tests.test_478_snappy_execution import FakeTools
+
+    tools = FakeTools(faces=THREE_FACES)
+    result = _snappy(monkeypatch, tmp_path, tools)
+    assert result.status == "meshed", result.reasons
+    order = [call[0] for call in tools.calls]
+    assert order == ["openfoam_surfacecheck"] * 3 + ["openfoam_blockmesh", "openfoam_surfacefeatureextract",
+                                                     "openfoam_snappyhexmesh", "openfoam_checkmesh"]
+    assert result.patch_faces == THREE_FACES
+    stls = sorted(name for name in result.files if name.endswith(".stl"))
+    assert stls == ["constant/triSurface/inlet.stl", "constant/triSurface/outlet.stl", "constant/triSurface/walls.stl"]
+    manifest = (tmp_path / "case" / "constant" / "triSurface" / "cfd_surface_manifest.json").read_text()
+    assert '"internal_body": false' in manifest
+
+
+@pytest.mark.parametrize(("faces", "check", "reading", "reason"), [
+    ({**THREE_FACES, "walls": 0}, None, None, "patch walls has no faces"),
+    ({**THREE_FACES, "background": 12}, None, None, "background patch has 12 faces"),
+    (THREE_FACES, "Create mesh for time = 2\n    cells:            5000\n ***Zero or negative cell volume detected.\n"
+                  "Failed 1 mesh checks.\n", None, "checkMesh failed 1 checks"),
+    (THREE_FACES, None, ["1 cell centres are outside the fluid (inside the solid or outside the enclosure)"],
+     "independent reading: 1 cell centres are outside the fluid"),
+    (THREE_FACES, None, ["the cells form 2 disconnected regions, not one"],
+     "independent reading: the cells form 2 disconnected regions"),
+])
+def test_mesh_run_without_a_body_refuses_a_bad_mesh_like_two_solids(monkeypatch, tmp_path: Path, faces, check,
+                                                                    reading, reason) -> None:
+    from tests.test_478_snappy_execution import OK_CHECK, FakeTools
+
+    tools = FakeTools(faces=faces, check=check or OK_CHECK)
+    if reading is not None:
+        tools.reading = {"status": "refused", "reasons": reading}
+    result = _snappy(monkeypatch, tmp_path, tools)
+    assert result.status == "refused"
+    assert any(item.startswith(reason) for item in result.reasons), result.reasons
