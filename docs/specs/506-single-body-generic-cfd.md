@@ -1,6 +1,6 @@
 # 506 — Generic CFD on a Single Body (No Internal Solid)
 
-Status: draft
+Status: ready
 Depends on: 491
 Per il maintainer: studiare un tubo o una colonna vuoti senza dover aggiungere un corpo interno finto, con la stessa mesh verificata e gli stessi controlli.
 
@@ -57,7 +57,7 @@ Solve and results:
 - `backend/app/modules/bluecad/cfd_pipe/generic_flow_execution.py::parse_generic_flow_observables` fills the `solid_*` force observables from `solid_forces`, computes wall shear and y+ over `(enclosure_wall, solid_wall)`, and takes `solid_heat_rate_w` from `compute_incompressible_heat_flux` for the `solid_wall` role. `pressure_drop_pa` is the inlet minus outlet area average over the whole length.
 - `backend/app/modules/bluecad/cfd_pipe/generic_flow_execution.py::generic_flow_coverage` reads `mapping.get("solid_id", "solid")` and writes the text "enclosed internal solid" and "flow with internal body", plus `scope.domain.solid_id`, into the Spec 470 coverage.
 - `backend/app/modules/bluecad/cfd_pipe/generic_flow_settings.py::SETTING_FIELDS` holds `solid_wall_thermal_mode`, `solid_wall_temperature_k` and `solid_wall_heat_flux_w_m2`; `WALL_ROLES` is `("enclosure_wall", "solid_wall")`, used by `admit_generic_flow_settings` to force `adiabatic` under `simpleFoam`. The admission takes no mapping.
-- `backend/app/modules/workspaces/design_generic_cfd.py::record_generic_cfd_setup` is the setup save path for new values (`undo_component_generic_cfd_setup` restores a previous row directly; a restored row is caught by the run-start check): the Design route and `generic_cfd_tool.py::dispatch_generic_cfd_act_tool` both call it, and it runs `admit_generic_flow_settings`. `start_component_generic_cfd_run` re-admits the stored settings with `admit_generic_flow_settings` at run start.
+- `backend/app/modules/workspaces/design_generic_cfd.py::record_generic_cfd_setup` is the setup save path for new values (`undo_component_generic_cfd_setup` restores a previous row directly; a restored row is caught by the run-start check): the Design route and `backend/app/modules/agents/hermes/generic_cfd_tool.py::dispatch_generic_cfd_act_tool` both call it, and it runs `admit_generic_flow_settings`. `start_component_generic_cfd_run` re-admits the stored settings with `admit_generic_flow_settings` at run start.
 - `backend/app/modules/workspaces/design_generic_cfd.py::start_component_generic_cfd_run` only checks that the stored `mesh_setup["mapping"]` is a dict; the module does not name `solid_id`. `record_generic_cfd_setup` verifies the mesh run through `_verify_mesh_run_for_save` and has the run's `mesh_setup` available.
 - `backend/app/modules/agents/hermes/generic_cfd_tool.py::dispatch_generic_cfd_read_tool` and `dispatch_generic_cfd_act_tool` do not reference `solid`, `solid_id` or the mapping (grep found no match). Whether another chat tool writes a mapping is not checked.
 

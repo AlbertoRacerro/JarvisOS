@@ -201,6 +201,23 @@ WantedBy=default.target
 
 **Rollback.** `systemctl --user disable --now jarvisos-mission-owner`, then remove the unit file and `daemon-reload`. Missions, journals and Relay sessions stay in `~/jarvis-control/work/continuity/missions/` and `.agent-relay/sessions/`. A later owner resumes queued missions from them. `$RC stop` without systemd has the same effect on a foreground owner.
 
+**Job service.** Compute jobs registered with `relay_jobs.py start` run in a unit of their own, so restarting the owner does not kill them; only a restart of this unit, of WSL or of the PC does. Without the unit, jobs run under the owner as before. A job inherits the unit's environment, not the caller's: pass variables with `env NAME=VALUE command`.
+
+```ini
+[Unit]
+Description=JarvisOS job service (long calculations)
+[Service]
+WorkingDirectory=%h/src/JarvisOS
+ExecStart=%h/.local/bin/jarvis-sandbox --cwd %h/src/JarvisOS -- python3 scripts/relay_jobs.py serve
+Restart=on-failure
+RestartPreventExitStatus=2 3
+RestartSec=30
+[Install]
+WantedBy=default.target
+```
+
+Install it as `~/.config/systemd/user/jarvisos-job-runner.service`, then `systemctl --user daemon-reload && systemctl --user enable --now jarvisos-job-runner`. Do not restart it while `relay_jobs.py list --active` shows a calculation. Rollback: `systemctl --user disable --now jarvisos-job-runner`.
+
 ## Observability (spec 205)
 
 The mission owner runs in the sandbox, which cannot read the Slack webhook. Slack delivery therefore comes from `watch`, which runs on the **host**. It reads the owner's state (missions, `roadmap.json`, `STOP`, the kernel lock table for `serve.lock`, Relay turn `state.json`) and stores delivery and polling cursors under `~/jarvis-control/work/continuity/watch/`. A valid Slack answer is recorded in the ledger while holding the roadmap lock. The watcher takes no owner lock and calls no provider. The same adapter, `scripts/relay_observe.py`, backs the terminal monitor.
