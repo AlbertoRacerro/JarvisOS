@@ -226,7 +226,7 @@ try {
   };
   const view = async (name, locator) => {
     await locator.scrollIntoViewIfNeeded();
-    await shot(name, page);
+    await shot(name, locator);
   };
   const step = async (name, work) => {
     const began = Date.now();
