@@ -144,8 +144,6 @@ def _solid(doc, name):
             continue
         if name is not None and obj.Name != name:
             continue
-        if name is None and obj.getParentGeoFeatureGroup() is None and getattr(obj, "InList", []):
-            continue
         candidates.append(obj)
     if name is None:
         # prefer solids no other object consumes (the visible result of the model tree)
