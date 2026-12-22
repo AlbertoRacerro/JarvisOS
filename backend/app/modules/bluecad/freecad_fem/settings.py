@@ -42,7 +42,8 @@ CONTRACT_PROPERTIES: dict[str, tuple[str, ...]] = {
     "Fem::ConstraintForce": ("Force", "Direction", "Reversed", "References"),
     "Fem::ConstraintPressure": ("Pressure", "Reversed", "References"),
     "Fem::ConstraintSelfWeight": ("GravityAcceleration", "GravityDirection"),
-    "Fem::FemMeshGmsh": ("CharacteristicLengthMax", "CharacteristicLengthMin", "ElementOrder", "Algorithm2D", "Algorithm3D", "Shape"),
+    "Fem::FemMeshGmsh": ("CharacteristicLengthMax", "CharacteristicLengthMin", "ElementOrder", "HighOrderOptimize", "Algorithm2D", "Algorithm3D",
+                          "Shape"),
     "Fem::SolverCcxTools": ("AnalysisType", "MatrixSolverType", "GeometricalNonlinearity"),
 }
 
@@ -69,7 +70,8 @@ DEFERRED_SETTINGS: dict[str, str] = {
     "mesher": "only Gmsh is supported; Netgen has no verified effect on the validation cases yet",
     "mesh_refinement": "per-face refinement and other Gmsh options have no verified effect on the validation cases yet",
     "mesh_recombination": "Gmsh optimisation, recombination and curvature sizing have no verified effect on the validation cases yet",
-    "mesh_optimisation": "Gmsh optimisation, recombination and curvature sizing have no verified effect on the validation cases yet",
+    "mesh_optimisation": ("not selectable yet: high-order optimisation is fixed to 'Optimization' for second-order meshes so curved "
+                          "elements stay valid (shown with each run's mesh), other optimisation passes keep FreeCAD's defaults"),
     "materials": "multiple materials per part and assemblies: one solid, one material",
     "assembly": "multiple materials per part and assemblies: one solid, one material",
 }

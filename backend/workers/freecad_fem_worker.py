@@ -260,6 +260,19 @@ def _set_self_weight(obj, gravity_mm_s2, vector):
         obj.GravityDirection = vector(*(c / magnitude for c in gravity_mm_s2))
 
 
+def _set_mesh(mesh, part, settings):
+    mesh.Shape = part
+    mesh.CharacteristicLengthMax = "{!r} mm".format(float(settings.get("mesh_max_length_mm", 10.0)))
+    mesh.CharacteristicLengthMin = "{!r} mm".format(float(settings.get("mesh_min_length_mm", 0.0)))
+    second_order = int(settings.get("mesh_element_order", 2)) == 2
+    mesh.ElementOrder = "2nd" if second_order else "1st"
+    # Without it curved second-order elements on a thin wall come out inverted and CalculiX refuses the mesh.
+    mesh.HighOrderOptimize = "Optimization" if second_order else "None"
+    mesh.Algorithm2D = settings.get("mesh_algorithm_2d", "Automatic")
+    mesh.Algorithm3D = settings.get("mesh_algorithm_3d", "Automatic")
+    mesh.ElementDimension = "3D"
+
+
 def _solve_and_load(fea):
     try:
         status = fea.ccx_run()
@@ -350,13 +363,7 @@ def _run(job):
         _set_self_weight(obj, [float(c) for c in settings["gravity_m_s2"]], freecad.Vector)
         analysis.addObject(obj)
     mesh = ObjectsFem.makeMeshGmsh(doc, "Mesh")
-    mesh.Shape = part
-    mesh.CharacteristicLengthMax = "{!r} mm".format(float(settings.get("mesh_max_length_mm", 10.0)))
-    mesh.CharacteristicLengthMin = "{!r} mm".format(float(settings.get("mesh_min_length_mm", 0.0)))
-    mesh.ElementOrder = "2nd" if int(settings.get("mesh_element_order", 2)) == 2 else "1st"
-    mesh.Algorithm2D = settings.get("mesh_algorithm_2d", "Automatic")
-    mesh.Algorithm3D = settings.get("mesh_algorithm_3d", "Automatic")
-    mesh.ElementDimension = "3D"
+    _set_mesh(mesh, part, settings)
     analysis.addObject(mesh)
     doc.recompute()
     os.makedirs(WORKDIR, exist_ok=True)
@@ -367,7 +374,8 @@ def _run(job):
     if not fem_mesh.VolumeCount:
         raise WorkerError("FREECAD_FEM_MESH_FAILED", "Gmsh produced no volume elements")
     mesh_info = {"nodes": int(fem_mesh.NodeCount), "volumes": int(fem_mesh.VolumeCount),
-                 "min_quality": _mesh_quality(fem_mesh), "element_order": int(settings.get("mesh_element_order", 2))}
+                 "min_quality": _mesh_quality(fem_mesh), "element_order": int(settings.get("mesh_element_order", 2)),
+                 "high_order_optimize": str(mesh.HighOrderOptimize)}
 
     fea = ccxtools.FemToolsCcx(analysis, solver)
     fea.update_objects()

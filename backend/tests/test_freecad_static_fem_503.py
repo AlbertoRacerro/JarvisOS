@@ -145,10 +145,12 @@ def test_unit_conversions() -> None:
 import hashlib  # noqa: E402
 import importlib.util  # noqa: E402
 import json  # noqa: E402
+import os  # noqa: E402
 import stat  # noqa: E402
 import sys  # noqa: E402
 import zipfile  # noqa: E402
 from pathlib import Path  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -709,3 +711,71 @@ def test_static_run_rejects_repeated_result_blocks(tmp_path: Path, field: str) -
     block = lines[start:lines.index(" -3", start) + 1]
     with pytest.raises(results.ResultParseError, match="repeated"):
         _evaluate(tmp_path, dat=_dat(), frd="\n".join(lines[:-1] + block + lines[-1:]))
+
+
+# ---- defects exposed by the real run on FreeCAD 1.1.4 ------------------------------------------------
+
+def test_env_points_the_bundled_python_at_freecad_libraries(tmp_path: Path) -> None:
+    runtime = tmp_path / "usr" / "bin" / "python"
+    runtime.parent.mkdir(parents=True)
+    runtime.write_text("", encoding="utf-8")
+    assert "PYTHONPATH" not in execution._env(tmp_path / "run", runtime)
+    lib = tmp_path / "usr" / "lib"
+    lib.mkdir()
+    (lib / "FreeCAD.so").write_text("", encoding="utf-8")
+    assert execution._env(tmp_path / "run", runtime)["PYTHONPATH"] == str(lib.resolve())
+
+
+def test_worker_requests_nodal_reactions_for_fixed_sets_only(tmp_path: Path) -> None:
+    deck = tmp_path / "Mesh.inp"
+    deck.write_text("*NODE PRINT, NSET=FIXED, TOTALS=ONLY\nRF\n*NODE PRINT, NSET=OTHER, TOTALS=ONLY\nRF\n", encoding="utf-8")
+    _load_real_worker()._request_nodal_reactions(str(deck), ["FIXED"])
+    assert deck.read_text(encoding="utf-8") == "*NODE PRINT, NSET=FIXED\nRF\n*NODE PRINT, NSET=OTHER, TOTALS=ONLY\nRF\n"
+
+
+def test_worker_self_weight_uses_magnitude_and_unit_direction() -> None:
+    obj = SimpleNamespace()
+    _load_real_worker()._set_self_weight(obj, [0.0, 3000.0, -4000.0], lambda *c: c)
+    assert obj.GravityAcceleration == "5000.0 mm/s^2"
+    assert obj.GravityDirection == pytest.approx((0.0, 0.6, -0.8))
+
+
+def test_worker_mesh_optimises_curved_second_order_elements() -> None:
+    worker, mesh = _load_real_worker(), SimpleNamespace()
+    worker._set_mesh(mesh, "part", {"mesh_element_order": 2, "mesh_max_length_mm": 10.0})
+    assert (mesh.Shape, mesh.ElementOrder, mesh.HighOrderOptimize) == ("part", "2nd", "Optimization")
+    worker._set_mesh(mesh, "part", {"mesh_element_order": 1})
+    assert (mesh.ElementOrder, mesh.HighOrderOptimize) == ("1st", "None")
+
+
+def test_worker_caps_ccx_threads_at_the_chosen_cpus(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NUMBER_OF_CPUS", raising=False)
+    group = SimpleNamespace(SetBool=lambda *a: None, SetString=lambda *a: None, SetInt=lambda *a: None)
+    freecad = SimpleNamespace(ParamGet=lambda path: group)
+    _load_real_worker()._set_prefs(freecad, {"ccx": {"path": "ccx"}, "gmsh": {"path": "gmsh"}}, 1)
+    assert os.environ["NUMBER_OF_CPUS"] == "1"
+
+
+def test_worker_keeps_the_solver_output_in_the_log_when_it_fails(capsys: pytest.CaptureFixture[str]) -> None:
+    worker = _load_real_worker()
+    fea = SimpleNamespace(ccx_run=lambda: 201, ccx_stdout="*ERROR nonpositive jacobian", ccx_stderr="")
+    with pytest.raises(worker.WorkerError):
+        worker._solve_and_load(fea)
+    assert "nonpositive jacobian" in capsys.readouterr().out
+
+
+def test_worker_probe_reads_enumerations_from_the_object_it_made(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = _load_real_worker()
+
+    def make(doc):  # FreeCAD's TypeId of a Python feature differs from the contract's type name
+        return SimpleNamespace(TypeId="Fem::FeaturePython", PropertiesList=["Algorithm2D"],
+                               getEnumerationsOfProperty=lambda prop: ["Automatic"])
+
+    names = ("makeMaterialSolid", "makeConstraintFixed", "makeConstraintForce", "makeConstraintPressure",
+             "makeConstraintSelfWeight", "makeMeshGmsh", "makeSolverCalculiXCcxTools")
+    monkeypatch.setitem(sys.modules, "ObjectsFem", SimpleNamespace(**dict.fromkeys(names, make)))
+    freecad = SimpleNamespace(newDocument=lambda name: SimpleNamespace(Name=name), closeDocument=lambda name: None,
+                              Version=lambda: ["1", "1", "4", ""])
+    monkeypatch.setattr(worker, "_freecad", lambda: freecad)
+    result = worker._probe({"contract_properties": {"Fem::FemMeshGmsh": ["Algorithm2D"]}})
+    assert result["contract_ok"] and result["enumerations"] == {"Fem::FemMeshGmsh.Algorithm2D": ["Automatic"]}

@@ -311,3 +311,11 @@ Each entry must contain:
 - **Disposition:** PARK / non-blocking: the check fails closed with its reason; nothing is misreported.
 - **Expected benefit:** the back-of-envelope screening is checked against real CalculiX runs of ordinary (not neutrally buoyant) tubes.
 - **Likely surface:** a bore-surface port in `backend/app/modules/bluecad/builders.py` and `mesh_adapter.py`; a pressure-only screening stress and axial-restraint matching in `backend/app/modules/bluecad/structural_screening.py`; gravity load in the FEM deck.
+
+### F44 — Editable Gmsh high-order and other mesh defaults for FreeCAD static FEM — PARK
+
+- **Origin:** spec 503 real validation on FreeCAD 1.1.4 (Case B).
+- **Observation:** with FreeCAD's defaults the 10 mm mesh of a 3 mm tube wall has inverted second-order elements and CalculiX refuses it. The worker now fixes `HighOrderOptimize` to `Optimization` for second-order meshes and records it with each run's mesh, but neither user nor AI can change it. `OptimizeStd`, `MeshSizeFromCurvature` and the Gmsh thread count also keep FreeCAD's defaults and are not selectable.
+- **Disposition:** PARK: spec 503 section 5 keeps other Gmsh options out of the editable list; promoting one is a contract change.
+- **Expected benefit:** every native mesh setting visible and editable, as `AGENTS.md` requires for external tools.
+- **Likely surface:** `backend/app/modules/bluecad/freecad_fem/settings.py`, `backend/workers/freecad_fem_worker.py`, the Design FEM section.
