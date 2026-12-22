@@ -1,4 +1,9 @@
-"""Explicit native-kernel CFD face mapping and geometric admission checks."""
+"""Explicit native-kernel CFD face mapping and geometric admission checks.
+
+A candidate is one enclosure plus zero or one internal solid (spec 506). With an internal
+solid the mapping names it and its wall; without one ``solid_id`` and ``solid_wall`` are both
+explicitly null and the fluid is the enclosure interior. The two-solid behaviour is unchanged.
+"""
 
 from __future__ import annotations
 
@@ -7,9 +12,10 @@ import math
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.modules.bluecad.assembly import _frame_placement, assemble_parts
+from app.modules.bluecad.cfd_pipe.snappy_settings import ENCLOSURE_ONLY_ROLES, PATCH_ROLES
 from app.modules.bluecad.spec import SpecValidationError, canonical_json, canonicalize_geometry_spec
 
 
@@ -50,21 +56,37 @@ class RegionMapping(BaseModel):
     version: Literal["bluecad_cfd_region_mapping_v1"] = "bluecad_cfd_region_mapping_v1"
     candidate_digest: str = Field(pattern=r"^[a-z0-9_]+:[0-9a-f]{64}$")
     enclosure_id: str = Field(min_length=1)
-    solid_id: str = Field(min_length=1)
+    # Nullable but required: both set (an internal solid) or both explicitly null (none).
+    solid_id: str | None = Field(min_length=1)
     inlet: NamedPatch
     outlet: NamedPatch
     enclosure_wall: NamedPatch
-    solid_wall: NamedPatch
+    solid_wall: NamedPatch | None
+
+    @model_validator(mode="after")
+    def check_solid_pair(self) -> RegionMapping:
+        if (self.solid_id is None) != (self.solid_wall is None):
+            raise ValueError("solid_id and solid_wall must both be set or both be null")
+        return self
+
+    @property
+    def roles(self) -> tuple[str, ...]:
+        """The mapped patch roles: four with an internal solid, three without."""
+        return ENCLOSURE_ONLY_ROLES if self.solid_id is None else PATCH_ROLES
+
+    @property
+    def part_ids(self) -> list[str]:
+        return [self.enclosure_id] if self.solid_id is None else [self.enclosure_id, self.solid_id]
 
 
 @dataclass(frozen=True)
 class CheckedRegion:
     mapping: RegionMapping
     enclosure: NativeCadSolid
-    solid: NativeCadSolid
+    solid: NativeCadSolid | None  # None: no internal body, the fluid is the enclosure interior
     faces: dict[str, Any]
     tolerance_m: float
-    clearance_m: float
+    clearance_m: float | None  # None without an internal body: no containment check applies
     fluid_volume_m3: float
     kernel_version: str
 
@@ -133,45 +155,35 @@ def _metre_shape(shape: Any, factor: float, bd: Any) -> Any:
     return bd.Pos(*correction) * shape.scale(factor)
 
 
-def check_region(mapping: RegionMapping, enclosure: NativeCadSolid, solid: NativeCadSolid) -> CheckedRegion:
-    """Check explicit patch coverage, strict containment and one connected fluid region."""
+def check_region(mapping: RegionMapping, enclosure: NativeCadSolid, solid: NativeCadSolid | None) -> CheckedRegion:
+    """Check explicit patch coverage, strict containment and one connected fluid region.
+
+    Without an internal solid the enclosure must be one valid closed solid whose faces are all
+    inlet, outlet or enclosure wall; the fluid is its interior and no containment check applies.
+    """
     import build123d as bd
 
+    if solid is None or mapping.solid_id is None:
+        if solid is not None or mapping.solid_id is not None or mapping.enclosure_id != enclosure.part_id:
+            raise RegionMappingError("source_mismatch", [*mapping.part_ids, enclosure.part_id,
+                                                         *([solid.part_id] if solid else [])], "Source parts differ")
+        return _check_enclosure_only(mapping, enclosure, bd)
     if enclosure.part_id == solid.part_id or (mapping.enclosure_id, mapping.solid_id) != (
         enclosure.part_id, solid.part_id
     ):
         raise RegionMappingError("source_mismatch", [mapping.enclosure_id, mapping.solid_id], "Source parts differ")
     for item in (enclosure, solid):
-        metres_per_unit(item.units)
-        if len(item.transform) != 4 or any(len(row) != 4 or not all(math.isfinite(v) for v in row) for row in item.transform):
-            raise RegionMappingError("transform_unverified", [item.part_id], "Missing or invalid source transform")
-        _validate_solid(item)
+        _check_source(item)
     enclosure_faces = face_catalogue(enclosure)
     solid_faces = face_catalogue(solid)
     all_faces = {**enclosure_faces, **solid_faces}
-    patches = (mapping.inlet, mapping.outlet, mapping.enclosure_wall, mapping.solid_wall)
-    names = [patch.name for patch in patches]
-    if len(set(names)) != len(names):
-        raise RegionMappingError("duplicate_patch_name", names, "Patch names must be unique")
-    assigned: dict[str, str] = {}
-    for patch, allowed in zip(patches, (enclosure_faces, enclosure_faces, enclosure_faces, solid_faces), strict=True):
-        for identity in patch.faces:
-            if identity not in allowed:
-                raise RegionMappingError("wrong_or_unknown_face", [identity], f"Face is not on {patch.name}")
-            if identity in assigned:
-                raise RegionMappingError("overlapping_assignment", [identity], f"Face is also on {assigned[identity]}")
-            assigned[identity] = patch.name
-    missing = sorted(all_faces.keys() - assigned.keys())
-    if missing:
-        raise RegionMappingError("missing_assignment", missing, "Every source face needs a patch")
+    assert mapping.solid_wall is not None  # the model pairs it with solid_id
+    _check_assignment((mapping.inlet, mapping.outlet, mapping.enclosure_wall, mapping.solid_wall),
+                      (enclosure_faces, enclosure_faces, enclosure_faces, solid_faces), all_faces)
 
     scale = metres_per_unit(enclosure.units)
     other_scale = metres_per_unit(solid.units)
-    box = enclosure.shape.bounding_box()
-    coords = [float(v) * scale for v in (*box.min, *box.max)]
-    diagonal = math.dist(coords[:3], coords[3:])
-    maximum = max(map(abs, coords))
-    tolerance = max(1e-7, 1e-6 * max(diagonal, maximum))
+    tolerance = _tolerance(enclosure, scale)
     try:
         # Scale independently before Boolean operations; mixed units are explicit.
         outer = _metre_shape(enclosure.shape, scale, bd)
@@ -194,15 +206,68 @@ def check_region(mapping: RegionMapping, enclosure: NativeCadSolid, solid: Nativ
                          float(fluid.volume), getattr(bd, "__version__", "unknown"))
 
 
+def _check_source(item: NativeCadSolid) -> None:
+    metres_per_unit(item.units)
+    if len(item.transform) != 4 or any(len(row) != 4 or not all(math.isfinite(v) for v in row) for row in item.transform):
+        raise RegionMappingError("transform_unverified", [item.part_id], "Missing or invalid source transform")
+    _validate_solid(item)
+
+
+def _check_assignment(patches: tuple[NamedPatch, ...], allowed_faces: tuple[dict[str, Any], ...],
+                      all_faces: dict[str, Any]) -> None:
+    names = [patch.name for patch in patches]
+    if len(set(names)) != len(names):
+        raise RegionMappingError("duplicate_patch_name", names, "Patch names must be unique")
+    assigned: dict[str, str] = {}
+    for patch, allowed in zip(patches, allowed_faces, strict=True):
+        for identity in patch.faces:
+            if identity not in allowed:
+                raise RegionMappingError("wrong_or_unknown_face", [identity], f"Face is not on {patch.name}")
+            if identity in assigned:
+                raise RegionMappingError("overlapping_assignment", [identity], f"Face is also on {assigned[identity]}")
+            assigned[identity] = patch.name
+    missing = sorted(all_faces.keys() - assigned.keys())
+    if missing:
+        raise RegionMappingError("missing_assignment", missing, "Every source face needs a patch")
+
+
+def _tolerance(enclosure: NativeCadSolid, scale: float) -> float:
+    box = enclosure.shape.bounding_box()
+    coords = [float(v) * scale for v in (*box.min, *box.max)]
+    diagonal = math.dist(coords[:3], coords[3:])
+    maximum = max(map(abs, coords))
+    return max(1e-7, 1e-6 * max(diagonal, maximum))
+
+
+def _check_enclosure_only(mapping: RegionMapping, enclosure: NativeCadSolid, bd: Any) -> CheckedRegion:
+    """One enclosure, no internal body: the fluid is the enclosure interior, one solid with one shell."""
+    _check_source(enclosure)
+    faces = face_catalogue(enclosure)
+    _check_assignment((mapping.inlet, mapping.outlet, mapping.enclosure_wall), (faces, faces, faces), faces)
+    scale = metres_per_unit(enclosure.units)
+    tolerance = _tolerance(enclosure, scale)
+    try:
+        fluid = _metre_shape(enclosure.shape, scale, bd)
+        connected = (len(fluid.solids()) == 1 and len(fluid.shells()) == 1
+                     and bool(fluid.is_valid) and math.isfinite(float(fluid.volume))
+                     and float(fluid.volume) > 0)
+    except Exception as exc:
+        raise RegionMappingError("kernel_unverified", [enclosure.part_id], "Fluid check unavailable") from exc
+    if not connected:
+        raise RegionMappingError("disconnected_fluid", [enclosure.part_id], "Fluid is not one connected region")
+    return CheckedRegion(mapping, enclosure, None, faces, tolerance, None,
+                         float(fluid.volume), getattr(bd, "__version__", "unknown"))
+
+
 def native_candidate_solids(geometry_spec: dict[str, Any]) -> tuple[str, dict[str, NativeCadSolid]]:
-    """Rebuild exactly two native Design CAD parts from their stored GeometrySpec."""
+    """Rebuild the one or two native Design CAD parts of a candidate from their stored GeometrySpec."""
     try:
         canonical = canonicalize_geometry_spec(geometry_spec)
     except SpecValidationError as exc:
         raise RegionMappingError("source_unverified", [], "Native candidate GeometrySpec is invalid") from exc
-    if len(canonical["parts"]) != 2 or canonical.get("connections"):
+    if len(canonical["parts"]) not in (1, 2) or canonical.get("connections"):
         raise RegionMappingError("source_unsupported", [part["part_id"] for part in canonical["parts"]],
-                                 "Candidate must contain exactly two unconnected native solids")
+                                 "Candidate must contain one enclosure and at most one unconnected internal solid")
     try:
         built = assemble_parts(canonical)
     except Exception as exc:
@@ -230,14 +295,19 @@ def native_candidate_solids(geometry_spec: dict[str, Any]) -> tuple[str, dict[st
     return canonical["spec_id"], sources
 
 
-def mapped_native_sources(mapping: RegionMapping, geometry_spec: dict[str, Any]) -> tuple[NativeCadSolid, NativeCadSolid]:
-    """Return the mapped enclosure and solid, refusing a candidate changed since mapping."""
+def mapped_native_sources(mapping: RegionMapping,
+                          geometry_spec: dict[str, Any]) -> tuple[NativeCadSolid, NativeCadSolid | None]:
+    """Return the mapped enclosure and solid (None without one), refusing a candidate changed since mapping."""
     digest, sources = native_candidate_solids(geometry_spec)
     if digest != mapping.candidate_digest:
-        raise RegionMappingError("source_mismatch", [mapping.enclosure_id, mapping.solid_id],
+        raise RegionMappingError("source_mismatch", mapping.part_ids,
                                  "Candidate GeometrySpec changed since mapping")
+    if mapping.solid_id is None and len(sources) > 1:
+        # Every part of the candidate must be mapped; a second part is never dropped silently.
+        raise RegionMappingError("internal_body_unmapped", sorted(set(sources) - {mapping.enclosure_id}),
+                                 "The candidate has an internal solid; map it or remove it from the geometry")
     try:
-        return sources[mapping.enclosure_id], sources[mapping.solid_id]
+        return sources[mapping.enclosure_id], (None if mapping.solid_id is None else sources[mapping.solid_id])
     except KeyError as exc:
         raise RegionMappingError("source_mismatch", [str(exc.args[0])], "Mapped native part is missing") from exc
 
