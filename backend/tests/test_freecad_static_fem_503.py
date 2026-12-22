@@ -220,7 +220,7 @@ if DAT:
 open("analysis.FCStd", "wb").write(b"PK fake analysis")
 print("fake solver log line")
 done({{"operation": op, "ok": True, "object": "Beam", "frd": "solver/job.frd", "dat": "solver/job.dat" if DAT else None,
-      "analysis_file": "analysis.FCStd", "volume_mm3": 20000.0, "freecad_version": "1.0.0.0",
+      "fixed_set_names": ["FIXED"], "analysis_file": "analysis.FCStd", "volume_mm3": 20000.0, "freecad_version": "1.0.0.0",
       "mesh": {{"nodes": 4, "volumes": 1, "min_quality": {quality!r}, "element_order": 2}}}})
 '''
 
@@ -569,7 +569,8 @@ def test_only_one_run_at_a_time(env) -> None:
 
 # ---- results gating --------------------------------------------------------------------------------
 
-def _evaluate(tmp_path: Path, *, dat: str | None, quality: float | None = 0.4, values: dict | None = None, frd: str | None = None):
+def _evaluate(tmp_path: Path, *, dat: str | None, quality: float | None = 0.4, values: dict | None = None,
+              frd: str | None = None, fixed_count: int = 1):
     (tmp_path / "r.frd").write_text(_frd() if frd is None else frd, encoding="utf-8")
     dat_path = None
     if dat is not None:
@@ -577,7 +578,8 @@ def _evaluate(tmp_path: Path, *, dat: str | None, quality: float | None = 0.4, v
         dat_path.write_text(dat, encoding="utf-8")
     setup = values or _setup(**_full_values())["values"]
     return results.evaluate(frd_path=tmp_path / "r.frd", dat_path=dat_path, setup_values=setup, mesh={"min_quality": quality},
-                            density_tonne_mm3=7.85e-9, volume_mm3=20000.0, yield_mpa=None, fixed_count=1)
+                            density_tonne_mm3=7.85e-9, volume_mm3=20000.0, yield_mpa=None, fixed_count=fixed_count,
+                            fixed_set_names=["FIXED", "FIXED001"][:fixed_count])
 
 
 def test_pass_needs_equilibrium_and_mesh_quality_evaluated(tmp_path: Path) -> None:
@@ -618,9 +620,49 @@ def test_malformed_frd_is_a_parse_error(tmp_path: Path, bad: str) -> None:
         _evaluate(tmp_path, dat=_dat(), frd=bad)
 
 
+def test_truncated_frd_is_a_parse_error(tmp_path: Path) -> None:
+    truncated = "\n".join(_frd().splitlines()[:-5]) + "\n"
+    with pytest.raises(results.ResultParseError):
+        _evaluate(tmp_path, dat=_dat(), frd=truncated)
+
+
+def test_incomplete_reaction_sets_do_not_pass_equilibrium(tmp_path: Path) -> None:
+    out = _evaluate(tmp_path, dat=_dat(), fixed_count=2)
+    assert out["equilibrium"]["status"] == "not_evaluated"
+    assert out["verdict"] != "pass"
+
+
 def test_reaction_moment_and_per_constraint_sets(tmp_path: Path) -> None:
     out = _evaluate(tmp_path, dat=_dat())
     reactions = out["reactions"]
     assert reactions["per_constraint"][0]["set"] == "FIXED" and reactions["per_constraint"][0]["constraint_index"] == 0
     # nodes 1 and 2 at x=0: moment of fz = 50 at y=0 and y=10 about the origin is Mx = +500
     assert reactions["total_moment_n_mm"] == pytest.approx([500.0, 0.0, 0.0])
+
+
+def test_short_tensor_failure_is_persisted(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    tmp_path, digest = env
+    lines = _frd().splitlines()
+    lines[-3] = lines[-3][:-12]
+    _install_fake(tmp_path, monkeypatch, frd="\n".join(lines))
+    with _client() as client:
+        _ready_setup(client, digest)
+        record = client.post(f"{BASE}/runs", json={"file_sha256": digest}).json()
+        saved = client.get(f"{BASE}/runs/{record['run_id']}").json()
+    assert saved["status"] == "failed"
+    assert saved["errors"][0]["code"] == "FREECAD_FEM_RESULT_UNREADABLE"
+
+
+def test_reactions_ignore_aggregate_and_reject_overlap(tmp_path: Path) -> None:
+    aggregate = _dat().replace("FIXED", "ALL")
+    assert _evaluate(tmp_path, dat=aggregate)["verdict"] == "incomplete"
+    assert _evaluate(tmp_path, dat=aggregate + _dat())["verdict"] == "pass"
+    shared = _dat(50) + _dat(50).replace("FIXED", "FIXED001")
+    assert _evaluate(tmp_path, dat=shared, fixed_count=2)["verdict"] == "incomplete"
+
+
+def test_disjoint_supports_are_reported_in_setup_order(tmp_path: Path) -> None:
+    second = _dat(40).replace("FIXED", "FIXED001").replace("         1 ", "         3 ").replace("         2 ", "         4 ")
+    out = _evaluate(tmp_path, dat=second + _dat(60), fixed_count=2)
+    assert out["verdict"] == "pass"
+    assert [r["force_n"][2] for r in out["reactions"]["per_constraint"]] == [60, 40]

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from app.modules.bluecad.fem_adapter_base import _parse_frd_primary_record, _parse_native_frd, _von_mises
-from app.modules.bluecad.fem_reactions import _parse_reactions, _reaction_float
+from app.modules.bluecad.fem_reactions import _reaction_float
 
 EQUILIBRIUM_WARN_RELATIVE = 1.0e-3  # 0.1 %
 MIN_QUALITY_WARN = 0.05
@@ -39,12 +39,17 @@ def parse_frd_nodes(text: str) -> dict[int, list[float]]:
     index = 0
     while index < len(lines):
         if lines[index].strip().startswith("2C"):
+            expected = int(lines[index].split()[1])
             index += 1
             while index < len(lines) and lines[index].strip() != "-3":
                 if lines[index].strip().startswith("-1"):
                     node_id, values = _parse_frd_primary_record(lines[index])
+                    if node_id in nodes:
+                        raise ValueError("duplicate FRD node")
                     nodes[node_id] = values[:3]
                 index += 1
+            if len(nodes) != expected or index == len(lines):
+                raise ValueError("incomplete FRD node block")
         index += 1
     return nodes
 
@@ -57,14 +62,18 @@ def parse_reaction_sets(dat_path: Path) -> dict[str, list[dict[str, Any]]]:
         header = _SET_HEADER.match(raw)
         if header:
             current = header.group(1).upper()
-            sets.setdefault(current, [])
+            if current in sets:
+                return {}
+            sets[current] = []
             continue
         parts = raw.split()
         if current is not None and len(parts) >= 4:
             try:
                 sets[current].append({"node_id": int(parts[0]), "force": [_reaction_float(v) for v in parts[1:4]]})
             except ValueError:
-                current = None
+                return {}
+        elif current and parts and parts[0].isdigit():
+            return {}
         elif not parts:
             continue
         else:
@@ -105,6 +114,7 @@ def evaluate(
     volume_mm3: float | None,
     yield_mpa: float | None,
     fixed_count: int,
+    fixed_set_names: list[str] | None,
 ) -> dict[str, Any]:
     if not frd_path.is_file():
         raise ResultParseError("missing frd output")
@@ -112,16 +122,26 @@ def evaluate(
     try:
         displacement, stress = _parse_native_frd(text)
         nodes = parse_frd_nodes(text)
-    except ValueError as exc:
+    except (ValueError, IndexError) as exc:
         raise ResultParseError(f"unreadable frd output: {exc}") from exc
-    if not displacement or not stress:
-        raise ResultParseError("frd missing displacement or stress records")
-    max_u_node, max_u = max(((n, _norm(v[:3])) for n, v in displacement.items()), key=lambda item: item[1])
-    max_vm_node, max_vm = max(((n, _von_mises(v)) for n, v in stress.items()), key=lambda item: item[1])
+    if not re.search(r"(?m)^\s*-3\s+9999\s*\Z", text) or not nodes:
+        raise ResultParseError("missing FRD terminator or nodes")
+    if mesh.get("nodes", len(nodes)) != len(nodes):
+        raise ResultParseError("FRD node count differs from mesh")
+    for field, width in ((nodes, 3), (displacement, 3), (stress, 6)):
+        if field.keys() != nodes.keys() or any(
+            len(row) != width or not all(map(math.isfinite, row)) for row in field.values()
+        ):
+            raise ResultParseError("incomplete or non-finite FRD field")
+    try:
+        max_u_node, max_u = max(((n, _norm(v)) for n, v in displacement.items()), key=lambda item: item[1])
+        max_vm_node, max_vm = max(((n, _von_mises(v)) for n, v in stress.items()), key=lambda item: item[1])
+    except (ValueError, OverflowError) as exc:
+        raise ResultParseError("invalid FRD result values") from exc
     if not (math.isfinite(max_u) and math.isfinite(max_vm)):
         raise ResultParseError("non-finite result values")
 
-    reactions = _reactions(dat_path, nodes, fixed_count)
+    reactions = _reactions(dat_path, nodes, fixed_count, fixed_set_names)
     applied = applied_load(setup_values, density_tonne_mm3, volume_mm3)
     equilibrium: dict[str, Any] = {"status": "not_evaluated", "reason": applied.get("reason") or "reazioni non disponibili",
                                    "residual_relative": None, "applied_force_n": applied.get("force_n"),
@@ -165,15 +185,20 @@ def evaluate(
     }
 
 
-def _reactions(dat_path: Path | None, nodes: dict[int, list[float]], fixed_count: int) -> dict[str, Any]:
+def _reactions(dat_path: Path | None, nodes: dict[int, list[float]], fixed_count: int,
+               names: list[str] | None) -> dict[str, Any]:
     empty: dict[str, Any] = {"per_constraint": [], "total_force_n": None, "total_moment_n_mm": None}
     if dat_path is None or not dat_path.is_file():
         return empty
     by_set = parse_reaction_sets(dat_path)
-    if not by_set:
-        flat = _parse_reactions(dat_path)
-        by_set = {"ALL": flat} if flat else {}
-    if not by_set:
+    # Only the worker knows the actual FreeCAD object names and their setup order.
+    if (not isinstance(names, list) or not names or len(names) != fixed_count
+            or not all(isinstance(name, str) and by_set.get(name) for name in names)
+            or len(set(names)) != fixed_count):
+        return empty
+    everything = [record for name in names for record in by_set[name]]
+    ids = {record["node_id"] for record in everything}
+    if len(ids) != len(everything) or not ids.issubset(nodes):
         return empty
 
     def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
@@ -187,10 +212,7 @@ def _reactions(dat_path: Path | None, nodes: dict[int, list[float]], fixed_count
             moment = [m + c for m, c in zip(moment, _cross(point, record["force"]), strict=True)]
         return {"force_n": force, "moment_n_mm": moment}
 
-    names = sorted(by_set)
-    fixed_names = [name for name in names if name.startswith("FIXED")]
-    per = [{"set": name, "constraint_index": fixed_names.index(name) if len(fixed_names) == fixed_count and name in fixed_names else None,
-            **summarise(by_set[name])} for name in names]
-    everything = [record for name in names for record in by_set[name]]
+    per = [{"set": name, "constraint_index": index, **summarise(by_set[name])}
+           for index, name in enumerate(names)]
     total = summarise(everything)
     return {"per_constraint": per, "total_force_n": total["force_n"], "total_moment_n_mm": total["moment_n_mm"]}

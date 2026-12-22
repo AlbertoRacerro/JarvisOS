@@ -330,7 +330,8 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
             record["results"] = results.evaluate(
                 frd_path=frd, dat_path=dat, setup_values=values, mesh=dict(result.get("mesh") or {}),
                 density_tonne_mm3=material["density_tonne_mm3"], volume_mm3=result.get("volume_mm3"),
-                yield_mpa=material["yield_strength_mpa"], fixed_count=len(values["fixed"]))
+                yield_mpa=material["yield_strength_mpa"], fixed_count=len(values["fixed"]),
+                fixed_set_names=result.get("fixed_set_names"))
         except results.ResultParseError as exc:
             raise FemExecutionError("FREECAD_FEM_RESULT_UNREADABLE", f"Risultati non leggibili: {exc}", 422) from exc
         record["verdict"] = record["results"]["verdict"]
