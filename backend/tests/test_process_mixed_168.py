@@ -944,3 +944,182 @@ def test_real_dwsim_culture_through_a_native_recycle_loop_converges() -> None:
     assert run["streams"]["Purge"]["mass_flow_kg_s"] == pytest.approx(0.01, rel=2e-5)
     assert run["culture"]["Purge"]["values"]["biomass"]["mass_specific"] == pytest.approx(
         run["culture"]["F"]["values"]["biomass"]["mass_specific"], rel=1e-6)
+
+
+# ---- Single-owner dispatch guard and legacy byte-identity (spec 168, "Unchanged paths") ----------
+
+def _heater_document(culture: bool = False) -> dict:
+    feed = _plain_feed("feed", "Feed", "h", mass_flow={"si": 1.0}, temperature={"si": 298.15})
+    if culture:
+        feed["spec"]["culture"] = _stream("x", "x", target="h")["spec"]["culture"]
+    objects = {
+        "feed": feed,
+        "h": {**_unit("h", "Heater", "Heater"), "mode": "outlet_temperature",
+              "params": {"outlet_temperature": {"si": 330.0}, "pressure_drop": {"si": 0.0}}},
+        "out": _stream("out", "Out", "h", None),
+    }
+    for index, item in enumerate(objects.values()):
+        item["x"], item["y"] = 100 * index, 50  # the compiler places objects on the DWSIM canvas
+    return _document(objects)
+
+
+def _native_culture_loop_document() -> dict:
+    """DWSIM-only culture loop: Mixer -> Heater -> Splitter -> Recycle -> Mixer, no Jarvis unit."""
+    feed = _stream("feed", "Feed", target="m")
+    return _document({
+        "feed": feed,
+        "m": _unit("m", "Mixer", "Mixer"),
+        "m_h": _stream("m_h", "MH", "m", "h"),
+        "h": _unit("h", "Heater", "Heater"),
+        "h_s": _stream("h_s", "HS", "h", "s"),
+        "s": _unit("s", "Splitter", "Splitter"),
+        "s_r": _stream("s_r", "SR", "s", "r", source_port=1),
+        "r": _unit("r", "Recycle", "Recycle"),
+        "r_m": _stream("r_m", "Tear", "r", "m", target_port=1),
+        "product": _stream("product", "Product", "s", None, source_port=0),
+    })
+
+
+def test_partition_gives_every_unit_exactly_one_engine_owner() -> None:
+    for document in (_tear_document(), _bypass_document(), _native_culture_loop_document()):
+        units = {uid: item for uid, item in document["objects"].items() if item["kind"] == "unit"}
+        part = mixed.partition(document)
+        in_segments = [uid for segment in part["segments"] for uid in segment]
+        assert len(in_segments) == len(set(in_segments))  # no unit sits in two DWSIM segments
+        claims = [set(in_segments), set(part["jarvis_units"]), set(part["consumed"])]
+        assert sum(len(claim) for claim in claims) == len(set().union(*claims))  # the three claims are disjoint
+        assert set().union(*claims) == set(units)  # and together cover every unit
+        owners = {uid: mixed.spec_for(unit).owner for uid, unit in units.items()}
+        assert set(part["jarvis_units"]) == {uid for uid, owner in owners.items() if owner == "jarvis_bio"}
+        assert all(owners[uid] == "dwsim" for uid in in_segments)  # a segment never holds a Jarvis unit
+        assert all(units[uid]["type"] == "Recycle" for uid in part["consumed"])  # only tears leave both engines
+
+
+def test_cross_engine_loop_is_claimed_by_jarvis_and_never_built_inside_a_dwsim_segment() -> None:
+    part = mixed.partition(_tear_document())
+    assert part["jarvis_units"] == ["j"]
+    assert part["consumed"] == ["r"]  # the Recycle on the shared cycle is cut, neither engine builds it natively
+    assert "r" not in {uid for segment in part["segments"] for uid in segment}
+    assert part["levels"]["m"] < part["levels"]["s"]  # DWSIM units either side of the Jarvis unit are separate levels
+
+
+def test_native_recycle_on_a_jarvis_loop_is_a_typed_refusal_not_a_double_owner() -> None:
+    document = _tear_document()
+    document["objects"].update({
+        "side": _unit("side", "SideMixer", "Mixer"),
+        "side_in": _stream("side_in", "SideIn", "s", "side"),
+        "side_recycle": _unit("side_recycle", "SideRecycle", "Recycle"),
+        "side_back": _stream("side_back", "SideBack", "side_recycle", "side"),
+        "side_out": _stream("side_out", "SideOut", "side", "side_recycle", source_port=1),
+    })
+    with pytest.raises(ValueError, match="NATIVE_RECYCLE_IN_JARVIS_LOOP"):
+        mixed.partition(document)
+
+
+def test_energy_stream_between_jarvis_levels_is_a_typed_refusal() -> None:
+    document = _tear_document()
+    document["objects"].update({
+        "q": {**_stream("q", "Q", "m", "s"), "type": "EnergyStream", "spec": {}},
+    })
+    with pytest.raises(ValueError, match="ENERGY_STREAM_CROSSES_JARVIS_LEVEL"):
+        mixed.partition(document)
+
+
+def test_dispatch_selection_follows_jarvis_units_and_culture_loops_only() -> None:
+    assert mixed.has_jarvis_unit(_tear_document()) and mixed.needs_mixed_solve(_tear_document())
+    assert not mixed.has_jarvis_unit(_heater_document())
+    assert not mixed.needs_mixed_solve(_heater_document())
+    assert not mixed.needs_mixed_solve(_heater_document(culture=True))  # culture alone keeps the legacy path
+    plain_loop = _native_culture_loop_document()
+    plain_loop["objects"]["feed"]["spec"].pop("culture")
+    assert not mixed.needs_mixed_solve(plain_loop)  # a native loop with no culture is legacy DWSIM
+    culture_loop = _native_culture_loop_document()
+    assert not mixed.has_jarvis_unit(culture_loop) and mixed.needs_mixed_solve(culture_loop)
+    assert mixed.partition(culture_loop)["consumed"] == []  # DWSIM keeps its native Recycle
+
+
+class _Session:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+def _perform(document: dict, monkeypatch: pytest.MonkeyPatch, tmp_path, *, legacy, mixed_run, action: str = "run"):
+    import contextlib
+
+    calls: dict[str, list] = {"legacy": [], "mixed": []}
+
+    def fake_materialize(doc, **kwargs):
+        calls["legacy"].append(kwargs)
+        return legacy(doc, **kwargs)
+
+    def fake_mixed(doc, **kwargs):
+        calls["mixed"].append(kwargs)
+        return mixed_run(doc, **kwargs)
+
+    recorded: list[dict] = []
+    monkeypatch.setattr(draft_compiler, "materialize", fake_materialize)
+    monkeypatch.setattr(mixed_runtime, "run", fake_mixed)
+    monkeypatch.setattr(draft, "record_run", lambda _directory, run: recorded.append(run))
+    monkeypatch.setattr(draft, "projection", lambda *_args: {})
+    monkeypatch.setattr(draft, "_lock", lambda _directory: contextlib.nullcontext())
+    run = {"run_id": "run-1", "action": action, "draft_id": "d" * 12, "draft_revision": 3,
+           "dwsim_version": "10.2.9", "mcp_sha256": "a" * 64}
+    prepared = draft.PreparedRun("ws", "d" * 12, tmp_path, {"document": document}, _Session(), run)
+    return draft.perform(prepared)["run"], calls, recorded
+
+
+def _legacy_outcome(document: dict, **kwargs) -> dict:
+    exp = draft_compiler.expected(document)
+    return {"expected_fingerprint": draft_compiler.fingerprint(exp, dwsim_version=kwargs["dwsim_version"],
+                                                               mcp_sha256=kwargs["mcp_sha256"]),
+            "process_fingerprint": draft_compiler.fingerprint(draft_compiler.process_view(exp),
+                                                              dwsim_version=kwargs["dwsim_version"],
+                                                              mcp_sha256=kwargs["mcp_sha256"]),
+            "status": "completed", "streams": {}, "units": {}}
+
+
+def _never(_doc, **_kwargs):
+    raise AssertionError("the other engine path must not run")
+
+
+@pytest.mark.parametrize("culture", [False, True])
+def test_non_mixed_flowsheet_takes_the_legacy_compiler_with_byte_identical_fingerprint_and_outcome(
+        culture: bool, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    document = _heater_document(culture=culture)
+    run, calls, recorded = _perform(document, monkeypatch, tmp_path, legacy=_legacy_outcome, mixed_run=_never)
+    assert len(calls["legacy"]) == 1 and calls["mixed"] == []
+    kwargs = calls["legacy"][0]
+    assert kwargs["action"] == "run" and kwargs["label"] == "jarvis-draft-dddddddd-3"
+    assert kwargs["keep_case"] == draft.runs_dir(tmp_path) / "run-1" / "solved.dwxmz"
+    legacy = _legacy_outcome(document, **kwargs)
+    for key, value in legacy.items():  # the dispatch adds nothing to and changes nothing in the legacy outcome
+        assert run[key] == value
+    assert run["result_fingerprint"] == draft_compiler.result_fingerprint(
+        document, dwsim_version="10.2.9", mcp_sha256="a" * 64)
+    assert "partition" not in run and "convergence" not in run  # no mixed-solve artefacts on a single-owner run
+    expected_run = {**{k: v for k, v in run.items() if k not in ("outcome", "finished_at")}}
+    assert run["outcome"] == draft.run_outcome({**expected_run, "finished_at": run["finished_at"]}, document)
+    assert recorded == [run]
+
+
+def test_non_mixed_validate_takes_the_legacy_path_and_records_no_result_fingerprint(
+        monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    run, calls, _ = _perform(_heater_document(), monkeypatch, tmp_path, action="validate",
+                             legacy=lambda doc, **kw: {**_legacy_outcome(doc, **kw), "status": "validated"},
+                             mixed_run=_never)
+    assert len(calls["legacy"]) == 1 and calls["mixed"] == []
+    assert calls["legacy"][0]["keep_case"] is None
+    assert "result_fingerprint" not in run
+
+
+def test_flowsheet_with_a_jarvis_unit_takes_the_mixed_path_only(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    run, calls, _ = _perform(_tear_document(), monkeypatch, tmp_path, legacy=_never,
+                             mixed_run=lambda _doc, **_kw: {"status": "completed", "streams": {},
+                                                            "process_fingerprint": "sha256:mixed"})
+    assert calls["legacy"] == [] and len(calls["mixed"]) == 1
+    assert calls["mixed"][0]["run_dir"] == draft.runs_dir(tmp_path) / "run-1"
+    assert run["process_fingerprint"] == "sha256:mixed"
+    assert "result_fingerprint" not in run  # the mixed path owns its fingerprint; the legacy one is not added
