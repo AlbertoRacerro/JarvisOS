@@ -499,3 +499,194 @@ def test_config_and_client_reject_unsafe_transport(tmp_path: Path):
     assert not any(isinstance(handler, rc.urllib.request.ProxyHandler) and handler.proxies
                    for handler in rc._SLACK_OPENER.handlers)
     assert any(isinstance(handler, rc._RejectRedirects) for handler in rc._SLACK_OPENER.handlers)
+
+
+# ---------------------------------------------------------------------------
+# The conversation (maintainer, 2026-12-22): every message gets a reply and nothing written is lost
+
+def _message(ts: str, text: str, thread: str | None = None) -> dict:
+    return {"user": "U123", "ts": ts, "text": text, **({"thread_ts": thread} if thread else {})}
+
+
+def _poll(space, fake, obs, talk, minutes: int = 0) -> None:
+    root, repo = space
+    rc.poll_slack_questions(obs, CONFIG, root, repo, ro, NOW + timedelta(minutes=minutes), api=fake.api, post=fake.post,
+                            talk=talk)
+
+
+def _directives(repo: Path) -> list[str]:
+    return [Path(e["directive"]["path"]).read_text() for e in ro._ledger(repo) if e.get("kind") == "directive"]
+
+
+def test_a_free_message_gets_a_reply_and_reaches_the_coordinator_word_for_word(space) -> None:
+    _root, repo = space
+    fake, obs, words = FakeSlack(), {}, "Vorrei il tubo vuoto. " * 120  # dictated messages are long
+    ts = f"{NOW.timestamp() + 5:.6f}"
+    fake.messages.append(_message(ts, words))
+    seen: list = []
+
+    def talk(*, history, questions):
+        seen.append(history)
+        return {"reply": "Intendi senza corpo interno?", "answers": [], "hand_over": True, "understood": "tubo vuoto"}
+    _poll(space, fake, obs, talk)
+    assert seen == [[("Maintainer", words.strip())]]
+    assert fake.posts[-1]["text"] == "Intendi senza corpo interno?" and fake.posts[-1]["thread_ts"] == ts
+    [text] = _directives(repo)
+    assert words.strip() in text and "not the maintainer's words): tubo vuoto" in text
+    assert rc.human_input_after(ro._ledger(repo), "2026-01-01T00:00:00Z")  # wakes a paused coordinator
+    _poll(space, fake, obs, talk, 1)
+    assert len(seen) == 1  # answered once
+
+
+def test_the_thread_goes_on_with_its_history(space) -> None:
+    _root, repo = space
+    fake, obs = FakeSlack(), {}
+    ts, later = f"{NOW.timestamp() + 5:.6f}", f"{NOW.timestamp() + 90:.6f}"
+    fake.messages.append(_message(ts, "Come va?"))
+    seen: list = []
+
+    def talk(*, history, questions):
+        seen.append(history)
+        return {"reply": "Bene.", "answers": [], "hand_over": False, "understood": ""}
+    _poll(space, fake, obs, talk)
+    fake.messages += [{"user": "UBOT", "bot_id": "B", "ts": f"{NOW.timestamp() + 30:.6f}", "text": "Bene.", "thread_ts": ts},
+                      _message(later, "E la simulazione?", ts)]
+    _poll(space, fake, obs, talk, 2)
+    assert seen[-1] == [("JarvisOS", "Bene."), ("Maintainer", "E la simulazione?")] and _directives(repo) == []
+
+
+@pytest.mark.parametrize("outcome, still_open", [
+    ({"reply": "Chiaro.", "answers": "asked", "hand_over": False, "understood": ""}, False),
+    ({"reply": "Ti spiego meglio.", "answers": [], "hand_over": False, "understood": ""}, True),
+    (None, False),  # the model call failed: the words are recorded as the answer, as before
+])
+def test_a_question_closes_only_when_the_message_answers_it(space, outcome, still_open) -> None:
+    root, repo = space
+    q = question(repo, "Che cosa intendi per percorso completo?")  # open question: no options needed
+    rc.devctx.validate_question(q["text"])
+    fake, obs = FakeSlack(), {}
+    deliver(repo, fake, obs)
+    root_ts = obs["sent_questions"][q["id"]]
+    fake.messages.append(_message(f"{float(root_ts) + 5:.6f}", "Dalla chimica al costo.", root_ts))
+    if outcome:
+        outcome = {**outcome, "answers": [q["id"]] if outcome["answers"] else []}
+    _poll(space, fake, obs, lambda **_: outcome)
+    assert bool(ro.parse_open_questions(ro._ledger(repo))) is still_open and len(fake.posts) == 2
+
+
+def test_a_failed_model_call_still_records_a_free_message(space) -> None:
+    _root, repo = space
+    fake, obs = FakeSlack(), {}
+    fake.messages.append(_message(f"{NOW.timestamp() + 5:.6f}", "Prima il prototipo."))
+    _poll(space, fake, obs, lambda **_: None)
+    assert "Prima il prototipo." in _directives(repo)[0] and "parola per parola" in fake.posts[-1]["text"]
+
+
+def test_the_model_answer_is_parsed_and_unknown_questions_are_dropped(tmp_path: Path) -> None:
+    talk = rc.load_sibling("slack_talk", "slack_talk.py")
+
+    class Done:
+        returncode = 0
+        stdout = json.dumps({"result": 'Ecco:\n{"reply": " ciao ", "answers": ["L1", "X"], "hand_over": false}'})
+    out = talk.converse(tmp_path, tmp_path, history=[("Maintainer", "ciao")], questions=[{"id": "L1", "prompt": "?"}], state="",
+                        ask=lambda prompt, repo: talk.ask(prompt, repo, run=lambda *a, **k: Done))
+    assert out == {"reply": "ciao", "answers": ["L1"], "hand_over": False, "understood": ""}
+    Done.returncode = 1
+    assert talk.ask("p", tmp_path, run=lambda *a, **k: Done) is None
+
+
+def test_the_digest_sees_squash_merges_and_is_rewritten_safely(tmp_path: Path) -> None:
+    log = "\x1e".join(f"{'a' * 40}\x1f{s}\x1f" for s in ("feat(506): empty tube (#660)", "docs(507): bubbles (#656)",
+                                                         "fix(jobs): lost job (#657)", "direct push")) + "\x1e"
+    found = ro.merges_since(tmp_path, "2026-12-22T00:00:00Z", run=lambda *a, **k: (0, log))
+    assert [(m.pr, m.branch) for m in found] == [("657", "impl/squash"), ("656", "spec/507-squash"), ("660", "impl/506-squash")]
+    fixed = "*JarvisOS — aggiornamento*\n*Fatto:*\n  • una correzione\n*Serve il tuo intervento:* no."
+    good = ro.readable_update(lambda _f: "Ora puoi simulare un tubo vuoto.", fixed, None, None)
+    assert good == "*JarvisOS — aggiornamento*\nOra puoi simulare un tubo vuoto.\n*Serve il tuo intervento:* no."
+    assert ro.readable_update(lambda _f: "Fusa la PR #660.", fixed, None, None) is None
+    assert ro.readable_update(lambda _f: None, fixed, None, None) is None
+
+
+FAKE_KEY = "xoxb-" + "1234567890-" * 3 + "abcdefghijkl"
+
+
+def test_a_secret_in_a_thread_does_not_block_the_messages_after_it(space) -> None:
+    _root, repo = space
+    fake, obs = FakeSlack(), {}
+    ts = f"{NOW.timestamp() + 5:.6f}"
+    fake.messages.append(_message(ts, f"la chiave e' {FAKE_KEY}"))
+    seen: list = []
+
+    def talk(*, history, questions):
+        seen.append(history)
+        return {"reply": "Ok.", "answers": [], "hand_over": True, "understood": f"key {FAKE_KEY}"}
+    _poll(space, fake, obs, talk)
+    assert seen == [] and "non l'ho registrato" in fake.posts[-1]["text"]
+    fake.messages.append(_message(f"{NOW.timestamp() + 60:.6f}", "Prima il prototipo.", ts))
+    _poll(space, fake, obs, talk, 2)
+    [text] = _directives(repo)
+    assert "Prima il prototipo." in text and FAKE_KEY not in text + json.dumps(seen)
+
+
+@pytest.mark.parametrize("reply, posted", [
+    ("Ciao <!channel>\n\nvedi https://example.com/x", "Ciao &lt;!channel&gt;\n\nvedi [link]"),
+    (f"La chiave: {FAKE_KEY}", "Ricevuto. L'ho passato al coordinatore parola per parola."),
+])
+def test_the_model_reply_is_scrubbed_like_every_other_message(space, reply, posted) -> None:
+    fake = FakeSlack()
+    fake.messages.append(_message(f"{NOW.timestamp() + 5:.6f}", "Come va?"))
+    _poll(space, fake, {}, lambda **_: {"reply": reply, "answers": [], "hand_over": True, "understood": ""})
+    assert fake.posts[-1]["text"] == posted
+
+
+def test_a_crash_a_backlog_and_a_voice_note(space) -> None:
+    _root, repo = space
+    fake, obs = FakeSlack(), {}
+
+    def crash(**_):
+        raise TypeError("unhashable")
+    fake.messages += [_message(f"{NOW.timestamp() + i:.6f}", f"messaggio {i}") for i in range(1, 5)]
+    _poll(space, fake, obs, crash)
+    assert len(_directives(repo)) == 3  # bounded per poll, none lost
+    _poll(space, fake, obs, crash, 1)
+    assert len(_directives(repo)) == 4
+    fake.messages.append({**_message(f"{NOW.timestamp() + 70:.6f}", ""), "subtype": "file_share", "files": [{}]})
+    _poll(space, fake, obs, crash, 2)
+    assert "a parole" in fake.posts[-1]["text"]
+
+
+def test_a_busy_roadmap_retries_without_a_second_directive(space, monkeypatch) -> None:
+    _root, repo = space
+    q = question(repo, "Che cosa intendi?")
+    fake, obs = FakeSlack(), {}
+    deliver(repo, fake, obs)
+    root_ts = obs["sent_questions"][q["id"]]
+    fake.messages.append(_message(f"{float(root_ts) + 5:.6f}", "Tutto il percorso.", root_ts))
+    real = ro.record_answer
+    monkeypatch.setattr(ro, "record_answer", lambda *a, **k: {"state": "refused", "reason": "roadmap_busy"})
+
+    def talk(**_):
+        return {"reply": "Chiaro.", "answers": [q["id"]], "hand_over": True, "understood": ""}
+    _poll(space, fake, obs, talk)
+    assert _directives(repo) == []
+    monkeypatch.setattr(ro, "record_answer", real)
+    _poll(space, fake, obs, talk, 1)
+    assert len(_directives(repo)) == 1 and not ro.parse_open_questions(ro._ledger(repo))
+
+
+def test_the_rewritten_digest_keeps_the_fixed_tail_and_survives_a_crash() -> None:
+    fixed = "*Testa*\n*Fatto:*\n*Serve il tuo intervento:* no.\n*Registro richieste:*\n  • una voce"
+    long = ro.readable_update(lambda _f: "\n".join(["parola " * 50] * 40), fixed, None, None)
+    assert long.endswith("no.\n*Registro richieste:*\n  • una voce") and len(long) <= ro.MAX_MESSAGE
+
+    def crash(_facts):
+        raise OSError
+    assert ro.readable_update(crash, fixed, None, None) is None
+
+
+def test_a_hung_model_call_ends_at_its_timeout(tmp_path: Path) -> None:
+    talk = rc.load_sibling("slack_talk", "slack_talk.py")
+    started = datetime.now(UTC)
+    with pytest.raises(talk.subprocess.TimeoutExpired):
+        talk._bounded(["sh", "-c", "sleep 30 & sleep 30"], input="", timeout=0.3, env={"PATH": "/usr/bin:/bin"})
+    assert datetime.now(UTC) - started < timedelta(seconds=5)
