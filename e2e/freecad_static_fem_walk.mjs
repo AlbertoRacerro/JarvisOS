@@ -171,7 +171,7 @@ try {
     return { fields: shown.length, sources };
   });
 
-  await step("unsaved_edit_blocks_confirm_with_visible_reason", async () => {
+  await step("unsaved_edit_shows_visible_reason", async () => {
     const card = panel.getByRole("group", { name: "Analisi proposta dalla chat" }).or(panel.locator("[aria-label='Analisi proposta dalla chat']"));
     await card.waitFor();
     const confirm = card.getByRole("button", { name: "Conferma e avvia" });
