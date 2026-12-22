@@ -1123,3 +1123,24 @@ def test_flowsheet_with_a_jarvis_unit_takes_the_mixed_path_only(monkeypatch: pyt
     assert calls["mixed"][0]["run_dir"] == draft.runs_dir(tmp_path) / "run-1"
     assert run["process_fingerprint"] == "sha256:mixed"
     assert "result_fingerprint" not in run  # the mixed path owns its fingerprint; the legacy one is not added
+
+
+def test_dwsim_only_culture_loop_takes_the_mixed_path_through_perform(monkeypatch: pytest.MonkeyPatch,
+                                                                      tmp_path) -> None:
+    # No Jarvis unit, yet a culture loop needs the mixed solve: dispatching on has_jarvis_unit would send it to legacy.
+    document = _native_culture_loop_document()
+    assert not mixed.has_jarvis_unit(document)
+    run, calls, _ = _perform(document, monkeypatch, tmp_path, legacy=_never,
+                             mixed_run=lambda _doc, **_kw: {"status": "completed", "streams": {},
+                                                            "process_fingerprint": "sha256:mixed"})
+    assert calls["legacy"] == [] and len(calls["mixed"]) == 1
+    assert run["process_fingerprint"] == "sha256:mixed"
+    assert not {"result_fingerprint", "culture", "culture_findings"} & set(run)  # legacy post-solve step skipped
+
+
+def test_non_mixed_run_has_exactly_the_legacy_keys(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    document = _heater_document()
+    run, calls, _ = _perform(document, monkeypatch, tmp_path, legacy=_legacy_outcome, mixed_run=_never)
+    base = {"run_id", "action", "draft_id", "draft_revision", "dwsim_version", "mcp_sha256"}
+    added = set(run) - base - set(_legacy_outcome(document, **calls["legacy"][0]))
+    assert added == {"culture", "culture_findings", "result_fingerprint", "outcome", "finished_at"}, sorted(added)
