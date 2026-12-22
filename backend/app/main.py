@@ -21,6 +21,7 @@ from app.modules.ai.memory_routes import router as memory_search_router
 from app.modules.ai.routes import router as ai_router
 from app.modules.ai.sensitivity_routes import router as sensitivity_router
 from app.modules.bio_models.routes import router as bio_models_router
+from app.modules.bluecad.freecad_fem.routes import router as freecad_fem_router
 from app.modules.bluecad.routes import router as bluecad_router
 from app.modules.coding.runtime_routes import router as coding_runtime_router
 from app.modules.coding.runtime_truth import (
@@ -206,6 +207,7 @@ def create_app() -> FastAPI:
     app.include_router(hermes_router)
     app.include_router(sensitivity_router)
     app.include_router(bluecad_router)
+    app.include_router(freecad_fem_router)
     app.include_router(bio_models_router)
     app.include_router(secrets_router)
     app.include_router(workspaces_router)
