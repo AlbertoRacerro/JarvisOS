@@ -58,6 +58,11 @@ def geometry_spec(sparger_height_mm: float, floor_gap_mm: float) -> dict:
     }
 
 
+def deen_exit_code(checks: dict, case_1_proven: bool) -> int:
+    """Exit zero only when the numerical bands pass and the run proves Case 1; an exploratory inlet never does."""
+    return 0 if all(checks.values()) and case_1_proven else 1
+
+
 def build_candidate(data_ws: str, geometry: dict, label: str) -> str:
     """Build a deterministic native CAD candidate in the current temporary data root."""
     from app.core.database import open_sqlite_connection
@@ -347,7 +352,7 @@ def main(case=None) -> int:
                                  "checks": checks, "bands_met": all(checks.values()),
                                  "case_1_proven": case_1_proven}
         record("acceptance", bands_met=all(checks.values()), case_1_proven=case_1_proven)
-        return 0 if all(checks.values()) else 1
+        return deen_exit_code(checks, case_1_proven)
     except Exception as exc:
         summary["error"] = f"{type(exc).__name__}: {exc}"
         record("error")

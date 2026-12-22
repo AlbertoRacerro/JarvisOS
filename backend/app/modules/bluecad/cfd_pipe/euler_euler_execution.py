@@ -328,13 +328,17 @@ def parse_euler_log(text: str, on_progress: Callable[[dict[str, Any]], None] | N
                 if math.isfinite(value):
                     max_co = value if max_co is None else max(max_co, value)
                     progress["courant_max"] = value
-            alpha = _ALPHA.search(block)
-            if alpha:
-                amin, amax = float(alpha.group(1)), float(alpha.group(2))
-                if math.isfinite(amin) and math.isfinite(amax):
-                    min_alpha = amin if min_alpha is None else min(min_alpha, amin)
-                    max_alpha = amax if max_alpha is None else max(max_alpha, amax)
-                    progress.update({"alpha_min": amin, "alpha_max": amax})
+            for alpha in _ALPHA.finditer(block):
+                try:
+                    amin, amax = float(alpha.group(1)), float(alpha.group(2))
+                except ValueError:
+                    amin = amax = math.nan
+                if not (math.isfinite(amin) and math.isfinite(amax)):
+                    amin, amax = -math.inf, math.inf  # fail closed: a nonfinite sample is a bound violation
+                min_alpha = amin if min_alpha is None else min(min_alpha, amin)
+                max_alpha = amax if max_alpha is None else max(max_alpha, amax)
+                progress["alpha_min"] = min(amin, progress.get("alpha_min", amin))
+                progress["alpha_max"] = max(amax, progress.get("alpha_max", amax))
             initial: dict[str, float] = {}
             final: dict[str, float] = {}
             for solve in _RESIDUAL.finditer(block):
@@ -517,18 +521,17 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
             raise ValueError(f"{name} cell count mismatch")
         return arr
     try:
-        if min_alpha is None:
-            alpha_dirs = [directory for directory in time_dirs if (directory / "alpha.air").is_file()]
-            if not alpha_dirs:
-                errors.append("alpha.air bounds unavailable: solver log has no alpha telemetry or written fields")
-            else:
-                obs["alpha_bounds_basis"] = "all written alpha.air internal fields (solver log has no alpha telemetry)"
-                for directory in alpha_dirs:
-                    written_alpha = field("alpha.air", base=directory)
-                    if not np.isfinite(written_alpha).all() or (written_alpha < ALPHA_MIN).any() or (written_alpha > ALPHA_MAX).any():
-                        errors.append(f"alpha.air field at time {directory.name} exceeds [-0.001, 1.001] or is non-finite")
+        alpha_dirs = [directory for directory in time_dirs if (directory / "alpha.air").is_file()]
+        if min_alpha is None and not alpha_dirs:
+            errors.append("alpha.air bounds unavailable: solver log has no alpha telemetry or written fields")
         else:
-            obs["alpha_bounds_basis"] = "solver log alpha.air minimum and maximum"
+            obs["alpha_bounds_basis"] = ("solver log alpha.air minimum and maximum and all written alpha.air internal fields"
+                                         if min_alpha is not None else
+                                         "all written alpha.air internal fields (solver log has no alpha telemetry)")
+        for directory in alpha_dirs:
+            written_alpha = field("alpha.air", base=directory)
+            if not np.isfinite(written_alpha).all() or (written_alpha < ALPHA_MIN).any() or (written_alpha > ALPHA_MAX).any():
+                errors.append(f"alpha.air field at time {directory.name} exceeds [-0.001, 1.001] or is non-finite")
         if field_time > final_time + 1e-8 or final_time - field_time > interval + 1e-8:
             errors.append("latest written volume fields are outside the write interval")
             return str(final_time), obs, tuple(errors)
