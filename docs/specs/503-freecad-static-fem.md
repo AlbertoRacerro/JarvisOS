@@ -58,7 +58,7 @@ stay.
 
 ## Capability map entries touched
 
-- `backend/app/modules/bluecad/freecad_fem/` (new, with `module.toml`): `backend-only` after PR 1 (reason: UI and chat tools follow in PR 2), `wired` after PR 2 via the routes below, `DesignMotionPanel.tsx` and the Hermes tool.
+- `backend/app/modules/bluecad/freecad_fem/` (new, with `module.toml`): `backend-only` after PR 1 (reason: UI and chat tools follow in PR 2), `wired` after PR 2 via the routes below, `DesignMotionPanel.tsx` and the Hermes tool. The external runtime worker is `backend/workers/freecad_fem_worker.py`.
 - `GET /workspaces/{workspace_id}/bluecad/freecad-fem/status`, `GET .../settings-contract`, `GET`/`PUT .../setup`, `POST .../setup/inspect`, `POST .../runs`, `GET .../runs`, `GET .../runs/{run_id}`: new, `wired` (called through `frontend/src/api/client.ts` by the new FEM section).
 - `backend/app/modules/agents/hermes/freecad_fem_tool.py`: new, `wired` (`jarvis_freecad_fem_read`, `jarvis_freecad_fem_act`), shipped together with the UI section.
 - `backend/app/modules/bluecad/fem_adapter.py` and siblings: unchanged, stay `backend-only` with their existing reason.
@@ -66,7 +66,7 @@ stay.
 ## Scope
 
 In scope:
-1. **Worker and execution.** One fixed script `freecad_fem/worker/freecad_fem_worker.py`, started with FreeCAD's headless
+1. **Worker and execution.** One fixed script `backend/workers/freecad_fem_worker.py`, started with FreeCAD's headless
    Python runtime already configured for Spec 327/492 (`_configured_runtime`, same hash pin; no second FreeCAD
    configuration), no GUI and no network. **This slice supports a Linux runtime only**: a Windows `.exe` runtime is
    refused with a typed `FREECAD_FEM_RUNTIME_UNSUPPORTED` error, because its bundled solver and mesher cannot be
@@ -143,7 +143,7 @@ Out of scope (binding non-goals):
 
 Verify against actual code before starting; report conflicts instead of guessing.
 
-- `backend/app/modules/bluecad/freecad_fem/` (new: `module.toml`, `settings.py`, `execution.py`, `results.py`, `service.py`, `worker/freecad_fem_worker.py`)
+- `backend/app/modules/bluecad/freecad_fem/` (new: `module.toml`, `settings.py`, `execution.py`, `results.py`, `service.py`); `backend/workers/freecad_fem_worker.py` (external runtime worker)
 - `backend/app/modules/bluecad/freecad_bridge.py` (shared runtime helper reused, not duplicated)
 - `backend/app/modules/bluecad/routes.py`
 - `backend/app/modules/agents/hermes/freecad_fem_tool.py` (new) and the five Hermes wiring files named in 492/501, `backend/app/modules/ai/thread_service.py`

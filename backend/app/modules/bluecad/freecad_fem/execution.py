@@ -20,7 +20,7 @@ from app.modules.bluecad.cfd_pipe.mesh_limits import MIB, MeshLimitError, host_c
 from app.modules.bluecad.freecad_fem import settings as fem
 from app.modules.bluecad.registry import RunLimits, ToolRegistryError, _run_limited, resolve_tool
 
-WORKER_SCRIPT = Path(__file__).with_name("worker") / "freecad_fem_worker.py"
+WORKER_SCRIPT = Path(__file__).resolve().parents[4] / "workers" / "freecad_fem_worker.py"
 PART_FILE = "part.FCStd"
 ANALYSIS_NAME = "analysis.FCStd"
 JOB_FILE = "job.json"
