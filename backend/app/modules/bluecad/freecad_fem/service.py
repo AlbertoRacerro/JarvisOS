@@ -1,0 +1,381 @@
+"""Static FEM through FreeCAD: setup, inspect, run and run record (spec 503).
+
+Runs are synchronous and one at a time. The run record is JSON beside the artifacts under the data root (no SQLite
+migration). It is the truth; a worker result is a proposal until the equilibrium and mesh-quality checks pass.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+from app.core.database import open_sqlite_connection
+from app.core.paths import build_paths
+from app.modules.bluecad.freecad_bridge import FreecadBridgeError, validate_spreadsheet_edits
+from app.modules.bluecad.freecad_fem import execution, results
+from app.modules.bluecad.freecad_fem import settings as fem
+from app.modules.bluecad.freecad_fem.execution import FemExecutionError
+from app.modules.materials import service as materials_service
+from app.modules.materials.models import convert_unit_value
+
+RUN_RECORD_VERSION = "freecad_static_fem_run_v1"
+SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+RUN_ID_RE = re.compile(r"^femrun_[0-9a-f]{12}$")
+LOG_KEEP_CHARS = 200_000
+MAX_OVERRIDES = 50
+_RUN_LOCK = threading.Lock()
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _root(workspace_id: str) -> Path:
+    return build_paths().bluecad_freecad_fem_dir(workspace_id)
+
+
+def _check_sha(file_sha256: Any) -> str:
+    if not isinstance(file_sha256, str) or SHA_RE.fullmatch(file_sha256) is None:
+        raise FemExecutionError("FREECAD_FILE_INVALID", "Il file FreeCAD non è valido.", 400)
+    return file_sha256
+
+
+def _check_object(object_name: Any) -> str | None:
+    if object_name is None:
+        return None
+    if not isinstance(object_name, str) or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", object_name) is None:
+        raise FemExecutionError("FREECAD_OBJECT_NAME_INVALID", "Nome oggetto FreeCAD non valido.", 400)
+    return object_name
+
+
+def _source_file(workspace_id: str, file_sha256: str) -> Path:
+    source = build_paths().bluecad_freecad_source_file(workspace_id, _check_sha(file_sha256))
+    if source.is_symlink() or source.parent.is_symlink() or not source.is_file():
+        raise FemExecutionError("FREECAD_FILE_NOT_FOUND", "File FreeCAD non registrato in questo workspace.", 404)
+    if hashlib.sha256(source.read_bytes()).hexdigest() != file_sha256:
+        raise FemExecutionError("FREECAD_FILE_INVALID", "La copia del file non è più valida.", 409)
+    return source
+
+
+def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    temporary.replace(path)
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+# ---- status and contract -------------------------------------------------------------------------
+
+def status(workspace_id: str) -> dict[str, Any]:
+    state: dict[str, Any] = {"ready": False, "code": None, "runtime": None, "tools": {}, "worker_sha256": execution.worker_sha256(),
+                             "settings_version": fem.FREECAD_FEM_SETTINGS_VERSION}
+    try:
+        _, digest = execution.resolve_runtime()
+        state["runtime"] = {"sha256": digest}
+    except FemExecutionError as exc:
+        state["code"] = exc.code
+        state["message"] = exc.message
+        return state
+    try:
+        tools = execution.resolve_tools()
+    except FemExecutionError as exc:
+        state["code"] = exc.code
+        state["message"] = exc.message
+        return state
+    state["tools"] = {name: {"version": tool["version"], "sha256": tool["sha256"]} for name, tool in tools.items()}
+    state["ready"] = True
+    return state
+
+
+def contract() -> dict[str, Any]:
+    return fem.settings_contract()
+
+
+# ---- setup -----------------------------------------------------------------------------------------
+
+def _setup_path(workspace_id: str, file_sha256: str) -> Path:
+    return _root(workspace_id) / "setups" / f"{_check_sha(file_sha256)}.json"
+
+
+def _inspect_path(workspace_id: str, file_sha256: str) -> Path:
+    return _root(workspace_id) / "setups" / f"{_check_sha(file_sha256)}.inspect.json"
+
+
+def _known_faces(workspace_id: str, file_sha256: str) -> dict[int, dict[str, Any]] | None:
+    cached = _read_json(_inspect_path(workspace_id, file_sha256))
+    if not cached or not isinstance(cached.get("faces"), list):
+        return None
+    return {int(face["face"]): face for face in cached["faces"] if isinstance(face, dict) and "face" in face}
+
+
+def get_setup(workspace_id: str, file_sha256: str) -> dict[str, Any]:
+    _source_file(workspace_id, file_sha256)
+    stored = _read_json(_setup_path(workspace_id, file_sha256))
+    if stored is None:
+        return {**fem.default_setup(), "file_sha256": file_sha256, "updated_at": None}
+    return stored
+
+
+def put_setup(workspace_id: str, file_sha256: str, patch: dict[str, Any], source: str) -> dict[str, Any]:
+    """Change named fields; ``source`` is supplied by the caller (route or tool), never by a request body."""
+    _source_file(workspace_id, file_sha256)
+    current = _read_json(_setup_path(workspace_id, file_sha256))
+    try:
+        admitted = fem.apply_patch(current, patch, source, known_faces=_known_faces(workspace_id, file_sha256))
+    except fem.FemSettingError as exc:
+        raise FemExecutionError(exc.code, f"{exc.field} {exc.message}", 400, {"field": exc.field, **exc.detail}) from exc
+    record = {**admitted, "file_sha256": file_sha256, "updated_at": _now()}
+    _write_json(_setup_path(workspace_id, file_sha256), record)
+    return record
+
+
+# ---- inspect ---------------------------------------------------------------------------------------
+
+def _validated_overrides(raw: Any, source: str) -> list[dict[str, str]]:
+    if raw in (None, []):
+        return []
+    try:
+        cleaned = validate_spreadsheet_edits(raw, require_expected=False)
+    except FreecadBridgeError as exc:
+        raise FemExecutionError(exc.code, str(exc), exc.status_code) from exc
+    return [{**item, "source": source} for item in cleaned]
+
+
+def _stage(run_dir: Path, source: Path) -> str:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    target = run_dir / execution.PART_FILE
+    shutil.copyfile(source, target)
+    return hashlib.sha256(target.read_bytes()).hexdigest()
+
+
+def _worker_error(result: dict[str, Any]) -> FemExecutionError:
+    error = result.get("error") or {}
+    return FemExecutionError(str(error.get("code", "FREECAD_FEM_WORKER_FAILED")), str(error.get("message", "Worker fallito."))[:500], 422)
+
+
+def inspect_part(workspace_id: str, file_sha256: str, object_name: str | None, overrides: Any, source: str) -> dict[str, Any]:
+    source_file = _source_file(workspace_id, file_sha256)
+    name = _check_object(object_name)
+    cleaned = _validated_overrides(overrides, source)
+    runtime, _ = execution.resolve_runtime()
+    if not _RUN_LOCK.acquire(blocking=False):
+        raise FemExecutionError("FREECAD_FEM_BUSY", "Un'altra analisi è in corso.", 409)
+    try:
+        run_dir = _root(workspace_id) / "inspect" / f"insp_{uuid4().hex[:12]}"
+        try:
+            _stage(run_dir, source_file)
+            limits = execution.make_limits(run_dir, 120)
+            result = execution.run_worker("inspect", run_dir, execution.build_job("inspect", object_name=name, overrides=cleaned), limits, runtime)
+        finally:
+            shutil.rmtree(run_dir, ignore_errors=True)
+    finally:
+        _RUN_LOCK.release()
+    if not result["ok"]:
+        raise _worker_error(result)
+    payload = {"object": result.get("object"), "solids": result.get("solids", []), "faces": result.get("faces", []),
+               "aliases": result.get("aliases", []), "volume_mm3": result.get("volume_mm3"), "file_sha256": file_sha256,
+               "parameter_overrides": cleaned, "inspected_at": _now()}
+    _write_json(_inspect_path(workspace_id, file_sha256), payload)
+    return payload
+
+
+# ---- material --------------------------------------------------------------------------------------
+
+def material_inputs(workspace_id: str, material_id: str | None) -> dict[str, Any]:
+    """Young's modulus, Poisson ratio and density are required ("manca il dato" blocks the run); yield is optional."""
+    if not material_id:
+        raise FemExecutionError("FREECAD_FEM_MATERIAL_MISSING", f"Materiale: {results.MISSING}.", 409, {"missing": ["material_id"]})
+    with open_sqlite_connection() as connection:
+        data_workspace = materials_service.resolve_materials_workspace_id(connection, workspace_id)
+        try:
+            card = materials_service.get_material(connection, data_workspace, material_id)
+        except HTTPException as exc:
+            raise FemExecutionError("FREECAD_FEM_MATERIAL_NOT_FOUND", "Materiale non trovato nella libreria.", 404) from exc
+    values = {key: materials_service._numeric_prop(card, key) for key in ("youngs_modulus", "poisson_ratio", "density", "yield_strength")}
+    missing = [key for key in ("youngs_modulus", "poisson_ratio", "density") if values[key] is None]
+    if missing:
+        raise FemExecutionError("FREECAD_FEM_MATERIAL_INCOMPLETE", f"Materiale: {results.MISSING} ({', '.join(missing)}).", 409, {"missing": missing})
+    young, nu, rho = values["youngs_modulus"], values["poisson_ratio"], values["density"]
+    assert young is not None and nu is not None and rho is not None
+    if young <= 0 or rho <= 0 or not 0.0 <= nu < 0.5:
+        raise FemExecutionError("FREECAD_FEM_MATERIAL_INVALID", "Valori del materiale fuori dal dominio fisico.", 409)
+    yield_pa = values["yield_strength"]
+    return {
+        "material_id": material_id,
+        "name": card.name,
+        "youngs_modulus_mpa": convert_unit_value(young, source_unit="Pa", target_unit="MPa", property_key="youngs_modulus"),
+        "poisson_ratio": nu,
+        "density_tonne_mm3": convert_unit_value(rho, source_unit="kg/m3", target_unit="tonne/mm^3", property_key="density"),
+        "yield_strength_mpa": (convert_unit_value(yield_pa, source_unit="Pa", target_unit="MPa", property_key="yield_strength")
+                               if yield_pa and yield_pa > 0 else None),
+    }
+
+
+# ---- runs ------------------------------------------------------------------------------------------
+
+def _run_dir(workspace_id: str, run_id: str) -> Path:
+    if RUN_ID_RE.fullmatch(run_id) is None:
+        raise FemExecutionError("FREECAD_FEM_RUN_NOT_FOUND", "Analisi non trovata.", 404)
+    return _root(workspace_id) / "runs" / run_id
+
+
+def public_run(record: dict[str, Any]) -> dict[str, Any]:
+    """The record without host paths: tool and runtime paths are removed, the run directory is masked in the log."""
+    out = json.loads(json.dumps(record))
+    for tool in (out.get("tools") or {}).values():
+        if isinstance(tool, dict):
+            tool.pop("path", None)
+    return out
+
+
+def _ready_or_raise(setup: dict[str, Any]) -> None:
+    values = setup["values"]
+    missing = []
+    if not values["fixed"]:
+        missing.append("fixed")
+    if not (values["forces"] or values["pressures"] or values["self_weight_enabled"]):
+        missing.append("load")
+    if missing:
+        raise FemExecutionError("FREECAD_FEM_SETUP_INCOMPLETE", f"Impostazione incompleta: {results.MISSING} ({', '.join(missing)}).", 409,
+                                {"missing": missing})
+
+
+def _stale_faces(setup_values: dict[str, Any], faces: list[dict[str, Any]]) -> list[int]:
+    now = {int(face["face"]): face for face in faces}
+    bad: list[int] = []
+    for group in ("fixed", "forces", "pressures"):
+        for constraint in setup_values[group]:
+            for ref in constraint["faces"]:
+                actual = now.get(ref["face"])
+                if actual is None or fem.face_is_stale(ref, actual):
+                    bad.append(ref["face"])
+    return sorted(set(bad))
+
+
+def start_run(workspace_id: str, file_sha256: str, object_name: str | None, overrides: Any, source: str) -> dict[str, Any]:
+    """Run one analysis with the stored setup. Fails closed before any directory exists when the runtime or tools are unusable."""
+    source_file = _source_file(workspace_id, file_sha256)
+    name = _check_object(object_name)
+    cleaned = _validated_overrides(overrides, source)
+    runtime, runtime_digest = execution.resolve_runtime()
+    tools = execution.resolve_tools()
+    setup = get_setup(workspace_id, file_sha256)
+    _ready_or_raise(setup)
+    material = material_inputs(workspace_id, setup["values"]["material_id"])
+    if not _RUN_LOCK.acquire(blocking=False):
+        raise FemExecutionError("FREECAD_FEM_BUSY", "Un'altra analisi è in corso.", 409)
+    try:
+        return _execute(workspace_id, file_sha256, source_file, name, cleaned, setup, material, runtime, runtime_digest, tools)
+    finally:
+        _RUN_LOCK.release()
+
+
+def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str | None, overrides: list[dict[str, str]],
+             setup: dict[str, Any], material: dict[str, Any], runtime: Path, runtime_digest: str,
+             tools: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    run_id = f"femrun_{uuid4().hex[:12]}"
+    run_dir = _run_dir(workspace_id, run_id)
+    part_sha256 = _stage(run_dir, source_file)
+    record: dict[str, Any] = {
+        "version": RUN_RECORD_VERSION, "run_id": run_id, "workspace_id": workspace_id, "file_sha256": file_sha256,
+        "part_sha256": part_sha256, "object_name": name, "created_at": _now(), "finished_at": None, "status": "running",
+        "settings": {"version": setup["version"], "values": setup["values"], "sources": setup["sources"]},
+        "parameter_overrides": overrides,
+        "material": {k: v for k, v in material.items()},
+        "tools": {"freecad": {"runtime_sha256": runtime_digest}, **{n: dict(t) for n, t in tools.items()}},
+        "worker_sha256": execution.worker_sha256(), "freecad_version": None,
+        "results": None, "verdict": None, "errors": [], "log": "",
+    }
+    values = setup["values"]
+    try:
+        limits = execution.make_limits(run_dir, int(values["solver_timeout_s"]))
+        record["limits"] = {"wall_seconds": limits.wall_seconds, "memory_bytes": limits.memory_bytes, "disk_bytes": limits.disk_bytes}
+        inspected = execution.run_worker("inspect", run_dir, execution.build_job("inspect", object_name=name, overrides=overrides), limits, runtime)
+        record["log"] += str(inspected.pop("_log", ""))
+        if not inspected["ok"]:
+            raise _worker_error(inspected)
+        stale = _stale_faces(values, inspected.get("faces", []))
+        if stale:
+            raise FemExecutionError("FACE_STALE", "Le facce selezionate non corrispondono più alla parte: ispeziona di nuovo.", 409, {"faces": stale})
+        job = execution.build_job("run", object_name=inspected.get("object") or name, overrides=overrides, setup_values=values,
+                                  material={"name": material["name"], "youngs_modulus_mpa": material["youngs_modulus_mpa"],
+                                            "poisson_ratio": material["poisson_ratio"], "density_tonne_mm3": material["density_tonne_mm3"]},
+                                  tools=tools)
+        result = execution.run_worker("run", run_dir, job, limits, runtime)
+        record["log"] += str(result.pop("_log", ""))
+        result.pop("_usage", None)
+        if not result["ok"]:
+            raise _worker_error(result)
+        record["freecad_version"] = result.get("freecad_version")
+        frd = _inside(run_dir, result.get("frd"))
+        dat = _inside(run_dir, result.get("dat")) if result.get("dat") else None
+        try:
+            record["results"] = results.evaluate(
+                frd_path=frd, dat_path=dat, setup_values=values, mesh=dict(result.get("mesh") or {}),
+                density_tonne_mm3=material["density_tonne_mm3"], volume_mm3=result.get("volume_mm3"),
+                yield_mpa=material["yield_strength_mpa"], fixed_count=len(values["fixed"]))
+        except results.ResultParseError as exc:
+            raise FemExecutionError("FREECAD_FEM_RESULT_UNREADABLE", f"Risultati non leggibili: {exc}", 422) from exc
+        record["verdict"] = record["results"]["verdict"]
+        record["status"] = "completed"
+        analysis = run_dir / execution.ANALYSIS_NAME
+        record["analysis_file"] = analysis.name if analysis.is_file() else None
+    except FemExecutionError as exc:
+        record["status"] = "failed"
+        record["errors"].append({"code": exc.code, "message": exc.message, **({"detail": exc.detail} if exc.detail else {})})
+    record["finished_at"] = _now()
+    record["log"] = _mask(record["log"], run_dir)[-LOG_KEEP_CHARS:]
+    _write_json(run_dir / "run.json", record)
+    return public_run(record)
+
+
+def _inside(run_dir: Path, relative: Any) -> Path:
+    if not isinstance(relative, str) or not relative or Path(relative).is_absolute() or ".." in Path(relative).parts:
+        raise FemExecutionError("FREECAD_FEM_WORKER_PROTOCOL_ERROR", "Percorso risultato non valido.", 502)
+    path = (run_dir / relative)
+    if path.is_symlink() or run_dir.resolve() not in path.resolve().parents:
+        raise FemExecutionError("FREECAD_FEM_WORKER_PROTOCOL_ERROR", "Percorso risultato non valido.", 502)
+    return path
+
+
+def _mask(text: str, run_dir: Path) -> str:
+    data_root = str(build_paths().data_root)
+    return text.replace(str(run_dir), "<run>").replace(data_root, "<data>")
+
+
+def list_runs(workspace_id: str, limit: int = 50) -> list[dict[str, Any]]:
+    base = _root(workspace_id) / "runs"
+    records = []
+    if base.is_dir():
+        for entry in base.iterdir():
+            record = _read_json(entry / "run.json") if RUN_ID_RE.fullmatch(entry.name) else None
+            if record is not None:
+                records.append(record)
+    records.sort(key=lambda r: str(r.get("created_at")), reverse=True)
+    return [{k: r.get(k) for k in ("run_id", "file_sha256", "status", "verdict", "created_at", "finished_at", "errors")}
+            for r in records[: max(1, min(limit, 200))]]
+
+
+def get_run(workspace_id: str, run_id: str) -> dict[str, Any]:
+    record = _read_json(_run_dir(workspace_id, run_id) / "run.json")
+    if record is None:
+        raise FemExecutionError("FREECAD_FEM_RUN_NOT_FOUND", "Analisi non trovata.", 404)
+    return public_run(record)
+
