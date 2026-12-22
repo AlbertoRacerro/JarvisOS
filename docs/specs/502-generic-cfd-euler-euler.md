@@ -167,7 +167,7 @@ Names are the keys of `SETTING_FIELDS` in `generic_flow_settings.py`; the fixed 
 | Linear-solver tolerances (`system/fvSolution`) | p_rgh GAMG/DIC tolerance 1e-8; U, e, turbulence smoothSolver tolerance 1e-7; relTol 0; minIter 1 | Tutorial values; tolerance changes are not validated. |
 | Alpha, correctors and relaxation (`system/fvSolution`) | nAlphaCorr 1; nNonOrthogonalCorrectors 0; all relaxation factors 1 | No under-relaxation or extra correctors until validated. |
 | Parallel decomposition (`system/decomposeParDict`) | method scotch | Decomposition method is fixed. |
-| Observable functions (`system/postProcessDict`) | gasHoldup, liquidFraction, magLiquidVelocity, liquidSpeedAverage (alpha.water-weighted); inlet and outlet phi sums and area averages | These functions define the observable and coverage contract. |
+| Observable functions (`system/postProcessDict`) | gasHoldup, liquidFraction, magLiquidVelocity, liquidSpeedAverage (plain volume average, headspace included; reported with its basis); inlet and outlet phi sums and area averages | These functions define the observable and coverage contract. |
 | Analysis constants (Python) | alpha bounds [-0.001, 1.001]; averaging interval write_interval + max_delta_t; 80 % window coverage; R = 8314.46 J/(mol·K); MAX_LIQUID_VOLUME_DRIFT 0.03 (spec band); MAX_GAS_MASS_IMBALANCE 0.10 (engineering limit on the time-averaged patch balance, not a published band; a run whose holdup still grows in the averaging window can exceed it); MIN_LIQUID_ALPHA_FOR_VELOCITY 0.5 | Acceptance constants of this spec, not user settings. |
 
 ## Acceptance criteria

@@ -233,6 +233,7 @@ def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
     assert obs["mean_gas_holdup"] == pytest.approx(.15)
     assert obs["max_gas_holdup"] == pytest.approx(.6)
     assert obs["mean_liquid_velocity_m_s"] == pytest.approx(.3)
+    assert "headspace included" in obs["mean_liquid_velocity_basis"]
     assert obs["liquid_volume_drift_rel"] == pytest.approx(-.2)
     assert obs["pressure_drop_pa"] == pytest.approx(10)
     assert obs["gas_mass_imbalance_rel"] == pytest.approx(.6)
@@ -341,8 +342,9 @@ def test_liquid_velocity_ignores_headspace_cells(tmp_path: Path) -> None:
     _final, obs, _errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, _OBS_LOG)
     assert obs.get("max_liquid_velocity_m_s") is None  # no cell holds meaningful liquid
     assert 0 < euler_euler_execution.MIN_LIQUID_ALPHA_FOR_VELOCITY < 1
-    assert "weightedVolAverage" in euler_euler_execution._postprocess_dict(CUSTOM_PATCHES).split(
-        "liquidSpeedAverage")[1].split("}")[0]
+    # v2412 aborts postProcess on a missing weightField, so the mean stays a plain volume average with its basis.
+    speed = euler_euler_execution._postprocess_dict(CUSTOM_PATCHES).split("liquidSpeedAverage")[1].split("}")[0]
+    assert "operation volAverage" in speed and "weightField" not in speed
 
 
 def test_superficial_gas_velocity_is_labelled_as_derived_from_inputs(tmp_path: Path) -> None:

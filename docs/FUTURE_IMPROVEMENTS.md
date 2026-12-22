@@ -315,7 +315,7 @@ Each entry must contain:
 ### F44 — Euler-Euler circulation measure and progress-event volume — PARK
 
 - **Origin:** spec 502 (Euler-Euler bubbly flow) independent review, 2026-12-22.
-- **Observation:** the mean upward liquid velocity averages only cells with positive vertical velocity, so a stagnant but noisy column can still pass a minimum-circulation band; one progress event is written per solver time step, so a long transient run writes tens of thousands of events.
+- **Observation:** the mean upward liquid velocity averages only cells with positive vertical velocity, so a stagnant but noisy column can still pass a minimum-circulation band; one progress event is written per solver time step, so a long transient run writes tens of thousands of events; the mean liquid speed is a whole-domain volume average that includes the headspace (a liquid-weighted mean must be computed from the written fields, because v2412 aborts postProcess on a missing weightField).
 - **Disposition:** PARK / non-blocking: the circulation band is one of several acceptance checks next to hold-up and conservation, and event volume affects storage, not correctness.
 - **Expected benefit:** a circulation measure that needs net upflow in the riser and downflow elsewhere; bounded event storage for long runs.
 - **Likely surface:** `backend/app/modules/bluecad/cfd_pipe/euler_euler_execution.py` (`mean_upward_liquid_velocity_m_s`), `backend/app/modules/bluecad/cfd_pipe/case_runs.py` (progress emission).

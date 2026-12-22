@@ -232,8 +232,9 @@ def _postprocess_dict(patches: Mapping[str, str]) -> str:
     functions = ['gasHoldup { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (alpha.air); writeControl writeTime; }']
     functions.append('liquidFraction { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (alpha.water); writeControl writeTime; }')
     functions.append('magLiquidVelocity { type mag; libs (fieldFunctionObjects); field U.water; result magUwater; writeControl writeTime; }')
-    # Weighted by alpha.water so headspace cells, where water is a vanishing phase, do not dilute the mean.
-    functions.append('liquidSpeedAverage { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation weightedVolAverage; weightField alpha.water; fields (magUwater); writeControl writeTime; }')
+    # Plain volume average: v2412 volFieldValue aborts the whole postProcess when a weightField such as
+    # alpha.water is missing at a written time, so the basis is reported instead (headspace included).
+    functions.append('liquidSpeedAverage { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (magUwater); writeControl writeTime; }')
     for role in ("inlet", "outlet"):
         patch = patches[role]
         for field, operation in (("phi.air", "sum"), ("phi.water", "sum"),
@@ -499,6 +500,7 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
     _liquid_speed, liquid_speed_mean = samples("liquidSpeedAverage", "volFieldValue.dat")
     if liquid_speed_mean is not None:
         obs["mean_liquid_velocity_m_s"] = liquid_speed_mean
+        obs["mean_liquid_velocity_basis"] = "volume average of |U.water| over the whole domain, headspace included"
     else:
         errors.append("time-averaged liquid speed samples are missing or have insufficient coverage")
     _inlet_p, inlet_p_mean = samples("inletp_rgh", "surfaceFieldValue.dat")
