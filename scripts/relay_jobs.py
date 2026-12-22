@@ -7,8 +7,9 @@ with which limits, and the reaper leaves that process tree alone while the recor
 The wrapper itself enforces the wall-time limit and cancellation and records the exit, so no turn and no owner tick
 has to watch it. A later turn reads the result with `list`/`show`/`log`.
 
-Jobs live inside the owner's process namespace. Missing wrappers are never solver outcomes;
-readers distinguish verified loss, surviving children and uncertain namespace visibility.
+Compute jobs are launched by the job service (`serve`, its own systemd unit in the same sandbox) when it is up, so they
+outlive a restart of the owner; workers, and every job without that service, live in the owner's process namespace.
+Missing wrappers are never solver outcomes; a wrapper in another namespace is judged by the sign of life it writes.
 Stdlib only.
 
 For CPU-only work, use `start --job-type compute --cores N --gpus 0 -- COMMAND`.
@@ -29,6 +30,7 @@ import secrets
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -62,6 +64,11 @@ MAX_WALL_HOURS = 24.0
 STOP_GRACE = 30.0  # seconds a job gets to exit on SIGTERM before SIGKILL
 POLL = 2.0
 LOST_GRACE = timedelta(minutes=15)
+BEAT_EVERY = 5.0
+BEAT_LIMIT = 180.0  # seconds without a sign of life after which a job in a hidden sandbox is gone
+RUNNER_BEAT_LIMIT = 15.0
+SETTLE_RETRY_S = 30.0
+RUNNER_CLAIM_S = 20  # shorter than the 30 s a `starting` record counts as active: a job given up is never started late
 LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.:/+-]{0,79}")
 POOL_RE = re.compile(r"[a-z][a-z0-9_-]*")
 
@@ -97,11 +104,15 @@ def pid_start(pid: int, proc_root: Path = Path("/proc")) -> int | None:
 def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    with open(tmp, "x", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=1, sort_keys=True)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "x", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=1, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def job_path(job_id: str, root: Path | None = None) -> Path:
@@ -244,11 +255,50 @@ def is_wrapper(job: dict[str, Any], proc_root: Path = Path("/proc")) -> bool:
     return pid is not None and _alive(pid, proc_root)
 
 
+def _from_earlier_boot(job: dict[str, Any], proc_root: Path) -> bool:
+    """No process survives a restart of the machine: another boot id proves the job is gone, in any namespace."""
+    recorded = job.get("boot_id")
+    if not isinstance(recorded, str) or not recorded.strip():
+        return False
+    try:
+        current = (proc_root / "sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return False
+    return bool(current) and current != recorded.strip()
+
+
+def _write_beat(path: Path) -> None:
+    """The kernel's monotonic clock is shared by every sandbox and stands still while the PC sleeps, unlike a date."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(f"{time.monotonic():020.3f}\n")
+        os.replace(tmp, path)  # a reader never sees a half-written beat
+    except OSError:  # a full disk, say: an ageing beat would call a live job lost, a missing one only says `unknown`
+        for stale in (path, tmp):
+            try:
+                stale.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _beat_age(path: Path) -> float | None:
+    try:
+        return max(time.monotonic() - float(path.read_text()), 0.0)
+    except (OSError, ValueError):
+        return None
+
+
+def beat_path(job: dict[str, Any]) -> Path:
+    return Path(str(job.get("log"))).with_suffix(".alive")
+
+
 def effective_status(job: dict[str, Any], proc_root: Path = Path("/proc")) -> str:
     """Persistent outcomes prevail; absence never implies solver success/failure."""
     status = str(job.get("status"))
     if status not in ACTIVE + UNRESOLVED:
         return status
+    if _from_earlier_boot(job, proc_root):
+        return "lost"
     if is_wrapper(job, proc_root):
         return "running"
     child = observed_pid(job, proc_root, child=True)
@@ -256,20 +306,22 @@ def effective_status(job: dict[str, Any], proc_root: Path = Path("/proc")) -> st
         return "orphaned"
     if status == "starting":
         try:
-            young = now_utc() - datetime.strptime(str(job.get("created_at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC) < timedelta(seconds=30)
+            young = now_utc() - datetime.strptime(str(job.get("handed_at") or job.get("created_at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC) < timedelta(seconds=30)
         except ValueError:
             young = False
         if young:
             return "starting"
-    # A reader in another/hidden namespace cannot prove absence. Cache this
-    # uncertainty rather than scanning the process table again on every poll.
+    # A reader in another/hidden namespace cannot see the process: the sign of life its wrapper writes decides.
+    # Records without one stay `unknown`, since absence alone proves nothing.
     if job.get("pid_namespace"):
         try:
             observer = os.readlink(proc_root / "self/ns/pid")
-            if observer != job["pid_namespace"] and (str(proc_root), observer, job["pid_namespace"]) not in _VISIBLE_NAMESPACES:
-                return "unknown"
+            hidden = observer != job["pid_namespace"] and (str(proc_root), observer, job["pid_namespace"]) not in _VISIBLE_NAMESPACES
         except OSError:
-            return "unknown"
+            hidden = True
+        if hidden:
+            age = _beat_age(beat_path(job)) if job.get("log") and job.get("boot_id") else None
+            return "unknown" if age is None else "running" if age < BEAT_LIMIT else "lost"
     return "lost"
 
 
@@ -467,6 +519,9 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
             requested_gpus = gpus if gpus is not None else (0 if job_type == "compute" else MAX_GPUS)
             if used_cores + requested_cores > MAX_CORES or used_gpus + requested_gpus > MAX_GPUS:
                 raise ValueError("compute resources exhausted")
+        # The runner lives in its own service, so a calculation outlives a restart of the supervisor.
+        by_runner = spawn is None and worker is None and runner_alive(root)
+        job.update(runner=by_runner, handed_at=iso(now_utc()))  # the git checks above may have taken long
         write_json_atomic(job_path(job_id, root), job)
     command = [sys.executable, "-I", str(Path(__file__).resolve()), "_run", job_id]
     env = dict(os.environ)
@@ -474,7 +529,7 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
         env["RELAY_CONTINUITY_DIR"] = str(root)
     if spawn is not None:
         spawn(command)
-    else:
+    elif not by_runner:
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True, close_fds=True, env=env, cwd=str(cwd))
     deadline = time.monotonic() + wait
@@ -526,9 +581,12 @@ def run_wrapper(job_id: str, root: Path | None = None, *, poll: float = POLL, gr
             write_json_atomic(job_path(job_id, root), job)
             return 1
         why = None
+        ended = threading.Event()
         try:
             job["child"] = process_identity(child.pid)
             write_json_atomic(job_path(job_id, root), job)
+            _write_beat(beat_path(job))
+            threading.Thread(target=_beat_until, args=(beat_path(job), ended), daemon=True).start()
             while child.poll() is None:
                 if stopping["why"]:
                     why = stopping["why"]
@@ -554,9 +612,117 @@ def run_wrapper(job_id: str, root: Path | None = None, *, poll: float = POLL, gr
     job.update(status=status, exit_code=code, ended_at=iso(now_utc()), leftovers_stopped=leftovers)
     write_json_atomic(job_path(job_id, root), job)
     cancel_marker.unlink(missing_ok=True)
+    ended.set()
     ledger("finding", f"Durable job {job_id} ({job['label']}) ended {status} (exit {code}); log {job['log']}.",
            {"spec": job.get("spec"), "sha": (job.get("git") or {}).get("head"), "cwd": job["cwd"],
             "evidence": job["log"]})
+    return 0
+
+
+def _beat_until(path: Path, ended: threading.Event) -> None:
+    while not ended.wait(BEAT_EVERY):
+        _write_beat(path)
+    path.unlink(missing_ok=True)
+
+
+def runner_alive(root: Path | None = None) -> bool:
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        if (jobs_dir(root) / ".runner.boot").read_text().strip() != boot:
+            return False
+    except OSError:
+        return False
+    age = _beat_age(jobs_dir(root) / ".runner.alive")
+    return age is not None and age < RUNNER_BEAT_LIMIT
+
+
+def _settle_dead_wrapper(job_id: str, root: Path | None) -> None:
+    """The wrapper normally publishes the outcome. If it was killed, stop its command and say so."""
+    job = load(job_id, root)
+    if job is None or job.get("status") not in ACTIVE:
+        return
+    child = observed_pid(job, child=True)
+    if child is not None:
+        for pid in (*_descendants(child), child):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+    job.update(status="interrupted", ended_at=iso(now_utc()), reason="the job wrapper died")
+    write_json_atomic(job_path(job_id, root), job)
+    beat_path(job).unlink(missing_ok=True)
+    ledger("finding", f"Durable job {job_id} ({job['label']}) ended interrupted: its wrapper died; log {job['log']}.",
+           {"spec": job.get("spec"), "cwd": job["cwd"], "evidence": job["log"]})
+
+
+def _contained(action: Callable[[], None], what: str) -> bool:
+    """Leaving `serve` ends every calculation in its sandbox, so trouble with one job never does."""
+    try:
+        action()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"job service: {what}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        return False
+
+
+def _refuse_launch(job: dict[str, Any], root: Path | None) -> None:
+    job.update(status="failed", ended_at=iso(now_utc()), reason="cannot start: the job service cannot use its folder")
+    write_json_atomic(job_path(job["id"], root), job)
+
+
+def serve(root: Path | None = None, *, poll: float = 1.0, stop: Callable[[], bool] = lambda: False) -> int:
+    """Launch the registered compute jobs from a service of its own, in the same sandbox as the supervisor.
+
+    It admits nothing: `start` has already checked and reserved. A job inherits this service's environment."""
+    jobs_dir(root).mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    if root is not None:
+        env["RELAY_CONTINUITY_DIR"] = str(root)
+    launched: dict[str, subprocess.Popen[bytes]] = {}
+    refused: set[str] = set()
+    retry_at: dict[str, float] = {}
+
+    def launch(job: dict[str, Any]) -> None:
+        launched[job["id"]] = subprocess.Popen(
+            [sys.executable, "-I", str(Path(__file__).resolve()), "_run", job["id"]], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env, cwd=job["cwd"])
+
+    def claim() -> None:
+        recent = now_utc() - timedelta(seconds=RUNNER_CLAIM_S)
+        for path in sorted(jobs_dir(root).glob("j-*.json"))[-20:]:  # names start with the date
+            job = load(path.stem, root)
+            if (job is None or job["id"] in launched or job["id"] in refused or job.get("status") != "starting"
+                    or job.get("runner") is not True or (parse_iso(job.get("handed_at")) or recent) <= recent):
+                continue
+            if not _contained(lambda job=job: launch(job), f"cannot launch {job['id']}"):
+                refused.add(job["id"])
+                _contained(lambda job=job: _refuse_launch(job, root), f"cannot record {job['id']}")
+
+    def settle_previous() -> None:
+        # Only one service runs at a time: a job of an earlier one whose wrapper is not here ended with it.
+        for job in all_jobs(root):
+            if job.get("runner") is True and job.get("status") == "running" and not is_wrapper(job):
+                _contained(lambda job=job: _settle_dead_wrapper(job["id"], root), f"cannot settle {job['id']}")
+
+    with open(jobs_dir(root) / ".runner.lock", "a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("refused: another job runner is active", file=sys.stderr)
+            return 3
+        (jobs_dir(root) / ".runner.boot").write_text(Path("/proc/sys/kernel/random/boot_id").read_text())
+        _contained(settle_previous, "cannot settle earlier jobs")
+        while not stop():
+            _write_beat(jobs_dir(root) / ".runner.alive")
+            _contained(claim, "cannot read the register")
+            for job_id, wrapper in list(launched.items()):
+                if wrapper.poll() is None or time.monotonic() < retry_at.get(job_id, 0.0):
+                    continue
+                if _contained(lambda job_id=job_id: _settle_dead_wrapper(job_id, root), f"cannot settle {job_id}, will retry"):
+                    del launched[job_id]
+                else:
+                    retry_at[job_id] = time.monotonic() + SETTLE_RETRY_S
+            time.sleep(poll)
     return 0
 
 
@@ -674,6 +840,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-n", type=int, default=40)
     p = sub.add_parser("cancel", help="stop a running job (SIGTERM, then SIGKILL)")
     p.add_argument("id")
+    sub.add_parser("serve", help="run the job service: compute jobs then outlive a supervisor restart")
     p = sub.add_parser("_run", help=argparse.SUPPRESS)
     p.add_argument("id")
     args = parser.parse_args(argv)
@@ -686,6 +853,8 @@ def main(argv: list[str] | None = None) -> int:
                         resolved_model=args.resolved_model, gpus=args.gpus)
             print(summary(job))
             return 1 if job.get("status") == "starting" else 0  # still starting: the wrapper never came up
+        if args.cmd == "serve":
+            return serve()
         if args.cmd == "_run":
             return run_wrapper(args.id)
         if args.cmd == "list":
