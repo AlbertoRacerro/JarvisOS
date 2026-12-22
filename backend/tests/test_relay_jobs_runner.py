@@ -68,6 +68,7 @@ def test_trouble_with_one_job_never_ends_the_service_or_another_job(runner, monk
     healthy = launch(root, work, "import time; time.sleep(60)")
     gone = work / "gone"
     gone.mkdir()
+    monkeypatch.setattr(jobs, "SETTLE_RETRY_S", 0.1)
     real_load, real_settle, failures = jobs.load, jobs._settle_dead_wrapper, []
     monkeypatch.setattr(jobs, "_git_state", lambda cwd: gone.rmdir() or {"head": None, "dirty": None})
     bad = jobs.start(["true"], label="calc", authority="test", cwd=gone, wall_hours=0.1, cores=1, gpus=0,
@@ -88,6 +89,28 @@ def test_trouble_with_one_job_never_ends_the_service_or_another_job(runner, monk
     assert jobs.runner_alive(root) and jobs.effective_status(real_load(healthy["id"], root)) == "running"
     jobs.cancel(healthy["id"], root)
     assert until(lambda: real_load(healthy["id"], root)["status"] == "cancelled")
+
+
+def test_a_full_disk_never_makes_a_live_job_look_lost(tmp_path: Path, monkeypatch) -> None:
+    folder = tmp_path / "jobs"
+    folder.mkdir()
+    beat = folder / "j.alive"
+    jobs._write_beat(beat)
+    assert jobs._beat_age(beat) is not None
+
+    def full(self, text, *args, **kwargs):
+        self.touch()
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "write_text", full)
+        jobs._write_beat(beat)
+    assert jobs._beat_age(beat) is None and list(folder.iterdir()) == []
+    jobs._write_beat(beat)
+    assert jobs._beat_age(beat) is not None
+    monkeypatch.setattr(jobs.os, "fsync", lambda fd: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    with pytest.raises(OSError):
+        jobs.write_json_atomic(folder / "record.json", {})
+    assert [p.name for p in folder.iterdir()] == ["j.alive"]
 
 
 def test_a_second_service_is_refused(runner) -> None:

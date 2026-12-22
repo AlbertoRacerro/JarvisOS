@@ -67,6 +67,7 @@ LOST_GRACE = timedelta(minutes=15)
 BEAT_EVERY = 5.0
 BEAT_LIMIT = 180.0  # seconds without a sign of life after which a job in a hidden sandbox is gone
 RUNNER_BEAT_LIMIT = 15.0
+SETTLE_RETRY_S = 30.0
 RUNNER_CLAIM_S = 20  # shorter than the 30 s a `starting` record counts as active: a job given up is never started late
 LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.:/+-]{0,79}")
 POOL_RE = re.compile(r"[a-z][a-z0-9_-]*")
@@ -103,11 +104,15 @@ def pid_start(pid: int, proc_root: Path = Path("/proc")) -> int | None:
 def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    with open(tmp, "x", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=1, sort_keys=True)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "x", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=1, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def job_path(job_id: str, root: Path | None = None) -> Path:
@@ -268,8 +273,12 @@ def _write_beat(path: Path) -> None:
     try:
         tmp.write_text(f"{time.monotonic():020.3f}\n")
         os.replace(tmp, path)  # a reader never sees a half-written beat
-    except OSError:
-        pass
+    except OSError:  # a full disk, say: an ageing beat would call a live job lost, a missing one only says `unknown`
+        for stale in (path, tmp):
+            try:
+                stale.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _beat_age(path: Path) -> float | None:
@@ -671,6 +680,7 @@ def serve(root: Path | None = None, *, poll: float = 1.0, stop: Callable[[], boo
         env["RELAY_CONTINUITY_DIR"] = str(root)
     launched: dict[str, subprocess.Popen[bytes]] = {}
     refused: set[str] = set()
+    retry_at: dict[str, float] = {}
 
     def launch(job: dict[str, Any]) -> None:
         launched[job["id"]] = subprocess.Popen(
@@ -706,9 +716,12 @@ def serve(root: Path | None = None, *, poll: float = 1.0, stop: Callable[[], boo
             _write_beat(jobs_dir(root) / ".runner.alive")
             _contained(claim, "cannot read the register")
             for job_id, wrapper in list(launched.items()):
-                if wrapper.poll() is not None and _contained(lambda job_id=job_id: _settle_dead_wrapper(job_id, root),
-                                                             f"cannot settle {job_id}, will retry"):
+                if wrapper.poll() is None or time.monotonic() < retry_at.get(job_id, 0.0):
+                    continue
+                if _contained(lambda job_id=job_id: _settle_dead_wrapper(job_id, root), f"cannot settle {job_id}, will retry"):
                     del launched[job_id]
+                else:
+                    retry_at[job_id] = time.monotonic() + SETTLE_RETRY_S
             time.sleep(poll)
     return 0
 
