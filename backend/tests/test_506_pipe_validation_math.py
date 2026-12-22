@@ -182,3 +182,12 @@ def test_first_converged_iteration() -> None:
     rows = [Row(i, 1e-2 if i < 10 else 1e-6) for i in range(1, 30)]
     assert harness.first_converged_iteration(rows, ("Ux", "p"), 1e-4) == 14
     assert harness.first_converged_iteration(rows[:12], ("Ux", "p"), 1e-4) is None
+
+
+def test_probe_time_must_be_a_written_time() -> None:
+    harness.check_probe_is_written(4000)
+    for bad in (4050, 4001):
+        with pytest.raises(harness.HarnessError):
+            harness.check_probe_is_written(bad)
+    with pytest.raises(harness.HarnessError):
+        harness.check_probe_is_written(4000, write_interval=300)
