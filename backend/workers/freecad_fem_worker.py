@@ -84,24 +84,23 @@ def _probe(job):
         "Fem::SolverCcxTools": ObjectsFem.makeSolverCalculiXCcxTools,
     }
     missing = {}
-    present = {}
+    made = {}
     for type_name, properties in (job.get("contract_properties") or {}).items():
         maker = makers.get(type_name)
         if maker is None:
             missing[type_name] = ["<object type unknown to the worker>"]
             continue
-        obj = maker(doc)
-        names = list(obj.PropertiesList)
-        present[type_name] = names
-        gone = [prop for prop in properties if prop not in names]
+        obj = made[type_name] = maker(doc)
+        gone = [prop for prop in properties if prop not in obj.PropertiesList]
         if gone:
             missing[type_name] = gone
     enums = {}
     for type_name, prop in (("Fem::FemMeshGmsh", "Algorithm2D"), ("Fem::FemMeshGmsh", "Algorithm3D"),
                             ("Fem::FemMeshGmsh", "ElementOrder"), ("Fem::SolverCcxTools", "MatrixSolverType")):
-        for obj in doc.Objects:
-            if obj.TypeId == type_name and prop in obj.PropertiesList:
-                enums[type_name + "." + prop] = list(obj.getEnumerationsOfProperty(prop))
+        # keyed by the maker: FreeCAD's TypeId (e.g. a Python feature type) need not match the contract's name
+        obj = made.get(type_name)
+        if obj is not None and prop in obj.PropertiesList:
+            enums[type_name + "." + prop] = list(obj.getEnumerationsOfProperty(prop))
     freecad.closeDocument(doc.Name)
     return {"freecad_version": ".".join(str(part) for part in freecad.Version()[:4]),
             "property_drift": missing, "enumerations": enums, "contract_ok": not missing}
@@ -206,6 +205,8 @@ def _inspect(job):
 
 
 def _set_prefs(freecad, tools, cpus):
+    # With 1 CPU set, FreeCAD starts ccx with OMP_NUM_THREADS = every host CPU; ccx's own cap keeps the setting true.
+    os.environ["NUMBER_OF_CPUS"] = str(int(cpus))
     ccx = freecad.ParamGet("User parameter:BaseApp/Preferences/Mod/Fem/Ccx")
     ccx.SetBool("UseStandardCcxLocation", False)
     ccx.SetString("ccxBinaryPath", tools["ccx"]["path"])
@@ -242,11 +243,31 @@ def _mesh_quality(fem_mesh):
         return None
 
 
+def _request_nodal_reactions(inp_path, fixed_names):
+    """FreeCAD asks only for reaction totals; per-support force and moment need the nodal values as well."""
+    with open(inp_path, encoding="utf-8") as handle:
+        deck = handle.read()
+    for name in fixed_names:
+        deck = re.sub(r"(?mi)^(\*NODE PRINT, NSET={}), TOTALS=ONLY[ \t]*$".format(re.escape(name)), r"\1", deck)
+    with open(inp_path, "w", encoding="utf-8") as handle:
+        handle.write(deck)
+
+
+def _set_self_weight(obj, gravity_mm_s2, vector):
+    magnitude = math.sqrt(sum(c * c for c in gravity_mm_s2))
+    obj.GravityAcceleration = "{!r} mm/s^2".format(magnitude)
+    if magnitude:
+        obj.GravityDirection = vector(*(c / magnitude for c in gravity_mm_s2))
+
+
 def _solve_and_load(fea):
     try:
         status = fea.ccx_run()
     except Exception as exc:
         raise WorkerError("FREECAD_FEM_SOLVER_FAILED", "CalculiX execution failed") from exc
+    finally:
+        # FreeCAD keeps the solver's output to itself; the run log must hold it.
+        print(getattr(fea, "ccx_stdout", ""), getattr(fea, "ccx_stderr", ""), sep="\n", flush=True)
     if status != 0:
         raise WorkerError("FREECAD_FEM_SOLVER_FAILED", f"CalculiX returned {status}")
     try:
@@ -326,10 +347,10 @@ def _run(job):
         analysis.addObject(obj)
     if settings.get("self_weight_enabled"):
         obj = ObjectsFem.makeConstraintSelfWeight(doc, "SelfWeight")
-        obj.Gravity_x, obj.Gravity_y, obj.Gravity_z = (float(c) for c in settings["gravity_m_s2"])
+        _set_self_weight(obj, [float(c) for c in settings["gravity_m_s2"]], freecad.Vector)
         analysis.addObject(obj)
     mesh = ObjectsFem.makeMeshGmsh(doc, "Mesh")
-    mesh.Part = part
+    mesh.Shape = part
     mesh.CharacteristicLengthMax = "{!r} mm".format(float(settings.get("mesh_max_length_mm", 10.0)))
     mesh.CharacteristicLengthMin = "{!r} mm".format(float(settings.get("mesh_min_length_mm", 0.0)))
     mesh.ElementOrder = "2nd" if int(settings.get("mesh_element_order", 2)) == 2 else "1st"
@@ -357,6 +378,7 @@ def _run(job):
         raise WorkerError("FREECAD_FEM_PREREQUISITES", f"FreeCAD prerequisites failed: {problem}")
     fea.purge_results()
     fea.write_inp_file()
+    _request_nodal_reactions(fea.inp_file_name, fixed_set_names)
     _solve_and_load(fea)
     frd = sorted(glob.glob(os.path.join(WORKDIR, "*.frd")))
     dat = sorted(glob.glob(os.path.join(WORKDIR, "*.dat")))

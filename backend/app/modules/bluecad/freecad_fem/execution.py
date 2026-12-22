@@ -119,11 +119,14 @@ def make_limits(run_dir: Path, timeout_s: int) -> RunLimits:
     return RunLimits(wall_seconds=float(timeout_s), memory_bytes=memory, disk_bytes=disk, output_bytes=OUTPUT_BYTES, disk_path=run_dir)
 
 
-def _env(run_dir: Path) -> dict[str, str]:
+def _env(run_dir: Path, runtime: Path) -> dict[str, str]:
     profile = run_dir / "profile"
     for name in ("home", "config", "data", "cache"):
         (profile / name).mkdir(parents=True, exist_ok=True)
+    # The official Linux bundle's Python does not find FreeCAD by itself: its modules sit in ../lib.
+    lib = runtime.resolve().parent.parent / "lib"
     return {
+        **({"PYTHONPATH": str(lib)} if (lib / "FreeCAD.so").is_file() else {}),
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(profile / "home"),
         "XDG_CONFIG_HOME": str(profile / "config"),
@@ -144,7 +147,7 @@ def run_worker(operation: str, run_dir: Path, job: dict[str, Any], limits: RunLi
     result_path.unlink(missing_ok=True)
     command = [str(runtime), str(WORKER_SCRIPT), operation, JOB_FILE, RESULT_FILE]
     try:
-        done = _run_limited(command, run_dir, _env(run_dir), limits, None, None)
+        done = _run_limited(command, run_dir, _env(run_dir, runtime), limits, None, None)
     except (OSError, ToolRegistryError) as exc:
         raise FemExecutionError("FREECAD_FEM_RUNTIME_UNAVAILABLE", "FreeCAD non è partito.", 502) from exc
     log = (done.stdout or "") + (("\n" + done.stderr) if done.stderr else "")

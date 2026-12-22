@@ -21,8 +21,8 @@ SOURCES = ("default", "local_model", "chat", "user")
 SETTABLE_SOURCES = ("local_model", "chat", "user")
 
 # FreeCAD enumerations as shipped by the pinned FreeCAD version; the worker `probe` checks them.
-ALGORITHMS_2D = ("Automatic", "MeshAdapt", "Delaunay", "Frontal", "BAMG", "Frontal Quad", "Packing Parallelograms")
-ALGORITHMS_3D = ("Automatic", "Delaunay", "New Delaunay", "Frontal", "Frontal Delaunay", "Frontal Hex", "MMG3D", "R-tree", "HXT")
+ALGORITHMS_2D = ("Automatic", "MeshAdapt", "Delaunay", "Frontal", "BAMG", "DelQuad", "Packing Parallelograms", "Quasi-structured Quad")
+ALGORITHMS_3D = ("Automatic", "Delaunay", "New Delaunay", "Frontal", "MMG3D", "R-tree", "HXT")
 MATRIX_SOLVERS = ("default", "spooles", "iterativescaling", "iterativecholesky")
 ELEMENT_ORDERS = (1, 2)
 
@@ -41,8 +41,8 @@ CONTRACT_PROPERTIES: dict[str, tuple[str, ...]] = {
     "Fem::ConstraintFixed": ("References",),
     "Fem::ConstraintForce": ("Force", "Direction", "Reversed", "References"),
     "Fem::ConstraintPressure": ("Pressure", "Reversed", "References"),
-    "Fem::ConstraintSelfWeight": ("Gravity_x", "Gravity_y", "Gravity_z"),
-    "Fem::FemMeshGmsh": ("CharacteristicLengthMax", "CharacteristicLengthMin", "ElementOrder", "Algorithm2D", "Algorithm3D", "Part"),
+    "Fem::ConstraintSelfWeight": ("GravityAcceleration", "GravityDirection"),
+    "Fem::FemMeshGmsh": ("CharacteristicLengthMax", "CharacteristicLengthMin", "ElementOrder", "Algorithm2D", "Algorithm3D", "Shape"),
     "Fem::SolverCcxTools": ("AnalysisType", "MatrixSolverType", "GeometricalNonlinearity"),
 }
 
@@ -103,7 +103,7 @@ FIELDS: dict[str, dict[str, Any]] = {
     "self_weight_enabled": {"section": "constraints", "kind": "bool", "unit": "", "default": False,
                             "target": "Fem::ConstraintSelfWeight", "domain": "true or false"},
     "gravity_m_s2": {"section": "constraints", "kind": "real3", "unit": "m/s2", "default": (0.0, 0.0, -9.81),
-                     "target": "Fem::ConstraintSelfWeight.Gravity_x/y/z", "domain": f"3 finite numbers, magnitude 0 to {GRAVITY_MAX_M_S2:g}"},
+                     "target": "Fem::ConstraintSelfWeight.GravityAcceleration/GravityDirection", "domain": f"3 finite numbers, magnitude 0 to {GRAVITY_MAX_M_S2:g}"},
     "mesh_max_length_mm": {"section": "mesh", "kind": "real", "unit": "mm", "default": 10.0, "minimum": 0.05, "maximum": MESH_LENGTH_MAX_MM,
                            "target": "Fem::FemMeshGmsh.CharacteristicLengthMax", "domain": f"0.05 to {MESH_LENGTH_MAX_MM:g}"},
     "mesh_min_length_mm": {"section": "mesh", "kind": "real", "unit": "mm", "default": 0.0, "minimum": 0.0, "maximum": MESH_LENGTH_MAX_MM,
