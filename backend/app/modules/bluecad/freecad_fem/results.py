@@ -1,0 +1,196 @@
+"""Results of a FreeCAD FEM run (spec 503): parse CalculiX output with the existing parsers and gate the verdict.
+
+Units: mm, N, MPa. Nothing is a ``pass`` unless the equilibrium check and the mesh-quality check were both
+evaluated and are within their limits; a missing one is ``not_evaluated`` and the verdict is ``incomplete``.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from pathlib import Path
+from typing import Any
+
+from app.modules.bluecad.fem_adapter_base import _parse_frd_primary_record, _parse_native_frd, _von_mises
+from app.modules.bluecad.fem_reactions import _parse_reactions, _reaction_float
+
+EQUILIBRIUM_WARN_RELATIVE = 1.0e-3  # 0.1 %
+MIN_QUALITY_WARN = 0.05
+MISSING = "manca il dato"
+_SET_HEADER = re.compile(r"^\s*forces\s*\(fx,\s*fy,\s*fz\)\s+for\s+set\s+(\S+)", re.IGNORECASE)
+
+
+class ResultParseError(ValueError):
+    pass
+
+
+def _norm(vector: list[float]) -> float:
+    return math.sqrt(sum(c * c for c in vector))
+
+
+def _cross(a: list[float], b: list[float]) -> list[float]:
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def parse_frd_nodes(text: str) -> dict[int, list[float]]:
+    """Node coordinates from the ``2C`` block of a CalculiX .frd file."""
+    nodes: dict[int, list[float]] = {}
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        if lines[index].strip().startswith("2C"):
+            index += 1
+            while index < len(lines) and lines[index].strip() != "-3":
+                if lines[index].strip().startswith("-1"):
+                    node_id, values = _parse_frd_primary_record(lines[index])
+                    nodes[node_id] = values[:3]
+                index += 1
+        index += 1
+    return nodes
+
+
+def parse_reaction_sets(dat_path: Path) -> dict[str, list[dict[str, Any]]]:
+    """Reaction blocks keyed by node-set name (CalculiX prints one block per ``*NODE PRINT`` set)."""
+    sets: dict[str, list[dict[str, Any]]] = {}
+    current: str | None = None
+    for raw in dat_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        header = _SET_HEADER.match(raw)
+        if header:
+            current = header.group(1).upper()
+            sets.setdefault(current, [])
+            continue
+        parts = raw.split()
+        if current is not None and len(parts) >= 4:
+            try:
+                sets[current].append({"node_id": int(parts[0]), "force": [_reaction_float(v) for v in parts[1:4]]})
+            except ValueError:
+                current = None
+        elif not parts:
+            continue
+        else:
+            current = None
+    return {name: records for name, records in sets.items() if records}
+
+
+def applied_load(values: dict[str, Any], density_tonne_mm3: float | None, volume_mm3: float | None) -> dict[str, Any]:
+    """Resultant of the applied loads, or ``evaluable: false`` with the reason. Pressure on a non-planar face is not evaluable."""
+    total = [0.0, 0.0, 0.0]
+    for force in values.get("forces") or []:
+        direction = force["direction"]
+        scale = force["magnitude_n"] / _norm(direction) * (-1.0 if force.get("reversed") else 1.0)
+        total = [t + scale * d for t, d in zip(total, direction, strict=True)]
+    for pressure in values.get("pressures") or []:
+        for ref in pressure["faces"]:
+            if not ref.get("normal") or not ref.get("area_mm2"):
+                return {"evaluable": False, "reason": "pressione su una faccia non piana: risultante non calcolabile", "force_n": None}
+            # A positive pressure presses onto the face, against its outward normal; reversed flips it.
+            sign = 1.0 if pressure.get("reversed") else -1.0
+            total = [t + sign * pressure["magnitude_mpa"] * ref["area_mm2"] * n for t, n in zip(total, ref["normal"], strict=True)]
+    if values.get("self_weight_enabled"):
+        if density_tonne_mm3 is None or volume_mm3 is None:
+            return {"evaluable": False, "reason": "peso proprio senza densità o volume", "force_n": None}
+        mass_tonne = density_tonne_mm3 * volume_mm3
+        gravity_mm_s2 = [c * 1000.0 for c in values["gravity_m_s2"]]
+        total = [t + mass_tonne * g for t, g in zip(total, gravity_mm_s2, strict=True)]
+    return {"evaluable": True, "reason": None, "force_n": total}
+
+
+def evaluate(
+    *,
+    frd_path: Path,
+    dat_path: Path | None,
+    setup_values: dict[str, Any],
+    mesh: dict[str, Any],
+    density_tonne_mm3: float | None,
+    volume_mm3: float | None,
+    yield_mpa: float | None,
+    fixed_count: int,
+) -> dict[str, Any]:
+    if not frd_path.is_file():
+        raise ResultParseError("missing frd output")
+    text = frd_path.read_text(encoding="utf-8", errors="replace")
+    try:
+        displacement, stress = _parse_native_frd(text)
+        nodes = parse_frd_nodes(text)
+    except ValueError as exc:
+        raise ResultParseError(f"unreadable frd output: {exc}") from exc
+    if not displacement or not stress:
+        raise ResultParseError("frd missing displacement or stress records")
+    max_u_node, max_u = max(((n, _norm(v[:3])) for n, v in displacement.items()), key=lambda item: item[1])
+    max_vm_node, max_vm = max(((n, _von_mises(v)) for n, v in stress.items()), key=lambda item: item[1])
+    if not (math.isfinite(max_u) and math.isfinite(max_vm)):
+        raise ResultParseError("non-finite result values")
+
+    reactions = _reactions(dat_path, nodes, fixed_count)
+    applied = applied_load(setup_values, density_tonne_mm3, volume_mm3)
+    equilibrium: dict[str, Any] = {"status": "not_evaluated", "reason": applied.get("reason") or "reazioni non disponibili",
+                                   "residual_relative": None, "applied_force_n": applied.get("force_n"),
+                                   "reaction_force_n": reactions["total_force_n"]}
+    if applied["evaluable"] and reactions["total_force_n"] is not None:
+        applied_n = applied["force_n"]
+        magnitude = _norm(applied_n)
+        if magnitude > 0.0:
+            residual = _norm([a + r for a, r in zip(applied_n, reactions["total_force_n"], strict=True)]) / magnitude
+            equilibrium.update({"status": "ok" if residual <= EQUILIBRIUM_WARN_RELATIVE else "warning",
+                                "residual_relative": residual, "reason": None})
+        else:
+            equilibrium["reason"] = "carico applicato nullo"
+
+    quality = mesh.get("min_quality")
+    mesh_quality: dict[str, Any]
+    if isinstance(quality, int | float) and not isinstance(quality, bool) and math.isfinite(quality):
+        mesh_quality = {"status": "ok" if quality >= MIN_QUALITY_WARN else "warning", "min_quality": float(quality),
+                        "limit": MIN_QUALITY_WARN, "measure": "6*sqrt(2)*V/l_rms^3 over corner nodes (1 = regular tetrahedron)"}
+    else:
+        mesh_quality = {"status": "not_evaluated", "min_quality": None, "limit": MIN_QUALITY_WARN}
+
+    if "not_evaluated" in (equilibrium["status"], mesh_quality["status"]):
+        verdict = "incomplete"
+    elif "warning" in (equilibrium["status"], mesh_quality["status"]):
+        verdict = "warning"
+    else:
+        verdict = "pass"
+    utilisation: dict[str, Any] = {"status": "not_evaluated", "reason": MISSING, "value": None}
+    if yield_mpa:
+        utilisation = {"status": "ok", "reason": None, "value": max_vm / yield_mpa, "yield_mpa": yield_mpa}
+    return {
+        "verdict": verdict,
+        "max_displacement": {"value_mm": max_u, "node_id": max_u_node, "location_mm": nodes.get(max_u_node)},
+        "max_von_mises": {"value_mpa": max_vm, "node_id": max_vm_node, "location_mm": nodes.get(max_vm_node)},
+        "reactions": reactions,
+        "equilibrium": equilibrium,
+        "mesh": {**mesh, "quality": mesh_quality},
+        "utilisation": utilisation,
+        "units": {"length": "mm", "force": "N", "moment": "N*mm", "stress": "MPa"},
+    }
+
+
+def _reactions(dat_path: Path | None, nodes: dict[int, list[float]], fixed_count: int) -> dict[str, Any]:
+    empty: dict[str, Any] = {"per_constraint": [], "total_force_n": None, "total_moment_n_mm": None}
+    if dat_path is None or not dat_path.is_file():
+        return empty
+    by_set = parse_reaction_sets(dat_path)
+    if not by_set:
+        flat = _parse_reactions(dat_path)
+        by_set = {"ALL": flat} if flat else {}
+    if not by_set:
+        return empty
+
+    def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
+        force = [sum(r["force"][i] for r in records) for i in range(3)]
+        moment: list[float] | None = [0.0, 0.0, 0.0]
+        for record in records:
+            point = nodes.get(record["node_id"])
+            if point is None or moment is None:
+                moment = None
+                break
+            moment = [m + c for m, c in zip(moment, _cross(point, record["force"]), strict=True)]
+        return {"force_n": force, "moment_n_mm": moment}
+
+    names = sorted(by_set)
+    fixed_names = [name for name in names if name.startswith("FIXED")]
+    per = [{"set": name, "constraint_index": fixed_names.index(name) if len(fixed_names) == fixed_count and name in fixed_names else None,
+            **summarise(by_set[name])} for name in names]
+    everything = [record for name in names for record in by_set[name]]
+    total = summarise(everything)
+    return {"per_constraint": per, "total_force_n": total["force_n"], "total_moment_n_mm": total["moment_n_mm"]}
