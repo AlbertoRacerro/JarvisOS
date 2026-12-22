@@ -150,8 +150,6 @@ def get_setup(workspace_id: str, file_sha256: str) -> dict[str, Any]:
 
 def _fill_faces(patch: dict[str, Any], known: dict[int, dict[str, Any]] | None) -> dict[str, Any]:
     """A face given by index alone takes the area, centroid and normal of the last inspection (the stale-setup check needs them)."""
-    if not known:
-        return patch
     out = dict(patch)
     for group in ("fixed", "forces", "pressures"):
         entries = out.get(group)
@@ -168,7 +166,7 @@ def _fill_faces(patch: dict[str, Any], known: dict[int, dict[str, Any]] | None) 
                 if isinstance(ref, dict) and "face" in ref and (isinstance(ref["face"], bool) or not isinstance(ref["face"], int)):
                     raise FemExecutionError("FREECAD_FEM_FACE_INVALID", "L'indice della faccia deve essere un intero.", 400,
                                             {"field": group})
-                actual = known.get(ref.get("face")) if isinstance(ref, dict) else None
+                actual = known.get(ref.get("face")) if known and isinstance(ref, dict) else None
                 if actual is not None and set(ref) == {"face"}:
                     ref = {"face": ref["face"], "area_mm2": actual.get("area_mm2"), "centroid_mm": actual.get("centroid_mm"),
                            **({"normal": actual["normal"]} if actual.get("normal") is not None else {})}
@@ -284,21 +282,30 @@ def dismiss_proposal(workspace_id: str, proposal_id: Any) -> None:
 
 
 def confirm_proposal(workspace_id: str, proposal_id: Any) -> dict[str, Any]:
-    """Run the proposed analysis with the stored setup; the proposal is consumed whether or not the run succeeds."""
+    """Run the proposed analysis with the confirmed setup; the proposal is consumed unless another analysis is merely running."""
     proposal = get_proposal(workspace_id)
     if proposal is None or proposal.get("proposal_id") != proposal_id:
         raise FemExecutionError("FREECAD_FEM_PROPOSAL_NOT_FOUND", "Proposta di analisi non trovata.", 404)
     _proposal_path(workspace_id).unlink(missing_ok=True)
     file_sha256 = proposal["file_sha256"]
-    setup = get_setup(workspace_id, file_sha256)
-    if _digest(setup["values"]) != proposal.get("setup_digest"):
-        raise FemExecutionError("FREECAD_FEM_PROPOSAL_STALE", "Le impostazioni sono cambiate dopo la proposta: chiedi una nuova proposta.", 409,
-                                {"changed": "setup"})
-    if _digest(material_inputs(workspace_id, setup["values"]["material_id"])) != proposal.get("material_digest"):
-        raise FemExecutionError("FREECAD_FEM_PROPOSAL_STALE", "Il materiale è cambiato dopo la proposta: chiedi una nuova proposta.", 409,
-                                {"changed": "material"})
-    return start_run(workspace_id, proposal["file_sha256"], proposal.get("object_name"),
-                     [{"alias": item["alias"], "expression": item["expression"]} for item in proposal.get("parameter_overrides") or []], "chat")
+    # The check and the snapshot share one lock hold, so the run uses exactly the values that were verified.
+    with _setup_lock(workspace_id):
+        setup = get_setup(workspace_id, file_sha256)
+        if _digest(setup["values"]) != proposal.get("setup_digest"):
+            raise FemExecutionError("FREECAD_FEM_PROPOSAL_STALE", "Le impostazioni sono cambiate dopo la proposta: chiedi una nuova proposta.",
+                                    409, {"changed": "setup"})
+        material = material_inputs(workspace_id, setup["values"]["material_id"])
+        if _digest(material) != proposal.get("material_digest"):
+            raise FemExecutionError("FREECAD_FEM_PROPOSAL_STALE", "Il materiale è cambiato dopo la proposta: chiedi una nuova proposta.", 409,
+                                    {"changed": "material"})
+    try:
+        return start_run(workspace_id, file_sha256, proposal.get("object_name"),
+                         [{"alias": item["alias"], "expression": item["expression"]} for item in proposal.get("parameter_overrides") or []],
+                         "chat", _confirmed=(setup, material))
+    except FemExecutionError as exc:
+        if exc.code == "FREECAD_FEM_BUSY" and get_proposal(workspace_id) is None:
+            _write_json(_proposal_path(workspace_id), proposal)
+        raise
 
 
 # ---- inspect ---------------------------------------------------------------------------------------
@@ -424,16 +431,24 @@ def _stale_faces(setup_values: dict[str, Any], faces: list[dict[str, Any]]) -> l
     return sorted(set(bad))
 
 
-def start_run(workspace_id: str, file_sha256: str, object_name: str | None, overrides: Any, source: str) -> dict[str, Any]:
-    """Run one analysis with the stored setup. Fails closed before any directory exists when the runtime or tools are unusable."""
+def start_run(workspace_id: str, file_sha256: str, object_name: str | None, overrides: Any, source: str,
+              _confirmed: tuple[dict[str, Any], dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Run one analysis with the stored setup. Fails closed before any directory exists when the runtime or tools are unusable.
+
+    ``_confirmed`` (setup, material) is the snapshot a confirmed proposal verified; it replaces the re-read.
+    """
     source_file = _source_file(workspace_id, file_sha256)
     name = _check_object(object_name)
     cleaned = _validated_overrides(overrides, source)
     runtime, runtime_digest = execution.resolve_runtime()
     tools = execution.resolve_tools()
-    setup = get_setup(workspace_id, file_sha256)
-    _ready_or_raise(setup)
-    material = material_inputs(workspace_id, setup["values"]["material_id"])
+    if _confirmed is not None:
+        setup, material = _confirmed
+        _ready_or_raise(setup)
+    else:
+        setup = get_setup(workspace_id, file_sha256)
+        _ready_or_raise(setup)
+        material = material_inputs(workspace_id, setup["values"]["material_id"])
     if not _RUN_LOCK.acquire(blocking=False):
         raise FemExecutionError("FREECAD_FEM_BUSY", "Un'altra analisi è in corso.", 409)
     try:

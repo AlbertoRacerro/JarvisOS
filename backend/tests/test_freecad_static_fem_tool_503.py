@@ -304,3 +304,48 @@ def test_setup_writes_and_undo_are_serialised_per_workspace(env, monkeypatch: py
     second.join(5)
     values = fem_service.get_setup("main", digest)["values"]
     assert values["mesh_max_length_mm"] == 3.0 and values["solver_timeout_s"] == 400
+
+
+def test_confirmed_run_uses_the_verified_snapshot_even_if_the_setup_changes_after_the_check(env, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    _, digest = env
+    worker, session = _worker_and_session("FEM statica")
+    with _client() as client:
+        assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": _full_values()}).status_code == 200
+        out, _ = _call(worker, session, "jarvis.freecad_fem_act", {"op": "run", "file_sha256": digest}, "a1")
+        confirmed_timeout = out["proposal"]["setup_values"]["solver_timeout_s"]
+        real = fem_service.execution.resolve_tools
+
+        def edit_then_resolve():
+            fem_service.put_setup("main", digest, {"solver_timeout_s": confirmed_timeout + 77}, "user")
+            return real()
+
+        monkeypatch.setattr(fem_service.execution, "resolve_tools", edit_then_resolve)
+        run = client.post(f"{BASE}/run-proposal/confirm", json={"proposal_id": out["proposal"]["proposal_id"]})
+        assert run.status_code == 201, run.text
+        assert run.json()["settings"]["values"]["solver_timeout_s"] == confirmed_timeout
+        assert fem_service.get_setup("main", digest)["values"]["solver_timeout_s"] == confirmed_timeout + 77
+
+
+def test_a_malformed_face_reference_is_refused_without_an_inspection_cache(env) -> None:  # noqa: F811
+    _, digest = env
+    with _client() as client:
+        response = client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": {"fixed": [{"faces": [{"face": "1"}]}]}})
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"]["code"] == "FREECAD_FEM_FACE_INVALID"
+
+
+def test_a_busy_confirm_keeps_the_proposal(env) -> None:  # noqa: F811
+    _, digest = env
+    worker, session = _worker_and_session("FEM statica")
+    with _client() as client:
+        assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": _full_values()}).status_code == 200
+        out, _ = _call(worker, session, "jarvis.freecad_fem_act", {"op": "run", "file_sha256": digest}, "a1")
+        pid = out["proposal"]["proposal_id"]
+        assert fem_service._RUN_LOCK.acquire(blocking=False)
+        try:
+            busy = client.post(f"{BASE}/run-proposal/confirm", json={"proposal_id": pid})
+        finally:
+            fem_service._RUN_LOCK.release()
+        assert busy.status_code == 409 and busy.json()["detail"]["code"] == "FREECAD_FEM_BUSY"
+        assert client.get(f"{BASE}/run-proposal").json()["proposal_id"] == pid
+        assert client.post(f"{BASE}/run-proposal/confirm", json={"proposal_id": pid}).status_code == 201
