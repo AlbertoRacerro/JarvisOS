@@ -38,6 +38,9 @@ HOLDUP_BAND = (0.012, 0.035)
 MIN_UPWARD_LIQUID_M_S = 0.05
 MAX_LIQUID_DRIFT = 0.03
 ALPHA_MIN_ROUNDOFF_TOL = 1e-12  # MULES floating-point round-off
+NEAR_FLOOR_CLASSIFICATION = "case_1_near_floor_sparger"  # inlet within two background cells of the floor
+NEAR_FLOOR_CAVEAT = ("the inlet is a near-floor mesh-resolution approximation of Deen's floor sparger "
+                     "(Spec 502 criterion 5)")
 
 
 def geometry_spec(sparger_height_mm: float, floor_gap_mm: float) -> dict:
@@ -61,6 +64,11 @@ def geometry_spec(sparger_height_mm: float, floor_gap_mm: float) -> dict:
 def deen_exit_code(checks: dict, case_1_proven: bool) -> int:
     """Exit zero only when the numerical bands pass and the run proves Case 1; an exploratory inlet never does."""
     return 0 if all(checks.values()) and case_1_proven else 1
+
+
+def case_1_proven(checks: dict, classification: str) -> bool:
+    """Case 1 is proven only by a near-floor inlet whose numerical bands all pass; no other classification proves it."""
+    return bool(checks) and all(checks.values()) and classification == NEAR_FLOOR_CLASSIFICATION
 
 
 def build_candidate(data_ws: str, geometry: dict, label: str) -> str:
@@ -173,7 +181,7 @@ def main(case=None) -> int:
                                               capture_output=True, text=True).stdout.strip()),
         "data_root": "fresh temporary JARVISOS_DATA_ROOT",
         "geometry": case.geometry(blocks) if case else geometry_spec(sparger_height_mm, floor_gap_mm),
-        "classification": "case_1_near_floor_sparger" if near_floor else "exploratory_elevated_inlet",
+        "classification": NEAR_FLOOR_CLASSIFICATION if near_floor else "exploratory_elevated_inlet",
         "modelling_notes": [
             (f"Sparger modelled as the top face (30 x 30 mm) of a box one background cell high whose base sits "
              f"{floor_gap_mm:.3f} mm above the column floor (an internal body must clear the enclosure); the inlet "
@@ -340,7 +348,7 @@ def main(case=None) -> int:
             summary["acceptance"] = assessment
             record("acceptance", bands_met=assessment["bands_met"])
             return 0 if assessment["bands_met"] else 1
-        case_1_proven = all(checks.values()) and summary["classification"] == "case_1_floor_sparger_stub"
+        proven = case_1_proven(checks, summary["classification"])
         summary["acceptance"] = {"bands": {"holdup": HOLDUP_BAND, "min_upward_liquid_m_s": MIN_UPWARD_LIQUID_M_S,
                                            "max_liquid_drift": MAX_LIQUID_DRIFT,
                                            "alpha_min": 0, "alpha_min_roundoff_tol": ALPHA_MIN_ROUNDOFF_TOL,
@@ -350,9 +358,11 @@ def main(case=None) -> int:
                                             "liquid_drift": drift, "alpha_min": alpha_min, "alpha_max": alpha_max,
                                             "final_time_s": final_time},
                                  "checks": checks, "bands_met": all(checks.values()),
-                                 "case_1_proven": case_1_proven}
-        record("acceptance", bands_met=all(checks.values()), case_1_proven=case_1_proven)
-        return deen_exit_code(checks, case_1_proven)
+                                 "caveat": NEAR_FLOOR_CAVEAT if summary["classification"] == NEAR_FLOOR_CLASSIFICATION
+                                 else None,
+                                 "case_1_proven": proven}
+        record("acceptance", bands_met=all(checks.values()), case_1_proven=proven)
+        return deen_exit_code(checks, proven)
     except Exception as exc:
         summary["error"] = f"{type(exc).__name__}: {exc}"
         record("error")
