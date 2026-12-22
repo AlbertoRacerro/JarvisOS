@@ -59,4 +59,5 @@ const progressed = applyEvents(emptyConsole("run"), { run_id: "run", state: "run
   events: [{ seq: 1, kind: "progress", emitted_at: "t", time_s: .005, courant_max: .3, alpha_min: 0, alpha_max: .6 }] });
 assert.equal(progressed.progress?.time_s, .005);
 assert.equal(progressed.progress?.alpha_max, .6);
+assert.match(panel, /item\.state === "finished" && item\.solver_mode !== "twoPhaseEulerFoam" && item\.residual_converged !== undefined/);
 console.log("502 Euler-Euler UI checks: ok");

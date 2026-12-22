@@ -84,7 +84,9 @@ UNMODELLED_ISOTHERMAL: tuple[str, str, str, tuple[str, ...]] = (
 
 def judged_complete(record: Mapping[str, Any]) -> bool:
     """Steady solvers are judged by residual convergence; a finished transient Euler run, which only finishes
-    after its completion, alpha-bound and conservation checks passed, is judged by those."""
+    after its completion, alpha-bound and conservation checks passed, is judged by those. Callers must check
+    that the run finished first: this reads only the record, not the run state (`classify_cause` passes
+    outputs without state)."""
     return record.get("solver_mode") == "twoPhaseEulerFoam" or record.get("residual_converged") is True
 
 

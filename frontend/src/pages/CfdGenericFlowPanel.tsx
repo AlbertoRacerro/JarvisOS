@@ -924,7 +924,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
                     <td>{item.solver_mode}</td>
                     <td>
                       {readableProse(item.state)}
-                      {item.state === "finished" && item.residual_converged !== undefined
+                      {item.state === "finished" && item.solver_mode !== "twoPhaseEulerFoam" && item.residual_converged !== undefined
                         ? item.residual_converged
                           ? " · converged"
                           : " · not converged"
