@@ -272,6 +272,14 @@ export type ObservableRow = { key: string; label: string; value: string; unit: s
 
 /** Spec 506: without an internal body the solid_* settings and observables do not apply; never shown as zero. */
 export const NO_INTERNAL_BODY_REASON = "no internal body";
+export const DOMAIN_UNKNOWN_REASON = "domain not known until the mesh setup is saved again";
+export type MeshDomain = "body" | "no_body" | "unknown";
+
+/** What the saved mesh setup says about the domain; a stale or missing setup says nothing (spec 506). */
+export function meshDomain(setup: { stale: boolean; mapping: { solid_id: string | null } } | null): MeshDomain {
+  if (!setup || setup.stale) return "unknown";
+  return setup.mapping.solid_id === null ? "no_body" : "body";
+}
 export const NOT_APPLICABLE_NO_BODY = `not applicable: ${NO_INTERNAL_BODY_REASON}`;
 export const SOLID_WALL_SECTION = "solid_wall";
 

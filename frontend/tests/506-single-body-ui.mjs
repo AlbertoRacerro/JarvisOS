@@ -18,7 +18,7 @@ function loadTs(relPath, imports = {}) {
 }
 const cfdMeshSetup = loadTs("src/pages/cfdMeshSetup.ts");
 const { activeRoles, draftFrom, draftProblems, proposedParts, rolesFor, setupPayload, swapParts } = cfdMeshSetup;
-const { isothermalWallConflict, observableRows, formatStaleReasons, NOT_APPLICABLE_NO_BODY } =
+const { isothermalWallConflict, observableRows, formatStaleReasons, NOT_APPLICABLE_NO_BODY, meshDomain, DOMAIN_UNKNOWN_REASON } =
   loadTs("src/pages/cfdGenericFlowSetup.ts", { "./cfdMeshSetup": cfdMeshSetup });
 
 const faces = { candidate_digest: "sha256:c", solids: [
@@ -74,10 +74,22 @@ const gdraft = { meshRunId: "m", settings: { solid_wall_thermal_mode: { text: "f
 assert.equal(isothermalWallConflict(gschema, gdraft), true);
 assert.equal(isothermalWallConflict(gschema, gdraft, false), false);
 
+// a stale or missing mesh setup says nothing about the domain, whichever way it was saved
+assert.equal(meshDomain(saved), "no_body");
+assert.equal(meshDomain({ stale: false, mapping: { solid_id: "core" } }), "body");
+assert.equal(meshDomain({ ...saved, stale: true }), "unknown");
+assert.equal(meshDomain({ stale: true, mapping: { solid_id: "core" } }), "unknown");
+assert.equal(meshDomain(null), "unknown");
+assert.equal(DOMAIN_UNKNOWN_REASON, "domain not known until the mesh setup is saved again");
+
 // literals in the panels
 const mesh = fs.readFileSync(new URL("../src/pages/CfdMeshPanel.tsx", import.meta.url), "utf8");
 assert.ok(mesh.includes("NO_INTERNAL_BODY_LABEL") && mesh.includes("only inlet, outlet and enclosure wall are mapped"));
 assert.ok(fs.readFileSync(new URL("../src/pages/cfdMeshSetup.ts", import.meta.url), "utf8").includes('"No internal body"'));
 const flow = fs.readFileSync(new URL("../src/pages/CfdGenericFlowPanel.tsx", import.meta.url), "utf8");
-assert.ok(flow.includes("internal_body === false") && flow.includes("not applicable: {notApplicable}") && flow.includes("disabled={!!notApplicable}"));
+assert.ok(flow.includes("internal_body === false") && flow.includes("not applicable: {notApplicable}") && flow.includes("disabled={disabled}"));
+assert.ok(flow.includes("setDomain(meshDomain(loadedMeshSetup))") && flow.includes("const disabled = !!notApplicable || !!unknownReason;"));
+assert.ok(flow.includes('domain === "unknown" && section.id === SOLID_WALL_SECTION ? DOMAIN_UNKNOWN_REASON'));
+// a failed mesh setup read is an error, never "has a body"
+assert.ok(!flow.includes(".catch(() => null)") && flow.includes("The mesh setup could not be read:"));
 console.log("506 single-body UI ok");

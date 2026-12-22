@@ -17,7 +17,6 @@ from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
     GenericFlowSettingsAdmission,
     admit_generic_flow_settings,
     generic_flow_schema,
-    refuse_solid_wall_without_body,
     solid_wall_settings_without_body,
 )
 from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitError, read_host
@@ -309,9 +308,8 @@ def record_generic_cfd_setup(
             payload.settings.values,
             payload.settings.sources,
             host_readings=readings,
+            internal_body=internal_body,
         )
-        if not internal_body:
-            refuse_solid_wall_without_body(admission.values)
     except GenericFlowSettingError as error:
         raise _setting_refusal(422, error) from error
 
@@ -618,10 +616,9 @@ def start_component_generic_cfd_run(project_id: str, version_id: str, component_
 
     values, sources = _explicit_values_and_sources(json.loads(saved_settings_json))
     try:
-        admission = admit_generic_flow_settings(values, sources, host_readings=readings)
         run_mapping = mesh_setup["mapping"]
-        if "solid_id" in run_mapping and run_mapping["solid_id"] is None:  # the mesh run maps no internal body
-            refuse_solid_wall_without_body(admission.values)
+        no_body = "solid_id" in run_mapping and run_mapping["solid_id"] is None  # the mesh run maps no internal body
+        admission = admit_generic_flow_settings(values, sources, host_readings=readings, internal_body=not no_body)
     except GenericFlowSettingError as error:
         raise _setting_refusal(422, error) from error
 

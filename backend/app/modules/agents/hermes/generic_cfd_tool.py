@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from typing import Any
 
@@ -25,6 +24,7 @@ from app.modules.workspaces.design_generic_cfd import (
     start_component_generic_cfd_run,
     stop_component_generic_cfd_run,
 )
+from app.modules.workspaces.design_mesh import get_component_mesh_setup
 
 _READ_OPS = frozenset({"get_schema", "get_setup", "list_runs", "get_run"})
 _READ_ALLOWED_KEYS = frozenset({"op", "component_id", "run_id"})
@@ -94,15 +94,15 @@ def _http_error_code(exc: HTTPException) -> str:
     return "generic_cfd_unavailable"
 
 
-def _domain(component_id: str) -> dict[str, Any] | None:
+def _domain(project_id: str, version_id: str, component_id: str) -> dict[str, Any]:
     """Whether the saved mesh setup maps an internal body, stated in words for the chat (spec 506)."""
-    with open_sqlite_connection(read_only=True) as connection:
-        row = connection.execute(
-            "SELECT mapping_json FROM design_component_mesh_setups WHERE component_id = ?", (component_id,),
-        ).fetchone()
-    if row is None:
-        return None
-    mapping = json.loads(row["mapping_json"])
+    setup = get_component_mesh_setup(project_id, version_id, component_id)
+    if setup is None or setup["stale"]:
+        why = "no mesh setup is saved" if setup is None else setup["stale_reason"]
+        return {"internal_body": None, "enclosure_id": None, "solid_id": None,
+                "statement": f"domain not known until the mesh setup is saved again ({why}); whether solid_wall "
+                             "settings and solid_* results apply is not known"}
+    mapping = setup["mapping"]
     if mapping["solid_id"] is None:
         return {"internal_body": False, "enclosure_id": mapping["enclosure_id"], "solid_id": None,
                 "statement": f"{NO_INTERNAL_BODY}; the fluid is the enclosure interior and solid_wall settings "
@@ -177,7 +177,7 @@ def dispatch_generic_cfd_read_tool(
                 "component_id": component_id,
                 "revision": component_revision,
                 "setup": setup,
-                "domain": _domain(component_id),
+                "domain": _domain(project_id, version_id, component_id),
             }, error
         if op == "list_runs":
             runs = list_component_generic_cfd_runs(project_id, version_id, component_id)

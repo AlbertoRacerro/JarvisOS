@@ -408,6 +408,52 @@ def test_solid_wall_settings_are_refused_without_a_body_through_route_and_chat(m
         assert done["state"] == "finished", done
 
 
+def test_the_no_body_refusal_wins_over_the_isothermal_rule_under_simplefoam(monkeypatch) -> None:
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id, mesh_run_id = _pipe_component(client, monkeypatch, "gcfd-506-simple")
+        values = {"solver_mode": "simpleFoam", "solid_wall_thermal_mode": "fixed_temperature"}
+        refused = _put_setup(client, base, project_id, component_id, mesh_run_id, values)
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"]["code"] == "SOLID_WALL_NOT_APPLICABLE"
+        assert refused.json()["detail"]["field"] == "solid_wall_thermal_mode"
+        assert _put_setup(client, base, project_id, component_id, mesh_run_id, {}).status_code == 200
+        through_chat = _Chat(project_id)("jarvis.generic_cfd_act", {"op": "set_setup", "settings": values}, "a1")
+        assert through_chat.error_code == "solid_wall_not_applicable"
+
+
+@pytest.mark.parametrize("saved_with_body", [False, True])
+def test_the_chat_read_does_not_name_a_domain_from_a_stale_or_missing_mesh_setup(
+    monkeypatch, saved_with_body: bool,
+) -> None:
+    initialize_database()
+    with TestClient(app) as client:
+        slug = f"gcfd-506-stale-{int(saved_with_body)}"
+        project_id, base, component_id = _project(client, slug)
+        specs = {False: pipe_spec(), True: TWO_SOLID_SPEC}
+        _add_candidate(project_id, f"first-{slug}", specs[saved_with_body])
+        _attach(client, base, project_id, component_id, "geometry", candidate_id=f"first-{slug}")
+        chat = _Chat(project_id)
+
+        def domain(call_id: str) -> dict:
+            return chat("jarvis.generic_cfd_read", {"op": "get_setup"}, call_id).result["domain"]
+
+        missing = domain("r1")
+        assert missing["internal_body"] is None
+        assert "no mesh setup is saved" in missing["statement"]
+
+        faces = client.get(f"{base}/{component_id}/cfd-mesh/faces").json()
+        mapping = two_solid_route_mapping(faces) if saved_with_body else face_mapping(faces)
+        _mesh(client, monkeypatch, base, project_id, component_id, mapping)
+        assert domain("r2")["internal_body"] is saved_with_body
+
+        _add_candidate(project_id, f"second-{slug}", specs[not saved_with_body])
+        _attach(client, base, project_id, component_id, "geometry", candidate_id=f"second-{slug}")
+        stale = domain("r3")
+        assert stale["internal_body"] is None and stale["solid_id"] is None and stale["enclosure_id"] is None
+        assert stale["statement"].startswith("domain not known until the mesh setup is saved again")
+
+
 def test_solid_wall_settings_are_accepted_with_a_body_and_the_read_names_it(monkeypatch) -> None:
     initialize_database()
     with TestClient(app) as client:

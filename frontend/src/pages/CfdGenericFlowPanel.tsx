@@ -35,6 +35,9 @@ import {
   groupedSchemaSections,
   hasChatAttribution,
   isothermalWallConflict,
+  meshDomain,
+  DOMAIN_UNKNOWN_REASON,
+  type MeshDomain,
   NO_INTERNAL_BODY_REASON,
   observableRows,
   resetSetting,
@@ -126,6 +129,7 @@ function SettingSectionTable({
   hostCeilings,
   refusedField,
   notApplicable,
+  unknownReason,
   onEdit,
   onReset,
 }: {
@@ -136,12 +140,14 @@ function SettingSectionTable({
   hostCeilings: Record<string, number | string> | null;
   refusedField?: string;
   notApplicable?: string;
+  unknownReason?: string;
   onEdit: (name: string, text: string) => void;
   onReset: (name: string) => void;
 }) {
   return (
     <div className="design-project__fold">
       <h4>{title}</h4>
+      {unknownReason ? <p className="draft-hint" role="status">Not editable: {unknownReason}.</p> : null}
       <div style={TABLE_SCROLL}>
         <table className="design-project__table" aria-label={`${title} settings`}>
           <thead>
@@ -157,7 +163,8 @@ function SettingSectionTable({
           <tbody>
             {fields.map(([name, field]) => {
               const entry = draft[name] ?? { text: "", source: "default" };
-              const active = !notApplicable && appliesWhenMet(field, effective);
+              const disabled = !!notApplicable || !!unknownReason;
+              const active = !disabled && appliesWhenMet(field, effective);
               const isRefused = refusedField === name;
               const ceiling =
                 hostCeilings && name in hostCeilings && typeof hostCeilings[name] === "number"
@@ -169,13 +176,13 @@ function SettingSectionTable({
                   <td title={field.dictionary}>
                     <span>{name}</span>
                     {notApplicable ? <small className="draft-hint"> (not applicable: {notApplicable})</small>
-                      : !active ? <small className="draft-hint"> (inactive for current mode)</small> : null}
+                      : !active && !unknownReason ? <small className="draft-hint"> (inactive for current mode)</small> : null}
                   </td>
                   <td>
                     {field.kind === "enum" && field.choices?.length ? (
                       <select
                         aria-label={`${title}: ${name}`}
-                        disabled={!!notApplicable}
+                        disabled={disabled}
                         value={enumValue}
                         onChange={(event) => onEdit(name, event.target.value)}
                       >
@@ -188,7 +195,7 @@ function SettingSectionTable({
                     ) : (
                       <input
                         aria-label={`${title}: ${name}`}
-                        disabled={!!notApplicable}
+                        disabled={disabled}
                         value={entry.text}
                         placeholder={valueText(field.default) || "none"}
                         onChange={(event) => onEdit(name, event.target.value)}
@@ -421,7 +428,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
   const [schema, setSchema] = useState<GenericCfdSchema | null>(null);
   const [saved, setSaved] = useState<GenericCfdSetup | null>(null);
   const [meshRuns, setMeshRuns] = useState<MeshRun[]>([]);
-  const [noBody, setNoBody] = useState(false);
+  const [domain, setDomain] = useState<MeshDomain>("unknown");
   const [draft, setDraft] = useState<GenericFlowDraft | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<Refusal | null>(null);
@@ -461,11 +468,13 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
       getComponentGenericCfdSchema(projectId, versionId, componentId),
       getComponentGenericCfdSetup(projectId, versionId, componentId),
       listComponentMeshRuns(projectId, versionId, componentId),
-      getComponentMeshSetup(projectId, versionId, componentId).catch(() => null),
+      getComponentMeshSetup(projectId, versionId, componentId).catch((cause: unknown) => {
+        throw new Error(`The mesh setup could not be read: ${errorText(cause, "read failed")}`);
+      }),
     ])
       .then(([loadedSchema, loadedSetup, loadedMeshRuns, loadedMeshSetup]) => {
         if (!active) return;
-        setNoBody(loadedMeshSetup?.mapping.solid_id === null);
+        setDomain(meshDomain(loadedMeshSetup));
         setSchema(loadedSchema);
         setSaved(loadedSetup);
         setMeshRuns(loadedMeshRuns);
@@ -583,7 +592,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
     [schema, draft],
   );
   const sections = useMemo(() => (schema ? groupedSchemaSections(schema) : []), [schema]);
-  const wallConflict = !!(schema && draft && isothermalWallConflict(schema, draft, !noBody));
+  const wallConflict = !!(schema && draft && isothermalWallConflict(schema, draft, domain === "body"));
   const blocked = runBlocked(saved, dirty, live);
 
   const save = async () => {
@@ -804,7 +813,8 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
                 effective={effective}
                 hostCeilings={ceilings}
                 refusedField={saveError?.field}
-                notApplicable={noBody && section.id === SOLID_WALL_SECTION ? NO_INTERNAL_BODY_REASON : undefined}
+                notApplicable={domain === "no_body" && section.id === SOLID_WALL_SECTION ? NO_INTERNAL_BODY_REASON : undefined}
+                unknownReason={domain === "unknown" && section.id === SOLID_WALL_SECTION ? DOMAIN_UNKNOWN_REASON : undefined}
                 onEdit={(name, text) => setDraft((current) => (current ? editSetting(schema, current, name, text) : current))}
                 onReset={(name) => setDraft((current) => (current ? resetSetting(current, name) : current))}
               />
@@ -822,7 +832,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
 
             {wallConflict ? (
               <p role="status" className="design-project__error">
-                simpleFoam is isothermal and requires {noBody ? "enclosure_wall_thermal_mode" : "both enclosure_wall_thermal_mode and solid_wall_thermal_mode"} to be
+                simpleFoam is isothermal and requires {domain === "body" ? "both enclosure_wall_thermal_mode and solid_wall_thermal_mode" : "enclosure_wall_thermal_mode"} to be
                 adiabatic.{" "}
                 <button
                   type="button"
@@ -830,7 +840,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
                     setDraft((current) => {
                       if (!current) return current;
                       let next = editSetting(schema, current, "enclosure_wall_thermal_mode", "adiabatic");
-                      if (!noBody) next = editSetting(schema, next, "solid_wall_thermal_mode", "adiabatic");
+                      if (domain === "body") next = editSetting(schema, next, "solid_wall_thermal_mode", "adiabatic");
                       return next;
                     })
                   }

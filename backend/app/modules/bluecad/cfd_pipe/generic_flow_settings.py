@@ -378,6 +378,7 @@ def admit_generic_flow_settings(
     *,
     host_readings: HostReadings | None = None,
     admitted_memory_bytes: int = 0,
+    internal_body: bool = True,
 ) -> GenericFlowSettingsAdmission:
     """Validate every native setting and run limit against bounds, cross-rules, and optional host ceilings."""
     values = dict(values or {})
@@ -401,6 +402,9 @@ def admit_generic_flow_settings(
             )
         admitted[name] = _checked_field(name, values.get(name, spec.default), spec)
         origin[name] = source
+
+    if not internal_body:  # before the cross-rules, so this refusal wins in every solver mode
+        refuse_solid_wall_without_body(admitted)
 
     if ceilings is not None:
         memory_ceiling_mb = int(ceilings["memory_bytes"]) // MIB
