@@ -61,6 +61,7 @@ DP_BAND = 0.02
 TAU_BAND = 0.03
 GCI_CAP = {"dp": 0.02, "tau": 0.03}
 CONVERGENCE_WINDOW = 100  # iterations
+WRITE_INTERVAL = 100  # iterations; the probe at endTime - 100 must have a written time directory
 CONVERGENCE_DP_CHANGE = 0.001
 MESH_LABELS = ("coarse", "medium", "fine")
 
@@ -271,6 +272,10 @@ def measure_section(m: MeshArrays, axis: int, inlet: str, outlet: str, wall: str
         "plane_area_min_m2": min(plane_areas), "plane_area_max_m2": max(plane_areas),
         "plane_faces_a": plane_a["faces"], "plane_faces_b": plane_b["faces"], "wall_faces_in_section": wall_in,
         "section_planes": [(pl["x"], pl["faces"]) for pl in in_section],
+        "section_plane_covered_area_fraction": [{"x_m": pl["x"], "covered_area_fraction": pl["area"] / area}
+                                                for pl in in_section],
+        "plane_a_covered_area_fraction": plane_a["area"] / area,
+        "plane_b_covered_area_fraction": plane_b["area"] / area,
     }
 
 
@@ -354,6 +359,14 @@ def build_candidate(data_ws: str, geometry: dict, label: str) -> str:
     if not built or candidate is None or candidate.status != "valid":
         raise HarnessError(f"candidate not valid: {candidate}")
     return candidate_id
+
+
+def check_probe_is_written(end_time: int, write_interval: int = WRITE_INTERVAL) -> None:
+    """endTime and the probe time must land on a write: OpenFOAM does not force a write at endTime."""
+    probe = end_time - CONVERGENCE_WINDOW
+    if end_time % write_interval or probe % write_interval:
+        raise HarnessError(f"endTime {end_time} and endTime - {CONVERGENCE_WINDOW} = {probe} must both be multiples "
+                           f"of writeInterval {write_interval}")
 
 
 def _jsonable(value: Any) -> Any:
@@ -455,7 +468,10 @@ def main() -> int:
                         help="snappyHexMesh maxLocalCells (user-sourced; keeps the default 100000 from truncating refinement)")
     parser.add_argument("--processors", type=int, help="MPI ranks for the solver (user-sourced when supplied)")
     parser.add_argument("--wall-seconds", type=float, help="solver wall limit in seconds (user-sourced when supplied)")
-    parser.add_argument("--memory-mb", type=int, help="solver memory limit in MiB (user-sourced when supplied)")
+    parser.add_argument("--memory-mb", type=int,
+                        help="solver memory limit in MiB (user-sourced when supplied, never altered; without it the "
+                             "product default is used, lowered to the host ceiling the backend reports when the "
+                             "default exceeds it)")
     parser.add_argument("--disk-mb", type=int, help="solver disk limit in MiB (user-sourced when supplied)")
     parser.add_argument("--timeout-s", type=float, default=4 * 3600, help="wait per mesh or solver run")
     args = parser.parse_args()
@@ -463,6 +479,11 @@ def main() -> int:
         parser.error(f"end-time must exceed {2 * CONVERGENCE_WINDOW} iterations")
     if args.base_cells < 2 or not args.ratio > 1.0:
         parser.error("base-cells must be at least 2 and ratio above 1")
+
+    try:
+        check_probe_is_written(args.end_time)
+    except HarnessError as exc:
+        parser.error(str(exc))
 
     evidence = Path(args.evidence).resolve()
     evidence.mkdir(parents=True, exist_ok=True)
@@ -480,6 +501,7 @@ def main() -> int:
 
     from app.core.database import initialize_database, open_sqlite_connection
     from app.core.paths import build_paths
+    from app.modules.bluecad.cfd_pipe.generic_flow_settings import SETTING_FIELDS as FLOW_FIELDS
     from app.modules.bluecad.cfd_pipe.residuals import ResidualStream, required_fields
     from app.modules.bluecad.cfd_pipe.snappy_settings import SETTING_FIELDS as MESH_FIELDS
     from app.modules.workspaces.design_components import (
@@ -492,6 +514,7 @@ def main() -> int:
     from app.modules.workspaces.design_generic_cfd import (
         GenericCfdSetupSet,
         get_component_generic_cfd_run,
+        get_component_generic_cfd_schema,
         set_component_generic_cfd_setup,
         start_component_generic_cfd_run,
     )
@@ -505,6 +528,9 @@ def main() -> int:
     from app.modules.workspaces.design_versions import list_design_versions
     from app.modules.workspaces.models import WorkspaceCreate
     from app.modules.workspaces.routes import create_workspace_endpoint
+
+    def generic_schema_default_memory_mb() -> int:
+        return int(FLOW_FIELDS["memory_mb"].default)
 
     initialize_database()
     diameter = DIAMETER_MM / 1000.0
@@ -530,6 +556,14 @@ def main() -> int:
             "tau_w band and GCI cap are both 3 % ('with 3 % in place of 2 %'): max(3 %, 2 GCI_fine), GCI_fine <= 3 %.",
             "The product writes only its last time directory and has no residual stop; the 100-iteration dp change "
             "is measured with a second run of the same case at endTime - 100.",
+            f"writeInterval is set to {WRITE_INTERVAL} (user-sourced) for the main and probe runs: with stopAt endTime "
+            "OpenFOAM does not force a write at endTime, and the product default 1000 would leave no time "
+            "directory at endTime - 100. It is an output control and does not change the solution.",
+            "The dp-change check compares the two end points endTime - 100 and endTime, not every iteration in the "
+            "window.",
+            "memory_mb: a value from --memory-mb is sent unchanged. Otherwise the product default (6 GiB) is used "
+            "unless the backend-reported host memory ceiling is lower, in which case the ceiling is sent "
+            "(user-sourced); the value sent is recorded in each run setup step.",
             "The section is bounded by the complete cross-section planes of the mesh nearest to 10 D after the "
             "inlet and 2 D before the outlet; the actual section length is reported and used in the references.",
         ],
@@ -599,7 +633,15 @@ def main() -> int:
             values: dict[str, Any] = {
                 "simulationType": "laminar", "inlet_spec": "volumetric_flow_rate",
                 "volumetric_flow_rate_m3_s": q_nominal, "nu": args.nu, "endTime": end_time,
+                "writeInterval": WRITE_INTERVAL,
             }
+            if args.memory_mb is None:
+                ceiling = (get_component_generic_cfd_schema(ws["id"], version_id, component["id"])
+                           .get("host_ceilings") or {}).get("memory_mb")
+                default = int(generic_schema_default_memory_mb())
+                if isinstance(ceiling, int) and ceiling < default:
+                    values["memory_mb"] = ceiling
+                    summary["memory_mb_clamped_to_host_ceiling"] = {"default": default, "ceiling": ceiling}
             for key, option in (("processors", args.processors), ("wall_seconds", args.wall_seconds),
                                 ("memory_mb", args.memory_mb), ("disk_mb", args.disk_mb)):
                 if option is not None:
@@ -763,6 +805,11 @@ def main() -> int:
         order = [fine, medium, coarse]
         h = [e["h_m"] for e in order]
         summary["refinement"] = {"h_m": {e["label"]: e["h_m"] for e in order}, "r21": h[1] / h[0], "r32": h[2] / h[1],
+                                 "section_plane_covered_area_fraction": {
+                                     e["label"]: {"plane_a": e["mesh_measurements"]["plane_a_covered_area_fraction"],
+                                                  "plane_b": e["mesh_measurements"]["plane_b_covered_area_fraction"],
+                                                  "all_planes": e["mesh_measurements"]["section_plane_covered_area_fraction"]}
+                                     for e in order},
                                  "target": args.ratio, "cells": {e["label"]: e["cells"] for e in order}}
         verdicts: dict[str, Any] = {}
         for name, key, band in (("dp", "dp_over_ref", DP_BAND), ("tau", "tau_over_ref", TAU_BAND)):
