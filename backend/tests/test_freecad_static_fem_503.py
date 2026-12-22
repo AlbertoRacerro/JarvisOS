@@ -700,3 +700,12 @@ def test_curved_pressure_cannot_use_client_normal(env, monkeypatch: pytest.Monke
 def test_worker_traceback_paths_are_masked(tmp_path: Path) -> None:
     text = f'File "{execution.WORKER_SCRIPT}", line 1\nFile "/opt/example/lib/tool.py", line 2'
     assert fem_service._mask(text, tmp_path) == 'File "<worker>", line 1\nFile "<path>", line 2'
+
+
+@pytest.mark.parametrize("field", ["DISP", "STRESS"])
+def test_static_run_rejects_repeated_result_blocks(tmp_path: Path, field: str) -> None:
+    lines = _frd().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith(" -4") and field in line)
+    block = lines[start:lines.index(" -3", start) + 1]
+    with pytest.raises(results.ResultParseError, match="repeated"):
+        _evaluate(tmp_path, dat=_dat(), frd="\n".join(lines[:-1] + block + lines[-1:]))

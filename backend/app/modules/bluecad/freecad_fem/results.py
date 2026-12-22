@@ -120,7 +120,7 @@ def evaluate(
         raise ResultParseError("missing frd output")
     text = frd_path.read_text(encoding="utf-8", errors="replace")
     try:
-        displacement, stress = _parse_native_frd(text, strict=True)
+        displacement, stress = _parse_native_frd(text, strict_static=True)
         nodes = parse_frd_nodes(text)
     except (ValueError, IndexError) as exc:
         raise ResultParseError(f"unreadable frd output: {exc}") from exc
