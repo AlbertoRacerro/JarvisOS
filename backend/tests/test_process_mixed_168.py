@@ -1049,10 +1049,11 @@ class _Session:
 def _perform(document: dict, monkeypatch: pytest.MonkeyPatch, tmp_path, *, legacy, mixed_run, action: str = "run"):
     import contextlib
 
-    calls: dict[str, list] = {"legacy": [], "mixed": []}
+    calls: dict[str, list] = {"legacy": [], "legacy_inputs": [], "mixed": []}
 
     def fake_materialize(doc, **kwargs):
         calls["legacy"].append(kwargs)
+        calls["legacy_inputs"].append(copy.deepcopy(doc))
         return legacy(doc, **kwargs)
 
     def fake_mixed(doc, **kwargs):
@@ -1089,19 +1090,22 @@ def _never(_doc, **_kwargs):
 def test_non_mixed_flowsheet_takes_the_legacy_compiler_with_byte_identical_fingerprint_and_outcome(
         culture: bool, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     document = _heater_document(culture=culture)
+    pristine = copy.deepcopy(document)
     run, calls, recorded = _perform(document, monkeypatch, tmp_path, legacy=_legacy_outcome, mixed_run=_never)
     assert len(calls["legacy"]) == 1 and calls["mixed"] == []
+    assert calls["legacy_inputs"] == [pristine]
+    assert document == pristine
     kwargs = calls["legacy"][0]
     assert kwargs["action"] == "run" and kwargs["label"] == "jarvis-draft-dddddddd-3"
     assert kwargs["keep_case"] == draft.runs_dir(tmp_path) / "run-1" / "solved.dwxmz"
-    legacy = _legacy_outcome(document, **kwargs)
+    legacy = _legacy_outcome(pristine, **kwargs)
     for key, value in legacy.items():  # the dispatch adds nothing to and changes nothing in the legacy outcome
         assert run[key] == value
     assert run["result_fingerprint"] == draft_compiler.result_fingerprint(
-        document, dwsim_version="10.2.9", mcp_sha256="a" * 64)
+        pristine, dwsim_version="10.2.9", mcp_sha256="a" * 64)
     assert "partition" not in run and "convergence" not in run  # no mixed-solve artefacts on a single-owner run
-    expected_run = {**{k: v for k, v in run.items() if k not in ("outcome", "finished_at")}}
-    assert run["outcome"] == draft.run_outcome({**expected_run, "finished_at": run["finished_at"]}, document)
+    expected_run = {key: value for key, value in run.items() if key != "outcome"}
+    assert run["outcome"] == draft.run_outcome(expected_run, pristine)
     assert recorded == [run]
 
 
