@@ -206,6 +206,8 @@ if op == "probe":
     done({{"operation": op, "ok": True, "contract_ok": True, "property_drift": {{}}}})
 faces = [{{"face": 1, "surface": "Plane", "area_mm2": 100.0, "centroid_mm": [0.0, 5.0, 5.0], "normal": [-1.0, 0.0, 0.0]}},
          {{"face": 2, "surface": "Plane", "area_mm2": 100.0, "centroid_mm": [200.0, 5.0, 5.0], "normal": [1.0, 0.0, 0.0]}}]
+if MODE == "curved":
+    faces[1].update(surface="Cylinder", normal=None)
 if MODE == "moved" or any(o["alias"] == "Length" for o in job["parameter_overrides"]):
     faces[0]["centroid_mm"] = [0.0, 5.0, 9.0]
 if op == "inspect":
@@ -666,3 +668,35 @@ def test_disjoint_supports_are_reported_in_setup_order(tmp_path: Path) -> None:
     out = _evaluate(tmp_path, dat=second + _dat(60), fixed_count=2)
     assert out["verdict"] == "pass"
     assert [r["force_n"][2] for r in out["reactions"]["per_constraint"]] == [60, 40]
+
+
+def test_duplicate_displacement_cannot_overwrite_peak(tmp_path: Path) -> None:
+    lines = _frd().splitlines()
+    start = next(i for i, line in enumerate(lines) if "DISP" in line)
+    end = lines.index(" -3", start)
+    lines.insert(end, lines[end - 2][:13] + f"{0:12.5E}" * 3)
+    with pytest.raises(results.ResultParseError, match="duplicate DISP"):
+        _evaluate(tmp_path, dat=_dat(), frd="\n".join(lines))
+
+
+def test_total_force_header_preserves_nodal_reactions(tmp_path: Path) -> None:
+    total = "\n total force (fx,fy,fz) for set FIXED and time 1.0\n 0 0 100\n"
+    assert _evaluate(tmp_path, dat=_dat() + total)["verdict"] == "pass"
+
+
+def test_curved_pressure_cannot_use_client_normal(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    tmp_path, digest = env
+    _install_fake(tmp_path, monkeypatch, mode="curved")
+    face = _full_values()["forces"][0]["faces"][0]
+    face["normal"] = [0, 0, 1]
+    with _client() as client:
+        _ready_setup(client, digest, forces=[], pressures=[{"faces": [face], "magnitude_mpa": 1.0}])
+        record = client.post(f"{BASE}/runs", json={"file_sha256": digest}).json()
+    assert record["settings"]["values"]["pressures"][0]["faces"][0]["normal"] is None
+    assert record["results"]["equilibrium"]["status"] == "not_evaluated"
+    assert record["verdict"] == "incomplete"
+
+
+def test_worker_traceback_paths_are_masked(tmp_path: Path) -> None:
+    text = f'File "{execution.WORKER_SCRIPT}", line 1\nFile "/opt/example/lib/tool.py", line 2'
+    assert fem_service._mask(text, tmp_path) == 'File "<worker>", line 1\nFile "<path>", line 2'

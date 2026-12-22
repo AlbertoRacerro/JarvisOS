@@ -165,9 +165,9 @@ def _stage(run_dir: Path, source: Path) -> str:
     return hashlib.sha256(target.read_bytes()).hexdigest()
 
 
-def _worker_error(result: dict[str, Any]) -> FemExecutionError:
+def _worker_error(result: dict[str, Any], run_dir: Path) -> FemExecutionError:
     error = result.get("error") or {}
-    return FemExecutionError(str(error.get("code", "FREECAD_FEM_WORKER_FAILED")), str(error.get("message", "Worker fallito."))[:500], 422)
+    return FemExecutionError(str(error.get("code", "FREECAD_FEM_WORKER_FAILED")), _mask(str(error.get("message", "Worker fallito.")), run_dir)[:500], 422)
 
 
 def inspect_part(workspace_id: str, file_sha256: str, object_name: str | None, overrides: Any, source: str) -> dict[str, Any]:
@@ -188,7 +188,7 @@ def inspect_part(workspace_id: str, file_sha256: str, object_name: str | None, o
     finally:
         _RUN_LOCK.release()
     if not result["ok"]:
-        raise _worker_error(result)
+        raise _worker_error(result, run_dir)
     payload = {"object": result.get("object"), "solids": result.get("solids", []), "faces": result.get("faces", []),
                "aliases": result.get("aliases", []), "volume_mm3": result.get("volume_mm3"), "file_sha256": file_sha256,
                "parameter_overrides": cleaned, "inspected_at": _now()}
@@ -310,10 +310,17 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
         inspected = execution.run_worker("inspect", run_dir, execution.build_job("inspect", object_name=name, overrides=overrides), limits, runtime)
         record["log"] += str(inspected.pop("_log", ""))
         if not inspected["ok"]:
-            raise _worker_error(inspected)
+            raise _worker_error(inspected, run_dir)
         stale = _stale_faces(values, inspected.get("faces", []))
         if stale:
             raise FemExecutionError("FACE_STALE", "Le facce selezionate non corrispondono più alla parte: ispeziona di nuovo.", 409, {"faces": stale})
+        # Pressure resultants depend on live geometry, including the absence of a planar normal.
+        faces = {face["face"]: face for face in inspected["faces"]}
+        for pressure in values["pressures"]:
+            for ref in pressure["faces"]:
+                actual = faces[ref["face"]]
+                ref["area_mm2"] = actual["area_mm2"]
+                ref["normal"] = actual.get("normal") if actual.get("surface") == "Plane" else None
         job = execution.build_job("run", object_name=inspected.get("object") or name, overrides=overrides, setup_values=values,
                                   material={"name": material["name"], "youngs_modulus_mpa": material["youngs_modulus_mpa"],
                                             "poisson_ratio": material["poisson_ratio"], "density_tonne_mm3": material["density_tonne_mm3"]},
@@ -322,7 +329,7 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
         record["log"] += str(result.pop("_log", ""))
         result.pop("_usage", None)
         if not result["ok"]:
-            raise _worker_error(result)
+            raise _worker_error(result, run_dir)
         record["freecad_version"] = result.get("freecad_version")
         frd = _inside(run_dir, result.get("frd"))
         dat = _inside(run_dir, result.get("dat")) if result.get("dat") else None
@@ -358,7 +365,9 @@ def _inside(run_dir: Path, relative: Any) -> Path:
 
 def _mask(text: str, run_dir: Path) -> str:
     data_root = str(build_paths().data_root)
-    return text.replace(str(run_dir), "<run>").replace(data_root, "<data>")
+    text = text.replace(str(run_dir), "<run>").replace(data_root, "<data>")
+    text = text.replace(str(execution.WORKER_SCRIPT), "<worker>")
+    return re.sub(r"""(?<![\w>])/(?:[^/\s"']+/)+[^\s"']+""", "<path>", text)
 
 
 def list_runs(workspace_id: str, limit: int = 50) -> list[dict[str, Any]]:
@@ -379,4 +388,3 @@ def get_run(workspace_id: str, run_id: str) -> dict[str, Any]:
     if record is None:
         raise FemExecutionError("FREECAD_FEM_RUN_NOT_FOUND", "Analisi non trovata.", 404)
     return public_run(record)
-

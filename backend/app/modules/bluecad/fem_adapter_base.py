@@ -152,7 +152,7 @@ def _sample_bore_midspan(stress: dict[int, list[float]], mesh: dict[str, Any]) -
     }]
 
 
-def _parse_native_frd(text: str) -> tuple[dict[int, list[float]], dict[int, list[float]]]:
+def _parse_native_frd(text: str, *, strict: bool = False) -> tuple[dict[int, list[float]], dict[int, list[float]]]:
     """Parse CalculiX fixed-width nodal DISP/STRESS result blocks."""
     lines = text.splitlines()
     displacement: dict[int, list[float]] = {}
@@ -187,9 +187,15 @@ def _parse_native_frd(text: str) -> tuple[dict[int, list[float]], dict[int, list
                 while index < len(lines) and lines[index].strip().startswith("-2"):
                     values.extend(_parse_frd_continuation(lines[index]))
                     index += 1
+                if strict and block_name in {"DISP", "STRESS"} and node_id in records:
+                    raise ValueError(f"duplicate {block_name} node")
                 records[node_id] = values[: len(components) or None]
                 continue
             index += 1
+        if strict and block_name in {"DISP", "STRESS"} and (
+            not records or index == len(lines) or lines[index].strip() != "-3"
+        ):
+            raise ValueError(f"incomplete {block_name} block")
         if block_name == "DISP" and records:
             displacement = records
         elif block_name == "STRESS" and records:

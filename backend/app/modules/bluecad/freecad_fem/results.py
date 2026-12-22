@@ -67,17 +67,17 @@ def parse_reaction_sets(dat_path: Path) -> dict[str, list[dict[str, Any]]]:
             sets[current] = []
             continue
         parts = raw.split()
-        if current is not None and len(parts) >= 4:
+        if not parts:
+            continue
+        if not parts[0].isdigit():
+            current = None
+        if current is not None:
+            if len(parts) != 4:
+                return {}
             try:
                 sets[current].append({"node_id": int(parts[0]), "force": [_reaction_float(v) for v in parts[1:4]]})
             except ValueError:
                 return {}
-        elif current and parts and parts[0].isdigit():
-            return {}
-        elif not parts:
-            continue
-        else:
-            current = None
     return {name: records for name, records in sets.items() if records}
 
 
@@ -120,7 +120,7 @@ def evaluate(
         raise ResultParseError("missing frd output")
     text = frd_path.read_text(encoding="utf-8", errors="replace")
     try:
-        displacement, stress = _parse_native_frd(text)
+        displacement, stress = _parse_native_frd(text, strict=True)
         nodes = parse_frd_nodes(text)
     except (ValueError, IndexError) as exc:
         raise ResultParseError(f"unreadable frd output: {exc}") from exc
