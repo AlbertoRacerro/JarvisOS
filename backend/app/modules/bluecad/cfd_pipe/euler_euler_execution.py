@@ -198,21 +198,26 @@ def _fv_options(v: Mapping[str, Any]) -> str:
 
 _TEMPERATURE_LIMIT = re.compile(
     r"^limitTemperature=(\w+)TemperatureLimit, Type=(Lower|Upper), LimitedCells=(\d+)"
-    r"(?:.*?Unlimited(?:Tmin|Tmax)=([0-9.eE+-]+))?", re.MULTILINE)
+    r"(?:.*?Unlimited(?:Tmin|Tmax)=([-+]?(?:nan|inf)|[0-9.eE+-]+))?", re.MULTILINE | re.IGNORECASE)
 
 
 def temperature_limit_counts(text: str) -> dict[str, dict[str, Any]]:
     """Per phase: most cells clamped in one report line, report lines that clamped any cell, and the unlimited
-    temperature extremes (lowest UnlimitedTmin, highest UnlimitedTmax: the closest approach to each bound)."""
+    temperature extremes (lowest UnlimitedTmin, highest UnlimitedTmax: the closest approach to each bound). A nan or
+    inf extreme is counted in nonfinite_events and kept out of the extremes."""
     counts: dict[str, dict[str, Any]] = {}
     for match in _TEMPERATURE_LIMIT.finditer(text):
         cells = int(match.group(3))
         entry = counts.setdefault(match.group(1), {"max_limited_cells": 0, "clamp_events": 0,
-                                                   "unlimited_tmin_k": None, "unlimited_tmax_k": None})
+                                                   "unlimited_tmin_k": None, "unlimited_tmax_k": None,
+                                                   "nonfinite_events": 0})
         entry["max_limited_cells"] = max(entry["max_limited_cells"], cells)
         entry["clamp_events"] += 1 if cells else 0
         if match.group(4) is not None:
             value = float(match.group(4))
+            if not math.isfinite(value):
+                entry["nonfinite_events"] += 1
+                continue
             key, pick = ("unlimited_tmin_k", min) if match.group(2) == "Lower" else ("unlimited_tmax_k", max)
             entry[key] = value if entry[key] is None else pick(entry[key], value)
     return counts
@@ -526,6 +531,9 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
             if entry is None:
                 errors.append(f"limitTemperature is on but the solver log has no limitTemperature lines for phase "
                               f"{phase}; clamp counts are unknown")
+            elif entry["nonfinite_events"] > 0:
+                errors.append(f"limitTemperature reported a non-finite unlimited temperature for phase {phase} in "
+                              f"{entry['nonfinite_events']} report lines; the energy solution diverged")
             elif entry["clamp_events"] > 0:
                 errors.append(f"limitTemperature clamped phase {phase} temperatures in {entry['clamp_events']} "
                               f"report lines (max {entry['max_limited_cells']} limited cells); the energy solution "

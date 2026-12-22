@@ -177,8 +177,17 @@ def test_temperature_limiter_is_an_editable_bounded_setting(tmp_path: Path) -> N
            "limitTemperature=airTemperatureLimit, Type=Lower, LimitedCells=3, CellsPercent=0, Tmin=283.15, UnlimitedTmin=-156\n"
            "limitTemperature=waterTemperatureLimit, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=283.15, UnlimitedTmin=293\n")
     assert temperature_limit_counts(log) == {
-        "air": {"max_limited_cells": 3, "clamp_events": 1, "unlimited_tmin_k": -156.0, "unlimited_tmax_k": 293.0},
-        "water": {"max_limited_cells": 0, "clamp_events": 0, "unlimited_tmin_k": 293.0, "unlimited_tmax_k": None}}
+        "air": {"max_limited_cells": 3, "clamp_events": 1, "unlimited_tmin_k": -156.0, "unlimited_tmax_k": 293.0,
+                "nonfinite_events": 0},
+        "water": {"max_limited_cells": 0, "clamp_events": 0, "unlimited_tmin_k": 293.0, "unlimited_tmax_k": None,
+                  "nonfinite_events": 0}}
+    # glibc prints a sign-bit NaN as -nan: it is counted, never parsed as "-" and never taken as an extreme.
+    diverged = ("limitTemperature=airTemperatureLimit, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=283.15, UnlimitedTmin=-nan\n"
+                "limitTemperature=airTemperatureLimit, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=303.15, UnlimitedTmax=inf\n"
+                "limitTemperature=airTemperatureLimit, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=283.15, UnlimitedTmin=290\n")
+    assert temperature_limit_counts(diverged) == {
+        "air": {"max_limited_cells": 0, "clamp_events": 0, "unlimited_tmin_k": 290.0, "unlimited_tmax_k": None,
+                "nonfinite_events": 2}}
 
 
 def test_outlet_below_initial_liquid_level_is_refused(tmp_path: Path) -> None:
