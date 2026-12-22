@@ -1150,7 +1150,7 @@ def has_inline_alternatives_in_prompt(line: str) -> bool:
 def validate_question(text: str) -> None:
     """Validate a new structured maintainer question.
 
-    Must contain 2 to 4 separate sequential numbered option lines (1. ... to 4. ...).
+    Either an open question without options, or 2 to 4 separate sequential numbered option lines (1. ... to 4. ...).
     Inline alternatives are rejected.
     """
     if not isinstance(text, str) or not text.strip():
