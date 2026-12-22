@@ -166,7 +166,8 @@ def _fill_faces(patch: dict[str, Any], known: dict[int, dict[str, Any]] | None) 
                 if isinstance(ref, dict) and "face" in ref and (isinstance(ref["face"], bool) or not isinstance(ref["face"], int)):
                     raise FemExecutionError("FREECAD_FEM_FACE_INVALID", "L'indice della faccia deve essere un intero.", 400,
                                             {"field": group})
-                actual = known.get(ref.get("face")) if known and isinstance(ref, dict) else None
+                face = ref.get("face") if isinstance(ref, dict) else None
+                actual = known.get(face) if known and isinstance(face, int) else None
                 if actual is not None and set(ref) == {"face"}:
                     ref = {"face": ref["face"], "area_mm2": actual.get("area_mm2"), "centroid_mm": actual.get("centroid_mm"),
                            **({"normal": actual["normal"]} if actual.get("normal") is not None else {})}
@@ -251,7 +252,7 @@ def _proposal_path(workspace_id: str) -> Path:
     return _root(workspace_id) / "run_proposal.json"
 
 
-def propose_run(workspace_id: str, file_sha256: str, object_name: str | None, overrides: Any) -> dict[str, Any]:
+def propose_run(workspace_id: str, file_sha256: str, object_name: Any, overrides: Any) -> dict[str, Any]:
     """Store a chat request to run; nothing starts until the user confirms it in the section.
 
     Refused now, with the same typed errors as a run, when the runtime, the tools, the setup or the material are not usable.
