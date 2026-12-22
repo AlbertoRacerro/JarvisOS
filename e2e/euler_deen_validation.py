@@ -37,7 +37,7 @@ INLET_ALPHA = 0.5
 HOLDUP_BAND = (0.012, 0.035)
 MIN_UPWARD_LIQUID_M_S = 0.05
 MAX_LIQUID_DRIFT = 0.03
-ALPHA_MIN_ROUNDOFF_TOL = 1e-12  # MULES floating-point round-off
+ALPHA_MIN_ROUNDOFF_TOL = 0.001  # Spec 502 predeclared round-off tolerance: alpha.air within [-0.001, 1.001]
 NEAR_FLOOR_CLASSIFICATION = "case_1_near_floor_sparger"  # inlet within two background cells of the floor
 NEAR_FLOOR_CAVEAT = ("the inlet is a near-floor mesh-resolution approximation of Deen's floor sparger "
                      "(Spec 502 criterion 5)")
