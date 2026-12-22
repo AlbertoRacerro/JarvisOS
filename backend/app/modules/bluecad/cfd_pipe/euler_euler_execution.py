@@ -196,18 +196,25 @@ def _fv_options(v: Mapping[str, Any]) -> str:
     return render("dictionary", "constant", "fvOptions", options)
 
 
-_TEMPERATURE_LIMIT = re.compile(r"^limitTemperature=(\w+)TemperatureLimit, Type=(?:Lower|Upper), LimitedCells=(\d+)",
-                                re.MULTILINE)
+_TEMPERATURE_LIMIT = re.compile(
+    r"^limitTemperature=(\w+)TemperatureLimit, Type=(Lower|Upper), LimitedCells=(\d+)"
+    r"(?:.*?Unlimited(?:Tmin|Tmax)=([0-9.eE+-]+))?", re.MULTILINE)
 
 
-def temperature_limit_counts(text: str) -> dict[str, dict[str, int]]:
-    """Per phase: most cells limitTemperature clamped in one report line, and report lines that clamped any cell."""
-    counts: dict[str, dict[str, int]] = {}
+def temperature_limit_counts(text: str) -> dict[str, dict[str, Any]]:
+    """Per phase: most cells clamped in one report line, report lines that clamped any cell, and the unlimited
+    temperature extremes (lowest UnlimitedTmin, highest UnlimitedTmax: the closest approach to each bound)."""
+    counts: dict[str, dict[str, Any]] = {}
     for match in _TEMPERATURE_LIMIT.finditer(text):
-        cells = int(match.group(2))
-        entry = counts.setdefault(match.group(1), {"max_limited_cells": 0, "clamp_events": 0})
+        cells = int(match.group(3))
+        entry = counts.setdefault(match.group(1), {"max_limited_cells": 0, "clamp_events": 0,
+                                                   "unlimited_tmin_k": None, "unlimited_tmax_k": None})
         entry["max_limited_cells"] = max(entry["max_limited_cells"], cells)
         entry["clamp_events"] += 1 if cells else 0
+        if match.group(4) is not None:
+            value = float(match.group(4))
+            key, pick = ("unlimited_tmin_k", min) if match.group(2) == "Lower" else ("unlimited_tmax_k", max)
+            entry[key] = value if entry[key] is None else pick(entry[key], value)
     return counts
 
 
@@ -333,7 +340,9 @@ _ALPHA = re.compile(r"(?:Phase-1|alpha\.air) volume fraction.*?Min\(alpha.air\) 
 _RESIDUAL = re.compile(r"Solving for ([\w.]+), Initial residual = ([^,\s]+), Final residual = ([^,\s]+)")
 
 
-# MULES leaves round-off around the [0, 1] bounds (about 1e-20 in v2412 runs).
+# Coarse backend boundedness gate (Spec 502 observable max_gas_holdup, documented as [-0.001, 1.001]). MULES
+# leaves round-off of about 1e-20 around [0, 1]; the strict Deen criterion (alpha >= -1e-12) is enforced by the
+# validation harness, not by this gate.
 ALPHA_MIN, ALPHA_MAX = -0.001, 1.001
 # Conservation bands. The liquid-volume band is the Spec 502 acceptance band (3 %). The spec states no gas
 # mass-balance band, so this one is an engineering limit on the time-averaged patch balance.
@@ -509,7 +518,18 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
     if v["temperature_limiter"] == "limitTemperature":
         low, high = temperature_limits(v)
         # Disclosed, not hidden: how often the isothermal temperature bound actually clamped energy.
-        obs["temperature_limit"] = {"min_k": low, "max_k": high, "phases": temperature_limit_counts(log_text)}
+        phases = temperature_limit_counts(log_text)
+        obs["temperature_limit"] = {"min_k": low, "max_k": high, "phases": phases}
+        # An active clamp changes the energy solution, and absent telemetry must never read as zero clamps.
+        for phase in ("air", "water"):
+            entry = phases.get(phase)
+            if entry is None:
+                errors.append(f"limitTemperature is on but the solver log has no limitTemperature lines for phase "
+                              f"{phase}; clamp counts are unknown")
+            elif entry["clamp_events"] > 0:
+                errors.append(f"limitTemperature clamped phase {phase} temperatures in {entry['clamp_events']} "
+                              f"report lines (max {entry['max_limited_cells']} limited cells); the energy solution "
+                              f"was altered by the bound")
     obs["pressure_drop_kind"] = "p_rgh"
     obs["pressure_drop_label"] = "Time-averaged inlet-to-outlet p_rgh drop"
     if max_co is None:

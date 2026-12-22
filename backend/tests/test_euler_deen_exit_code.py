@@ -38,3 +38,26 @@ def test_unknown_classification_exits_one():
     assert deen.case_1_proven(PASSING, "case_1_floor_sparger_stub") is False
     assert deen.deen_exit_code(PASSING, deen.case_1_proven(PASSING, "case_1_floor_sparger_stub")) == 1
     assert deen.case_1_proven(PASSING, "") is False
+
+
+def test_alpha_roundoff_tolerance_is_the_spec_floating_point_bound():
+    assert deen.ALPHA_MIN_ROUNDOFF_TOL == 1e-12
+
+
+def test_clamp_events_or_missing_temperature_telemetry_fail_no_divergence():
+    clean = {"temperature_limit": {"phases": {"air": {"clamp_events": 0}, "water": {"clamp_events": 0}}}}
+    assert deen.temperature_telemetry_clean(clean) is True
+    assert deen.temperature_telemetry_clean({}) is True  # limiter off
+    clamped = {"temperature_limit": {"phases": {"air": {"clamp_events": 2}, "water": {"clamp_events": 0}}}}
+    assert deen.temperature_telemetry_clean(clamped) is False
+    assert deen.temperature_telemetry_clean({"temperature_limit": {"phases": {}}}) is False
+    assert deen.temperature_telemetry_clean({"temperature_limit": {"phases": {"air": {"clamp_events": 0}}}}) is False
+
+
+def test_wall_time_beyond_the_setting_domain_is_refused_early():
+    refused = []
+    deen.check_wall_time_domain(3600.0, refused.append)
+    assert refused == []
+    for bad in (5.0, 43201.0, 4 * 3600 * 4):
+        deen.check_wall_time_domain(bad, refused.append)
+    assert len(refused) == 3 and "wall_seconds" in refused[0]

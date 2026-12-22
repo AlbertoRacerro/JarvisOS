@@ -351,7 +351,9 @@ DEFERRED_SETTINGS: dict[str, str] = {
     "SRF": "MRF/SRF rotating frames require frame-zone validation in a later 477 slice.",
     "omega_rad_s": "MRF/SRF rotating frames require frame-zone validation in a later 477 slice.",
     "rotation": "MRF/SRF rotating frames require frame-zone validation in a later 477 slice.",
-    "fvOptions": "Porous zones and fvOptions require their own source-zone contract in a later 477 slice.",
+    "fvOptions": "Free-form fvOptions and source zones are not editable; only the Euler temperature limiter writes "
+                 "constant/fvOptions (temperature_limiter, temperature_limit_band_k). Porous or source zones need "
+                 "their own source-zone contract in a later 477 slice.",
     "porosity": "Porous zones and fvOptions require their own source-zone contract in a later 477 slice.",
     "porousZones": "Porous zones and fvOptions require their own source-zone contract in a later 477 slice.",
     "transportModel": "Non-Newtonian viscosity models require rheology validation in a later 477 slice.",

@@ -176,8 +176,9 @@ def test_temperature_limiter_is_an_editable_bounded_setting(tmp_path: Path) -> N
            "limitTemperature=airTemperatureLimit, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=303.15, UnlimitedTmax=293\n"
            "limitTemperature=airTemperatureLimit, Type=Lower, LimitedCells=3, CellsPercent=0, Tmin=283.15, UnlimitedTmin=-156\n"
            "limitTemperature=waterTemperatureLimit, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=283.15, UnlimitedTmin=293\n")
-    assert temperature_limit_counts(log) == {"air": {"max_limited_cells": 3, "clamp_events": 1},
-                                             "water": {"max_limited_cells": 0, "clamp_events": 0}}
+    assert temperature_limit_counts(log) == {
+        "air": {"max_limited_cells": 3, "clamp_events": 1, "unlimited_tmin_k": -156.0, "unlimited_tmax_k": 293.0},
+        "water": {"max_limited_cells": 0, "clamp_events": 0, "unlimited_tmin_k": 293.0, "unlimited_tmax_k": None}}
 
 
 def test_outlet_below_initial_liquid_level_is_refused(tmp_path: Path) -> None:
@@ -262,7 +263,9 @@ def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
     final, obs, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, log)
     assert float(final) == 10
     # 20 % liquid loss and 60 % gas imbalance are outside the conservation bands and must not pass cleanly.
-    assert [e for e in errors if "conservation band" not in e] == []
+    # Missing limitTemperature telemetry is flagged per phase, never read as zero clamps.
+    assert [e for e in errors if "conservation band" not in e and "no limitTemperature lines" not in e] == []
+    assert sum("no limitTemperature lines" in e for e in errors) == 2
     assert any(e.startswith("liquid volume drift") for e in errors)
     assert any(e.startswith("gas mass imbalance") for e in errors)
     assert obs["mean_gas_holdup"] == pytest.approx(.15)
@@ -281,7 +284,9 @@ def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
     assert obs["mean_upward_liquid_velocity_m_s"] == pytest.approx(.21)
     no_alpha_log = "Time = 10\nCourant Number mean: 0.1 max: 0.4\nEnd\n"
     _final, field_checked, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, no_alpha_log)
-    assert [e for e in errors if "conservation band" not in e] == []
+    # Missing limitTemperature telemetry is flagged per phase, never read as zero clamps.
+    assert [e for e in errors if "conservation band" not in e and "no limitTemperature lines" not in e] == []
+    assert sum("no limitTemperature lines" in e for e in errors) == 2
     assert "all written alpha.air" in field_checked["alpha_bounds_basis"]
     alpha_seven = case / "7/alpha.air"
     original_alpha_seven = alpha_seven.read_text()
@@ -571,3 +576,23 @@ def test_hermes_forwards_euler_values_with_chat_source_and_undo(monkeypatch) -> 
     read, error = dispatch_generic_cfd_read_tool(call({"op": "get_setup", "component_id": "component"}), "project", "")
     assert not error and read is not None
     assert read["setup"]["settings"]["values"]["solver_mode"] == "twoPhaseEulerFoam"
+
+
+def test_temperature_clamps_and_missing_telemetry_are_observable_errors(tmp_path: Path) -> None:
+    case = tmp_path / "case"
+    case.mkdir()
+    base = "Time = 10\nCourant Number mean: 0.1 max: 0.4\nEnd\n"
+    def lines(air_cells: int) -> str:
+        return ("".join(f"limitTemperature={p}TemperatureLimit, Type=Lower, LimitedCells={n}, CellsPercent=0, "
+                        f"Tmin=283.15, UnlimitedTmin={t}\n" for p, n, t in (("air", air_cells, 280.5), ("water", 0, 293)))
+                + "".join(f"limitTemperature={p}TemperatureLimit, Type=Upper, LimitedCells=0, CellsPercent=0, "
+                          f"Tmax=303.15, UnlimitedTmax={t}\n" for p, t in (("air", 295), ("water", 294))))
+    _, obs, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, None, {}, base + lines(0))
+    assert not any("limitTemperature" in e for e in errors)
+    air = obs["temperature_limit"]["phases"]["air"]
+    assert air["unlimited_tmin_k"] == 280.5 and air["unlimited_tmax_k"] == 295.0
+    _, _, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, None, {}, base + lines(4))
+    clamp = [e for e in errors if "clamped phase air" in e]
+    assert len(clamp) == 1 and "max 4 limited cells" in str(clamp)
+    _, _, errors = parse_euler_observables(case, _admit(temperature_limiter="none"), CUSTOM_PATCHES, None, {}, base)
+    assert not any("limitTemperature" in e for e in errors)

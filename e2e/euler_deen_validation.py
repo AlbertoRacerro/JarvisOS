@@ -37,7 +37,7 @@ INLET_ALPHA = 0.5
 HOLDUP_BAND = (0.012, 0.035)
 MIN_UPWARD_LIQUID_M_S = 0.05
 MAX_LIQUID_DRIFT = 0.03
-ALPHA_MIN_ROUNDOFF_TOL = 0.001  # Spec 502 predeclared round-off tolerance: alpha.air within [-0.001, 1.001]
+ALPHA_MIN_ROUNDOFF_TOL = 1e-12  # Spec 502 criterion 1: alpha.air >= 0 within floating round-off (MULES leaves ~1e-20)
 NEAR_FLOOR_CLASSIFICATION = "case_1_near_floor_sparger"  # inlet within two background cells of the floor
 NEAR_FLOOR_CAVEAT = ("the inlet is a near-floor mesh-resolution approximation of Deen's floor sparger "
                      "(Spec 502 criterion 5)")
@@ -59,6 +59,29 @@ def geometry_spec(sparger_height_mm: float, floor_gap_mm: float) -> dict:
         ],
         "connections": [],
     }
+
+
+def check_wall_time_domain(timeout_s: float, fail) -> None:
+    """Refuse a --timeout-s outside the wall_seconds setting domain, read from SETTING_FIELDS."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+    from app.modules.bluecad.cfd_pipe.generic_flow_settings import SETTING_FIELDS
+
+    field = SETTING_FIELDS["wall_seconds"]
+    if not field.valid(float(int(timeout_s))):
+        fail(f"--timeout-s {timeout_s:g} is outside the wall_seconds setting domain ({field.domain} s)")
+
+
+def temperature_telemetry_clean(obs: dict) -> bool:
+    """True only when limitTemperature telemetry exists for both phases and no clamp event occurred.
+
+    A clamp alters the energy solution, and missing telemetry must never read as zero clamps.
+    """
+    limit = obs.get("temperature_limit")
+    if not isinstance(limit, dict):
+        return True  # limiter off: nothing was clamped
+    phases = limit.get("phases") or {}
+    return all(isinstance(phases.get(name), dict) and phases[name].get("clamp_events") == 0
+               for name in ("air", "water"))
 
 
 def deen_exit_code(checks: dict, case_1_proven: bool) -> int:
@@ -117,6 +140,7 @@ def main(case=None) -> int:
     parser.add_argument("--log-mb", type=int, default=64, help="captured solver log limit in MiB (user-sourced setting)")
     parser.add_argument("--disk-mb", type=int, help="disk limit in MiB (user-sourced setting when supplied)")
     args = parser.parse_args()
+    check_wall_time_domain(args.timeout_s, parser.error)
     if not 0 <= args.averaging_start < args.end_time:
         parser.error("averaging-start must be nonnegative and below end-time")
 
@@ -316,7 +340,8 @@ def main(case=None) -> int:
                          and final_time >= args.end_time - end_tol and log_complete
                          and log_time is not None and log_time >= args.end_time - end_tol,
             "no_divergence": not errors and not reasons and bool(tool_runs)
-                             and all(item.get("returncode") == 0 for item in tool_runs),
+                             and all(item.get("returncode") == 0 for item in tool_runs)
+                             and temperature_telemetry_clean(obs),
             "finite_observables": all(
                 isinstance(obs.get(key), (int, float)) and math.isfinite(obs[key])
                 for key in ("dispersion_gas_holdup", "mean_upward_liquid_velocity_m_s", "mean_gas_holdup",

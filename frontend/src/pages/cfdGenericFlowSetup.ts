@@ -302,6 +302,12 @@ export function formatObservableValue(value: unknown): string {
   return String(value);
 }
 
+type TemperatureLimit = {
+  min_k: number; max_k: number;
+  phases?: Record<string, { clamp_events: number; max_limited_cells: number;
+    unlimited_tmin_k?: number | null; unlimited_tmax_k?: number | null }>;
+};
+
 export type ObservableRow = { key: string; label: string; value: string; unit: string };
 
 /** Build ordered observable rows with honest units and pressure-drop distinction (static vs piezometric). */
@@ -324,7 +330,21 @@ export function observableRows(obs: GenericCfdObservables | undefined, solverMod
       ["final_time_s", "Final simulated time", "s"],
       ["max_courant_number", "Maximum Courant number", "dimensionless"],
     ];
-    return definitions.map(([key, label, unit]) => ({ key, label, unit, value: formatObservableValue(obs[key]) }));
+    const rows = definitions.map(([key, label, unit]) => ({ key, label, unit, value: formatObservableValue(obs[key]) }));
+    const limit = (obs as { temperature_limit?: TemperatureLimit }).temperature_limit;
+    if (limit) {
+      rows.push({ key: "temperature_limit_bounds", label: "limitTemperature bounds", unit: "K",
+        value: `${formatObservableValue(limit.min_k)} to ${formatObservableValue(limit.max_k)}` });
+      for (const phase of ["air", "water"]) {
+        const entry = limit.phases?.[phase];
+        rows.push({ key: `temperature_limit_${phase}`, label: `limitTemperature ${phase}: clamp events (max limited cells; unlimited Tmin / Tmax)`,
+          unit: "K",
+          value: entry
+            ? `${entry.clamp_events} (${entry.max_limited_cells}; ${formatObservableValue(entry.unlimited_tmin_k)} / ${formatObservableValue(entry.unlimited_tmax_k)})`
+            : "no telemetry" });
+      }
+    }
+    return rows;
   }
   const thermal = solverMode === "buoyantBoussinesqSimpleFoam" || "inlet_temp_k" in obs || "solid_heat_rate_w" in obs;
   const rows: ObservableRow[] = [
