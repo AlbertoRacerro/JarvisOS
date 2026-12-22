@@ -297,6 +297,11 @@ def main(case=None) -> int:
             values.update(case.settings(args, blocks))
         max_delta_t = min(0.02, args.end_time, values["write_interval_s"] / 2.0)
         values.update(max_delta_t_s=max_delta_t, delta_t_s=min(0.001, max_delta_t))
+        if not case:
+            # The v2412 phase-fraction equation adds div(phi)*alpha explicitly from the previous outer iterate, so a second
+            # or later outer corrector can undershoot 0. One outer corrector uses the old alpha; three pressure correctors
+            # keep the coupling. The start step only avoids a large first step from rest.
+            values.update(n_outer_correctors=1, n_correctors=3, delta_t_s=min(1e-4, max_delta_t))
         cfd = set_component_generic_cfd_setup(ws["id"], version_id, component["id"], GenericCfdSetupSet.model_validate({
             "mesh_run_id": mesh_id, "settings": {"values": values, "sources": {k: "user" for k in values}},
             "expected_revision": component["revision"], "expected_active_version_id": version_id}))

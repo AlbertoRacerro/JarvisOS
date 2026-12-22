@@ -248,7 +248,7 @@ snGradSchemes { default uncorrected; }
 
 def _fv_solution(v: Mapping[str, Any]) -> str:
     return render("dictionary", "system", "fvSolution", {}) + f'''solvers {{
- alpha.air {{ nAlphaCorr 1; nAlphaSubCycles {v["n_alpha_subcycles"]}; }}
+ alpha.air {{ nAlphaCorr 1; nAlphaSubCycles {v["n_alpha_subcycles"]}; nLimiterIter {v["n_limiter_iterations"]}; }}
  p_rgh {{ solver GAMG; smoother DIC; tolerance 1e-8; relTol 0; }}
  p_rghFinal {{ $p_rgh; relTol 0; }}
  "U.*" {{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-7; relTol 0; minIter 1; }}

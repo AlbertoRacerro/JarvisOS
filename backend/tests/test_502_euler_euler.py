@@ -114,6 +114,7 @@ def test_mesh_normal_and_v2412_dictionary_targets(tmp_path: Path) -> None:
     assert "residualAlpha 0.005" in changed["constant/phaseProperties"]
     assert "residualAlpha 0.02" in changed["constant/phaseProperties"]
     assert "PIMPLE { faceMomentum yes; nOuterCorrectors 3;" in files["system/fvSolution"]
+    assert "nAlphaSubCycles 2; nLimiterIter 10; }" in files["system/fvSolution"]
     assert _admit(face_momentum="no").sources["face_momentum"] == "user"
     assert "faceMomentum no;" in euler_euler_dictionaries(
         _admit(face_momentum="no", gravity_m_s2=[-9.81, 0, 0]), CUSTOM_PATCHES, mesh, areas)["system/fvSolution"]

@@ -304,6 +304,8 @@ SETTING_FIELDS.update({
     "n_correctors": _euler_field("transient_numerics", "system/fvSolution", 1, "iterations", "int", "1 to 5", _closed(1, 5), minimum=1, maximum=5),
     "face_momentum": _euler_field("transient_numerics", "system/fvSolution", "yes", "switch", "enum", "yes or no", lambda v: v in ("yes", "no"), choices=("yes", "no")),
     "n_alpha_subcycles": _euler_field("transient_numerics", "system/fvSolution", 2, "iterations", "int", "1 to 8", _closed(1, 8), minimum=1, maximum=8),
+    # MULES flux-limiter sweeps. OpenFOAM's own default of 3 leaves the limiter unconverged and alpha.air undershoots 0.
+    "n_limiter_iterations": _euler_field("transient_numerics", "system/fvSolution", 10, "iterations", "int", "1 to 50", _closed(1, 50), minimum=1, maximum=50),
     # Phase energy is solved although the contract is isothermal; limitTemperature keeps both phase temperatures
     # within operating_temp_k ± the band so a spurious energy excursion cannot drive T.air (and perfectGas rho) negative.
     "temperature_limiter": _euler_field("transient_numerics", "constant/fvOptions", "limitTemperature", "model", "enum", "limitTemperature or none", lambda v: v in ("limitTemperature", "none"), choices=("limitTemperature", "none")),
