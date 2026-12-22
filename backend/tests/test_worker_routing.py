@@ -176,7 +176,7 @@ def test_launch_commands() -> None:
     assert wr.bare_command(next(m for m in wr.MODELS if m.key == "hydrogen-low")) == (
         'python3 scripts/agy_worker.py run --task-file "$TASK_FILE" --worktree "$WORKTREE" --model hydrogen-low')
     claude = wr.bare_command(next(m for m in wr.MODELS if m.key == "sonnet"))
-    assert claude == ('cd "$WORKTREE" && claude -p --model claude-sonnet-5-6 --permission-mode acceptEdits '
+    assert claude == ('cd "$WORKTREE" && CLAUDE_CODE_EFFORT_LEVEL=high claude -p --model claude-sonnet-5-6 --permission-mode acceptEdits '
                       '--permission-prompts none --output-format json < "$TASK_FILE"')
     assert "bypassPermissions" not in claude and "dangerously" not in claude
     for model in wr.MODELS:
@@ -511,7 +511,7 @@ def test_claude_worker_is_chosen_when_the_cheaper_pools_are_below_reserve() -> N
     low = wr.decide("low", "low", pools(claude=pool("claude", 0.8), **LOW_CODEX_GEMINI))
     assert low["worker"] == "haiku" and low["pool"] == "claude" and low["claude_pool_low"] is False
     medium = wr.decide("medium", "low", pools(claude=pool("claude", 0.8), **LOW_CODEX_GEMINI))
-    assert medium["worker"] == "sonnet" and 'cd "$WORKTREE" && claude -p --model claude-sonnet-5-6' in medium["command"]
+    assert medium["worker"] == "sonnet" and 'cd "$WORKTREE" && CLAUDE_CODE_EFFORT_LEVEL=high claude -p --model claude-sonnet-5-6' in medium["command"]
     assert wr.decide("high", "low", pools(claude=pool("claude", 0.8), **LOW_CODEX_GEMINI))["worker"] == "sonnet"  # tier 3 since Sonnet 5.6
 
 

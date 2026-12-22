@@ -2236,6 +2236,9 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
     return result_list, skipped
 
 
+CLAUDE_WORKER_EFFORT = {"haiku": "medium", "sonnet": "high"}  # Sonnet takes the hard tasks
+
+
 def bare_command(model: Model, exact: str | None = None) -> str:
     if model.kind == "codex":
         if exact:
@@ -2250,7 +2253,8 @@ def bare_command(model: Model, exact: str | None = None) -> str:
     if model.kind == "claude":
         # Headless, edits only: acceptEdits plus no permission prompts (anything that would prompt is denied).
         # Never bypassPermissions or --dangerously-skip-permissions for a worker.
-        return (f'cd "$WORKTREE" && claude -p --model {shlex.quote(exact or model.model)} --permission-mode acceptEdits '
+        effort = CLAUDE_WORKER_EFFORT.get(model.key, "medium")  # stated: a worker would inherit the coordinator's
+        return (f'cd "$WORKTREE" && CLAUDE_CODE_EFFORT_LEVEL={effort} claude -p --model {shlex.quote(exact or model.model)} --permission-mode acceptEdits '
                 '--permission-prompts none --output-format json < "$TASK_FILE"')
     if model.kind == "copilot":
         return (f'python3 scripts/copilot_worker.py run --task-file "$TASK_FILE" '

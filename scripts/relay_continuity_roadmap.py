@@ -131,7 +131,7 @@ ROADMAP_TASK = (
     "Before building a new capability or mechanism, look at how research and professionals solve it; a small fix does not "
     "need that. "
     "Read the whole of what a worker hands in and judge architecture, logic and usefulness; send back what only serves the "
-    "case at hand. Leave line-level detail to a mid-tier second pass. "
+    "case at hand. From medium risk up, a mid-tier model does the line-level pass. "
     "Keep `plan.json` in the control root as your working memory: the goal, at most 12 steps as outcomes the maintainer "
     "would recognise, and in each note (up to 400 characters) why it stands there and what it depends on. Rewrite it when your view changes; the "
     "next session knows only what you wrote. "
