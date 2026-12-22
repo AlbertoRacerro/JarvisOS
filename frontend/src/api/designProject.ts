@@ -285,7 +285,10 @@ export type MeshSchema = {
 };
 export type Sourced = { values: Record<string, unknown>; sources: Record<string, string> };
 export type MeshSetup = {
-  mapping: { candidate_digest: string; enclosure_id: string; solid_id: string } & Record<MeshRole, { name: string; faces: string[] }>;
+  // solid_id and solid_wall are both null when the setup has no internal body (spec 506).
+  mapping: { candidate_digest: string; enclosure_id: string; solid_id: string | null }
+    & Record<Exclude<MeshRole, "solid_wall">, { name: string; faces: string[] }>
+    & { solid_wall: { name: string; faces: string[] } | null };
   settings: Sourced & { disabled_checks?: string[] }; limits: Sourced & { warnings?: string[] }; bands: Sourced;
   location: { point: number[] | null; source: string };
   candidate_digest: string; setup_digest: string; updated_at: string; source: string; stale: boolean; stale_reason: string | null;
@@ -416,7 +419,9 @@ export type GenericCfdCoverage = {
       kind?: string;
       mesh_run_id?: string;
       enclosure_id?: string;
-      solid_id?: string;
+      solid_id?: string | null;
+      internal_body?: boolean;
+      statement?: string;
       cells?: number | null;
       patches?: Record<string, string>;
     };
