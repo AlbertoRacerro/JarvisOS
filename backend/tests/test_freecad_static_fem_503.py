@@ -136,3 +136,491 @@ def test_unit_conversions() -> None:
     assert fem.pa_to_mpa(200e9) == pytest.approx(200000.0)
     assert fem.kg_m3_to_tonne_mm3(7850.0) == pytest.approx(7.85e-9)
     assert fem.m_s2_to_mm_s2(9.81) == pytest.approx(9810.0)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Execution, results, run record and routes against a fake worker.
+# ---------------------------------------------------------------------------------------------------
+
+import hashlib  # noqa: E402
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+import stat  # noqa: E402
+import sys  # noqa: E402
+import zipfile  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.core.bootstrap import initialize_storage  # noqa: E402
+from app.main import create_app  # noqa: E402
+from app.modules.bluecad.freecad_fem import execution, results  # noqa: E402
+from app.modules.bluecad.freecad_fem import service as fem_service  # noqa: E402
+
+BASE = "/workspaces/main/bluecad/freecad-fem"
+REAL_WORKER = Path(execution.WORKER_SCRIPT)
+
+
+def _frd(reaction_scale: float = 1.0) -> str:
+    def fixed(value: float) -> str:
+        return f"{value:12.5E}"
+
+    lines = ["    1C", "    2C                 4                                     1", " -1" + f"{1:10d}" + fixed(0) + fixed(0) + fixed(0),
+             " -1" + f"{2:10d}" + fixed(0) + fixed(10) + fixed(0), " -1" + f"{3:10d}" + fixed(200) + fixed(0) + fixed(0),
+             " -1" + f"{4:10d}" + fixed(200) + fixed(10) + fixed(0), " -3",
+             "    3C                 4                                     1",
+             " -4  DISP        4    1", " -5  D1          1    2    1    0", " -5  D2          1    2    2    0",
+             " -5  D3          1    2    3    0", " -5  ALL         1    2    0    0 1ALL"]
+    for node, w in ((1, 0.0), (2, 0.0), (3, -1.6), (4, -1.5)):
+        lines.append(" -1" + f"{node:10d}" + fixed(0) + fixed(0) + fixed(w))
+    lines += [" -3", " -4  STRESS      6    1", " -5  SXX         1    4    1    1", " -5  SYY         1    4    2    2",
+              " -5  SZZ         1    4    3    3", " -5  SXY         1    4    1    2", " -5  SYZ         1    4    2    3",
+              " -5  SZX         1    4    3    1"]
+    for node, sxx in ((1, 60.0), (2, -60.0), (3, 1.0), (4, -1.0)):
+        lines.append(" -1" + f"{node:10d}" + fixed(sxx) + fixed(0) + fixed(0) + fixed(0) + fixed(0) + fixed(0))
+    lines += [" -3", " 9999"]
+    return "\n".join(lines) + "\n"
+
+
+def _dat(force_z: float = 100.0) -> str:
+    half = force_z / 2.0
+    return ("\n forces (fx,fy,fz) for set FIXED and time  0.1000000E+01\n\n"
+            f"         1   0.000000E+00  0.000000E+00  {half:.6E}\n         2   0.000000E+00  0.000000E+00  {half:.6E}\n")
+
+
+FAKE_WORKER = '''
+import json, os, shutil, sys
+MODE = {mode!r}
+op, job_path, result_path = sys.argv[1:4]
+job = json.load(open(job_path))
+FRD = {frd!r}
+DAT = {dat!r}
+def done(payload, code=0):
+    json.dump(payload, open(result_path, "w"))
+    sys.exit(code)
+if MODE == "garbage":
+    open(result_path, "w").write("not json"); sys.exit(0)
+if MODE == "hang":
+    import time; time.sleep(60)
+if op == "probe":
+    done({{"operation": op, "ok": True, "contract_ok": True, "property_drift": {{}}}})
+faces = [{{"face": 1, "surface": "Plane", "area_mm2": 100.0, "centroid_mm": [0.0, 5.0, 5.0], "normal": [-1.0, 0.0, 0.0]}},
+         {{"face": 2, "surface": "Plane", "area_mm2": 100.0, "centroid_mm": [200.0, 5.0, 5.0], "normal": [1.0, 0.0, 0.0]}}]
+if MODE == "moved" or any(o["alias"] == "Length" for o in job["parameter_overrides"]):
+    faces[0]["centroid_mm"] = [0.0, 5.0, 9.0]
+if op == "inspect":
+    done({{"operation": op, "ok": True, "object": "Beam", "solids": [{{"object": "Beam"}}], "faces": faces,
+          "aliases": [{{"sheet": "Params", "alias": "Length", "expression": "200 mm"}}], "volume_mm3": 20000.0}})
+if MODE == "recompute":
+    done({{"operation": op, "ok": False, "error": {{"code": "FREECAD_RECOMPUTE_FAILED", "message": "recompute failed"}}}}, 1)
+os.makedirs("solver", exist_ok=True)
+open("solver/job.frd", "w").write(FRD)
+if DAT:
+    open("solver/job.dat", "w").write(DAT)
+open("analysis.FCStd", "wb").write(b"PK fake analysis")
+print("fake solver log line")
+done({{"operation": op, "ok": True, "object": "Beam", "frd": "solver/job.frd", "dat": "solver/job.dat" if DAT else None,
+      "analysis_file": "analysis.FCStd", "volume_mm3": 20000.0, "freecad_version": "1.0.0.0",
+      "mesh": {{"nodes": 4, "volumes": 1, "min_quality": {quality!r}, "element_order": 2}}}})
+'''
+
+
+def _install_fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, mode: str = "ok", dat: str | None = None,
+                  quality: float | None = 0.4, frd: str | None = None, runtime_suffix: str = "") -> Path:
+    worker = tmp_path / "fake_worker.py"
+    worker.write_text(FAKE_WORKER.format(mode=mode, frd=frd or _frd(), dat=_dat() if dat is None else dat, quality=quality), encoding="utf-8")
+    runtime = tmp_path / f"fake-freecad{runtime_suffix}"
+    runtime.write_text(f"#!/bin/sh\nexec {sys.executable} \"$@\"\n", encoding="utf-8")
+    runtime.chmod(runtime.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("JARVISOS_FREECAD_PYTHON_PATH", str(runtime))
+    monkeypatch.setenv("JARVISOS_FREECAD_PYTHON_SHA256", hashlib.sha256(runtime.read_bytes()).hexdigest())
+    monkeypatch.setattr(execution, "WORKER_SCRIPT", worker)
+    registry = tmp_path / "registry.yaml"
+    tools = []
+    for tool_id, kind, version in (("gmsh", "mesher", "4.15.2"), ("calculix", "fem_solver", "2.22")):
+        binary = tmp_path / f"fake-{tool_id}"
+        binary.write_text(f"#!/bin/sh\necho {tool_id}\n", encoding="utf-8")
+        binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+        tools.append(f"""  - id: {tool_id}
+    kind: {kind}
+    integration_mode: subprocess
+    version_pin: "{version}"
+    license: {{spdx: GPL-2.0, boundary: C, verified_date: "2026-10-24"}}
+    enabled: true
+    entrypoint: {binary}
+    binary_sha256: {hashlib.sha256(binary.read_bytes()).hexdigest()}
+    provenance_url: https://example.invalid/{tool_id}
+    capabilities: [x]
+    health_check: null
+""")
+    registry.write_text("registry_version: bluecad_tool_registry_v0_1\ntools:\n" + "".join(tools), encoding="utf-8")
+    monkeypatch.setenv("JARVISOS_BLUECAD_TOOL_REGISTRY", str(registry))
+    return worker
+
+
+def _register_part(tmp_path: Path) -> str:
+    body_path = tmp_path / "Beam.FCStd"
+    with zipfile.ZipFile(body_path, "w") as archive:
+        archive.writestr("Document.xml", "<document/>")
+    body = body_path.read_bytes()
+    digest = hashlib.sha256(body).hexdigest()
+    from app.core.paths import build_paths
+    source = build_paths().bluecad_freecad_source_file("main", digest)
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(body)
+    return digest
+
+
+def _full_values() -> dict:
+    return {
+        "material_id": "pet",
+        "fixed": [{"faces": [_face(1)]}],
+        "forces": [{"faces": [{"face": 2, "area_mm2": 100.0, "centroid_mm": [200.0, 5.0, 5.0], "normal": [1.0, 0.0, 0.0]}],
+                    "magnitude_n": 100.0, "direction": [0, 0, -1]}],
+        "mesh_max_length_mm": 5.0,
+    }
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    initialize_storage(seed_default=True)
+    _install_fake(tmp_path, monkeypatch)
+    return tmp_path, _register_part(tmp_path)
+
+
+def _client() -> TestClient:
+    return TestClient(create_app())
+
+
+def test_job_has_no_free_text_host_paths_and_uses_freecad_units() -> None:
+    setup = _setup(**_full_values(), self_weight_enabled=True)
+    job = execution.build_job("run", object_name="Beam", overrides=[{"alias": "Length", "expression": "210 mm", "source": "chat"}],
+                              setup_values=setup["values"], material={"name": "S", "youngs_modulus_mpa": 2e5, "poisson_ratio": 0.3, "density_tonne_mm3": 7.85e-9},
+                              tools={"ccx": {"path": "/opt/ccx", "version": "2.22", "sha256": "a" * 64}, "gmsh": {"path": "/opt/gmsh"}})
+    assert job["part"] == "part.FCStd"
+    assert job["settings"]["gravity_m_s2"] == pytest.approx([0.0, 0.0, -9810.0])
+    assert "material_id" not in job["settings"] and "solver_timeout_s" not in job["settings"]
+    assert job["tools"] == {"ccx": {"path": "/opt/ccx"}, "gmsh": {"path": "/opt/gmsh"}}
+    outside_tools = json.dumps({k: v for k, v in job.items() if k != "tools"})
+    assert "/home" not in outside_tools and "/tmp" not in outside_tools and "/opt" not in outside_tools
+    assert job["parameter_overrides"] == [{"alias": "Length", "expression": "210 mm", "source": "chat"}]
+    assert "script" not in json.dumps(job).lower() and "ccx_cards" not in job["settings"]
+
+
+def _load_real_worker():
+    spec = importlib.util.spec_from_file_location("freecad_fem_worker_under_test", REAL_WORKER)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_worker_accepted_fields_match_the_contract_and_it_imports_nothing_from_the_app() -> None:
+    worker = _load_real_worker()
+    assert set(worker.ACCEPTED_SETTINGS) | {"material_id", "solver_timeout_s"} == set(fem.EDITABLE_FIELDS)
+    assert set(worker.OPERATIONS) == {"probe", "inspect", "run"}
+    source = REAL_WORKER.read_text(encoding="utf-8")
+    assert "import app" not in source and "from app" not in source and "exec(" not in source and "eval(" not in source
+    assert "subprocess" not in source and "os.system" not in source
+    # every property the contract declares is one the worker can probe
+    assert set(fem.CONTRACT_PROPERTIES) == {"Fem::MaterialCommon", "Fem::ConstraintFixed", "Fem::ConstraintForce",
+                                            "Fem::ConstraintPressure", "Fem::ConstraintSelfWeight", "Fem::FemMeshGmsh", "Fem::SolverCcxTools"}
+
+
+def test_worker_refuses_unknown_job_and_settings_fields(tmp_path: Path) -> None:
+    worker = _load_real_worker()
+    for job in ({"operation": "run", "script": "import os"}, {"operation": "run", "settings": {"ccx_cards": "*X"}},
+                {"operation": "other"}, {"operation": "run", "part": "/etc/passwd"}, {"operation": "run", "object_name": "a;b"}):
+        path = tmp_path / "job.json"
+        path.write_text(json.dumps(job), encoding="utf-8")
+        with pytest.raises(worker.WorkerError) as exc:
+            worker._load_job(str(path))
+        assert exc.value.code == "FREECAD_FEM_JOB_INVALID"
+
+
+def test_worker_main_writes_typed_error_without_freecad(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = _load_real_worker()
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "job.json").write_text(json.dumps({"operation": "probe", "contract_properties": {}}), encoding="utf-8")
+    assert worker.main(["w", "probe", "job.json", "result.json"]) == 1
+    payload = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    assert payload["ok"] is False and payload["error"]["code"] == "FREECAD_FEM_WORKER_FAILED"
+
+
+def test_runtime_and_tools_fail_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("JARVISOS_FREECAD_PYTHON_PATH", raising=False)
+    with pytest.raises(execution.FemExecutionError) as absent:
+        execution.resolve_runtime()
+    assert absent.value.code == "FREECAD_FEM_RUNTIME_UNAVAILABLE"
+    worker = _install_fake(tmp_path, monkeypatch)
+    runtime = Path(__import__("os").environ["JARVISOS_FREECAD_PYTHON_PATH"])
+    monkeypatch.setenv("JARVISOS_FREECAD_PYTHON_SHA256", "0" * 64)
+    with pytest.raises(execution.FemExecutionError) as mismatch:
+        execution.resolve_runtime()
+    assert mismatch.value.code == "FREECAD_FEM_RUNTIME_HASH_MISMATCH"
+    monkeypatch.setenv("JARVISOS_FREECAD_PYTHON_SHA256", hashlib.sha256(runtime.read_bytes()).hexdigest())
+    assert execution.resolve_runtime()[0] == runtime
+    assert worker.is_file()
+    # a Windows runtime is refused even with a correct hash
+    _install_fake(tmp_path / "w" if (tmp_path / "w").mkdir() is None else tmp_path, monkeypatch, runtime_suffix=".exe")
+    with pytest.raises(execution.FemExecutionError) as windows:
+        execution.resolve_runtime()
+    assert windows.value.code == "FREECAD_FEM_RUNTIME_UNSUPPORTED"
+    # registry tool absent or hash-mismatched
+    registry = Path(__import__("os").environ["JARVISOS_BLUECAD_TOOL_REGISTRY"])
+    good = registry.read_text(encoding="utf-8")
+    first_binary = next(line.split("entrypoint:")[1].strip() for line in good.splitlines() if "entrypoint:" in line)
+    Path(first_binary).write_text("tampered", encoding="utf-8")
+    with pytest.raises(execution.FemExecutionError) as tampered:
+        execution.resolve_tools()
+    assert tampered.value.code == "FREECAD_FEM_TOOL_HASH_MISMATCH"
+    monkeypatch.setenv("JARVISOS_BLUECAD_TOOL_REGISTRY", str(tmp_path / "missing.yaml"))
+    with pytest.raises(execution.FemExecutionError) as gone:
+        execution.resolve_tools()
+    assert gone.value.code == "FREECAD_FEM_TOOL_UNAVAILABLE"
+
+
+def test_status_reports_unavailable_without_freecad(isolated_data_root: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    initialize_storage(seed_default=True)
+    monkeypatch.delenv("JARVISOS_FREECAD_PYTHON_PATH", raising=False)
+    with _client() as client:
+        body = client.get(f"{BASE}/status").json()
+        assert body["ready"] is False and body["code"] == "FREECAD_FEM_RUNTIME_UNAVAILABLE"
+        file_sha = "a" * 64
+        run = client.post(f"{BASE}/runs", json={"file_sha256": file_sha})
+        assert run.status_code == 404  # file check precedes the runtime check; nothing is started
+        assert client.get(f"{BASE}/runs").json() == []
+
+
+def test_routes_status_contract_setup_and_source_is_forced_server_side(env) -> None:
+    tmp_path, digest = env
+    with _client() as client:
+        assert client.get(f"{BASE}/status").json()["ready"] is True
+        contract = client.get(f"{BASE}/settings-contract").json()
+        assert set(contract["editable"]) == set(fem.EDITABLE_FIELDS) and contract["not_yet_editable"] == fem.DEFERRED_SETTINGS
+        fresh = client.get(f"{BASE}/setup", params={"file_sha256": digest}).json()
+        assert set(fresh["sources"].values()) == {"default"}
+        put = client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": {"mesh_max_length_mm": 2.0}})
+        assert put.status_code == 200 and put.json()["sources"]["mesh_max_length_mm"] == "user"
+        for body in ({"file_sha256": digest, "values": {}, "source": "chat"},
+                     {"file_sha256": digest, "values": {"mesh_max_length_mm": 2.0}, "sources": {"mesh_max_length_mm": "chat"}}):
+            assert client.put(f"{BASE}/setup", json=body).status_code == 422
+        bad = client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": {"mesh_max_length_mm": -1}})
+        assert bad.status_code == 400 and bad.json()["detail"]["code"] == "SETTING_OUT_OF_BOUNDS"
+        deferred = client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": {"contact": True}})
+        assert deferred.status_code == 400 and deferred.json()["detail"]["code"] == "SETTING_DEFERRED"
+        assert client.get(f"{BASE}/setup", params={"file_sha256": "b" * 64}).status_code == 404
+        assert client.get(f"{BASE}/setup", params={"file_sha256": "short"}).status_code == 422
+        inspected = client.post(f"{BASE}/setup/inspect", json={"file_sha256": digest})
+        assert inspected.status_code == 200 and [f["face"] for f in inspected.json()["faces"]] == [1, 2]
+        assert inspected.json()["aliases"][0]["alias"] == "Length"
+        unknown_face = client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": {"fixed": [{"faces": [{"face": 9}]}]}})
+        assert unknown_face.json()["detail"]["code"] == "FACE_UNKNOWN"
+
+
+def _ready_setup(client: TestClient, digest: str, **extra) -> None:
+    values = {**_full_values(), **extra}
+    assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": values}).status_code == 200
+
+
+def test_run_record_contents_and_rerun_with_one_changed_field(env) -> None:
+    tmp_path, digest = env
+    with _client() as client:
+        _ready_setup(client, digest)
+        first = client.post(f"{BASE}/runs", json={"file_sha256": digest})
+        assert first.status_code == 201, first.text
+        record = first.json()
+        assert record["status"] == "completed" and record["verdict"] == "pass"
+        assert record["settings"]["sources"]["material_id"] == "user" and record["settings"]["sources"]["solver_cpus"] == "default"
+        assert record["part_sha256"] == digest and record["worker_sha256"] == execution.worker_sha256()
+        assert {"freecad", "ccx", "gmsh"} == set(record["tools"])
+        assert record["tools"]["ccx"]["version"] == "2.22" and len(record["tools"]["ccx"]["sha256"]) == 64
+        assert all("path" not in tool for tool in record["tools"].values())
+        assert "fake solver log line" in record["log"]
+        assert str(tmp_path) not in json.dumps(record)
+        res = record["results"]
+        assert res["max_displacement"]["value_mm"] == pytest.approx(1.6) and res["max_displacement"]["location_mm"] == [200.0, 0.0, 0.0]
+        assert res["max_von_mises"]["value_mpa"] == pytest.approx(60.0) and res["max_von_mises"]["node_id"] in (1, 2)
+        assert res["reactions"]["total_force_n"] == pytest.approx([0.0, 0.0, 100.0])
+        assert res["equilibrium"]["status"] == "ok" and res["equilibrium"]["residual_relative"] == pytest.approx(0.0, abs=1e-9)
+        assert res["utilisation"]["value"] == pytest.approx(60.0 / 55.0)
+        assert res["units"]["stress"] == "MPa"
+        second_put = client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": {"mesh_max_length_mm": 2.5}})
+        assert second_put.status_code == 200
+        second = client.post(f"{BASE}/runs", json={"file_sha256": digest}).json()
+        assert second["run_id"] != record["run_id"]
+        assert second["settings"]["values"]["mesh_max_length_mm"] == 2.5 and record["settings"]["values"]["mesh_max_length_mm"] == 5.0
+        listing = client.get(f"{BASE}/runs").json()
+        assert [item["run_id"] for item in listing] == [second["run_id"], record["run_id"]]
+        assert client.get(f"{BASE}/runs/{record['run_id']}").json()["settings"]["values"]["mesh_max_length_mm"] == 5.0
+        assert client.get(f"{BASE}/runs/femrun_000000000000").status_code == 404
+        assert client.get(f"{BASE}/runs/..%2f..").status_code in (404, 422)
+    from app.core.paths import build_paths
+    run_dir = build_paths().bluecad_freecad_fem_dir("main") / "runs" / record["run_id"]
+    assert (run_dir / "analysis.FCStd").is_file() and (run_dir / "run.json").is_file() and (run_dir / "part.FCStd").is_file()
+    assert (run_dir / "part.FCStd").read_bytes() == build_paths().bluecad_freecad_source_file("main", digest).read_bytes()
+
+
+def test_run_refused_until_setup_and_material_are_complete(env) -> None:
+    _, digest = env
+    with _client() as client:
+        empty = client.post(f"{BASE}/runs", json={"file_sha256": digest})
+        assert empty.status_code == 409 and empty.json()["detail"]["code"] == "FREECAD_FEM_SETUP_INCOMPLETE"
+        values = _full_values()
+        values.pop("material_id")
+        client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": values})
+        nomat = client.post(f"{BASE}/runs", json={"file_sha256": digest})
+        assert nomat.json()["detail"]["code"] == "FREECAD_FEM_MATERIAL_MISSING" and "manca il dato" in nomat.json()["detail"]["message"]
+        client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": {"material_id": "does_not_exist"}})
+        assert client.post(f"{BASE}/runs", json={"file_sha256": digest}).json()["detail"]["code"] == "FREECAD_FEM_MATERIAL_NOT_FOUND"
+        assert client.get(f"{BASE}/runs").json() == []
+
+
+def test_material_missing_property_blocks_and_missing_yield_does_not(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.materials import service as materials
+
+    real = materials._numeric_prop
+    monkeypatch.setattr(materials, "_numeric_prop", lambda card, key: None if key == "youngs_modulus" else real(card, key))
+    with pytest.raises(execution.FemExecutionError) as blocked:
+        fem_service.material_inputs("main", "pet")
+    assert blocked.value.code == "FREECAD_FEM_MATERIAL_INCOMPLETE" and blocked.value.detail["missing"] == ["youngs_modulus"]
+    monkeypatch.setattr(materials, "_numeric_prop", lambda card, key: None if key == "yield_strength" else real(card, key))
+    ok = fem_service.material_inputs("main", "pet")
+    assert ok["yield_strength_mpa"] is None
+    assert ok["youngs_modulus_mpa"] == pytest.approx(2900.0) and ok["density_tonne_mm3"] == pytest.approx(1.38e-9)
+
+
+def test_missing_yield_shows_manca_il_dato_without_blocking(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.materials import service as materials
+
+    real = materials._numeric_prop
+    monkeypatch.setattr(materials, "_numeric_prop", lambda card, key: None if key == "yield_strength" else real(card, key))
+    _, digest = env
+    with _client() as client:
+        _ready_setup(client, digest)
+        record = client.post(f"{BASE}/runs", json={"file_sha256": digest}).json()
+    assert record["status"] == "completed" and record["results"]["utilisation"] == {"status": "not_evaluated", "reason": "manca il dato", "value": None}
+
+
+def test_parameter_overrides_go_through_the_492_validator_and_a_changed_part_refuses_stale_faces(env) -> None:
+    _, digest = env
+    with _client() as client:
+        _ready_setup(client, digest)
+        bad = client.post(f"{BASE}/runs", json={"file_sha256": digest, "parameter_overrides": [{"alias": "Length", "expression": "#Other.A"}]})
+        assert bad.status_code == 400 and bad.json()["detail"]["code"] == "FREECAD_CROSS_DOCUMENT_REFUSED"
+        dup = client.post(f"{BASE}/runs", json={"file_sha256": digest, "parameter_overrides": [{"alias": "L", "expression": "1"}, {"alias": "L", "expression": "2"}]})
+        assert dup.status_code == 400 and dup.json()["detail"]["code"] == "FREECAD_INVALID_EDIT"
+        sourced = client.post(f"{BASE}/runs", json={"file_sha256": digest, "parameter_overrides": [{"alias": "Width", "expression": "11 mm", "source": "chat"}]})
+        assert sourced.status_code == 400  # a source in the body is not accepted as an override key
+        changed = client.post(f"{BASE}/runs", json={"file_sha256": digest, "parameter_overrides": [{"alias": "Length", "expression": "210 mm"}]})
+        assert changed.status_code == 201
+        record = changed.json()
+        assert record["status"] == "failed" and record["errors"][0]["code"] == "FACE_STALE" and record["errors"][0]["detail"]["faces"] == [1]
+        assert record["parameter_overrides"] == [{"alias": "Length", "expression": "210 mm", "source": "user"}]
+        assert record["results"] is None and record["verdict"] is None
+
+
+@pytest.mark.parametrize(("mode", "code"), [("recompute", "FREECAD_RECOMPUTE_FAILED"), ("garbage", "FREECAD_FEM_WORKER_PROTOCOL_ERROR")])
+def test_worker_failures_become_typed_failed_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, code: str) -> None:
+    initialize_storage(seed_default=True)
+    _install_fake(tmp_path, monkeypatch, mode=mode)
+    digest = _register_part(tmp_path)
+    with _client() as client:
+        _ready_setup(client, digest)
+        record = client.post(f"{BASE}/runs", json={"file_sha256": digest}).json()
+    assert record["status"] == "failed" and record["errors"][0]["code"] == code and record["results"] is None
+
+
+def test_timeout_kills_the_whole_session_and_is_typed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    initialize_storage(seed_default=True)
+    _install_fake(tmp_path, monkeypatch, mode="hang")
+    digest = _register_part(tmp_path)
+    with _client() as client:
+        _ready_setup(client, digest, solver_timeout_s=10)
+        monkeypatch.setattr(execution, "make_limits", lambda run_dir, timeout: execution.RunLimits(
+            wall_seconds=1.0, memory_bytes=2**33, disk_bytes=2**30, output_bytes=2**20, disk_path=run_dir, term_grace_seconds=0.2))
+        record = client.post(f"{BASE}/runs", json={"file_sha256": digest}).json()
+    assert record["status"] == "failed" and record["errors"][0]["code"] == "FREECAD_FEM_TIMEOUT"
+    assert record["errors"][0]["detail"]["survivors"] == []
+
+
+def test_run_fails_closed_before_creating_anything_when_runtime_or_tool_is_bad(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, digest = env
+    with _client() as client:
+        _ready_setup(client, digest)
+        monkeypatch.setenv("JARVISOS_FREECAD_PYTHON_SHA256", "0" * 64)
+        bad = client.post(f"{BASE}/runs", json={"file_sha256": digest})
+        assert bad.status_code == 409 and bad.json()["detail"]["code"] == "FREECAD_FEM_RUNTIME_HASH_MISMATCH"
+        assert client.get(f"{BASE}/runs").json() == []
+        assert client.get(f"{BASE}/status").json()["ready"] is False
+
+
+def test_only_one_run_at_a_time(env) -> None:
+    _, digest = env
+    assert fem_service._RUN_LOCK.acquire(blocking=False)
+    try:
+        with _client() as client:
+            _ready_setup(client, digest)
+            busy = client.post(f"{BASE}/runs", json={"file_sha256": digest})
+            assert busy.status_code == 409 and busy.json()["detail"]["code"] == "FREECAD_FEM_BUSY"
+    finally:
+        fem_service._RUN_LOCK.release()
+
+
+# ---- results gating --------------------------------------------------------------------------------
+
+def _evaluate(tmp_path: Path, *, dat: str | None, quality: float | None = 0.4, values: dict | None = None, frd: str | None = None):
+    (tmp_path / "r.frd").write_text(_frd() if frd is None else frd, encoding="utf-8")
+    dat_path = None
+    if dat is not None:
+        dat_path = tmp_path / "r.dat"
+        dat_path.write_text(dat, encoding="utf-8")
+    setup = values or _setup(**_full_values())["values"]
+    return results.evaluate(frd_path=tmp_path / "r.frd", dat_path=dat_path, setup_values=setup, mesh={"min_quality": quality},
+                            density_tonne_mm3=7.85e-9, volume_mm3=20000.0, yield_mpa=None, fixed_count=1)
+
+
+def test_pass_needs_equilibrium_and_mesh_quality_evaluated(tmp_path: Path) -> None:
+    assert _evaluate(tmp_path, dat=_dat())["verdict"] == "pass"
+    no_dat = _evaluate(tmp_path, dat=None)
+    assert no_dat["verdict"] == "incomplete" and no_dat["equilibrium"]["status"] == "not_evaluated"
+    no_quality = _evaluate(tmp_path, dat=_dat(), quality=None)
+    assert no_quality["verdict"] == "incomplete" and no_quality["mesh"]["quality"]["status"] == "not_evaluated"
+    off = _evaluate(tmp_path, dat=_dat(force_z=100.5))
+    assert off["verdict"] == "warning" and off["equilibrium"]["status"] == "warning"
+    assert off["equilibrium"]["residual_relative"] == pytest.approx(0.005)
+    within = _evaluate(tmp_path, dat=_dat(force_z=100.05))
+    assert within["equilibrium"]["status"] == "ok" and within["verdict"] == "pass"
+    poor = _evaluate(tmp_path, dat=_dat(), quality=0.01)
+    assert poor["verdict"] == "warning" and poor["mesh"]["quality"]["status"] == "warning"
+
+
+def test_pressure_on_a_curved_face_and_zero_load_are_not_evaluated(tmp_path: Path) -> None:
+    curved = _setup(material_id="pet", fixed=[{"faces": [_face(1)]}],
+                    pressures=[{"faces": [{"face": 2, "area_mm2": 100.0, "centroid_mm": [0, 0, 0]}], "magnitude_mpa": 1.0}])["values"]
+    out = _evaluate(tmp_path, dat=_dat(), values=curved)
+    assert out["equilibrium"]["status"] == "not_evaluated" and out["verdict"] == "incomplete"
+    planar = _setup(material_id="pet", fixed=[{"faces": [_face(1)]}],
+                    pressures=[{"faces": [{"face": 2, "area_mm2": 100.0, "centroid_mm": [0, 0, 0], "normal": [0, 0, 1]}], "magnitude_mpa": 1.0}])["values"]
+    assert results.applied_load(planar, None, None)["force_n"] == pytest.approx([0.0, 0.0, -100.0])
+
+
+def test_self_weight_resultant_and_reversed_force() -> None:
+    values = _setup(material_id="pet", fixed=[{"faces": [_face(1)]}], self_weight_enabled=True,
+                    forces=[{"faces": [_face(2)], "magnitude_n": 10.0, "direction": [1, 0, 0], "reversed": True}])["values"]
+    load = results.applied_load(values, 7.85e-9, 1.0e6)
+    assert load["force_n"] == pytest.approx([-10.0, 0.0, -7.85e-9 * 1.0e6 * 9810.0])
+
+
+@pytest.mark.parametrize("bad", ["", "-4  DISP        4    1\n -3\n", "garbage"])
+def test_malformed_frd_is_a_parse_error(tmp_path: Path, bad: str) -> None:
+    with pytest.raises(results.ResultParseError):
+        _evaluate(tmp_path, dat=_dat(), frd=bad)
+
+
+def test_reaction_moment_and_per_constraint_sets(tmp_path: Path) -> None:
+    out = _evaluate(tmp_path, dat=_dat())
+    reactions = out["reactions"]
+    assert reactions["per_constraint"][0]["set"] == "FIXED" and reactions["per_constraint"][0]["constraint_index"] == 0
+    # nodes 1 and 2 at x=0: moment of fz = 50 at y=0 and y=10 about the origin is Mx = +500
+    assert reactions["total_moment_n_mm"] == pytest.approx([500.0, 0.0, 0.0])

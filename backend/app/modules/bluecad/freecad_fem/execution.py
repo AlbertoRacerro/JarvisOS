@@ -22,6 +22,7 @@ from app.modules.bluecad.registry import RunLimits, ToolRegistryError, _run_limi
 
 WORKER_SCRIPT = Path(__file__).with_name("worker") / "freecad_fem_worker.py"
 PART_FILE = "part.FCStd"
+ANALYSIS_NAME = "analysis.FCStd"
 JOB_FILE = "job.json"
 RESULT_FILE = "result.json"
 LOG_FILE = "worker.log"
