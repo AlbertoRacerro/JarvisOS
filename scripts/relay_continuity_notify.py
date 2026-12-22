@@ -231,9 +231,8 @@ def _converse(obs: dict[str, Any], config: dict[str, str], root: Path, repo: Pat
     """One maintainer message: reply, close the questions it answers, hand the rest to the coordinator. When the model
     call fails the message is still recorded word for word. False only when recording must be retried."""
     words, ts = str(message.get("text") or "").strip(), message["ts"]
-    if not words:
-        return True
     thread = root_ts or ts
+    obs.setdefault("slack_threads", {})[thread] = iso(now)
 
     def say(text: str) -> None:
         if post(config, text, thread_ts=thread, api=api) is None:
@@ -241,35 +240,49 @@ def _converse(obs: dict[str, Any], config: dict[str, str], root: Path, repo: Pat
             pending.append({"thread_ts": thread, "attempts": 1, "first_failed_at": iso(now), "text": text})
             del pending[:-100]
 
+    if not words:
+        if message.get("files"):
+            say("Non riesco ancora ad aprire vocali o allegati: scrivimelo a parole.")
+        return True
     if devctx.find_secret(words):
         say("Nel messaggio c'è qualcosa che sembra una password o una chiave: non l'ho registrato. Cancellalo e riscrivilo senza.")
         return True
-    obs.setdefault("slack_threads", {})[thread] = iso(now)
     questions = observe.parse_open_questions(devctx.read_ledger(devctx.default_env(repo)))
     asked = next((qid for qid, posted in sent.items() if posted == root_ts and any(q["id"] == qid for q in questions)), None)
     history = [("Maintainer", words)]
     if root_ts:
         page = api("conversations.replies", config, {"channel": config["channel_id"], "ts": root_ts, "limit": 100})
-        earlier = [m for m in (page or {}).get("messages") or [] if isinstance(m, dict) and str(m.get("ts") or "") < ts]
+        earlier = [m for m in (page or {}).get("messages") or [] if isinstance(m, dict) and str(m.get("ts") or "") < ts
+                   and not devctx.find_secret(str(m.get("text") or ""))]
         history = [("Maintainer" if m.get("user") == config["maintainer_user_id"] else "JarvisOS",
                     str(m.get("text") or "")[:4000]) for m in earlier[-20:]] + history
-    outcome = talk(history=history, questions=questions)
-    if outcome is None:
-        outcome = {"reply": ("Ricevuto, l'ho registrato come tua risposta." if asked else
-                             "Ricevuto. L'ho passato al coordinatore parola per parola."),
-                   "answers": [asked] if asked else [], "hand_over": not asked, "understood": ""}
     try:
-        if outcome["hand_over"]:
-            said = "\n\n".join(text for speaker, text in history if speaker == "Maintainer")
-            devctx.record_directive(devctx.default_env(repo), load_talk().handover(said, outcome["understood"]),
-                                    source="Slack", supersedes=None, author="maintainer (slack)")
-    except (OSError, ValueError):
-        return False
-    for qid in outcome["answers"]:
+        outcome = talk(history=history, questions=questions)
+    except Exception:  # noqa: BLE001 - whatever the model call does, the message is still recorded below
+        outcome = None
+    received = ("Ricevuto, l'ho registrato come tua risposta." if asked else
+                "Ricevuto. L'ho passato al coordinatore parola per parola.")
+    if outcome is None:
+        outcome = {"reply": received, "answers": [asked] if asked else [], "hand_over": not asked, "understood": ""}
+    # Model text leaves the machine only through the same scrubber as every other message.
+    lines = [observe.clean(line, 600) if line.strip() else "" for line in outcome["reply"].splitlines()]
+    reply = received if None in lines else "\n".join(lines)
+    understood = "" if devctx.find_secret(outcome["understood"]) else outcome["understood"]
+    for qid in outcome["answers"]:  # before the directive: a retry finds these closed and repeats nothing
         result = observe.record_answer(root, repo, qid, words[:1500], source="Slack", author="maintainer (slack)")
         if result["state"] != "ok" and result.get("reason") != "question_not_open":
             return False
-    say(outcome["reply"])
+    try:
+        if outcome["hand_over"] or len(words) > 1500:
+            said = "\n\n".join(text for speaker, text in history if speaker == "Maintainer")
+            devctx.record_directive(devctx.default_env(repo), load_talk().handover(said, understood),
+                                    source="Slack", supersedes=None, author="maintainer (slack)")
+    except OSError:
+        return False
+    except ValueError:  # refused for good: a retry would only block the messages after it
+        say("Non sono riuscito a registrare questo messaggio: riscrivilo più corto, per favore.")
+        return True
+    say(reply)
     return True
 
 
@@ -295,6 +308,7 @@ def poll_slack_questions(obs: dict[str, Any], config: dict[str, str], root: Path
     pending = obs.setdefault("slack_pending_confirmations", [])
     confirmation = "Ricevuto, l'ho registrato come tua risposta."
     remaining = []
+    talked: list[str] = []
     for item in pending:
         first_failed = parse_ts(item["first_failed_at"])
         if (item["attempts"] >= 5 or first_failed is None or now - first_failed >= timedelta(hours=24)):
@@ -311,10 +325,13 @@ def poll_slack_questions(obs: dict[str, Any], config: dict[str, str], root: Path
             return True
         if (message.get("channel", config["channel_id"]) != config["channel_id"]
                 or message.get("user") != config["maintainer_user_id"] or message.get("bot_id")
-                or message.get("subtype")):
+                or message.get("subtype") not in ((None, "file_share") if talk is not None else (None,))):
             return True
         answer = message.get("text")
         if talk is not None:
+            if len(talked) >= 3:
+                return False  # the rest waits for the next poll: a reply can take minutes and the watch has other duties
+            talked.append(message["ts"])
             return _converse(obs, config, root, repo, observe, now, message, root_ts, sent, api=api, post=post, talk=talk)
         if not isinstance(answer, str) or not 1 <= len(answer) <= 1000 or devctx.find_secret(answer):
             return True

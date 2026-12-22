@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -54,13 +55,25 @@ def _object(text: str) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def ask(prompt: str, repo: Path, *, tools: str = "Read,Grep,Glob", run: Callable[..., Any] = subprocess.run) -> dict[str, Any] | None:
+def _bounded(argv: list[str], *, input: str, timeout: float, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """`subprocess.run` that never waits for a grandchild holding the pipes: on timeout the whole group is killed."""
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                            env=env, start_new_session=True)
+    try:
+        out, _ = proc.communicate(input, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(5)
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, "")
+
+
+def ask(prompt: str, repo: Path, *, tools: str = "Read,Grep,Glob", run: Callable[..., Any] = _bounded) -> dict[str, Any] | None:
     """One bounded model call in the sandbox; None on any failure."""
     argv = [str(Path.home() / ".local/bin/jarvis-sandbox"), "--cwd", str(repo), "--", "claude", "-p", "--model", MODEL,
             "--tools", tools, "--max-turns", "12", "--output-format", "json", "--no-session-persistence"]
     try:
-        done = run(argv, input=prompt, capture_output=True, text=True, timeout=TIMEOUT,
-                   env={**os.environ, "CLAUDE_CODE_EFFORT_LEVEL": EFFORT})
+        done = run(argv, input=prompt, timeout=TIMEOUT, env={**os.environ, "CLAUDE_CODE_EFFORT_LEVEL": EFFORT})
         outer = _object(done.stdout) if done.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, UnicodeError):
         return None
@@ -101,7 +114,7 @@ def converse(repo: Path, control: Path, *, history: list[tuple[str, str]], quest
         return None
     ids = {q["id"] for q in questions}
     answers = out.get("answers")
-    return {"reply": out["reply"], "answers": [a for a in answers if a in ids] if isinstance(answers, list) else [],
+    return {"reply": out["reply"], "answers": [a for a in answers if isinstance(a, str) and a in ids] if isinstance(answers, list) else [],
             "hand_over": out.get("hand_over") is not False, "understood": str(out.get("understood") or "")[:1500]}
 
 

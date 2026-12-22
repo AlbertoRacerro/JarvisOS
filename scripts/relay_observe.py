@@ -758,13 +758,17 @@ def readable_update(rewrite: Callable[[str], str | None], text: str, repo: Path 
     """The fixed digest rewritten in the maintainer's words. None keeps the fixed text: no answer, or one that carries a
     machine reference or a secret. The line on what needs him always stays the fixed one."""
     titles = [m.title for m in merges_since(repo, since)] if repo else []
-    body = rewrite(text + "\n\nTitles of the changes delivered (English, internal):\n" + "\n".join(titles))
-    lines = [value for raw in (body or "").splitlines() if (value := clean(raw, 400))]
-    if not lines or any(machine_marker(line) or _ISSUE_REF_RE.search(line) for line in lines):
+    try:
+        body = rewrite(text + "\n\nTitles of the changes delivered (English, internal):\n" + "\n".join(titles))
+    except Exception:  # noqa: BLE001 - the fixed text is always there
+        return None
+    lines = [clean(raw, 400) for raw in (body or "").splitlines() if raw.strip()]
+    if not lines or any(line is None or machine_marker(line) or _ISSUE_REF_RE.search(line) for line in lines):
         return None
     head = text.split("\n", 1)[0]
-    needs = next((line for line in text.splitlines() if line.startswith("*Serve il tuo intervento:*")), "")
-    return "\n".join([head, *lines, needs])[:MAX_MESSAGE]
+    at = text.find("*Serve il tuo intervento:*")
+    tail = text[at:] if at >= 0 else ""  # what needs the maintainer and the register lines stay word for word
+    return "\n".join([head, "\n".join(lines)[: max(0, MAX_MESSAGE - len(head) - len(tail) - 2)], tail])
 
 
 def observe_step(obs: dict[str, Any], snap: dict[str, Any], now: datetime, *, send: Callable[[str, str], bool],

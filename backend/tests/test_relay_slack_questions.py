@@ -605,3 +605,88 @@ def test_the_digest_sees_squash_merges_and_is_rewritten_safely(tmp_path: Path) -
     assert good == "*JarvisOS — aggiornamento*\nOra puoi simulare un tubo vuoto.\n*Serve il tuo intervento:* no."
     assert ro.readable_update(lambda _f: "Fusa la PR #660.", fixed, None, None) is None
     assert ro.readable_update(lambda _f: None, fixed, None, None) is None
+
+
+FAKE_KEY = "xoxb-" + "1234567890-" * 3 + "abcdefghijkl"
+
+
+def test_a_secret_in_a_thread_does_not_block_the_messages_after_it(space) -> None:
+    _root, repo = space
+    fake, obs = FakeSlack(), {}
+    ts = f"{NOW.timestamp() + 5:.6f}"
+    fake.messages.append(_message(ts, f"la chiave e' {FAKE_KEY}"))
+    seen: list = []
+
+    def talk(*, history, questions):
+        seen.append(history)
+        return {"reply": "Ok.", "answers": [], "hand_over": True, "understood": f"key {FAKE_KEY}"}
+    _poll(space, fake, obs, talk)
+    assert seen == [] and "non l'ho registrato" in fake.posts[-1]["text"]
+    fake.messages.append(_message(f"{NOW.timestamp() + 60:.6f}", "Prima il prototipo.", ts))
+    _poll(space, fake, obs, talk, 2)
+    [text] = _directives(repo)
+    assert "Prima il prototipo." in text and FAKE_KEY not in text + json.dumps(seen)
+
+
+@pytest.mark.parametrize("reply, posted", [
+    ("Ciao <!channel>\n\nvedi https://example.com/x", "Ciao &lt;!channel&gt;\n\nvedi [link]"),
+    (f"La chiave: {FAKE_KEY}", "Ricevuto. L'ho passato al coordinatore parola per parola."),
+])
+def test_the_model_reply_is_scrubbed_like_every_other_message(space, reply, posted) -> None:
+    fake = FakeSlack()
+    fake.messages.append(_message(f"{NOW.timestamp() + 5:.6f}", "Come va?"))
+    _poll(space, fake, {}, lambda **_: {"reply": reply, "answers": [], "hand_over": True, "understood": ""})
+    assert fake.posts[-1]["text"] == posted
+
+
+def test_a_crash_a_backlog_and_a_voice_note(space) -> None:
+    _root, repo = space
+    fake, obs = FakeSlack(), {}
+
+    def crash(**_):
+        raise TypeError("unhashable")
+    fake.messages += [_message(f"{NOW.timestamp() + i:.6f}", f"messaggio {i}") for i in range(1, 5)]
+    _poll(space, fake, obs, crash)
+    assert len(_directives(repo)) == 3  # bounded per poll, none lost
+    _poll(space, fake, obs, crash, 1)
+    assert len(_directives(repo)) == 4
+    fake.messages.append({**_message(f"{NOW.timestamp() + 70:.6f}", ""), "subtype": "file_share", "files": [{}]})
+    _poll(space, fake, obs, crash, 2)
+    assert "a parole" in fake.posts[-1]["text"]
+
+
+def test_a_busy_roadmap_retries_without_a_second_directive(space, monkeypatch) -> None:
+    _root, repo = space
+    q = question(repo, "Che cosa intendi?")
+    fake, obs = FakeSlack(), {}
+    deliver(repo, fake, obs)
+    root_ts = obs["sent_questions"][q["id"]]
+    fake.messages.append(_message(f"{float(root_ts) + 5:.6f}", "Tutto il percorso.", root_ts))
+    real = ro.record_answer
+    monkeypatch.setattr(ro, "record_answer", lambda *a, **k: {"state": "refused", "reason": "roadmap_busy"})
+
+    def talk(**_):
+        return {"reply": "Chiaro.", "answers": [q["id"]], "hand_over": True, "understood": ""}
+    _poll(space, fake, obs, talk)
+    assert _directives(repo) == []
+    monkeypatch.setattr(ro, "record_answer", real)
+    _poll(space, fake, obs, talk, 1)
+    assert len(_directives(repo)) == 1 and not ro.parse_open_questions(ro._ledger(repo))
+
+
+def test_the_rewritten_digest_keeps_the_fixed_tail_and_survives_a_crash() -> None:
+    fixed = "*Testa*\n*Fatto:*\n*Serve il tuo intervento:* no.\n*Registro richieste:*\n  • una voce"
+    long = ro.readable_update(lambda _f: "\n".join(["parola " * 50] * 40), fixed, None, None)
+    assert long.endswith("no.\n*Registro richieste:*\n  • una voce") and len(long) <= ro.MAX_MESSAGE
+
+    def crash(_facts):
+        raise OSError
+    assert ro.readable_update(crash, fixed, None, None) is None
+
+
+def test_a_hung_model_call_ends_at_its_timeout(tmp_path: Path) -> None:
+    talk = rc.load_sibling("slack_talk", "slack_talk.py")
+    started = datetime.now(UTC)
+    with pytest.raises(talk.subprocess.TimeoutExpired):
+        talk._bounded(["sh", "-c", "sleep 30 & sleep 30"], input="", timeout=0.3, env={"PATH": "/usr/bin:/bin"})
+    assert datetime.now(UTC) - started < timedelta(seconds=5)
