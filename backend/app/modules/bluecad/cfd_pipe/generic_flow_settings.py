@@ -304,6 +304,10 @@ SETTING_FIELDS.update({
     "n_correctors": _euler_field("transient_numerics", "system/fvSolution", 1, "iterations", "int", "1 to 5", _closed(1, 5), minimum=1, maximum=5),
     "face_momentum": _euler_field("transient_numerics", "system/fvSolution", "yes", "switch", "enum", "yes or no", lambda v: v in ("yes", "no"), choices=("yes", "no")),
     "n_alpha_subcycles": _euler_field("transient_numerics", "system/fvSolution", 2, "iterations", "int", "1 to 8", _closed(1, 8), minimum=1, maximum=8),
+    # Phase energy is solved although the contract is isothermal; limitTemperature keeps both phase temperatures
+    # within operating_temp_k ± the band so a spurious energy excursion cannot drive T.air (and perfectGas rho) negative.
+    "temperature_limiter": _euler_field("transient_numerics", "constant/fvOptions", "limitTemperature", "model", "enum", "limitTemperature or none", lambda v: v in ("limitTemperature", "none"), choices=("limitTemperature", "none")),
+    "temperature_limit_band_k": _euler_field("transient_numerics", "constant/fvOptions", 10.0, "K", "real", "0.1 to 100", _closed(.1, 100), minimum=.1, maximum=100, applies_when={**_EULER, "temperature_limiter": "limitTemperature"}),
 })
 _LOG = LIMIT_FIELDS["output_bytes"]
 _LOG_MIN_MB, _LOG_MAX_MB = int(_LOG.minimum) // MIB, int(_LOG.maximum or 256 * MIB) // MIB

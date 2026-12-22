@@ -20,6 +20,7 @@ from app.modules.bluecad.cfd_pipe.euler_euler_execution import (
     mesh_geometry,
     parse_euler_log,
     parse_euler_observables,
+    temperature_limit_counts,
 )
 from app.modules.bluecad.cfd_pipe.generic_flow_execution import execute_generic_flow
 from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
@@ -145,6 +146,40 @@ def test_mesh_normal_and_v2412_dictionary_targets(tmp_path: Path) -> None:
     assert tilted["system/setFieldsDict"].count("{") == tilted["system/setFieldsDict"].count("}")
 
 
+def test_temperature_limiter_is_an_editable_bounded_setting(tmp_path: Path) -> None:
+    """The Deen column drove T.air below 0 K (perfectGas rho < 0, SchillerNaumann pow(Re<0)); the bound is visible."""
+    poly = tmp_path / "polyMesh"
+    _write_unit_cube_polymesh(poly)
+    mesh = read_polymesh(poly)
+    _centres, areas = face_geometry(mesh["points"], mesh["faces"])
+    default = _admit(gravity_m_s2=[-9.81, 0, 0])
+    assert default.values["temperature_limiter"] == "limitTemperature"
+    assert default.values["temperature_limit_band_k"] == 10.0
+    assert default.sources["temperature_limiter"] == "default"
+    text = " ".join(euler_euler_dictionaries(default, CUSTOM_PATCHES, mesh, areas)["constant/fvOptions"].split())
+    for phase in ("air", "water"):
+        assert (f"{phase}TemperatureLimit {{ type limitTemperature; active yes; selectionMode all;"
+                f" min 283.15; max 303.15; phase {phase}; }}") in text
+    narrow = _admit(gravity_m_s2=[-9.81, 0, 0], operating_temp_k=300.0, temperature_limit_band_k=0.5)
+    assert narrow.sources["temperature_limit_band_k"] == "user"
+    text = " ".join(euler_euler_dictionaries(narrow, CUSTOM_PATCHES, mesh, areas)["constant/fvOptions"].split())
+    assert "min 299.5; max 300.5;" in text
+    off = _admit(gravity_m_s2=[-9.81, 0, 0], temperature_limiter="none")
+    assert "constant/fvOptions" not in euler_euler_dictionaries(off, CUSTOM_PATCHES, mesh, areas)
+    for bad in ({"temperature_limiter": "clip"}, {"temperature_limit_band_k": 0.0},
+                {"temperature_limit_band_k": 101.0}):
+        with pytest.raises(GenericFlowSettingError):
+            _admit(**bad)
+    with pytest.raises(GenericFlowSettingError):  # Euler-only native setting
+        admit_generic_flow_settings({"temperature_limiter": "none"}, {"temperature_limiter": "user"})
+    log = ("limitTemperature=airTemperatureLimit, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=283.15, UnlimitedTmin=293\n"
+           "limitTemperature=airTemperatureLimit, Type=Upper, LimitedCells=0, CellsPercent=0, Tmax=303.15, UnlimitedTmax=293\n"
+           "limitTemperature=airTemperatureLimit, Type=Lower, LimitedCells=3, CellsPercent=0, Tmin=283.15, UnlimitedTmin=-156\n"
+           "limitTemperature=waterTemperatureLimit, Type=Lower, LimitedCells=0, CellsPercent=0, Tmin=283.15, UnlimitedTmin=293\n")
+    assert temperature_limit_counts(log) == {"air": {"max_limited_cells": 3, "clamp_events": 1},
+                                             "water": {"max_limited_cells": 0, "clamp_events": 0}}
+
+
 def test_outlet_below_initial_liquid_level_is_refused(tmp_path: Path) -> None:
     poly = tmp_path / "polyMesh"
     _write_unit_cube_polymesh(poly)
@@ -234,6 +269,7 @@ def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
     assert obs["max_gas_holdup"] == pytest.approx(.6)
     assert obs["mean_liquid_velocity_m_s"] == pytest.approx(.3)
     assert "headspace included" in obs["mean_liquid_velocity_basis"]
+    assert obs["temperature_limit"] == {"min_k": pytest.approx(283.15), "max_k": pytest.approx(303.15), "phases": {}}
     assert obs["liquid_volume_drift_rel"] == pytest.approx(-.2)
     assert obs["pressure_drop_pa"] == pytest.approx(10)
     assert obs["gas_mass_imbalance_rel"] == pytest.approx(.6)

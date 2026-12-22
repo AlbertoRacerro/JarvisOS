@@ -135,6 +135,8 @@ def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: M
     for phase in ("air", "water"):
         files[f"constant/turbulenceProperties.{phase}"] = render("dictionary", "constant", f"turbulenceProperties.{phase}", turbulence)
     files["constant/phaseProperties"] = _phase_properties(v)
+    if v["temperature_limiter"] == "limitTemperature":
+        files["constant/fvOptions"] = _fv_options(v)
     files["system/fvSchemes"] = _fv_schemes()
     files["system/fvSolution"] = _fv_solution(v)
     files["system/controlDict"] = _control_dict(v)
@@ -179,6 +181,34 @@ turbulentDispersion ({dispersion});
 pMin {fmt_scalar(v['p_min_pa'])};
 """
     return render("dictionary", "constant", "phaseProperties", {}) + body
+
+
+def temperature_limits(v: Mapping[str, Any]) -> tuple[float, float]:
+    """limitTemperature min/max: operating_temp_k ± temperature_limit_band_k (both phases)."""
+    band = float(v["temperature_limit_band_k"])
+    return float(v["operating_temp_k"]) - band, float(v["operating_temp_k"]) + band
+
+
+def _fv_options(v: Mapping[str, Any]) -> str:
+    low, high = temperature_limits(v)
+    options = {f"{phase}TemperatureLimit": {"type": "limitTemperature", "active": "yes", "selectionMode": "all",
+                                            "min": low, "max": high, "phase": phase} for phase in ("air", "water")}
+    return render("dictionary", "constant", "fvOptions", options)
+
+
+_TEMPERATURE_LIMIT = re.compile(r"^limitTemperature=(\w+)TemperatureLimit, Type=(?:Lower|Upper), LimitedCells=(\d+)",
+                                re.MULTILINE)
+
+
+def temperature_limit_counts(text: str) -> dict[str, dict[str, int]]:
+    """Per phase: most cells limitTemperature clamped in one report line, and report lines that clamped any cell."""
+    counts: dict[str, dict[str, int]] = {}
+    for match in _TEMPERATURE_LIMIT.finditer(text):
+        cells = int(match.group(2))
+        entry = counts.setdefault(match.group(1), {"max_limited_cells": 0, "clamp_events": 0})
+        entry["max_limited_cells"] = max(entry["max_limited_cells"], cells)
+        entry["clamp_events"] += 1 if cells else 0
+    return counts
 
 
 def _fv_schemes() -> str:
@@ -476,6 +506,10 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
     obs["superficial_gas_velocity_m_s"] = v["inlet_alpha_gas"] * v["inlet_gas_velocity_m_s"]
     obs["superficial_gas_velocity_basis"] = ("derived from inputs (inlet_alpha_gas × inlet_gas_velocity_m_s "
                                              "on the inlet patch); not measured")
+    if v["temperature_limiter"] == "limitTemperature":
+        low, high = temperature_limits(v)
+        # Disclosed, not hidden: how often the isothermal temperature bound actually clamped energy.
+        obs["temperature_limit"] = {"min_k": low, "max_k": high, "phases": temperature_limit_counts(log_text)}
     obs["pressure_drop_kind"] = "p_rgh"
     obs["pressure_drop_label"] = "Time-averaged inlet-to-outlet p_rgh drop"
     if max_co is None:
@@ -648,7 +682,10 @@ def euler_coverage(admission: GenericFlowSettingsAdmission, mesh_run_id: str,
     modelled = ("transient Euler-Euler air-water flow with isothermal initial and boundary temperatures; "
                 f"drag={v['drag_model']}, virtual mass Cvm={v['virtual_mass_coeff']}, "
                 f"lift={v['lift_model']}, turbulent dispersion={v['turbulent_dispersion_model']}, "
-                f"turbulence={v['two_phase_turbulence']}; phase heat transfer is not validated")
+                f"turbulence={v['two_phase_turbulence']}; phase heat transfer is not validated; "
+                + (f"phase temperatures bounded by limitTemperature to [{temperature_limits(v)[0]:g}, "
+                   f"{temperature_limits(v)[1]:g}] K" if v["temperature_limiter"] == "limitTemperature"
+                   else "phase temperatures unbounded"))
     entries = [
         {"id": "solved_domain", "category": "solved_domain", "label": "solved domain", "state": "known",
          "status": "covered", "detail": f"checked Spec 478 mesh {mesh_run_id}; patches {dict(patches)}",
