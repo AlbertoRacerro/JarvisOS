@@ -50,6 +50,7 @@ _MERGE_SUBJECT_RE = re.compile(
 _ANY_PR_RE = re.compile(r"#([1-9][0-9]*)\b")
 _SQUASH_PR_RE = re.compile(r"\(#([1-9][0-9]*)\)$", re.ASCII)
 _CC_TYPE_RE = re.compile(r"^([A-Za-z]+)(?=[(:])", re.ASCII)
+_CC_SCOPE_RE = re.compile(r"^[A-Za-z]+\(([^)]*)\)!?:", re.ASCII)
 _SUBJECT_SPECS_RE = re.compile(
     rf"\bspecs?\s+({_SPEC_TOKEN}(?:(?:\s*,\s*|\s+and\s+|\s+){_SPEC_TOKEN})*)\b",
     re.ASCII | re.IGNORECASE,
@@ -352,8 +353,11 @@ def spec_resolver_for_ref(root: Path, ref: str = "HEAD") -> SpecFileResolver | N
 
 
 def _subject_spec_ids(subject: str) -> list[str]:
-    """Spec tokens written after the word ``spec``/``specs``, in order, deduplicated."""
+    """Spec tokens in the conventional-commit scope, then after the word ``spec``/``specs``, deduplicated."""
     tokens: list[str] = []
+    scope = _CC_SCOPE_RE.match(subject)
+    if scope is not None:
+        tokens.extend(_DEP_RE.findall(scope.group(1)))
     for match in _SUBJECT_SPECS_RE.finditer(subject):
         tokens.extend(_DEP_RE.findall(match.group(1)))
     return list(dict.fromkeys(tokens))

@@ -96,3 +96,18 @@ def test_recent_work_lists_merge_and_squash_prs_newest_first(
         (22, [("502", "MESH-REPORT-1")]),
         (21, [("501", "STRUCTURAL-SCREENING-1")]),
     ]
+
+
+@pytest.mark.parametrize(
+    ("subject", "specs"),
+    [
+        ("feat(502): mesh report engine (#22)", ["502"]),
+        ("docs(501): reconcile spec 499 merged (#640)", ["501", "499"]),
+        ("fix(relay): a running job never suspends a roadmap cycle (#644)", []),
+        ("chore: bump (#7)", []),
+    ],
+)
+def test_squash_subject_spec_ids_come_from_scope_then_spec_phrase(subject: str, specs: list[str]) -> None:
+    from app.modules.coding import control_room
+
+    assert control_room.parse_merge_subject(subject)["spec_ids"] == specs
