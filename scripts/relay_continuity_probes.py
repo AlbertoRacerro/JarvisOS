@@ -408,7 +408,7 @@ def job_record_status(job: dict[str, Any]) -> str:
     status = str(job.get("status") or "")
     if status in relay_jobs.TERMINAL:
         return status
-    if "wrapper" in job or "wrapper_pid" in job:
+    if job.get("schema") == relay_jobs.SCHEMA or "wrapper" in job or "wrapper_pid" in job:
         return relay_jobs.effective_status(job)
     return status or "unknown"
 
