@@ -608,7 +608,7 @@ def command_watch(args: argparse.Namespace) -> int:
                     slack = load_sibling("slack_talk", "slack_talk.py")
                     poll_slack_questions(
                         obs, bot, root, repo, observe, now,
-                        talk=lambda *, history, questions: slack.converse(
+                        talk=lambda *, history, questions, slack=slack, observe=observe, now=now: slack.converse(
                             repo, root, history=history, questions=questions,
                             state=observe.digest_text(observe.snapshot(root, repo, now), since=None, merges=[],
                                                       doing=observe.doing_lines(repo, now))))
