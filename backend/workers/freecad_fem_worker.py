@@ -242,6 +242,21 @@ def _mesh_quality(fem_mesh):
         return None
 
 
+def _solve_and_load(fea):
+    try:
+        status = fea.ccx_run()
+    except Exception as exc:
+        raise WorkerError("FREECAD_FEM_SOLVER_FAILED", "CalculiX execution failed") from exc
+    if status != 0:
+        raise WorkerError("FREECAD_FEM_SOLVER_FAILED", f"CalculiX returned {status}")
+    try:
+        fea.load_results()
+    except Exception as exc:
+        raise WorkerError("FREECAD_FEM_RESULT_LOAD_FAILED", "FreeCAD could not load solver results") from exc
+    if not fea.results_present:
+        raise WorkerError("FREECAD_FEM_RESULT_LOAD_FAILED", "FreeCAD loaded no solver results")
+
+
 def _run(job):
     freecad = _freecad()
     import ObjectsFem  # noqa: PLC0415
@@ -284,8 +299,10 @@ def _run(job):
     }
     mat.References = [(part, ["Solid1"])]
     analysis.addObject(mat)
+    fixed_set_names = []
     for constraint in settings.get("fixed") or []:
         obj = ObjectsFem.makeConstraintFixed(doc, "Fixed")
+        fixed_set_names.append(obj.Name.upper())
         obj.References = _refs(part, constraint["faces"])
         analysis.addObject(obj)
     for constraint in settings.get("forces") or []:
@@ -340,17 +357,13 @@ def _run(job):
         raise WorkerError("FREECAD_FEM_PREREQUISITES", f"FreeCAD prerequisites failed: {problem}")
     fea.purge_results()
     fea.write_inp_file()
-    fea.ccx_run()
-    try:
-        fea.load_results()
-    except Exception:
-        pass  # Jarvis parses the .frd/.dat itself; loading results into the document is for the engineer in FreeCAD
+    _solve_and_load(fea)
     frd = sorted(glob.glob(os.path.join(WORKDIR, "*.frd")))
     dat = sorted(glob.glob(os.path.join(WORKDIR, "*.dat")))
     if not frd:
         raise WorkerError("FREECAD_FEM_SOLVER_FAILED", "the solver wrote no .frd result file")
     doc.saveAs(os.path.abspath(ANALYSIS_NAME))
-    result = {"object": part.Name, "mesh": mesh_info, "volume_mm3": float(part.Shape.Volume),
+    result = {"object": part.Name, "mesh": mesh_info, "fixed_set_names": fixed_set_names, "volume_mm3": float(part.Shape.Volume),
               "frd": frd[0], "dat": dat[0] if dat else None, "analysis_file": ANALYSIS_NAME,
               "freecad_version": ".".join(str(p) for p in freecad.Version()[:4])}
     freecad.closeDocument(doc.Name)

@@ -156,7 +156,7 @@ def run_worker(operation: str, run_dir: Path, job: dict[str, Any], limits: RunLi
     if done.code == "LIMIT":
         raise FemExecutionError("FREECAD_FEM_LIMIT", "L'analisi ha superato un limite di risorse ed è stata interrotta.", 507, detail)
     result = _read_result(result_path)
-    if result is None:
+    if result is None or (result["ok"] and done.returncode != 0):
         raise FemExecutionError("FREECAD_FEM_WORKER_PROTOCOL_ERROR", "Il worker non ha prodotto un risultato valido.", 502,
                                 {**detail, "returncode": done.returncode})
     result["_log"] = log
