@@ -211,10 +211,8 @@ If a band is missed, the result is reported as a failure with the numbers; the b
 ## Risks
 
 - FreeCAD FEM property names and enumerations change between releases: pinned version plus drift check; upgrades go through `probe`.
-- The worker must run on both a Linux and a Windows FreeCAD runtime, as `_run_freecad` already does; on Windows the
-  Linux `ccx`/`gmsh` cannot be used, so the bundled ones are used and recorded. No FreeCAD is installed on the Linux side
-  today (`gmsh` and `ccx` are); a development session that cannot reach the Windows runtime needs a Linux FreeCAD to
-  record criterion 8. Installing it is a maintainer decision (copyleft external program, `req-2a089d24`); until then
+- The configured runtime today may be the user's Windows FreeCAD, which this slice refuses (scope item 1). No FreeCAD
+  is installed on the Linux side (`gmsh` and `ccx` are), so criterion 8 needs a Linux FreeCAD. Installing it is a maintainer decision (copyleft external program, `req-2a089d24`); until then
   everything except criterion 8 is built and tested against the fake worker, and the spec cannot reach `merged`.
 - FreeCAD's own solver-run helpers may write into the document or user preferences: the worker uses a copy, a per-run profile directory and sets preferences only for the binaries.
 - Face selection by index is fragile when a parameter change reorders faces: the setup records the face centroid and area it was made on and refuses to run on a mismatch (stale-setup check, as in Spec 491).
