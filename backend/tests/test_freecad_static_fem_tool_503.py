@@ -360,16 +360,21 @@ def test_two_concurrent_confirms_run_a_proposal_once(env, monkeypatch: pytest.Mo
         assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": _full_values()}).status_code == 200
         out, _ = _call(worker, session, "jarvis.freecad_fem_act", {"op": "run", "file_sha256": digest}, "a1")
         pid = out["proposal"]["proposal_id"]
-    a_has_read, b_started = threading.Event(), threading.Event()
+    a_has_read, b_has_read = threading.Event(), threading.Event()
     real_get = fem_service.get_proposal
     starts: list[str] = []
     codes: dict[str, str] = {}
 
     def slow_first_read(workspace_id: str):
         proposal = real_get(workspace_id)
-        if threading.current_thread().name == "A":
+        name = threading.current_thread().name
+        if name == "B":
+            b_has_read.set()
+        if name == "A":
             a_has_read.set()
-            b_started.wait(timeout=2)  # B tries to read while A holds the proposal it just read
+            # Hold A, which has read the proposal but not yet claimed it, until B has demonstrably read it too. With the claim under the
+            # setup lock B cannot read while A holds it, so this wait times out and A goes on; without the lock B reads and A is released.
+            b_has_read.wait(timeout=1)
         return proposal
 
     def fake_start(*args, **kwargs):
@@ -380,18 +385,18 @@ def test_two_concurrent_confirms_run_a_proposal_once(env, monkeypatch: pytest.Mo
     monkeypatch.setattr(fem_service, "start_run", fake_start)
 
     def confirm(name: str) -> None:
-        if name == "B":
-            a_has_read.wait(timeout=2)
-            b_started.set()
         try:
             fem_service.confirm_proposal("main", pid)
             codes[name] = "ok"
         except fem_service.FemExecutionError as exc:
             codes[name] = exc.code
 
-    threads = [threading.Thread(target=confirm, args=(n,), name=n) for n in ("A", "B")]
-    for t in threads:
-        t.start()
-    for t in threads:
+    a = threading.Thread(target=confirm, args=("A",), name="A", daemon=True)
+    b = threading.Thread(target=confirm, args=("B",), name="B", daemon=True)
+    a.start()
+    assert a_has_read.wait(timeout=5)
+    b.start()
+    for t in (a, b):
         t.join(timeout=10)
+    assert not a.is_alive() and not b.is_alive()
     assert starts == ["A"] and codes == {"A": "ok", "B": "FREECAD_FEM_PROPOSAL_NOT_FOUND"}
