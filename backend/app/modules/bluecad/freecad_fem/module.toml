@@ -1,21 +1,6 @@
-purpose = "Static structural FEM through a separately installed FreeCAD (Gmsh + CalculiX) driven by one fixed headless worker: typed settings contract with per-field source, run record, results and equilibrium check (spec 503). Backend only until the Design section and chat tools land."
+purpose = "Static structural FEM through a separately installed FreeCAD (Gmsh + CalculiX) driven by one fixed headless worker: typed settings contract with per-field source, run record, results and equilibrium check (spec 503). Wired to the Design section (FreecadStaticFemPanel) and the Hermes tools jarvis_freecad_fem_read and jarvis_freecad_fem_act."
 status = "in-development"
 owner = "maintainer"
-
-[backend_only]
-"GET /workspaces/{workspace_id}/bluecad/freecad-fem/status" = "UI section and chat tools follow in spec 503 PR 2"
-"GET /workspaces/{workspace_id}/bluecad/freecad-fem/settings-contract" = "UI section and chat tools follow in spec 503 PR 2"
-"GET /workspaces/{workspace_id}/bluecad/freecad-fem/setup" = "UI section and chat tools follow in spec 503 PR 2"
-"PUT /workspaces/{workspace_id}/bluecad/freecad-fem/setup" = "UI section and chat tools follow in spec 503 PR 2"
-"POST /workspaces/{workspace_id}/bluecad/freecad-fem/setup/inspect" = "UI section and chat tools follow in spec 503 PR 2"
-"POST /workspaces/{workspace_id}/bluecad/freecad-fem/runs" = "UI section and chat tools follow in spec 503 PR 2"
-"GET /workspaces/{workspace_id}/bluecad/freecad-fem/runs" = "UI section and chat tools follow in spec 503 PR 2"
-"GET /workspaces/{workspace_id}/bluecad/freecad-fem/runs/{run_id}" = "UI section and chat tools follow in spec 503 PR 2"
-"settings.py" = "reached through routes and service of this module; frontend and chat tool follow in PR 2"
-"results.py" = "reached through service of this module; frontend and chat tool follow in PR 2"
-"execution.py" = "UI section and chat tools follow in spec 503 PR 2"
-"routes.py" = "UI section and chat tools follow in spec 503 PR 2"
-"service.py" = "UI section and chat tools follow in spec 503 PR 2"
 
 [audit]
 public_case = "unvalidated"

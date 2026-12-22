@@ -21,6 +21,17 @@ class SetupPut(BaseModel):
     values: dict[str, Any]
 
 
+class UndoRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    file_sha256: str
+    undo_token: str
+
+
+class ProposalRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    proposal_id: str
+
+
 class PartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     file_sha256: str
@@ -99,3 +110,52 @@ def get_run_endpoint(workspace_id: str, run_id: str) -> dict[str, Any]:
         return service.get_run(workspace_id, run_id)
     except FemExecutionError as exc:
         raise _http(exc) from exc
+
+
+@router.get("/files")
+def files_endpoint(workspace_id: str) -> list[dict[str, Any]]:
+    _require_workspace(workspace_id)
+    return service.list_files(workspace_id)
+
+
+@router.get("/setup/inspection")
+def cached_inspect_endpoint(workspace_id: str, file_sha256: str = Query(min_length=64, max_length=64)) -> dict[str, Any] | None:
+    _require_workspace(workspace_id)
+    try:
+        return service.cached_inspect(workspace_id, file_sha256)
+    except FemExecutionError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/setup/undo")
+def undo_setup_endpoint(workspace_id: str, body: UndoRequest) -> dict[str, Any]:
+    _require_workspace(workspace_id)
+    try:
+        return service.undo_setup(workspace_id, body.file_sha256, body.undo_token)
+    except FemExecutionError as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/run-proposal")
+def get_proposal_endpoint(workspace_id: str) -> dict[str, Any] | None:
+    _require_workspace(workspace_id)
+    return service.get_proposal(workspace_id)
+
+
+@router.post("/run-proposal/confirm", status_code=201)
+def confirm_proposal_endpoint(workspace_id: str, body: ProposalRef) -> dict[str, Any]:
+    _require_workspace(workspace_id)
+    try:
+        return service.confirm_proposal(workspace_id, body.proposal_id)
+    except FemExecutionError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/run-proposal/dismiss")
+def dismiss_proposal_endpoint(workspace_id: str, body: ProposalRef) -> dict[str, bool]:
+    _require_workspace(workspace_id)
+    try:
+        service.dismiss_proposal(workspace_id, body.proposal_id)
+    except FemExecutionError as exc:
+        raise _http(exc) from exc
+    return {"dismissed": True}
