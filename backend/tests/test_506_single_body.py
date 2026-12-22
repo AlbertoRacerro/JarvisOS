@@ -50,8 +50,34 @@ def _dumped(mapping: dict[str, Any]) -> str:
 
 # --- Two-solid identity (Spec 506 criterion 2) -----------------------------------------------------------------
 
-def reduced_manifest_sha256(manifest: dict[str, Any]) -> str:
-    """Digest of the manifest without tessellation-derived fields, which vary across machines.
+SIGNIFICANT_DIGITS = 9
+
+
+def _rounded(value: Any) -> Any:
+    """Round every float to SIGNIFICANT_DIGITS significant digits (and fold -0.0 into 0.0), recursively.
+
+    Nine digits absorb the ~1e-15 relative noise different geometry-kernel builds produce, yet still catch a relative
+    change of 1e-8 or more in any area, volume, deflection, tolerance or transform entry.
+    """
+    if isinstance(value, float):
+        return float(f"{value:.{SIGNIFICANT_DIGITS - 1}e}") + 0.0
+    if isinstance(value, dict):
+        return {key: _rounded(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_rounded(item) for item in value]
+    return value
+
+
+def _flat(value: Any, path: str = "") -> dict[str, Any]:
+    if isinstance(value, dict):
+        return {leaf: item for key, part in value.items() for leaf, item in _flat(part, f"{path}.{key}").items()}
+    if isinstance(value, list):
+        return {leaf: item for index, part in enumerate(value) for leaf, item in _flat(part, f"{path}[{index}]").items()}
+    return {path: value}
+
+
+def reduced_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
+    """The manifest without tessellation-derived fields, which vary across machines, with floats rounded.
 
     Dropped: per-patch STL sha256 and triangle count, the triangulation_checks block (triangle and edge counts), and
     the kernel and triangulation-kernel library versions. Every other field, including patch names, sources, face
@@ -63,7 +89,7 @@ def reduced_manifest_sha256(manifest: dict[str, Any]) -> str:
         del entry["sha256"], entry["triangles"]
     del reduced["triangulation_checks"], reduced["manifest_sha256"]
     del reduced["checks"]["kernel"], reduced["checks"]["triangulation_kernel"]
-    return _sha(_dumped(reduced))
+    return _rounded(reduced)
 
 
 def two_solid_mapping() -> RegionMapping:
@@ -114,7 +140,6 @@ def two_solid_identity(tmp_path: Path) -> dict[str, Any]:
         "mapping_json": _sha(_dumped(dumped)),
         "mesh_dictionaries": {name: _sha(text) for name, text in dictionaries.items()},
         "location": list(location.point),
-        "manifest_reduced_sha256": reduced_manifest_sha256(manifest),
         "manifest_patches": sorted(manifest["patches"]),
         "manifest_checks": sorted(manifest["checks"]),
         "flows": flows,
@@ -189,12 +214,85 @@ GOLDEN: dict[str, Any] = {'candidate_digest': 'sha256:7a9befe59e34dd1dc4ec1aed0e
                      'tolerance_m',
                      'triangulation_kernel'],
  'manifest_patches': ['enclosure_wall', 'inlet', 'outlet', 'solid_wall'],
- 'manifest_reduced_sha256': '05b44d533dce5bd31c9f7bcab30c1fd872eed2877e2dd9b8e47bd65256005922',
  'mapping_json': '097b95e01dd7c6c157a937afc646ce079b691ec553c81b317153a52cbb9e41ff',
  'mesh_dictionaries': {'blockMeshDict': 'f1d9cab78b8bf61ddb726d823c04ece036d94da7a8235a4d5a7ec4e5d60beee1',
                        'meshQualityDict': '7cd104c288d1782a16c9bd5fec80fad505301b5566679bff993436f8cef18ec7',
                        'snappyHexMeshDict': '847ce68b911dabbc615924e3945c15e0997728965cdb18295cafe98ea7653599',
                        'surfaceFeatureExtractDict': 'eb15da2f4bf6c4e844f3b0eebd60eef2f42b7d9f3d3a23de34afe7d194389c57'}}
+# Reduced export manifest (see reduced_manifest), floats rounded to 9 significant digits, one entry per field path.
+GOLDEN_MANIFEST_REDUCED: dict[str, Any] = {'.candidate_digest': 'sha256:7a9befe59e34dd1dc4ec1aed0e1c1d51e3acadfc4df8862cbe90ff04954f7d40',
+ '.checks.angular_deflection_rad': 0.1,
+ '.checks.clearance_m': 0.25,
+ '.checks.enclosure_solid_triangle_intersection': 'unverified',
+ '.checks.enclosure_valid': True,
+ '.checks.fluid_volume_m3': 0.7696902,
+ '.checks.linear_deflection_m': 0.001,
+ '.checks.single_connected_fluid': True,
+ '.checks.solid_valid': True,
+ '.checks.tolerance_m': 1.73205081e-06,
+ '.patches.enclosure_wall.file': 'wall.stl',
+ '.patches.enclosure_wall.kernel_face_area_m2': 3.14159265,
+ '.patches.enclosure_wall.name': 'wall',
+ '.patches.enclosure_wall.source_faces[0]': 'enclosure:face:3861f62da7070a067de8',
+ '.patches.enclosure_wall.source_part_id': 'enclosure',
+ '.patches.inlet.file': 'inlet.stl',
+ '.patches.inlet.kernel_face_area_m2': 0.785398163,
+ '.patches.inlet.name': 'inlet',
+ '.patches.inlet.source_faces[0]': 'enclosure:face:16b7186f6b87a8c83c51',
+ '.patches.inlet.source_part_id': 'enclosure',
+ '.patches.outlet.file': 'outlet.stl',
+ '.patches.outlet.kernel_face_area_m2': 0.785398163,
+ '.patches.outlet.name': 'outlet',
+ '.patches.outlet.source_faces[0]': 'enclosure:face:fe0a05b42f13b35a2a62',
+ '.patches.outlet.source_part_id': 'enclosure',
+ '.patches.solid_wall.file': 'body_wall.stl',
+ '.patches.solid_wall.kernel_face_area_m2': 0.376991118,
+ '.patches.solid_wall.name': 'body_wall',
+ '.patches.solid_wall.source_faces[0]': 'body:face:46dcd5d3c693bd070151',
+ '.patches.solid_wall.source_faces[1]': 'body:face:a339d397d5791cc520f0',
+ '.patches.solid_wall.source_faces[2]': 'body:face:a3dc2cbd8777b4803321',
+ '.patches.solid_wall.source_part_id': 'body',
+ '.source.body.metres_per_unit': 0.001,
+ '.source.body.source_sha256': '6e6e7beccf7de5cd3de0f1b8f67b750fc6adb28b7e4021772da070dfed86e985',
+ '.source.body.transform[0][0]': 1.0,
+ '.source.body.transform[0][1]': 0.0,
+ '.source.body.transform[0][2]': 0.0,
+ '.source.body.transform[0][3]': 250.0,
+ '.source.body.transform[1][0]': 0.0,
+ '.source.body.transform[1][1]': 1.0,
+ '.source.body.transform[1][2]': 0.0,
+ '.source.body.transform[1][3]': 0.0,
+ '.source.body.transform[2][0]': 0.0,
+ '.source.body.transform[2][1]': 0.0,
+ '.source.body.transform[2][2]': 1.0,
+ '.source.body.transform[2][3]': 0.0,
+ '.source.body.transform[3][0]': 0.0,
+ '.source.body.transform[3][1]': 0.0,
+ '.source.body.transform[3][2]': 0.0,
+ '.source.body.transform[3][3]': 1.0,
+ '.source.body.units': 'mm',
+ '.source.body.units_provenance': 'bluecad_geometry_spec_v0_1',
+ '.source.enclosure.metres_per_unit': 0.001,
+ '.source.enclosure.source_sha256': 'ed71ed206dcf13e6068909fa777ccd340100e29bbe5ecf649c08f137870250e0',
+ '.source.enclosure.transform[0][0]': 1.0,
+ '.source.enclosure.transform[0][1]': 0.0,
+ '.source.enclosure.transform[0][2]': 0.0,
+ '.source.enclosure.transform[0][3]': 0.0,
+ '.source.enclosure.transform[1][0]': 0.0,
+ '.source.enclosure.transform[1][1]': 1.0,
+ '.source.enclosure.transform[1][2]': 0.0,
+ '.source.enclosure.transform[1][3]': 0.0,
+ '.source.enclosure.transform[2][0]': 0.0,
+ '.source.enclosure.transform[2][1]': 0.0,
+ '.source.enclosure.transform[2][2]': 1.0,
+ '.source.enclosure.transform[2][3]': 0.0,
+ '.source.enclosure.transform[3][0]': 0.0,
+ '.source.enclosure.transform[3][1]': 0.0,
+ '.source.enclosure.transform[3][2]': 0.0,
+ '.source.enclosure.transform[3][3]': 1.0,
+ '.source.enclosure.units': 'mm',
+ '.source.enclosure.units_provenance': 'bluecad_geometry_spec_v0_1',
+ '.version': 'bluecad_cfd_surface_manifest_v1'}
 GOLDEN_STORED_MAPPING: dict[str, Any] = {'candidate_digest': 'sha256:7a9befe59e34dd1dc4ec1aed0e1c1d51e3acadfc4df8862cbe90ff04954f7d40',
  'enclosure_id': 'enclosure',
  'enclosure_wall': {'faces': ['enclosure:face:3861f62da7070a067de8'], 'name': 'wall'},
@@ -219,3 +317,12 @@ def test_two_solid_setup_digest_and_stored_mapping_equal_the_golden_values() -> 
     assert digest == GOLDEN_SETUP_DIGEST
     # An existing stored two-solid record loads and validates unchanged.
     assert RegionMapping.model_validate(GOLDEN_STORED_MAPPING).model_dump(mode="json") == GOLDEN_STORED_MAPPING
+
+
+def test_two_solid_reduced_manifest_equals_the_golden_fields_recorded_before_spec_506(tmp_path: Path) -> None:
+    mapping = two_solid_mapping()
+    manifest = export_native_candidate_region(mapping, TWO_SOLID_SPEC, tmp_path / "surfaces")
+    actual = _flat(reduced_manifest(manifest))
+    assert sorted(actual) == sorted(GOLDEN_MANIFEST_REDUCED), "manifest field set changed"
+    for field, expected in GOLDEN_MANIFEST_REDUCED.items():
+        assert actual[field] == expected, f"manifest field {field}: {actual[field]!r} != golden {expected!r}"
