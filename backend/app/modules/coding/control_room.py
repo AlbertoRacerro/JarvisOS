@@ -50,7 +50,7 @@ _MERGE_SUBJECT_RE = re.compile(
 _ANY_PR_RE = re.compile(r"#([1-9][0-9]*)\b")
 _SQUASH_PR_RE = re.compile(r"\(#([1-9][0-9]*)\)$", re.ASCII)
 _CC_TYPE_RE = re.compile(r"^([A-Za-z]+)(?=[(:])", re.ASCII)
-_CC_SCOPE_RE = re.compile(r"^[A-Za-z]+\(([^)]*)\)!?:", re.ASCII)
+_CC_SCOPE_RE = re.compile(rf"^[A-Za-z]+\(({_SPEC_TOKEN}(?:\s*,\s*{_SPEC_TOKEN})*)\)!?:", re.ASCII)
 _SUBJECT_SPECS_RE = re.compile(
     rf"\bspecs?\s+({_SPEC_TOKEN}(?:(?:\s*,\s*|\s+and\s+|\s+){_SPEC_TOKEN})*)\b",
     re.ASCII | re.IGNORECASE,

@@ -105,6 +105,9 @@ def test_recent_work_lists_merge_and_squash_prs_newest_first(
         ("docs(501): reconcile spec 499 merged (#640)", ["501", "499"]),
         ("fix(relay): a running job never suspends a roadmap cycle (#644)", []),
         ("chore: bump (#7)", []),
+        ("fix(502,503): shared fix (#8)", ["502", "503"]),
+        ("fix(pr-640): follow-up (#9)", []),
+        ("fix(v1.2.300): pin (#10)", []),
     ],
 )
 def test_squash_subject_spec_ids_come_from_scope_then_spec_phrase(subject: str, specs: list[str]) -> None:
