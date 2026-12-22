@@ -244,11 +244,25 @@ def is_wrapper(job: dict[str, Any], proc_root: Path = Path("/proc")) -> bool:
     return pid is not None and _alive(pid, proc_root)
 
 
+def _from_earlier_boot(job: dict[str, Any], proc_root: Path) -> bool:
+    """No process survives a restart of the machine: another boot id proves the job is gone, in any namespace."""
+    recorded = job.get("boot_id")
+    if not isinstance(recorded, str) or not recorded.strip():
+        return False
+    try:
+        current = (proc_root / "sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return False
+    return bool(current) and current != recorded.strip()
+
+
 def effective_status(job: dict[str, Any], proc_root: Path = Path("/proc")) -> str:
     """Persistent outcomes prevail; absence never implies solver success/failure."""
     status = str(job.get("status"))
     if status not in ACTIVE + UNRESOLVED:
         return status
+    if _from_earlier_boot(job, proc_root):
+        return "lost"
     if is_wrapper(job, proc_root):
         return "running"
     child = observed_pid(job, proc_root, child=True)
