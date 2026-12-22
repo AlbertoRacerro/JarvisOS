@@ -182,7 +182,8 @@ def face_is_stale(ref: Mapping[str, Any], actual: Mapping[str, Any]) -> bool:
     centroid, now_centroid = ref.get("centroid_mm"), actual.get("centroid_mm")
     if not (_is_number(area) and _is_number(now_area) and centroid and now_centroid):
         return True
-    if abs(area - now_area) > 1e-3 * max(abs(now_area), 1e-9):
+    area_mm2, now_mm2 = float(area or 0.0), float(now_area or 0.0)
+    if abs(area_mm2 - now_mm2) > 1e-3 * max(abs(now_mm2), 1e-9):
         return True
     return any(abs(a - b) > 1e-3 + 1e-4 * abs(b) for a, b in zip(centroid, now_centroid, strict=True))
 
