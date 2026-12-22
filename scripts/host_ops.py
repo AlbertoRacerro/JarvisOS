@@ -4522,6 +4522,7 @@ def _preflight_release(release_dir: Path, paths: Paths) -> None:
         "relay_continuity_turns.py",
         "relay_continuity_state.py",
         "relay_continuity_notify.py",
+        "slack_talk.py",
         "relay_continuity_adapters.py",
         "relay_continuity_probes.py",
         "relay_continuity_supervisor.py",

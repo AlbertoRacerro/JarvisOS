@@ -633,8 +633,7 @@ SUPERVISOR_LINE_MAX = 300
 
 def merges_since(repo: Path, since: str | None, run: Callable[..., tuple[int, str]] = devctx.run) -> list[Merge]:
     """PRs merged to origin/master since `since`, from the local remote-tracking ref (the watcher fetches it). Only
-    first-parent merge commits are read: this repository merges with merge commits, and a squash-merged PR would be
-    missing here."""
+    first-parent commits are read: merge commits and squash commits (`type(NNN): title (#PR)`)."""
     if not since:
         return []
     code, out = run(["git", "log", "--first-parent", f"--since={since}", "--format=%H%x1f%s%x1f%b%x1e",
@@ -645,6 +644,10 @@ def merges_since(repo: Path, since: str | None, run: Callable[..., tuple[int, st
         subject, _, body = rest.partition("\x1f")
         if m := re.match(r"Merge pull request #(\d+) from [^/\s]+/(\S+)", subject):
             found.append(Merge(m.group(1), m.group(2), clean(body.strip().split("\n", 1)[0], 120) or "", sha))
+        elif m := re.match(r"([a-z]+)(?:\((\d{3}[a-z]?)\))?.*\(#(\d+)\)$", subject):
+            kind = "spec" if m.group(1) == "docs" else "impl"
+            branch = f"{kind}/{m.group(2)}-squash" if m.group(2) else f"{kind}/squash"
+            found.append(Merge(m.group(3), branch, clean(subject, 160) or "", sha))
     return list(reversed(found))
 
 
@@ -751,11 +754,25 @@ def done_lines(repo: Path, since: str | None, run: Callable[..., tuple[int, str]
 # Watch-loop integration: one observation step
 
 
+def readable_update(rewrite: Callable[[str], str | None], text: str, repo: Path | None, since: str | None) -> str | None:
+    """The fixed digest rewritten in the maintainer's words. None keeps the fixed text: no answer, or one that carries a
+    machine reference or a secret. The line on what needs him always stays the fixed one."""
+    titles = [m.title for m in merges_since(repo, since)] if repo else []
+    body = rewrite(text + "\n\nTitles of the changes delivered (English, internal):\n" + "\n".join(titles))
+    lines = [value for raw in (body or "").splitlines() if (value := clean(raw, 400))]
+    if not lines or any(machine_marker(line) or _ISSUE_REF_RE.search(line) for line in lines):
+        return None
+    head = text.split("\n", 1)[0]
+    needs = next((line for line in text.splitlines() if line.startswith("*Serve il tuo intervento:*")), "")
+    return "\n".join([head, *lines, needs])[:MAX_MESSAGE]
+
+
 def observe_step(obs: dict[str, Any], snap: dict[str, Any], now: datetime, *, send: Callable[[str, str], bool],
                  digest_every: timedelta, merges: Callable[[str | None], list[str]],
                  failures: int = 0, question_send: Callable[[str, str], str | None] | None = None,
                  doing: Callable[[], list[str]] | None = None,
-                 control_dir: Path | None = None, repo: Path | None = None) -> None:
+                 control_dir: Path | None = None, repo: Path | None = None,
+                 rewrite: Callable[[str], str | None] | None = None) -> None:
     """Send alerts for incidents that appeared since the last step, and the digest when due. `obs` is the
     watcher's durable record (`active` incidents, `last_digest`, `failures_reported`); an incident is announced
     once until it clears, also across watcher restarts. `send(kind, text)` must never raise."""
@@ -801,6 +818,8 @@ def observe_step(obs: dict[str, Any], snap: dict[str, Any], now: datetime, *, se
         if snap["state"] in DIGEST_ACTIVE_STATES or done or delivered or new_asks or failed or register_lines:
             text = digest_text(snap, since=since, merges=done, delivery_failures=failed,
                                doing=doing() if doing is not None else None, register_lines=register_lines)
+            if rewrite is not None and (update := readable_update(rewrite, text, repo, since)):
+                text = update
             if send(f"digest|{rc.iso(now)}", text):
                 obs["last_digest"] = rc.iso(now)
                 obs["failures_reported"] = failures

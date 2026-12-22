@@ -1188,6 +1188,8 @@ def validate_question(text: str) -> None:
                     "Format: short prompt followed by 2 to 4 separate lines like '1. Option — conseguenza: ...'"
                 )
 
+    if not options:
+        return  # an open question: the maintainer answers in their own words (directive of 2026-12-22)
     if len(options) < 2:
         raise ValueError(
             f"question requires 2 to 4 separate sequential numbered option lines (found {len(options)}); "

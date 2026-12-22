@@ -37,6 +37,7 @@ from relay_continuity_common import (  # noqa: E402
     WEBHOOK_FILE,
     devctx,
     iso,
+    load_sibling,
     parse_ts,
 )
 
@@ -224,10 +225,64 @@ def mention_urgent(kind: str, text: str, bot: dict[str, str] | None) -> str:
     return text
 
 
+def _converse(obs: dict[str, Any], config: dict[str, str], root: Path, repo: Path, observe: Any, now: datetime,
+              message: dict[str, Any], root_ts: str | None, sent: dict[str, str], *, api: Callable[..., Any],
+              post: Callable[..., str | None], talk: Callable[..., dict[str, Any] | None]) -> bool:
+    """One maintainer message: reply, close the questions it answers, hand the rest to the coordinator. When the model
+    call fails the message is still recorded word for word. False only when recording must be retried."""
+    words, ts = str(message.get("text") or "").strip(), message["ts"]
+    if not words:
+        return True
+    thread = root_ts or ts
+
+    def say(text: str) -> None:
+        if post(config, text, thread_ts=thread, api=api) is None:
+            pending = obs.setdefault("slack_pending_confirmations", [])
+            pending.append({"thread_ts": thread, "attempts": 1, "first_failed_at": iso(now), "text": text})
+            del pending[:-100]
+
+    if devctx.find_secret(words):
+        say("Nel messaggio c'è qualcosa che sembra una password o una chiave: non l'ho registrato. Cancellalo e riscrivilo senza.")
+        return True
+    obs.setdefault("slack_threads", {})[thread] = iso(now)
+    questions = observe.parse_open_questions(devctx.read_ledger(devctx.default_env(repo)))
+    asked = next((qid for qid, posted in sent.items() if posted == root_ts and any(q["id"] == qid for q in questions)), None)
+    history = [("Maintainer", words)]
+    if root_ts:
+        page = api("conversations.replies", config, {"channel": config["channel_id"], "ts": root_ts, "limit": 100})
+        earlier = [m for m in (page or {}).get("messages") or [] if isinstance(m, dict) and str(m.get("ts") or "") < ts]
+        history = [("Maintainer" if m.get("user") == config["maintainer_user_id"] else "JarvisOS",
+                    str(m.get("text") or "")[:4000]) for m in earlier[-20:]] + history
+    outcome = talk(history=history, questions=questions)
+    if outcome is None:
+        outcome = {"reply": ("Ricevuto, l'ho registrato come tua risposta." if asked else
+                             "Ricevuto. L'ho passato al coordinatore parola per parola."),
+                   "answers": [asked] if asked else [], "hand_over": not asked, "understood": ""}
+    try:
+        if outcome["hand_over"]:
+            said = "\n\n".join(text for speaker, text in history if speaker == "Maintainer")
+            devctx.record_directive(devctx.default_env(repo), load_talk().handover(said, outcome["understood"]),
+                                    source="Slack", supersedes=None, author="maintainer (slack)")
+    except (OSError, ValueError):
+        return False
+    for qid in outcome["answers"]:
+        result = observe.record_answer(root, repo, qid, words[:1500], source="Slack", author="maintainer (slack)")
+        if result["state"] != "ok" and result.get("reason") != "question_not_open":
+            return False
+    say(outcome["reply"])
+    return True
+
+
+def load_talk() -> Any:
+    return load_sibling("slack_talk", "slack_talk.py")
+
+
 def poll_slack_questions(obs: dict[str, Any], config: dict[str, str], root: Path, repo: Path, observe: Any,
                          now: datetime, *, api: Callable[..., dict[str, Any] | None] = slack_api,
-                         post: Callable[..., str | None] = slack_post) -> None:
-    """Poll sent question threads and channel messages, with durable per-stream cursors."""
+                         post: Callable[..., str | None] = slack_post,
+                         talk: Callable[..., dict[str, Any] | None] | None = None) -> None:
+    """Poll sent question threads and channel messages, with durable per-stream cursors. With `talk`, every
+    maintainer message gets a real reply and what matters reaches the coordinator (`_converse`)."""
     last = parse_ts(obs.get("last_slack_poll"))
     if last is not None and now - last < timedelta(seconds=30):
         return
@@ -244,7 +299,7 @@ def poll_slack_questions(obs: dict[str, Any], config: dict[str, str], root: Path
         first_failed = parse_ts(item["first_failed_at"])
         if (item["attempts"] >= 5 or first_failed is None or now - first_failed >= timedelta(hours=24)):
             continue
-        if post(config, confirmation, thread_ts=item["thread_ts"], api=api) is None:
+        if post(config, item.get("text") or confirmation, thread_ts=item["thread_ts"], api=api) is None:
             item["attempts"] += 1
             if item["attempts"] < 5:
                 remaining.append(item)
@@ -259,6 +314,8 @@ def poll_slack_questions(obs: dict[str, Any], config: dict[str, str], root: Path
                 or message.get("subtype")):
             return True
         answer = message.get("text")
+        if talk is not None:
+            return _converse(obs, config, root, repo, observe, now, message, root_ts, sent, api=api, post=post, talk=talk)
         if not isinstance(answer, str) or not 1 <= len(answer) <= 1000 or devctx.find_secret(answer):
             return True
         answer = answer.strip()
@@ -289,6 +346,12 @@ def poll_slack_questions(obs: dict[str, Any], config: dict[str, str], root: Path
 
     streams = [("history", None, min(sent.values(), default=start_ts))] + [
         (f"thread:{ts}", ts, ts) for qid, ts in sent.items() if qid in open_ids]  # answered threads: no more calls
+    if talk is not None:  # a conversation stays open for three days after its last message
+        threads = obs.setdefault("slack_threads", {})
+        for ts in [ts for ts, seen in threads.items() if (at := parse_ts(seen)) is None or now - at > timedelta(days=3)]:
+            del threads[ts]
+        known = {ts for _, ts, _ in streams}
+        streams += [(f"thread:{ts}", ts, ts) for ts in list(threads) if ts not in known]
     for key, thread_ts, initial in streams:
         cursor = cursors.get(key, initial)
         params = {"channel": config["channel_id"], "oldest": cursor, "limit": 100}

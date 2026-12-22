@@ -202,9 +202,9 @@ Only for these cases (outside a requested status report):
 6. the coordinator has a real product doubt that the code and evidence cannot settle;
 7. a better way would change the goal itself.
 
-**Question format.** Every question to the maintainer is pre-structured so it can be answered with one click or one
-word: one short question, 2 to 4 options with the recommended one first and marked `(consigliata)`, one line per option
-on its consequence, and `altro` always allowed. Write it in Italian, plain language, without internal acronyms. Record
+**Question format.** To understand the maintainer, ask one open question without options; they answer in free words. For a
+choice: one short question, 2 to 4 options, the recommended one first and marked `(consigliata)`, one line per option
+on its consequence, `altro` always allowed. Write it in Italian, plain language, without internal acronyms. Record
 it with `devctx.py note question` and continue with any authorized work that does not depend on the answer.
 
 A technical obstacle opens engineering work, not a block.

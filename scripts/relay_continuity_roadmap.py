@@ -132,6 +132,8 @@ ROADMAP_TASK = (
     "need that. "
     "Read the whole of what a worker hands in and judge architecture, logic and usefulness; send back what only serves the "
     "case at hand. From medium risk up, a mid-tier model does the line-level pass. "
+    "When you do not understand what the maintainer means, ask an open question (`devctx.py note question`, no options "
+    "needed): they answer in their own words on Slack. "
     "Keep `plan.json` in the control root as your working memory: the goal, at most 12 steps as outcomes the maintainer "
     "would recognise, and in each note (up to 400 characters) why it stands there and what it depends on. Rewrite it when your view changes; the "
     "next session knows only what you wrote. "
