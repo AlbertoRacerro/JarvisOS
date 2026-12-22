@@ -63,6 +63,47 @@ def test_a_killed_wrapper_is_settled_and_its_command_stopped(runner) -> None:
     assert until(lambda: not jobs._alive(live["child"]["pid"], Path("/proc")))
 
 
+def test_trouble_with_one_job_never_ends_the_service_or_another_job(runner, monkeypatch) -> None:
+    root, work = runner
+    healthy = launch(root, work, "import time; time.sleep(60)")
+    gone = work / "gone"
+    gone.mkdir()
+    real_load, real_settle, failures = jobs.load, jobs._settle_dead_wrapper, []
+    monkeypatch.setattr(jobs, "_git_state", lambda cwd: gone.rmdir() or {"head": None, "dirty": None})
+    bad = jobs.start(["true"], label="calc", authority="test", cwd=gone, wall_hours=0.1, cores=1, gpus=0,
+                     job_type="compute", root=root)
+    assert until(lambda: real_load(bad["id"], root)["status"] == "failed")
+    monkeypatch.setattr(jobs, "_git_state", lambda cwd: {"head": None, "dirty": None})
+
+    def full_disk_once(job_id, where):
+        if not failures:
+            failures.append(job_id)
+            raise OSError(28, "No space left on device")
+        real_settle(job_id, where)
+    monkeypatch.setattr(jobs, "_settle_dead_wrapper", full_disk_once)
+    killed = launch(root, work, "import time; time.sleep(61)")
+    assert until(lambda: real_load(killed["id"], root).get("child"))
+    os.kill(real_load(killed["id"], root)["pid"], signal.SIGKILL)
+    assert until(lambda: real_load(killed["id"], root)["status"] == "interrupted") and failures == [killed["id"]]
+    assert jobs.runner_alive(root) and jobs.effective_status(real_load(healthy["id"], root)) == "running"
+    jobs.cancel(healthy["id"], root)
+    assert until(lambda: real_load(healthy["id"], root)["status"] == "cancelled")
+
+
+def test_a_second_service_is_refused(runner) -> None:
+    assert jobs.serve(runner[0], stop=lambda: True) == 3
+
+
+def test_a_new_service_settles_what_the_previous_one_left(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(jobs, "ledger", lambda *a, **k: None)
+    root, job_id = tmp_path / "control", "j-20261222T080000Z-abcdef"
+    old = {"schema": jobs.SCHEMA, "id": job_id, "status": "running", "runner": True, "label": "calc", "cwd": str(tmp_path),
+           "pid": 4_000_000, "pid_start": 1, "pid_namespace": "pid:[77]", "log": str(tmp_path / "x.log")}
+    jobs.write_json_atomic(jobs.job_path(job_id, root), old)
+    assert jobs.serve(root, stop=lambda: True) == 0
+    assert jobs.load(job_id, root)["status"] == "interrupted"
+
+
 def test_without_a_service_the_job_is_launched_as_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root, work = tmp_path / "control", tmp_path / "work"
     work.mkdir()

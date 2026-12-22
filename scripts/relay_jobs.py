@@ -264,8 +264,10 @@ def _from_earlier_boot(job: dict[str, Any], proc_root: Path) -> bool:
 
 def _write_beat(path: Path) -> None:
     """The kernel's monotonic clock is shared by every sandbox and stands still while the PC sleeps, unlike a date."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
-        path.write_text(f"{time.monotonic():020.3f}\n")
+        tmp.write_text(f"{time.monotonic():020.3f}\n")
+        os.replace(tmp, path)  # a reader never sees a half-written beat
     except OSError:
         pass
 
@@ -295,7 +297,7 @@ def effective_status(job: dict[str, Any], proc_root: Path = Path("/proc")) -> st
         return "orphaned"
     if status == "starting":
         try:
-            young = now_utc() - datetime.strptime(str(job.get("created_at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC) < timedelta(seconds=30)
+            young = now_utc() - datetime.strptime(str(job.get("handed_at") or job.get("created_at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC) < timedelta(seconds=30)
         except ValueError:
             young = False
         if young:
@@ -510,7 +512,7 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
                 raise ValueError("compute resources exhausted")
         # The runner lives in its own service, so a calculation outlives a restart of the supervisor.
         by_runner = spawn is None and worker is None and runner_alive(root)
-        job["runner"] = by_runner
+        job.update(runner=by_runner, handed_at=iso(now_utc()))  # the git checks above may have taken long
         write_json_atomic(job_path(job_id, root), job)
     command = [sys.executable, "-I", str(Path(__file__).resolve()), "_run", job_id]
     env = dict(os.environ)
@@ -644,6 +646,21 @@ def _settle_dead_wrapper(job_id: str, root: Path | None) -> None:
            {"spec": job.get("spec"), "cwd": job["cwd"], "evidence": job["log"]})
 
 
+def _contained(action: Callable[[], None], what: str) -> bool:
+    """Leaving `serve` ends every calculation in its sandbox, so trouble with one job never does."""
+    try:
+        action()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"job service: {what}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        return False
+
+
+def _refuse_launch(job: dict[str, Any], root: Path | None) -> None:
+    job.update(status="failed", ended_at=iso(now_utc()), reason="cannot start: the job service cannot use its folder")
+    write_json_atomic(job_path(job["id"], root), job)
+
+
 def serve(root: Path | None = None, *, poll: float = 1.0, stop: Callable[[], bool] = lambda: False) -> int:
     """Launch the registered compute jobs from a service of its own, in the same sandbox as the supervisor.
 
@@ -653,6 +670,30 @@ def serve(root: Path | None = None, *, poll: float = 1.0, stop: Callable[[], boo
     if root is not None:
         env["RELAY_CONTINUITY_DIR"] = str(root)
     launched: dict[str, subprocess.Popen[bytes]] = {}
+    refused: set[str] = set()
+
+    def launch(job: dict[str, Any]) -> None:
+        launched[job["id"]] = subprocess.Popen(
+            [sys.executable, "-I", str(Path(__file__).resolve()), "_run", job["id"]], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env, cwd=job["cwd"])
+
+    def claim() -> None:
+        recent = now_utc() - timedelta(seconds=RUNNER_CLAIM_S)
+        for path in sorted(jobs_dir(root).glob("j-*.json"))[-20:]:  # names start with the date
+            job = load(path.stem, root)
+            if (job is None or job["id"] in launched or job["id"] in refused or job.get("status") != "starting"
+                    or job.get("runner") is not True or (parse_iso(job.get("handed_at")) or recent) <= recent):
+                continue
+            if not _contained(lambda job=job: launch(job), f"cannot launch {job['id']}"):
+                refused.add(job["id"])
+                _contained(lambda job=job: _refuse_launch(job, root), f"cannot record {job['id']}")
+
+    def settle_previous() -> None:
+        # Only one service runs at a time: a job of an earlier one whose wrapper is not here ended with it.
+        for job in all_jobs(root):
+            if job.get("runner") is True and job.get("status") == "running" and not is_wrapper(job):
+                _contained(lambda job=job: _settle_dead_wrapper(job["id"], root), f"cannot settle {job['id']}")
+
     with open(jobs_dir(root) / ".runner.lock", "a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -660,20 +701,13 @@ def serve(root: Path | None = None, *, poll: float = 1.0, stop: Callable[[], boo
             print("refused: another job runner is active", file=sys.stderr)
             return 3
         (jobs_dir(root) / ".runner.boot").write_text(Path("/proc/sys/kernel/random/boot_id").read_text())
+        _contained(settle_previous, "cannot settle earlier jobs")
         while not stop():
             _write_beat(jobs_dir(root) / ".runner.alive")
-            recent = now_utc() - timedelta(seconds=RUNNER_CLAIM_S)
-            for path in sorted(jobs_dir(root).glob("j-*.json"))[-20:]:  # names start with the date
-                job = load(path.stem, root)
-                if (job is None or job["id"] in launched or job.get("status") != "starting" or job.get("runner") is not True
-                        or (parse_iso(job.get("created_at")) or recent) <= recent):
-                    continue
-                launched[job["id"]] = subprocess.Popen(
-                    [sys.executable, "-I", str(Path(__file__).resolve()), "_run", job["id"]], stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env, cwd=job["cwd"])
+            _contained(claim, "cannot read the register")
             for job_id, wrapper in list(launched.items()):
-                if wrapper.poll() is not None:
-                    _settle_dead_wrapper(job_id, root)
+                if wrapper.poll() is not None and _contained(lambda job_id=job_id: _settle_dead_wrapper(job_id, root),
+                                                             f"cannot settle {job_id}, will retry"):
                     del launched[job_id]
             time.sleep(poll)
     return 0
