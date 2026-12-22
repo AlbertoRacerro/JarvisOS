@@ -41,7 +41,7 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/modeling` | live | Model specs, dossiers, assumptions, parameters (with lifecycle), requirements and decisions: the project's modeling records. | 16 / 19 | — (+38 through imports) | 10 / 0 / 0 | yes (45) | yes (4) | n/a | meets | 2700 |
 | `backend/app/modules/photobioreactor` | live | Generic photobioreactor engineering models: culture kinetics, light, axial oxygen, airlift and centrifugal-pump shear, and the evaluator over them. | 0 / 0 | — (+38 through imports) | 5 / 0 / 1 | yes (10) | no (0) | validated | meets | 1500 |
 | `backend/app/modules/process_kernel` | live | Semantic unit registry (Pint) and the error type shared by the calculation stack. | 0 / 0 | — (+38 through imports) | 4 / 0 / 0 | yes (2) | no (0) | n/a | meets | 300 |
-| `backend/app/modules/process_stack` | live | Process engineering on selected upstream owners (CoolProp, fluids/ht, SUNDIALS, DWSIM): process drafts and editor, steady-state and dynamic engines, deterministic mass/species/elemental/energy balance closure checks, residual analysis of run channels against measured values, ranking of the measurement that best separates competing runs, limiting-factor map over dynamic PBR runs, dimensionless groups and scale similarity of tubular units, culture and PBR units, results views. | 42 / 44 | — (+38 through imports) | 53 / 0 / 1 | yes (94) | yes (18) | partial | partial | 26200 |
+| `backend/app/modules/process_stack` | live | Process engineering on selected upstream owners (CoolProp, fluids/ht, SUNDIALS, DWSIM): process drafts and editor, steady-state and dynamic engines, deterministic mass/species/elemental/energy balance closure checks, residual analysis of run channels against measured values, ranking of the measurement that best separates competing runs, limiting-factor map over dynamic PBR runs, dimensionless groups and scale similarity of tubular units, culture and PBR units, results views. | 42 / 47 | — (+38 through imports) | 54 / 0 / 1 | yes (95) | yes (18) | partial | partial | 26700 |
 | `backend/app/modules/project_knowledge` | live | Project basis: working revisions, drafts, validation, approvals and reconciliation of requirements, parameters and decisions. Live; to be rethought. | 29 / 34 | — (+38 through imports) | 11 / 0 / 0 | yes (11) | yes (3) | n/a | partial | 8900 |
 | `backend/app/modules/project_search` | live | Read-only search over project records. | 1 / 1 | — | 4 / 0 / 0 | yes (3) | no (0) | n/a | meets | 400 |
 | `backend/app/modules/relay_gateway` | live | Governed runs of sandboxed coding agents (Relay) and AI threads, under the same egress rules as other AI calls. | 6 / 9 | — (+7 through imports) | 3 / 0 / 0 | yes (6) | no (0) | n/a | meets | 1800 |
@@ -50,7 +50,7 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/studio` | live | Studio: engineer-authored models (source, units, equations, geometry, procedures), derived documentation and example workspaces. | 24 / 24 | — (+38 through imports) | 13 / 0 / 0 | yes (13) | yes (1) | n/a | meets | 3500 |
 | `backend/app/modules/studio_runtime` | live | Isolated execution of explicitly submitted engineering Python (bubblewrap sandbox). | 1 / 2 | — (+38 through imports) | 4 / 0 / 0 | yes (15) | no (0) | n/a | meets | 600 |
 | `backend/app/modules/workspace_actions` | live | Typed, governed assistant actions over Process and BLUECAD owners, with apply and undo. | 4 / 4 | `bluecad_act`, `bluecad_draft`, `bluecad_read`, `environment_fetch`, `process_act`, `process_read`, `studio_act`, `studio_read`, `versions_act`, `versions_read` (+11 through imports) | 6 / 0 / 0 | yes (29) | yes (4) | n/a | meets | 5300 |
-| `backend/app/modules/workspaces` | live | Workspaces (create, archive, restore, rename), design versions (diff, Pareto ranking, scale similarity, evidence distance) and design components; seeds the default workspace. | 62 / 63 | — (+38 through imports) | 15 / 0 / 0 | yes (117) | yes (56) | n/a | meets | 6300 |
+| `backend/app/modules/workspaces` | live | Workspaces (create, archive, restore, rename), design versions (diff, Pareto ranking, scale similarity, evidence distance) and design components; seeds the default workspace. | 62 / 63 | — (+38 through imports) | 15 / 0 / 0 | yes (118) | yes (56) | n/a | meets | 6300 |
 
 ### Not wired: backend-only and orphan items
 
@@ -100,6 +100,9 @@ Each item is declared in its module's `[backend_only]` table; the reason is the 
 | `GET /workspaces/{workspace_id}/flowsheet/nodes/{node_ref}/impact` | none | pending maintainer decision (480) | — |
 | `GET /workspaces/{workspace_id}/flowsheet/nodes/{node_ref}/levers` | none | pending maintainer decision (480) | — |
 | `GET /workspaces/{workspace_id}/literature/sources/{source_id}/content` | none | reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal | — |
+| `POST /workspaces/{workspace_id}/process/drafts/{draft_id}/cfd-bindings` | none | spec 505 frontend is the second task | — |
+| `GET /workspaces/{workspace_id}/process/drafts/{draft_id}/cfd-bindings/eligible-runs` | none | spec 505 frontend is the second task | — |
+| `DELETE /workspaces/{workspace_id}/process/drafts/{draft_id}/cfd-bindings/{unit_id}/{param_key}` | none | spec 505 frontend is the second task | — |
 | `GET /workspaces/{workspace_id}/process/drafts/{draft_id}/dynamic/runs/{job_id}/balance-closure` | none | pending maintainer decision (480) | — |
 | `GET /workspaces/{workspace_id}/process/drafts/{draft_id}/runs/{run_id}/balance-closure` | none | pending maintainer decision (480) | — |
 | `backend/app/modules/agents/hermes/checker_qualification.py` | orphan | offline CLI and grading qualification harness for Hermes deterministic answer checkers (Spec 499) | — |
@@ -148,7 +151,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 - `backend/app/modules/memory`: 2 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
 - `backend/app/modules/modeling`: 3 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
 - `backend/app/modules/photobioreactor`: 0 non-UI route(s), 0 backend-only file(s), 1 orphan file(s)
-- `backend/app/modules/process_stack`: 2 non-UI route(s), 0 backend-only file(s), 1 orphan file(s)
+- `backend/app/modules/process_stack`: 5 non-UI route(s), 0 backend-only file(s), 1 orphan file(s)
 - `backend/app/modules/project_knowledge`: 5 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
 - `backend/app/modules/relay_gateway`: 3 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
 - `backend/app/modules/studio_runtime`: 1 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
@@ -190,7 +193,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 - `backend/app/modules/studio` (`tested=yes (13)`, `e2e=yes (1)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/studio_runtime` (`tested=yes (15)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/workspace_actions` (`tested=yes (29)`, `e2e=yes (4)`, `public_case=n/a`, `alpha_target=meets`)
-- `backend/app/modules/workspaces` (`tested=yes (117)`, `e2e=yes (56)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/workspaces` (`tested=yes (118)`, `e2e=yes (56)`, `public_case=n/a`, `alpha_target=meets`)
 
 ## Other areas
 
@@ -199,7 +202,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `backend/app/api` | live | System routes: health check, system info and storage initialization. | `/health`, `/system/info`, `/system/initialize` | 400 |
 | `backend/app/core` | live | Configuration, data-root paths, the SQLite database with additive schema (one `*_schema.py` per owner), the project-pack loader, the optional private vault overlay, bootstrap, errors and static serving of the built frontend. | `database.py`, `schema.py`, `packs.py`, `paths.py`, `config.py`, `theme_loader.py`, `appearance_profiles.py` | 6000 |
 | `backend/app/schemas` | backlog-candidate | One shared dataclass (ServiceStatus) with no consumer in the app; delete it or give it a purpose. | `common.py` | <100 |
-| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 209600 |
+| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 210300 |
 | `configs` | live | Declarative configuration: AI provider catalog, cloud escalation and egress policy, architecture-enforcement rules, BLUECAD tool registry, relay gateway. | `ai_providers.yaml`, `ai_egress_policy.json`, `architecture_enforcement.json` | <100 |
 | `e2e` | in-development | End-to-end browser walks (Playwright) over the built frontend; the required check for UI-changing PRs. Seed suite, to be developed (shared runner, CI, generated app path map). | `README.md`, `design_discovery_walk.mjs`, `case_walk.mjs` | 21100 |
 | `eval` | in-development | Local-model re-evaluation: classification and intake quality, latency, llama.cpp qualification and the second-brain retrieval benchmark. Everything here is marked to improve. | `local/README.md`, `local/llamacpp_qualification.py` | 1000 |
