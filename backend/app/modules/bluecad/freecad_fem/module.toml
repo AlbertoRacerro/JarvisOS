@@ -1,0 +1,24 @@
+purpose = "Static structural FEM through a separately installed FreeCAD (Gmsh + CalculiX) driven by one fixed headless worker: typed settings contract with per-field source, run record, results and equilibrium check (spec 503). Backend only until the Design section and chat tools land."
+status = "in-development"
+owner = "maintainer"
+
+[backend_only]
+"GET /workspaces/{workspace_id}/bluecad/freecad-fem/status" = "UI section and chat tools follow in spec 503 PR 2"
+"GET /workspaces/{workspace_id}/bluecad/freecad-fem/settings-contract" = "UI section and chat tools follow in spec 503 PR 2"
+"GET /workspaces/{workspace_id}/bluecad/freecad-fem/setup" = "UI section and chat tools follow in spec 503 PR 2"
+"PUT /workspaces/{workspace_id}/bluecad/freecad-fem/setup" = "UI section and chat tools follow in spec 503 PR 2"
+"POST /workspaces/{workspace_id}/bluecad/freecad-fem/setup/inspect" = "UI section and chat tools follow in spec 503 PR 2"
+"POST /workspaces/{workspace_id}/bluecad/freecad-fem/runs" = "UI section and chat tools follow in spec 503 PR 2"
+"GET /workspaces/{workspace_id}/bluecad/freecad-fem/runs" = "UI section and chat tools follow in spec 503 PR 2"
+"GET /workspaces/{workspace_id}/bluecad/freecad-fem/runs/{run_id}" = "UI section and chat tools follow in spec 503 PR 2"
+"worker/freecad_fem_worker.py" = "started as a subprocess under FreeCAD's Python by execution.py, not imported"
+"settings.py" = "reached through routes and service of this module; frontend and chat tool follow in PR 2"
+"results.py" = "reached through service of this module; frontend and chat tool follow in PR 2"
+"execution.py" = "UI section and chat tools follow in spec 503 PR 2"
+"routes.py" = "UI section and chat tools follow in spec 503 PR 2"
+"service.py" = "UI section and chat tools follow in spec 503 PR 2"
+
+[audit]
+public_case = "unvalidated"
+alpha_target = "missing"
+note = "Spec 503 Case A and Case B real runs on an installed Linux FreeCAD are not done; everything is tested against a fake worker only."
