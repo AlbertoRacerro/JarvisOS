@@ -11,7 +11,7 @@ otherwise. Candidates are ordered by another family than `--review-of` first (ne
 surplus (effort follows the task), then the gemini family, then the quota that would expire unused soonest (binding
 window's free fraction per hour to its reset), then most free quota, then table order. One `agy /quota` reading feeds
 the gemini, argon (plus its own weekly bucket) and agy3p (third-party Sonnet/Opus) pools. Nothing qualifying exits 3
-with reason `no_worker`: the coordinator then does the work itself or waits.
+with reason `no_worker`: the coordinator then does the work itself, and never waits for a provider.
 
 Quota is read without a model turn: Codex through `codex app-server` `account/rateLimits/read`, Gemini through
 `agy -p /quota`, Copilot through `gh api copilot_internal/user`, Claude through `agent-relay --json limits --refresh`. This tool only reads quota and prints a decision; it launches nothing, writes nothing and holds no
@@ -2098,7 +2098,7 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
     if models is None:
         models = all_models(outcomes)
     by_key = {m.key: m for m in models}
-    eligible: list[tuple[tuple[int, int, int, int, float, float, int], dict[str, Any]]] = []
+    eligible: list[tuple[tuple[int, int, int, int, int, float, float, int], dict[str, Any]]] = []
     skipped: list[dict[str, Any]] = []
 
     failed_families: set[str] = set()
@@ -2201,13 +2201,14 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
             entry["same"] = same
             first = 0 if model.pool in FIRST_POOLS else 1
             paced = 0 if behind_pace(pool, now) else 1
-            eligible.append(((same, eff_cap - required, paced, first, -expiry_score(pool, now), -pool.free,
+            eligible.append(((int(pool.source != "live"), same, eff_cap - required, paced, first,
+                              -expiry_score(pool, now), -pool.free,
                               index), entry))
 
     ordered = sorted(eligible, key=lambda item: item[0])
     today_sorted = [entry for _, entry in ordered]
     if ordered:
-        unpaced = min(eligible, key=lambda item: item[0][:2] + item[0][3:])[1]
+        unpaced = min(eligible, key=lambda item: item[0][:3] + item[0][4:])[1]
         if unpaced is not ordered[0][1]:
             ordered[0][1]["pacing"] = "behind_pace"
     result_list = list(today_sorted)
@@ -2264,9 +2265,58 @@ def bare_command(model: Model, exact: str | None = None) -> str:
 
 def launch_command(model: Model, exact: str | None = None) -> str:
     # --input digests the task file, so a new task for the same worker and worktree is not refused as a duplicate.
+    resolved = f' --resolved-model {shlex.quote(exact)}' if exact and model.kind in ("agy", "codex", "claude") else ''
     return ('python3 scripts/relay_jobs.py start --label "$LABEL" --authority "$AUTHORITY" --spec "$SPEC" '
-            '--wall-hours "${WALL_HOURS:-1}" --cwd "$WORKTREE" --input "$TASK_FILE" -- bash -c '
+            f'--wall-hours "${{WALL_HOURS:-1}}" --cwd "$WORKTREE" --input "$TASK_FILE" '
+            f'--worker {shlex.quote(model.key)}{resolved} -- bash -c '
             + shlex.quote(bare_command(model, exact) if exact else bare_command(model)))
+
+
+def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[str],
+                            pools: dict[str, Pool], active_in_pool: int = 0,
+                            model: Model | None = None) -> bool:
+    """Admit against live quota, reserving one pool reserve per active and new worker.
+
+    This is an admission budget, not an estimate of actual task cost or an OS quota.
+    """
+    if not is_worker_command(worker, resolved_model, argv, model):
+        return False
+    model = model or next((item for item in all_models() if item.key == worker), None)
+    if model is None:
+        return False
+    if model.kind in ("agy", "codex", "claude"):
+        if resolved_model is not None:
+            try:
+                if resolved_model != resolve_worker_catalog(model):
+                    return False
+            except Exception:  # noqa: BLE001 - unavailable catalog cannot authenticate an override
+                return False
+    elif resolved_model is not None:
+        return False
+    pool = pools.get(model.pool)
+    if not isinstance(pool, Pool) or pool.name != model.pool or pool.source != "live" or pool.reason is not None:
+        return False
+    if not isinstance(pool.windows, dict) or not pool.windows or not isinstance(pool.free, (int, float)) or isinstance(pool.free, bool):
+        return False
+    if any(not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value)
+           or not 0 <= value <= 1 for value in pool.windows.values()):
+        return False
+    if not math.isfinite(pool.free) or not 0 <= pool.free <= 1 or pool.free != min(pool.windows.values()):
+        return False
+    if type(active_in_pool) is not int or active_in_pool < 0:
+        return False
+    budget = RESERVES.get(model.pool, RESERVE)
+    now = datetime.now(UTC)
+    return all((remaining := free - (active_in_pool + 1) * budget) > budget
+               or math.isclose(remaining, budget, rel_tol=0, abs_tol=1e-12)
+               or (remaining > 0 and _reset_ok(pool, label, now, SPEND_DOWN))
+               for label, free in pool.windows.items())
+
+
+def is_worker_command(worker: str, resolved_model: str | None, argv: list[str],
+                      model: Model | None = None) -> bool:
+    model = model or next((item for item in all_models() if item.key == worker), None)
+    return model is not None and model.key == worker and argv == ["bash", "-c", bare_command(model, resolved_model)]
 
 
 def resolve_worker_catalog(model: Model) -> str:
@@ -2299,12 +2349,12 @@ def decide(difficulty: str, risk: str, pools: dict[str, Pool], review_of: str | 
         for candidate in eligible:
             try:
                 model_obj = by_key[candidate["worker"]]
-                exact = resolver(model_obj)
+                exact = resolver(model_obj) if model_obj.kind in ("agy", "codex", "claude") else None
                 cmd = launch_command(model_obj, exact)
             except account_models.Refused as exc:
                 skipped.append({**candidate, "skipped": exc.reason})
                 continue
-            verified.append({**candidate, "model": exact, "_command": cmd})
+            verified.append({**candidate, "model": exact or model_obj.model, "_command": cmd})
         eligible = verified
     if not eligible:
         reason = "wait_for_escalation_pool" if any(s.get("skipped") == "escalated_from_family" for s in skipped) else "no_worker"
@@ -2313,8 +2363,10 @@ def decide(difficulty: str, risk: str, pools: dict[str, Pool], review_of: str | 
     low = chosen["pool"] == "claude" and chosen["free"] < CLAUDE_LOW_FREE
     command = chosen.get("_command") or launch_command(by_key[chosen["worker"]])
     alternatives = [{k: v for k, v in item.items() if k != "_command"} for item in eligible[1:]]
-    return {**decision, "status": "ok", "worker": chosen["worker"], "model": chosen["model"], "pool": chosen["pool"],
-            "source": chosen["source"], "command": command,
+    diagnostic = chosen["source"] != "live"
+    return {**decision, "status": "snapshot_only" if diagnostic else "ok", "worker": chosen["worker"],
+            "model": chosen["model"], "pool": chosen["pool"],
+            "source": chosen["source"], "command": None if diagnostic else command,
             "claude_pool_low": low, **({"note": CLAUDE_LOW_NOTE} if low else {}),
             "measured_cost": chosen.get("measured_cost"), "record_count": chosen.get("record_count", 0),
             **({"pacing": chosen["pacing"]} if chosen.get("pacing") else {}),
@@ -2384,12 +2436,16 @@ def _format_cost(cost: float | None, count: int) -> str:
 
 
 def render(decision: dict[str, Any]) -> str:
+    if decision["status"] == "snapshot_only":
+        return (f"snapshot selection: {decision['worker']} ({decision['model']}, pool {decision['pool']}); "
+                "diagnostic only. Live quota admission is required before launch.")
     if decision["status"] != "ok":
         skipped = ", ".join(f"{s['worker']}({s['skipped']})" for s in decision["skipped"]) or "none adequate"
         prefix = f"no_worker ({decision['reason']})" if decision.get("reason") and decision["reason"] != "no_worker" else "no_worker"
         return (f"{prefix}: nothing adequate for tier {decision['required_tier']} "
                 f"(difficulty {decision['difficulty']}, risk {decision['risk']}); skipped: {skipped}\n"
-                "The coordinator does the work itself or waits.")
+                "Do it yourself now, or with a sub-agent of your own family; for a review, one with a fresh context. "
+                "Do not wait for a provider.")
     show_measured = decision.get("kind") is not None or decision.get("measured_cost") is not None or bool(decision.get("record_count"))
     worker_desc = f"{decision['model']}, pool {decision['pool']}"
     if decision["source"] == "snapshot":

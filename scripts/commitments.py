@@ -25,6 +25,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 SCHEMA = "commitments.v1"
+V2_ROOT = "991641988a9080ad78fd6c2d0d255c3e03a965dc"
 KINDS = ("task", "rule")
 SURFACES = ("non-ui", "ui")
 STATUSES = ("open", "unverified", "done", "superseded")
@@ -2869,6 +2870,219 @@ def _contradiction_event(
     return ev
 
 
+def _pre_v2_imported_task(control: Path, repo: Path, req: dict[str, Any]) -> bool:
+    """Require unambiguous migrated provenance older than the v2 root."""
+    if not req.get("migration_batch") or not req.get("mapping_digest"):
+        return False
+    ancestor = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", V2_ROOT, "origin/master"],
+        cwd=repo, capture_output=True, check=False,
+    )
+    root = subprocess.run(
+        ["git", "show", "-s", "--format=%cI", V2_ROOT],
+        cwd=repo, capture_output=True, text=True, check=False,
+    )
+    if ancestor.returncode != 0 or root.returncode != 0:
+        return False
+    try:
+        cutoff = _parse_iso_utc(root.stdout.strip())
+        _, directives, _ = _read_ledger_directives(control)
+        origins = req.get("origins") or []
+        return bool(origins) and all(
+            origin in directives and _parse_iso_utc(str(directives[origin].get("ts") or "")) < cutoff
+            for origin in origins
+        )
+    except (ValueError, TypeError, OSError):
+        return False
+
+
+def _historical_wiring(repo: Path, paths: list[str], head: str, route: str, ai_tool: str) -> bool:
+    """Find a FastAPI handler and Hermes tool mapping linked to dispatch at the head."""
+    found_route = found_tool = False
+    for path in paths:
+        code = _read_repo_text(repo, path, ref=head)
+        if code is None or Path(path).suffix != ".py":
+            return False
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            return False
+        prefixes = {
+            target.id: keyword.value.value
+            for assignment in ast.walk(tree) if isinstance(assignment, ast.Assign)
+            for target in assignment.targets if isinstance(target, ast.Name)
+            and isinstance(assignment.value, ast.Call)
+            and isinstance(assignment.value.func, ast.Name)
+            and assignment.value.func.id == "APIRouter"
+            for keyword in assignment.value.keywords if keyword.arg == "prefix"
+            and isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str)
+        }
+        for definition in ast.walk(tree):
+            if not isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in definition.decorator_list:
+                if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                    continue
+                if (node.func.attr in {"get", "post", "put", "patch", "delete", "api_route"}
+                    and isinstance(node.func.value, ast.Name)
+                    and node.args and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)
+                    and (prefixes.get(node.func.value.id, "") + node.args[0].value) == route
+                    and any(isinstance(call, ast.Call) for statement in definition.body for call in ast.walk(statement))):
+                    found_route = True
+        capabilities = [value.value for node in ast.walk(tree)
+                        if isinstance(node, ast.Assign)
+                        and any(isinstance(target, ast.Name) and target.id == "_TOOL_CAPABILITIES"
+                                for target in node.targets)
+                        and isinstance(node.value, ast.Dict)
+                        for key, value in zip(node.value.keys, node.value.values)
+                        if isinstance(key, ast.Constant) and key.value == ai_tool
+                        and isinstance(value, ast.Constant) and isinstance(value.value, str)]
+        for definition in tree.body:
+            if not isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)) or definition.name != "dispatch_tool":
+                continue
+            for branch in ast.walk(definition):
+                if not isinstance(branch, ast.If) or not isinstance(branch.test, ast.Compare):
+                    continue
+                test = branch.test
+                if not (isinstance(test.left, ast.Attribute) and test.left.attr == "capability_id"
+                        and isinstance(test.left.value, ast.Name) and test.left.value.id == "call"
+                        and len(test.ops) == len(test.comparators) == 1 and isinstance(test.ops[0], ast.Eq)
+                        and isinstance(test.comparators[0], ast.Constant)
+                        and test.comparators[0].value in capabilities):
+                    continue
+                imported = {alias.name for statement in branch.body
+                            if isinstance(statement, ast.ImportFrom) for alias in statement.names}
+                found_tool |= any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                                  and call.func.id in imported and call.func.id.startswith("dispatch_")
+                                  for statement in branch.body for call in ast.walk(statement))
+    return found_route and found_tool
+
+
+def _load_relay_jobs() -> Any:
+    if "relay_jobs" in sys.modules:
+        return sys.modules["relay_jobs"]
+    path = Path(__file__).resolve().parent / "relay_jobs.py"
+    spec = importlib.util.spec_from_file_location("relay_jobs", path)
+    if spec is None or spec.loader is None:
+        raise ValueError("registered job reader is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["relay_jobs"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _verify_registered_pytest(job: dict[str, Any], log: str, tests: list[str]) -> None:
+    argv = job.get("argv")
+    executable = Path(str(argv[0])).name if isinstance(argv, list) and argv else ""
+    if (not isinstance(argv, list) or not argv
+            or not re.fullmatch(r"python(?:3(?:\.\d+)?)?|pytest", executable)):
+        raise ValueError("registered job has no exact pytest command")
+    expected = (["-m", "pytest", "-vv"] if executable != "pytest" else ["-vv"])
+    if argv[1:] != expected + tests:
+        raise ValueError("registered job command differs from selected tests")
+    if re.search(r"\b(?:SKIPPED|XFAIL|XPASS|FAILED|ERROR|deselected)\b", log, re.IGNORECASE):
+        raise ValueError("pytest log contains skipped, failed or unrelated outcomes")
+    outcomes = re.findall(
+        r"(?m)^(\S+::\S+)[ \t]+(PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)"
+        r"(?:[ \t]+\[[ \t]*\d+%\])?[ \t]*$", log,
+    )
+    if outcomes != [(selected, "PASSED") for selected in tests]:
+        raise ValueError("pytest log lacks exactly the selected passing test outcomes")
+    if not re.search(
+        rf"(?m)^=+[ \t]+{len(tests)} passed(?:, \d+ warnings?)? in [^\n]+[ \t]+=+$", log,
+    ):
+        raise ValueError("pytest summary does not match selected tests")
+
+
+def _runtime_test_calls(repo: Path, ref: str, selected: str, marker: str, call_name: str) -> bool:
+    path, symbol = _split_file_and_symbol(selected)
+    source = _read_repo_text(repo, path, ref=ref)
+    if not source or not symbol or "::" in symbol:
+        return False
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name != symbol:
+            continue
+        return any(
+            isinstance(call, ast.Call)
+            and ((isinstance(call.func, ast.Name) and call.func.id == call_name)
+                 or (isinstance(call.func, ast.Attribute) and call.func.attr == call_name))
+            and any(isinstance(arg, ast.Constant) and arg.value == marker for arg in call.args)
+            for call in ast.walk(node)
+        )
+    return False
+
+
+def _validate_pre_v2_history_proof(
+    repo: Path, req: dict[str, Any], rec: dict[str, Any], head: str,
+) -> dict[str, Any]:
+    guard = str(rec.get("guard") or "").strip()
+    _verify_guard_ref(repo, guard, ref=head)
+    review = rec.get("coverage_review")
+    if (not isinstance(review, dict) or review.get("req_id") != req["id"]
+            or not _is_nonempty_str(review.get("rationale"))
+            or not _is_nonempty_str(review.get("reviewer"))):
+        raise ValueError("pre-v2 proof requires reviewed coverage rationale for this requirement")
+    # Read a completed runner record. A supplied JSON report is never execution evidence.
+    relay_jobs = _load_relay_jobs()
+    job_id = rec.get("job_id")
+    if not isinstance(job_id, str) or not relay_jobs.ID_RE.fullmatch(job_id):
+        raise ValueError("pre-v2 proof requires a registered job id")
+    job = relay_jobs.load(job_id)
+    if (job is None or job.get("status") != "succeeded" or job.get("exit_code") != 0
+            or isinstance(job.get("exit_code"), bool)
+            or job.get("cwd") != str(repo.resolve())
+            or job.get("git") != {"head": head, "dirty": False}
+            or not _has_exact_ref(str(job.get("authority") or ""), req["id"])):
+        raise ValueError("registered job did not succeed on a clean exact master head for this requirement")
+    log_path = relay_jobs.jobs_dir() / f"{job_id}.log"
+    if job.get("log") != str(log_path):
+        raise ValueError("registered job log path is invalid")
+    try:
+        log = log_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError("registered job log is unavailable") from exc
+    if not re.search(r"\[relay-jobs\] succeeded \(exit 0\)\s*$", log):
+        raise ValueError("registered runner completion is absent from log")
+    proof: dict[str, Any] = {
+        "guard": guard, "exact_head": head, "restart_commit": V2_ROOT,
+        "note": "consegnato prima della v2", "job_id": job_id,
+        "coverage_review": review,
+    }
+    test_ref = rec.get("test") or rec.get("test_ref")
+    if isinstance(test_ref, str) and test_ref.strip() and not any(rec.get(k) for k in ("implementation", "route", "ai_tool")):
+        _verify_named_test_ref(repo, test_ref, ref=head)
+        _verify_registered_pytest(job, log, [test_ref.strip()])
+        proof.update({"test": test_ref.strip(), "basis": "passing_test"})
+    else:
+        implementation = rec.get("implementation")
+        route = rec.get("route")
+        ai_tool = rec.get("ai_tool")
+        if not all(isinstance(v, str) and v.strip() for v in (route, ai_tool)):
+            raise ValueError("reachability proof requires implementation, route and ai_tool")
+        paths = [implementation] if isinstance(implementation, str) else implementation
+        if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p.strip() for p in paths):
+            raise ValueError("reachability proof requires implementation file paths")
+        if not _historical_wiring(repo, paths, head, route, ai_tool):
+            raise ValueError("implementation does not establish route and AI tool wiring")
+        route_test, tool_test = rec.get("route_test"), rec.get("ai_tool_test")
+        if not isinstance(route_test, str) or not isinstance(tool_test, str) or route_test == tool_test:
+            raise ValueError("reachability requires distinct runtime route and AI tool tests")
+        for selected, marker, call in ((route_test, route, "get"), (tool_test, ai_tool, "dispatch_tool")):
+            _verify_named_test_ref(repo, selected, ref=head)
+            if not _runtime_test_calls(repo, head, selected, marker, call):
+                raise ValueError("runtime test is not tied to the selected implementation")
+        _verify_registered_pytest(job, log, [route_test, tool_test])
+        proof.update({"implementation": implementation, "route": route, "ai_tool": ai_tool,
+                      "route_test": route_test, "ai_tool_test": tool_test,
+                      "basis": "reachable_implementation"})
+    return proof
+
+
 def verify_history(
     control: Path,
     repo: Path | None = None,
@@ -2886,6 +3100,7 @@ def verify_history(
     )
     if ref_proc.returncode != 0:
         raise ValueError(f"origin/master ref is required in repository {repo_root}")
+    exact_head = ref_proc.stdout.strip()
 
     if events_path(control).is_file():
         state, warnings = load_state(control)
@@ -2954,18 +3169,23 @@ def verify_history(
                 raw_pr = prec.get("pr")
                 if raw_pr is not None and (isinstance(raw_pr, bool) or not isinstance(raw_pr, int)):
                     raise ValueError("pr must be a positive integer")
-                proof_obj = _validate_done_proof(
-                    repo_root,
-                    req,
-                    pr=raw_pr,
-                    test_ref=prec.get("test") if "test" in prec else prec.get("test_ref"),
-                    guard=str(prec.get("guard") or ""),
-                    ui_evidence=prec.get("ui_evidence"),
-                    ai_evidence=prec.get("ai_evidence"),
-                    ui=bool(prec.get("ui")),
-                    gh=gh,
-                    ref="origin/master",
-                )
+                if raw_pr is None and _pre_v2_imported_task(control, repo_root, req):
+                    proof_obj = _validate_pre_v2_history_proof(
+                        repo_root, req, prec, exact_head,
+                    )
+                else:
+                    proof_obj = _validate_done_proof(
+                        repo_root,
+                        req,
+                        pr=raw_pr,
+                        test_ref=prec.get("test") if "test" in prec else prec.get("test_ref"),
+                        guard=str(prec.get("guard") or ""),
+                        ui_evidence=prec.get("ui_evidence"),
+                        ai_evidence=prec.get("ai_evidence"),
+                        ui=bool(prec.get("ui")),
+                        gh=gh,
+                        ref="origin/master",
+                    )
                 pending_done.append({"schema": SCHEMA, "op": "done", "id": req_id, "proof": proof_obj, "ts": ts})
                 verified_ids.add(req_id)
                 continue
@@ -3054,6 +3274,12 @@ def verify_history(
                     ts=ts,
                 ))
 
+    current_head = subprocess.run(
+        ["git", "rev-parse", "--verify", "origin/master"],
+        cwd=repo_root, capture_output=True, text=True, check=False,
+    )
+    if current_head.returncode != 0 or current_head.stdout.strip() != exact_head:
+        raise ValueError("origin/master changed during historical verification")
     events_written = 0
     if apply and events_path(control).is_file() and (pending_done or pending_contradictions):
         def _op(live_state: dict[str, Any]) -> list[dict[str, Any]]:

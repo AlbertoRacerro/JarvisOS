@@ -110,6 +110,49 @@ def parse_wait_directives(text: str) -> tuple[list[str], list[tuple[int, str]]]:
     return list(dict.fromkeys(jobs)), list(dict.fromkeys(ci_waits))
 
 
+def parse_nothing_else(text: str) -> str | None:
+    """The reason of a final `NOTHING-ELSE: <reason>` line: the coordinator's own judgement that no useful work can
+    proceed until something it waits for changes (directive L20261221223750-11e3). None when it said no such thing."""
+    for raw_line in reversed(text.splitlines()):
+        line = raw_line.strip().lstrip("-*`> ").rstrip("*` ")
+        if line.startswith("NOTHING-ELSE:"):
+            return line.removeprefix("NOTHING-ELSE:").strip("*` ")[:300] or None
+    return None
+
+
+def human_input_after(entries: list[dict[str, Any]], since: str | None) -> bool:
+    """Whether the ledger holds a maintainer directive or answer recorded after `since`."""
+    if not since:
+        return False
+    answerable_ids: set[str] = set()
+    for entry in entries:
+        kind = entry.get("kind")
+        if str(entry.get("ts") or "") > since:
+            if (kind == "directive" and
+                    (str(entry.get("author") or "").startswith("maintainer") or
+                     isinstance(entry.get("directive"), dict))):
+                return True
+            if kind == "decision":
+                text = str(entry.get("text") or "")
+                if (str(entry.get("author") or "").startswith("maintainer (") and
+                        text.startswith("Maintainer answer to question ")):
+                    return True
+                if _human_answer_author(entry.get("author")) and any(ref in answerable_ids for ref in re.findall(
+                        r"(?<![A-Za-z0-9])L\d{14}-[0-9a-f]{4}(?![A-Za-z0-9])", text)):
+                    return True
+        if kind in ("blocker", "question"):
+            answerable_ids.add(str(entry.get("id") or ""))
+    return False
+
+
+def _human_answer_author(author: object) -> bool:
+    name = str(author or "")
+    if name.startswith("relay-"):
+        return False
+    session = re.fullmatch(r"(\S+) pid \d+", name)
+    return session is None or session.group(1) not in devctx.AGENT_NAMES
+
+
 def _extract_usage_tokens(event: dict[str, Any]) -> int | None:
     """Extract valid context size (input + cache) from assistant event usage dict.
 

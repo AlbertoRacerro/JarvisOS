@@ -10,6 +10,10 @@ has to watch it. A later turn reads the result with `list`/`show`/`log`.
 Jobs live inside the owner's process namespace. Missing wrappers are never solver outcomes;
 readers distinguish verified loss, surviving children and uncertain namespace visibility.
 Stdlib only.
+
+For CPU-only work, use `start --job-type compute --cores N --gpus 0 -- COMMAND`.
+Core and GPU values reserve admission capacity; they do not enforce OS CPU or GPU limits.
+An unqualified legacy compute start reserves the full host conservatively.
 """
 
 from __future__ import annotations
@@ -52,11 +56,14 @@ ACTIVE = ("starting", "running")
 UNRESOLVED = ("orphaned", "unknown")
 TERMINAL = ("succeeded", "failed", "cancelled", "timeout", "interrupted", "lost")
 MAX_RUNNING = 4
+MAX_CORES = 24
+MAX_GPUS = 1
 MAX_WALL_HOURS = 24.0
 STOP_GRACE = 30.0  # seconds a job gets to exit on SIGTERM before SIGKILL
 POLL = 2.0
 LOST_GRACE = timedelta(minutes=15)
 LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.:/+-]{0,79}")
+POOL_RE = re.compile(r"[a-z][a-z0-9_-]*")
 
 
 def control_root() -> Path:
@@ -117,6 +124,29 @@ def all_jobs(root: Path | None = None) -> list[dict[str, Any]]:
         if (job := load(path.stem, root)) is not None:
             found.append(job)
     return found
+
+
+def _worker_command_digest(argv: list[str]) -> str:
+    return hashlib.sha256(json.dumps(argv, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def _validated_worker_pool(job: dict[str, Any]) -> str | None:
+    """Use admission evidence without consulting a mutable model catalog."""
+    identity = job.get("worker_identity")
+    argv = job.get("argv")
+    if (job.get("job_type") != "worker" or job.get("worker_validated") is not True
+            or not isinstance(identity, dict) or set(identity) != {"worker", "pool", "resolved_model", "argv_sha256"}
+            or not isinstance(job.get("worker"), str) or not job["worker"]
+            or job.get("cores") is not None or job.get("gpus") is not None
+            or (job.get("resolved_model") is not None
+                and (not isinstance(job["resolved_model"], str) or not job["resolved_model"].strip()))
+            or not isinstance(identity.get("pool"), str) or not POOL_RE.fullmatch(identity["pool"])
+            or not isinstance(argv, list) or not all(isinstance(arg, str) for arg in argv)
+            or not isinstance(identity.get("argv_sha256"), str)
+            or identity["worker"] != job["worker"] or identity["resolved_model"] != job.get("resolved_model")
+            or identity["argv_sha256"] != _worker_command_digest(argv)):
+        return None
+    return identity["pool"]
 
 
 # Cache only PID translations; every use revalidates identity. Missing mappings are
@@ -333,7 +363,9 @@ def ledger(kind: str, text: str, refs: dict[str, Any]) -> None:
 
 def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours: float, spec: str | None = None,
           inputs: list[Path] | None = None, cores: int | None = None, root: Path | None = None,
-          spawn: Callable[[list[str]], Any] | None = None, wait: float = 10.0, retry_reason: str | None = None) -> dict[str, Any]:
+          spawn: Callable[[list[str]], Any] | None = None, wait: float = 10.0, retry_reason: str | None = None,
+          job_type: str | None = None, worker: str | None = None, resolved_model: str | None = None,
+          gpus: int | None = None) -> dict[str, Any]:
     """Register and launch one job. Raises ValueError on a refused request; returns the job record."""
     if not argv:
         raise ValueError("no command given")
@@ -343,6 +375,18 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
         raise ValueError("authority must name the spec/directive/ledger entry that authorizes this job (<= 300 chars)")
     if not (0 < wall_hours <= MAX_WALL_HOURS):
         raise ValueError(f"wall-hours must be in (0, {MAX_WALL_HOURS:g}]")
+    if job_type not in (None, "compute") or (worker is not None and job_type is not None):
+        raise ValueError("invalid job type")
+    if resolved_model is not None and (not worker or not resolved_model.strip()):
+        raise ValueError("resolved model requires a worker")
+    if worker is not None and (cores is not None or gpus is not None):
+        raise ValueError("worker jobs cannot reserve compute resources")
+    if job_type == "compute":
+        if type(cores) is not int or not 1 <= cores <= MAX_CORES or gpus is not None and (type(gpus) is not int or gpus not in (0, 1)):
+            raise ValueError("compute requires 1-24 cores and 0-1 GPUs")
+    elif worker is None and (gpus is not None and (type(gpus) is not int or gpus not in (0, 1))
+                             or cores is not None and (type(cores) is not int or not 1 <= cores <= MAX_CORES)):
+        raise ValueError("invalid legacy compute resources")
     cwd = cwd.resolve()
     if not cwd.is_dir() or not _within(cwd, allowed_roots()):
         raise ValueError(f"cwd must be a directory under {', '.join(str(r) for r in allowed_roots())}")
@@ -355,12 +399,17 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
         if not path.is_file():
             raise ValueError(f"input is not a file: {item}")
         digests[str(path)] = _digest(path)
+    if worker is not None and (len(input_paths) != 1 or len(digests) != 1):
+        raise ValueError("worker requires exactly one input file")
     created = now_utc()
     job_id = f"j-{created.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
     log = jobs_dir(root) / f"{job_id}.log"
     job: dict[str, Any] = {
         "schema": SCHEMA, "id": job_id, "label": label, "authority": authority.strip(), "spec": spec,
-        "argv": argv, "cwd": str(cwd), "git": _git_state(cwd), "inputs": digests, "cores": cores,
+        "argv": argv, "cwd": str(cwd), "git": _git_state(cwd), "inputs": digests,
+        "cores": None if worker else cores if cores is not None else MAX_CORES,
+        "job_type": "worker" if worker else "compute", "worker": worker, "resolved_model": resolved_model,
+        "gpus": None if worker else gpus if gpus is not None else (0 if job_type == "compute" else MAX_GPUS),
         "wall_s": int(wall_hours * 3600), "created_at": iso(created),
         "deadline": iso(created + timedelta(seconds=int(wall_hours * 3600))),
         "requester": f"pid {os.getppid()}", "log": str(log), "status": "starting",
@@ -378,9 +427,46 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
                           and j.get("inputs") == digests and j.get("git") == job["git"]), None)
         if duplicate is not None and (duplicate in running or not retry_reason or not retry_reason.strip()):
             raise ValueError(f"matching job already running or recorded: {duplicate['id']} (inspect its evidence before retrying)")
-        if len(running) >= MAX_RUNNING:
-            raise ValueError(f"{len(running)} jobs already running (limit {MAX_RUNNING}): "
-                             + ", ".join(j["id"] for j in running))
+        routing = _sibling("worker_routing")
+        # A legacy or damaged worker reservation consumes compute capacity and one
+        # reservation in every worker pool: its actual pool is no longer provable.
+        classified = [(j, _validated_worker_pool(j)) for j in running]
+        compute = [j for j, pool in classified if pool is None]
+        unknown_workers = sum(1 for j, pool in classified if j.get("job_type") == "worker" and pool is None)
+        if worker is not None:
+            try:
+                models = {model.key: model for model in routing.all_models()}
+                model = models.get(worker)
+                active_in_pool = unknown_workers + sum(1 for _, pool in classified
+                                                       if model is not None and pool == model.pool)
+                admitted = (model is not None and POOL_RE.fullmatch(model.pool) is not None
+                            and routing.admitted_worker_command(worker, resolved_model, argv, routing.read_pools(),
+                                                                active_in_pool, model=model))
+            except Exception:  # noqa: BLE001 - a broken quota reader cannot admit a worker
+                admitted = False
+            if not admitted:
+                raise ValueError("worker command or live quota admission invalid")
+            job["worker_validated"] = True
+            job["worker_identity"] = {"worker": model.key, "pool": model.pool, "resolved_model": resolved_model,
+                                      "argv_sha256": _worker_command_digest(argv)}
+        else:
+            if len(compute) >= MAX_RUNNING:
+                raise ValueError(f"{len(compute)} compute jobs already running (limit {MAX_RUNNING})")
+            # Unknown or malformed historical reservations occupy the full resource.
+            def reservation(existing: dict[str, Any]) -> tuple[int, int]:
+                core_count = existing.get("cores")
+                gpu_count = existing.get("gpus")
+                if (existing.get("job_type") != "compute" or type(core_count) is not int
+                        or not 1 <= core_count <= MAX_CORES or type(gpu_count) is not int
+                        or gpu_count not in (0, 1)):
+                    return MAX_CORES, MAX_GPUS
+                return core_count, gpu_count
+            used_cores = sum(reservation(j)[0] for j in compute)
+            used_gpus = sum(reservation(j)[1] for j in compute)
+            requested_cores = cores if cores is not None else MAX_CORES
+            requested_gpus = gpus if gpus is not None else (0 if job_type == "compute" else MAX_GPUS)
+            if used_cores + requested_cores > MAX_CORES or used_gpus + requested_gpus > MAX_GPUS:
+                raise ValueError("compute resources exhausted")
         write_json_atomic(job_path(job_id, root), job)
     command = [sys.executable, "-I", str(Path(__file__).resolve()), "_run", job_id]
     env = dict(os.environ)
@@ -421,10 +507,18 @@ def run_wrapper(job_id: str, root: Path | None = None, *, poll: float = POLL, gr
     job.update(**process_identity(os.getpid()), status="running", started_at=iso(now_utc()))
     write_json_atomic(job_path(job_id, root), job)
     deadline = datetime.strptime(job["deadline"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    child_env = dict(os.environ)
+    if job.get("job_type") == "worker":
+        if _validated_worker_pool(job) is None or len(job.get("inputs", {})) != 1:
+            job.update(status="failed", ended_at=iso(now_utc()), reason="invalid worker binding")
+            write_json_atomic(job_path(job_id, root), job)
+            return 1
+        child_env["TASK_FILE"] = next(iter(job["inputs"]))
+        child_env["WORKTREE"] = job["cwd"]
     with open(job["log"], "ab") as log:
         try:
             child = subprocess.Popen(job["argv"], cwd=job["cwd"], stdin=subprocess.DEVNULL, stdout=log,
-                                     stderr=subprocess.STDOUT, start_new_session=True,
+                                     stderr=subprocess.STDOUT, start_new_session=True, env=child_env,
                                      preexec_fn=lambda: os.nice(10))
         except OSError as exc:
             log.write(f"[relay-jobs] cannot start: {type(exc).__name__}: {exc}\n".encode())
@@ -563,7 +657,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cwd", type=Path, default=Path.cwd())
     p.add_argument("--input", type=Path, action="append", default=[], help="input file to digest (repeatable)")
     p.add_argument("--retry-reason", help="technical reason for repeating a completed command/commit/input set")
-    p.add_argument("--cores", type=int, help="cores the command is expected to use (recorded)")
+    p.add_argument("--cores", type=int, help="CPU cores reserved at admission; no OS CPU enforcement")
+    p.add_argument("--gpus", type=int, help="GPUs reserved at admission (0 for CPU-only); no OS GPU enforcement")
+    p.add_argument("--job-type", choices=("compute",),
+                   help="compute lane; CPU-only: --job-type compute --cores N --gpus 0; reservations are not OS limits")
+    p.add_argument("--worker", help="router worker key; command and live quota are checked at admission")
+    p.add_argument("--resolved-model", help="exact model returned by the router")
     p.add_argument("command", nargs=argparse.REMAINDER)
     p = sub.add_parser("list", help="every job with its effective status")
     p.add_argument("--json", action="store_true")
@@ -583,7 +682,8 @@ def main(argv: list[str] | None = None) -> int:
             command = args.command[1:] if args.command[:1] == ["--"] else args.command
             job = start(command, label=args.label, authority=args.authority, cwd=args.cwd,
                         wall_hours=args.wall_hours, spec=args.spec, inputs=args.input, cores=args.cores,
-                        retry_reason=args.retry_reason)
+                        retry_reason=args.retry_reason, job_type=args.job_type, worker=args.worker,
+                        resolved_model=args.resolved_model, gpus=args.gpus)
             print(summary(job))
             return 1 if job.get("status") == "starting" else 0  # still starting: the wrapper never came up
         if args.cmd == "_run":

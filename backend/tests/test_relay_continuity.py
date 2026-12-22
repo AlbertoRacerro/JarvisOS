@@ -4361,7 +4361,7 @@ def test_job_lifecycle_success_timeout_cancel_and_lost(tmp_path: Path, monkeypat
 
 
 @pytest.mark.parametrize("terminal", ["succeeded", "failed", "lost", "timeout"])
-def test_roadmap_job_wait_resumes_when_every_job_finished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+def test_roadmap_job_wait_resumes_when_the_first_job_finishes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                         terminal: str) -> None:
     road = Roadmap(tmp_path, monkeypatch, "r0", "r1")
     rc.main(["roadmap", "start", "--authority", DIRECTIVE])
@@ -4378,7 +4378,7 @@ def test_roadmap_job_wait_resumes_when_every_job_finished(tmp_path: Path, monkey
     def record(job_id: str, status: str) -> None:
         jobs.write_json_atomic(road.root / "jobs" / f"{job_id}.json",
                                {"schema": jobs.SCHEMA, "id": job_id, "status": status, "pid": None, "pid_start": None})
-    record(ids[0], "succeeded")
+    record(ids[0], "running")
     record(ids[1], "running")
     monkeypatch.setattr(jobs, "is_wrapper", lambda job, proc_root=Path("/proc"): True)
     assert road.step() == "roadmap:paused:coordinator_blocked"
@@ -4435,19 +4435,28 @@ def test_concurrent_starts_never_exceed_the_job_limit(tmp_path: Path, monkeypatc
     job_env(tmp_path, monkeypatch)
     results: list[str] = []
 
-    def one(index: int) -> None:
+    def one(index: int, **resources: Any) -> None:
         try:
-            jobs.start(["true", str(index)], label="race", authority="spec 218", cwd=tmp_path, wall_hours=1,
-                       spawn=lambda c: time.sleep(0.05), wait=0)
+            jobs.start(["true", str(index)], label="race", authority="spec 218", cwd=tmp_path,
+                       wall_hours=1, spawn=lambda c: time.sleep(0.05), wait=0, **resources)
             results.append("ok")
         except ValueError:
             results.append("refused")
-    threads = [threading.Thread(target=one, args=(i,)) for i in range(3 * jobs.MAX_RUNNING)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert results.count("ok") == jobs.MAX_RUNNING  # unlaunched `starting` records hold their slots
+
+    def race(**resources: Any) -> int:
+        results.clear()
+        threads = [threading.Thread(target=one, args=(i,), kwargs=resources) for i in range(3 * jobs.MAX_RUNNING)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return results.count("ok")
+    # CPU-only one-core jobs: the job count is the binding limit; unlaunched `starting` records hold their slots.
+    assert race(job_type="compute", cores=1, gpus=0) == jobs.MAX_RUNNING
+    for path in jobs.jobs_dir().glob("*.json"):
+        path.unlink()
+    # An unqualified legacy start reserves the whole host, so exactly one wins the race.
+    assert race() == 1
 
 
 @pytest.mark.skipif(not Path("/proc/self/task").exists(), reason="Linux process table")
@@ -4601,14 +4610,13 @@ def test_idle_owner_reaps_adopted_jobs_before_next_mission(tmp_path: Path, monke
 def test_prompts_keep_working_on_job_independent_work_while_a_job_runs() -> None:
     mission = rc.MISSION_PROMPT
     assert "blocks only the work that depends on its result" in mission
-    assert "only when no such job-independent authorized work remains" in mission
+    assert "In a roadmap cycle a wait line never suspends you" in mission and "NOTHING-ELSE: <why>" in mission
     assert "focused tests only, full suites to CI" in mission
-    assert "While a registered job runs, take the next item in the order the standing directives give" in rc.ROADMAP_TASK
+    assert "a running job or CI blocks only the work that needs its result" in rc.ROADMAP_TASK
     assert "A running registered job never idles the cycle" not in rc.ROADMAP_TASK
-    assert "end with `RELAY_STATUS continue` and a `JOB-WAIT:` or `CI-WAIT:` line" in rc.ROADMAP_TASK
+    assert "`JOB-WAIT: <job id>` or `CI-WAIT: <pr number>@<full 40-character head sha>`, which never " in rc.ROADMAP_TASK
+    assert "`NOTHING-ELSE: <why>`" in rc.ROADMAP_TASK and "several workers" in rc.ROADMAP_TASK
     assert "next directive item" in rc.ROADMAP_TASK
-    # The JOB-WAIT pause itself is unchanged: a cycle that does end blocked on jobs still pauses until they finish.
-    assert "`JOB-WAIT: <job id>` lines, which pause roadmap mode until those jobs finish" in mission
 
 
 def _routed_launch(tmp_path: Path) -> tuple[Env, str]:

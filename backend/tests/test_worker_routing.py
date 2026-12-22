@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
+import shlex
 import subprocess
 import sys
 import time
@@ -92,6 +93,21 @@ def test_pool_priority_then_headroom_then_table_order_break_a_capability_tie() -
     assert [e["worker"] for e in ranked] == ["b", "c", "a"]
 
 
+def test_live_eligible_source_precedes_better_ranked_snapshot() -> None:
+    models = (wr.Model("snapshot", "codex", "old", "codex", 1),
+              wr.Model("live", "agy", "current", "gemini", 2))
+    readings = {"codex": wr.Pool("codex", {"5h": 0.9}, 0.9, source="snapshot"),
+                "gemini": pool("gemini", 0.5)}
+    ranked, _ = wr.rank(1, readings, models=models)
+    assert [(entry["worker"], entry["source"]) for entry in ranked] == [
+        ("live", "live"), ("snapshot", "snapshot")]
+    decision = wr.decide("low", "low", pools(
+        gemini=wr.Pool("gemini", {"5h": 0.9}, 0.9, source="snapshot"),
+        codex=pool("codex", 0.5)))
+    assert decision["status"] == "ok" and decision["source"] == "live"
+    assert decision["worker"] in {"luna", "haiku"}
+
+
 def test_pool_free_fraction_is_the_minimum_over_its_windows() -> None:
     decision = wr.decide("low", "low", pools(gemini=pool("gemini", 1.0, 0.30)))
     assert decision["worker"] == "hydrogen-low" and "luna" in [a["worker"] for a in decision["alternatives"]]
@@ -165,7 +181,8 @@ def test_launch_commands() -> None:
     for model in wr.MODELS:
         command = wr.launch_command(model)
         assert command.startswith('python3 scripts/relay_jobs.py start --label "$LABEL" --authority "$AUTHORITY" --spec "$SPEC" '
-                                  '--wall-hours "${WALL_HOURS:-1}" --cwd "$WORKTREE" --input "$TASK_FILE" -- bash -c ')
+                                  '--wall-hours "${WALL_HOURS:-1}" --cwd "$WORKTREE" --input "$TASK_FILE" '
+                                  f'--worker {model.key} -- bash -c ')
         assert wr.bare_command(model) in command
 
 
@@ -182,6 +199,78 @@ def test_launch_command_shell_round_trip(monkeypatch: pytest.MonkeyPatch) -> Non
     args = [line[4:] for line in lines if line.startswith("arg ")]
     assert args[args.index("--input") + 1] == "/tmp/task file" and args[args.index("--wall-hours") + 1] == "1"
     assert args[args.index("--label") + 1] == "test job" and args[args.index("--cwd") + 1] == "/tmp/work tree"
+    assert args[args.index("--worker") + 1] == wr.MODELS[0].key
+
+
+def test_worker_admission_requires_valid_live_quota_and_exact_command() -> None:
+    model = wr.MODELS[0]
+    argv = ["bash", "-c", wr.bare_command(model)]
+    good = {model.pool: pool(model.pool, 0.5)}
+    assert wr.admitted_worker_command(model.key, None, argv, good)
+    assert not wr.admitted_worker_command(model.key, None, ["bash", "-c", "true"], good)
+    assert not wr.admitted_worker_command("unknown", None, argv, good)
+    assert not wr.admitted_worker_command(model.key, None, argv, {})
+    assert not wr.admitted_worker_command(model.key, None, argv, {model.pool: pool(model.pool, 0.01)})
+    assert not wr.admitted_worker_command(model.key, None, argv,
+                                          {model.pool: wr.Pool(model.pool, {"5h": float("nan")}, float("nan"))})
+    assert not wr.admitted_worker_command(model.key, None, argv,
+                                          {model.pool: wr.Pool(model.pool, {"5h": 0.5}, 0.5, source="snapshot")})
+    assert wr.admitted_worker_command(model.key, None, argv, good, 8)
+    assert not wr.admitted_worker_command(model.key, None, argv, good, 9)
+    assert not wr.admitted_worker_command(model.key, None, argv, good, -1)
+
+
+def test_worker_admission_checks_live_catalog_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JARVISOS_CODEX_BIN", "/bin/true")
+    monkeypatch.setattr(wr, "resolve_worker_catalog", lambda model: model.model + "-trusted")
+    for kind in ("claude", "agy", "codex"):
+        model = next(m for m in wr.MODELS if m.kind == kind)
+        good = {model.pool: pool(model.pool, 0.5)}
+        for exact, expected in ((model.model + "-trusted", True), (model.model + "-forged", False)):
+            argv = ["bash", "-c", wr.bare_command(model, exact)]
+            assert wr.admitted_worker_command(model.key, exact, argv, good) is expected
+    model = next(m for m in wr.MODELS if m.kind == "copilot")
+    exact = "unexpected-model"
+    assert not wr.admitted_worker_command(model.key, exact,
+                                          ["bash", "-c", wr.bare_command(model, exact)],
+                                          {model.pool: pool(model.pool, 0.5)})
+    monkeypatch.setattr(wr, "resolve_worker_catalog", lambda model: (_ for _ in ()).throw(OSError("offline")))
+    claude = next(m for m in wr.MODELS if m.kind == "claude")
+    assert not wr.admitted_worker_command(claude.key, "claimed",
+                                          ["bash", "-c", wr.bare_command(claude, "claimed")],
+                                          {claude.pool: pool(claude.pool, 0.5)})
+
+
+@pytest.mark.parametrize("kind", ["copilot", "opencode"])
+def test_catalog_pick_for_unversioned_worker_is_admittable(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    model = (next(m for m in wr.MODELS if m.kind == "copilot") if kind == "copilot" else
+             wr.Model("temp-zen", "opencode", "zen-free", "temp-zen", 1))
+    monkeypatch.setattr(wr, "all_models", lambda outcomes=None: (model,))
+    monkeypatch.setattr(wr, "rank", lambda *args, **kwargs: ([{
+        "worker": model.key, "pool": model.pool, "model": model.model, "source": "live", "free": 0.5,
+    }], []))
+    monkeypatch.setattr(wr, "resolve_worker_catalog", lambda candidate: "incompatible-override")
+    decision = wr.decide("low", "low", {model.pool: pool(model.pool, 0.5)}, model_resolver=lambda m: "override")
+    assert decision["status"] == "ok"
+    assert decision["model"] == model.model
+    assert "--resolved-model" not in decision["command"]
+    launch = shlex.split(decision["command"])
+    argv = launch[launch.index("--") + 1:]
+    assert wr.admitted_worker_command(model.key, None, argv,
+                                      {model.pool: pool(model.pool, 0.5)}, model=model)
+    assert not wr.admitted_worker_command(model.key, "override", ["bash", "-c", wr.bare_command(model)],
+                                          {model.pool: pool(model.pool, 0.5)}, model=model)
+
+
+def test_live_pool_parser_shape_passes_worker_admission() -> None:
+    model = next(m for m in wr.MODELS if m.kind == "claude")
+    now = datetime.now(UTC)
+    parsed = wr.parse_claude({"status": "ok", "as_of": now.isoformat(),
+                              "windows": [{"id": "session", "used_percent": 20},
+                                          {"id": "weekly", "used_percent": 30}]}, now=now)
+    assert parsed.windows == {"5h": 0.8, "weekly": 0.7}
+    assert wr.admitted_worker_command(model.key, None, ["bash", "-c", wr.bare_command(model)],
+                                      {"claude": parsed})
 
 
 def test_gemini_parse_requires_both_enabled_buckets() -> None:
@@ -384,12 +473,14 @@ def test_resolve_pools_reads_live_first_and_cli_marks_the_snapshot_source(
     quota.write_text(json.dumps({"schema": wr.SNAPSHOT_SCHEMA, "as_of": fresh, "pools": {
         "codex": {"as_of": fresh, "windows": {"5h": 1.0, "weekly": 0.7}}}}))
     monkeypatch.setattr(wr, "read_pools", lambda: {"codex": wr.unreadable("codex", "timeout"), "gemini": pool("gemini", 0.0)})
-    assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", "--json", "--quota-file", str(quota)]) == 0
+    assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", "--json", "--quota-file", str(quota)]) == 3
     data = json.loads(capsys.readouterr().out)
     assert data["worker"] == "terra" and data["source"] == "snapshot"
+    assert data["status"] == "snapshot_only" and data["command"] is None
     assert {a["worker"]: a["source"] for a in data["alternatives"]} == {"sol": "snapshot"}
-    assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", "--quota-file", str(quota)]) == 0
-    assert "quota from snapshot" in capsys.readouterr().out
+    assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", "--quota-file", str(quota)]) == 3
+    rendered = capsys.readouterr().out
+    assert "diagnostic only" in rendered and "launch:" not in rendered
     monkeypatch.setattr(wr, "read_pools", lambda: pools(codex=pool("codex", 0.5)))  # live now readable: it wins
     assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", "--json", "--quota-file", str(quota)]) == 0
     assert json.loads(capsys.readouterr().out)["source"] == "live"
@@ -2359,10 +2450,11 @@ def test_temp_pool_rejected_live_never_restored_from_snapshot_and_not_persisted(
 
     # cmd_pick: temp pool rejected live is not picked; codex (terra) is chosen via snapshot fallback
     wr._cache.update(at=None, line=None, ttl=0.0)
-    assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", "--json", "--quota-file", str(quota)]) == 0
+    assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", "--json", "--quota-file", str(quota)]) == 3
     data = json.loads(capsys.readouterr().out)
     assert data["worker"] == "terra"
     assert data["source"] == "snapshot"
+    assert data["status"] == "snapshot_only" and data["command"] is None
     assert not any(a["worker"] == "temp-zen" for a in data.get("alternatives", []))
     assert any(s["worker"] == "temp-zen" and s["skipped"] == "probe_404" for s in data.get("skipped", []))
     wr._cache.update(at=None, line=None, ttl=0.0)

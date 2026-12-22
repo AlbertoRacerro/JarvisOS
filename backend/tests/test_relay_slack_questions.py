@@ -442,11 +442,11 @@ def test_answering_decision_wakes_no_progress_but_receipt_does_not_wake_coordina
 
 
 @pytest.mark.parametrize("wait", ["hostops_wait", "job_wait"])
-def test_coordinator_with_wait_ignores_new_ledger_answer(space, monkeypatch, wait):
+def test_a_new_directive_wakes_a_coordinator_that_also_waits(space, monkeypatch, wait):
     root, repo = space
     paused = rc.iso(NOW)
     wait_id = "a" * 32 if wait == "hostops_wait" else "j-20261105T160000Z-aaaaaa"
-    rc.write_json_atomic(rc.roadmap_path(root), {"enabled": True, "paused": "coordinator_blocked",
+    rc.write_json_atomic(rc.roadmap_path(root), {"enabled": True, "paused": "coordinator_blocked", "authority": "L1",
                                                 "paused_at": paused, wait: [wait_id]})
     env = rc.devctx.default_env(repo)
     directive = rc.devctx.make_entry(env, "directive", "Proceed", author="maintainer")
@@ -454,8 +454,8 @@ def test_coordinator_with_wait_ignores_new_ledger_answer(space, monkeypatch, wai
     rc.devctx.append_entry(env, directive)
     monkeypatch.setattr(rc.host_ops, "load_receipt", lambda _paths, _id: (None, ""))
     assert rc.roadmap_step(root, repo, fingerprint=lambda: "same",
-                           submit=lambda *_: pytest.fail("wait must stay paused"), now=lambda: NOW) == (
-                               "roadmap:paused:coordinator_blocked")
+                           submit=lambda *_: ({"id": "m"}, None), now=lambda: NOW).startswith("roadmap:submitted:")
+    assert wait not in rc.load_roadmap(root)
 
 
 def test_unreadable_ledger_does_not_wake_coordinator(space, monkeypatch):

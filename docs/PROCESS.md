@@ -41,7 +41,7 @@ python3 scripts/worker_routing.py pick --difficulty D --risk R --kind K
 ```
 
 and delegates to the worker it returns: the cheapest adequate one whose subscription pool has headroom. `no_worker`
-means the coordinator does the work or waits. The router only reads quota; it launches nothing and grants no authority.
+means the coordinator does the work itself. The router only reads quota; it launches nothing and grants no authority.
 The coordinator reviews the worker's diff in proportion to risk before adopting it, and runs the checks itself.
 Record every worker outcome with `python3 scripts/worker_routing.py record` (pass `--evidence <dir>` for each agy worker run). On a model failure, escalate with salvage (the next worker starts from the
 failed branch or diff plus the findings, unless the coordinator records why the approach is wrong).
@@ -49,10 +49,10 @@ failed branch or diff plus the findings, unless the coordinator records why the 
 Worker routing rules (ADR-062): Gemini first for workers at every tier, with effort from difficulty times risk (Flash
 low, medium or high; Argon medium or high when its own bucket has room). Claude and GPT workers are used only when the
 gemini pool is below its reserve, when the measured record says Flash is not adequate for that kind of task, or as the
-escalation after a Flash attempt on the same task failed its checks; never loop cheap attempts, and waiting is an
-acceptable outcome. There is no model-identity bias: the gates (CI, spec proofs, browser walk, the coordinator's review,
+escalation after a Flash attempt on the same task failed its checks; never loop cheap attempts.
+There is no model-identity bias: the gates (CI, spec proofs, browser walk, the coordinator's review,
 risk rules) are the quality guarantee for every model. An independent review prefers another family (`pick --review-of
-FAMILY`) but never blocks on it. Coordinators are not changed by these rules.
+FAMILY`) but never waits for it: a fresh context is what counts. Coordinators are not changed by these rules.
 
 A coordinator owns ordinary reversible technical decisions: method, touch set, refactors, tests, docs, planning
 compression, technical merge. It does not own branch protection, rulesets, required checks, credentials, spending or
@@ -160,8 +160,9 @@ are away. Operations manual: `docs/implementation/relay-continuity-runbook.md`.
   (`question`, `blocker`) and `devctx.py directive`, not chat handoffs; directives and holds bind you.
 - **Commitment register.** Once migrated, `scripts/commitments.py` drives the queue.
 - **Long work** (solvers, studies, benchmarks) runs as a registered durable job: `python3 scripts/relay_jobs.py start ...`.
-  Never keep a turn open waiting for a job or for CI: checkpoint, end the turn, and a later turn collects the result.
-  A running job blocks only the work that depends on it.
+  Never keep a turn open waiting for a job or CI: it blocks only the work that depends on it.
+- **The coordinator decides order, parallelism, retries and pauses; the supervisor enforces the fixed limits.** In a
+  cycle only `NOTHING-ELSE: <why>` pauses.
 - **Ending a supervised turn.** End with `RELAY_STATUS propose_done` when the work is merged or checkpointed,
   `RELAY_STATUS continue` after a durable checkpoint, or `RELAY_STATUS blocked` after recording a `question` or `blocker`
   note and only when no authorized useful work remains.
