@@ -189,7 +189,8 @@ def test_pauses_also_settle_a_cycle_in_the_end(tmp_path: Path) -> None:
 def test_the_coordinator_is_asked_to_judge_not_to_follow_a_list() -> None:
     task = rc.ROADMAP_TASK
     assert "senior developer responsible for JarvisOS" in task and "you decide how, when, in what order" in task
-    assert "what already queued it makes urgent" in task and "you are expected to disagree" in task
+    assert "what already queued it makes urgent" in task and "when a request is naive or wasteful, say so" in task
+    assert "take it and tell the maintainer why" in task and "finished designs or variants" in task
     assert "leave in place only what the maintainer calls binding" in task and "`plan.json`" in task
     process = (Path(rc.__file__).resolve().parents[1] / "docs/PROCESS.md").read_text(encoding="utf-8")
     assert "commitments.py move --reason" in process
