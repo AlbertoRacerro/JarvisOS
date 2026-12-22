@@ -32,6 +32,7 @@ KINDS = ("directive", "decision", "finding", "proof", "attempt", "blocker", "que
 MAX_TEXT = 2_000
 MAX_DIRECTIVE_BYTES = 256_000
 DEFAULT_BUDGET_CHARS = 12_000
+RECOVER_BUDGET_CHARS = 18_000  # rules, plan and open tasks are never cut: leave room for pull requests and warnings
 CLAIM_TTL_HOURS = 12.0
 AGENT_NAMES = ("claude", "codex", "agy", "gemini", "opencode")
 MODEL_SERVERS = ("llama-server", "ollama")
@@ -681,6 +682,46 @@ def _safe_parse_ts(value: Any) -> datetime | None:
         return None
 
 
+FRESHNESS_PER_KIND = 20
+PLAN_STALE_DAYS = 2
+PLAN_STATES = ("done", "in_progress", "next", "later")
+PLAN_FORMAT = ("schema plan.v1, updated_at in ISO format, goal up to 160 characters, at most 12 steps, each with title (160), "
+               "state (done, in_progress, next or later), note (400) and specs (a list, at most 8)")
+
+
+def coordinator_plan(env: Env) -> tuple[dict[str, Any] | None, str | None]:
+    """The coordinator's own plan (``plan.json`` in the control root, shown to the maintainer as "Il percorso") and
+    a warning when it cannot orient anybody. The limits are those of ``control_room.plan_projection``: a plan that page
+    rejects is not shown here either. A bad plan never stops the recovery."""
+    try:
+        raw = (env.control / "continuity" / "plan.json").read_bytes()
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, f"plan: unreadable ({type(exc).__name__})"
+
+    def text(value: Any, limit: int) -> bool:
+        return isinstance(value, str) and bool(value.strip()) and len(value) <= limit
+    try:
+        plan = json.loads(raw) if len(raw) <= 65_536 else None
+        valid = (isinstance(plan, dict) and plan.get("schema") == "plan.v1" and text(plan.get("goal"), 160)
+                 and text(plan.get("updated_at"), 64) and isinstance(plan.get("steps"), list) and len(plan["steps"]) <= 12
+                 and all(isinstance(s, dict) and text(s.get("title"), 160) and s.get("state") in PLAN_STATES
+                         and (s.get("note") is None or isinstance(s["note"], str) and len(s["note"]) <= 400)
+                         and isinstance(s.get("specs"), list) and len(s["specs"]) <= 8
+                         and all(text(spec, 64) for spec in s["specs"]) for s in plan["steps"]))
+    except (ValueError, TypeError, RecursionError):
+        valid = False
+    if not valid:
+        return None, f"plan.json is not valid and the maintainer cannot see it either; rewrite it: {PLAN_FORMAT}"
+    updated = _safe_parse_ts(plan["updated_at"])
+    if updated is not None and updated.tzinfo is None:
+        updated = updated.replace(tzinfo=timezone.utc)
+    stale = updated is None or env.now - updated > timedelta(days=PLAN_STALE_DAYS)
+    return ({k: plan[k] for k in ("goal", "updated_at", "steps")},
+            "plan.json has not been updated for days; bring it up to date before choosing work" if stale else None)
+
+
 def commitments_summary(env: Env, active: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, list[str]]:
     reg_file = env.control / "commitments" / "events.jsonl"
     if not reg_file.exists():
@@ -745,8 +786,18 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
     active = [item for item in ledger if item["id"] not in superseded]
     relay_texts = None
     refs_fresh = bool(fetched.get("ok"))
+    # The ledger only grows and each check runs git: verify what a reader is shown (never more than 12 per kind), so the
+    # recovery stays quick. `show <id>` verifies an older entry on demand.
+    recent: dict[tuple[str, bool], int] = {}
+    checked = set()
+    for item in reversed(active):
+        group = (item["kind"], str(item.get("author", "")).startswith("relay-"))
+        recent[group] = recent.get(group, 0) + 1
+        if recent[group] <= FRESHNESS_PER_KIND:
+            checked.add(item["id"])
     for item in active:
-        item["freshness"] = freshness(env, item, gh_state, cache, procs, refs_fresh)
+        item["freshness"] = (freshness(env, item, gh_state, cache, procs, refs_fresh) if item["id"] in checked else
+                             {"verdict": "unverified", "why": "older entry, not rechecked here; use show <id>"})
         if item.get("directive"):
             if relay_texts is None:
                 relay_texts = [(str(p), p.read_text(encoding="utf-8", errors="replace"))
@@ -830,6 +881,7 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
         if tree.get("merged") and tree.get("dirty"):
             warnings.append(f"worktree {tree['path']} is merged into master but has {tree['dirty']} uncommitted change(s)")
     commitments_data, reg_warnings = commitments_summary(env, active)
+    plan, plan_warning = coordinator_plan(env)
     warnings.extend(reg_warnings)
     return {
         "schema": SCHEMA, "generated_at": iso(env.now), "repo": str(env.repo), "control_dir": str(env.control),
@@ -837,7 +889,7 @@ def build_packet(env: Env, *, fetch: bool = True) -> dict[str, Any]:
         "open_prs": open_prs, "recent_merged": gh_state["merged"][:10], "status_in_flight": in_flight,
         "status_ready": ready, "worktrees": trees, "lanes": lanes, "processes": procs,
         "gpu": env.gpu() if env.gpu else None, "ledger": active, "handoff": handoff,
-        "commitments": commitments_data,
+        "commitments": commitments_data, "plan": plan, "plan_warning": plan_warning,
         "superseded_count": len(superseded & {i["id"] for i in ledger}),
         "unrecorded_prompts": unrecorded, "progress_md": progress_note, "warnings": warnings,
         "candidates": candidates, "elapsed_s": round(time.monotonic() - started, 2),
@@ -881,6 +933,15 @@ def render(packet: dict[str, Any], budget: int = DEFAULT_BUDGET_CHARS) -> str:
                    + (f" ({hrefs})" if hrefs else "") + f" -- {hand['freshness']['why']}")
     else:
         out.append("- none recorded")
+    if (plan := packet.get("plan")) or packet.get("plan_warning"):
+        out += ["", "## Your plan" + (f" (updated {plan['updated_at']})" if plan else "")]
+        if packet.get("plan_warning"):
+            out.append(f"- WARNING: {packet['plan_warning']}")
+    if plan:
+        out.append(f"Goal: {plan['goal']}")
+        for step in plan["steps"]:
+            if step["state"] != "done":
+                out.append(f"- [{step['state']}] {step['title']}" + (f" -- {step['note']}" if step.get("note") else ""))
     reg_end = handoff_start
     if (reg := packet.get("commitments")) is not None:
         out += ["", "## Live rules"]
@@ -1198,7 +1259,7 @@ def main(argv: list[str] | None = None) -> int:
     rec = sub.add_parser("recover", help="print the bounded recovery packet")
     rec.add_argument("--json", action="store_true")
     rec.add_argument("--no-fetch", action="store_true", help="do not git fetch (packet marks authority unverified)")
-    rec.add_argument("--max-chars", type=int, default=DEFAULT_BUDGET_CHARS)
+    rec.add_argument("--max-chars", type=int, default=RECOVER_BUDGET_CHARS)
     note = sub.add_parser("note", help="append a typed ledger entry")
     note.add_argument("kind", choices=[k for k in KINDS if k != "directive"])
     note.add_argument("text")

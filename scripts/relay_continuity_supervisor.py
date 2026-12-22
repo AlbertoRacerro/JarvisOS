@@ -2016,7 +2016,7 @@ class Supervisor:
             elif st == "success" or reason == "satisfied":
                 lines.append(f"- CI PR #{item['pr']}@{item['sha']}: success")
             elif reason in CYCLE_WAKES:
-                lines.append(f"- CI PR #{item['pr']}@{item['sha']}: {st or 'not finished when last read'}")
+                lines.append(f"- CI PR #{item['pr']}@{item['sha']}: {st or 'not read yet'}")
             elif reason in ("wait_timeout", "remote_unreadable"):
                 lines.append(f"- CI PR #{item['pr']}@{item['sha']}: {reason} (uncertain)")
             else:
@@ -2361,7 +2361,9 @@ class Supervisor:
                 except Exception as exc:  # noqa: BLE001 - session context is optional; the turn still launches
                     self.host.log(f"session context skipped: {type(exc).__name__}")
         if not fresh and self._is_cycle():
-            block, new_ids = new_directives_block(self._read_ledger(), self._directives_since())
+            since = self._directives_since()
+            self.state["directives_seen_at"] = since  # kept if this launch fails: its journal line must not become the mark
+            block, new_ids = new_directives_block(self._read_ledger(), since)
             if block:
                 text += "\n\n" + block
                 session_journal["directives"] = new_ids
@@ -2623,12 +2625,12 @@ class Supervisor:
         nothing_else = parse_nothing_else(reply) if cycle else None
         is_external_wait = status == "continue" and bool(jobs or ci_waits or nothing_else)
 
-        if cycle and is_external_wait and nothing_else is None:
-            # Resumed at once, so counted: after enough turns the cycle settles, and the roadmap checks that commits,
-            # PRs, jobs or requirements really moved before it starts another one.
+        if cycle and is_external_wait:
+            # Counted, paused or not: after enough turns the cycle settles, so a queued mission gets its place and the
+            # roadmap checks that commits, PRs, jobs or requirements really moved before it starts another one.
             counts = rec.setdefault("checkpoints", {})
             counts[str(index)] = counts.get(str(index), 0) + 1
-            self.store.journal({"event": "task_wait_continued", **event, "jobs": jobs,
+            self.store.journal({"event": "task_wait_suspended" if nothing_else else "task_wait_continued", **event, "jobs": jobs,
                                 "ci": [f"{pr}@{sha}" for pr, sha in ci_waits], "checkpoints": counts[str(index)]})
             if counts[str(index)] >= MAX_TASK_CHECKPOINTS and not self._verify(index):
                 self._record_done(index, session_id, report.agent, status)
