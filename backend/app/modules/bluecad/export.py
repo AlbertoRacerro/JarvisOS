@@ -417,7 +417,7 @@ def export_cfd_region(
         linear_deflection_m = min(1e-3, checked.clearance_m / 4)
     else:
         box = enclosure.shape.bounding_box()
-        min_edge_m = min(float(box.max[i] - box.min[i]) for i in range(3)) * metres_per_unit(enclosure.units)
+        min_edge_m = min(float(box.size.X), float(box.size.Y), float(box.size.Z)) * metres_per_unit(enclosure.units)
         linear_deflection_m = min(1e-3, min_edge_m / 40)
     parts = (enclosure,) if solid is None else (enclosure, solid)
     files: dict[str, bytes] = {}
