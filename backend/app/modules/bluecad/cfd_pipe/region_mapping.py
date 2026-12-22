@@ -268,6 +268,12 @@ def native_candidate_solids(geometry_spec: dict[str, Any]) -> tuple[str, dict[st
     if len(canonical["parts"]) not in (1, 2) or canonical.get("connections"):
         raise RegionMappingError("source_unsupported", [part["part_id"] for part in canonical["parts"]],
                                  "Candidate must contain one enclosure and at most one unconnected internal solid")
+    if len(canonical["parts"]) == 1 and canonical["parts"][0]["kind"] != "draft_body":
+        # A hollow part (tube_run, bend, ...) has wall material, not fluid, as its volume. Only a filled
+        # draft_body (box, cylinder or sphere) can stand for the fluid of a one-part candidate.
+        raise RegionMappingError("hollow_part_not_fluid", [canonical["parts"][0]["part_id"]],
+                                 "A one-part candidate must be a filled body: its volume is meshed as fluid. "
+                                 "Model the fluid as a filled body, not as a hollow tube or bend wall")
     try:
         built = assemble_parts(canonical)
     except Exception as exc:

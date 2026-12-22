@@ -217,6 +217,38 @@ def test_a_one_part_candidate_is_admitted_as_an_enclosure_only_candidate() -> No
     assert checked.fluid_volume_m3 == pytest.approx(expected, rel=1e-9)
 
 
+HOLLOW_SPECS = {
+    "tube_run": {"part_id": "t", "kind": "tube_run", "params": {"outer_d": 20.0, "wall_t": 2.0, "length": 300.0}},
+    "bend": {"part_id": "t", "kind": "bend",
+             "params": {"outer_d": 20.0, "wall_t": 2.0, "bend_radius": 50.0, "angle": 90.0}},
+}
+
+
+def hollow_spec(kind: str) -> dict[str, Any]:
+    return {"spec_version": "bluecad_geometry_spec_v0_1", "parts": [HOLLOW_SPECS[kind]]}
+
+
+@pytest.mark.parametrize("kind", sorted(HOLLOW_SPECS))
+def test_a_one_part_hollow_candidate_is_never_the_fluid(kind: str) -> None:
+    with pytest.raises(RegionMappingError) as error:
+        native_candidate_solids(hollow_spec(kind))
+    assert error.value.code == "hollow_part_not_fluid" and error.value.identities == ["t"]
+    with pytest.raises(RegionMappingError) as error:
+        check_native_candidate(pipe_mapping(), hollow_spec(kind))
+    assert error.value.code == "hollow_part_not_fluid"
+
+
+def test_design_mesh_faces_refuse_a_one_part_hollow_candidate() -> None:
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id = _project(client, "single-body-hollow")
+        _add_candidate(project_id, "hollow-a", hollow_spec("tube_run"))
+        _attach(client, base, project_id, component_id, "geometry", candidate_id="hollow-a")
+        response = client.get(f"{base}/{component_id}/cfd-mesh/faces")
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"]["code"] == "hollow_part_not_fluid"
+
+
 def test_a_one_part_candidate_with_a_solid_id_is_refused() -> None:
     contract = pipe_mapping()
     named = RegionMapping.model_validate({**contract.model_dump(mode="json"), "solid_id": "ghost",
