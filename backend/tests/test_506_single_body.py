@@ -50,6 +50,22 @@ def _dumped(mapping: dict[str, Any]) -> str:
 
 # --- Two-solid identity (Spec 506 criterion 2) -----------------------------------------------------------------
 
+def reduced_manifest_sha256(manifest: dict[str, Any]) -> str:
+    """Digest of the manifest without tessellation-derived fields, which vary across machines.
+
+    Dropped: per-patch STL sha256 and triangle count, the triangulation_checks block (triangle and edge counts), and
+    the kernel and triangulation-kernel library versions. Every other field, including patch names, sources, face
+    areas, deflection and tolerance parameters and the source digests, stays pinned. The manifest's own
+    manifest_sha256 is dropped because it covers the dropped fields.
+    """
+    reduced = json.loads(json.dumps(manifest))
+    for entry in reduced["patches"].values():
+        del entry["sha256"], entry["triangles"]
+    del reduced["triangulation_checks"], reduced["manifest_sha256"]
+    del reduced["checks"]["kernel"], reduced["checks"]["triangulation_kernel"]
+    return _sha(_dumped(reduced))
+
+
 def two_solid_mapping() -> RegionMapping:
     """The Spec 478 native fixture (enclosure around one body), mapped by face position as the tests do."""
     digest, sources = native_candidate_solids(TWO_SOLID_SPEC)
@@ -98,7 +114,7 @@ def two_solid_identity(tmp_path: Path) -> dict[str, Any]:
         "mapping_json": _sha(_dumped(dumped)),
         "mesh_dictionaries": {name: _sha(text) for name, text in dictionaries.items()},
         "location": list(location.point),
-        "manifest_sha256": manifest["manifest_sha256"],
+        "manifest_reduced_sha256": reduced_manifest_sha256(manifest),
         "manifest_patches": sorted(manifest["patches"]),
         "manifest_checks": sorted(manifest["checks"]),
         "flows": flows,
@@ -173,7 +189,7 @@ GOLDEN: dict[str, Any] = {'candidate_digest': 'sha256:7a9befe59e34dd1dc4ec1aed0e
                      'tolerance_m',
                      'triangulation_kernel'],
  'manifest_patches': ['enclosure_wall', 'inlet', 'outlet', 'solid_wall'],
- 'manifest_sha256': '6c09e29e45c31c167ddb8198bc4c80f93cd3392a9c1fd79d75e26235d1d03ee7',
+ 'manifest_reduced_sha256': '05b44d533dce5bd31c9f7bcab30c1fd872eed2877e2dd9b8e47bd65256005922',
  'mapping_json': '097b95e01dd7c6c157a937afc646ce079b691ec553c81b317153a52cbb9e41ff',
  'mesh_dictionaries': {'blockMeshDict': 'f1d9cab78b8bf61ddb726d823c04ece036d94da7a8235a4d5a7ec4e5d60beee1',
                        'meshQualityDict': '7cd104c288d1782a16c9bd5fec80fad505301b5566679bff993436f8cef18ec7',

@@ -21,10 +21,10 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 
 | Path | Status | Purpose | Routes (UI / all) | AI capabilities | Files wired / backend-only / orphan | Tested | E2E flow | Public case | Alpha target | LOC |
 | --- | --- | --- | ---: | --- | ---: | --- | --- | --- | --- | ---: |
-| `backend/app/modules/agents` | live | Hermes agent responder: isolated local agent process, session pool, governed broker and MCP bridge. Agent output is advisory. | 0 / 1 | `blocker_coverage_act`, `browser_page_read`, `calc_run`, `consult`, `consult_read`, `dev_read`, `economics_act`, `economics_read`, `freecad_params_act`, `freecad_params_read`, `generic_cfd_act`, `generic_cfd_read`, `knowledge_read`, `materials_act`, `materials_read`, `paper_pdf_read`, `paper_search`, `patent_read`, `records_act`, `records_read`, `repo_read`, `structural_screening_read`, `turn_plan`, `web_search` (+14 through imports) | 29 / 2 / 1 | yes (83) | yes (3) | n/a | meets | 17000 |
-| `backend/app/modules/ai` | live | The AI execution spine: task runner, provider routing and gateway, budget and token guard, sensitivity labels and egress control, context packs, retrieval index, thread records and the ai_jobs ledger. | 30 / 39 | `retrieval_query` (+37 through imports) | 89 / 0 / 0 | yes (217) | yes (10) | n/a | meets | 34100 |
+| `backend/app/modules/agents` | live | Hermes agent responder: isolated local agent process, session pool, governed broker and MCP bridge. Agent output is advisory. | 0 / 1 | `blocker_coverage_act`, `browser_page_read`, `calc_run`, `consult`, `consult_read`, `dev_read`, `economics_act`, `economics_read`, `freecad_params_act`, `freecad_params_read`, `generic_cfd_act`, `generic_cfd_read`, `knowledge_read`, `materials_act`, `materials_read`, `paper_pdf_read`, `paper_search`, `patent_read`, `records_act`, `records_read`, `repo_read`, `structural_screening_read`, `turn_plan`, `web_search` (+14 through imports) | 29 / 2 / 1 | yes (84) | yes (3) | n/a | meets | 17000 |
+| `backend/app/modules/ai` | live | The AI execution spine: task runner, provider routing and gateway, budget and token guard, sensitivity labels and egress control, context packs, retrieval index, thread records and the ai_jobs ledger. | 30 / 39 | `retrieval_query` (+37 through imports) | 89 / 0 / 0 | yes (218) | yes (10) | n/a | meets | 34100 |
 | `backend/app/modules/bio_models` | live | Revisioned biological parameter sets, version-pinned growth model forms with their presentation cards, and the cylindrical Beer-Lambert light kernel. | 15 / 15 | — (+38 through imports) | 6 / 0 / 0 | yes (25) | yes (1) | validated | meets | 1700 |
-| `backend/app/modules/bluecad` | live | Physical design: typed GeometrySpec to build123d CAD with STEP/STL/GLB export, Gmsh meshing, OpenFOAM pipe CFD, validation and evidence. Static FEM with CalculiX (fem_*) is in development. | 36 / 41 | `bluecad_draft` (+37 through imports) | 69 / 0 / 8 | yes (96) | yes (5) | partial | partial | 26400 |
+| `backend/app/modules/bluecad` | live | Physical design: typed GeometrySpec to build123d CAD with STEP/STL/GLB export, Gmsh meshing, OpenFOAM pipe CFD, validation and evidence. Static FEM with CalculiX (fem_*) is in development. | 36 / 41 | `bluecad_draft` (+37 through imports) | 69 / 0 / 8 | yes (99) | yes (5) | partial | partial | 26600 |
 | `backend/app/modules/coding` | live | Coding workspace backend: repository and CI truth read from GitHub, the development pipeline state, relay monitor, provider quota, commitment register view, benchmark failure register and governed coding actions. | 26 / 26 | — (+38 through imports) | 13 / 0 / 0 | yes (38) | yes (2) | n/a | meets | 8900 |
 | `backend/app/modules/consult` | in-development | Expert consult (spec 380): maintainer-owned zone and mode config, the digest-approved pack brief, the deterministic zone-A gate over the text the local executor writes, and the append-only attempt ledger with ask/auto approval. | 9 / 9 | — (+10 through imports) | 14 / 0 / 0 | yes (13) | yes (1) | n/a | partial | 4600 |
 | `backend/app/modules/development` | live | Roadmap items and calendar allocations for the Development workspace. | 10 / 16 | — (+21 through imports) | 6 / 0 / 0 | yes (8) | no (0) | n/a | meets | 1200 |
@@ -49,8 +49,8 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/secrets` | live | Runtime-only local secret store for provider credentials; values are never returned by the API. | 3 / 3 | — (+38 through imports) | 6 / 0 / 0 | yes (6) | no (0) | n/a | meets | 1000 |
 | `backend/app/modules/studio` | live | Studio: engineer-authored models (source, units, equations, geometry, procedures), derived documentation and example workspaces. | 24 / 24 | — (+38 through imports) | 13 / 0 / 0 | yes (13) | yes (1) | n/a | meets | 3500 |
 | `backend/app/modules/studio_runtime` | live | Isolated execution of explicitly submitted engineering Python (bubblewrap sandbox). | 1 / 2 | — (+38 through imports) | 4 / 0 / 0 | yes (15) | no (0) | n/a | meets | 600 |
-| `backend/app/modules/workspace_actions` | live | Typed, governed assistant actions over Process and BLUECAD owners, with apply and undo. | 4 / 4 | `bluecad_act`, `bluecad_draft`, `bluecad_read`, `environment_fetch`, `process_act`, `process_read`, `studio_act`, `studio_read`, `versions_act`, `versions_read` (+11 through imports) | 6 / 0 / 0 | yes (29) | yes (4) | n/a | meets | 5300 |
-| `backend/app/modules/workspaces` | live | Workspaces (create, archive, restore, rename), design versions (diff, Pareto ranking, scale similarity, evidence distance) and design components; seeds the default workspace. | 62 / 63 | — (+38 through imports) | 15 / 0 / 0 | yes (117) | yes (56) | n/a | meets | 6300 |
+| `backend/app/modules/workspace_actions` | live | Typed, governed assistant actions over Process and BLUECAD owners, with apply and undo. | 4 / 4 | `bluecad_act`, `bluecad_draft`, `bluecad_read`, `environment_fetch`, `process_act`, `process_read`, `studio_act`, `studio_read`, `versions_act`, `versions_read` (+11 through imports) | 6 / 0 / 0 | yes (30) | yes (4) | n/a | meets | 5300 |
+| `backend/app/modules/workspaces` | live | Workspaces (create, archive, restore, rename), design versions (diff, Pareto ranking, scale similarity, evidence distance) and design components; seeds the default workspace. | 62 / 63 | — (+38 through imports) | 15 / 0 / 0 | yes (120) | yes (56) | n/a | meets | 6300 |
 
 ### Not wired: backend-only and orphan items
 
@@ -171,7 +171,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 
 ### Fine
 
-- `backend/app/modules/ai` (`tested=yes (217)`, `e2e=yes (10)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/ai` (`tested=yes (218)`, `e2e=yes (10)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/bio_models` (`tested=yes (25)`, `e2e=yes (1)`, `public_case=validated`, `alpha_target=meets`)
 - `backend/app/modules/coding` (`tested=yes (38)`, `e2e=yes (2)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/development` (`tested=yes (8)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
@@ -189,8 +189,8 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 - `backend/app/modules/secrets` (`tested=yes (6)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/studio` (`tested=yes (13)`, `e2e=yes (1)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/studio_runtime` (`tested=yes (15)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
-- `backend/app/modules/workspace_actions` (`tested=yes (29)`, `e2e=yes (4)`, `public_case=n/a`, `alpha_target=meets`)
-- `backend/app/modules/workspaces` (`tested=yes (117)`, `e2e=yes (56)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/workspace_actions` (`tested=yes (30)`, `e2e=yes (4)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/workspaces` (`tested=yes (120)`, `e2e=yes (56)`, `public_case=n/a`, `alpha_target=meets`)
 
 ## Other areas
 
@@ -199,7 +199,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `backend/app/api` | live | System routes: health check, system info and storage initialization. | `/health`, `/system/info`, `/system/initialize` | 400 |
 | `backend/app/core` | live | Configuration, data-root paths, the SQLite database with additive schema (one `*_schema.py` per owner), the project-pack loader, the optional private vault overlay, bootstrap, errors and static serving of the built frontend. | `database.py`, `schema.py`, `packs.py`, `paths.py`, `config.py`, `theme_loader.py`, `appearance_profiles.py` | 6000 |
 | `backend/app/schemas` | backlog-candidate | One shared dataclass (ServiceStatus) with no consumer in the app; delete it or give it a purpose. | `common.py` | <100 |
-| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 209300 |
+| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 210500 |
 | `configs` | live | Declarative configuration: AI provider catalog, cloud escalation and egress policy, architecture-enforcement rules, BLUECAD tool registry, relay gateway. | `ai_providers.yaml`, `ai_egress_policy.json`, `architecture_enforcement.json` | <100 |
 | `e2e` | in-development | End-to-end browser walks (Playwright) over the built frontend; the required check for UI-changing PRs. Seed suite, to be developed (shared runner, CI, generated app path map). | `README.md`, `design_discovery_walk.mjs`, `case_walk.mjs` | 21100 |
 | `eval` | in-development | Local-model re-evaluation: classification and intake quality, latency, llama.cpp qualification and the second-brain retrieval benchmark. Everything here is marked to improve. | `local/README.md`, `local/llamacpp_qualification.py` | 1000 |
