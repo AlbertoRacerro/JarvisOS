@@ -77,6 +77,14 @@ def test_translation_rejects_reuse_spoofing_wrong_namespace_and_boot(tmp_path: P
     assert not jobs.is_wrapper(job, proc)
 
 
+@pytest.mark.parametrize("recorded,expected", [("previous-boot", "lost"), ("boot-one", "unknown"), (None, "unknown")])
+def test_a_restarted_machine_proves_a_hidden_job_is_gone(tmp_path: Path, recorded: str | None, expected: str) -> None:
+    proc, job = table(tmp_path)
+    job.update(pid_namespace="pid:[77]", boot_id=recorded)  # another sandbox: absence alone proves nothing
+    jobs._VISIBLE_NAMESPACES.clear()
+    assert jobs.effective_status(job, proc) == expected
+
+
 def test_zombie_wrapper_is_lost_without_persistent_outcome(tmp_path: Path) -> None:
     proc, job = table(tmp_path)
     process(proc, 47, state="Z", argv=b"")

@@ -226,6 +226,23 @@ def test_projection_rejects_oversized_register(fixture):
     assert projection(control, repo)["available"] is False
 
 
+def test_digest_tells_why_the_order_changed(fixture):
+    control, repo = fixture
+    now = datetime.now(UTC)
+    append(control, [
+        {"op": "add", "id": "R-1", "kind": "task", "text": "Luce nei tubi", "lane": "B", "ts": c.iso(now - timedelta(days=3))},
+        {"op": "move", "id": "R-1", "lane": "B", "first": True, "reason": "Vecchio motivo", "ts": c.iso(now - timedelta(days=2))},
+        {"op": "move", "id": "R-1", "lane": "B", "first": True, "reason": "La luce serve prima del confronto fra i tubi",
+         "ts": c.iso(now - timedelta(hours=1))}])
+    lines = observe.commitments_digest_lines(control, repo, now, {})
+    assert "Ordine dei lavori cambiato: La luce serve prima del confronto fra i tubi" in lines
+    assert not any("Vecchio motivo" in line for line in lines)
+    append(control, [{"op": "move", "id": "R-1", "lane": "B", "first": True, "reason": f"Motivo {word}", "ts": c.iso(now)}
+                     for word in ("uno", "due", "tre", "quattro")])
+    lines = observe.commitments_digest_lines(control, repo, now, {})
+    assert "Ordine dei lavori cambiato anche per altri 2 motivi" in lines
+
+
 def test_digest_lines_are_plain_and_missing_register_is_quiet(fixture):
     control, repo = fixture
     now = datetime.now(UTC)

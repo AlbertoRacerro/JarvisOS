@@ -3360,6 +3360,8 @@ def test_relay_start_opens_a_new_session_with_closed_stdin_and_profile_env(tmp_p
     monkeypatch.setattr(rc.subprocess, "Popen", lambda args, **kw: seen.update(args=args, **kw))
     rc.RelayAdapter(tmp_path, env={"AGENT_RELAY_CLAUDE_PERMISSION_MODE": "bypassPermissions"}).start("claude", None, "t", 1)
     assert "--continue" not in seen["args"] and seen["stdin"] is subprocess.DEVNULL
+    # model and effort are stated at launch, never left to a CLI alias or default
+    assert seen["args"][-2:] == ["--model", "claude-opus-5-6"] and seen["env"]["CLAUDE_CODE_EFFORT_LEVEL"] == "high"
     assert seen["env"]["AGENT_RELAY_CLAUDE_PERMISSION_MODE"] == "bypassPermissions" and "PATH" in seen["env"]
     rc.RelayAdapter(tmp_path).start("codex", HEAD, "t", 1)
     assert seen["args"][4:6] == ["--continue", HEAD] and seen["env"] is None

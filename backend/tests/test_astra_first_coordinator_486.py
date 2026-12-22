@@ -179,7 +179,7 @@ def test_specialist_codex_resolves_newest_astra_without_the_global_flag(tmp_path
     adapter.start("codex", None, "task", 1, coordinator_profile="specialist")
     assert spawned[-1][-2:] == ["--model", "gpt-6.3-astra"]
     adapter.start("claude", None, "task", 1, coordinator_profile="specialist")
-    assert "--model" not in spawned[-1]
+    assert spawned[-1][-2:] == ["--model", "claude-opus-5-6"]  # stated model, not an account catalog lookup
     adapter.start("codex", None, "task", 1)
     assert "--model" not in spawned[-1]
 
