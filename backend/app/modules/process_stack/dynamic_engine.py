@@ -801,6 +801,9 @@ def prepare(workspace_id: str, draft_id: str, scenario_id: str) -> Snapshot:
         head = draft._head(directory)
         revision = draft.load_revision(directory, head["revision"])
         document = revision["document"]
+        from app.modules.process_stack import cfd_binding
+
+        cfd_binding.refuse_non_current(document, workspace_id)
         studio = sorted(item.get("tag", item.get("id")) for item in document["objects"].values()
                         if item.get("kind") == "unit" and item.get("type") == "StudioUnit")
         if studio:

@@ -7,6 +7,9 @@ owner = "maintainer"
 "GET /workspaces/{workspace_id}/process/drafts/{draft_id}/dynamic/runs/{job_id}/balance-closure" = "pending maintainer decision (480)"
 "GET /workspaces/{workspace_id}/process/drafts/{draft_id}/runs/{run_id}/balance-closure" = "pending maintainer decision (480)"
 "pbr_adapter.py" = "pending maintainer decision (480)"
+"GET /workspaces/{workspace_id}/process/drafts/{draft_id}/cfd-bindings/eligible-runs" = "spec 505 frontend is the second task"
+"POST /workspaces/{workspace_id}/process/drafts/{draft_id}/cfd-bindings" = "spec 505 frontend is the second task"
+"DELETE /workspaces/{workspace_id}/process/drafts/{draft_id}/cfd-bindings/{unit_id}/{param_key}" = "spec 505 frontend is the second task"
 
 [audit]
 public_case = "partial"

@@ -8,8 +8,16 @@ from fastapi import APIRouter, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 
 from app.modules.bluecad.cfd_pipe import case_runs
-from app.modules.process_stack import balance_closure, dof_report, draft, quick_bounds, solve_jobs
+from app.modules.process_stack import (
+    balance_closure,
+    cfd_binding,
+    dof_report,
+    draft,
+    quick_bounds,
+    solve_jobs,
+)
 from app.modules.process_stack.draft_models import (
+    BindCfdRequest,
     CreateDraft,
     PatchRequest,
     ProposalDecision,
@@ -87,6 +95,32 @@ def limiting_scan(workspace_id: str, draft_id: str) -> dict[str, Any]:
 def patch(workspace_id: str, draft_id: str, payload: PatchRequest) -> dict[str, Any]:
     try:
         return draft.patch(workspace_id, draft_id, payload.expected_revision, list(payload.ops))
+    except draft.DraftError as exc:
+        raise _error(exc) from exc
+
+
+@router.get("/{draft_id}/cfd-bindings/eligible-runs")
+def cfd_eligible_runs(workspace_id: str, draft_id: str,
+                      observable: str = "pressure_drop_pa") -> list[dict[str, Any]]:
+    try:
+        return cfd_binding.eligible_runs(workspace_id, draft_id, observable)
+    except draft.DraftError as exc:
+        raise _error(exc) from exc
+
+
+@router.post("/{draft_id}/cfd-bindings")
+def bind_cfd(workspace_id: str, draft_id: str, payload: BindCfdRequest) -> dict[str, Any]:
+    try:
+        return cfd_binding.bind(workspace_id, draft_id, payload)
+    except draft.DraftError as exc:
+        raise _error(exc) from exc
+
+
+@router.delete("/{draft_id}/cfd-bindings/{unit_id}/{param_key}")
+def unbind_cfd(workspace_id: str, draft_id: str, unit_id: str, param_key: str,
+               expected_revision: str) -> dict[str, Any]:
+    try:
+        return cfd_binding.unbind(workspace_id, draft_id, unit_id, param_key, expected_revision)
     except draft.DraftError as exc:
         raise _error(exc) from exc
 
