@@ -15,6 +15,7 @@ import type { Profile, ProfileValues } from "../components/environment/types";
 import type { DesignComponent } from "../api/designProject";
 import NumericInput from "../components/ui/NumericInput";
 import { DesignStatus } from "../components/design/DesignStatus";
+import FreecadStaticFemPanel from "../components/design/FreecadStaticFemPanel";
 import StructuralScreeningSection from "../components/design/StructuralScreeningSection";
 import {
   deriveMotionDefaults,
@@ -513,6 +514,8 @@ export default function DesignMotionPanel({
       </div>
 
       <StructuralScreeningSection workspaceId={workspaceId} />
+
+      <FreecadStaticFemPanel workspaceId={workspaceId} />
     </section>
   );
 }

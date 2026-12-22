@@ -1,0 +1,673 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { getWorkspaceMaterials, type MaterialCard } from "../../api/materials";
+import {
+  confirmFemProposal,
+  dismissFemProposal,
+  getFemContract,
+  getFemInspection,
+  getFemProposal,
+  getFemRun,
+  getFemSetup,
+  getFemStatus,
+  inspectFemPart,
+  listFemFiles,
+  listFemRuns,
+  putFemSetup,
+  startFemRun,
+  undoFemSetup,
+  type FemConstraint,
+  type FemContract,
+  type FemField,
+  type FemFile,
+  type FemInspection,
+  type FemOverride,
+  type FemProposal,
+  type FemRun,
+  type FemRunSummary,
+  type FemSetup,
+  type FemSource,
+  type FemStatus,
+  type FemValues,
+} from "../../api/freecadFem";
+import NumericInput from "../ui/NumericInput";
+
+export interface FreecadStaticFemPanelProps {
+  workspaceId: string;
+}
+
+const SOURCE_LABEL: Record<FemSource, string> = {
+  default: "predefinito",
+  local_model: "assistente",
+  user: "utente",
+  chat: "chat",
+};
+
+const FIELD_LABEL: Record<string, string> = {
+  material_id: "Materiale (libreria Materiali)",
+  fixed: "Vincoli fissi",
+  forces: "Forze",
+  pressures: "Pressioni",
+  self_weight_enabled: "Peso proprio",
+  gravity_m_s2: "Gravità (x, y, z)",
+  mesh_max_length_mm: "Dimensione massima mesh",
+  mesh_min_length_mm: "Dimensione minima mesh",
+  mesh_element_order: "Ordine degli elementi",
+  mesh_algorithm_2d: "Algoritmo mesh 2D",
+  mesh_algorithm_3d: "Algoritmo mesh 3D",
+  solver_matrix_type: "Solutore matriciale",
+  solver_cpus: "CPU del solutore",
+  solver_timeout_s: "Tempo massimo del solutore",
+};
+
+const SECTION_TITLE: Record<string, string> = {
+  material: "Materiale",
+  constraints: "Vincoli e carichi",
+  mesh: "Mesh",
+  solver: "Solutore",
+};
+
+type Row = { faces: string; magnitude: string; direction: [string, string, string]; reversed: boolean };
+type Draft = string | boolean | string[] | Row[];
+
+const emptyRow = (): Row => ({ faces: "", magnitude: "", direction: ["0", "0", "-1"], reversed: false });
+
+function magnitudeKey(name: string): "magnitude_n" | "magnitude_mpa" | null {
+  if (name === "forces") return "magnitude_n";
+  if (name === "pressures") return "magnitude_mpa";
+  return null;
+}
+
+function toRows(name: string, value: unknown): Row[] {
+  const key = magnitudeKey(name);
+  return (Array.isArray(value) ? (value as FemConstraint[]) : []).map((entry) => ({
+    faces: entry.faces.map((ref) => ref.face).join(", "),
+    magnitude: key ? String(entry[key] ?? "") : "",
+    direction: (entry.direction ?? [0, 0, -1]).map(String) as [string, string, string],
+    reversed: entry.reversed === true,
+  }));
+}
+
+function fromRows(name: string, rows: Row[]): FemConstraint[] {
+  const key = magnitudeKey(name);
+  return rows.map((row) => ({
+    faces: row.faces.split(/[\s,;]+/).filter(Boolean).map((token) => ({ face: Number(token) })),
+    ...(key ? { [key]: Number(row.magnitude) } : {}),
+    ...(name === "forces" ? { direction: row.direction.map(Number) } : {}),
+    ...(key ? { reversed: row.reversed } : {}),
+  }));
+}
+
+function toDraft(name: string, field: FemField, value: unknown): Draft {
+  if (field.kind === "constraint_list") return toRows(name, value);
+  if (field.kind === "bool") return value === true;
+  if (field.kind === "real3") return (Array.isArray(value) ? value : [0, 0, 0]).map(String);
+  return value === null || value === undefined ? "" : String(value);
+}
+
+function fromDraft(name: string, field: FemField, draft: Draft): unknown {
+  if (field.kind === "constraint_list") return fromRows(name, draft as Row[]);
+  if (field.kind === "bool") return draft === true;
+  if (field.kind === "real3") return (draft as string[]).map(Number);
+  if (field.kind === "real" || field.kind === "int") return Number(draft);
+  if (field.kind === "enum") return (field.choices ?? []).find((choice) => String(choice) === draft);
+  return String(draft).trim() === "" ? null : String(draft).trim();
+}
+
+function canonical(name: string, field: FemField, value: unknown): string {
+  return JSON.stringify(fromDraft(name, field, toDraft(name, field, value)));
+}
+
+function fmt(value: number | null | undefined, unit: string, digits = 4): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "manca il dato";
+  const abs = Math.abs(value);
+  const text = abs !== 0 && (abs >= 1e5 || abs < 1e-3) ? value.toExponential(3) : value.toFixed(digits);
+  return `${text} ${unit}`.trim();
+}
+
+function fmtVec(values: number[] | null | undefined, unit: string): string {
+  return values && values.length === 3 ? `(${values.map((v) => fmt(v, "", 3)).join(", ")}) ${unit}`.trim() : "manca il dato";
+}
+
+function SourceBadge({ source }: Readonly<{ source: FemSource | undefined }>) {
+  const value = source ?? "default";
+  return (
+    <span className={`check-badge fem-source fem-source--${value}`} data-fem-source={value}>
+      {SOURCE_LABEL[value]}
+    </span>
+  );
+}
+
+function shown(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadStaticFemPanelProps>) {
+  const [status, setStatus] = useState<FemStatus | null>(null);
+  const [contract, setContract] = useState<FemContract | null>(null);
+  const [files, setFiles] = useState<FemFile[]>([]);
+  const [fileSha, setFileSha] = useState("");
+  const [materials, setMaterials] = useState<MaterialCard[]>([]);
+  const [setup, setSetup] = useState<FemSetup | null>(null);
+  const [draft, setDraft] = useState<Record<string, Draft>>({});
+  const [inspection, setInspection] = useState<FemInspection | null>(null);
+  const [overrides, setOverrides] = useState<FemOverride[]>([]);
+  const [proposal, setProposal] = useState<FemProposal | null>(null);
+  const [runs, setRuns] = useState<FemRunSummary[]>([]);
+  const [activeRun, setActiveRun] = useState<FemRun | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const fail = (cause: unknown) => setError(cause instanceof Error ? cause.message : "Operazione non riuscita.");
+
+  const loadRuns = useCallback(async () => {
+    try {
+      setRuns(await listFemRuns(workspaceId));
+    } catch {
+      // The run list is best effort; a failed run is still shown from its own response.
+    }
+  }, [workspaceId]);
+
+  const loadContext = useCallback(async () => {
+    try {
+      const [nextStatus, nextContract, nextFiles, nextProposal] = await Promise.all([
+        getFemStatus(workspaceId),
+        getFemContract(workspaceId),
+        listFemFiles(workspaceId),
+        getFemProposal(workspaceId),
+      ]);
+      setStatus(nextStatus);
+      setContract(nextContract);
+      setFiles(nextFiles);
+      setProposal(nextProposal);
+      setFileSha((previous) =>
+        nextFiles.some((file) => file.file_sha256 === previous)
+          ? previous
+          : (nextProposal?.file_sha256 ?? nextFiles[0]?.file_sha256 ?? ""),
+      );
+    } catch (cause) {
+      fail(cause);
+    }
+    try {
+      setMaterials((await getWorkspaceMaterials(workspaceId)).materials);
+    } catch {
+      // The material list only fails on an unreachable workspace; the run reports a missing material itself.
+    }
+    await loadRuns();
+  }, [workspaceId, loadRuns]);
+
+  useEffect(() => {
+    void loadContext();
+  }, [loadContext]);
+
+  const applySetup = useCallback((next: FemSetup, fields: FemContract) => {
+    setSetup(next);
+    setDraft(Object.fromEntries(Object.entries(fields.editable).map(([name, field]) => [name, toDraft(name, field, next.values[name])])));
+  }, []);
+
+  useEffect(() => {
+    if (!fileSha || !contract) {
+      setSetup(null);
+      setInspection(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [nextSetup, nextInspection] = await Promise.all([getFemSetup(workspaceId, fileSha), getFemInspection(workspaceId, fileSha)]);
+        if (cancelled) return;
+        applySetup(nextSetup, contract);
+        setInspection(nextInspection);
+        setOverrides((nextInspection as (FemInspection & { parameter_overrides?: FemOverride[] }) | null)?.parameter_overrides?.map(({ alias, expression }) => ({ alias, expression })) ?? []);
+      } catch (cause) {
+        if (!cancelled) fail(cause);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, fileSha, contract, applySetup]);
+
+  const dirtyFields = useMemo(() => {
+    if (!contract || !setup) return [] as string[];
+    return Object.entries(contract.editable)
+      .filter(([name, field]) => name in draft && JSON.stringify(fromDraft(name, field, draft[name])) !== canonical(name, field, setup.values[name]))
+      .map(([name]) => name);
+  }, [contract, setup, draft]);
+
+  const run = async (action: () => Promise<FemRun>, label: string) => {
+    setBusy(label);
+    setError(null);
+    try {
+      setActiveRun(await action());
+      setProposal(null);
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      setBusy(null);
+      await loadRuns();
+    }
+  };
+
+  const saveSettings = async () => {
+    if (!contract) return;
+    setBusy("save");
+    setError(null);
+    try {
+      const patch: FemValues = Object.fromEntries(dirtyFields.map((name) => [name, fromDraft(name, contract.editable[name], draft[name])]));
+      applySetup(await putFemSetup(workspaceId, fileSha, patch), contract);
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const undoChat = async () => {
+    if (!contract || !setup?.undo_token) return;
+    setBusy("undo");
+    setError(null);
+    try {
+      applySetup(await undoFemSetup(workspaceId, fileSha, setup.undo_token), contract);
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const inspectPart = async () => {
+    setBusy("inspect");
+    setError(null);
+    try {
+      setInspection(await inspectFemPart(workspaceId, fileSha, overrides.filter((item) => item.alias.trim())));
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const selectRun = async (runId: string) => {
+    try {
+      setActiveRun(await getFemRun(workspaceId, runId));
+    } catch (cause) {
+      fail(cause);
+    }
+  };
+
+  const setDraftField = (name: string, value: Draft) => setDraft((previous) => ({ ...previous, [name]: value }));
+  const cleanOverrides = overrides.filter((item) => item.alias.trim() && item.expression.trim());
+  const ready = status?.ready === true;
+  const canRun = ready && !!fileSha && dirtyFields.length === 0 && busy === null;
+  const results = activeRun?.results ?? null;
+
+  const renderScalar = (name: string, field: FemField) => {
+    const value = draft[name];
+    const label = FIELD_LABEL[name] ?? name;
+    const hint = `${field.domain}${field.unit ? ` (${field.unit})` : ""}`;
+    if (field.kind === "bool") {
+      return <input type="checkbox" aria-label={label} checked={value === true} onChange={(e) => setDraftField(name, e.target.checked)} />;
+    }
+    if (field.kind === "real3") {
+      return (
+        <span className="fem-panel__vector">
+          {(value as string[]).map((component, index) => (
+            <NumericInput
+              key={index}
+              aria-label={`${label} ${"xyz"[index]}`}
+              value={component}
+              onValueChange={(text) => setDraftField(name, (value as string[]).map((old, i) => (i === index ? text : old)))}
+            />
+          ))}
+        </span>
+      );
+    }
+    if (field.kind === "enum") {
+      return (
+        <select aria-label={label} value={String(value)} onChange={(e) => setDraftField(name, e.target.value)}>
+          {(field.choices ?? []).map((choice) => (
+            <option key={String(choice)} value={String(choice)}>{String(choice)}</option>
+          ))}
+        </select>
+      );
+    }
+    if (name === "material_id") {
+      return (
+        <select aria-label={label} value={String(value)} onChange={(e) => setDraftField(name, e.target.value)}>
+          <option value="">manca il dato</option>
+          {materials.map((card) => (
+            <option key={card.material_id} value={card.material_id}>{card.name}</option>
+          ))}
+          {String(value) && !materials.some((card) => card.material_id === value) ? <option value={String(value)}>{String(value)}</option> : null}
+        </select>
+      );
+    }
+    return (
+      <NumericInput
+        aria-label={label}
+        title={hint}
+        value={String(value)}
+        min={field.minimum}
+        max={field.maximum}
+        integer={field.kind === "int"}
+        onValueChange={(text) => setDraftField(name, text)}
+      />
+    );
+  };
+
+  const renderConstraints = (name: string, field: FemField) => {
+    const rows = draft[name] as Row[];
+    const update = (index: number, patch: Partial<Row>) => setDraftField(name, rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+    const label = FIELD_LABEL[name] ?? name;
+    return (
+      <div className="fem-panel__constraints">
+        {rows.map((row, index) => (
+          <div key={index} className="fem-panel__constraint">
+            <input
+              aria-label={`${label}: facce`}
+              placeholder="facce, es. 1, 2"
+              value={row.faces}
+              onChange={(e) => update(index, { faces: e.target.value })}
+            />
+            {magnitudeKey(name) ? (
+              <NumericInput
+                aria-label={`${label}: intensità (${field.unit})`}
+                value={row.magnitude}
+                min={0}
+                minExclusive
+                onValueChange={(text) => update(index, { magnitude: text })}
+              />
+            ) : null}
+            {name === "forces"
+              ? row.direction.map((component, axis) => (
+                  <NumericInput
+                    key={axis}
+                    aria-label={`${label}: direzione ${"xyz"[axis]}`}
+                    value={component}
+                    onValueChange={(text) => update(index, { direction: row.direction.map((old, i) => (i === axis ? text : old)) as Row["direction"] })}
+                  />
+                ))
+              : null}
+            {magnitudeKey(name) ? (
+              <label>
+                <input type="checkbox" checked={row.reversed} onChange={(e) => update(index, { reversed: e.target.checked })} /> invertita
+              </label>
+            ) : null}
+            <button type="button" onClick={() => setDraftField(name, rows.filter((_, i) => i !== index))}>Rimuovi</button>
+          </div>
+        ))}
+        <button type="button" onClick={() => setDraftField(name, [...rows, emptyRow()])}>Aggiungi {label.toLowerCase()}</button>
+      </div>
+    );
+  };
+
+  const sections = contract
+    ? Object.entries(contract.editable).reduce<Record<string, [string, FemField][]>>((acc, entry) => {
+        (acc[entry[1].section] ??= []).push(entry);
+        return acc;
+      }, {})
+    : {};
+
+  return (
+    <section className="structural-screening fem-panel" aria-label="Analisi statica (FreeCAD)">
+      <div className="structural-screening__head">
+        <div>
+          <h3>Analisi statica (FreeCAD)</h3>
+          <p className="design-project__dynamic-intro">
+            Analisi strutturale statica di una parte FreeCAD registrata (Gmsh + CalculiX), in <code>mm, N, MPa</code>. Ogni
+            impostazione mostra chi l&apos;ha scelta: predefinito, assistente, utente o chat.
+          </p>
+        </div>
+        <div className="fem-panel__status" role="status">
+          {status === null ? "Stato di FreeCAD in verifica…" : ready ? (
+            <span className="check-badge check-badge--pass" data-fem-ready="true">FreeCAD pronto</span>
+          ) : (
+            <span className="check-badge check-badge--fail" data-fem-ready="false">FreeCAD non disponibile</span>
+          )}
+        </div>
+      </div>
+
+      {status && !ready ? (
+        <p role="alert" className="structural-screening__blocking">
+          Analisi non disponibile: {status.message ?? "FreeCAD non è configurato."} <code>{status.code}</code>. Le impostazioni
+          restano modificabili, ma l&apos;analisi non può partire.
+        </p>
+      ) : null}
+      {error ? <p role="alert" className="design-project__error">{error}</p> : null}
+
+      {proposal ? (
+        <div className="structural-screening__card fem-panel__proposal" aria-label="Analisi proposta dalla chat">
+          <strong>La chat propone di avviare l&apos;analisi</strong>
+          <span>
+            Parte: {files.find((file) => file.file_sha256 === proposal.file_sha256)?.file_name ?? proposal.file_sha256.slice(0, 12)}
+            {proposal.parameter_overrides.length > 0
+              ? `; parametri: ${proposal.parameter_overrides.map((item) => `${item.alias} = ${item.expression}`).join(", ")}`
+              : ""}
+          </span>
+          <div>
+            <button type="button" disabled={!ready || busy !== null} onClick={() => void run(() => confirmFemProposal(workspaceId, proposal.proposal_id), "run")}>
+              Conferma e avvia
+            </button>{" "}
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void dismissFemProposal(workspaceId, proposal.proposal_id).then(() => setProposal(null)).catch(fail)}
+            >
+              Rifiuta
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <fieldset className="structural-screening__fieldset">
+        <legend>Parte e parametri</legend>
+        {files.length === 0 ? (
+          <p>Nessun documento FreeCAD registrato in questo workspace: caricalo da BlueCad e riapri questa sezione.</p>
+        ) : (
+          <label>
+            Documento FreeCAD{" "}
+            <select aria-label="Documento FreeCAD" value={fileSha} onChange={(e) => setFileSha(e.target.value)}>
+              {files.map((file) => (
+                <option key={file.file_sha256} value={file.file_sha256}>{file.file_name}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        <div className="fem-panel__overrides">
+          <strong>Parametri nominati della parte</strong>
+          <datalist id="fem-aliases">
+            {(inspection?.aliases ?? []).map((item) => <option key={item.alias} value={item.alias} />)}
+          </datalist>
+          {overrides.map((item, index) => (
+            <div key={index} className="fem-panel__constraint">
+              <input
+                aria-label="Nome del parametro"
+                list="fem-aliases"
+                value={item.alias}
+                onChange={(e) => setOverrides(overrides.map((old, i) => (i === index ? { ...old, alias: e.target.value } : old)))}
+              />
+              <input
+                aria-label="Espressione del parametro"
+                placeholder="es. 210 mm"
+                value={item.expression}
+                onChange={(e) => setOverrides(overrides.map((old, i) => (i === index ? { ...old, expression: e.target.value } : old)))}
+              />
+              <SourceBadge source="user" />
+              <button type="button" onClick={() => setOverrides(overrides.filter((_, i) => i !== index))}>Rimuovi</button>
+            </div>
+          ))}
+          <button type="button" onClick={() => setOverrides([...overrides, { alias: "", expression: "" }])}>Aggiungi parametro</button>
+          <p className="design-project__dynamic-intro">I parametri valgono per l&apos;ispezione e per l&apos;analisi; il file originale non viene modificato.</p>
+        </div>
+        <div>
+          <button type="button" disabled={!ready || !fileSha || busy !== null} onClick={() => void inspectPart()}>
+            {busy === "inspect" ? "Ispezione…" : "Ispeziona la parte"}
+          </button>
+        </div>
+        {inspection ? (
+          <table className="fem-panel__faces" aria-label="Facce della parte">
+            <thead>
+              <tr><th>Faccia</th><th>Tipo</th><th>Area (mm²)</th><th>Baricentro (mm)</th><th>Normale</th></tr>
+            </thead>
+            <tbody>
+              {inspection.faces.map((face) => (
+                <tr key={face.face}>
+                  <td>{face.face}</td>
+                  <td>{face.surface ?? ""}</td>
+                  <td>{fmt(face.area_mm2, "", 3)}</td>
+                  <td>{fmtVec(face.centroid_mm, "")}</td>
+                  <td>{face.normal ? fmtVec(face.normal, "") : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <p className="design-project__dynamic-intro">Ispeziona la parte per elencare le facce da usare in vincoli e carichi.</p>
+        )}
+      </fieldset>
+
+      {setup && contract ? (
+        <form
+          aria-label="Impostazioni analisi statica"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void saveSettings();
+          }}
+        >
+          {Object.entries(sections).map(([section, entries]) => (
+            <fieldset key={section} className="structural-screening__fieldset">
+              <legend>{SECTION_TITLE[section] ?? section}</legend>
+              {entries.map(([name, field]) => (
+                <div key={name} className="fem-panel__field" data-fem-field={name}>
+                  <span className="fem-panel__label">
+                    {FIELD_LABEL[name] ?? name}
+                    {field.unit ? ` (${field.unit})` : ""}
+                  </span>
+                  {field.kind === "constraint_list" ? renderConstraints(name, field) : renderScalar(name, field)}
+                  <SourceBadge source={setup.sources[name]} />
+                  <span className="fem-panel__range">{field.domain}</span>
+                </div>
+              ))}
+            </fieldset>
+          ))}
+          <div className="fem-panel__actions">
+            <button type="submit" disabled={dirtyFields.length === 0 || busy !== null}>Salva impostazioni</button>
+            {setup.undo_token ? (
+              <button type="button" disabled={busy !== null} onClick={() => void undoChat()}>Annulla modifica della chat</button>
+            ) : null}
+            <button type="button" disabled={!canRun} onClick={() => void run(() => startFemRun(workspaceId, fileSha, cleanOverrides), "run")}>
+              {busy === "run" ? "Analisi in corso…" : "Avvia analisi"}
+            </button>
+            {dirtyFields.length > 0 ? <span>Salva le modifiche prima di avviare l&apos;analisi.</span> : null}
+          </div>
+        </form>
+      ) : null}
+
+      {contract ? (
+        <details className="structural-screening__details">
+          <summary>Impostazioni non ancora modificabili ({Object.keys(contract.not_yet_editable).length})</summary>
+          <ul className="structural-screening__gates">
+            {Object.entries(contract.not_yet_editable).map(([name, reason]) => (
+              <li key={name}>
+                <strong>{name}</strong>: {reason}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+
+      {activeRun ? (
+        <div className="structural-screening__card" aria-label="Risultati analisi statica" data-fem-run-status={activeRun.status}>
+          <div className="structural-screening__card-head">
+            <strong>Analisi {activeRun.run_id}</strong>
+            <span className={`check-badge check-badge--${activeRun.status === "completed" ? "pass" : "fail"}`}>
+              {activeRun.status === "completed" ? `completata: ${activeRun.verdict}` : "fallita"}
+            </span>
+          </div>
+          {activeRun.errors.length > 0 ? (
+            <ul role="alert" className="structural-screening__blocking">
+              {activeRun.errors.map((item, index) => (
+                <li key={index}><code>{item.code}</code>: {item.message}</li>
+              ))}
+            </ul>
+          ) : null}
+          {results ? (
+            <dl className="fem-panel__results">
+              <dt>Spostamento massimo</dt>
+              <dd>{fmt(results.max_displacement.value_mm, "mm")} in {fmtVec(results.max_displacement.location_mm, "mm")}</dd>
+              <dt>Von Mises massima</dt>
+              <dd>{fmt(results.max_von_mises.value_mpa, "MPa")} in {fmtVec(results.max_von_mises.location_mm, "mm")}</dd>
+              <dt>Reazioni vincolari</dt>
+              <dd>
+                forza {fmtVec(results.reactions.total_force_n, "N")}; momento {fmtVec(results.reactions.total_moment_n_mm, "N·mm")}
+              </dd>
+              <dt>Controllo di equilibrio</dt>
+              <dd>
+                <span className={`check-badge check-badge--${results.equilibrium.status === "ok" ? "pass" : results.equilibrium.status}`}>
+                  {results.equilibrium.status}
+                </span>{" "}
+                {results.equilibrium.residual_relative !== null
+                  ? `residuo ${(results.equilibrium.residual_relative * 100).toFixed(4)} %`
+                  : `non valutato: ${results.equilibrium.reason ?? "manca il dato"}`}
+              </dd>
+              <dt>Qualità della mesh</dt>
+              <dd>
+                {results.mesh.quality.status}: {fmt(results.mesh.quality.min_quality, "", 3)} (limite {results.mesh.quality.limit})
+              </dd>
+              <dt>Utilizzo rispetto allo snervamento</dt>
+              <dd>{results.utilisation.value !== null ? `${(results.utilisation.value * 100).toFixed(1)} %` : (results.utilisation.reason ?? "manca il dato")}</dd>
+            </dl>
+          ) : null}
+          <details className="structural-screening__details">
+            <summary>Impostazioni di questa analisi (confronto con quelle attuali)</summary>
+            <table aria-label="Impostazioni dell'analisi">
+              <thead>
+                <tr><th>Impostazione</th><th>Valore usato</th><th>Sorgente</th><th>Valore attuale</th></tr>
+              </thead>
+              <tbody>
+                {Object.entries(activeRun.settings.values).map(([name, value]) => {
+                  const current = setup?.values[name];
+                  return (
+                    <tr key={name} className={current !== undefined && shown(current) !== shown(value) ? "is-changed" : undefined}>
+                      <td>{FIELD_LABEL[name] ?? name}</td>
+                      <td><code>{shown(value)}</code></td>
+                      <td><SourceBadge source={activeRun.settings.sources[name]} /></td>
+                      <td>{activeRun.file_sha256 === fileSha && current !== undefined ? <code>{shown(current)}</code> : "—"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {activeRun.parameter_overrides.length > 0 ? (
+              <p>
+                Parametri: {activeRun.parameter_overrides.map((item) => `${item.alias} = ${item.expression} (${item.source})`).join(", ")}
+              </p>
+            ) : null}
+          </details>
+          <details className="structural-screening__details" open={activeRun.status === "failed"}>
+            <summary>Log del solutore</summary>
+            <pre className="fem-panel__log">{activeRun.log || "Nessun log."}</pre>
+          </details>
+        </div>
+      ) : null}
+
+      {runs.length > 0 ? (
+        <ul className="design-project__run-list" aria-label="Analisi precedenti">
+          {runs.map((item) => (
+            <li key={item.run_id}>
+              <button
+                type="button"
+                className={`design-project__run-item ${activeRun?.run_id === item.run_id ? "is-active" : ""}`}
+                onClick={() => void selectRun(item.run_id)}
+              >
+                <span className="run-id">{item.run_id}</span>
+                <span className="run-verdict">{item.status === "completed" ? (item.verdict ?? "") : "fallita"}</span>
+                <span className="run-time">{item.created_at ? new Date(item.created_at).toLocaleString() : ""}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
