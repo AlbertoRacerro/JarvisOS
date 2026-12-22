@@ -1704,7 +1704,7 @@ def supersede_requirements(
 
 # What the Italian digest would drop: codes, issue numbers, paths, file names, markup.
 _REASON_CODE_RE = re.compile(r"[`#<>/\\]|\b(?:req-|R-\d|contra-|L20\d\d|[mj]-20\d\d)|\b(?=[a-f]*\d)[0-9a-f]{7,}\b"
-                             r"|\b[\w-]+\.(?:py|mjs|js|tsx?|json|md|toml|ya?ml|sh|log)\b", re.IGNORECASE)
+                             r"|\b[\w-]+\.(?:py|mjs|js|tsx?|json|md|toml|ya?ml|sh|ps1|cmd|log)\b", re.IGNORECASE)
 
 
 def move_requirement(
