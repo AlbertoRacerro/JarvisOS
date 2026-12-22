@@ -349,3 +349,30 @@ def test_a_busy_confirm_keeps_the_proposal(env) -> None:  # noqa: F811
         assert busy.status_code == 409 and busy.json()["detail"]["code"] == "FREECAD_FEM_BUSY"
         assert client.get(f"{BASE}/run-proposal").json()["proposal_id"] == pid
         assert client.post(f"{BASE}/run-proposal/confirm", json={"proposal_id": pid}).status_code == 201
+
+
+def test_a_claimed_proposal_cannot_be_confirmed_by_a_second_caller(env, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    _, digest = env
+    worker, session = _worker_and_session("FEM statica")
+    with _client() as client:
+        assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": _full_values()}).status_code == 200
+        out, _ = _call(worker, session, "jarvis.freecad_fem_act", {"op": "run", "file_sha256": digest}, "a1")
+        pid = out["proposal"]["proposal_id"]
+        seen: list[str] = []
+        real_start = fem_service.start_run
+
+        def start_while_a_second_confirm_arrives(*args, **kwargs):
+            # A second caller arrives after the first one claimed the proposal and while its run is in flight.
+            with pytest.raises(fem_service.FemExecutionError) as second:
+                fem_service.confirm_proposal("main", pid)
+            seen.append(second.value.code)
+            raise fem_service.FemExecutionError("FREECAD_FEM_BUSY", "busy", 409)
+
+        monkeypatch.setattr(fem_service, "start_run", start_while_a_second_confirm_arrives)
+        busy = client.post(f"{BASE}/run-proposal/confirm", json={"proposal_id": pid})
+        assert busy.status_code == 409 and seen == ["FREECAD_FEM_PROPOSAL_NOT_FOUND"]
+        # Only the owner restores it on BUSY, so it comes back exactly once and runs once.
+        monkeypatch.setattr(fem_service, "start_run", real_start)
+        assert client.get(f"{BASE}/run-proposal").json()["proposal_id"] == pid
+        assert client.post(f"{BASE}/run-proposal/confirm", json={"proposal_id": pid}).status_code == 201
+        assert client.post(f"{BASE}/run-proposal/confirm", json={"proposal_id": pid}).status_code == 404

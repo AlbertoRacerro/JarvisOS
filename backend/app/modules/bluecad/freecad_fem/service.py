@@ -266,7 +266,8 @@ def propose_run(workspace_id: str, file_sha256: str, object_name: str | None, ov
                 "parameter_overrides": _validated_overrides(overrides, "chat"), "source": "chat", "created_at": _now(),
                 "setup_values": setup["values"], "setup_digest": _digest(setup["values"]),
                 "material": {"material_id": material["material_id"], "name": material["name"]}, "material_digest": _digest(material)}
-    _write_json(_proposal_path(workspace_id), proposal)
+    with _setup_lock(workspace_id):
+        _write_json(_proposal_path(workspace_id), proposal)
     return proposal
 
 
@@ -275,21 +276,25 @@ def get_proposal(workspace_id: str) -> dict[str, Any] | None:
 
 
 def dismiss_proposal(workspace_id: str, proposal_id: Any) -> None:
+    with _setup_lock(workspace_id):
+        _claim_proposal(workspace_id, proposal_id)
+
+
+def _claim_proposal(workspace_id: str, proposal_id: Any) -> dict[str, Any]:
+    """Read and remove the proposal in one step; the caller holds the setup lock, so only one caller can claim it."""
     proposal = get_proposal(workspace_id)
     if proposal is None or proposal.get("proposal_id") != proposal_id:
         raise FemExecutionError("FREECAD_FEM_PROPOSAL_NOT_FOUND", "Proposta di analisi non trovata.", 404)
     _proposal_path(workspace_id).unlink(missing_ok=True)
+    return proposal
 
 
 def confirm_proposal(workspace_id: str, proposal_id: Any) -> dict[str, Any]:
     """Run the proposed analysis with the confirmed setup; the proposal is consumed unless another analysis is merely running."""
-    proposal = get_proposal(workspace_id)
-    if proposal is None or proposal.get("proposal_id") != proposal_id:
-        raise FemExecutionError("FREECAD_FEM_PROPOSAL_NOT_FOUND", "Proposta di analisi non trovata.", 404)
-    _proposal_path(workspace_id).unlink(missing_ok=True)
-    file_sha256 = proposal["file_sha256"]
-    # The check and the snapshot share one lock hold, so the run uses exactly the values that were verified.
+    # The claim, the check and the snapshot share one lock hold: one caller owns the proposal and runs exactly the values it verified.
     with _setup_lock(workspace_id):
+        proposal = _claim_proposal(workspace_id, proposal_id)
+        file_sha256 = proposal["file_sha256"]
         setup = get_setup(workspace_id, file_sha256)
         if _digest(setup["values"]) != proposal.get("setup_digest"):
             raise FemExecutionError("FREECAD_FEM_PROPOSAL_STALE", "Le impostazioni sono cambiate dopo la proposta: chiedi una nuova proposta.",
@@ -303,8 +308,10 @@ def confirm_proposal(workspace_id: str, proposal_id: Any) -> dict[str, Any]:
                          [{"alias": item["alias"], "expression": item["expression"]} for item in proposal.get("parameter_overrides") or []],
                          "chat", _confirmed=(setup, material))
     except FemExecutionError as exc:
-        if exc.code == "FREECAD_FEM_BUSY" and get_proposal(workspace_id) is None:
-            _write_json(_proposal_path(workspace_id), proposal)
+        if exc.code == "FREECAD_FEM_BUSY":
+            with _setup_lock(workspace_id):
+                if get_proposal(workspace_id) is None:
+                    _write_json(_proposal_path(workspace_id), proposal)
         raise
 
 

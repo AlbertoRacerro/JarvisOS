@@ -2,8 +2,8 @@
 // Spec 503 PR 2: clean-profile Chromium walk of Design -> Motion/Mechanics -> "Analisi statica (FreeCAD)" WITHOUT a FreeCAD runtime.
 //
 // What this walk proves: the section is reachable from `/` with visible controls only; the registered part and every editable
-// setting are listed with their source (predefinito, utente, chat); an unsaved edit blocks confirming a chat proposal with a
-// visible reason; saving a setting persists it with source "utente"; with no registered FreeCAD runtime the section says so and
+// setting are listed with their source (predefinito, utente, chat); an unsaved edit shows its visible reason on the chat
+// proposal (confirm is already disabled without a runtime, so that the edit alone blocks confirming is NOT proven here); saving a setting persists it with source "utente"; with no registered FreeCAD runtime the section says so and
 // the run and the proposal confirmation stay disabled (no success is shown, no run record exists).
 // What it does NOT prove: any inspection, solver run, result, verdict or mesh. That needs a Linux FreeCAD, Gmsh and CalculiX
 // and has not been run here.
@@ -199,7 +199,7 @@ try {
     return { solver_timeout_s: setup.values.solver_timeout_s, source: setup.sources.solver_timeout_s };
   });
 
-  await step("proposal_is_now_stale_and_run_stays_refused", async () => {
+  await step("after_save_run_and_confirm_stay_refused", async () => {
     const run = panel.getByRole("button", { name: "Avvia analisi" });
     assert(await run.isDisabled(), "Avvia analisi must be disabled without FreeCAD");
     assert(await panel.getByRole("button", { name: "Conferma e avvia" }).isDisabled(), "confirm disabled");
