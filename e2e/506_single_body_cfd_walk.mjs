@@ -70,6 +70,7 @@ const PROJECT = "Spec 506 Single Body Proof";
 const COMPONENT = "Empty pipe";
 const FIRST_END_TIME = "30";
 const RERUN_END_TIME = "45";
+const MEMORY_MB = 2048;
 const NOT_APPLICABLE = "not applicable: no internal body";
 const RUN_TIMEOUT_MS = 10 * 60_000;
 const base = `http://127.0.0.1:${port}`;
@@ -332,7 +333,11 @@ try {
     await page.getByLabel("Workspace name").fill(PROJECT);
     await page.getByRole("button", { name: "Create workspace", exact: true }).click();
     await primaryNav.waitFor();
-    const project = (await get("/workspaces")).find((item) => item.name === PROJECT);
+    let project;
+    for (let i = 0; i < 40 && !project; i++) {
+      project = (await get("/workspaces")).find((item) => item.name === PROJECT);
+      if (!project) await delay(250);
+    }
     assert(project, "the UI-created workspace is not listed");
     const versions = await get(`/workspaces/${project.id}/design-versions`);
     ids = { project: project.id, version: versions.active_version_id };
@@ -367,8 +372,7 @@ try {
     await shot("sketch-saved-as-draft");
 
     await primaryNav.getByRole("link", { name: /^Design$/i }).click();
-    const tools = page.getByRole("button", { name: /Design tools/i }).first();
-    if (await tools.isVisible().catch(() => false)) await tools.click();
+    await page.locator("summary", { hasText: /Design tools/i }).first().click();
     await page.getByRole("link", { name: /BlueCad/i }).first().click();
     await page.locator(".status-draft").first().waitFor({ timeout: 15_000 });
     await page.getByRole("button", { name: /Use as starting point/i }).click();
@@ -438,6 +442,8 @@ try {
     await meshSetup.getByLabel(`Role of face ${planes[0].id}`, { exact: true }).selectOption({ label: "Inlet" });
     await meshSetup.getByLabel(`Role of face ${planes[1].id}`, { exact: true }).selectOption({ label: "Outlet" });
     await meshSetup.getByLabel("Mesh settings: blocks", { exact: true }).fill(BLOCKS);
+    // A small case: a cap below the default keeps the walk admissible while the host is busy with other runs.
+    await meshSetup.getByLabel("Run limits: memory_bytes", { exact: true }).fill(String(MEMORY_MB * 1024 * 1024));
     await meshSetup.getByRole("button", { name: "Save mesh setup", exact: true }).click();
     await meshSetup.getByText(/^Saved .* by user\.$/).waitFor({ timeout: 120_000 });
     const saved = await get(`${compPath()}/cfd-mesh/setup`);
@@ -490,6 +496,7 @@ try {
     await settingControl("Inlet boundary", "inlet_velocity_m_s").fill("0.01");
     await settingControl("Numerics", "endTime").fill(FIRST_END_TIME);
     await settingControl("Numerics", "writeInterval").fill(FIRST_END_TIME);
+    await settingControl("Run limits & resources", "memory_mb").fill(String(MEMORY_MB));
     assert((await settingSource("Turbulence", "simulationType")) === "user", "simulationType source should be user");
     assert((await settingSource("Numerics", "endTime")) === "user", "endTime source should be user");
     await physicsSetup.getByRole("button", { name: "Save physics setup", exact: true }).click();
