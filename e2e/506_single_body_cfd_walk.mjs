@@ -323,7 +323,7 @@ try {
     assert(flowRows.some((row) => /pressure drop/i.test(row.label) && row.value && row.value !== "—"), `no pressure drop value: ${JSON.stringify(flowRows)}`);
     const coverage = evBox.locator("details[aria-label='Physical coverage']");
     await coverage.getByText(/no internal body/i).first().waitFor();
-    await view(shotName, evBox);
+    await view(shotName, obsTable); // the whole evidence block is far taller than the viewport and would be clipped
     return { solid_rows: solidRows.length, flow_rows: flowRows.length };
   };
 
