@@ -7,6 +7,8 @@ candidate digest, or setup digest mismatch, writes OpenFOAM v2412 dictionaries f
 patch names, executes the pinned GPL-3.0 solver under shared ``RunLimits``, parses
 observables with kinematic-to-Pa scaling, computes incompressible boundary heat flux
 without compressible ``wallHeatFlux``, and emits a Spec 470 physical coverage manifest.
+Without an internal body (spec 506) the case has three patches: no ``solid_wall`` boundary
+condition, no ``solid_forces``, no ``solid_*`` observables, and the coverage says so.
 """
 
 from __future__ import annotations
@@ -44,7 +46,7 @@ from app.modules.bluecad.cfd_pipe.residuals import (
     required_fields,
 )
 from app.modules.bluecad.cfd_pipe.snappy_execution import FINAL_TIME, POLYMESH_FILES
-from app.modules.bluecad.cfd_pipe.snappy_settings import PATCH_ROLES
+from app.modules.bluecad.cfd_pipe.snappy_settings import ENCLOSURE_ONLY_ROLES, PATCH_ROLES
 from app.modules.bluecad.cfd_pipe.solver_execution import PARALLEL_TOOLS, mpi_solver_args
 from app.modules.bluecad.registry import ToolRegistryError, resolve_tool, run_tool
 
@@ -130,12 +132,20 @@ def _turbulence_fields(values: Mapping[str, Any]) -> tuple[str, ...]:
 
 
 def resolve_patch_names(mesh_setup: Mapping[str, Any]) -> dict[str, str]:
-    """Extract and validate the four user-chosen OpenFOAM patch names from a Spec 478 mesh setup."""
+    """Extract and validate the user-chosen OpenFOAM patch names from a Spec 478 mesh setup.
+
+    Four roles with an internal solid; three when ``solid_id`` and ``solid_wall`` are both null.
+    """
     mapping = mesh_setup.get("mapping")
     if not isinstance(mapping, Mapping):
         raise ValueError("mesh_setup lacks mapping")
+    if "solid_id" not in mapping or "solid_wall" not in mapping:
+        raise ValueError("mesh_setup mapping lacks solid_id or solid_wall (null when there is no internal body)")
+    if (mapping["solid_id"] is None) != (mapping["solid_wall"] is None):
+        raise ValueError("mesh_setup mapping solid_id and solid_wall must both be set or both be null")
+    roles = ENCLOSURE_ONLY_ROLES if mapping["solid_id"] is None else PATCH_ROLES
     patches: dict[str, str] = {}
-    for role in PATCH_ROLES:
+    for role in roles:
         entry = mapping.get(role)
         if not isinstance(entry, Mapping) or not isinstance(entry.get("name"), str):
             raise ValueError(f"mesh_setup mapping lacks patch name for role {role!r}")
@@ -143,7 +153,7 @@ def resolve_patch_names(mesh_setup: Mapping[str, Any]) -> dict[str, str]:
         if not _WORD.fullmatch(name) or name == "background":
             raise ValueError(f"invalid patch name {name!r} for role {role!r}")
         patches[role] = name
-    if len(set(patches.values())) != len(PATCH_ROLES):
+    if len(set(patches.values())) != len(roles):
         raise ValueError("mapped patch names must be unique across roles")
     return patches
 
@@ -284,9 +294,12 @@ def generic_flow_dictionaries(
     *,
     stop_now: bool = False,
 ) -> dict[str, str]:
-    """Render all ``0/*``, ``constant/*``, and ``system/*`` OpenFOAM v2412 dictionaries."""
-    if set(patches) != set(PATCH_ROLES):
-        raise ValueError(f"patches must map exactly {PATCH_ROLES}")
+    """Render all ``0/*``, ``constant/*``, and ``system/*`` OpenFOAM v2412 dictionaries.
+
+    Without an internal solid ``patches`` has no ``solid_wall`` and no entry is written for it.
+    """
+    if set(patches) not in (set(PATCH_ROLES), set(ENCLOSURE_ONLY_ROLES)):
+        raise ValueError(f"patches must map exactly {PATCH_ROLES} or {ENCLOSURE_ONLY_ROLES}")
     if not math.isfinite(inlet_area_m2) or inlet_area_m2 <= 0.0:
         raise ValueError("inlet_area_m2 must be positive and finite")
 
@@ -298,7 +311,11 @@ def generic_flow_dictionaries(
     inlet_p = patches["inlet"]
     outlet_p = patches["outlet"]
     enc_p = patches["enclosure_wall"]
-    solid_p = patches["solid_wall"]
+    solid_p = patches.get("solid_wall")  # None: no internal body
+
+    def solid(entry: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """The solid-wall boundary entry, in its place after the enclosure wall; none without a body."""
+        return {} if solid_p is None else {solid_p: entry}
 
     files: dict[str, str] = {}
 
@@ -318,7 +335,7 @@ def generic_flow_dictionaries(
         inlet_p: inlet_u,
         outlet_p: {"type": "inletOutlet", "inletValue": "uniform (0 0 0)", "value": "uniform (0 0 0)"},
         enc_p: {"type": "noSlip"},
-        solid_p: {"type": "noSlip"},
+        **solid({"type": "noSlip"}),
         "background": {"type": "zeroGradient"},
     }, foam_class="volVectorField")
 
@@ -329,14 +346,14 @@ def generic_flow_dictionaries(
             inlet_p: {"type": "fixedFluxPressure", "rho": "rhok", "value": p_kin},
             outlet_p: {"type": "fixedValue", "value": p_kin},
             enc_p: {"type": "fixedFluxPressure", "rho": "rhok", "value": p_kin},
-            solid_p: {"type": "fixedFluxPressure", "rho": "rhok", "value": p_kin},
+            **solid({"type": "fixedFluxPressure", "rho": "rhok", "value": p_kin}),
             "background": {"type": "zeroGradient"},
         })
         files["0/p"] = _field("p", "[0 2 -2 0 0 0 0]", p_kin, {
             inlet_p: {"type": "calculated", "value": p_kin},
             outlet_p: {"type": "calculated", "value": p_kin},
             enc_p: {"type": "calculated", "value": p_kin},
-            solid_p: {"type": "calculated", "value": p_kin},
+            **solid({"type": "calculated", "value": p_kin}),
             "background": {"type": "zeroGradient"},
         })
         t_in = f"uniform {fmt_scalar(v['inlet_temperature_k'])}"
@@ -350,19 +367,19 @@ def generic_flow_dictionaries(
                 float(v["enclosure_wall_heat_flux_w_m2"]),
                 k_fluid,
             ),
-            solid_p: _wall_thermal_bc(
+            **solid(_wall_thermal_bc(
                 v["solid_wall_thermal_mode"],
                 float(v["solid_wall_temperature_k"]),
                 float(v["solid_wall_heat_flux_w_m2"]),
                 k_fluid,
-            ),
+            )),
             "background": {"type": "zeroGradient"},
         })
         files["0/alphat"] = _field("alphat", "[0 2 -1 0 0 0 0]", "uniform 0", {
             inlet_p: {"type": "calculated", "value": "uniform 0"},
             outlet_p: {"type": "calculated", "value": "uniform 0"},
             enc_p: _wall_alphat_bc(sim_type, v["enclosure_wall_thermal_mode"], float(v["Prt"])),
-            solid_p: _wall_alphat_bc(sim_type, v["solid_wall_thermal_mode"], float(v["Prt"])),
+            **solid(_wall_alphat_bc(sim_type, v["solid_wall_thermal_mode"], float(v["Prt"]))),
             "background": {"type": "calculated", "value": "uniform 0"},
         })
     else:
@@ -370,7 +387,7 @@ def generic_flow_dictionaries(
             inlet_p: {"type": "zeroGradient"},
             outlet_p: {"type": "fixedValue", "value": p_kin},
             enc_p: {"type": "zeroGradient"},
-            solid_p: {"type": "zeroGradient"},
+            **solid({"type": "zeroGradient"}),
             "background": {"type": "zeroGradient"},
         })
 
@@ -382,7 +399,7 @@ def generic_flow_dictionaries(
             inlet_p: {"type": "fixedValue", "value": k_str},
             outlet_p: {"type": "inletOutlet", "inletValue": k_str, "value": k_str},
             enc_p: {"type": "kqRWallFunction", "value": k_str},
-            solid_p: {"type": "kqRWallFunction", "value": k_str},
+            **solid({"type": "kqRWallFunction", "value": k_str}),
             "background": {"type": "zeroGradient"},
         })
         if v["RASModel"] == "kOmegaSST":
@@ -391,7 +408,7 @@ def generic_flow_dictionaries(
                 inlet_p: {"type": "fixedValue", "value": w_str},
                 outlet_p: {"type": "inletOutlet", "inletValue": w_str, "value": w_str},
                 enc_p: {"type": "omegaWallFunction", "value": w_str},
-                solid_p: {"type": "omegaWallFunction", "value": w_str},
+                **solid({"type": "omegaWallFunction", "value": w_str}),
                 "background": {"type": "zeroGradient"},
             })
         else:
@@ -400,14 +417,14 @@ def generic_flow_dictionaries(
                 inlet_p: {"type": "fixedValue", "value": e_str},
                 outlet_p: {"type": "inletOutlet", "inletValue": e_str, "value": e_str},
                 enc_p: {"type": "epsilonWallFunction", "value": e_str},
-                solid_p: {"type": "epsilonWallFunction", "value": e_str},
+                **solid({"type": "epsilonWallFunction", "value": e_str}),
                 "background": {"type": "zeroGradient"},
             })
         files["0/nut"] = _field("nut", "[0 2 -1 0 0 0 0]", "uniform 0", {
             inlet_p: {"type": "calculated", "value": "uniform 0"},
             outlet_p: {"type": "calculated", "value": "uniform 0"},
             enc_p: {"type": "nutkWallFunction", "value": "uniform 0"},
-            solid_p: {"type": "nutkWallFunction", "value": "uniform 0"},
+            **solid({"type": "nutkWallFunction", "value": "uniform 0"}),
             "background": {"type": "calculated", "value": "uniform 0"},
         })
 
@@ -503,6 +520,7 @@ def generic_flow_dictionaries(
         )
 
     # system/controlDict with OpenFOAM v2412 incompressible functionObjects (never wallHeatFlux)
+    wall_patches = (enc_p,) if solid_p is None else (enc_p, solid_p)
     functions: dict[str, Any] = {
         "inlet_flow": {
             "type": "surfaceFieldValue",
@@ -554,7 +572,7 @@ def generic_flow_dictionaries(
             "writeControl": "writeTime",
             "writeFields": "true",
             "log": "false",
-            "patches": (enc_p, solid_p),
+            "patches": wall_patches,
         },
         "wall_y_plus": {
             "type": "yPlus",
@@ -562,9 +580,11 @@ def generic_flow_dictionaries(
             "writeControl": "writeTime",
             "writeFields": "true",
             "log": "false",
-            "patches": (enc_p, solid_p),
+            "patches": wall_patches,
         },
-        "solid_forces": {
+    }
+    if solid_p is not None:
+        functions["solid_forces"] = {
             "type": "forces",
             "libs": ('"libforces.so"',),
             "writeControl": "writeTime",
@@ -573,8 +593,7 @@ def generic_flow_dictionaries(
             "rho": "rhoInf",
             "rhoInf": float(v["rho_ref"]),
             "CofR": (0.0, 0.0, 0.0),
-        },
-    }
+        }
     if thermal:
         functions["inlet_temperature"] = {
             "type": "surfaceFieldValue",
@@ -1073,8 +1092,13 @@ def parse_generic_flow_observables(
     *,
     face_areas: np.ndarray | None = None,
 ) -> tuple[str | None, dict[str, Any], tuple[str, ...]]:
-    """Parse final-time observables with kinematic-to-Pa scaling and incompressible heat flux."""
+    """Parse final-time observables with kinematic-to-Pa scaling and incompressible heat flux.
+
+    Without an internal body (no ``solid_wall`` patch) the ``solid_*`` observables are absent,
+    not zero: they do not apply.
+    """
     v = admission.values
+    internal_body = "solid_wall" in patches
     solver_mode = v["solver_mode"]
     thermal = solver_mode == "buoyantBoussinesqSimpleFoam"
     rho_ref = float(v["rho_ref"])
@@ -1115,6 +1139,8 @@ def parse_generic_flow_observables(
             "solid_heat_rate_w": None,
             "energy_imbalance_rel": None,
         })
+    if not internal_body:
+        obs = {key: value for key, value in obs.items() if not key.startswith("solid_")}
 
     if expected_time is None:
         errors.append("no final time directory written")
@@ -1143,34 +1169,36 @@ def parse_generic_flow_observables(
     except (OSError, ValueError) as exc:
         errors.append(f"pressure_drop: {exc}")
 
-    try:
-        total_f, press_f, visc_f = _read_forces(case_dir, expected_time)
-        obs["solid_force_vector_n"] = total_f
-        obs["solid_pressure_force_vector_n"] = press_f
-        obs["solid_viscous_force_vector_n"] = visc_f
-        total_mag = math.sqrt(sum(c * c for c in total_f))
-        obs["solid_total_force_mag_n"] = total_mag
-        inlet_patch = patches.get("inlet")
-        inlet_bounds = mesh.get("patches", {}).get(inlet_patch) if inlet_patch is not None else None
-        if face_areas is not None and inlet_bounds is not None and inlet_bounds[1] > 0:
-            inlet_start, inlet_count = inlet_bounds
-            inlet_s = face_areas[inlet_start:inlet_start + inlet_count].sum(axis=0)
-            inflow = -inlet_s
-            inflow_norm = float(np.linalg.norm(inflow))
-            if math.isfinite(inflow_norm) and inflow_norm > 1e-15:
-                flow_dir = inflow / inflow_norm
-                obs["solid_drag_force_n"] = float(sum(total_f[i] * float(flow_dir[i]) for i in range(3)))
-                obs["solid_drag_basis"] = "inlet_normal_projection"
+    if internal_body:  # no forces function object exists without an internal body
+        try:
+            total_f, press_f, visc_f = _read_forces(case_dir, expected_time)
+            obs["solid_force_vector_n"] = total_f
+            obs["solid_pressure_force_vector_n"] = press_f
+            obs["solid_viscous_force_vector_n"] = visc_f
+            total_mag = math.sqrt(sum(c * c for c in total_f))
+            obs["solid_total_force_mag_n"] = total_mag
+            inlet_patch = patches.get("inlet")
+            inlet_bounds = mesh.get("patches", {}).get(inlet_patch) if inlet_patch is not None else None
+            if face_areas is not None and inlet_bounds is not None and inlet_bounds[1] > 0:
+                inlet_start, inlet_count = inlet_bounds
+                inlet_s = face_areas[inlet_start:inlet_start + inlet_count].sum(axis=0)
+                inflow = -inlet_s
+                inflow_norm = float(np.linalg.norm(inflow))
+                if math.isfinite(inflow_norm) and inflow_norm > 1e-15:
+                    flow_dir = inflow / inflow_norm
+                    obs["solid_drag_force_n"] = float(sum(total_f[i] * float(flow_dir[i]) for i in range(3)))
+                    obs["solid_drag_basis"] = "inlet_normal_projection"
+                else:
+                    obs["solid_drag_force_n"] = total_mag
+                    obs["solid_drag_basis"] = "total_force_magnitude"
             else:
                 obs["solid_drag_force_n"] = total_mag
                 obs["solid_drag_basis"] = "total_force_magnitude"
-        else:
-            obs["solid_drag_force_n"] = total_mag
-            obs["solid_drag_basis"] = "total_force_magnitude"
-    except (OSError, ValueError) as exc:
-        errors.append(f"solid_forces: {exc}")
+        except (OSError, ValueError) as exc:
+            errors.append(f"solid_forces: {exc}")
 
-    wall_patches = (patches["enclosure_wall"], patches["solid_wall"])
+    wall_roles = ("enclosure_wall", "solid_wall") if internal_body else ("enclosure_wall",)
+    wall_patches = tuple(patches[role] for role in wall_roles)
     try:
         obs["max_wall_shear_pa"] = _read_wall_shear_pa(case_dir, final_dir, mesh, wall_patches, rho_ref, expected_time)
     except (OSError, ValueError) as exc:
@@ -1202,7 +1230,7 @@ def parse_generic_flow_observables(
                         case_dir / "constant" / "polyMesh",
                         t_path,
                         alphat_path,
-                        {"enclosure_wall": patches["enclosure_wall"], "solid_wall": patches["solid_wall"]},
+                        {role: patches[role] for role in wall_roles},
                         rho_ref=rho_ref,
                         cp_j_kg_k=cp,
                         nu=nu,
@@ -1210,18 +1238,20 @@ def parse_generic_flow_observables(
                         grad_t_path=grad_t_path,
                     )
                     obs["wall_heat_rate_w"] = q_by_role["enclosure_wall"]
-                    obs["solid_heat_rate_w"] = q_by_role["solid_wall"]
+                    if internal_body:
+                        obs["solid_heat_rate_w"] = q_by_role["solid_wall"]
                 except (MeshReadingError, OSError, ValueError) as exc:
                     errors.append(f"heat_flux: {exc}")
 
+        solid_q = obs["solid_heat_rate_w"] if internal_body else 0.0
         if (
             obs["mass_flow_in_kg_s"] is not None
             and obs["inlet_temp_k"] is not None
             and obs["outlet_temp_k"] is not None
             and obs["wall_heat_rate_w"] is not None
-            and obs["solid_heat_rate_w"] is not None
+            and solid_q is not None
         ):
-            q_total = float(obs["wall_heat_rate_w"]) + float(obs["solid_heat_rate_w"])
+            q_total = float(obs["wall_heat_rate_w"]) + float(solid_q)
             q_fluid = float(obs["mass_flow_in_kg_s"]) * cp * (float(obs["outlet_temp_k"]) - float(obs["inlet_temp_k"]))
             obs["energy_imbalance_rel"] = abs(q_fluid - q_total) / max(abs(q_total), 1e-9)
 
@@ -1261,24 +1291,30 @@ def generic_flow_coverage(
     mesh_info = mesh_run_record.get("mesh") or {}
     cells = mesh_info.get("cells")
     mapping = mesh_setup.get("mapping") or {}
-    solid_id = mapping.get("solid_id", "solid")
+    solid_id = mapping["solid_id"]  # null without an internal body; never defaulted
+    internal_body = solid_id is not None
     enclosure_id = mapping.get("enclosure_id", "enclosure")
+    roles = PATCH_ROLES if internal_body else ENCLOSURE_ONLY_ROLES
+    body_text = f"around enclosed internal solid {solid_id}" if internal_body else "with no internal body"
+    flow_text = "flow with internal body" if internal_body else "flow with no internal body"
+    walls_text = (f"enclosure_wall={v['enclosure_wall_thermal_mode']}, solid_wall={v['solid_wall_thermal_mode']}"
+                  if internal_body else f"enclosure_wall={v['enclosure_wall_thermal_mode']}")
 
     entries: list[dict[str, Any]] = [
         _coverage_entry(
             "solved_domain", "solved_domain", "solved domain", "known", "covered",
             f"checked Spec 478 surface-conforming fluid mesh {mesh_run_id} ({cells or 'unknown'} cells) "
-            f"for enclosure {enclosure_id} around enclosed internal solid {solid_id} "
-            f"(patches: {', '.join(patches[r] for r in PATCH_ROLES)})",
+            f"for enclosure {enclosure_id} {body_text} "
+            f"(patches: {', '.join(patches[r] for r in roles)})",
             f"mesh_run_id {mesh_run_id}; candidate_digest {mesh_run_record.get('candidate_digest')}",
         ),
         _coverage_entry(
             "modelled_physics", "modelled_physics", "modelled physics", "known", "covered",
             (
-                f"single-phase, steady, incompressible, {regime} flow with internal body and Boussinesq heat transfer "
-                f"(enclosure_wall={v['enclosure_wall_thermal_mode']}, solid_wall={v['solid_wall_thermal_mode']})"
+                f"single-phase, steady, incompressible, {regime} {flow_text} and Boussinesq heat transfer "
+                f"({walls_text})"
                 if thermal else
-                f"single-phase, steady, incompressible, isothermal {regime} flow with internal body"
+                f"single-phase, steady, incompressible, isothermal {regime} {flow_text}"
             ),
             f"generic_flow_settings {admission.setup_digest}; solver {solver_mode}",
         ),
@@ -1288,6 +1324,8 @@ def generic_flow_coverage(
     if not thermal:
         unmodelled.append(UNMODELLED_ISOTHERMAL)
     for effect, label, detail, outputs in unmodelled:
+        if not internal_body:  # the solid_* outputs do not exist without an internal body
+            outputs = tuple(name for name in outputs if not name.startswith("solid_"))
         entries.append(_coverage_entry(
             f"unmodelled.{effect}", "unmodelled_physics", label, "known", "skipped",
             detail, f"generic_flow_settings v1; solver {solver_mode}", outputs,
@@ -1295,7 +1333,9 @@ def generic_flow_coverage(
 
     entries.append(_coverage_entry(
         "wider_component", "wider_component", "wider component", "unknown", "missing",
-        "only the mapped fluid enclosure and enclosed solid boundary are solved; unmapped bodies and upstream/downstream piping are excluded",
+        "only the mapped fluid enclosure and enclosed solid boundary are solved; unmapped bodies and upstream/downstream piping are excluded"
+        if internal_body else
+        "only the mapped fluid enclosure is solved, with no internal body; upstream/downstream piping is excluded",
         f"candidate_digest {mesh_run_record.get('candidate_digest')}",
     ))
     entries.append(_coverage_entry(
@@ -1312,19 +1352,23 @@ def generic_flow_coverage(
         validity_detail, f"generic_flow_settings; solver {solver_mode}",
     ))
 
+    domain: dict[str, Any] = {
+        "kind": "checked_spec_478_mesh",
+        "mesh_run_id": mesh_run_id,
+        "enclosure_id": enclosure_id,
+        "solid_id": solid_id,
+        "cells": cells,
+        "patches": dict(patches),
+    }
+    if not internal_body:  # only the enclosure-only coverage gains keys; two-solid coverage is unchanged
+        domain["internal_body"] = False
+        domain["statement"] = "no internal body: the fluid is the enclosure interior"
     return {
         "state": "known",
         "reason": None,
         "basis": "verified",
         "scope": {
-            "domain": {
-                "kind": "checked_spec_478_mesh",
-                "mesh_run_id": mesh_run_id,
-                "enclosure_id": enclosure_id,
-                "solid_id": solid_id,
-                "cells": cells,
-                "patches": dict(patches),
-            },
+            "domain": domain,
             "physics": {
                 "phase": "single_phase",
                 "time": "steady",

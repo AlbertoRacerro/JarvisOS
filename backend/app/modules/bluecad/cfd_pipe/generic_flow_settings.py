@@ -438,6 +438,29 @@ def admit_generic_flow_settings(
     )
 
 
+SOLID_WALL_FIELDS = tuple(name for name, spec in SETTING_FIELDS.items() if spec.section == "solid_wall")
+NO_INTERNAL_BODY = "no internal body: the mesh setup maps the enclosure only"
+
+
+def solid_wall_settings_without_body(values: Mapping[str, Any]) -> list[str]:
+    """The ``solid_wall_*`` settings holding a value other than their default (spec 506).
+
+    Without an internal body these settings cannot apply; a default value is inert and accepted.
+    """
+    return [name for name in SOLID_WALL_FIELDS
+            if name in values and _canonical_value(values[name]) != _canonical_value(SETTING_FIELDS[name].default)]
+
+
+def refuse_solid_wall_without_body(values: Mapping[str, Any]) -> None:
+    """Raise ``SOLID_WALL_NOT_APPLICABLE`` for the first non-default ``solid_wall_*`` setting."""
+    for name in solid_wall_settings_without_body(values):
+        raise GenericFlowSettingError(
+            "SOLID_WALL_NOT_APPLICABLE", name, f"does not apply: {NO_INTERNAL_BODY}",
+            {"value": values[name], "default": _canonical_value(SETTING_FIELDS[name].default),
+             "reason": NO_INTERNAL_BODY},
+        )
+
+
 def generic_flow_schema(host_readings: HostReadings | None = None, admitted_memory_bytes: int = 0) -> dict[str, Any]:
     """Machine-readable schema of all editable generic CFD settings, bounds, sources, and deferred keys."""
     ceilings: dict[str, Any] | None = None
