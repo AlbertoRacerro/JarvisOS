@@ -58,7 +58,7 @@ stay.
 
 ## Capability map entries touched
 
-- `backend/app/modules/bluecad/freecad_fem/` (new, with `module.toml`): `wired` via the routes below, `DesignMotionPanel.tsx` and the Hermes tool.
+- `backend/app/modules/bluecad/freecad_fem/` (new, with `module.toml`): `backend-only` after PR 1 (reason: UI and chat tools follow in PR 2), `wired` after PR 2 via the routes below, `DesignMotionPanel.tsx` and the Hermes tool.
 - `GET /workspaces/{workspace_id}/bluecad/freecad-fem/status`, `GET .../settings-contract`, `GET`/`PUT .../setup`, `POST .../setup/inspect`, `POST .../runs`, `GET .../runs`, `GET .../runs/{run_id}`: new, `wired` (called through `frontend/src/api/client.ts` by the new FEM section).
 - `backend/app/modules/agents/hermes/freecad_fem_tool.py`: new, `wired` (`jarvis_freecad_fem_read`, `jarvis_freecad_fem_act`), shipped together with the UI section.
 - `backend/app/modules/bluecad/fem_adapter.py` and siblings: unchanged, stay `backend-only` with their existing reason.
@@ -67,18 +67,20 @@ stay.
 
 In scope:
 1. **Worker and execution.** One fixed script `freecad_fem/worker/freecad_fem_worker.py`, started with FreeCAD's headless
-   Python runtime already configured for Spec 327/492 (`_configured_runtime`, same hash pin, same `wslpath` handling for
-   a Windows runtime; no second FreeCAD configuration and no new registry entry), no GUI and no network. It reads one
+   Python runtime already configured for Spec 327/492 (`_configured_runtime`, same hash pin; no second FreeCAD
+   configuration), no GUI and no network. **This slice supports a Linux runtime only**: a Windows `.exe` runtime is
+   refused with a typed `FREECAD_FEM_RUNTIME_UNSUPPORTED` error, because its bundled solver and mesher cannot be
+   hash-pinned or held to `RunLimits` from WSL (PARK item). It reads one
    `job.json` and writes `result.json`, solver files and a log into a per-run directory under the data root; it imports
-   nothing from the app and executes nothing taken from the job (no free-form Python or CalculiX cards). The worker uses
-   the `ccx` and `gmsh` that FreeCAD on that runtime is configured with (on Linux, the registry-pinned ones; on Windows,
-   FreeCAD's bundled ones) and `probe` and every run record their paths, versions and SHA-256, so the evidence names the
-   binaries that ran. Run limits (timeout, memory) come from `RunLimits`.
+   nothing from the app and executes nothing taken from the job (no free-form Python or CalculiX cards). Jarvis resolves
+   `ccx` and `gmsh` through the existing hash-pinned registry entries and passes their paths in the job; the worker sets
+   FreeCAD's solver and mesher preferences to exactly those binaries, and every run records their paths, versions and
+   SHA-256. The worker process, and the solver and mesher it starts, run in one Linux process session under `RunLimits`
+   (timeout, memory), killed as a group on timeout.
 2. **Operations** (each one worker call, each returns typed JSON): `probe` (versions, available mesher and solver,
    property-contract drift check below); `inspect` (list solids and faces of the chosen document: face index, surface
    type, area, centroid, normal when planar; and the Spec 492 aliases); `run`.
-3. **Input model.** The part is an `.FCStd` file the user already registered (Spec 327 references) or the file behind
-   an open document; the worker always works on a copy in the run directory and never writes the source. Spec 492 named
+3. **Input model.** The part is an `.FCStd` file the user already registered (Spec 327 references); the worker always works on a copy in the run directory and never writes the source. Spec 492 named
    parameters enter the job as `parameter_overrides` (`{alias, expression, source}`), validated with
    `validate_spreadsheet_edits`, applied to the copy and followed by `doc.recompute()`; a failed recompute fails the run
    with its typed code. The live GUI document is not touched.
@@ -115,7 +117,7 @@ In scope:
    constraints, mesh, solver object and result), so the engineer can open the same analysis in FreeCAD and inspect or
    change it there; the UI offers it for download. Reading edits made in the FreeCAD GUI back into the Jarvis setup is a
    follow-up (PARK item). Each run stores the full settings with sources, the part file hash, the parameter overrides with
-   sources, tool versions and binary hashes, the screening result, results, log and typed errors, as JSON beside the
+   sources, tool versions and binary hashes, results, log and typed errors, as JSON beside the
    artifacts under the data root, with no SQLite migration.
 8. **Spec 501.** The 501 screening section stays where it is, above the new section; this slice does not link the two.
    Letting `fem_x10_check` read a FreeCAD run is a PARK item in `docs/FUTURE_IMPROVEMENTS.md` (it needs the 501 geometry,
@@ -154,7 +156,7 @@ Verify against actual code before starting; report conflicts instead of guessing
 - Fixed worker script, closed operation set, JSON in and out; the job carries data only. No arbitrary code, no network, no secrets, no host paths in responses.
 - FreeCAD never owns state: the run record in Jarvis is the truth; a worker result is a proposal until the deterministic checks (equilibrium, mesh quality, bounds) pass.
 - **Settings-contract drift check.** The declared FreeCAD object types and property names are pinned to the installed FreeCAD version. `probe` lists the property names of each object type the contract uses; a test fails when a declared property is missing, and the UI shows `probe` mismatches as a blocking typed error instead of running with silently ignored settings.
-- Units are explicit at the boundary (screening SI; BLUECAD v0 mm-N-tonne-MPa; FreeCAD quantities in mm, N, MPa); a conversion test covers each.
+- Units are explicit at the boundary (Materials Library SI; FreeCAD quantities in mm, N, MPa, tonne/mm³); a conversion test covers each.
 - Every editable setting reachable by the AI is visible and editable in the UI (AGENTS.md); the contract endpoint is the single list both read.
 - Risk **High** (external program execution, binary hash pinning, run limits). Needs a second full-diff review and the real run on installed FreeCAD below.
 
@@ -191,7 +193,7 @@ If a band is missed, the result is reported as a failure with the numbers; the b
 1. The contract endpoint and Hermes read tool return the same editable and not-yet-editable lists as sections 4–5, with reasons; a test fails when the two lists, the UI controls or the worker's accepted fields differ.
 2. For every editable field, a value outside its bounds, a non-finite number, an unknown face index, a deferred setting and any unknown field are refused for `source="user"` and `source="chat"` alike with a typed code; HTTP never accepts `source` from the body.
 3. The job contains no free text that the worker executes; the worker script is fixed and its hash is recorded in the run record.
-4. The FEM runner fails closed when the FreeCAD runtime is absent or hash-mismatched or `probe` finds no CalculiX or Gmsh; the typed error reaches the UI and the chat tool; the app and CI run without FreeCAD.
+4. The FEM runner fails closed when the FreeCAD runtime is absent, hash-mismatched or a Windows runtime, or when the registry `ccx`/`gmsh` is absent or hash-mismatched; the typed error reaches the UI and the chat tool; the app and CI run without FreeCAD.
 5. A run record shows settings with per-field source, part hash, overrides, tool versions and hashes, log, errors and results; changing one field and rerunning produces a second record whose settings are shown beside the first.
 6. Results report displacement, von Mises, reactions and the equilibrium residual with locations and units; a missing equilibrium or mesh-quality result prevents `pass`.
 7. A Spec 492 parameter change plus rerun changes the geometry in the copy, never in the source file or the live document; a failed recompute fails the run with a typed code.
@@ -229,8 +231,8 @@ If a band is missed, the result is reported as a failure with the numbers; the b
 
 ## Delivery
 
-Two PRs against this spec: (1) worker, settings contract, runtime reuse, results, run record, read-only and setup
-routes, and offline tests; (2) the Design section, the Hermes tools (shipped with the UI so the AI never sets a value the
+Two PRs against this spec: (1) worker, settings contract, runtime reuse, results, run record, all routes listed above
+including `POST .../runs`, and offline tests; (2) the Design section, the Hermes tools (shipped with the UI so the AI never sets a value the
 user cannot see), frontend test and browser walk. The real Case A/B run (criterion 8) lands in
 whichever PR is open when FreeCAD is installed, or in a third evidence PR.
 
