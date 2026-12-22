@@ -11,6 +11,7 @@ import json
 import re
 import shutil
 import threading
+from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,18 @@ RUN_ID_RE = re.compile(r"^femrun_[0-9a-f]{12}$")
 LOG_KEEP_CHARS = 200_000
 MAX_OVERRIDES = 50
 _RUN_LOCK = threading.Lock()
+_SETUP_LOCKS: dict[str, threading.Lock] = defaultdict(threading.Lock)
+_SETUP_LOCKS_GUARD = threading.Lock()
+
+
+def _setup_lock(workspace_id: str) -> threading.Lock:
+    """One lock per workspace around the setup and undo read-modify-write."""
+    with _SETUP_LOCKS_GUARD:
+        return _SETUP_LOCKS[workspace_id]
+
+
+def _digest(payload: Any) -> str:
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
 def _now() -> str:
@@ -152,6 +165,9 @@ def _fill_faces(patch: dict[str, Any], known: dict[int, dict[str, Any]] | None) 
                 continue
             refs = []
             for ref in faces:
+                if isinstance(ref, dict) and "face" in ref and (isinstance(ref["face"], bool) or not isinstance(ref["face"], int)):
+                    raise FemExecutionError("FREECAD_FEM_FACE_INVALID", "L'indice della faccia deve essere un intero.", 400,
+                                            {"field": group})
                 actual = known.get(ref.get("face")) if isinstance(ref, dict) else None
                 if actual is not None and set(ref) == {"face"}:
                     ref = {"face": ref["face"], "area_mm2": actual.get("area_mm2"), "centroid_mm": actual.get("centroid_mm"),
@@ -168,6 +184,11 @@ def put_setup(workspace_id: str, file_sha256: str, patch: dict[str, Any], source
     ``undo=True`` keeps the previous setup under a one-use token returned as ``undo_token``.
     """
     _source_file(workspace_id, file_sha256)
+    with _setup_lock(workspace_id):
+        return _put_setup_locked(workspace_id, file_sha256, patch, source, undo)
+
+
+def _put_setup_locked(workspace_id: str, file_sha256: str, patch: dict[str, Any], source: str, undo: bool) -> dict[str, Any]:
     current = _read_json(_setup_path(workspace_id, file_sha256))
     known = _known_faces(workspace_id, file_sha256)
     try:
@@ -189,6 +210,12 @@ def _undo_path(workspace_id: str, file_sha256: str) -> Path:
 def undo_setup(workspace_id: str, file_sha256: str, token: Any) -> dict[str, Any]:
     """Restore the setup held before a chat change; refused when the token is unknown, used, or a later change superseded it."""
     _source_file(workspace_id, file_sha256)
+    with _setup_lock(workspace_id):
+        _undo_setup_locked(workspace_id, file_sha256, token)
+    return get_setup(workspace_id, file_sha256)
+
+
+def _undo_setup_locked(workspace_id: str, file_sha256: str, token: Any) -> None:
     saved = _read_json(_undo_path(workspace_id, file_sha256))
     if saved is None or not isinstance(token, str) or saved.get("token") != token:
         raise FemExecutionError("UNDO_TOKEN_NOT_FOUND", "Annullamento non disponibile.", 404)
@@ -201,7 +228,6 @@ def undo_setup(workspace_id: str, file_sha256: str, token: Any) -> dict[str, Any
     else:
         _setup_path(workspace_id, file_sha256).unlink(missing_ok=True)
     _undo_path(workspace_id, file_sha256).unlink(missing_ok=True)
-    return get_setup(workspace_id, file_sha256)
 
 
 def cached_inspect(workspace_id: str, file_sha256: str) -> dict[str, Any] | None:
@@ -237,9 +263,11 @@ def propose_run(workspace_id: str, file_sha256: str, object_name: str | None, ov
     execution.resolve_tools()
     setup = get_setup(workspace_id, file_sha256)
     _ready_or_raise(setup)
-    material_inputs(workspace_id, setup["values"]["material_id"])
+    material = material_inputs(workspace_id, setup["values"]["material_id"])
     proposal = {"proposal_id": f"femprop_{uuid4().hex[:12]}", "file_sha256": file_sha256, "object_name": _check_object(object_name),
-                "parameter_overrides": _validated_overrides(overrides, "chat"), "source": "chat", "created_at": _now()}
+                "parameter_overrides": _validated_overrides(overrides, "chat"), "source": "chat", "created_at": _now(),
+                "setup_values": setup["values"], "setup_digest": _digest(setup["values"]),
+                "material": {"material_id": material["material_id"], "name": material["name"]}, "material_digest": _digest(material)}
     _write_json(_proposal_path(workspace_id), proposal)
     return proposal
 
@@ -261,6 +289,14 @@ def confirm_proposal(workspace_id: str, proposal_id: Any) -> dict[str, Any]:
     if proposal is None or proposal.get("proposal_id") != proposal_id:
         raise FemExecutionError("FREECAD_FEM_PROPOSAL_NOT_FOUND", "Proposta di analisi non trovata.", 404)
     _proposal_path(workspace_id).unlink(missing_ok=True)
+    file_sha256 = proposal["file_sha256"]
+    setup = get_setup(workspace_id, file_sha256)
+    if _digest(setup["values"]) != proposal.get("setup_digest"):
+        raise FemExecutionError("FREECAD_FEM_PROPOSAL_STALE", "Le impostazioni sono cambiate dopo la proposta: chiedi una nuova proposta.", 409,
+                                {"changed": "setup"})
+    if _digest(material_inputs(workspace_id, setup["values"]["material_id"])) != proposal.get("material_digest"):
+        raise FemExecutionError("FREECAD_FEM_PROPOSAL_STALE", "Il materiale è cambiato dopo la proposta: chiedi una nuova proposta.", 409,
+                                {"changed": "material"})
     return start_run(workspace_id, proposal["file_sha256"], proposal.get("object_name"),
                      [{"alias": item["alias"], "expression": item["expression"]} for item in proposal.get("parameter_overrides") or []], "chat")
 

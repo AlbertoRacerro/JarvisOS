@@ -29,7 +29,14 @@ export type FemFace = { face: number; surface?: string; area_mm2: number; centro
 export type FemAlias = { alias: string; expression?: string; value?: unknown };
 export type FemInspection = { object: string | null; faces: FemFace[]; aliases: FemAlias[]; volume_mm3?: number | null };
 export type FemOverride = { alias: string; expression: string };
-export type FemProposal = { proposal_id: string; file_sha256: string; parameter_overrides: (FemOverride & { source: string })[]; source: string };
+export type FemProposal = {
+  proposal_id: string;
+  file_sha256: string;
+  parameter_overrides: (FemOverride & { source: string })[];
+  source: string;
+  setup_values: FemValues;
+  material: { material_id: string; name: string };
+};
 export type FemRunSummary = { run_id: string; status: string; verdict: string | null; created_at: string; finished_at: string | null; errors: FemError[] };
 export type FemError = { code: string; message: string; detail?: Record<string, unknown> };
 export type FemResults = {

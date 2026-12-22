@@ -70,3 +70,15 @@ for (const name of names) assert.match(panel, new RegExp(`\\b${name}: "`), `fiel
 for (const section of ["material", "constraints", "mesh", "solver"]) assert.match(panel, new RegExp(`${section}: "`));
 
 console.log("freecad_static_fem: ok");
+
+// Review r1: the proposal card shows the setup that will run and confirming is blocked while the screen differs from the stored setup.
+assert.match(panel, /data-fem-proposal-setup/, "the proposal card shows the setup summary");
+for (const text of ["Materiale: ${proposal.material.name}", "vincoli fissi:", "forze:", "pressioni:", "mesh max", "solutore"]) {
+  assert.ok(panel.includes(text), `proposal summary must show: ${text}`);
+}
+assert.match(panel, /const canConfirm = ready && busy === null && confirmBlock === null/, "confirm is gated on readiness, busy and no block");
+assert.match(panel, /proposal\.file_sha256 !== fileSha/, "confirm is blocked when the proposal's file is not the selected one");
+assert.match(panel, /dirtyFields\.length > 0\s*\?\s*"Hai modifiche non salvate/, "confirm is blocked by unsaved edits and says why");
+assert.match(panel, /disabled=\{!canConfirm\}/, "the confirm button uses canConfirm");
+assert.match(panel, /data-fem-proposal-block/, "the reason is shown next to the button");
+assert.ok(panel.includes("Si può annullare solo l&apos;ultima modifica della chat."), "the UI says only the last chat change can be undone");

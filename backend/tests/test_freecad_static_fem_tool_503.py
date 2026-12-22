@@ -231,3 +231,76 @@ def test_non_finite_numbers_never_reach_the_tool() -> None:
 def test_module_toml_declares_the_section_wired() -> None:
     text = (Path(fem_service.__file__).parent / "module.toml").read_text(encoding="utf-8")
     assert "backend_only" not in text and "Design section" in text
+
+
+def test_confirm_refuses_a_proposal_when_the_setup_changed_after_it(env) -> None:  # noqa: F811
+    _, digest = env
+    worker, session = _worker_and_session("FEM statica")
+    act = "jarvis.freecad_fem_act"
+    with _client() as client:
+        assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": _full_values()}).status_code == 200
+        out, error = _call(worker, session, act, {"op": "run", "file_sha256": digest}, "a1")
+        assert error == "" and out["proposal"]["setup_values"]["mesh_max_length_mm"] == 5.0
+        assert out["proposal"]["material"]["material_id"] == "pet"
+        _call(worker, session, act, {"op": "set_setup", "file_sha256": digest, "values": {"solver_timeout_s": 300}}, "a2")
+        refused = client.post(f"{BASE}/run-proposal/confirm", json={"proposal_id": out["proposal"]["proposal_id"]})
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "FREECAD_FEM_PROPOSAL_STALE"
+        assert client.get(f"{BASE}/runs").json() == []
+
+
+def test_confirm_refuses_a_proposal_when_the_material_changed_after_it(env, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    _, digest = env
+    worker, session = _worker_and_session("FEM statica")
+    with _client() as client:
+        assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": _full_values()}).status_code == 200
+        out, _ = _call(worker, session, "jarvis.freecad_fem_act", {"op": "run", "file_sha256": digest}, "a1")
+        real = fem_service.material_inputs
+        monkeypatch.setattr(fem_service, "material_inputs", lambda ws, mid: {**real(ws, mid), "youngs_modulus_mpa": 1.0})
+        refused = client.post(f"{BASE}/run-proposal/confirm", json={"proposal_id": out["proposal"]["proposal_id"]})
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "FREECAD_FEM_PROPOSAL_STALE"
+        assert "materiale" in refused.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("face", [[1], True, "1", 1.0])
+def test_a_malformed_face_reference_is_a_typed_400(env, face) -> None:  # noqa: F811
+    _, digest = env
+    with _client() as client:
+        assert client.post(f"{BASE}/setup/inspect", json={"file_sha256": digest, "parameter_overrides": []}).status_code == 200
+        response = client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": {"fixed": [{"faces": [{"face": face}]}]}})
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"]["code"] == "FREECAD_FEM_FACE_INVALID"
+
+
+def test_setup_writes_and_undo_are_serialised_per_workspace(env, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    import threading
+
+    _, digest = env
+    fem_service.put_setup("main", digest, _full_values(), "user")
+    inside = threading.Event()
+    release = threading.Event()
+    real_write = fem_service._write_json
+
+    def slow_write(path, payload):
+        if path.name == f"{digest}.json" and not inside.is_set():
+            inside.set()
+            release.wait(5)
+        real_write(path, payload)
+
+    monkeypatch.setattr(fem_service, "_write_json", slow_write)
+    first = threading.Thread(target=fem_service.put_setup, args=("main", digest, {"mesh_max_length_mm": 3.0}, "user"))
+    first.start()
+    assert inside.wait(5)
+    second_done = threading.Event()
+
+    def second_write() -> None:
+        fem_service.put_setup("main", digest, {"solver_timeout_s": 400}, "user")
+        second_done.set()
+
+    second = threading.Thread(target=second_write)
+    second.start()
+    assert not second_done.wait(0.3), "the second write must wait for the first"
+    release.set()
+    first.join(5)
+    second.join(5)
+    values = fem_service.get_setup("main", digest)["values"]
+    assert values["mesh_max_length_mm"] == 3.0 and values["solver_timeout_s"] == 400

@@ -137,6 +137,20 @@ function SourceBadge({ source }: Readonly<{ source: FemSource | undefined }>) {
   );
 }
 
+function proposalSummary(proposal: FemProposal): string {
+  const values = proposal.setup_values;
+  const count = (name: string) => (Array.isArray(values[name]) ? (values[name] as unknown[]).length : 0);
+  return [
+    `Materiale: ${proposal.material.name}`,
+    `vincoli fissi: ${count("fixed")}`,
+    `forze: ${count("forces")}`,
+    `pressioni: ${count("pressures")}`,
+    `peso proprio: ${values.self_weight_enabled ? "sì" : "no"}`,
+    `mesh max ${shown(values.mesh_max_length_mm)} mm, ordine ${shown(values.mesh_element_order)}`,
+    `solutore ${shown(values.solver_matrix_type)}, ${shown(values.solver_cpus)} CPU, timeout ${shown(values.solver_timeout_s)} s`,
+  ].join("; ");
+}
+
 function shown(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
@@ -242,6 +256,7 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
       setProposal(null);
     } catch (cause) {
       fail(cause);
+      setProposal(await getFemProposal(workspaceId).catch(() => null));
     } finally {
       setBusy(null);
       await loadRuns();
@@ -298,6 +313,14 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
   const setDraftField = (name: string, value: Draft) => setDraft((previous) => ({ ...previous, [name]: value }));
   const cleanOverrides = overrides.filter((item) => item.alias.trim() && item.expression.trim());
   const ready = status?.ready === true;
+  const confirmBlock = !proposal
+    ? null
+    : proposal.file_sha256 !== fileSha
+      ? "La proposta riguarda un'altra parte: selezionala per confermare."
+      : dirtyFields.length > 0
+        ? "Hai modifiche non salvate: salvale o annullale prima di confermare."
+        : null;
+  const canConfirm = ready && busy === null && confirmBlock === null;
   const canRun = ready && !!fileSha && dirtyFields.length === 0 && busy === null;
   const results = activeRun?.results ?? null;
 
@@ -444,8 +467,9 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
               ? `; parametri: ${proposal.parameter_overrides.map((item) => `${item.alias} = ${item.expression}`).join(", ")}`
               : ""}
           </span>
+          <span data-fem-proposal-setup="">{proposalSummary(proposal)}</span>
           <div>
-            <button type="button" disabled={!ready || busy !== null} onClick={() => void run(() => confirmFemProposal(workspaceId, proposal.proposal_id), "run")}>
+            <button type="button" disabled={!canConfirm} onClick={() => void run(() => confirmFemProposal(workspaceId, proposal.proposal_id), "run")}>
               Conferma e avvia
             </button>{" "}
             <button
@@ -455,6 +479,7 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
             >
               Rifiuta
             </button>
+            {confirmBlock ? <span data-fem-proposal-block="">{" "}{confirmBlock}</span> : null}
           </div>
         </div>
       ) : null}
@@ -553,7 +578,10 @@ export default function FreecadStaticFemPanel({ workspaceId }: Readonly<FreecadS
           <div className="fem-panel__actions">
             <button type="submit" disabled={dirtyFields.length === 0 || busy !== null}>Salva impostazioni</button>
             {setup.undo_token ? (
-              <button type="button" disabled={busy !== null} onClick={() => void undoChat()}>Annulla modifica della chat</button>
+              <>
+                <button type="button" disabled={busy !== null} onClick={() => void undoChat()}>Annulla modifica della chat</button>
+                <span data-fem-undo-note="">Si può annullare solo l&apos;ultima modifica della chat.</span>
+              </>
             ) : null}
             <button type="button" disabled={!canRun} onClick={() => void run(() => startFemRun(workspaceId, fileSha, cleanOverrides), "run")}>
               {busy === "run" ? "Analisi in corso…" : "Avvia analisi"}
