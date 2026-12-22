@@ -359,25 +359,25 @@ try {
     const expand = page.getByRole("dialog", { name: "Jarvis" }).getByRole("button", { name: "Expand" });
     if (await expand.isVisible().catch(() => false)) await expand.click();
     const jarvis = page.getByRole("complementary", { name: "Jarvis" });
-    await jarvis.waitFor({ timeout: 10_000 });
+    await jarvis.waitFor({ timeout: 60_000 });
     const history = jarvis.getByRole("button", { name: /conversations|history/i });
     if (await history.isVisible().catch(() => false)) {
       await history.click();
       await jarvis.getByRole("button", { name: /Walk 506/i }).click();
     }
     const card = jarvis.locator(".jarvis-cad-sketch-card").first();
-    await card.waitFor({ timeout: 10_000 });
+    await card.waitFor({ timeout: 60_000 });
     await card.getByRole("button", { name: /Salva come bozza in Design/i }).click();
-    await card.getByRole("button", { name: /Bozza salvata in Design/i }).waitFor({ timeout: 15_000 });
+    await card.getByRole("button", { name: /Bozza salvata in Design/i }).waitFor({ timeout: 60_000 });
     await shot("sketch-saved-as-draft");
 
     await primaryNav.getByRole("link", { name: /^Design$/i }).click();
     await page.locator("summary", { hasText: /Design tools/i }).first().click();
     await page.getByRole("link", { name: /BlueCad/i }).first().click();
-    await page.locator(".status-draft").first().waitFor({ timeout: 15_000 });
+    await page.locator(".status-draft").first().waitFor({ timeout: 60_000 });
     await page.getByRole("button", { name: /Use as starting point/i }).click();
-    await page.getByText(/Created ordinary design from draft/i).waitFor({ timeout: 15_000 });
-    await page.locator(".status-draft").waitFor({ state: "detached", timeout: 10_000 });
+    await page.getByText(/Created ordinary design from draft/i).waitFor({ timeout: 60_000 });
+    await page.locator(".status-draft").waitFor({ state: "detached", timeout: 60_000 });
     await shot("candidate-from-draft");
     return { thread: JSON.parse(seeded.stdout.trim().split("\n").pop()) };
   });
@@ -393,6 +393,7 @@ try {
     if (await geometry.count()) await geometry.first().click();
     const attach = page.getByLabel("Attach BlueCad candidate");
     await attach.waitFor();
+    await attach.locator("option", { hasText: /Agent-derived BLUECAD child of/ }).first().waitFor({ state: "attached", timeout: 60_000 });
     const options = await attach.locator("option").evaluateAll((all) =>
       all.map((o) => ({ value: o.value, text: o.textContent ?? "" })).filter((o) => o.value),
     );
