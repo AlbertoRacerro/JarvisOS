@@ -5,6 +5,16 @@ Drives the product chain in-process on a fresh temporary data root: one native c
 body -> checked Spec 478 mesh -> Spec 491 ``simpleFoam`` laminar run with a ``volumetric_flow_rate`` inlet at the
 Q that gives Re = 4 Q / (pi nu D) = 100. Three meshes with a refinement ratio of about 1.5 are run.
 
+The three meshes are a systematic series: snappyHexMesh surface and feature refinement are switched off
+(``surfaceLevel (0 0)``, ``featureLevel 0``, user-sourced, the same on every mesh), so the fluid is one uniform
+background hex size snapped to the wall, and only the background cell count changes, by the ratio, with an odd
+count across the box on every mesh (the pipe axis always runs through cell centres). With the product default
+``surfaceLevel (2 2)`` the refined band near the wall is a fixed number of cells thick, so it thins as the background
+is refined: the share of the section volume in each refinement level and the 2:1 transitions move through the
+flow from mesh to mesh, and h = (V/N)^(1/3) does not follow the background ratio (the first real run measured
+r21 1.35 and r32 1.28 with a background ratio of 1.5). The GCI is refused when an actual ratio from
+h = (V/N)^(1/3) lies outside REFINEMENT_RATIO_WINDOW.
+
 Per mesh the harness measures the cross-section area A and the wall perimeter P from the checked mesh and records
 them BEFORE it reads any solver field. After the run it computes the area-averaged static pressure on two complete
 cross-sections (10 D after the inlet and 2 D before the outlet) and the wall shear averaged over that section from
@@ -18,11 +28,14 @@ tau_w/tau_w_ref. The bands below are declared before any run and are not options
 
 Convergence: the product writes only its last time directory (``purgeWrite 1``) and has no residual-based stop, so
 the change of the section dp over the last 100 iterations is measured with a second run of the same case with
-``endTime`` reduced by 100. The harness checks that the second run reproduces the first run's residual at that
-iteration before it uses it.
+``endTime`` reduced by 100. Before the probe is used the harness proves it is the same case: every file under
+``0/``, ``constant/`` and ``system/`` of the probe has the same SHA-256 as the main run's, except ``system/controlDict``,
+which must be identical once its top-level ``endTime`` entry is removed, with the same ``writeInterval``; and both
+runs reach the residual target. (Comparing residuals between the two runs is not a test: once converged, the
+initial residuals are round-off noise of the parallel solve and do not reproduce.)
 
     PYTHONPATH=backend backend/.venv/bin/python e2e/generic_cfd_single_pipe_validation.py <evidence-dir> \
-        --registry <operator registry yaml> [--end-time 4000] [--base-cells 12] [--ratio 1.5] [--nu 1.004e-6]
+        --registry <operator registry yaml> [--end-time 4000] [--base-cells 19] [--ratio 1.5] [--nu 1.004e-6]
         [--max-local-cells 2000000] [--processors N] [--wall-seconds S] [--memory-mb M] [--disk-mb M]
         [--timeout-s 14400]
 
@@ -37,6 +50,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -64,13 +78,22 @@ CONVERGENCE_WINDOW = 100  # iterations
 WRITE_INTERVAL = 100  # iterations; the probe at endTime - 100 must have a written time directory
 CONVERGENCE_DP_CHANGE = 0.001
 MESH_LABELS = ("coarse", "medium", "fine")
+# Actual ratios h_coarser / h_finer from h = (V/N)^(1/3) outside this window refuse the GCI (declared before the rerun
+# that follows the first real run, never widened after a result).
+REFINEMENT_RATIO_WINDOW = (1.3, 1.7)
+
+# --- systematic mesh series (user-sourced native snappyHexMesh settings, the same on every mesh) ---------------------
+MESH_SURFACE_LEVEL = (0, 0)  # no surface refinement: one uniform hex size in the fluid
+MESH_FEATURE_LEVEL = 0  # no feature-edge refinement
+MESH_PADDING_FRACTION = 0.005  # of the bounding-box diagonal: 1.5 mm around the pipe, at least 2 coarse cells
+MIN_PADDING_CELLS = 2.0
 
 # --- measurement constants (not bands) -------------------------------------------------------------------------------
 AXIAL_NORMAL_MIN = 0.99  # |n . axis| of a face counted as lying in a cross-section plane
 PLANE_GAP_M = 1e-5  # axial gap that separates two cross-section planes
 COMPLETE_PLANE_FRACTION = 0.9  # a plane is a full cross-section above this fraction of the largest plane area
 SECTION_AREA_SPREAD = 0.05  # complete planes in the section must agree with the section area within this
-RESIDUAL_REPRODUCTION_RTOL = 1e-6
+PROBE_CASE_DIRS = ("0", "constant", "system")
 LENGTH_CHECK_RTOL = 0.01
 
 
@@ -104,6 +127,33 @@ def reference_wall_shear(dp_ref: float, area: float, perimeter: float, length: f
 
 def mesh_size(volume: float, cells: int) -> float:
     return (volume / cells) ** (1.0 / 3.0)
+
+
+def nearest_odd(value: float) -> int:
+    """The odd integer nearest to ``value`` (a tie goes up), at least 1."""
+    return max(1, 2 * math.floor((value - 1.0) / 2.0 + 0.5) + 1)
+
+
+def refinement_series(base_cells: int, ratio: float, meshes: int = len(MESH_LABELS)) -> list[int]:
+    """Background cells across the box, coarse first: odd counts nearest to base * ratio^k."""
+    if base_cells < 3 or base_cells % 2 == 0:
+        raise HarnessError(f"base cells {base_cells} must be odd and at least 3")
+    return [nearest_odd(base_cells * ratio**k) for k in range(meshes)]
+
+
+def check_refinement_ratio(name: str, ratio: float) -> None:
+    low, high = REFINEMENT_RATIO_WINDOW
+    if not (math.isfinite(ratio) and low <= ratio <= high):
+        raise HarnessError(f"actual refinement ratio {name} = {ratio:.4g} from h = (V/N)^(1/3) is outside "
+                           f"[{low}, {high}]: the mesh series is not systematic and no GCI is computed")
+
+
+def check_refinement_ratios(h: list[float]) -> dict[str, float]:
+    """``h`` ordered fine, medium, coarse; refuses the GCI when r21 or r32 lies outside the window."""
+    r21, r32 = h[1] / h[0], h[2] / h[1]
+    check_refinement_ratio("r21", r21)
+    check_refinement_ratio("r32", r32)
+    return {"r21": r21, "r32": r32}
 
 
 def grid_convergence(phi: list[float], h: list[float]) -> dict[str, Any]:
@@ -331,6 +381,13 @@ def background_blocks(cells_across: int, padding_fraction: float) -> list[int]:
     return [max(1, round(cells_across * box_x / box_yz)), cells_across, cells_across]
 
 
+def padding_cells(cells_across: int, padding_fraction: float = MESH_PADDING_FRACTION) -> float:
+    """Background cells between the pipe wall and the box side."""
+    d, length = DIAMETER_MM / 1000.0, DIAMETER_MM * LENGTH_DIAMETERS / 1000.0
+    pad = padding_fraction * math.sqrt(length**2 + 2.0 * d**2)
+    return pad / ((d + 2.0 * pad) / cells_across)
+
+
 def build_candidate(data_ws: str, geometry: dict, label: str) -> str:
     """Build a deterministic native CAD candidate in the current temporary data root."""
     from app.core.database import open_sqlite_connection
@@ -359,6 +416,63 @@ def build_candidate(data_ws: str, geometry: dict, label: str) -> str:
     if not built or candidate is None or candidate.status != "valid":
         raise HarnessError(f"candidate not valid: {candidate}")
     return candidate_id
+
+
+_CONTROL_ENTRY = r"^{name}[ \t]+([^;\s]+)[ \t]*;[ \t]*$"
+
+
+def _control_entry(text: str, name: str) -> tuple[str, str]:
+    """The single top-level ``name value;`` entry of a controlDict and the text with that line neutralised."""
+    pattern = re.compile(_CONTROL_ENTRY.format(name=re.escape(name)), re.MULTILINE)
+    found = pattern.findall(text)
+    if len(found) != 1:
+        raise HarnessError(f"controlDict has {len(found)} top-level {name!r} entries, expected 1")
+    return found[0], pattern.sub(f"{name} <compared separately>;", text)
+
+
+def case_input_digests(case: Path) -> dict[str, Any]:
+    """SHA-256 of every file under 0/, constant/ and system/; controlDict hashed without its endTime value."""
+    files: dict[str, str] = {}
+    for top in PROBE_CASE_DIRS:
+        base = case / top
+        if not base.is_dir():
+            raise HarnessError(f"{case} has no {top}/ directory")
+        for path in sorted(p for p in base.rglob("*") if p.is_file()):
+            files[path.relative_to(case).as_posix()] = _sha256(path)
+    control = case / "system" / "controlDict"
+    if not control.is_file():
+        raise HarnessError(f"{case} has no system/controlDict")
+    end_time, without_end = _control_entry(control.read_text(encoding="utf-8"), "endTime")
+    write_interval, _ = _control_entry(without_end, "writeInterval")
+    files["system/controlDict"] = hashlib.sha256(without_end.encode("utf-8")).hexdigest()
+    return {"files": files, "endTime": end_time, "writeInterval": write_interval}
+
+
+def compare_probe_case(main: dict[str, Any], probe: dict[str, Any], main_end: int, probe_end: int) -> dict[str, Any]:
+    """Prove the probe is the main case with only endTime changed, from two ``case_input_digests`` results."""
+    a, b = main["files"], probe["files"]
+    differing = sorted(name for name in set(a) & set(b) if a[name] != b[name])
+    only_main, only_probe = sorted(set(a) - set(b)), sorted(set(b) - set(a))
+
+    def number(value: str) -> float:
+        try:
+            return float(value)
+        except ValueError:
+            return math.nan
+
+    end_times_ok = number(main["endTime"]) == main_end and number(probe["endTime"]) == probe_end
+    write_ok = main["writeInterval"] == probe["writeInterval"]
+    return {
+        "compared": [f"{top}/" for top in PROBE_CASE_DIRS],
+        "excluded": "the top-level endTime value of system/controlDict (compared as values below)",
+        "files_compared": len(set(a) & set(b)), "differing_files": differing,
+        "only_in_main": only_main, "only_in_probe": only_probe,
+        "end_time": {"main": main["endTime"], "probe": probe["endTime"], "expected_main": main_end,
+                     "expected_probe": probe_end, "as_expected": end_times_ok},
+        "write_interval": {"main": main["writeInterval"], "probe": probe["writeInterval"], "equal": write_ok},
+        "main_digests": a, "probe_digests": b,
+        "identical_except_end_time": not differing and not only_main and not only_probe and end_times_ok and write_ok,
+    }
 
 
 def check_probe_is_written(end_time: int, write_interval: int = WRITE_INTERVAL) -> None:
@@ -452,6 +566,18 @@ def _case_logs(case: Path, destination: Path) -> list[dict[str, str]]:
     return copied
 
 
+def _case_files(directory: Path, names: tuple[str, ...], destination: Path) -> list[dict[str, str]]:
+    destination.mkdir(parents=True, exist_ok=True)
+    copied = []
+    for name in names:
+        source = directory / name
+        if not source.is_file():
+            raise HarnessError(f"missing generated dictionary {source}")
+        shutil.copyfile(source, destination / name)
+        copied.append({"name": name, "sha256": _sha256(source), "source": str(source)})
+    return copied
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                      epilog="The bands, the section, the Reynolds number and the geometry are fixed by "
@@ -460,8 +586,9 @@ def main() -> int:
     parser.add_argument("--registry", required=True, help="operator registry yaml with the OpenFOAM v2412 tools")
     parser.add_argument("--end-time", type=int, default=4000,
                         help="endTime in iterations for every main run (the probe run uses endTime - 100)")
-    parser.add_argument("--base-cells", type=int, default=12,
-                        help="background cells across the padded box in y and z on the coarse mesh")
+    parser.add_argument("--base-cells", type=int, default=19,
+                        help="background cells across the padded box in y and z on the coarse mesh (odd; the "
+                             "medium and fine meshes use the odd counts nearest to base * ratio and base * ratio^2)")
     parser.add_argument("--ratio", type=float, default=1.5, help="target refinement ratio between meshes")
     parser.add_argument("--nu", type=float, default=1.004e-6, help="kinematic viscosity in m2/s (user-sourced setting)")
     parser.add_argument("--max-local-cells", type=int, default=2_000_000,
@@ -477,8 +604,15 @@ def main() -> int:
     args = parser.parse_args()
     if args.end_time <= 2 * CONVERGENCE_WINDOW:
         parser.error(f"end-time must exceed {2 * CONVERGENCE_WINDOW} iterations")
-    if args.base_cells < 2 or not args.ratio > 1.0:
-        parser.error("base-cells must be at least 2 and ratio above 1")
+    if not args.ratio > 1.0:
+        parser.error("ratio must be above 1")
+    try:
+        series = refinement_series(args.base_cells, args.ratio)
+    except HarnessError as exc:
+        parser.error(str(exc))
+    if padding_cells(series[0]) < MIN_PADDING_CELLS:
+        parser.error(f"base-cells {args.base_cells} leaves {padding_cells(series[0]):.2f} coarse cells of padding "
+                     f"around the pipe; at least {MIN_PADDING_CELLS} are needed")
 
     try:
         check_probe_is_written(args.end_time)
@@ -503,7 +637,6 @@ def main() -> int:
     from app.core.paths import build_paths
     from app.modules.bluecad.cfd_pipe.generic_flow_settings import SETTING_FIELDS as FLOW_FIELDS
     from app.modules.bluecad.cfd_pipe.residuals import ResidualStream, required_fields
-    from app.modules.bluecad.cfd_pipe.snappy_settings import SETTING_FIELDS as MESH_FIELDS
     from app.modules.workspaces.design_components import (
         ComponentCreate,
         GeometryAttachment,
@@ -550,6 +683,7 @@ def main() -> int:
         "bands": {"dp": DP_BAND, "tau": TAU_BAND, "gci_cap": GCI_CAP, "safety_factor": SAFETY_FACTOR,
                   "order_bounds": list(ORDER_BOUNDS), "convergence_window_iterations": CONVERGENCE_WINDOW,
                   "convergence_dp_change": CONVERGENCE_DP_CHANGE,
+                  "refinement_ratio_window": list(REFINEMENT_RATIO_WINDOW),
                   "section_diameters_after_inlet": SECTION_START_DIAMETERS,
                   "section_diameters_before_outlet": SECTION_END_DIAMETERS},
         "notes": [
@@ -561,6 +695,15 @@ def main() -> int:
             "directory at endTime - 100. It is an output control and does not change the solution.",
             "The dp-change check compares the two end points endTime - 100 and endTime, not every iteration in the "
             "window.",
+            "The probe is proved to be the same case by file digests of 0/, constant/ and system/ (controlDict "
+            "without its endTime entry, writeInterval compared) and by both runs reaching the residual target; the "
+            "first real run's residual-reproduction test was removed because converged residuals are round-off "
+            "noise of the parallel solve.",
+            "Mesh series: surfaceLevel (0 0), featureLevel 0 and padding_fraction 0.005 (user-sourced, the same on "
+            "every mesh) give one uniform background hex size in the fluid; only the background blocks change, with "
+            "odd counts across the box. The actual ratios from h = (V/N)^(1/3) must lie in "
+            f"{list(REFINEMENT_RATIO_WINDOW)} or no GCI is computed (declared after the first real run, whose product "
+            "default surfaceLevel (2 2) gave r21 1.35 and r32 1.28, and before the rerun).",
             "memory_mb: a value from --memory-mb is sent unchanged. Otherwise the product default (6 GiB) is used "
             "unless the backend-reported host memory ceiling is lower, in which case the ceiling is sent "
             "(user-sourced); the value sent is recorded in each run setup step.",
@@ -620,7 +763,6 @@ def main() -> int:
             "outlet": {"name": "outlet", "faces": [outlet_face["id"]]},
             "enclosure_wall": {"name": "walls", "faces": wall_faces},
         }
-        padding = float(MESH_FIELDS["padding_fraction"].default)
 
         def refresh_component() -> dict[str, Any]:
             return next(item.model_dump() for item in list_design_components(ws["id"], version_id)
@@ -676,13 +818,19 @@ def main() -> int:
             outcome.p_kin = _read_scalar_field(final / "p", cells)
             outcome.shear = _read_wall_shear_field(final / "wallShearStress", wall, wall_count)
 
+        summary["mesh_series"] = {"cells_across_background": dict(zip(MESH_LABELS, series, strict=True)),
+                                  "surfaceLevel": list(MESH_SURFACE_LEVEL), "featureLevel": MESH_FEATURE_LEVEL,
+                                  "padding_fraction": MESH_PADDING_FRACTION,
+                                  "padding_coarse_cells": padding_cells(series[0])}
         for index, label in enumerate(MESH_LABELS):
-            cells_across = round(args.base_cells * args.ratio**index)
-            blocks = background_blocks(cells_across, padding)
+            cells_across = series[index]
+            blocks = background_blocks(cells_across, MESH_PADDING_FRACTION)
             entry: dict[str, Any] = {"label": label, "blocks": blocks, "cells_across_background": cells_across}
             summary["meshes"].append(entry)
 
-            mesh_values = {"blocks": blocks, "maxLocalCells": args.max_local_cells}
+            mesh_values = {"padding_fraction": MESH_PADDING_FRACTION, "blocks": blocks,
+                           "surfaceLevel": list(MESH_SURFACE_LEVEL), "featureLevel": MESH_FEATURE_LEVEL,
+                           "maxLocalCells": args.max_local_cells}
             current = refresh_component()
             setup = set_component_mesh_setup(ws["id"], version_id, component["id"], MeshSetupSet.model_validate({
                 "mapping": mapping, "settings": {"values": mesh_values, "sources": {k: "user" for k in mesh_values}},
@@ -701,6 +849,8 @@ def main() -> int:
             mesh_case = run_dir(mesh_id) / "case"
             entry["mesh_run_id"], entry["mesh"] = mesh_id, mesh_info
             entry["mesh_logs"] = _case_logs(mesh_case, evidence / label / "mesh")
+            entry["mesh_dictionaries"] = _case_files(mesh_case / "system", ("blockMeshDict", "snappyHexMeshDict"),
+                                                     evidence / label / "mesh")
 
             # Measure A and P from the checked mesh and record them before any solver field is read.
             polymesh = mesh_case / "2" / "polyMesh"
@@ -722,7 +872,10 @@ def main() -> int:
                 json.dumps(measured, indent=2, sort_keys=True, default=_jsonable))
             record(f"{label}_mesh_measured", cells=extra["cells"], area_m2=section["area_m2"],
                    perimeter_m=section["perimeter_m"], effective_diameter_m=section["effective_diameter_m"],
-                   hydraulic_diameter_m=section["hydraulic_diameter_m"])
+                   hydraulic_diameter_m=section["hydraulic_diameter_m"], h_m=measured["h_m"])
+            if index:  # refuse a non-systematic series before spending solver time on it
+                coarser = summary["meshes"][index - 1]["mesh_measurements"]["h_m"]
+                check_refinement_ratio(f"h_{MESH_LABELS[index - 1]} / h_{label}", coarser / measured["h_m"])
 
             # Solver runs: only now are fields read.
             main_run = flow_run(mesh_id, args.end_time, f"{label}_main")
@@ -751,12 +904,12 @@ def main() -> int:
 
             required = required_fields((), solver_mode="simpleFoam")
             target = float(values["residual_target"])
+            probe_target = float(probe_run.detail["settings"]["values"]["residual_target"])
             reached = first_converged_iteration(main_run.rows, required, target)
-            row_probe_end = probe_run.rows[-1]
-            row_main = next((r for r in main_run.rows if r.iteration == row_probe_end.iteration), None)
-            reproduced = (row_main is not None and "p" in row_main.initial and "p" in row_probe_end.initial
-                          and abs(row_main.initial["p"] - row_probe_end.initial["p"])
-                          <= RESIDUAL_REPRODUCTION_RTOL * abs(row_main.initial["p"]))
+            probe_reached = first_converged_iteration(probe_run.rows, required, probe_target)
+            probe_case = compare_probe_case(case_input_digests(main_run.case), case_input_digests(probe_run.case),
+                                            args.end_time, args.end_time - CONVERGENCE_WINDOW)
+            same_case = probe_case["identical_except_end_time"] and probe_target == target
             dp_change = abs(dp - dp_probe) / abs(dp) if dp else math.inf
             detail = main_run.detail
             entry.update({
@@ -787,12 +940,17 @@ def main() -> int:
                     "first_iteration_target_reached": reached, "end_time": args.end_time,
                     "dp_pa_at_probe": dp_probe, "probe_end_time": args.end_time - CONVERGENCE_WINDOW,
                     "dp_change_last_window": dp_change, "dp_change_limit": CONVERGENCE_DP_CHANGE,
-                    "probe_reproduces_main_residual": reproduced,
+                    "probe_residual_target": probe_target,
+                    "probe_residual_converged_flag": bool(probe_run.detail.get("residual_converged")),
+                    "probe_first_iteration_target_reached": probe_reached,
+                    "probe_case": probe_case,
                     "checks": {
                         "residual_target_reached_before_end": bool(detail.get("residual_converged"))
                         and reached is not None and reached <= args.end_time,
-                        "probe_reproduces_main_residual": reproduced,
-                        "dp_change_below_limit": reproduced and dp_change < CONVERGENCE_DP_CHANGE,
+                        "probe_residual_target_reached_before_end": bool(probe_run.detail.get("residual_converged"))
+                        and probe_reached is not None and probe_reached <= args.end_time - CONVERGENCE_WINDOW,
+                        "probe_is_main_case_except_end_time": same_case,
+                        "dp_change_below_limit": same_case and dp_change < CONVERGENCE_DP_CHANGE,
                     },
                 },
             })
@@ -805,12 +963,15 @@ def main() -> int:
         order = [fine, medium, coarse]
         h = [e["h_m"] for e in order]
         summary["refinement"] = {"h_m": {e["label"]: e["h_m"] for e in order}, "r21": h[1] / h[0], "r32": h[2] / h[1],
+                                 "ratio_window": list(REFINEMENT_RATIO_WINDOW),
                                  "section_plane_covered_area_fraction": {
                                      e["label"]: {"plane_a": e["mesh_measurements"]["plane_a_covered_area_fraction"],
                                                   "plane_b": e["mesh_measurements"]["plane_b_covered_area_fraction"],
                                                   "all_planes": e["mesh_measurements"]["section_plane_covered_area_fraction"]}
                                      for e in order},
                                  "target": args.ratio, "cells": {e["label"]: e["cells"] for e in order}}
+        write_summary()
+        check_refinement_ratios(h)
         verdicts: dict[str, Any] = {}
         for name, key, band in (("dp", "dp_over_ref", DP_BAND), ("tau", "tau_over_ref", TAU_BAND)):
             gci = grid_convergence([e["ratios"][key] for e in order], h)

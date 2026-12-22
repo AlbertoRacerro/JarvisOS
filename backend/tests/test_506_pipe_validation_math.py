@@ -6,6 +6,7 @@ import importlib.util
 import math
 import sys
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -191,3 +192,115 @@ def test_probe_time_must_be_a_written_time() -> None:
             harness.check_probe_is_written(bad)
     with pytest.raises(harness.HarnessError):
         harness.check_probe_is_written(4000, write_interval=300)
+
+
+def test_refinement_series_is_odd_and_systematic() -> None:
+    assert harness.nearest_odd(19.0) == 19 and harness.nearest_odd(28.5) == 29 and harness.nearest_odd(42.75) == 43
+    assert harness.nearest_odd(27.9) == 27 and harness.nearest_odd(28.0) == 29 and harness.nearest_odd(30.1) == 31
+    assert harness.refinement_series(19, 1.5) == [19, 29, 43]
+    for bad in (18, 1):
+        with pytest.raises(harness.HarnessError):
+            harness.refinement_series(bad, 1.5)
+    # Near-cubic background cells over the 1.5 mm padded box; the coarse mesh keeps at least 2 cells of padding.
+    assert harness.background_blocks(19, harness.MESH_PADDING_FRACTION) == [443, 19, 19]
+    assert harness.background_blocks(43, harness.MESH_PADDING_FRACTION) == [1002, 43, 43]
+    assert harness.padding_cells(19) >= harness.MIN_PADDING_CELLS > harness.padding_cells(17)
+
+
+def test_mesh_series_settings_are_uniform_and_declared() -> None:
+    assert harness.MESH_SURFACE_LEVEL == (0, 0) and harness.MESH_FEATURE_LEVEL == 0
+    assert harness.REFINEMENT_RATIO_WINDOW == (1.3, 1.7)
+
+
+def test_refinement_ratio_window_refuses_the_gci() -> None:
+    assert harness.check_refinement_ratios([1.0, 1.5, 2.25]) == {"r21": 1.5, "r32": 1.5}
+    # The first real run (product default surfaceLevel (2 2)): r21 1.349, r32 1.282.
+    with pytest.raises(harness.HarnessError, match="r32"):
+        harness.check_refinement_ratios([0.35076364e-3, 0.47314706e-3, 0.60649740e-3])
+    for h in ([1.0, 1.8, 2.7], [1.0, 1.5, 1.5 * 1.71], [1.0, math.nan, 2.0], [1.0, 1.2, 1.8]):
+        with pytest.raises(harness.HarnessError):
+            harness.check_refinement_ratios(h)
+
+
+CONTROL = """FoamFile
+{{
+    object controlDict;
+}}
+application simpleFoam;
+stopAt endTime;
+endTime {end};
+writeControl timeStep;
+writeInterval {write};
+purgeWrite 1;
+functions
+{{
+    wallShearStress1
+    {{
+        type wallShearStress;
+        endTime 7;
+        writeControl writeTime;
+    }}
+}}
+"""
+
+
+def make_case(root: Path, end: int, write: int = 100, solution: str = "relax 0.7;", extra: bool = False) -> Path:
+    for rel, text in (("0/U", "internalField uniform (0 0 0);"), ("0/p", "internalField uniform 0;"),
+                      ("constant/transportProperties", "nu 1.004e-06;"), ("constant/polyMesh/points", "3 (a b c)"),
+                      ("system/fvSolution", solution), ("system/controlDict", CONTROL.format(end=end, write=write))):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    if extra:
+        (root / "system" / "setFieldsDict").write_text("x;")
+    (root / "4000").mkdir()  # a time directory is not a case input
+    (root / "4000" / "p").write_text("solution")
+    return root
+
+
+def test_probe_guard_accepts_the_same_case_with_only_end_time_changed(tmp_path: Path) -> None:
+    main = harness.case_input_digests(make_case(tmp_path / "main", 4000))
+    probe = harness.case_input_digests(make_case(tmp_path / "probe", 3900))
+    assert main["endTime"] == "4000" and probe["endTime"] == "3900" and main["writeInterval"] == "100"
+    assert not any(name.startswith("4000/") for name in main["files"])
+    result = harness.compare_probe_case(main, probe, 4000, 3900)
+    assert result["identical_except_end_time"] is True
+    assert result["files_compared"] == 6 and result["differing_files"] == []
+    assert result["compared"] == ["0/", "constant/", "system/"]
+
+
+@pytest.mark.parametrize(
+    "probe_kwargs, ends, reason",
+    [
+        ({"end": 3900, "solution": "relax 0.5;"}, (4000, 3900), "differing"),
+        ({"end": 3900, "extra": True}, (4000, 3900), "only_probe"),
+        ({"end": 3900, "write": 50}, (4000, 3900), "write"),
+        ({"end": 3800}, (4000, 3900), "end"),
+        ({"end": 3900}, (4100, 4000), "end"),
+    ],
+)
+def test_probe_guard_refuses_any_other_difference(tmp_path: Path, probe_kwargs: dict[str, Any], ends: tuple[int, int],
+                                                  reason: str) -> None:
+    main = harness.case_input_digests(make_case(tmp_path / "main", 4000))
+    probe = harness.case_input_digests(make_case(tmp_path / "probe", **probe_kwargs))
+    result = harness.compare_probe_case(main, probe, *ends)
+    assert result["identical_except_end_time"] is False
+    if reason == "differing":
+        assert result["differing_files"] == ["system/fvSolution"]
+    elif reason == "only_probe":
+        assert result["only_in_probe"] == ["system/setFieldsDict"]
+    elif reason == "write":
+        assert result["write_interval"]["equal"] is False and result["differing_files"] == ["system/controlDict"]
+    else:
+        assert result["end_time"]["as_expected"] is False
+
+
+def test_probe_guard_needs_one_top_level_end_time(tmp_path: Path) -> None:
+    case = make_case(tmp_path / "case", 4000)
+    control = case / "system" / "controlDict"
+    control.write_text(control.read_text() + "endTime 5000;\n")
+    with pytest.raises(harness.HarnessError, match="endTime"):
+        harness.case_input_digests(case)
+    control.write_text(CONTROL.format(end=4000, write=100).replace("endTime 4000;\n", ""))
+    with pytest.raises(harness.HarnessError, match="endTime"):
+        harness.case_input_digests(case)
