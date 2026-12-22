@@ -1,6 +1,6 @@
 # 508 — Direct Creation of Filled Bodies in Design
 
-Status: draft
+Status: ready
 Depends on: 466, 506
 Per il maintainer: creare e modificare un corpo pieno (cilindro, scatola, sfera) direttamente nella schermata CAD di Design, senza passare dalla chat, e usarlo nella CFD.
 
@@ -51,7 +51,7 @@ Assistant path (the parameters the user must also get):
 - `backend/app/modules/workspace_actions/models.py::CreateDraftAction` and `CadSketchPartInput` carry `part_id`, `kind`, `label`, `params`, `frame` and `source` (`stored` or `assumed`).
 - `backend/app/modules/workspace_actions/bluecad_actions.py::_verify_and_build_draft_spec` adds a top-level `draft` note to every chat sketch and draft, so every chat-made filled body carries it (`create_draft_from_sketch` keeps or adds it).
 - `backend/app/modules/workspace_actions/bluecad_actions.py::_create_candidate` inserts `origin='agent_action'` for every action-path candidate, including the UI buttons (`replace_part_in_candidate`, `create_draft_from_sketch`, `use_draft_as_starting_point`), which all pass `kind="local"`. The thread id (`ui-replace-part`, `sketch-promote`, `starting-point`) is not stored on the candidate; `notes` holds only `actor=<kind>` and the request digest. So neither `origin` nor the actor says who made a body.
-- The other writers of `bluecad_candidates` are `loop.py::create_bluecad_candidate` (`origin='ai'`, model output), `template.py::create_template_candidate` (`'template'`, emits no `draft_body`) and `feature_history.py::create_feature_history_candidate` (`'feature_history'`). No route lets a user author a raw spec.
+- The other writers of `bluecad_candidates` are `backend/app/modules/bluecad/loop.py::create_bluecad_candidate` (`origin='ai'`, model output), `backend/app/modules/bluecad/template.py::create_template_candidate` (`'template'`, emits no `draft_body`) and `backend/app/modules/bluecad/feature_history.py::create_feature_history_candidate` (`'feature_history'`). No route lets a user author a raw spec.
 - `backend/app/modules/workspace_actions/bluecad_actions.py::_transform` implements `set_part_param` (mm, cm, m), `move_part`, `delete_part` and `replace_part` on a derived child candidate; this is how the assistant edits an existing body.
 
 Design inspector and candidate attachment:
@@ -67,7 +67,7 @@ Design inspector and candidate attachment:
 - `frontend/src/components/bluecad/BluecadWorkbench.tsx` shows "Replace with…" for a `draft_body` part in the CAD workbench sidecar.
 
 Chat tools:
-- `backend/app/modules/agents/hermes/broker_mcp.py`: `jarvis_cad_draft` offers only `render_sketch` and `create_draft` (`_CAD_DRAFT_TOOL`), so it cannot edit a candidate; `jarvis_cad_draft_read` lists only the five newest valid candidates (`_CAD_DRAFT_READ_TOOL`, `supervisor.py::_cad_draft_tool`), whatever their origin.
+- `backend/app/modules/agents/hermes/broker_mcp.py`: `jarvis_cad_draft` offers only `render_sketch` and `create_draft` (`_CAD_DRAFT_TOOL`), so it cannot edit a candidate; `jarvis_cad_draft_read` lists only the five newest valid candidates (`_CAD_DRAFT_READ_TOOL`, `backend/app/modules/agents/hermes/supervisor.py::_cad_draft_tool`), whatever their origin.
 - `set_part_param` is reached through `jarvis_bluecad_act` (`_BLUECAD_ACT_TOOL`) on a BLUECAD surface turn. `backend/app/modules/workspace_actions/service.py::surface_brief` builds it for route `design-bluecad` (the BlueCad workbench) on the selected candidate, or the newest valid one when none is selected. The child candidate is not attached to any component.
 
 CFD usability (checked by reading, not by a run):
