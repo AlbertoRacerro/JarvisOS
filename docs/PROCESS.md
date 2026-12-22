@@ -165,7 +165,7 @@ are away. Operations manual: `docs/implementation/relay-continuity-runbook.md`.
   (`question`, `blocker`) and `devctx.py directive`, not chat handoffs; directives and holds bind you.
 - **Commitment register.** Once migrated, `scripts/commitments.py` drives the queue.
 - **Long work** (solvers, studies, benchmarks) runs as a registered durable job: `python3 scripts/relay_jobs.py start ...`.
-  Never keep a turn open waiting for a job or CI: it blocks only the work that depends on it.
+  It blocks only the work that depends on it.
 - **Pauses.** In a cycle only `NOTHING-ELSE: <why>` pauses; the supervisor enforces the fixed limits.
 - **Ending a supervised turn.** End with `RELAY_STATUS propose_done` when the work is merged or checkpointed,
   `RELAY_STATUS continue` after a durable checkpoint, or `RELAY_STATUS blocked` after recording a `question` or `blocker`
@@ -199,14 +199,15 @@ Only for these cases (outside a requested status report):
 3. a security issue, a secret exposure or a material destructive or data-loss risk needs human awareness;
 4. no two practicable safe routes forward exist;
 5. the maintainer explicitly asked to be shown alternatives to choose from;
-6. the coordinator has a real product doubt that the code and evidence cannot settle.
+6. the coordinator has a real product doubt that the code and evidence cannot settle;
+7. a request looks wrong or a better way exists: recommend it and go on.
 
 **Question format.** Every question to the maintainer is pre-structured so it can be answered with one click or one
 word: one short question, 2 to 4 options with the recommended one first and marked `(consigliata)`, one line per option
 on its consequence, and `altro` always allowed. Write it in Italian, plain language, without internal acronyms. Record
 it with `devctx.py note question` and continue with any authorized work that does not depend on the answer.
 
-A technical obstacle opens engineering work; it is not by itself a block.
+A technical obstacle opens engineering work, not a block.
 
 ## 8. Changing the rules
 

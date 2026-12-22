@@ -438,6 +438,9 @@ def test_a_task_moves_to_the_head_of_its_lane_with_a_reason(reg_env, capsys) -> 
     assert [m["reason"] for m in state["moves"]] == ["Serve prima al prototipo"]
     with pytest.raises(ValueError):
         commitments.move_requirement(control, ids[2], lane="B", first=True, after=ids[0])
+    for coded in ("req-574766ca prima", "La PR #640 finisce", "Vedi docs/x", "R-12 aspetta", "Tocca plan.json", "a" * 181):
+        with pytest.raises(ValueError, match="maintainer reads"):
+            commitments.move_requirement(control, ids[2], lane="B", first=True, reason=coded)
     with pytest.raises(SystemExit):  # the command line never changes the order without saying why
         commitments.main(["move", ids[1], "--lane", "B", "--first"])
 
@@ -470,12 +473,51 @@ def test_the_recovery_packet_opens_with_the_coordinators_plan(reg_env) -> None:
     assert text.index("## Last cycle handoff") < text.index("## Your plan") < text.index("## Live rules")
     assert "- [in_progress] Ripetere i casi di letteratura dentro Jarvis -- Restano" in text
     assert "Confrontare le versioni per un risultato principale" not in text
-    assert not [w for w in packet["warnings"] if w.startswith("plan:")]
+    assert "- WARNING" not in text
     env.now = datetime(2026, 12, 22, tzinfo=UTC)
-    assert [w for w in devctx.build_packet(env, fetch=True)["warnings"] if w.startswith("plan: not updated")]
-    path.write_text('{"steps": 3}', encoding="utf-8")
-    broken = devctx.build_packet(env, fetch=True)
-    assert broken["plan"] is None and [w for w in broken["warnings"] if w.startswith("plan: unreadable")]
+    assert "- WARNING: plan.json has not been updated for days" in devctx.render(devctx.build_packet(env, fetch=True))
+
+
+@pytest.mark.parametrize("change", [
+    {"updated_at": "2026-12-22T09:00:00"}, {"updated_at": "2026-12-22"}, {"updated_at": "ieri"}, {"steps": 3},
+    {"steps": [{"title": "t", "state": "doing", "note": None, "specs": []}]}, {"goal": "x" * 161},
+    {"steps": [{"title": "t", "state": "next", "note": "n" * 401, "specs": []}]},
+    {"steps": [{"title": "t", "state": "next"}]}, {"schema": "plan.v2"}])
+def test_a_plan_is_accepted_exactly_when_the_maintainers_page_accepts_it(reg_env, change) -> None:
+    from app.modules.coding.control_room import plan_projection
+    env, control = reg_env["env"], reg_env["control"]
+    env.now = datetime(2026, 12, 22, 10, tzinfo=UTC)
+    path = control / "continuity" / "plan.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(json.loads(REAL_PLAN) | change), encoding="utf-8")
+    plan, warning = devctx.coordinator_plan(env)
+    page = plan_projection(path.read_text(encoding="utf-8"), {})[0]["status"]
+    assert (plan is not None) == (page == "available")
+    assert plan is not None or "rewrite it" in str(warning)
+
+
+def test_a_long_ledger_does_not_slow_the_recovery(reg_env, monkeypatch) -> None:
+    env = reg_env["env"]
+    first = devctx.append_entry(env, devctx.make_entry(env, "decision", "Handoff written by the coordinator", author="coordinator"))
+    for n in range(60):
+        devctx.append_entry(env, devctx.make_entry(env, "finding", f"Job {n} ended", author="relay-jobs pid 1"))
+    calls = []
+    real = devctx.freshness
+    monkeypatch.setattr(devctx, "freshness", lambda *a, **k: calls.append(a[1]["id"]) or real(*a, **k))
+    packet = devctx.build_packet(env, fetch=True)
+    assert len(calls) == devctx.FRESHNESS_PER_KIND + 1
+    assert packet["handoff"]["text"].startswith("Handoff") and packet["handoff"]["id"] in calls
+    assert all(e.get("freshness") for e in packet["ledger"])
+    assert first is None or first["id"] in calls
+
+
+def test_a_plan_that_is_not_even_json_only_warns(reg_env) -> None:
+    env, control = reg_env["env"], reg_env["control"]
+    path = control / "continuity" / "plan.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for raw in (b"\xff", b"[" * 5000, b"null", b" " * 70_000):
+        path.write_bytes(raw)
+        assert "plan.json is not valid" in devctx.render(devctx.build_packet(env, fetch=True))
 
 
 def test_ac6_devctx_recover_register_and_fallback(reg_env) -> None:

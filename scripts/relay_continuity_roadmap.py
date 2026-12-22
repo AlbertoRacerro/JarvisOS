@@ -126,7 +126,7 @@ ROADMAP_TASK = (
     "When a request looks wrong, or a clearly better way exists, say so with your recommendation "
     "(`devctx.py note question`) and go on with the rest; you are expected to disagree when you have grounds. "
     "Keep `plan.json` in the control root as your working memory: the goal, at most 12 steps as outcomes the maintainer "
-    "would recognise, and in each note why it stands there and what it depends on. Rewrite it when your view changes; the "
+    "would recognise, and in each note (up to 400 characters) why it stands there and what it depends on. Rewrite it when your view changes; the "
     "next session knows only what you wrote. "
     "While useful work is open, somebody is working on it; the supervisor only keeps you running and enforces the safety "
     "limits. "

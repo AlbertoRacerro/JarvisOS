@@ -1702,6 +1702,11 @@ def supersede_requirements(
     return events[0], warnings
 
 
+# What the Italian digest would drop: codes, issue numbers, paths, file names, markup.
+_REASON_CODE_RE = re.compile(r"[`#<>/\\]|\b(?:req-|R-\d|contra-|L20\d\d|[mj]-20\d\d)|\b(?=[a-f]*\d)[0-9a-f]{7,}\b"
+                             r"|\b[\w-]+\.(?:py|mjs|js|tsx?|json|md|toml|ya?ml|sh|log)\b", re.IGNORECASE)
+
+
 def move_requirement(
     control: Path,
     req_id: str,
@@ -1722,7 +1727,10 @@ def move_requirement(
         raise ValueError("--after cannot refer to the requirement itself")
     if after and first:
         raise ValueError("choose either --after or --first")
-    clean_reason = _reject_secret((reason or "").strip(), "move reason")
+    clean_reason = " ".join(_reject_secret((reason or "").strip(), "move reason").split())
+    if clean_reason and (len(clean_reason) > 180 or _REASON_CODE_RE.search(clean_reason)):
+        raise ValueError("the maintainer reads the move reason: at most 180 characters, no ids, #numbers, paths, "
+                         "slashes or file names")
     ts = iso(now or now_utc())
 
     def _op(state: dict[str, Any]) -> list[dict[str, Any]]:
