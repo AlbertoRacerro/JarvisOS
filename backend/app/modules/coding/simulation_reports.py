@@ -780,7 +780,7 @@ def _assemble_generic_cfd(workspace_id: str, entry: dict[str, Any], *, include_d
         outputs = _scrub_value({
             **observables,
             "iterations": len(record.get("iterations") or []),
-            "residual_converged": bool(record.get("residual_converged")),
+            "residual_converged": _generic_flow_judged_complete(record),
             "solver_mode": record.get("solver_mode"),
             "tool_versions": record.get("tool_versions"),
         })
@@ -792,7 +792,7 @@ def _assemble_generic_cfd(workspace_id: str, entry: dict[str, Any], *, include_d
     if is_running:
         validity_status: Literal["valid", "limited", "invalid", "unavailable", "running"] = "running"
         validity_label = "In corso"
-    elif norm_state == "finished" and outputs_status == "available" and record.get("residual_converged"):
+    elif norm_state == "finished" and outputs_status == "available" and _generic_flow_judged_complete(record):
         validity_status = "limited"
         validity_label = "Evidenza CFD flusso/calore (non qualifica la pubblicazione)"
     elif norm_state == "finished":
@@ -1296,6 +1296,12 @@ _COMPUTATION_SIGNALS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+def _generic_flow_judged_complete(record: dict[str, Any]) -> bool:
+    """Steady solvers are judged by residual convergence; a finished transient Euler run, which only finishes
+    after its completion, alpha-bound and conservation checks passed, is judged by those."""
+    return record.get("solver_mode") == "twoPhaseEulerFoam" or record.get("residual_converged") is True
+
+
 def classify_cause(report: SimulationReportDetail) -> tuple[CauseClass, str]:
     """Deterministic cause class of a run, from fields the assembled report already holds."""
     state = report.state
@@ -1309,7 +1315,8 @@ def classify_cause(report: SimulationReportDetail) -> tuple[CauseClass, str]:
     if state == "finished":
         outputs = report.outputs
         converged = (
-            outputs.get("residual_converged") is True if report.kind in {"cfd_pipe", "cfd_generic_flow"}
+            _generic_flow_judged_complete(outputs) if report.kind == "cfd_generic_flow"
+            else outputs.get("residual_converged") is True if report.kind == "cfd_pipe"
             else outputs.get("status") == "converged" if report.kind == "process_steady"
             else True
         )

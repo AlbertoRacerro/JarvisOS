@@ -131,6 +131,45 @@ Per `req-f75e488b`, offline fake-tool tests never close a CFD stage. Before clos
    - **Predeclared acceptance criteria:** solver completes cleanly to `end_time_s` with no divergence; $0 \le \alpha_{\text{air}} \le 1.001$; liquid volume drift $|\Delta V_L / V_{L,0}| \le 3\%$; quasi-steady time-averaged global gas holdup in the published Deen (2001) / drift-flux band $[0.012, 0.035]$; mean upward liquid circulation velocity $> 0.05\text{ m/s}$. Record exact settings, mesh count, wall time, and observables as evidence.
 2. **Case 2 — Generic Two-Part CAD Airlift (Enclosure + Internal Draft Baffle on a checked Spec 478 mesh):** proves end-to-end Spec 478 checked mesh → `twoPhaseEulerFoam` with positive gas holdup, buoyancy-driven liquid circulation around the internal body, mass/volume conservation checks, Spec 470 coverage manifest, and stale-mesh invalidation when geometry or mesh changes.
 
+## Native settings: editable and not yet editable
+
+Names are the keys of `SETTING_FIELDS` in `generic_flow_settings.py`; the fixed values are those written by `euler_euler_execution.py`. Users and the assistant edit the same editable settings. Any single-phase setting sent with `twoPhaseEulerFoam` is refused (`SETTING_INCONSISTENT`).
+
+- **Editable for `twoPhaseEulerFoam`:** `gas_mol_weight_g_mol`, `gas_mu_pa_s`, `gas_cp_j_kg_k`, `gas_pr`, `liquid_rho0_kg_m3`, `liquid_mu_pa_s`, `liquid_cv_j_kg_k`, `liquid_pr`, `surface_tension_n_m`, `diameter_model`, `bubble_diameter_m`, `gas_residual_alpha`, `liquid_residual_alpha`, `drag_model`, `lift_model`, `lift_coeff`, `virtual_mass_coeff`, `turbulent_dispersion_model`, `p_min_pa`, `two_phase_turbulence`, `inlet_alpha_gas`, `inlet_gas_velocity_m_s`, `inlet_liquid_velocity_m_s`, `outlet_pressure_pa`, `initial_liquid_fill_fraction`, `operating_temp_k`, `end_time_s`, `delta_t_s`, `adjust_time_step`, `max_co`, `max_delta_t_s`, `write_interval_s`, `averaging_start_s`, `n_outer_correctors`, `n_correctors`, `n_alpha_subcycles`, `face_momentum`. Shared with Spec 491: `solver_mode`, `gravity_m_s2`, `wall_seconds`, `memory_mb`, `disk_mb`, `processors`. `log_mb` (MiB, default 8, range 1–256) caps captured tool output (`output_bytes`) and is Euler-only; the single-phase path keeps its default.
+- **Patch roles** follow `region_mapping.py`: `inlet` and `outlet` may sit on either the enclosure or the internal body (for example a sparger or nozzle on an internal body); `enclosure_wall` and `solid_wall` stay on their own part.
+- **Single-phase settings refused for `twoPhaseEulerFoam`:** `nu`, `rho_ref`, `cp_j_kg_k`, `beta`, `TRef`, `Pr`, `Prt`, `simulationType`, `RASModel`, `inlet_turbulence_intensity`, `inlet_mixing_length_m`, `relax_p`, `relax_U`, `relax_T`, `relax_turb`, `residual_target`, `convection_scheme`, `nNonOrthogonalCorrectors`, `endTime`, `writeInterval`, `inlet_spec`, `volumetric_flow_rate_m3_s`, `inlet_velocity_m_s`, `inlet_temperature_k`, and the wall thermal-mode and temperature/heat-flux settings. Each is replaced by a Euler-specific setting above or is not yet supported.
+- **Fixed in code, not editable yet:**
+
+| Native setting (OpenFOAM entry) | Fixed value | Why it is fixed for now |
+| --- | --- | --- |
+| Phase blending (`blending`) | linear; max fully dispersed 0.3, partly dispersed 0.5, both phases | No validation evidence for other transition limits. |
+| Bubble aspect ratio (`aspectRatio`) | constant, E0 = 1 | Spherical-bubble assumption; shape closures are not validated. |
+| Drag regularisation and swarm (`drag`) | residualRe 1e-3; swarmCorrection none, both pairs | Numerical floor and swarm effect are not validated. |
+| Segregated drag (`drag`, air and water) | m 0.5, n 8 | Stratified-regime parameters have no validation evidence. |
+| Phase heat transfer (`heatTransfer`, RanzMarshall) | residualAlpha 1e-4 | Phase heat transfer is outside the isothermal contract. |
+| Wall lubrication (`wallLubrication`) | empty | Deferred to its own validation contract (see Deferred settings in §1). |
+| Turbulent dispersion (`turbulentDispersion`, Burns) | sigma 1 | Only the on/off choice is exposed until dispersion is validated. |
+| Lift scope (`lift`) | applied to (air in water) only; Tomiyama takes no coefficient | Per-pair lift has no validation evidence. |
+| Virtual mass scope (`virtualMass`) | one `Cvm` for both pairs | Per-pair coefficients are not validated. |
+| Isothermal diameter reference (`diameterModel isothermal`) | p0 = 1e5 Pa | Reference pressure has no validation evidence for other values. |
+| Liquid-phase diameter (`water`) | constant d = 1e-4 m | Placeholder for the continuous liquid phase; not exposed. |
+| Water equation of state and molar mass (`thermophysicalProperties.water`) | perfectFluid R = 3000; molWeight 18 | Liquid compressibility constant is not validated for other values. |
+| Thermo and transport models (`thermophysicalProperties.{air,water}`) | heRhoThermo, perfectGas / perfectFluid, hConst / eConst, const transport, Hf 0 | Isothermal contract; thermal models are not validated. |
+| Turbulent Prandtl (`alphatWallFunction`) | Prt = 0.85 | Used only by the thermal wall function; fixed under the isothermal contract. |
+| Initial turbulence seeds (`0/k`, `0/epsilon`, `0/km`, `0/epsilonm`, `0/Theta`, `0/nut`, `0/alphat`) | k, epsilon, km, epsilonm = 1e-4; Theta = 0 (inlet and wall 1e-7); nut, alphat = 0 | Seed sensitivity is not validated. |
+| Turbulence coefficients (`turbulenceProperties`) | mixtureKEpsilon with turbulence on, printCoeffs on | Only the two modes in `two_phase_turbulence` are exposed; coefficients are not. |
+| Wall treatment (`0/U.*`, `0/nut.*`, `0/k.*`, `0/epsilon.*`) | no-slip; nutkWallFunction, kqRWallFunction, epsilonWallFunction | Wall roughness is deferred; other wall functions are not validated. |
+| Patch BC types (`0/*`) | inletOutlet and pressureInletOutletVelocity and prghPressure at outlet; fixedValue and fixedFluxPressure elsewhere | Degassing-outlet treatment is not validated for other BC types. |
+| Inlet flow direction (`0/U.*`) | inward unit normal of the inlet patch | Derived from geometry by design; no direction override. |
+| Headspace initialisation (`system/setFieldsDict`) | box or clipPlane; padding 1e-6 of span (minimum 1e-9) | Geometry-derived; padding is not user-facing. |
+| Run layout (`system/controlDict`) | startTime 0, writeControl runTime, ascii writeFormat, general timeFormat, runTimeModifiable yes | The Python parsers read this layout; changing it breaks the telemetry contract. |
+| Discretisation schemes (`system/fvSchemes`) | Euler ddt; vanLeer for alpha; limitedLinearV 1 for U; limitedLinear 1 for energy, K, p, turbulence; linear gradient and Laplacian; uncorrected snGrad | Mirror the pinned v2412 bubbleColumn tutorial; alternatives are not validated. |
+| Linear-solver tolerances (`system/fvSolution`) | p_rgh GAMG/DIC tolerance 1e-8; U, e, turbulence smoothSolver tolerance 1e-7; relTol 0; minIter 1 | Tutorial values; tolerance changes are not validated. |
+| Alpha, correctors and relaxation (`system/fvSolution`) | nAlphaCorr 1; nNonOrthogonalCorrectors 0; all relaxation factors 1 | No under-relaxation or extra correctors until validated. |
+| Parallel decomposition (`system/decomposeParDict`) | method scotch | Decomposition method is fixed. |
+| Observable functions (`system/postProcessDict`) | gasHoldup, liquidFraction, magLiquidVelocity, liquidSpeedAverage; inlet and outlet phi sums and area averages | These functions define the observable and coverage contract. |
+| Analysis constants (Python) | alpha bounds [-0.001, 1.001]; averaging interval write_interval + max_delta_t; 80 % window coverage; R = 8314.46 J/(mol·K) | Acceptance constants of this spec, not user settings. |
+
 ## Acceptance criteria
 
 1. `generic_flow_settings.py` admits all `twoPhaseEulerFoam` native settings with bounds, units, dictionary targets, and per-field source attribution, refuses all deferred multiphase settings for both user and AI with explicit reasons, and keeps `simpleFoam` / `buoyantBoussinesqSimpleFoam` digests byte-identical.

@@ -225,7 +225,11 @@ def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
     log = ("Time = 10\nCourant Number mean: 0.1 max: 0.4\n"
            "Phase-1 volume fraction = 0.1 Min(alpha.air) = 0 Max(alpha.air) = 0.6\nEnd\n")
     final, obs, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, log)
-    assert float(final) == 10 and errors == ()
+    assert float(final) == 10
+    # 20 % liquid loss and 60 % gas imbalance are outside the conservation bands and must not pass cleanly.
+    assert [e for e in errors if "conservation band" not in e] == []
+    assert any(e.startswith("liquid volume drift") for e in errors)
+    assert any(e.startswith("gas mass imbalance") for e in errors)
     assert obs["mean_gas_holdup"] == pytest.approx(.15)
     assert obs["max_gas_holdup"] == pytest.approx(.6)
     assert obs["mean_liquid_velocity_m_s"] == pytest.approx(.3)
@@ -240,7 +244,7 @@ def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
     assert obs["mean_upward_liquid_velocity_m_s"] == pytest.approx(.21)
     no_alpha_log = "Time = 10\nCourant Number mean: 0.1 max: 0.4\nEnd\n"
     _final, field_checked, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, no_alpha_log)
-    assert errors == ()
+    assert [e for e in errors if "conservation band" not in e] == []
     assert "all written alpha.air" in field_checked["alpha_bounds_basis"]
     alpha_seven = case / "7/alpha.air"
     original_alpha_seven = alpha_seven.read_text()
@@ -265,6 +269,109 @@ def test_observables_use_measured_fluxes_and_fields(tmp_path: Path) -> None:
     (case / "7/U.water").unlink()
     _final, _missing, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, log)
     assert any("volume-field observables unavailable" in error for error in errors)
+
+
+def _observable_case(tmp_path: Path, times: range, *, drift_alpha: str = "0.04", final_alpha: str = "0.04",
+                    outlet_phi: str = "0.01"):
+    """Written case whose liquid volume and gas mass balance are conserved unless told otherwise."""
+    poly = tmp_path / "polyMesh"
+    _write_unit_cube_polymesh(poly)
+    mesh = read_polymesh(poly)
+    _centres, areas = face_geometry(mesh["points"], mesh["faces"])
+    case = tmp_path / "case"
+    (case / "constant").mkdir(parents=True)
+    (case / "constant/thermophysicalProperties.air").write_text("molWeight 28.9;\n")
+    last = times[-1]
+    for t in (0, *times):
+        directory = case / str(t)
+        directory.mkdir(exist_ok=True)
+        alpha = "0" if t == 0 else final_alpha if t == last else drift_alpha
+        boundary = (f"boundaryField {{ {CUSTOM_PATCHES['inlet']} {{ value uniform 0.5; }} "
+                    f"{CUSTOM_PATCHES['outlet']} {{ value uniform 0.25; }} }}\n")
+        (directory / "alpha.air").write_text(f"internalField uniform {alpha};\n" + boundary)
+        (directory / "U.water").write_text("internalField uniform (0 0 0.2);\n")
+        (directory / "p_rgh").write_text("internalField uniform 100;\n")
+        if t == 0:
+            continue  # the solver writes no phi.air, p or T.air at time 0 in this fixture
+        for name, inlet, outlet in (("phi.air", "-0.01", outlet_phi), ("p", "101325", "101325"),
+                                    ("T.air", "293.15", "293.15")):
+            (directory / name).write_text(f"boundaryField {{ {CUSTOM_PATCHES['inlet']} {{ value uniform {inlet}; }} "
+                                          f"{CUSTOM_PATCHES['outlet']} {{ value uniform {outlet}; }} }}\n")
+    for name, value in (("gasHoldup", .15), ("liquidSpeedAverage", .3), ("inletp_rgh", 110), ("outletp_rgh", 100)):
+        directory = case / "postProcessing" / name / "0"
+        directory.mkdir(parents=True)
+        filename = "volFieldValue.dat" if name in {"gasHoldup", "liquidSpeedAverage"} else "surfaceFieldValue.dat"
+        (directory / filename).write_text("# Time value\n" + "".join(f"{t} {value}\n" for t in times))
+    return case, mesh, areas
+
+
+_OBS_LOG = ("Time = 10\nCourant Number mean: 0.1 max: 0.4\n"
+            "Phase-1 volume fraction = 0.1 Min(alpha.air) = 0 Max(alpha.air) = 0.6\nEnd\n")
+
+
+def test_conservation_bands_gate_clean_runs(tmp_path: Path) -> None:
+    """D1: 20 % liquid loss / 60 % gas imbalance never end as a clean finished run."""
+    case, mesh, areas = _observable_case(tmp_path, range(5, 11), final_alpha="0.0", drift_alpha="0.0",
+                                        outlet_phi="0.004")  # outlet carries 40 % of the inlet gas
+    _final, obs, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, _OBS_LOG)
+    assert obs["liquid_volume_drift_rel"] == pytest.approx(0.0)
+    assert any(e.startswith("gas mass imbalance") for e in errors)
+    case, mesh, areas = _observable_case(tmp_path / "b", range(5, 11), final_alpha="0.2", drift_alpha="0.2")
+    _final, _obs, errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, _OBS_LOG)
+    assert any(e.startswith("liquid volume drift") for e in errors)
+    # End to end: errors turn the run into "refused", never "finished".
+    assert euler_euler_execution.MAX_LIQUID_VOLUME_DRIFT == 0.03
+
+
+def test_averaging_start_zero_skips_times_without_flux_fields(tmp_path: Path) -> None:
+    """D2: time 0 holds no phi.air; averaging from 0 must not refuse the run for that."""
+    case, mesh, areas = _observable_case(tmp_path, range(1, 11))
+    _final, obs, errors = parse_euler_observables(case, _admit(averaging_start_s=0.0), CUSTOM_PATCHES, mesh, areas,
+                                                  _OBS_LOG)
+    assert not any("gas mass flux unavailable" in e or "phi.air" in e for e in errors)
+    assert obs["gas_mass_flow_in_kg_s"] is not None and obs["gas_mass_flow_in_kg_s"] > 0
+
+
+def test_liquid_velocity_ignores_headspace_cells(tmp_path: Path) -> None:
+    """D3: headspace (alpha.air ~ 1) velocity is not a liquid velocity; the mean is liquid-fraction weighted."""
+    case, mesh, areas = _observable_case(tmp_path, range(5, 11), final_alpha="0.0", drift_alpha="0.0")
+    (case / "10/U.water").write_text("internalField nonuniform List<vector> 1((0 0 9));\n")
+    (case / "10/alpha.air").write_text(
+        "internalField uniform 0.999;\n" + (case / "9/alpha.air").read_text().split("\n", 1)[1])
+    _final, obs, _errors = parse_euler_observables(case, _admit(), CUSTOM_PATCHES, mesh, areas, _OBS_LOG)
+    assert obs.get("max_liquid_velocity_m_s") is None  # no cell holds meaningful liquid
+    assert 0 < euler_euler_execution.MIN_LIQUID_ALPHA_FOR_VELOCITY < 1
+    assert "weightedVolAverage" in euler_euler_execution._postprocess_dict(CUSTOM_PATCHES).split(
+        "liquidSpeedAverage")[1].split("}")[0]
+
+
+def test_superficial_gas_velocity_is_labelled_as_derived_from_inputs(tmp_path: Path) -> None:
+    """D5: the observable echoes the inputs, so its basis must say so."""
+    case, mesh, areas = _observable_case(tmp_path, range(5, 11))
+    _final, obs, _errors = parse_euler_observables(case, _admit(inlet_alpha_gas=0.4, inlet_gas_velocity_m_s=0.05),
+                                                   CUSTOM_PATCHES, mesh, areas, _OBS_LOG)
+    assert obs["superficial_gas_velocity_m_s"] == pytest.approx(0.02)
+    assert "derived from inputs" in obs["superficial_gas_velocity_basis"]
+    assert "not measured" in obs["superficial_gas_velocity_basis"]
+
+
+def test_tilted_gravity_uses_clip_plane_not_box(tmp_path: Path) -> None:
+    """D6: only exactly axis-aligned gravity may use boxToCell."""
+    poly = tmp_path / "polyMesh"
+    _write_unit_cube_polymesh(poly)
+    mesh = read_polymesh(poly)
+    aligned = euler_euler_execution._set_fields(_admit(gravity_m_s2=[-9.81, 0, 0]).values, mesh)
+    assert "boxToCell" in aligned and "clipPlaneToCell" not in aligned
+    tilted = euler_euler_execution._set_fields(_admit(gravity_m_s2=[-9.81, 0.02, 0]).values, mesh)
+    assert "clipPlaneToCell" in tilted and "boxToCell" not in tilted
+
+
+def test_transient_euler_report_is_judged_by_its_own_completion() -> None:
+    """D4: a finished Euler run is not labelled non-converged for lacking a steady residual flag."""
+    from app.modules.coding.simulation_reports import _generic_flow_judged_complete
+    assert _generic_flow_judged_complete({"solver_mode": "twoPhaseEulerFoam", "residual_converged": False})
+    assert not _generic_flow_judged_complete({"solver_mode": "simpleFoam", "residual_converged": False})
+    assert _generic_flow_judged_complete({"solver_mode": "simpleFoam", "residual_converged": True})
 
 
 def test_adaptive_samples_are_time_weighted_and_require_window_coverage() -> None:

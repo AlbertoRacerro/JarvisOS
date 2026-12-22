@@ -232,7 +232,8 @@ def _postprocess_dict(patches: Mapping[str, str]) -> str:
     functions = ['gasHoldup { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (alpha.air); writeControl writeTime; }']
     functions.append('liquidFraction { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (alpha.water); writeControl writeTime; }')
     functions.append('magLiquidVelocity { type mag; libs (fieldFunctionObjects); field U.water; result magUwater; writeControl writeTime; }')
-    functions.append('liquidSpeedAverage { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation volAverage; fields (magUwater); writeControl writeTime; }')
+    # Weighted by alpha.water so headspace cells, where water is a vanishing phase, do not dilute the mean.
+    functions.append('liquidSpeedAverage { type volFieldValue; libs (fieldFunctionObjects); writeFields false; operation weightedVolAverage; weightField alpha.water; fields (magUwater); writeControl writeTime; }')
     for role in ("inlet", "outlet"):
         patch = patches[role]
         for field, operation in (("phi.air", "sum"), ("phi.water", "sum"),
@@ -273,7 +274,7 @@ def _set_fields(v: Mapping[str, Any], mesh: Mapping[str, Any]) -> str:
     # Use the tutorial's boxToCell for axis-aligned gravity. v2412 clipPlaneToCell
     # selects cell centres on the normal side for an oblique gravity vector.
     dominant = int(np.argmax(np.abs(axis)))
-    if abs(axis[dominant]) < 0.999:
+    if not np.isclose(abs(axis[dominant]), 1.0, rtol=0, atol=1e-12):
         point = tuple(float(x * threshold) for x in axis)
         normal = tuple(float(-x) for x in axis)
         return render("dictionary", "system", "setFieldsDict", {}) + (
@@ -303,6 +304,13 @@ _RESIDUAL = re.compile(r"Solving for ([\w.]+), Initial residual = ([^,\s]+), Fin
 
 # MULES leaves round-off around the [0, 1] bounds (about 1e-20 in v2412 runs).
 ALPHA_MIN, ALPHA_MAX = -0.001, 1.001
+# Conservation bands. The liquid-volume band is the Spec 502 acceptance band (3 %). The spec states no gas
+# mass-balance band, so this one is an engineering limit on the time-averaged patch balance.
+MAX_LIQUID_VOLUME_DRIFT = 0.03
+MAX_GAS_MASS_IMBALANCE = 0.10
+# Cells with a liquid fraction below this are headspace, where water is a vanishing phase and U.water is not a
+# liquid velocity.
+MIN_LIQUID_ALPHA_FOR_VELOCITY = 0.5
 
 
 def parse_euler_log(text: str, on_progress: Callable[[dict[str, Any]], None] | None = None,
@@ -425,8 +433,8 @@ def _gas_mass_samples(case_dir: Path, time_dirs: list[Path], patch: str, count: 
     result = []
     for directory in time_dirs:
         t = _numeric_dir(directory)
-        if t is None or not start <= t <= end:
-            continue
+        if t is None or not start <= t <= end or not (directory / "phi.air").is_file():
+            continue  # time 0 holds no phi.air: sample only written times that carry the needed fields
         def patch_values(name: str, directory: Path = directory, t: float = t) -> np.ndarray:
             parsed = parse_foam_field((directory / name).read_text(encoding="utf-8"))
             entry = parsed["boundaryField"].get(patch, {})
@@ -462,8 +470,11 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
     obs["final_time_s"] = final_time
     obs["max_courant_number"] = max_co
     obs["max_gas_holdup"] = max_alpha
+    # The spec's reference (cross-section/sparger area) is not defined for an arbitrary checked mesh, so this is
+    # the input patch flux, labelled as derived from the inputs and not measured.
     obs["superficial_gas_velocity_m_s"] = v["inlet_alpha_gas"] * v["inlet_gas_velocity_m_s"]
-    obs["superficial_gas_velocity_basis"] = "inlet patch area"
+    obs["superficial_gas_velocity_basis"] = ("derived from inputs (inlet_alpha_gas × inlet_gas_velocity_m_s "
+                                             "on the inlet patch); not measured")
     obs["pressure_drop_kind"] = "p_rgh"
     obs["pressure_drop_label"] = "Time-averaged inlet-to-outlet p_rgh drop"
     if max_co is None:
@@ -541,8 +552,12 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
             errors.append("final alpha.air field exceeds [-0.001, 1.001]")
         obs["max_gas_holdup"] = float(max(max_alpha or 0, np.max(alpha)))
         speeds = np.linalg.norm(water, axis=1)
+        alpha_water = 1 - alpha
         liquid_weight = volumes * (1 - alpha)
-        obs["max_liquid_velocity_m_s"] = float(np.max(speeds))
+        liquid_cells = alpha_water >= MIN_LIQUID_ALPHA_FOR_VELOCITY
+        if liquid_cells.any():
+            obs["max_liquid_velocity_m_s"] = float(np.max(speeds[liquid_cells]))
+            obs["max_liquid_velocity_basis"] = f"cells with alpha.water >= {MIN_LIQUID_ALPHA_FOR_VELOCITY}"
         # Written fields are integrated with the same window and coverage rule as function samples.
         def mean_field(name: str, *, vector: bool = False) -> np.ndarray:
             measured = [(t, field(name, vector=vector, base=directory))
@@ -596,6 +611,11 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
                                       "p/(R_specific × T.air) per patch face; molWeight from case thermophysicalProperties.air")
     else:
         errors.append("inlet/outlet written gas mass-flux samples are missing or have insufficient coverage")
+    drift, imbalance = obs["liquid_volume_drift_rel"], obs["gas_mass_imbalance_rel"]
+    if drift is not None and math.isfinite(drift) and abs(drift) > MAX_LIQUID_VOLUME_DRIFT:
+        errors.append(f"liquid volume drift {drift:.3g} is outside the ±{MAX_LIQUID_VOLUME_DRIFT:g} conservation band")
+    if imbalance is not None and math.isfinite(imbalance) and abs(imbalance) > MAX_GAS_MASS_IMBALANCE:
+        errors.append(f"gas mass imbalance {imbalance:.3g} is outside the ±{MAX_GAS_MASS_IMBALANCE:g} conservation band")
     required = ("mean_gas_holdup", "max_gas_holdup", "mean_liquid_velocity_m_s",
                 "max_liquid_velocity_m_s", "gas_mass_flow_in_kg_s", "gas_mass_flow_out_kg_s",
                 "gas_mass_imbalance_rel", "liquid_volume_drift_rel", "pressure_drop_pa",
