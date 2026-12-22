@@ -1,6 +1,6 @@
 # 505 — CFD result to Process parameter link
 
-Status: draft
+Status: ready
 Depends on: 491 (Spec 502 observables join as later registry rows)
 Per il maintainer: porta un risultato verificato della simulazione di flusso dentro Process come valore collegato, con origine visibile e blocco se la geometria cambia.
 
@@ -193,9 +193,7 @@ Decided by the coordinator on 2026-12-22 (reversible, recorded):
 - An operating-point mismatch above 10 % warns, as in `ShearExposure`; it does not block.
 - The first consumer is `Valve.pressure_drop`, the generic fixed pressure-drop element; the heater/cooler `pressure_drop` is the next registry row, with no new mechanism.
 
-Still open, to check in code before `ready`:
-
-1. Process drafts are file-based revisions (`draft.py::draft_dir`, `load_revision`), so storing the binding needs no SQLite migration. Not checked: whether document validation accepts the new binding key without a schema-version bump.
+Checked at readiness (2026-12-22): Process drafts are file-based revisions; `backend/app/modules/process_stack/draft.py::load_revision` verifies only the revision id and the document digest, and `backend/app/modules/process_stack/draft.py::validate_document` reads known keys and ignores others. Units already carry a nested pinned object (`hydraulics`, `backend/app/modules/process_stack/draft_models.py::UnitHydraulicsPin`), so the binding is stored the same way, written only by its own `extra="forbid"` operations, with no schema-version bump and no SQLite migration.
 
 ## Definition of done
 
