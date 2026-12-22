@@ -57,7 +57,7 @@ def test_models_table_is_declarative_with_effort_tiers() -> None:
     assert {m.kind for m in wr.MODELS} == {"codex", "agy", "copilot", "claude"}
     by_key = {m.key: m for m in wr.MODELS}
     assert (by_key["haiku"].model, by_key["haiku"].pool, by_key["haiku"].capability) == ("claude-haiku-5-5", "claude", 1)
-    assert (by_key["sonnet"].model, by_key["sonnet"].pool, by_key["sonnet"].capability) == ("claude-sonnet-5-5", "claude", 2)
+    assert (by_key["sonnet"].model, by_key["sonnet"].pool, by_key["sonnet"].capability) == ("claude-sonnet-5-6", "claude", 3)
     assert wr.RESERVES == {"claude": 0.03, "codex": 0.05, "copilot": 0.05, "gemini": 0.05, "argon": 0.05, "agy3p": 0.05}
     assert all(1 <= m.capability <= 3 for m in wr.MODELS)
     # spec 255 / 420: no brand bias; Hydrogen and Argon at high effort take tier 3; dead flash rows removed
@@ -75,8 +75,8 @@ def test_cheapest_adequate_model_wins_by_smallest_surplus() -> None:
     low = wr.decide("low", "low", pools())
     assert low["worker"] == "hydrogen-low"  # equal surplus: the gemini family first
     assert [a["worker"] for a in low["alternatives"]] == ["luna", "haiku",
-                                                          "hydrogen-medium", "terra", "sonnet",
-                                                          "hydrogen-high", "sol"]
+                                                          "hydrogen-medium", "terra",
+                                                          "hydrogen-high", "sol", "sonnet"]
     no_gemini = pools(gemini=pool("gemini", 0.0))
     assert wr.decide("medium", "low", no_gemini)["worker"] == "terra"  # terra (cap 2) beats sol (cap 3)
     assert wr.decide("high", "low", no_gemini)["worker"] == "sol"
@@ -136,9 +136,10 @@ def test_unreadable_or_disabled_pool_fails_closed_for_that_pool_only() -> None:
 
 
 def test_no_worker_when_nothing_qualifies() -> None:
-    decision = wr.decide("high", "medium", pools(codex=pool("codex", 0.04), gemini=pool("gemini", 0.04)))
+    decision = wr.decide("high", "medium", pools(codex=pool("codex", 0.04), gemini=pool("gemini", 0.04),
+                                                 claude=pool("claude", 0.0)))
     assert decision["status"] == "no_worker" and decision["reason"] == "no_worker"
-    assert [s["worker"] for s in decision["skipped"]] == ["hydrogen-high", "argon-high", "agy-sonnet", "agy-opus", "sol"]
+    assert [s["worker"] for s in decision["skipped"]] == ["sonnet", "hydrogen-high", "argon-high", "agy-sonnet", "agy-opus", "sol"]
     assert "worker" not in decision
 
 
@@ -175,7 +176,7 @@ def test_launch_commands() -> None:
     assert wr.bare_command(next(m for m in wr.MODELS if m.key == "hydrogen-low")) == (
         'python3 scripts/agy_worker.py run --task-file "$TASK_FILE" --worktree "$WORKTREE" --model hydrogen-low')
     claude = wr.bare_command(next(m for m in wr.MODELS if m.key == "sonnet"))
-    assert claude == ('cd "$WORKTREE" && claude -p --model claude-sonnet-5-5 --permission-mode acceptEdits '
+    assert claude == ('cd "$WORKTREE" && claude -p --model claude-sonnet-5-6 --permission-mode acceptEdits '
                       '--permission-prompts none --output-format json < "$TASK_FILE"')
     assert "bypassPermissions" not in claude and "dangerously" not in claude
     for model in wr.MODELS:
@@ -355,7 +356,7 @@ def test_cli_pick_prints_and_exits(monkeypatch: pytest.MonkeyPatch, capsys: pyte
     nothing = ["--quota-file", str(tmp_path / "none.json")]
     assert wr.main(["pick", "--difficulty", "medium", "--risk", "low", *nothing]) == 0
     out = capsys.readouterr().out
-    assert "worker: terra" in out and "review: tests_only" in out and "alternatives: sonnet (claude 60% free), sol" in out
+    assert "worker: terra" in out and "review: tests_only" in out and "alternatives: sol" in out and "sonnet (claude 60% free)" in out
     assert "note:" not in out
     assert wr.main(["pick", "--difficulty", "low", "--risk", "high", "--json", *nothing]) == 0
     data = json.loads(capsys.readouterr().out)
@@ -501,17 +502,17 @@ def test_gemini_first_then_quota_expiring_unused_at_equal_surplus() -> None:
     now = datetime.now(UTC)
     soon = wr.Pool("claude", {"5h": 0.9, "weekly": 0.4}, 0.4, resets={"weekly": now + timedelta(hours=6)})
     later = wr.Pool("codex", {"5h": 0.9, "weekly": 0.7}, 0.7, resets={"weekly": now + timedelta(days=6)})
-    medium = wr.decide("medium", "low", pools(claude=soon, codex=later, gemini=pool("gemini", 0.0)))
-    assert [medium["worker"], medium["alternatives"][0]["worker"]] == ["sonnet", "terra"]  # 40% in 6 h beats 70% in 6 d
-    assert medium["claude_pool_low"] is False
+    high = wr.decide("high", "low", pools(claude=soon, codex=later, gemini=pool("gemini", 0.0)))
+    assert [high["worker"], high["alternatives"][0]["worker"]] == ["sonnet", "sol"]  # 40% in 6 h beats 70% in 6 d
+    assert high["claude_pool_low"] is False
 
 
 def test_claude_worker_is_chosen_when_the_cheaper_pools_are_below_reserve() -> None:
     low = wr.decide("low", "low", pools(claude=pool("claude", 0.8), **LOW_CODEX_GEMINI))
     assert low["worker"] == "haiku" and low["pool"] == "claude" and low["claude_pool_low"] is False
     medium = wr.decide("medium", "low", pools(claude=pool("claude", 0.8), **LOW_CODEX_GEMINI))
-    assert medium["worker"] == "sonnet" and 'cd "$WORKTREE" && claude -p --model claude-sonnet-5-5' in medium["command"]
-    assert wr.decide("high", "low", pools(claude=pool("claude", 0.8), **LOW_CODEX_GEMINI))["status"] == "no_worker"  # no tier-3 pool
+    assert medium["worker"] == "sonnet" and 'cd "$WORKTREE" && claude -p --model claude-sonnet-5-6' in medium["command"]
+    assert wr.decide("high", "low", pools(claude=pool("claude", 0.8), **LOW_CODEX_GEMINI))["worker"] == "sonnet"  # tier 3 since Sonnet 5.6
 
 
 def test_claude_pool_is_not_skipped_at_forty_percent_but_carries_a_low_pool_note(capsys: pytest.CaptureFixture[str]) -> None:

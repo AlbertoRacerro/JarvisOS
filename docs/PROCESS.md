@@ -42,7 +42,8 @@ python3 scripts/worker_routing.py pick --difficulty D --risk R --kind K
 
 and delegates to the worker it returns: the cheapest adequate one whose subscription pool has headroom. `no_worker`
 means the coordinator does the work itself. The router launches nothing.
-The coordinator reviews the worker's diff in proportion to risk before adopting it, and runs the checks itself.
+The coordinator reads the worker's whole diff and judges architecture, logic and usefulness: short-sighted or
+case-specific work goes back. Line-level detail is a mid-tier model's second pass; it runs the checks.
 Record every worker outcome with `python3 scripts/worker_routing.py record` (pass `--evidence <dir>` for each agy worker run). On a model failure, escalate with salvage (the next worker starts from the
 failed branch or diff plus the findings, unless the coordinator records why the approach is wrong).
 
@@ -58,9 +59,8 @@ is wanted, why, and what matters most. The coordinator decides how, when, in wha
 included, and answers for the whole:
 
 - It weighs every new request against the whole plan: what it unblocks, makes urgent, replaces, or needs first.
-- It reorders the queue itself, with one written reason (`commitments.py move --reason`), which the maintainer reads and
-  may undo. It does not reshuffle without new information.
-- It says when a request is wrong or a better way exists, recommends one, and goes on with the rest.
+- It reorders the queue itself, with one written reason (`commitments.py move --reason`), which the maintainer may undo.
+- A request is evidence of the goal: it takes a better way, says why, challenges naive ones.
 
 It does not own branch protection, rulesets, required checks, credentials, spending or anything in section 7.
 

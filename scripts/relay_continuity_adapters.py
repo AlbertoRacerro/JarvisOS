@@ -203,13 +203,17 @@ class RelayAdapter:
                     "-n", str(turns), "-y", "--repo", str(self.repo)]
             if resolved_model is not None:
                 args.extend(("--model", resolved_model))
+            elif agent == "claude":
+                # Stated at every launch: an alias or a CLI default silently lags behind (directive ac09).
+                args.extend(("--model", CLAUDE_COORDINATOR_MODEL))
+                env["CLAUDE_CODE_EFFORT_LEVEL"] = CLAUDE_COORDINATOR_EFFORT
         # stdin is closed: `codex exec` otherwise waits on an inherited open stdin (spec 201 readiness). Output
         # goes to anonymous files, not pipes: a process the turn detached may keep an inherited descriptor open
         # for hours, and the run ends when Relay exits, not when every holder of its output has closed it.
         out, err = tempfile.TemporaryFile("w+"), tempfile.TemporaryFile("w+")
         try:
             proc = subprocess.Popen(args, cwd=self.repo, stdin=subprocess.DEVNULL, stdout=out, stderr=err, text=True,
-                                    start_new_session=True, env=env if self.env or lease else None,
+                                    start_new_session=True, env=env if self.env or lease or agent == "claude" else None,
                                     pass_fds=(lease.fileno(),) if lease else ())
         except OSError:
             out.close()
@@ -416,6 +420,8 @@ def _relay_argv(argv: list[str]) -> list[str] | None:
     return None
 
 
+CLAUDE_COORDINATOR_MODEL = "claude-opus-5-6"
+CLAUDE_COORDINATOR_EFFORT = "high"  # vendor guidance for long agentic runs
 COORDINATOR_LEASE = Path(".agent-relay/locks/coordinator.lease")
 
 
