@@ -798,10 +798,13 @@ def _mark_hermes_failed(interaction_id: str, reservation_flow_id: str, error: ob
 def recover_interrupted() -> int:
     """Close the answers a previous server left open: nothing is writing them, and an open one blocks its conversation."""
     from app.modules.ai.token_flow_service import transition_flow_state
-    with open_sqlite_connection() as connection:
-        found = connection.execute(
-            "SELECT i.id, i.flow_id FROM ai_thread_interactions i JOIN ai_flows f ON f.id = i.flow_id "
-            "WHERE f.state = 'running'").fetchall()
+    try:
+        with open_sqlite_connection() as connection:
+            found = connection.execute(
+                "SELECT i.id, i.flow_id FROM ai_thread_interactions i JOIN ai_flows f ON f.id = i.flow_id "
+                "WHERE f.state = 'running'").fetchall()
+    except sqlite3.OperationalError:  # a new installation has no conversations yet
+        return 0
     for row in found:
         try:
             transition_flow_state(flow_id=str(row["flow_id"]), new_state="cancelled_terminal", terminal_reason=SERVER_RESTARTED)

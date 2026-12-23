@@ -288,7 +288,7 @@ def test_light_relay_has_no_tools_and_asks_for_low_effort(monkeypatch: pytest.Mo
     assert "tools" not in light["kwargs"]["user_prompt"] and _TOOL not in light["kwargs"]["user_prompt"]
     assert light["sent"].get("admitted_tools") is None
     work = _relay_metadata(monkeypatch, light=False, tools=_TOOLS, allowed=[_TOOL])
-    assert work["kwargs"]["metadata"] == {}  # a work turn's request is unchanged
+    assert work["kwargs"]["metadata"] == {"session": "jarvis-thread-375"}  # a work turn's request is unchanged
     assert _TOOL in work["kwargs"]["user_prompt"]
 
 

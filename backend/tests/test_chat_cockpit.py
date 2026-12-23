@@ -346,7 +346,7 @@ def test_answers_of_a_dead_server_are_closed_at_start(tmp_path: Path, monkeypatc
     now = "2026-12-23T10:00:00+00:00"
     with open_sqlite_connection() as db:
         db.execute("INSERT INTO workspaces (id, slug, name, created_at, updated_at) VALUES ('w','w','w',?,?)", (now, now))
-        db.execute("INSERT INTO ai_threads (id, workspace_id, title, created_at, updated_at) VALUES ('t','w','t',?,?)", (now, now))
+        db.execute("INSERT INTO ai_threads (id, workspace_id, title, created_at, last_activity_at) VALUES ('t','w','t',?,?)", (now, now))
         for name in ("open", "alone"):
             db.execute("INSERT INTO ai_flows (id, task_kind, state, created_at, updated_at) VALUES (?,'general','running',?,?)", (name, now, now))
         db.execute("INSERT INTO ai_thread_interactions (id, thread_id, request_id, request_digest, interaction_index, user_text, "
