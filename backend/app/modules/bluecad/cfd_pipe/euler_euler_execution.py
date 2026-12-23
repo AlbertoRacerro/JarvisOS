@@ -97,7 +97,8 @@ def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: M
                     "type alphatWallFunction;", "type compressible::alphatWallFunction;")
     files["0/p_rgh"] = _foam_field("p_rgh", "[1 -1 -2 0 0 0 0]", f"uniform {p}", patches,
         {"type": "fixedFluxPressure", "value": f"uniform {p}"},
-        {"type": "prghPressure", "p": f"uniform {p}", "value": f"uniform {p}"},
+        {"type": v["outlet_pressure_condition"],
+         "p0" if v["outlet_pressure_condition"] == "prghTotalPressure" else "p": f"uniform {p}", "value": f"uniform {p}"},
         {"type": "fixedFluxPressure", "value": f"uniform {p}"})
     files["0/p"] = _foam_field("p", "[1 -1 -2 0 0 0 0]", f"uniform {p}", patches,
         {"type": "calculated", "value": f"uniform {p}"}, {"type": "calculated", "value": f"uniform {p}"},

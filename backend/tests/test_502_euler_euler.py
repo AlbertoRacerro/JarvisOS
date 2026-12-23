@@ -121,6 +121,12 @@ def test_mesh_normal_and_v2412_dictionary_targets(tmp_path: Path) -> None:
         _admit(face_momentum="no", gravity_m_s2=[-9.81, 0, 0]), CUSTOM_PATCHES, mesh, areas)["system/fvSolution"]
     with pytest.raises(GenericFlowSettingError):
         _admit(face_momentum="maybe")
+    assert "fluid_exit { type prghTotalPressure; p0 uniform 101325;" in " ".join(files["0/p_rgh"].split())
+    static = euler_euler_dictionaries(_admit(outlet_pressure_condition="prghPressure", gravity_m_s2=[-9.81, 0, 0]),
+                                      CUSTOM_PATCHES, mesh, areas)["0/p_rgh"]
+    assert "fluid_exit { type prghPressure; p uniform 101325;" in " ".join(static.split())
+    with pytest.raises(GenericFlowSettingError):
+        _admit(outlet_pressure_condition="fixedValue")
     for phase in ("air", "water"):  # v2412 RAS bubbleColumn wall functions on both wall patches
         for field, wall_type in (("k", "kqRWallFunction"), ("epsilon", "epsilonWallFunction")):
             text = " ".join(files[f"0/{field}.{phase}"].split())

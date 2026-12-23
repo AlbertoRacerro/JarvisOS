@@ -291,6 +291,9 @@ SETTING_FIELDS.update({
     "inlet_alpha_gas": _euler_field("two_phase_bc", "0/alpha.air", .5, "dimensionless", "real", "> 0 and <= 1", _half_open_hi(0, 1), minimum=0, maximum=1),
     "inlet_gas_velocity_m_s": _euler_field("two_phase_bc", "0/U.air", .02, "m/s", "real", "> 0", _gt(0), minimum=0),
     "inlet_liquid_velocity_m_s": _euler_field("two_phase_bc", "0/U.water", 0.0, "m/s", "real", ">= 0", _ge(0), minimum=0),
+    # prghPressure gives gas that re-enters through the outlet free kinetic energy: a headspace vortex then grows without
+    # bound and the time step collapses (Spec 502, Deen column after 21 s). prghTotalPressure takes it back.
+    "outlet_pressure_condition": _euler_field("two_phase_bc", "0/p_rgh", "prghTotalPressure", "model", "enum", "prghTotalPressure or prghPressure", lambda v: v in ("prghTotalPressure", "prghPressure"), choices=("prghTotalPressure", "prghPressure")),
     "initial_liquid_fill_fraction": _euler_field("two_phase_bc", "system/setFieldsDict", .85, "fraction", "real", "> 0.1 and <= 1", _half_open_hi(.1, 1), minimum=.1, maximum=1),
     "operating_temp_k": _euler_field("two_phase_bc", "0/T.air,water", 293.15, "K", "real", "273.15 to 373.15", _closed(273.15, 373.15), minimum=273.15, maximum=373.15),
     "end_time_s": _euler_field("transient_numerics", "system/controlDict", 10.0, "s", "real", "> 0", _gt(0), minimum=0),
