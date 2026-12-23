@@ -67,6 +67,7 @@ DEFERRED_SETTINGS: dict[str, str] = {
     "fluid_section": "beam, shell and fluid-section element geometries: solid parts only",
     "ccx_cards": "arbitrary CalculiX keyword cards: free text would reopen arbitrary execution",
     "gmsh_script": "Gmsh script text: free text would reopen arbitrary execution",
+    "equation_solver_threads": "fixed at 1: multithreaded SPOOLES in CalculiX 2.21 gave wrong displacements in 2 of 12 identical runs",
     "mesher": "only Gmsh is supported; Netgen has no verified effect on the validation cases yet",
     "mesh_refinement": "per-face refinement and other Gmsh options have no verified effect on the validation cases yet",
     "mesh_recombination": "Gmsh optimisation, recombination and curvature sizing have no verified effect on the validation cases yet",
@@ -119,7 +120,7 @@ FIELDS: dict[str, dict[str, Any]] = {
     "solver_matrix_type": {"section": "solver", "kind": "enum", "unit": "", "default": "default", "choices": list(MATRIX_SOLVERS),
                            "target": "Fem::SolverCcxTools.MatrixSolverType", "domain": "FreeCAD enumeration"},
     "solver_cpus": {"section": "solver", "kind": "int", "unit": "cpus", "default": 1, "minimum": 1,
-                    "target": "FreeCAD preference Mod/Fem/Ccx AnalysisNumCPUs", "domain": "1 to the host CPU count"},
+                    "target": "FreeCAD preference Mod/Fem/Ccx AnalysisNumCPUs", "domain": "1 to the host CPU count; matrix assembly and stresses only"},
     "solver_timeout_s": {"section": "solver", "kind": "int", "unit": "s", "default": 600, "minimum": TIMEOUT_MIN_S, "maximum": TIMEOUT_MAX_S,
                          "target": "Jarvis RunLimits wall time (kills the whole process group)", "domain": f"{TIMEOUT_MIN_S} to {TIMEOUT_MAX_S}"},
 }

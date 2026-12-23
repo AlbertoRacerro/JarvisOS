@@ -207,6 +207,8 @@ def _inspect(job):
 def _set_prefs(freecad, tools, cpus):
     # With 1 CPU set, FreeCAD starts ccx with OMP_NUM_THREADS = every host CPU; ccx's own cap keeps the setting true.
     os.environ["NUMBER_OF_CPUS"] = str(int(cpus))
+    # Multithreaded SPOOLES in ccx 2.21 now and then returns wrong displacements with exit code 0; one thread does not.
+    os.environ["CCX_NPROC_EQUATION_SOLVER"] = "1"
     ccx = freecad.ParamGet("User parameter:BaseApp/Preferences/Mod/Fem/Ccx")
     ccx.SetBool("UseStandardCcxLocation", False)
     ccx.SetString("ccxBinaryPath", tools["ccx"]["path"])

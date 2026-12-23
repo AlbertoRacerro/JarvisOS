@@ -15,6 +15,7 @@ from app.modules.bluecad.fem_adapter_base import _parse_frd_primary_record, _par
 from app.modules.bluecad.fem_reactions import _reaction_float
 
 EQUILIBRIUM_WARN_RELATIVE = 1.0e-3  # 0.1 %
+EQUILIBRIUM_FAIL_RELATIVE = 0.1  # more than a coarse mesh can lose: the solution itself is wrong
 MIN_QUALITY_WARN = 0.05
 MISSING = "manca il dato"
 _SET_HEADER = re.compile(r"^\s*forces\s*\(fx,\s*fy,\s*fz\)\s+for\s+set\s+(\S+)", re.IGNORECASE)
@@ -22,6 +23,10 @@ _SET_HEADER = re.compile(r"^\s*forces\s*\(fx,\s*fy,\s*fz\)\s+for\s+set\s+(\S+)",
 
 class ResultParseError(ValueError):
     pass
+
+
+class ResultUnbalancedError(ValueError):
+    """The reactions do not carry the applied load, so no displacement or stress of the run can be shown."""
 
 
 def _norm(vector: list[float]) -> float:
@@ -151,6 +156,9 @@ def evaluate(
         magnitude = _norm(applied_n)
         if magnitude > 0.0:
             residual = _norm([a + r for a, r in zip(applied_n, reactions["total_force_n"], strict=True)]) / magnitude
+            if residual > EQUILIBRIUM_FAIL_RELATIVE:
+                raise ResultUnbalancedError(f"reactions {reactions['total_force_n']} N, applied {applied_n} N, "
+                                            f"relative residual {residual:.3g}")
             equilibrium.update({"status": "ok" if residual <= EQUILIBRIUM_WARN_RELATIVE else "warning",
                                 "residual_relative": residual, "reason": None})
         else:

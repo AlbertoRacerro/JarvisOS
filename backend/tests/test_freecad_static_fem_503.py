@@ -595,6 +595,8 @@ def test_pass_needs_equilibrium_and_mesh_quality_evaluated(tmp_path: Path) -> No
     off = _evaluate(tmp_path, dat=_dat(force_z=100.5))
     assert off["verdict"] == "warning" and off["equilibrium"]["status"] == "warning"
     assert off["equilibrium"]["residual_relative"] == pytest.approx(0.005)
+    with pytest.raises(results.ResultUnbalancedError):
+        _evaluate(tmp_path, dat=_dat(force_z=17.0))
     within = _evaluate(tmp_path, dat=_dat(force_z=100.05))
     assert within["equilibrium"]["status"] == "ok" and within["verdict"] == "pass"
     poor = _evaluate(tmp_path, dat=_dat(), quality=0.01)
@@ -750,10 +752,12 @@ def test_worker_mesh_optimises_curved_second_order_elements() -> None:
 
 def test_worker_caps_ccx_threads_at_the_chosen_cpus(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NUMBER_OF_CPUS", raising=False)
+    monkeypatch.delenv("CCX_NPROC_EQUATION_SOLVER", raising=False)
     group = SimpleNamespace(SetBool=lambda *a: None, SetString=lambda *a: None, SetInt=lambda *a: None)
     freecad = SimpleNamespace(ParamGet=lambda path: group)
-    _load_real_worker()._set_prefs(freecad, {"ccx": {"path": "ccx"}, "gmsh": {"path": "gmsh"}}, 1)
-    assert os.environ["NUMBER_OF_CPUS"] == "1"
+    _load_real_worker()._set_prefs(freecad, {"ccx": {"path": "ccx"}, "gmsh": {"path": "gmsh"}}, 8)
+    assert os.environ["NUMBER_OF_CPUS"] == "8"
+    assert os.environ["CCX_NPROC_EQUATION_SOLVER"] == "1"  # threaded SPOOLES returned wrong displacements
 
 
 def test_worker_keeps_the_solver_output_in_the_log_when_it_fails(capsys: pytest.CaptureFixture[str]) -> None:
