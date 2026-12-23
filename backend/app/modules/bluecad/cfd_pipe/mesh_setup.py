@@ -26,7 +26,6 @@ from app.modules.bluecad.cfd_pipe.mesh_location import Point, enclosure_bounds_m
 from app.modules.bluecad.cfd_pipe.mesh_reading import DEFAULT_BANDS
 from app.modules.bluecad.cfd_pipe.region_mapping import CheckedRegion, RegionMapping, check_native_candidate
 from app.modules.bluecad.cfd_pipe.snappy_settings import (
-    PATCH_ROLES,
     MeshSettingError,
     MeshSettingsAdmission,
     admit_mesh_settings,
@@ -105,6 +104,6 @@ def admit_mesh_setup(setup: Mapping[str, Any], geometry_spec: dict[str, Any],
     bands, band_sources = admit_bands(bands_part.get("values"), bands_part.get("sources"))
     point, point_source = admit_location(setup.get("location"))
     location = select_location(region, settings, point)
-    patches = {role: getattr(region.mapping, role).name for role in PATCH_ROLES}
+    patches = {role: getattr(region.mapping, role).name for role in region.mapping.roles}
     mesh_dictionaries(settings, patches, *enclosure_bounds_m(region), location.point)
     return MeshSetupAdmission(region, settings, limits, point, point_source, bands, band_sources)

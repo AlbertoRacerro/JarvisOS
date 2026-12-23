@@ -85,7 +85,8 @@ def _vector(point: Any) -> list[float]:
 
 @router.get("/{component_id}/cfd-mesh/faces")
 def component_mesh_faces(project_id: str, version_id: str, component_id: str) -> dict:
-    """Faces of the attached native candidate's two solids, by stable identity, for explicit mapping."""
+    """Faces of the attached native candidate's solids (an enclosure and at most one internal solid), by stable
+    identity, for explicit mapping."""
     with open_sqlite_connection() as connection:
         _component(connection, project_id, version_id, component_id)
         raw = _current_spec(connection, project_id, version_id, component_id)
@@ -219,6 +220,7 @@ def record_mesh_setup(project_id: str, version_id: str, component_id: str, paylo
             "SELECT * FROM design_component_mesh_setups WHERE component_id = ?", (component_id,)).fetchone()
         connection.commit()
     result = _setup_read(row, payload.mapping.candidate_digest, None)
+    # clearance_m is null without an internal body (spec 506): no containment check applies.
     result["region"] = {"fluid_volume_m3": region.fluid_volume_m3, "clearance_m": region.clearance_m,
                         "tolerance_m": region.tolerance_m, "kernel_version": region.kernel_version}
     result["effective"] = {"settings": settings.values, "limits": limits.values, "host_ceilings": limits.ceilings,

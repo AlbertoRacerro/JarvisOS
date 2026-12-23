@@ -403,21 +403,29 @@ def _signed_volume(records: list[tuple[bytes, str]]) -> float:
 
 
 def export_cfd_region(
-    mapping: RegionMapping, enclosure: NativeCadSolid, solid: NativeCadSolid, out_dir: str | Path,
+    mapping: RegionMapping, enclosure: NativeCadSolid, solid: NativeCadSolid | None, out_dir: str | Path,
 ) -> dict[str, Any]:
     """Write reproducible named binary STL patches and a digest manifest.
 
     This is geometry evidence only. A later mesh stage must run independent
-    surface checks before accepting any triangulation for OpenFOAM.
+    surface checks before accepting any triangulation for OpenFOAM. Without an
+    internal solid (spec 506) three patches are written and the manifest says so;
+    a two-solid manifest is unchanged.
     """
     checked = check_region(mapping, enclosure, solid)
-    linear_deflection_m = min(1e-3, checked.clearance_m / 4)
+    if checked.clearance_m is not None:
+        linear_deflection_m = min(1e-3, checked.clearance_m / 4)
+    else:
+        box = enclosure.shape.bounding_box()
+        min_edge_m = min(float(box.size.X), float(box.size.Y), float(box.size.Z)) * metres_per_unit(enclosure.units)
+        linear_deflection_m = min(1e-3, min_edge_m / 40)
+    parts = (enclosure,) if solid is None else (enclosure, solid)
     files: dict[str, bytes] = {}
     entries: dict[str, Any] = {}
-    source_triangles: dict[str, list[tuple[bytes, str]]] = {enclosure.part_id: [], solid.part_id: []}
-    for role in ("inlet", "outlet", "enclosure_wall", "solid_wall"):
+    source_triangles: dict[str, list[tuple[bytes, str]]] = {item.part_id: [] for item in parts}
+    for role in mapping.roles:
         patch = getattr(mapping, role)
-        source = enclosure if role != "solid_wall" else solid
+        source = solid if role == "solid_wall" and solid is not None else enclosure
         factor = metres_per_unit(source.units)
         triangles: list[bytes] = []
         for identity in sorted(patch.faces):
@@ -455,7 +463,7 @@ def export_cfd_region(
             "sha256": hashlib.sha256(content).hexdigest(),
         }
     topology: dict[str, Any] = {}
-    sources = {enclosure.part_id: enclosure, solid.part_id: solid}
+    sources = {item.part_id: item for item in parts}
     for source_id, triangle_records in source_triangles.items():
         incidence: Counter[tuple[tuple[float, ...], tuple[float, ...]]] = Counter()
         direction: Counter[tuple[tuple[float, ...], tuple[float, ...]]] = Counter()
@@ -500,7 +508,7 @@ def export_cfd_region(
                                "metres_per_unit": metres_per_unit(item.units),
                                "transform": item.transform,
                            }).encode()).hexdigest()}
-            for item in (enclosure, solid)
+            for item in parts
         },
         "checks": {"kernel": checked.kernel_version, "triangulation_kernel": checked.kernel_version,
                    "linear_deflection_m": linear_deflection_m, "angular_deflection_rad": 0.1, "tolerance_m": checked.tolerance_m,
@@ -510,6 +518,13 @@ def export_cfd_region(
         "patches": entries,
         "triangulation_checks": topology,
     }
+    if solid is None:
+        # Only the enclosure-only manifest gains keys, so every two-solid manifest digest is unchanged.
+        manifest["internal_body"] = False
+        checks = manifest["checks"]
+        del checks["solid_valid"]
+        checks["enclosure_solid_triangle_intersection"] = None
+        checks["linear_deflection_rule"] = "min(1e-3 m, smallest enclosure bounding-box edge / 40)"
     manifest["manifest_sha256"] = hashlib.sha256(canonical_json(manifest).encode()).hexdigest()
     destination = Path(out_dir)
     destination.mkdir(parents=True, exist_ok=True)

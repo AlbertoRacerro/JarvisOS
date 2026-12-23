@@ -5,7 +5,8 @@ and per-setting source. Deferred native keys are not fields, so neither can sele
 Quality thresholds may take their native disabling values; such checks are listed in
 ``disabled_checks`` and a result must never describe the mesh as passing them.
 ``mesh_dictionaries`` writes the four OpenFOAM dictionaries from an admission, the mapped
-patch names, the mapped bounds in metres and an already checked ``locationInMesh``.
+patch names (four roles with an internal solid, three without; spec 506), the mapped bounds in
+metres and an already checked ``locationInMesh``.
 """
 
 from __future__ import annotations
@@ -91,6 +92,7 @@ SETTING_FIELDS: dict[str, SettingField] = {
 }
 _LENGTHS = {"int3": 3, "real3": 3, "int2": 2}
 PATCH_ROLES = ("inlet", "outlet", "enclosure_wall", "solid_wall")
+ENCLOSURE_ONLY_ROLES = ("inlet", "outlet", "enclosure_wall")  # no internal body (spec 506)
 LABEL_MAX = 2**31 - 1  # OpenFOAM v2412 labels are 32-bit integers
 _WORD = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")  # the region mapping's patch-name rule
 
@@ -199,11 +201,15 @@ def mesh_dictionaries(admission: MeshSettingsAdmission, patches: Mapping[str, st
 
     Each patch surface is ``constant/triSurface/<name>.stl`` from the named export and its
     features the ``<name>.extendedFeatureEdgeMesh`` that surfaceFeatureExtract writes.
-    Inlet and outlet are ``patch``; both walls are ``wall``.
+    Inlet and outlet are ``patch``; both walls are ``wall``. Without an internal solid the
+    ``solid_wall`` role is absent and no surface, feature or refinement entry is written for it.
     """
-    if set(patches) != set(PATCH_ROLES):
-        raise MeshSettingError("PATCHES_INVALID", "boundary", f"patches must name exactly {PATCH_ROLES}")
-    names = [patches[role] for role in PATCH_ROLES]
+    roles = next((shape for shape in (PATCH_ROLES, ENCLOSURE_ONLY_ROLES) if set(patches) == set(shape)), None)
+    if roles is None:
+        raise MeshSettingError("PATCHES_INVALID", "boundary",
+                               f"patches must name exactly {PATCH_ROLES} or, without an internal solid, "
+                               f"{ENCLOSURE_ONLY_ROLES}")
+    names = [patches[role] for role in roles]
     if not all(isinstance(name, str) and _WORD.fullmatch(name) for name in names):
         raise MeshSettingError("PATCHES_INVALID", "boundary", "patch names must be OpenFOAM words: a letter, "
                                "then letters, digits or _", {"names": names})
@@ -239,7 +245,7 @@ def mesh_dictionaries(admission: MeshSettingsAdmission, patches: Mapping[str, st
                          for name in names],
             "refinementSurfaces": {
                 patches[role]: {"level": tuple(v["surfaceLevel"]), "patchInfo": {"type": patch_type[role]}}
-                for role in PATCH_ROLES
+                for role in roles
             },
             "resolveFeatureAngle": v["resolveFeatureAngle"],
             "refinementRegions": {},

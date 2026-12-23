@@ -9,7 +9,7 @@ export const ROLE_LABELS: Record<MeshRole, string> = {
 /** One editable value: the text the user typed and where the value came from; empty text means the default. */
 export type DraftValue = { text: string; source: string };
 export type MeshDraft = {
-  enclosureId: string; solidId: string;
+  enclosureId: string; solidId: string | null;  // null: no internal body (spec 506)
   roles: Record<string, MeshRole>; names: Record<MeshRole, string>;
   settings: Record<string, DraftValue>; limits: Record<string, DraftValue>; bands: Record<string, DraftValue>;
   location: DraftValue;
@@ -18,8 +18,16 @@ export type MeshDraft = {
 export const valueText = (value: unknown): string =>
   value === null || value === undefined ? "" : Array.isArray(value) ? value.join(" ") : String(value);
 
-/** The part with the larger total face area is proposed as the enclosure; the user can swap them. */
-export function proposedParts(faces: MeshFaces): [string, string] {
+/** Roles the draft maps: with no internal body there is no body wall. */
+export const activeRoles = (draft: Pick<MeshDraft, "solidId">): readonly MeshRole[] =>
+  draft.solidId === null ? MESH_ROLES.filter((role) => role !== "solid_wall") : MESH_ROLES;
+
+export const NO_INTERNAL_BODY_LABEL = "No internal body";
+
+/** The part with the larger total face area is proposed as the enclosure; the user can swap them. One part is the
+ * enclosure alone and proposes no internal body. */
+export function proposedParts(faces: MeshFaces): [string, string | null] {
+  if (faces.solids.length === 1) return [faces.solids[0].part_id, null];
   const area = (index: number) => faces.solids[index].faces.reduce((sum, face) => sum + face.area, 0);
   const [a, b] = faces.solids.map((solid) => solid.part_id);
   return area(0) >= area(1) ? [a, b] : [b, a];
@@ -37,7 +45,7 @@ export function draftFrom(faces: MeshFaces, schema: MeshSchema, saved: MeshSetup
   for (const solid of faces.solids) {
     for (const face of solid.faces) roles[face.id] = solid.part_id === solidId ? "solid_wall" : "enclosure_wall";
   }
-  if (usable) for (const role of MESH_ROLES) for (const id of usable.mapping[role].faces) roles[id] = role;
+  if (usable) for (const role of MESH_ROLES) for (const id of usable.mapping[role]?.faces ?? []) roles[id] = role;
   // Names do not depend on the geometry, so a stale mapping still keeps them.
   const names = Object.fromEntries(MESH_ROLES.map((role) => [role, saved?.mapping[role]?.name
     ?? { inlet: "inlet", outlet: "outlet", enclosure_wall: "walls", solid_wall: "body" }[role]])) as Record<MeshRole, string>;
@@ -70,6 +78,7 @@ const sourcedPayload = (draft: Record<string, DraftValue>, kind: (name: string) 
 
 /** The PUT body without the revision guards; a value the user typed is sourced "user" unless it came from elsewhere. */
 export function setupPayload(draft: MeshDraft, faces: MeshFaces, schema: MeshSchema) {
+  const hasBody = draft.solidId !== null;
   const role = (target: MeshRole) => ({
     name: draft.names[target].trim(),
     faces: Object.entries(draft.roles).filter(([, value]) => value === target).map(([id]) => id).sort(),
@@ -77,7 +86,7 @@ export function setupPayload(draft: MeshDraft, faces: MeshFaces, schema: MeshSch
   const point = draft.location.text.trim();
   return {
     mapping: { candidate_digest: faces.candidate_digest, enclosure_id: draft.enclosureId, solid_id: draft.solidId,
-      ...Object.fromEntries(MESH_ROLES.map((target) => [target, role(target)])) },
+      ...Object.fromEntries(MESH_ROLES.map((target) => [target, target === "solid_wall" && !hasBody ? null : role(target)])) },
     settings: sourcedPayload(draft.settings, (name) => schema.settings[name]?.kind ?? "real"),
     limits: sourcedPayload(draft.limits, (name) => schema.limits[name]?.integer ? "int" : "real"),
     bands: sourcedPayload(draft.bands, () => "real"),
@@ -87,10 +96,11 @@ export function setupPayload(draft: MeshDraft, faces: MeshFaces, schema: MeshSch
 
 /** Faces a role may take: inlet and outlet sit on the enclosure, the body wall on the body. */
 export const rolesFor = (partId: string, draft: MeshDraft): MeshRole[] =>
-  partId === draft.solidId ? ["solid_wall"] : ["inlet", "outlet", "enclosure_wall"];
+  draft.solidId !== null && partId === draft.solidId ? ["solid_wall"] : ["inlet", "outlet", "enclosure_wall"];
 
 /** Swap which part is the enclosure; every face goes back to its part's wall. */
 export function swapParts(draft: MeshDraft, faces: MeshFaces): MeshDraft {
+  if (draft.solidId === null) return draft;
   const next = { ...draft, enclosureId: draft.solidId, solidId: draft.enclosureId, roles: { ...draft.roles } };
   for (const solid of faces.solids) {
     for (const face of solid.faces) next.roles[face.id] = solid.part_id === next.solidId ? "solid_wall" : "enclosure_wall";
@@ -117,7 +127,7 @@ export const PATCH_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
 /** What the server would refuse before parsing the body: a role without faces or a patch name OpenFOAM cannot use. */
 export function draftProblems(draft: MeshDraft): { role: MeshRole; text: string }[] {
   const problems: { role: MeshRole; text: string }[] = [];
-  for (const role of MESH_ROLES) {
+  for (const role of activeRoles(draft)) {
     const name = draft.names[role].trim();
     if (!PATCH_NAME.test(name)) problems.push({ role, text: `${ROLE_LABELS[role]} patch name ${name ? `"${name}" ` : ""}must start with a letter and use only letters, digits and _.` });
     if (!Object.values(draft.roles).includes(role)) problems.push({ role, text: role === "solid_wall"

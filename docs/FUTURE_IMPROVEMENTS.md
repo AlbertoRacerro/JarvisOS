@@ -312,6 +312,7 @@ Each entry must contain:
 - **Expected benefit:** the back-of-envelope screening is checked against real CalculiX runs of ordinary (not neutrally buoyant) tubes.
 - **Likely surface:** a bore-surface port in `backend/app/modules/bluecad/builders.py` and `mesh_adapter.py`; a pressure-only screening stress and axial-restraint matching in `backend/app/modules/bluecad/structural_screening.py`; gravity load in the FEM deck.
 
+<<<<<<< HEAD
 ### F44 — Editable Gmsh high-order and other mesh defaults for FreeCAD static FEM — PARK
 
 - **Origin:** spec 503 real validation on FreeCAD 1.1.4 (Case B).
@@ -319,3 +320,12 @@ Each entry must contain:
 - **Disposition:** PARK: spec 503 section 5 keeps other Gmsh options out of the editable list; promoting one is a contract change.
 - **Expected benefit:** every native mesh setting visible and editable, as `AGENTS.md` requires for external tools.
 - **Likely surface:** `backend/app/modules/bluecad/freecad_fem/settings.py`, `backend/workers/freecad_fem_worker.py`, the Design FEM section.
+=======
+### F44 — Fluid-filled bend solid for generic CFD — PARK
+
+- **Origin:** spec 506 (single-body generic CFD) non-goals.
+- **Observation:** a one-part `draft_body` covers box, cylinder and sphere. There is no CAD source solid for a fluid-filled bend, and `tube_run` is a hollow tube, so a bend cannot be studied on the generic path. Whether the `bend` part kind yields a fluid-filled solid is not checked.
+- **Disposition:** PARK / non-blocking: straight pipes, columns and boxes are covered; nothing is misreported.
+- **Expected benefit:** flow through bends can be meshed and run like a straight empty pipe.
+- **Likely surface:** a filled-bend part kind in `backend/app/modules/bluecad/spec.py` and `builders.py`.
+>>>>>>> origin/master
