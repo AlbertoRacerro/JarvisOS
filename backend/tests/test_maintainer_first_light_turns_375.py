@@ -451,7 +451,7 @@ def test_light_turn_without_an_answer_falls_back_once_to_the_work_path() -> None
 # --- criterion 5: DOM first ------------------------------------------------------------------------
 
 
-def test_images_on_a_hermes_turn_never_reach_the_model() -> None:
+def test_images_on_a_hermes_turn_never_reach_a_model_that_cannot_read_them() -> None:
     png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
     workspace_id = _workspace("workspace-375-images")
     for prompt in ("mostrami la schermata CFD", "calcola la perdita di carico"):
@@ -461,3 +461,21 @@ def test_images_on_a_hermes_turn_never_reach_the_model() -> None:
         for turn in worker.turns:
             assert "images" not in turn
             assert all(png not in b["content"] for b in turn["context_blocks"])
+
+
+_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+
+@pytest.mark.parametrize(("route", "seen"), [("local:llamacpp", True), ("external:cheap", False)])
+def test_images_reach_the_agent_only_when_its_own_model_is_local_and_reads_them(monkeypatch, route, seen) -> None:
+    from app.modules.ai import settings
+    from app.modules.local_ai.runtime import model_registry
+
+    monkeypatch.setattr(model_registry, "active_model_reads_images", lambda: True)
+    monkeypatch.setattr(settings, "resolve_role_route", lambda _role: route)
+    workspace_id = _workspace(f"workspace-images-{seen}")
+    worker = _Worker([{"status": "failed"}])
+    interaction = _submit(worker, workspace_id, f"agent-img-{seen}", "mostrami la schermata CFD", ui_context=_ui(),
+                          images=[_PNG])
+    assert interaction.images_unsupported is (not seen)
+    assert (worker.turns[0].get("images") == [_PNG]) is seen

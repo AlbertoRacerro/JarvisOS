@@ -23,6 +23,9 @@ assert.deepEqual(buildSurfaceRef("design-bluecad", { kind: "geometry-hit", viewe
 });
 assert.deepEqual(buildSurfaceRef("dashboard", null, { draft_id: "draft-1", process_selection: [] }), { route_id: "dashboard" });
 
+for (const text of ["Four reactors. Sources: jarvis_process_read (grant b9ce49c8, Process surface).", "Read with jarvis_bluecad_read (none found)."]) {
+  assert.equal(isToolCallShaped(text), false, text);
+}
 for (const text of ['{"tool_calls":[{"name":"jarvis_process_act"}]}', '<function=jarvis_process_act>{}', '<|tool_call|>jarvis_bluecad_act', '<|im_start|>tool_call', '<start_function_call>jarvis_bluecad_act', 'jarvis_process_act({"op":"set_value"})', 'mcp__jarvis__jarvis_process_act({})']) {
   assert.equal(isToolCallShaped(text), true, text);
 }
