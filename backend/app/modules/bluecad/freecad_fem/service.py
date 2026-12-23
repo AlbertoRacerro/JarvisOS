@@ -1,7 +1,8 @@
 """Static FEM through FreeCAD: setup, inspect, run and run record (spec 503).
 
 Runs are synchronous and one at a time. The run record is JSON beside the artifacts under the data root (no SQLite
-migration). It is the truth; a worker result is a proposal until the equilibrium and mesh-quality checks pass.
+migration), written as ``running`` before the worker starts; a record that claims to run but is not owned by this
+process is reported ``interrupted``. It is the truth; a worker result is a proposal until the equilibrium and mesh-quality checks pass.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ RUN_ID_RE = re.compile(r"^femrun_[0-9a-f]{12}$")
 LOG_KEEP_CHARS = 200_000
 MAX_OVERRIDES = 50
 _RUN_LOCK = threading.Lock()
+_ACTIVE: set[str] = set()  # run ids this process is running
+_INTERRUPTED = "Il backend si è fermato durante l'analisi: nessun risultato è stato registrato."
 
 
 def _now() -> str:
@@ -68,9 +71,12 @@ def _source_file(workspace_id: str, file_sha256: str) -> Path:
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-    temporary.replace(path)
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -284,6 +290,7 @@ def start_run(workspace_id: str, file_sha256: str, object_name: str | None, over
     try:
         return _execute(workspace_id, file_sha256, source_file, name, cleaned, setup, material, runtime, runtime_digest, tools)
     finally:
+        _ACTIVE.clear()  # the run is over, or died: a record still "running" now reads as interrupted
         _RUN_LOCK.release()
 
 
@@ -292,10 +299,9 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
              tools: dict[str, dict[str, Any]]) -> dict[str, Any]:
     run_id = f"femrun_{uuid4().hex[:12]}"
     run_dir = _run_dir(workspace_id, run_id)
-    part_sha256 = _stage(run_dir, source_file)
     record: dict[str, Any] = {
         "version": RUN_RECORD_VERSION, "run_id": run_id, "workspace_id": workspace_id, "file_sha256": file_sha256,
-        "part_sha256": part_sha256, "object_name": name, "created_at": _now(), "finished_at": None, "status": "running",
+        "part_sha256": None, "object_name": name, "created_at": _now(), "finished_at": None, "status": "running",
         "settings": {"version": setup["version"], "values": setup["values"], "sources": setup["sources"]},
         "fixed_native_settings": fem.fixed_native_settings(setup["values"]),
         "parameter_overrides": overrides,
@@ -305,9 +311,12 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
         "results": None, "verdict": None, "errors": [], "log": "",
     }
     values = setup["values"]
+    _ACTIVE.add(run_id)
     try:
+        record["part_sha256"] = _stage(run_dir, source_file)
         limits = execution.make_limits(run_dir, int(values["solver_timeout_s"]))
         record["limits"] = {"wall_seconds": limits.wall_seconds, "memory_bytes": limits.memory_bytes, "disk_bytes": limits.disk_bytes}
+        _write_json(run_dir / "run.json", record)
         inspected = execution.run_worker("inspect", run_dir, execution.build_job("inspect", object_name=name, overrides=overrides), limits, runtime)
         record["log"] += str(inspected.pop("_log", ""))
         if not inspected["ok"]:
@@ -351,9 +360,16 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
     except FemExecutionError as exc:
         record["status"] = "failed"
         record["errors"].append({"code": exc.code, "message": exc.message, **({"detail": exc.detail} if exc.detail else {})})
+    except OSError as exc:
+        record["status"] = "failed"
+        record["errors"].append({"code": "FREECAD_FEM_RUN_IO_ERROR",
+                                 "message": f"Errore di lettura o scrittura durante l'analisi: {exc.strerror or type(exc).__name__}."})
     record["finished_at"] = _now()
     record["log"] = _mask(record["log"], run_dir)[-LOG_KEEP_CHARS:]
-    _write_json(run_dir / "run.json", record)
+    try:
+        _write_json(run_dir / "run.json", record)
+    except OSError as exc:
+        raise FemExecutionError("FREECAD_FEM_RUN_IO_ERROR", "Il record dell'analisi non si può scrivere (disco pieno?).", 507) from exc
     return public_run(record)
 
 
@@ -373,6 +389,22 @@ def _mask(text: str, run_dir: Path) -> str:
     return re.sub(r"""(?<![\w>])/(?:[^/\s"']+/)+[^\s"']+""", "<path>", text)
 
 
+def _settled(run_dir: Path, record: dict[str, Any]) -> dict[str, Any]:
+    """A record claiming to run that this process does not run was cut off: say so, invent nothing."""
+    if record.get("status") != "running" or record.get("run_id") in _ACTIVE:
+        return record
+    record = _read_json(run_dir / "run.json") or record  # the run may have finished since the caller's read
+    if record.get("status") != "running":
+        return record
+    record = {**record, "status": "interrupted", "finished_at": _now(),
+              "errors": [*record.get("errors", []), {"code": "FREECAD_FEM_RUN_INTERRUPTED", "message": _INTERRUPTED}]}
+    try:
+        _write_json(run_dir / "run.json", record)
+    except OSError:
+        pass  # still reported as interrupted; the next read tries again
+    return record
+
+
 def list_runs(workspace_id: str, limit: int = 50) -> list[dict[str, Any]]:
     base = _root(workspace_id) / "runs"
     records = []
@@ -380,14 +412,15 @@ def list_runs(workspace_id: str, limit: int = 50) -> list[dict[str, Any]]:
         for entry in base.iterdir():
             record = _read_json(entry / "run.json") if RUN_ID_RE.fullmatch(entry.name) else None
             if record is not None:
-                records.append(record)
+                records.append(_settled(entry, record))
     records.sort(key=lambda r: str(r.get("created_at")), reverse=True)
     return [{k: r.get(k) for k in ("run_id", "file_sha256", "status", "verdict", "created_at", "finished_at", "errors")}
             for r in records[: max(1, min(limit, 200))]]
 
 
 def get_run(workspace_id: str, run_id: str) -> dict[str, Any]:
-    record = _read_json(_run_dir(workspace_id, run_id) / "run.json")
+    run_dir = _run_dir(workspace_id, run_id)
+    record = _read_json(run_dir / "run.json")
     if record is None:
         raise FemExecutionError("FREECAD_FEM_RUN_NOT_FOUND", "Analisi non trovata.", 404)
-    return public_run(record)
+    return public_run(_settled(run_dir, record))

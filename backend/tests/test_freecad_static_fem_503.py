@@ -607,6 +607,48 @@ def test_run_fails_closed_before_creating_anything_when_runtime_or_tool_is_bad(e
         assert client.get(f"{BASE}/status").json()["ready"] is False
 
 
+def test_the_record_says_running_before_the_worker_starts_and_interrupted_once_the_run_is_gone(
+        env, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Crash(BaseException):
+        """The backend dying mid-run: nothing gets to write a final record."""
+
+    seen = []
+
+    def die(operation, run_dir, *args):
+        saved = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+        seen.append((saved["status"], fem_service.get_run("main", saved["run_id"])["status"]))
+        raise Crash
+
+    _, digest = env
+    with _client() as client:
+        _ready_setup(client, digest)
+        monkeypatch.setattr(execution, "run_worker", die)
+        with pytest.raises(Crash):
+            fem_service.start_run("main", digest, None, None, "user")
+        assert seen == [("running", "running")]
+        listed = client.get(f"{BASE}/runs").json()
+        assert [item["status"] for item in listed] == ["interrupted"]
+        record = client.get(f"{BASE}/runs/{listed[0]['run_id']}").json()
+    assert record["status"] == "interrupted" and record["errors"][0]["code"] == "FREECAD_FEM_RUN_INTERRUPTED"
+    assert record["results"] is None and record["finished_at"]
+
+
+@pytest.mark.parametrize("where", ["_stage", "run_worker"])
+def test_an_os_error_ends_as_a_failed_record(env, monkeypatch: pytest.MonkeyPatch, where: str) -> None:
+    def full(*args):
+        raise OSError(28, "No space left on device", "/home/someone/secret/path")
+
+    _, digest = env
+    with _client() as client:
+        _ready_setup(client, digest)
+        monkeypatch.setattr(fem_service if where == "_stage" else execution, where, full)
+        response = client.post(f"{BASE}/runs", json={"file_sha256": digest})
+        assert response.status_code == 201, response.text
+        saved = client.get(f"{BASE}/runs/{response.json()['run_id']}").json()
+    assert saved["status"] == "failed" and saved["errors"][0]["code"] == "FREECAD_FEM_RUN_IO_ERROR"
+    assert "No space left" in saved["errors"][0]["message"] and "secret" not in json.dumps(saved)
+
+
 def test_only_one_run_at_a_time(env) -> None:
     _, digest = env
     assert fem_service._RUN_LOCK.acquire(blocking=False)

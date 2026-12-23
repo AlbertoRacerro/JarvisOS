@@ -131,7 +131,8 @@ In scope:
    change it there; the UI offers it for download. Reading edits made in the FreeCAD GUI back into the Jarvis setup is a
    follow-up (PARK item). Each run stores the full settings with sources, the part file hash, the parameter overrides with
    sources, tool versions and binary hashes, results, log and typed errors, as JSON beside the
-   artifacts under the data root, with no SQLite migration.
+   artifacts under the data root, with no SQLite migration. The record is written as `running` before the worker starts; a
+   run the backend no longer owns reads as `interrupted`, and a read or write error ends as `failed`.
 8. **Spec 501.** The 501 screening section stays where it is, above the new section; this slice does not link the two.
    Letting `fem_x10_check` read a FreeCAD run is a PARK item in `docs/FUTURE_IMPROVEMENTS.md` (it needs the 501 geometry,
    support and load matching rewritten, not a run lookup).
