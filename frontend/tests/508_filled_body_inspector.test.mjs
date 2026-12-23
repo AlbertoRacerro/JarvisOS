@@ -104,13 +104,46 @@ const history = (features, extra = {}, sequence = {}) => ({
 const chatBody = body({ diameter: 10, length: 300 }, { feature_id: "chat", created_by: "assistant" });
 const chatHistory = history([chatBody], {}, { draft_note: "Chat sketch" });
 
+// The badge and every filled-body field render; a loaded draft note is kept and sent by Rebuild.
+let ui = await mount(chatHistory);
+assert.deepEqual(ui.badges(), ["Assistant"]);
+assert.equal(ui.control("feature-chat-label").props.value, "Body 1");
+assert.equal(ui.control("feature-chat-shape").props.value, "cylinder");
+assert.equal(ui.control("feature-chat-diameter").props.value, "10");
+assert.equal(ui.control("feature-chat-length").props.value, "300");
+for (let i = 0; i < 6; i += 1) assert.ok(ui.control(`pose-chat-${i}`), `pose ${i}`);
+assert.match(ui.text(), /Draft Chat sketch/);
+assert.match(ui.text(), /Rebuild geometry replaces the whole earlier tube or bend history on this component/);
+await ui.click("Rebuild geometry");
+assert.equal(ui.sent[0].draft_note, "Chat sketch");
+
+// Position and direction edits reach the feature.
+ui = await mount(chatHistory);
+await ui.type("pose-chat-0", "7");
+await ui.type("pose-chat-5", "1");
+assert.equal(ui.control("pose-chat-0").props.value, "7");
+await ui.click("Rebuild geometry");
+assert.deepEqual(ui.sent[0].features[0].frame, { origin: [7, 0, 0], direction: [1, 0, 1] });
+
+// "Add filled body" adds one, marked as the user's; removing the last body the note came with drops the note.
+ui = await mount(chatHistory);
+await ui.click("Add filled body");
+assert.equal(ui.items(), 2);
+assert.deepEqual(ui.badges(), ["Assistant", "You"]);
+await ui.click("Remove chat");
+assert.doesNotMatch(ui.text(), /Chat sketch/);
+await ui.click("Rebuild geometry");
+assert.equal(ui.sent[0].features.length, 1);
+assert.equal(ui.sent[0].features[0].created_by, "user");
+assert.ok(!("draft_note" in ui.sent[0]));
+
 // Unapplied edits keep their parameters, note and status when other geometry is attached.
 const tube = { feature_id: "tube_run_1", enabled: true, kind: "tube_run", connect_to: null,
   params: { outer_d_mm: { $param: "outer_d_mm" }, wall_t_mm: 2, length_mm: 200 } };
 const parameters = [{ name: "outer_d_mm", value: 20 }];
 const hollow = history([tube], { persisted: true, revision: 1 }, { parameters });
 const attachedBody = history([chatBody], { candidate_id: "c2", attached_candidate_id: "c2" }, { draft_note: "Chat sketch" });
-let ui = await mount(hollow);
+ui = await mount(hollow);
 await ui.type("feature-tube_run_1-length_mm", "250");
 await ui.attach(attachedBody);
 assert.match(ui.text(), /Feature history revision 1 · stale against the attached geometry/);
