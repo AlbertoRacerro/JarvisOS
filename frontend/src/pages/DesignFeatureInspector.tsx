@@ -73,6 +73,13 @@ export function draftNoteAfterRemoval(note: string | null, removed: DraftFeature
   return (came(removed) && !rest.some(came)) || !rest.some((feature) => feature.kind === "filled_body") ? null : note;
 }
 
+/** With unapplied edits the history (parameters, status) stays the one the features on screen came from. */
+export function pairedRead(current: ComponentFeatureHistory | null, next: ComponentFeatureHistory, dirty: boolean): ComponentFeatureHistory {
+  if (!dirty || !current) return next;
+  const from = current.persisted ? current.candidate_id : current.attached_candidate_id;
+  return { ...current, stale_against_attached_candidate: next.attached_candidate_id !== from };
+}
+
 /** Why the draft cannot be sent, or null; `$param` references are resolved by the server, so they are skipped. */
 export function featureDraftProblem(features: DraftFeature[]): string | null {
   if (!features.length) return "Add a feature first.";
@@ -195,7 +202,7 @@ export default function DesignFeatureInspector({ projectId, versionId, component
     setLoadError(null);
     void getComponentFeatureHistory(projectId, versionId, component.id).then((item) => {
       if (!live) return;
-      setRead(item);
+      setRead((current) => pairedRead(current, item, dirtyRef.current));
       if (!dirtyRef.current) show(item.sequence);
     }).catch((cause: unknown) => { if (live) setLoadError(cause instanceof Error ? cause.message : "Feature history is unavailable."); });
     return () => { live = false; };
@@ -274,6 +281,7 @@ export default function DesignFeatureInspector({ projectId, versionId, component
     <p className="design-feature-inspector__lineage" role="status">
       {loadError ? loadError : !read ? "Loading feature history…"
         : read.persisted ? `Feature history revision ${read.revision}${read.stale_against_attached_candidate ? " · stale against the attached geometry" : " · matches the attached geometry"}`
+        : read.stale_against_attached_candidate ? "The attached geometry changed after these edits began; rebuilding replaces it."
           : read.sequence ? "Not saved yet: started from the attached geometry (synthesized feature list)."
             : read.attached_candidate_id ? "The attached geometry has no editable feature list; rebuilding replaces it."
               : "No geometry yet. Add a feature, then rebuild."}
