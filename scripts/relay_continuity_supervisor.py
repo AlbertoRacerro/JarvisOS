@@ -188,7 +188,7 @@ def describe_check(check: dict[str, Any] | None) -> str:
 
 WORKER_ROUTING_BLOCK = """Worker routing
 {summary}
-Classify each delegable task by difficulty and risk, run `python3 scripts/worker_routing.py pick --difficulty D --risk R`, and delegate implementation to the returned worker. The launch line runs the worker as a durable registered job that outlives the coordinator turn, and a later turn collects it with `relay_jobs.py list`. Coordinators plan, review and integrate; do not implement delegable work yourself unless pick returns no_worker.
+Classify each delegable task by difficulty and risk, run `python3 scripts/worker_routing.py pick --difficulty D --risk R`, and delegate implementation to the returned worker. The launch line runs the worker as a durable registered job that outlives the coordinator turn, and a later turn collects it with `relay_jobs.py list`. A Claude worker that the usage limit stops goes on by itself, from the same session and worktree, when the quota is back: do not start it over. Coordinators plan, review and integrate; do not implement delegable work yourself unless pick returns no_worker.
 Risk is the harm if the worker is wrong: low docs/tests/UI copy; medium feature code covered by tests; high security, auth, egress, migrations/data loss, supervisor/relay/sandbox code, irreversible operations. Review the returned worker's diff as `pick` requires. An independent review needs a fresh context, not another provider: when no other family has quota now, launch a fresh-context sub-agent of your own family at once, and never wait for a provider to come back."""
 
 
@@ -1830,6 +1830,22 @@ class Supervisor:
         index = rec["next"] if index is None else index
         return index < rec["total"] and (self._task_check(index) or {}).get("kind") == "coordinator_cycle"
 
+    def _maintainer_paused(self) -> bool:
+        try:
+            road = json.loads((self.store.stop_path.parent / "roadmap.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        return isinstance(road, dict) and road.get("paused") == "maintainer_stop"
+
+    def _resume_cut_off_workers(self) -> None:
+        """Workers the usage limit stopped go on from their own session, without spending a coordinator turn on it."""
+        try:
+            lines = relay_jobs.resume_cut_off(self.store.stop_path.parent)
+        except Exception as exc:  # noqa: BLE001 - a broken job record must not stop the coordinator
+            lines = [f"cut-off workers not checked: {type(exc).__name__}"]
+        for line in lines:
+            self.host.log(line)
+
     def _found_nothing(self, report: TurnReport) -> str | None:
         """A turn that was told work remains and came back at once, or changed nothing, answered the question: it
         pauses instead of being asked again in a loop."""
@@ -2240,9 +2256,15 @@ class Supervisor:
     def _launch(self, agent: str, prompt: str, previous: TurnReport) -> TurnReport | str:
         if self.mission is not None and self._mission_task() is None:
             return self._mission_complete()  # every task is recorded: never launch past the last one
+        if self._is_cycle():
+            while self._maintainer_paused():  # Pause holds the next turn too, not only the next cycle
+                if self._sleep(30.0):
+                    return "signal" if self.signalled else "stopped"
         # Only this process is excluded: a Relay REPL that is our ancestor is still a live coordinator.
         if (probe_res := self._pre_launch_probe()) is not None:
             return probe_res
+        if self._is_cycle():
+            self._resume_cut_off_workers()
         digest = self.host.permissions_digest()
         if digest != self.state.get("permissions_digest"):
             return self.hold("permissions_changed")
