@@ -311,3 +311,11 @@ Each entry must contain:
 - **Disposition:** PARK / non-blocking: the check fails closed with its reason; nothing is misreported.
 - **Expected benefit:** the back-of-envelope screening is checked against real CalculiX runs of ordinary (not neutrally buoyant) tubes.
 - **Likely surface:** a bore-surface port in `backend/app/modules/bluecad/builders.py` and `mesh_adapter.py`; a pressure-only screening stress and axial-restraint matching in `backend/app/modules/bluecad/structural_screening.py`; gravity load in the FEM deck.
+
+### F44 — Fluid-filled bend solid for generic CFD — PARK
+
+- **Origin:** spec 506 (single-body generic CFD) non-goals.
+- **Observation:** a one-part `draft_body` covers box, cylinder and sphere. There is no CAD source solid for a fluid-filled bend, and `tube_run` is a hollow tube, so a bend cannot be studied on the generic path. Whether the `bend` part kind yields a fluid-filled solid is not checked.
+- **Disposition:** PARK / non-blocking: straight pipes, columns and boxes are covered; nothing is misreported.
+- **Expected benefit:** flow through bends can be meshed and run like a straight empty pipe.
+- **Likely surface:** a filled-bend part kind in `backend/app/modules/bluecad/spec.py` and `builders.py`.

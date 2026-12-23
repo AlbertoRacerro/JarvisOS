@@ -17,6 +17,7 @@ from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
     GenericFlowSettingsAdmission,
     admit_generic_flow_settings,
     generic_flow_schema,
+    solid_wall_settings_without_body,
 )
 from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitError, read_host
 from app.modules.bluecad.spec import geometry_spec_id
@@ -91,6 +92,11 @@ def _explicit_values_and_sources(settings_obj: dict[str, Any]) -> tuple[dict[str
     return values, sources
 
 
+def _has_internal_body(mapping_json: str) -> bool:
+    """Whether a stored mesh-setup mapping names an internal solid; ``solid_id`` is null without one (spec 506)."""
+    return json.loads(mapping_json)["solid_id"] is not None
+
+
 def _setup_staleness(
     connection,
     workspace_id: str,
@@ -99,6 +105,7 @@ def _setup_staleness(
     mesh_run_id: str,
     saved_candidate_digest: str,
     saved_mesh_setup_digest: str,
+    settings_json: str,
 ) -> list[str]:
     reasons: list[str] = []
     current_candidate_digest, geom_err = _current_candidate_digest(connection, workspace_id, component_id)
@@ -108,13 +115,18 @@ def _setup_staleness(
         reasons.append("geometry_changed")
 
     mesh_row = connection.execute(
-        "SELECT setup_digest, candidate_digest FROM design_component_mesh_setups WHERE component_id = ?",
+        "SELECT setup_digest, candidate_digest, mapping_json FROM design_component_mesh_setups WHERE component_id = ?",
         (component_id,),
     ).fetchone()
     if mesh_row is None:
         reasons.append("mesh_setup_missing")
     elif mesh_row["setup_digest"] != saved_mesh_setup_digest:
         reasons.append("mesh_setup_changed")
+    if mesh_row is not None and not _has_internal_body(mesh_row["mapping_json"]):
+        saved_values = json.loads(settings_json).get("values")
+        if isinstance(saved_values, dict) and solid_wall_settings_without_body(saved_values):
+            # Never silently ignored: the stored solid-wall values cannot apply to an enclosure-only mesh.
+            reasons.append("solid_wall_settings_without_body")
 
     try:
         mesh_run = case_runs.read_mesh_run(workspace_id, component_id, mesh_run_id)
@@ -149,6 +161,7 @@ def _setup_view(
         mesh_run_id=row["mesh_run_id"],
         saved_candidate_digest=row["candidate_digest"],
         saved_mesh_setup_digest=row["mesh_setup_digest"],
+        settings_json=row["settings_json"],
     )
     active_undo = None
     if component_revision is not None:
@@ -275,6 +288,7 @@ def record_generic_cfd_setup(
                 },
             )
         mesh_setup_digest = str(mesh_setup_row["setup_digest"])
+        internal_body = _has_internal_body(mesh_setup_row["mapping_json"])
 
     _verify_mesh_run_for_save(
         workspace_id,
@@ -294,6 +308,7 @@ def record_generic_cfd_setup(
             payload.settings.values,
             payload.settings.sources,
             host_readings=readings,
+            internal_body=internal_body,
         )
     except GenericFlowSettingError as error:
         raise _setting_refusal(422, error) from error
@@ -559,6 +574,7 @@ def start_component_generic_cfd_run(project_id: str, version_id: str, component_
             mesh_run_id=row["mesh_run_id"],
             saved_candidate_digest=row["candidate_digest"],
             saved_mesh_setup_digest=row["mesh_setup_digest"],
+            settings_json=row["settings_json"],
         )
         if reasons:
             raise HTTPException(
@@ -600,7 +616,9 @@ def start_component_generic_cfd_run(project_id: str, version_id: str, component_
 
     values, sources = _explicit_values_and_sources(json.loads(saved_settings_json))
     try:
-        admission = admit_generic_flow_settings(values, sources, host_readings=readings)
+        run_mapping = mesh_setup["mapping"]
+        no_body = "solid_id" in run_mapping and run_mapping["solid_id"] is None  # the mesh run maps no internal body
+        admission = admit_generic_flow_settings(values, sources, host_readings=readings, internal_body=not no_body)
     except GenericFlowSettingError as error:
         raise _setting_refusal(422, error) from error
 
