@@ -922,6 +922,7 @@
 .jarvis-sidecar .jarvis-sidecar__input textarea { font-size: 14px; line-height: 1.5; }
 .jarvis-sidecar__tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .jarvis-sidecar__tools-gap { flex: 1 1 0; }
+.jarvis-sidecar__tools:has(.jarvis-send + .jarvis-send) .jarvis-effort > span { display: none; }
 .jarvis-sidecar .jarvis-tool-button { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--color-text-secondary); cursor: pointer; }
 .jarvis-sidecar .jarvis-tool-button:is(:hover, :focus-visible):not(:disabled) { border-color: var(--color-border-default); color: var(--color-text-primary); }
 .jarvis-sidecar .jarvis-tool-button:disabled { opacity: .4; cursor: default; }

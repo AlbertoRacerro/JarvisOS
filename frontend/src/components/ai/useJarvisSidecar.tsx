@@ -972,13 +972,19 @@ export function useJarvisSidecar(
   const runningHere = inFlightHere || detailRunning;
   const runningInteraction = detail?.interactions.find((interaction) => !TERMINAL_FLOW_STATES.has(interaction.flow_state)) ?? null;
   const runningAgent = runningHere && (inFlightHere ? inFlight?.routeClass : runningInteraction?.route_class) === "hermes:agent";
+  const runningTurn = runningAgent ? inFlight ? String(inFlight.startedAt) : runningInteraction?.id ?? null : null;
+  const runningTurnRef = useRef<string | null>(null);
+  runningTurnRef.current = runningTurn;
   const live = useLiveUsage(runningHere && isAgent, runningInteraction?.id ?? null);
   const lastUsage = [...(detail?.interactions ?? [])].reverse().find((interaction) => interaction.turn_usage)?.turn_usage;
 
   const stopAnswer = async () => {
     if (!runningThreadId || stopping) return;
     setStopping(true);
-    try { if (!(await stopThread(runningThreadId)).accepted) setError("This answer could not be stopped: it is starting or already ending."); }
+    try {
+      // An answer that is still starting cannot be stopped yet: ask again until it can, or until it has ended.
+      while (runningTurnRef.current === runningTurn && !(await stopThread(runningThreadId)).accepted) await new Promise((next) => window.setTimeout(next, 500));
+    }
     catch { setError("The JarvisOS server did not answer."); }
     finally { setStopping(false); }
   };
@@ -1546,7 +1552,7 @@ export function useJarvisSidecar(
           {composerTarget === "jarvis" && isAgent && activeModel?.default_effort ? <EffortControl value={effort ?? activeModel?.default_effort ?? null} onChange={(next) => { setEffort(next); storeEffort(next); }} /> : null}
           {dictation.interim || dictation.error ? <span className={`jarvis-sidecar__dictation${dictation.error ? " is-error" : ""}`} role={dictation.listening ? undefined : "status"}>{dictation.interim || dictation.error}</span> : null}
           <span className="jarvis-sidecar__tools-gap" />
-          {composerTarget === "jarvis" && runningAgent ? <StopButton onStop={() => void stopAnswer()} /> : null}
+          {composerTarget === "jarvis" && runningAgent ? <StopButton stopping={stopping} onStop={() => void stopAnswer()} /> : null}
         {composerTarget === "jarvis" && runningAgent && !prompt.trim() ? null : <button type="submit" disabled={!workspaceId || !prompt.trim() || loadingThreads || (composerTarget === "jarvis" ? (!activeRoute || !effectiveRouteAvailable || !contextReady || attachments.busy) : (!relayAgent || !relayAttested || relayWorking || Boolean(relayStatus?.blocked_reason)))} className="jarvis-send" aria-label={composerTarget === "relay" ? "Send to Relay agent" : composerLabel} title={composerTarget === "relay" ? "Send to Relay agent" : runningHere ? "Send when this answer is done" : composerLabel}>{relayWorking ? <span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span> : <ArrowUp size={16} weight="bold" aria-hidden="true" />}</button>}
         </div>
       </div>

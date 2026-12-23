@@ -52,6 +52,7 @@ export function DictateButton({ dictation, disabled }: Readonly<{ dictation: Dic
     disabled={disabled || !dictation.supported || dictation.writing} aria-label={label} title={label} onClick={dictation.toggle}><Microphone size={17} weight={dictation.listening ? "fill" : "regular"} aria-hidden="true" /></button>;
 }
 
-export function StopButton({ onStop, buttonRef }: Readonly<{ onStop(): void; buttonRef?: RefObject<HTMLButtonElement> }>) {
-  return <button ref={buttonRef} type="button" className="jarvis-send jarvis-send--stop" aria-label="Stop this answer" title="Stop this answer" onClick={onStop}><Stop size={14} weight="fill" aria-hidden="true" /></button>;
+export function StopButton({ onStop, stopping, buttonRef }: Readonly<{ onStop(): void; stopping: boolean; buttonRef?: RefObject<HTMLButtonElement> }>) {
+  const label = stopping ? "Stopping…" : "Stop this answer";
+  return <button ref={buttonRef} type="button" className="jarvis-send jarvis-send--stop" disabled={stopping} aria-label={label} title={label} onClick={onStop}><Stop size={14} weight="fill" aria-hidden="true" /></button>;
 }
