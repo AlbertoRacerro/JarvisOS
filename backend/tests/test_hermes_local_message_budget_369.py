@@ -320,3 +320,25 @@ def test_agent_eval_reports_steps_over_6000_actual_input_tokens(tmp_path: Path) 
         db.execute("UPDATE ai_jobs SET normalized_usage_source = 'estimated' WHERE input_tokens = 9000")
     assert read_job_metrics(tmp_path, start, end)["steps_over_6000_input_tokens"] is None
     assert read_job_metrics(tmp_path / "missing", start, end)["steps_over_6000_input_tokens"] is None
+
+
+@pytest.mark.parametrize(("route", "expected"), [("local:llamacpp", ["data:image/png;base64,AA"]), ("external:cheap", None)])
+def test_turn_images_go_with_a_local_step_and_never_to_the_cloud(monkeypatch: pytest.MonkeyPatch, route: str,
+                                                                 expected: list[str] | None) -> None:
+    connection = _db()
+    monkeypatch.setattr(supervisor_module, "open_sqlite_connection", lambda: _Keep(connection))
+    seen: list[dict[str, Any]] = []
+
+    def runner(**kwargs: Any) -> Any:
+        seen.append(kwargs)
+        return SimpleNamespace(status="success", flow_id=None, response=SimpleNamespace(
+            text=json.dumps({"answer": "done"}), finish_reason="stop"))
+
+    supervisor = HermesSupervisor("unused", runner=runner, route_for_task=lambda _task: route)
+    supervisor.session = SESSION
+    supervisor.active_turn_images = ["data:image/png;base64,AA"]
+    monkeypatch.setattr(supervisor, "_send", lambda _frame: None)
+    supervisor._handle_relay({"type": "relay_request", "id": "r", "session_ref": SESSION.model_dump(mode="json"),
+                              "messages": _transcript(2), "tools": TOOLS, "allowed_tools": TOOL_NAMES})
+    assert all(call.get("images") == expected for call in seen)
+    assert bool(seen) or expected is None

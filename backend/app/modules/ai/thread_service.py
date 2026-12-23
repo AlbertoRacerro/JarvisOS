@@ -347,7 +347,7 @@ def submit_interaction(
             workspace_id=workspace_id, thread_id=thread_id, prompt=prompt, payload=payload,
             request_id=request_id, request_digest=request_digest, interaction_id=interaction_id,
             reservation_flow_id=flow_id, context_blocks=context_blocks, app_state=app_state,
-            route_availability=route_availability or [], surface_brief=surface_brief,
+            route_availability=route_availability or [], surface_brief=surface_brief, images=model_images,
         )
 
     direct_workspace_turn = (
@@ -421,16 +421,21 @@ def submit_interaction(
 def _route_accepts_images(payload: AIThreadSubmit) -> bool:
     """Only a local route whose active model reads images can see screenshots.
 
-    The Hermes agent relays text-only turns, the synthetic responder is not a model, and
-    screenshots never leave the machine, so every other route reports them unsupported.
+    The synthetic responder is not a model and screenshots never leave the machine, so every other route,
+    a Hermes role that answers from the cloud included, reports them unsupported.
     """
-    if not payload.images or payload.route_class == "hermes:agent":
+    if not payload.images:
         return False
     try:
         from app.modules.local_ai.runtime.model_registry import active_model_reads_images
 
-        binding, _ = resolve_binding(resolve_effective_route_class(
-            task_kind=payload.task_kind, route_class=payload.route_class))
+        if payload.route_class == "hermes:agent":
+            from app.modules.ai.settings import resolve_role_route
+
+            route = resolve_role_route(payload.role_id or "isaac")
+        else:
+            route = resolve_effective_route_class(task_kind=payload.task_kind, route_class=payload.route_class)
+        binding, _ = resolve_binding(route)
         return bool(binding is not None and not binding.requires_network
                     and binding.provider_id == "local_llamacpp" and active_model_reads_images())
     except Exception:
@@ -514,7 +519,7 @@ def _submit_hermes_interaction(
     request_id: str, request_digest: str, interaction_id: str, reservation_flow_id: str,
     context_blocks: list[dict] | None, app_state: object | None,
     route_availability: list[dict[str, object]],
-    surface_brief: Any,
+    surface_brief: Any, images: list[str],
 ) -> AIThreadSubmitRead:
     route = next((item for item in route_availability if item.get("route_class") == "hermes:agent"), None)
     availability = route.get("availability") if isinstance(route, dict) else None
@@ -542,8 +547,9 @@ def _submit_hermes_interaction(
         with lock:
             _ensure_hermes_thread_session(worker, thread_id=thread_id, workspace_id=workspace_id, role_id=payload.role_id)
             blocks = list(context_blocks or [])
+            image_kwargs: dict[str, Any] = {"images": images} if images else {}
             result: dict[str, Any] = {}
-            if (turn_weight(prompt, has_ui_context=payload.ui_context is not None) == "light"
+            if (not images and turn_weight(prompt, has_ui_context=payload.ui_context is not None) == "light"
                     and _is_local_turn(worker)):
                 # Spec 375: one tool-less low-effort step with the page description; no grants are installed.
                 result = worker.turn(
@@ -554,7 +560,7 @@ def _submit_hermes_interaction(
                 result = _run_work_turn(
                     worker, prompt=prompt, payload=payload, interaction_id=interaction_id, blocks=blocks,
                     workspace_id=workspace_id, thread_id=thread_id, app_state=app_state,
-                    route_availability=route_availability, surface_brief=surface_brief)
+                    route_availability=route_availability, surface_brief=surface_brief, **image_kwargs)
     except Exception as exc:
         _LOGGER.warning("Hermes turn %s raised %s: %.300s", interaction_id, type(exc).__name__, exc)
         _mark_hermes_failed(interaction_id, reservation_flow_id, exc)
@@ -661,7 +667,7 @@ def _submit_hermes_interaction(
 def _run_work_turn(
     worker: HermesSupervisor, *, prompt: str, payload: AIThreadSubmit, interaction_id: str,
     blocks: list[dict], workspace_id: str, thread_id: str, app_state: object | None,
-    route_availability: list[dict[str, object]], surface_brief: Any,
+    route_availability: list[dict[str, object]], surface_brief: Any, images: list[str] | None = None,
 ) -> dict[str, Any]:
     workspace = get_workspace(workspace_id)
     refreshed_envelope = _jarvis_system_envelope(
@@ -695,7 +701,7 @@ def _run_work_turn(
 
     return worker.turn(prompt, interaction_id=interaction_id, context_blocks=agent_blocks,
                        allowed_tools=_turn_tools(surface_brief.surface, prompt),
-                       sheldon_mode=payload.sheldon_mode)
+                       sheldon_mode=payload.sheldon_mode, **({"images": images} if images else {}))
 
 
 def _is_local_turn(worker: Any) -> bool:
