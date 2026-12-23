@@ -188,6 +188,7 @@ def snapshot(now: datetime | None = None) -> dict[str, Any]:
     try:
         snap = ro.snapshot(root, relay_repo(), now)
         found = ro.incidents(snap, now)
+        workers = ro.workers(root, now)
     except Exception as exc:  # noqa: BLE001 - any unreadable owner state is reported, never raised
         return {"state": "unknown", "reason": f"owner_state_unreadable:{type(exc).__name__}"}
     delivered = sorted(snap.get("delivered") or [], key=lambda d: d.get("at") or "")[-DELIVERED_SHOWN:]
@@ -195,7 +196,7 @@ def snapshot(now: datetime | None = None) -> dict[str, Any]:
         root, hostops_spool(), now
     )
     return _checked(
-        {**snap, "launch_error": snap.get("launch_error"), "delivered": delivered, "incidents": sorted(found),
+        {**snap, "workers": workers, "launch_error": snap.get("launch_error"), "delivered": delivered, "incidents": sorted(found),
          "start_pending": start_pending, "start_problem": start_problem},
         snapshot_paths=True,
     )
