@@ -9,8 +9,9 @@ import threading
 from contextlib import suppress
 from typing import Any
 
-import httpx
 from pydantic import BaseModel
+
+from app.modules.local_ai.runtime import live_requests
 
 _running: dict[str, RunningRequest] = {}
 _guard = threading.Lock()
@@ -115,27 +116,8 @@ def turn_usage(connection: sqlite3.Connection, interaction_id: str) -> TurnUsage
     )
 
 
-def _engine_url() -> str | None:
-    from app.modules.local_ai.runtime.model_registry import get_active_model_entry
-
-    active = get_active_model_entry()
-    if active is None or active.runtime != "strata" or active.host not in {"127.0.0.1", "localhost", "::1"}:
-        return None
-    host = f"[{active.host}]" if ":" in active.host else active.host
-    return f"http://{host}:{active.port or 8080}"
-
-
 def engine_usage() -> EngineUsageRead | None:
-    url = _engine_url()
-    if url is None:
-        return None
-    try:
-        slots = httpx.get(f"{url}/slots", timeout=1.0).json()
-    except (httpx.HTTPError, ValueError):
-        return None
-    if not isinstance(slots, list):
-        return None
-    slot = next((item for item in slots if isinstance(item, dict) and item.get("is_processing")), None)
+    slot = live_requests.running_slot()
     if slot is None:
         return None
     speed = slot.get("tok_s")
@@ -150,10 +132,4 @@ def engine_usage() -> EngineUsageRead | None:
 
 def answer_now(thread_id: str) -> bool:
     """End the running reply's reasoning so the model answers with what it has."""
-    url = _engine_url()
-    if url is None:
-        return False
-    try:
-        return httpx.post(f"{url}/v1/answer_now", json={"session_id": chat_session(thread_id)}, timeout=2.0).is_success
-    except httpx.HTTPError:
-        return False
+    return live_requests.answer_now(chat_session(thread_id))

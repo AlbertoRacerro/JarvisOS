@@ -28,7 +28,7 @@ from app.modules.ai.thread_attachments import (
     with_files,
 )
 from app.modules.ai.thread_models import AIThreadSubmit
-from app.modules.local_ai.runtime import model_registry
+from app.modules.local_ai.runtime import live_requests, model_registry
 from app.modules.local_ai.runtime.model_registry import ModelEntry
 from app.modules.voice.service import DictationOwner, VoiceError
 
@@ -201,9 +201,9 @@ def test_stop_hangs_up_on_the_model_server(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_live_usage_reads_the_running_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(live_usage, "_engine_url", lambda: "http://127.0.0.1:1")
+    monkeypatch.setattr(live_requests, "_engine_url", lambda: "http://127.0.0.1:1")
     rows: list[dict[str, Any]] = [{"is_processing": False}]
-    monkeypatch.setattr(live_usage.httpx, "get", lambda *_a, **_k: SimpleNamespace(json=lambda: rows))
+    monkeypatch.setattr(live_requests.httpx, "get", lambda *_a, **_k: SimpleNamespace(json=lambda: rows))
     assert live_usage.engine_usage() is None
     rows.append({"is_processing": True, "state": "decoding", "generated": 114, "tok_s": 163.5, "prompt_tokens": 35,
                  "prefill_done": 35, "n_ctx": 65536})
