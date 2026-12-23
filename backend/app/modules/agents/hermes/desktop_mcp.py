@@ -1,6 +1,7 @@
 """Read-only MCP stdio server that lends Jarvis's own read tools to a local Hermes outside the chat.
 
-It has no turn, no broker token and no write path: project tools run on query-only SQLite connections, and the
+It has no turn, no broker token and no write path: project tools run on query-only SQLite connections (reading
+materials may still create the empty library file the app itself would create), and the
 web tools are the guarded ones (a private query is refused; the guard keeps its usual log of what went out).
 Start it only for a Hermes whose model runs on this computer.
 """
@@ -111,6 +112,16 @@ def _design(surface: Any) -> dict[str, Any]:
     return service.surface_brief(_WORKSPACE, SurfaceRef(route_id=f"design-{surface}")).model_dump(mode="json")
 
 
+def _may_leave(text: str, kind: str, target_url: str | None = None) -> tuple[bool, str]:
+    """The search guard, refused outright when no private terms are loaded: it could not recognise any."""
+    from app.core.packs import sensitivity_terms
+    from app.modules.consult.mcp_server import evaluate_search_guard
+
+    if not sensitivity_terms():
+        return False, "private_terms_not_loaded"
+    return evaluate_search_guard(text, kind=kind, target_url=target_url)
+
+
 def call_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """Run one read; a refusal comes back as a reason the model can act on."""
     try:
@@ -120,14 +131,17 @@ def call_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], boo
         if name == "jarvis_web_search":
             from app.modules.consult.mcp_server import execute_web_search
 
-            found = execute_web_search(str(arguments.get("query", "")), count=int(arguments.get("count", 5)))
+            query = str(arguments.get("query", ""))
+            allowed, reason = _may_leave(query, "web_search")
+            if not allowed:
+                return {"error": f"search_guard_blocked:{reason}"}, False
+            found = execute_web_search(query, count=int(arguments.get("count", 5)))
             return found, not found.get("error")
         if name == "jarvis_paper_search":
             from app.modules.agents.hermes.paper_search_tool import execute_paper_search
-            from app.modules.consult.mcp_server import evaluate_search_guard
 
             query = str(arguments.get("query", ""))
-            allowed, reason = evaluate_search_guard(query, kind="paper_search")
+            allowed, reason = _may_leave(query, "paper_search")
             if not allowed:
                 return {"error": f"search_guard_blocked:{reason}"}, False
             papers = execute_paper_search(query, limit=int(arguments.get("limit", 5)),
@@ -166,12 +180,10 @@ def reply(message: dict[str, Any]) -> dict[str, Any] | None:
 
 def check() -> None:
     """``--check``: say whether the request on stdin ({kind, text, url}) may leave this machine."""
-    from app.modules.consult.mcp_server import evaluate_search_guard
-
     out, sys.stdout = sys.stdout, sys.stderr
     request = json.load(sys.stdin)
-    allowed, reason = evaluate_search_guard(
-        str(request.get("text") or ""), kind=str(request.get("kind") or "web_search"),
+    allowed, reason = _may_leave(
+        str(request.get("text") or ""), str(request.get("kind") or "web_search"),
         target_url=request.get("url") or None)
     out.write(json.dumps({"allowed": allowed, "reason": reason}) + "\n")
 

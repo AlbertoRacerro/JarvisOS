@@ -5,6 +5,7 @@ import sqlite3
 
 import pytest
 
+from app.core import packs
 from app.modules.agents.hermes import desktop_mcp
 
 
@@ -52,6 +53,7 @@ def test_a_private_query_never_reaches_the_network(monkeypatch):
     from app.modules.agents.hermes import paper_search_tool
     from app.modules.consult import mcp_server
 
+    monkeypatch.setattr(packs, "sensitivity_terms", lambda: ("a private name",))
     monkeypatch.setattr(mcp_server, "evaluate_search_guard", lambda *_a, **_k: (False, "sensitive"))
     monkeypatch.setattr(paper_search_tool, "execute_paper_search", lambda *_a, **_k: pytest.fail("went out"))
     for name in ("jarvis_web_search", "jarvis_paper_search"):
@@ -62,6 +64,7 @@ def test_a_private_query_never_reaches_the_network(monkeypatch):
 def test_check_reports_the_guard_verdict(monkeypatch, capsys):
     from app.modules.consult import mcp_server
 
+    monkeypatch.setattr(packs, "sensitivity_terms", lambda: ("a private name",))
     monkeypatch.setattr(mcp_server, "evaluate_search_guard", lambda text, **_k: (text == "public", "pack_term"))
     for text, allowed in (("public", True), ("private", False)):
         monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"kind": "web_search", "text": text})))
@@ -69,3 +72,10 @@ def test_check_reports_the_guard_verdict(monkeypatch, capsys):
             scoped.setattr("sys.stdout", __import__("sys").stdout)
             desktop_mcp.check()
         assert json.loads(capsys.readouterr().out)["allowed"] is allowed
+
+
+@pytest.mark.parametrize("name", ["jarvis_web_search", "jarvis_paper_search"])
+def test_no_search_leaves_when_no_private_terms_are_loaded(monkeypatch, name):
+    monkeypatch.setattr(packs, "sensitivity_terms", lambda: ())
+    result, succeeded = desktop_mcp.call_tool(name, {"query": "raceway pond"})
+    assert not succeeded and result["error"] == "search_guard_blocked:private_terms_not_loaded"
