@@ -71,6 +71,9 @@ SETTLE_RETRY_S = 30.0
 RUNNER_CLAIM_S = 20  # shorter than the 30 s a `starting` record counts as active: a job given up is never started late
 LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.:/+-]{0,79}")
 POOL_RE = re.compile(r"[a-z][a-z0-9_-]*")
+SESSION_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+RESUME_WITHIN = timedelta(hours=24)
+RESUMED = "usage limit reset; resumes "
 
 
 def control_root() -> Path:
@@ -453,6 +456,10 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
         digests[str(path)] = _digest(path)
     if worker is not None and (len(input_paths) != 1 or len(digests) != 1):
         raise ValueError("worker requires exactly one input file")
+    # A worker may re-enter only the session that was cut off in this very worktree, never another one.
+    session = re.search(r" --resume (\S+) ", argv[2]) if worker is not None and len(argv) == 3 else None
+    if session and not any(cut == session[1] and Path(j["cwd"]) == cwd for j, cut in cut_off_jobs(root)):
+        raise ValueError("worker resume refused: no cut-off worker left that session in this worktree")
     created = now_utc()
     job_id = f"j-{created.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
     log = jobs_dir(root) / f"{job_id}.log"
@@ -794,6 +801,69 @@ def _stop_tree(child: subprocess.Popen[bytes], grace: float) -> int:
     return len(others)
 
 
+def quota_cut_session(job: dict[str, Any]) -> str | None:
+    """The Claude session of a worker that the usage limit stopped mid-task, else None."""
+    if job.get("job_type") != "worker" or job.get("status") != "failed":
+        return None
+    try:
+        with open(job["log"], "rb") as log:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 20)))
+            lines = log.read().decode(errors="replace").splitlines()
+    except (KeyError, OSError):
+        return None
+    for line in reversed(lines):
+        if not line.startswith("{"):
+            continue
+        try:
+            result = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(result, dict) and result.get("type") == "result":
+            session = result.get("session_id")
+            return session if (result.get("api_error") == "usage_limit_reached" and isinstance(session, str)
+                               and SESSION_RE.fullmatch(session)) else None
+    return None
+
+
+def cut_off_jobs(root: Path | None = None) -> list[tuple[dict[str, Any], str]]:
+    """Workers the usage limit stopped in the last day whose work nobody has taken over since: a later worker in the
+    same worktree, or a fresh one on the same spec, already carries it on."""
+    workers = sorted((j for j in all_jobs(root) if j.get("job_type") == "worker"), key=lambda j: str(j.get("created_at")))
+    recent = now_utc() - RESUME_WITHIN
+
+    def taken_over(job: dict[str, Any]) -> bool:
+        return any(str(j.get("created_at")) >= str(job.get("ended_at")) and (j.get("cwd") == job.get("cwd") or (
+            job.get("spec") and j.get("spec") == job["spec"] and not str(j.get("retry_reason") or "").startswith(RESUMED)))
+            for j in workers if j.get("id") != job.get("id"))
+
+    return [(j, session) for j in workers
+            if (ended := parse_iso(j.get("ended_at"))) is not None and ended >= recent and Path(j.get("cwd") or "/nonexistent").is_dir()
+            and not taken_over(j) and (session := quota_cut_session(j))]
+
+
+def resume(job: dict[str, Any], session: str, root: Path | None = None, **kw: Any) -> dict[str, Any]:
+    """Continue a cut-off worker in the same session and worktree, under the same authority and live admission."""
+    routing = _sibling("worker_routing")
+    model = next((m for m in routing.all_models() if m.key == job.get("worker")), None)
+    if model is None or model.kind != "claude":
+        raise ValueError(f"{job['id']} cannot be resumed: worker {job.get('worker')} is not available")
+    argv = ["bash", "-c", routing.bare_command(model, job.get("resolved_model"), session)]
+    return start(argv, label=job["label"], authority=job["authority"], cwd=Path(job["cwd"]), wall_hours=job["wall_s"] / 3600,
+                 spec=job.get("spec"), inputs=[Path(p) for p in job["inputs"]], worker=job["worker"],
+                 resolved_model=job.get("resolved_model"), root=root, retry_reason=RESUMED + job["id"], **kw)
+
+
+def resume_cut_off(root: Path | None = None, **kw: Any) -> list[str]:
+    """Resume every cut-off worker that live quota admits, oldest first; one line each."""
+    lines = []
+    for job, session in cut_off_jobs(root):
+        try:
+            lines.append(f"{job['id']} [{job['label']}] resumed as {resume(job, session, root, **kw)['id']}")
+        except (KeyError, OSError, ValueError) as exc:
+            lines.append(f"{job['id']} [{job.get('label')}] not resumed: {exc}")
+    return lines
+
+
 def cancel(job_id: str, root: Path | None = None) -> str:
     job = load(job_id, root)
     if job is None:
@@ -840,6 +910,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-n", type=int, default=40)
     p = sub.add_parser("cancel", help="stop a running job (SIGTERM, then SIGKILL)")
     p.add_argument("id")
+    sub.add_parser("resume", help="continue every worker the usage limit cut off, in its own session and worktree")
     sub.add_parser("serve", help="run the job service: compute jobs then outlive a supervisor restart")
     p = sub.add_parser("_run", help=argparse.SUPPRESS)
     p.add_argument("id")
@@ -853,6 +924,9 @@ def main(argv: list[str] | None = None) -> int:
                         resolved_model=args.resolved_model, gpus=args.gpus)
             print(summary(job))
             return 1 if job.get("status") == "starting" else 0  # still starting: the wrapper never came up
+        if args.cmd == "resume":
+            print("\n".join(resume_cut_off()) or "no cut-off worker")
+            return 0
         if args.cmd == "serve":
             return serve()
         if args.cmd == "_run":
