@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer, model_validator
 
 from app.core.database import open_sqlite_connection
 from app.modules.bluecad.candidate_build import build_geometry_candidate
@@ -69,10 +69,25 @@ class FeatureStep(BaseModel):
     model_config = _STRICT
     feature_id: str = Field(min_length=1, pattern=r"^[a-zA-Z0-9_-]+$")
     enabled: bool = True
-    kind: Literal["tube_run", "bend", "manifold", "serpentine"]
+    kind: Literal["tube_run", "bend", "manifold", "serpentine", "filled_body"]
     params: dict[str, Any]
     frame: FeatureFrame | None = None
     connect_to: FeatureConnectTo | None = None
+    created_by: Literal["user", "assistant"] | None = None
+
+    @model_validator(mode="after")
+    def _created_by_is_for_filled_bodies(self):
+        if self.created_by is not None and self.kind != "filled_body":
+            raise ValueError("created_by is only allowed on filled_body features.")
+        return self
+
+    # Unset optional fields stay out of the dump so earlier sequences keep their digest.
+    @model_serializer(mode="wrap")
+    def _omit_unset_creator(self, handler):
+        data = handler(self)
+        if self.created_by is None:
+            data.pop("created_by", None)
+        return data
 
 
 class FeatureSequence(BaseModel):
@@ -80,6 +95,28 @@ class FeatureSequence(BaseModel):
     schema_version: Literal["feature_sequence_v1"] = FEATURE_SEQUENCE_VERSION
     parameters: list[FeatureParameter] = Field(default_factory=list)
     features: list[FeatureStep] = Field(min_length=1)
+    draft_note: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_draft_note(self, handler):
+        data = handler(self)
+        if self.draft_note is None:
+            data.pop("draft_note", None)
+        return data
+
+
+def _parameter_value(feature_id: str, key: str, raw: Any, parameters: dict[str, FeatureParameter]) -> Any:
+    if not isinstance(raw, dict):
+        return raw
+    if set(raw) != {"$param"} or not isinstance(raw["$param"], str):
+        raise FeatureHistoryError("feature_geometry_invalid", f"Invalid parameter reference in {feature_id}.")
+    parameter = parameters.get(raw["$param"])
+    if parameter is None:
+        raise FeatureHistoryError("unknown_parameter", f"Unknown parameter {raw['$param']}.")
+    expected_unit = "deg" if key == "angle_deg" else "mm"
+    if key not in _COUNTS and parameter.unit != expected_unit:
+        raise FeatureHistoryError("feature_geometry_invalid", f"{key} requires {expected_unit}.")
+    return parameter.value
 
 
 def _resolved(feature: FeatureStep, parameters: dict[str, FeatureParameter]) -> dict[str, float | int]:
@@ -87,16 +124,7 @@ def _resolved(feature: FeatureStep, parameters: dict[str, FeatureParameter]) -> 
         raise FeatureHistoryError("feature_geometry_invalid", f"{feature.feature_id} has missing or unexpected parameters.")
     result: dict[str, float | int] = {}
     for key, raw in feature.params.items():
-        if isinstance(raw, dict):
-            if set(raw) != {"$param"} or not isinstance(raw["$param"], str):
-                raise FeatureHistoryError("feature_geometry_invalid", f"Invalid parameter reference in {feature.feature_id}.")
-            parameter = parameters.get(raw["$param"])
-            if parameter is None:
-                raise FeatureHistoryError("unknown_parameter", f"Unknown parameter {raw['$param']}.")
-            expected_unit = "deg" if key == "angle_deg" else "mm"
-            if key not in _COUNTS and parameter.unit != expected_unit:
-                raise FeatureHistoryError("feature_geometry_invalid", f"{key} requires {expected_unit}.")
-            raw = parameter.value
+        raw = _parameter_value(feature.feature_id, key, raw, parameters)
         if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
             raise FeatureHistoryError("feature_geometry_invalid", f"{key} must be a finite number.")
         if key in _COUNTS:
@@ -132,7 +160,10 @@ def compile_feature_sequence(
     connections: list[dict[str, str]] = []
     exits: dict[str, str] = {}
     for feature in enabled:
-        values = _resolved(feature, parameters)
+        # A filled body only has its references resolved: canonicalize_geometry_spec is its one validator.
+        values = ({key: raw if key in ("label", "shape") else _parameter_value(feature.feature_id, key, raw, parameters)
+                   for key, raw in feature.params.items()}
+                  if feature.kind == "filled_body" else _resolved(feature, parameters))
         try:
             if feature.kind == "tube_run":
                 tube = TubeTemplateParams.model_validate(values)
@@ -160,6 +191,11 @@ def compile_feature_sequence(
                                "spacing": manifold.length_mm / (manifold.branch_count + 1)}}]
                 internal = []
                 entry = exit_part = feature.feature_id
+            elif feature.kind == "filled_body":
+                label = {"label": values.pop("label")} if "label" in values else {}
+                new_parts = [{"part_id": feature.feature_id, "kind": "draft_body", "params": values, **label}]
+                internal = []
+                entry = exit_part = feature.feature_id
             else:
                 serpentine = SerpentineTemplateParams.model_validate(values)
                 new_parts, internal = _serpentine_parts(serpentine)
@@ -185,11 +221,29 @@ def compile_feature_sequence(
     try:
         spec = canonicalize_geometry_spec({"spec_version": "bluecad_geometry_spec_v0_1",
                                            "name": "feature_history", "parts": parts,
-                                           "connections": connections})
+                                           "connections": connections,
+                                           **({"draft": {"note": seq.draft_note}} if seq.draft_note is not None else {})})
         digest = "sha256:" + hashlib.sha256(canonical_json(canonical_sequence).encode()).hexdigest()
     except (SpecValidationError, ValidationError) as exc:
         raise FeatureHistoryError("feature_geometry_invalid", str(exc)) from exc
     return canonical_sequence, spec, digest
+
+
+def _synthesize_filled_bodies(spec: Mapping[str, Any]) -> FeatureSequence | None:
+    if spec.get("connections") or "declared" in spec:
+        return None
+    try:
+        canonicalize_geometry_spec(spec)
+        sequence = FeatureSequence(
+            draft_note=spec.get("draft", {}).get("note"),
+            features=[FeatureStep(feature_id=part["part_id"], kind="filled_body",
+                                  params={"label": part["label"], **part["params"]}, frame=part.get("frame"))
+                      for part in spec["parts"]],
+        )
+        compile_feature_sequence(sequence)
+    except (ValidationError, SpecValidationError, FeatureHistoryError):
+        return None
+    return sequence
 
 
 def synthesize_feature_sequence_from_spec(spec: Mapping[str, Any]) -> FeatureSequence | None:
@@ -198,6 +252,8 @@ def synthesize_feature_sequence_from_spec(spec: Mapping[str, Any]) -> FeatureSeq
         return None
     if not all(isinstance(part, dict) for part in parts):
         return None
+    if all(part.get("kind") == "draft_body" for part in parts):
+        return _synthesize_filled_bodies(spec)
     if len(parts) > 1:
         count = (len(parts) + 1) // 2
         first = parts[0]

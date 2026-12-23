@@ -592,6 +592,47 @@ def _feature_history_guard(connection, project_id: str, version_id: str, compone
     return workspace_id
 
 
+def _attached_feature_sequence(connection, attached_id: str) -> FeatureSequence | None:
+    """Feature list synthesized from the attached candidate's spec, or None when it has no editable one."""
+    artifact = connection.execute(
+        "SELECT a.stored_path FROM bluecad_candidates c JOIN artifacts a ON a.id = c.spec_artifact_id "
+        "AND a.workspace_id = c.workspace_id WHERE c.id = ? AND a.status = 'registered'",
+        (attached_id,),
+    ).fetchone()
+    if not artifact or not Path(artifact["stored_path"]).is_file():
+        return None
+    try:
+        spec = json.loads(Path(artifact["stored_path"]).read_text(encoding="utf-8"))
+        return synthesize_feature_sequence_from_spec(spec)
+    except (ValueError, OSError, FeatureHistoryError):
+        return None
+
+
+def _set_body_creators(connection, candidate_id: str, row, sequence: FeatureSequence) -> None:
+    """Spec 508: who made each filled body, read from the candidate lineage; unknown stays unset."""
+    seen: set[str] = set()
+    next_id: str | None = candidate_id
+    while next_id is not None:
+        candidate = connection.execute(
+            "SELECT origin, parent_candidate_id FROM bluecad_candidates WHERE id = ?", (next_id,),
+        ).fetchone()
+        if candidate is None or next_id in seen:
+            return
+        if candidate["origin"] == "feature_history":
+            # Only the history row's own candidate can vouch: the inspector reuses freed ids.
+            if row is None or row["candidate_id"] != next_id:
+                return
+            stored = FeatureSequence.model_validate(json.loads(row["sequence_json"]))
+            creators = {item.feature_id: item.created_by for item in stored.features if item.kind == "filled_body"}
+            for feature in sequence.features:
+                feature.created_by = creators.get(feature.feature_id)
+            return
+        seen.add(next_id)
+        next_id = candidate["parent_candidate_id"]
+    for feature in sequence.features:
+        feature.created_by = "assistant"
+
+
 @router.get("/{component_id}/geometry/feature-history", response_model=ComponentFeatureHistoryRead)
 def get_component_feature_history(project_id: str, version_id: str, component_id: str) -> ComponentFeatureHistoryRead:
     with open_sqlite_connection() as connection:
@@ -603,6 +644,19 @@ def get_component_feature_history(project_id: str, version_id: str, component_id
         row = connection.execute(
             "SELECT * FROM design_component_feature_history WHERE component_id = ?", (component_id,),
         ).fetchone()
+        if attached_id and (row is None or attached_id != row["candidate_id"]):
+            sequence = _attached_feature_sequence(connection, attached_id)
+            filled = bool(sequence) and sequence.features[0].kind == "filled_body"
+            # A stored row gives way only to filled bodies, so a chat-made body over it can be edited.
+            if sequence and (row is None or filled):
+                if filled:
+                    _set_body_creators(connection, attached_id, row, sequence)
+                _, compiled, digest = compile_feature_sequence(sequence)
+                return ComponentFeatureHistoryRead(
+                    component_id=component_id, persisted=False, sequence=sequence,
+                    sequence_digest=digest, compiled_spec_id=compiled["spec_id"],
+                    candidate_id=attached_id, attached_candidate_id=attached_id,
+                )
         if row:
             return ComponentFeatureHistoryRead(
                 component_id=component_id, persisted=True, revision=row["revision"],
@@ -612,25 +666,6 @@ def get_component_feature_history(project_id: str, version_id: str, component_id
                 stale_against_attached_candidate=attached_id != row["candidate_id"],
                 updated_at=row["updated_at"], updated_by=row["updated_by"],
             )
-        if attached_id:
-            artifact = connection.execute(
-                "SELECT a.stored_path FROM bluecad_candidates c JOIN artifacts a ON a.id = c.spec_artifact_id "
-                "AND a.workspace_id = c.workspace_id WHERE c.id = ? AND a.status = 'registered'",
-                (attached_id,),
-            ).fetchone()
-            if artifact and Path(artifact["stored_path"]).is_file():
-                try:
-                    spec = json.loads(Path(artifact["stored_path"]).read_text(encoding="utf-8"))
-                    sequence = synthesize_feature_sequence_from_spec(spec)
-                    if sequence:
-                        _, compiled, digest = compile_feature_sequence(sequence)
-                        return ComponentFeatureHistoryRead(
-                            component_id=component_id, persisted=False, sequence=sequence,
-                            sequence_digest=digest, compiled_spec_id=compiled["spec_id"],
-                            candidate_id=attached_id, attached_candidate_id=attached_id,
-                        )
-                except (ValueError, OSError, FeatureHistoryError):
-                    pass
         return ComponentFeatureHistoryRead(component_id=component_id, persisted=False,
                                            attached_candidate_id=attached_id)
 
