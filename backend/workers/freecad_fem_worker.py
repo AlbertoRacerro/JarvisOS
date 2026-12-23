@@ -408,7 +408,8 @@ def _run(job):
         raise WorkerError("FREECAD_FEM_SOLVER_FAILED", "the solver wrote no .frd result file")
     doc.saveAs(os.path.abspath(ANALYSIS_NAME))
     result = {"object": part.Name, "mesh": mesh_info, "fixed_set_names": fixed_set_names, "volume_mm3": float(part.Shape.Volume),
-              "frd": frd[0], "dat": dat[0] if dat else None, "analysis_file": ANALYSIS_NAME,
+              "frd": frd[0], "dat": dat[0] if dat else None, "inp": os.path.relpath(fea.inp_file_name),
+              "analysis_file": ANALYSIS_NAME,
               "freecad_version": ".".join(str(p) for p in freecad.Version()[:4])}
     freecad.closeDocument(doc.Name)
     return result

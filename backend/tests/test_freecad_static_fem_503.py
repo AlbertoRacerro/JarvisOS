@@ -156,7 +156,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.core.bootstrap import initialize_storage  # noqa: E402
 from app.main import create_app  # noqa: E402
-from app.modules.bluecad.freecad_fem import execution, results  # noqa: E402
+from app.modules.bluecad.freecad_fem import deck_loads, execution, results  # noqa: E402
 from app.modules.bluecad.freecad_fem import service as fem_service  # noqa: E402
 
 BASE = "/workspaces/main/bluecad/freecad-fem"
@@ -182,6 +182,11 @@ def _frd(reaction_scale: float = 1.0) -> str:
         lines.append(" -1" + f"{node:10d}" + fixed(sxx) + fixed(0) + fixed(0) + fixed(0) + fixed(0) + fixed(0))
     lines += [" -3", " 9999"]
     return "\n".join(lines) + "\n"
+
+
+def _inp(cloads: str = "") -> str:
+    return ("*NODE, NSET=Nall\n1, 0, 0, 0\n2, 0, 10, 0\n3, 200, 0, 0\n4, 200, 10, 0\n"
+            "*ELEMENT, TYPE=C3D4, ELSET=Eall\n1, 1, 2, 3, 4\n*CLOAD\n" + cloads)
 
 
 def _dat(force_z: float = 100.0) -> str:
@@ -221,9 +226,10 @@ os.makedirs("solver", exist_ok=True)
 open("solver/job.frd", "w").write(FRD)
 if DAT:
     open("solver/job.dat", "w").write(DAT)
+open("solver/job.inp", "w").write({inp!r})
 open("analysis.FCStd", "wb").write(b"PK fake analysis")
 print("fake solver log line")
-done({{"operation": op, "ok": True, "object": "Beam", "frd": "solver/job.frd", "dat": "solver/job.dat" if DAT else None,
+done({{"operation": op, "ok": True, "object": "Beam", "inp": "solver/job.inp", "frd": "solver/job.frd", "dat": "solver/job.dat" if DAT else None,
       "fixed_set_names": ["FIXED"], "analysis_file": "analysis.FCStd", "volume_mm3": 20000.0, "freecad_version": "1.0.0.0",
       "mesh": {{"nodes": 4, "volumes": 1, "min_quality": {quality!r}, "element_order": 2}}}})
 '''
@@ -232,7 +238,7 @@ done({{"operation": op, "ok": True, "object": "Beam", "frd": "solver/job.frd", "
 def _install_fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, mode: str = "ok", dat: str | None = None,
                   quality: float | None = 0.4, frd: str | None = None, runtime_suffix: str = "") -> Path:
     worker = tmp_path / "fake_worker.py"
-    worker.write_text(FAKE_WORKER.format(mode=mode, frd=frd or _frd(), dat=_dat() if dat is None else dat, quality=quality), encoding="utf-8")
+    worker.write_text(FAKE_WORKER.format(mode=mode, frd=frd or _frd(), dat=_dat() if dat is None else dat, inp=_inp(), quality=quality), encoding="utf-8")
     runtime = tmp_path / f"fake-freecad{runtime_suffix}"
     runtime.write_text(f"#!/bin/sh\nexec {sys.executable} \"$@\"\n", encoding="utf-8")
     runtime.chmod(runtime.stat().st_mode | stat.S_IXUSR)
@@ -616,14 +622,15 @@ def test_only_one_run_at_a_time(env) -> None:
 # ---- results gating --------------------------------------------------------------------------------
 
 def _evaluate(tmp_path: Path, *, dat: str | None, quality: float | None = 0.4, values: dict | None = None,
-              frd: str | None = None, fixed_count: int = 1):
+              frd: str | None = None, fixed_count: int = 1, inp: str | None = None):
     (tmp_path / "r.frd").write_text(_frd() if frd is None else frd, encoding="utf-8")
     dat_path = None
     if dat is not None:
         dat_path = tmp_path / "r.dat"
         dat_path.write_text(dat, encoding="utf-8")
     setup = values or _setup(**_full_values())["values"]
-    return results.evaluate(frd_path=tmp_path / "r.frd", dat_path=dat_path, setup_values=setup, mesh={"min_quality": quality},
+    (tmp_path / "r.inp").write_text(_inp() if inp is None else inp, encoding="utf-8")
+    return results.evaluate(frd_path=tmp_path / "r.frd", dat_path=dat_path, inp_path=tmp_path / "r.inp", setup_values=setup, mesh={"min_quality": quality},
                             density_tonne_mm3=7.85e-9, volume_mm3=20000.0, yield_mpa=None, fixed_count=fixed_count,
                             fixed_set_names=["FIXED", "FIXED001"][:fixed_count])
 
@@ -714,6 +721,62 @@ def test_disjoint_supports_are_reported_in_setup_order(tmp_path: Path) -> None:
     out = _evaluate(tmp_path, dat=second + _dat(60), fixed_count=2)
     assert out["verdict"] == "pass"
     assert [r["force_n"][2] for r in out["reactions"]["per_constraint"]] == [60, 40]
+
+
+def test_load_on_a_support_node_is_added_back_to_force_and_moment(tmp_path: Path) -> None:
+    # 100 N down, 10 N of it on support node 1: CalculiX prints RF = reaction + load, here 40 and 50 N.
+    dat = _dat(100).replace("0.000000E+00  5.000000E+01", "0.000000E+00  4.000000E+01", 1)
+    out = _evaluate(tmp_path, dat=dat, inp=_inp("3,3,-90\n*CLOAD\n1,3,-6\n1,3,-4\n"))
+    assert out["reactions"]["total_force_n"] == pytest.approx([0.0, 0.0, 100.0])
+    assert out["reactions"]["total_moment_n_mm"] == pytest.approx([500.0, 0.0, 0.0])
+    assert out["equilibrium"]["residual_relative"] == pytest.approx(0.0, abs=1e-9) and out["verdict"] == "pass"
+
+
+def test_a_node_in_two_constraints_is_counted_once(tmp_path: Path) -> None:
+    first = _dat(80)  # nodes 1 and 2, 40 N each
+    second = ("\n forces (fx,fy,fz) for set FIXED001 and time 1.0\n\n"
+              "         2   0.0 0.0 4.000000E+01\n         3   0.0 0.0 2.000000E+01\n")
+    out = _evaluate(tmp_path, dat=first + second, fixed_count=2, inp=_inp("4,3,-100\n"))
+    per = out["reactions"]["per_constraint"]
+    assert [p["force_n"][2] for p in per] == [80.0, 20.0]
+    assert [p["shared_nodes_counted_earlier"] for p in per] == [0, 1]
+    assert out["reactions"]["total_force_n"][2] == 100.0 and out["equilibrium"]["status"] == "ok"
+
+
+@pytest.mark.parametrize(("inp", "reason"), [
+    (_inp() + "*DFLUX\n1,BF,1\n", "DFLUX"),
+    (_inp() + "*DLOAD\n1,CENTRIF,1,0,0,0,0,0,1\n", "CENTRIF"),
+    (_inp() + "*DLOAD\nMissing,GRAV,9810,0,0,-1\n", "non è leggibile"),
+    (_inp("FIXED,3,-1\n"), "insieme"),
+    (_inp().replace("C3D4", "C3D8"), "C3D8"),
+])
+def test_a_load_that_cannot_be_corrected_leaves_equilibrium_not_evaluated(tmp_path: Path, inp: str, reason: str) -> None:
+    out = _evaluate(tmp_path, dat=_dat(), inp=inp)
+    assert out["equilibrium"]["status"] == "not_evaluated" and reason in out["equilibrium"]["reason"]
+    assert out["reactions"]["total_force_n"] is None and out["reactions"]["per_constraint"] == []
+    assert out["verdict"] == "incomplete"
+
+
+# One curved 10-node tetrahedron; the expected sums are what CalculiX 2.21 put on the free nodes (2,3,4,6,7,9,10)
+# when nodes 1, 5 and 8 were fixed (read back from its reactions).
+CURVED_TET = ((0, 0, 0), (10, 0, 0), (0, 10, 0), (0, 0, 10), (5.3, -1.2, -0.9), (6.4, 6.1, 0.2), (-1.0, 5.4, 0.6),
+              (-0.7, -0.8, 5.1), (6.0, 0.3, 5.9), (0.4, 6.2, 6.1))
+
+
+@pytest.mark.parametrize(("card", "expected"), [
+    ("EALL,GRAV,2,0,0,-1", [0.0, 0.0, -508.6282]),
+    ("1,P1,3", [3.4712, -10.3822, 166.4844]),
+    ("1,P2,3", [-18.8089, 78.0296, -19.5319]),
+    ("1,P3,3", [-186.0, -176.0, -186.0]),
+    ("1,P4,3", [131.7867, -22.24, -25.4178]),
+])
+def test_curved_element_loads_are_lumped_as_calculix_does(tmp_path: Path, card: str, expected: list[float]) -> None:
+    deck = tmp_path / "tet.inp"
+    deck.write_text("*Node, NSET=Nall\n" + "".join(f"{i}, {x}, {y}, {z}\n" for i, (x, y, z) in enumerate(CURVED_TET, 1))
+                    + "*Element, TYPE=C3D10, ELSET=Evolumes\n1, 1,2,3,4,5,6,7,\n8,9,10\n*ELSET, ELSET=Eall\nEvolumes\n"
+                    + f"*DENSITY\n1.0\n*DLOAD\n{card}\n", encoding="utf-8")
+    loads = deck_loads.external_loads(deck, {2, 3, 4, 6, 7, 9, 10})
+    assert [sum(v[i] for v in loads.values()) for i in range(3)] == pytest.approx(expected, abs=2e-4)
 
 
 def test_duplicate_displacement_cannot_overwrite_peak(tmp_path: Path) -> None:

@@ -13,6 +13,7 @@ from typing import Any
 
 from app.modules.bluecad.fem_adapter_base import _parse_frd_primary_record, _parse_native_frd, _von_mises
 from app.modules.bluecad.fem_reactions import _reaction_float
+from app.modules.bluecad.freecad_fem.deck_loads import UncorrectableLoad, external_loads
 
 EQUILIBRIUM_WARN_RELATIVE = 1.0e-3  # 0.1 %
 EQUILIBRIUM_FAIL_RELATIVE = 0.1  # more than a coarse mesh can lose: the solution itself is wrong
@@ -113,6 +114,7 @@ def evaluate(
     *,
     frd_path: Path,
     dat_path: Path | None,
+    inp_path: Path | None,
     setup_values: dict[str, Any],
     mesh: dict[str, Any],
     density_tonne_mm3: float | None,
@@ -146,9 +148,9 @@ def evaluate(
     if not (math.isfinite(max_u) and math.isfinite(max_vm)):
         raise ResultParseError("non-finite result values")
 
-    reactions = _reactions(dat_path, nodes, fixed_count, fixed_set_names)
+    reactions = _reactions(dat_path, inp_path, nodes, fixed_count, fixed_set_names)
     applied = applied_load(setup_values, density_tonne_mm3, volume_mm3)
-    equilibrium: dict[str, Any] = {"status": "not_evaluated", "reason": applied.get("reason") or "reazioni non disponibili",
+    equilibrium: dict[str, Any] = {"status": "not_evaluated", "reason": applied.get("reason") or reactions["reason"],
                                    "residual_relative": None, "applied_force_n": applied.get("force_n"),
                                    "reaction_force_n": reactions["total_force_n"]}
     if applied["evaluable"] and reactions["total_force_n"] is not None:
@@ -193,34 +195,52 @@ def evaluate(
     }
 
 
-def _reactions(dat_path: Path | None, nodes: dict[int, list[float]], fixed_count: int,
+def _reactions(dat_path: Path | None, inp_path: Path | None, nodes: dict[int, list[float]], fixed_count: int,
                names: list[str] | None) -> dict[str, Any]:
-    empty: dict[str, Any] = {"per_constraint": [], "total_force_n": None, "total_moment_n_mm": None}
+    """Reaction per fixed constraint: CalculiX's RF minus the external load the deck applies to the same node.
+
+    A node held by two constraints is counted once, in the first of them.
+    """
+    def unavailable(reason: str) -> dict[str, Any]:
+        return {"per_constraint": [], "total_force_n": None, "total_moment_n_mm": None, "reason": reason}
+
+    missing = "reazioni non disponibili"
     if dat_path is None or not dat_path.is_file():
-        return empty
+        return unavailable(missing)
     by_set = parse_reaction_sets(dat_path)
     # Only the worker knows the actual FreeCAD object names and their setup order.
     if (not isinstance(names, list) or not names or len(names) != fixed_count
             or not all(isinstance(name, str) and by_set.get(name) for name in names)
             or len(set(names)) != fixed_count):
-        return empty
-    everything = [record for name in names for record in by_set[name]]
-    ids = {record["node_id"] for record in everything}
-    if len(ids) != len(everything) or not ids.issubset(nodes):
-        return empty
+        return unavailable(missing)
+    owned: list[list[dict[str, Any]]] = []
+    seen: set[int] = set()
+    for name in names:
+        ids = [record["node_id"] for record in by_set[name]]
+        if len(set(ids)) != len(ids) or not set(ids).issubset(nodes):
+            return unavailable(missing)
+        owned.append([record for record in by_set[name] if record["node_id"] not in seen])
+        seen.update(ids)
+    if not all(owned):
+        return unavailable("due vincoli fissi sugli stessi nodi: le reazioni non si possono attribuire")
+    if inp_path is None:
+        return unavailable("file di input di CalculiX assente: carico sui nodi vincolati sconosciuto")
+    try:
+        loads = external_loads(inp_path, seen)
+    except UncorrectableLoad as exc:
+        return unavailable(str(exc))
 
     def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
-        force = [sum(r["force"][i] for r in records) for i in range(3)]
-        moment: list[float] | None = [0.0, 0.0, 0.0]
+        force, moment = [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
         for record in records:
-            point = nodes.get(record["node_id"])
-            if point is None or moment is None:
-                moment = None
-                break
-            moment = [m + c for m, c in zip(moment, _cross(point, record["force"]), strict=True)]
+            node = record["node_id"]
+            reaction = [rf - load for rf, load in zip(record["force"], loads[node], strict=True)]
+            force = [f + r for f, r in zip(force, reaction, strict=True)]
+            moment = [m + c for m, c in zip(moment, _cross(nodes[node], reaction), strict=True)]
         return {"force_n": force, "moment_n_mm": moment}
 
-    per = [{"set": name, "constraint_index": index, **summarise(by_set[name])}
-           for index, name in enumerate(names)]
-    total = summarise(everything)
-    return {"per_constraint": per, "total_force_n": total["force_n"], "total_moment_n_mm": total["moment_n_mm"]}
+    per = [{"set": name, "constraint_index": index, "shared_nodes_counted_earlier": len(by_set[name]) - len(records),
+            **summarise(records)}
+           for index, (name, records) in enumerate(zip(names, owned, strict=True))]
+    total = summarise([record for records in owned for record in records])
+    return {"per_constraint": per, "total_force_n": total["force_n"], "total_moment_n_mm": total["moment_n_mm"], "reason": None}

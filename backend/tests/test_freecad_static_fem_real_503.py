@@ -98,6 +98,66 @@ def _register(tmp_path: Path, kind: str) -> str:
     return digest
 
 
+def _make(tmp_path: Path, name: str, body: str) -> str:
+    """Register a part built by ``body`` (FreeCAD Python working on ``doc``)."""
+    script, out = tmp_path / f"{name}.py", tmp_path / f"{name}.FCStd"
+    script.write_text("import sys, FreeCAD, Part\ndoc = FreeCAD.newDocument('Case')\n" + textwrap.dedent(body)
+                      + "\ndoc.recompute()\ndoc.saveAs(sys.argv[1])\n", encoding="utf-8")
+    subprocess.run([str(_RUNTIME[0]), str(script), str(out)], check=True, timeout=300, cwd=tmp_path,  # noqa: S603
+                   env=execution._env(tmp_path, _RUNTIME[0]))
+    digest = hashlib.sha256(out.read_bytes()).hexdigest()
+    source = build_paths().bluecad_freecad_source_file("main", digest)
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(out.read_bytes())
+    return digest
+
+
+BOX = "f = doc.addObject('Part::Feature', 'Beam'); f.Shape = Part.makeBox(100, 20, 20)"
+
+
+def _face_at(inspected: dict, axis: int, value: float) -> dict:
+    face = next(f for f in inspected["faces"] if f["normal"] and abs(f["normal"][axis]) > 0.99
+                and abs(f["centroid_mm"][axis] - value) < 1e-6)
+    return {k: face[k] for k in ("face", "area_mm2", "centroid_mm", "normal")}
+
+
+def _analyse(digest: str, patch: dict, object_name: str | None = None) -> dict:
+    base = {"material_id": MATERIAL_ID, "fixed": [], "forces": [], "pressures": [], "self_weight_enabled": False,
+            "mesh_max_length_mm": 10.0, "mesh_element_order": 2}
+    fem_service.put_setup("main", digest, {**base, **patch}, "user")
+    record = fem_service.start_run("main", digest, object_name, None, "user")
+    assert record["status"] == "completed", (record["errors"], record["log"][-3000:])
+    return record
+
+
+@pytest.mark.parametrize("load", ["weight h=10", "weight h=5", "force", "pressure", "two supports", "curved support"])
+def test_reactions_balance_when_the_load_acts_on_support_nodes(tmp_path: Path, steel: None, load: str) -> None:
+    curved = load == "curved support"
+    digest = _make(tmp_path, "part", "f = doc.addObject('Part::Feature', 'Beam'); f.Shape = Part.makeCylinder(10, 40)" if curved else BOX)
+    inspected = fem_service.inspect_part("main", digest, None, None, "user")
+    if curved:  # clamped on the curved side and one end: curved second-order elements and faces carry support nodes
+        side = next(f for f in inspected["faces"] if f["surface"] == "Cylinder")
+        patch = {"fixed": [{"faces": [{k: side[k] for k in ("face", "area_mm2", "centroid_mm")}]}],
+                 "self_weight_enabled": True, "mesh_max_length_mm": 5.0,
+                 "pressures": [{"faces": [_face_at(inspected, 2, 40.0)], "magnitude_mpa": 1.0}]}
+    else:
+        clamp, top = _face_at(inspected, 0, 0.0), _face_at(inspected, 2, 20.0)
+        patch = {"fixed": [{"faces": [clamp]}]}
+        if load.startswith("weight"):
+            patch |= {"self_weight_enabled": True, "mesh_max_length_mm": float(load.split("=")[1])}
+        elif load == "force":
+            patch["forces"] = [{"faces": [top], "magnitude_n": 1000.0, "direction": [0, 0, -1]}]
+        elif load == "pressure":
+            patch["pressures"] = [{"faces": [top], "magnitude_mpa": 1.0}]
+        else:  # two fixed faces that share an edge
+            patch = {"fixed": [{"faces": [clamp]}, {"faces": [_face_at(inspected, 2, 0.0)]}],
+                     "pressures": [{"faces": [top], "magnitude_mpa": 1.0}], "self_weight_enabled": True}
+    res = _analyse(digest, patch)["results"]
+    assert res["equilibrium"]["status"] == "ok" and res["equilibrium"]["residual_relative"] < 1e-3, res["equilibrium"]
+    if load == "two supports":
+        assert res["reactions"]["per_constraint"][1]["shared_nodes_counted_earlier"] > 0
+
+
 def _end_faces(inspected: dict) -> tuple[dict, dict]:
     planar = [f for f in inspected["faces"] if f["normal"] and abs(f["normal"][0]) > 0.99]
     low, high = min(planar, key=lambda f: f["centroid_mm"][0]), max(planar, key=lambda f: f["centroid_mm"][0])

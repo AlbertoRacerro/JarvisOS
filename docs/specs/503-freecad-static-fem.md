@@ -112,7 +112,12 @@ In scope:
    - equation-solver threads, fixed at 1: with 8 SPOOLES threads the distribution's CalculiX 2.21 returned wrong displacements with exit code 0 in 2 of 12 identical runs (one of them 25 % off, one 0.1 %), with one thread in none of 24. `solver_cpus` drives matrix assembly and stresses only.
 6. **Results** (`results.py`): parse the solver's `.frd`/`.dat` with the existing parsers; return maximum displacement and its
    location, maximum von Mises and its location, reaction force and moment per fixed constraint, applied-versus-reaction
-   equilibrium residual (relative; run flagged `warning` above 0.1 % and refused above 10 %, `FREECAD_FEM_RESULT_UNBALANCED`), mesh counts and minimum element quality, element
+   equilibrium residual (relative; run flagged `warning` above 0.1 % and refused above 10 %, `FREECAD_FEM_RESULT_UNBALANCED`).
+   CalculiX's `RF` is the internal nodal force, so the reaction (force and moment) is `RF` minus the external load on the
+   same node, rebuilt from the mesh and load cards of the written deck (`*CLOAD`, self-weight and pressure lumped with the
+   solver's own quadrature), never from the applied total. A node held by two fixed constraints is counted once, in the
+   first. A deck holding anything the rebuild does not know gives no reactions and equilibrium `not_evaluated` with the
+   reason, mesh counts and minimum element quality, element
    type, solver version and the full log. Nothing is a "pass" when the equilibrium check or mesh-quality check is `not_evaluated`.
 7. **Run record.** The run directory keeps the analysed `.FCStd` copy with its FreeCAD Analysis container (material,
    constraints, mesh, solver object and result), so the engineer can open the same analysis in FreeCAD and inspect or
