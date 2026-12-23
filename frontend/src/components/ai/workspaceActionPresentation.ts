@@ -70,7 +70,7 @@ export function isToolCallShaped(text: string | null | undefined): boolean {
     const value = candidate.trim();
     if (/<\|(?:tool_call|python_tag|function_call)\|>|<\|im_start\|>\s*(?:tool_call|function_call)\b|<start_function_call>|<\s*function(?:=|\s)|assistant\s+to=/i.test(value)) return true;
     // A call, not a source cited in prose such as "jarvis_process_read (last run)".
-    if (/(?:mcp__jarvis__)?jarvis_(?:process|bluecad|versions|records)_(?:act|read)(?:\s*\{|\(\s*(?:[{"']|\w+\s*=|\)))/i.test(value)) return true;
+    if (/(?:mcp__jarvis__)?jarvis_(?:process|bluecad|versions|records)_(?:act|read)(?:\s*\{|\s*\(\s*(?:[[{"']|\w+=|\w+\s*[=:]\s*[[{"'])|\(\s*\w+\s*\)|(?<=_act)\(\s*\))/i.test(value)) return true;
     if (/\{\s*[\s\S]{0,1000}"name"\s*:\s*"[^"]+"[\s\S]{0,1000}"arguments"\s*:/i.test(value)) return true;
     if (/\{\s*[\s\S]{0,1000}"arguments"\s*:[\s\S]{0,1000}"name"\s*:\s*"[^"]+"/i.test(value)) return true;
     try {

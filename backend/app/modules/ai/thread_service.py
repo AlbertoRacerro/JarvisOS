@@ -1481,7 +1481,7 @@ def _guard_tool_shaped_output(text: str) -> tuple[str, str | None]:
             r"<\s*function(?:=|\s)|<\|im_start\|>\s*(?:tool_call|function_call)\b|"
             r"<start_function_call>|assistant\s+to=|(?:mcp__jarvis__)?jarvis_(?:process|bluecad|freecad_params|studio|versions|bench)_(?:act|read|run)"
             # A call, not a source cited in prose such as "jarvis_process_read (last run)".
-            r"(?:\s*\{|\(\s*(?:[{\"']|\w+\s*=|\)))",
+            r"(?:\s*\{|\s*\(\s*(?:[\[{\"']|\w+=|\w+\s*[=:]\s*[\[{\"'])|\(\s*\w+\s*\)|(?<=_act)\(\s*\))",
             candidate,
             re.IGNORECASE,
         ):
