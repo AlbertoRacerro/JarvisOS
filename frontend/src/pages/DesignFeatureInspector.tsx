@@ -6,7 +6,7 @@ import { getComponentFeatureHistory, putComponentFeatureHistory,
 
 /** Spec 235 slice 1: form editor for a component's `feature_sequence_v1`; the server compiles, builds and attaches. */
 type Param = string | { $param: string };
-type DraftFeature = Omit<FeatureStep, "params"> & { params: Record<string, Param>; placement?: [string, string, string, string] };
+type DraftFeature = Omit<FeatureStep, "params"> & { params: Record<string, Param>; placement?: [string, string, string, string]; pose?: string[] };
 export type PlacementMarker = { origin: [number, number, number]; heading: number; mode: "translate" | "rotate"; onChange(origin: [number, number, number], heading: number): void };
 export const headingToDirection = (heading: number): [number, number, number] => [Math.cos(heading * Math.PI / 180), Math.sin(heading * Math.PI / 180), 0];
 export const directionToHeading = (direction: readonly number[]) => Math.atan2(direction[1], direction[0]) * 180 / Math.PI;
@@ -28,6 +28,18 @@ const RANGES: Record<string, [number, number]> = {
   outer_d_mm: [2, 1000], wall_t_mm: [0.5, 100], length_mm: [1, 5000], branch_outer_d_mm: [2, 1000],
   segment_length_mm: [1, 5000], bend_radius_mm: [1, 5000], angle_deg: [0, 180]
 };
+// Spec 508: filled bodies. Ranges mirror `_validate_draft_body`, the server's only validator for them.
+const SHAPES: Record<string, Record<string, number>> = {
+  box: { size_x: 100, size_y: 100, size_z: 100 }, cylinder: { diameter: 50, length: 200 }, sphere: { diameter: 50 }
+};
+const BODY_LABELS: Record<string, string> = { size_x: "Size X", size_y: "Size Y", size_z: "Size Z", diameter: "Diameter", length: "Length" };
+const BODY_MIN = 0.1;
+const BODY_MAX = 100000;
+const TEXT_PARAMS = new Set(["label", "shape"]);
+const CREATORS = { user: "You", assistant: "Assistant" };
+const POSE_LABELS = ["Position X (mm)", "Position Y (mm)", "Position Z (mm)", "Direction X", "Direction Y", "Direction Z"];
+const poseOf = (feature: DraftFeature): string[] => feature.pose ?? [...(feature.frame?.origin ?? [0, 0, 0]), ...(feature.frame?.direction ?? [1, 0, 0])].map(String);
+const bodyDefaults = (shape: string) => Object.fromEntries(Object.entries(SHAPES[shape]).map(([key, value]) => [key, String(value)]));
 // A straight-through feature joins the previous outlet at its own port_a; manifolds are never auto-connected.
 const CONNECTABLE = new Set<FeatureKind>(["tube_run", "bend", "serpentine"]);
 const unitOf = (key: string) => (key === "angle_deg" ? "deg" : COUNTS[key] ? "" : "mm");
@@ -36,11 +48,41 @@ const toDraft = (sequence: FeatureSequence | null): DraftFeature[] => (sequence?
   ...feature, params: Object.fromEntries(Object.entries(feature.params).map(([key, value]) => [key, typeof value === "number" ? String(value) : value]))
 }));
 
+function filledBodyProblem(feature: DraftFeature): string | null {
+  const id = feature.feature_id;
+  const { label, shape } = feature.params;
+  // Python's `isprintable`: no control or separator characters other than the plain space.
+  if (typeof label !== "string" || !label.trim() || [...label].length > 60 || /(?! )[\p{C}\p{Z}]/u.test(label)) return `${id}: Label must be 1 to 60 printable characters.`;
+  if (typeof shape !== "string" || !SHAPES[shape]) return `${id}: Shape must be box, cylinder or sphere.`;
+  for (const key of Object.keys(SHAPES[shape])) {
+    const raw = feature.params[key];
+    if (typeof raw === "object") continue;
+    const value = raw === undefined || raw.trim() === "" ? NaN : Number(raw);
+    if (!Number.isFinite(value)) return `${id}: ${BODY_LABELS[key]} must be a finite number.`;
+    if (value < BODY_MIN || value > BODY_MAX) return `${id}: ${BODY_LABELS[key]} must be between ${BODY_MIN} and ${BODY_MAX} mm.`;
+  }
+  const pose = poseOf(feature);
+  if (pose.some((value) => value.trim() === "" || !Number.isFinite(Number(value)))) return `${id}: position and direction must be finite numbers.`;
+  if (pose.slice(3).every((value) => Number(value) === 0)) return `${id}: direction must not be zero.`;
+  return null;
+}
+
+/** The chat draft mark leaves with the last body it came with (never one the user added). */
+export function draftNoteAfterRemoval(note: string | null, removed: DraftFeature, rest: DraftFeature[]): string | null {
+  const came = (feature: DraftFeature) => feature.kind === "filled_body" && feature.created_by !== "user";
+  return (came(removed) && !rest.some(came)) || !rest.some((feature) => feature.kind === "filled_body") ? null : note;
+}
+
 /** Why the draft cannot be sent, or null; `$param` references are resolved by the server, so they are skipped. */
 export function featureDraftProblem(features: DraftFeature[]): string | null {
   if (!features.length) return "Add a feature first.";
   if (!features.some((feature) => feature.enabled)) return "At least one feature must be enabled.";
   for (const feature of features) {
+    if (feature.kind === "filled_body") {
+      const issue = filledBodyProblem(feature);
+      if (issue) return issue;
+      continue;
+    }
     if (feature.placement?.some((value) => value.trim() === "" || !Number.isFinite(Number(value)))) return `${feature.feature_id}: placement must be a finite number.`;
     const values: Record<string, number> = {};
     for (const [key, raw] of Object.entries(feature.params)) {
@@ -69,9 +111,9 @@ export function featureDraftProblem(features: DraftFeature[]): string | null {
   return null;
 }
 
-const toSequence = (base: FeatureSequence | null, features: DraftFeature[]): FeatureSequence => ({
-  schema_version: "feature_sequence_v1", parameters: base?.parameters ?? [],
-  features: features.map(({ placement, ...feature }) => ({ ...feature, ...(placement ? { frame: { origin: placement.slice(0, 3).map(Number) as [number, number, number], direction: Number(placement[3]) === directionToHeading(feature.frame?.direction ?? [1, 0, 0]) ? (feature.frame?.direction ?? [1, 0, 0]) : headingToDirection(Number(placement[3])) } } : {}), params: Object.fromEntries(Object.entries(feature.params).map(([key, value]) => [key, typeof value === "string" ? Number(value) : value])) }))
+export const toSequence = (base: FeatureSequence | null, features: DraftFeature[], draftNote: string | null): FeatureSequence => ({
+  schema_version: "feature_sequence_v1", parameters: base?.parameters ?? [], ...(draftNote ? { draft_note: draftNote } : {}),
+  features: features.map(({ placement, pose, ...feature }) => ({ ...feature, ...(placement ? { frame: { origin: placement.slice(0, 3).map(Number) as [number, number, number], direction: Number(placement[3]) === directionToHeading(feature.frame?.direction ?? [1, 0, 0]) ? (feature.frame?.direction ?? [1, 0, 0]) : headingToDirection(Number(placement[3])) } } : {}), ...(pose ? { frame: { origin: pose.slice(0, 3).map(Number) as [number, number, number], direction: pose.slice(3).map(Number) as [number, number, number] } } : {}), params: Object.fromEntries(Object.entries(feature.params).map(([key, value]) => [key, typeof value === "string" && !TEXT_PARAMS.has(key) ? Number(value) : value])) }))
 });
 
 type Props = Readonly<{
@@ -83,11 +125,53 @@ type Props = Readonly<{
   onMarkerChange(marker: PlacementMarker | null): void;
 }>;
 
+function FilledBodyFields({ feature, sequence, locked, onChange }: Readonly<{
+  feature: DraftFeature; sequence: FeatureSequence | null; locked: boolean;
+  onChange(change: (feature: DraftFeature) => DraftFeature): void;
+}>) {
+  const id = feature.feature_id;
+  const shape = String(feature.params.shape);
+  const setParam = (key: string, value: string) => onChange((item) => ({ ...item, params: { ...item.params, [key]: value } }));
+  // Dimensions both shapes share (a diameter) survive the change.
+  const setShape = (next: string) => onChange((item) => ({ ...item, params: {
+    label: item.params.label, shape: next,
+    ...Object.fromEntries(Object.entries(bodyDefaults(next)).map(([key, value]) => [key, item.params[key] ?? value]))
+  } }));
+  return <>
+    <dl className="design-project__fields">
+      <div><dt><label htmlFor={`feature-${id}-label`}>Label</label></dt>
+        <dd><input id={`feature-${id}-label`} type="text" value={String(feature.params.label)} disabled={locked} onChange={(event) => setParam("label", event.target.value)} /></dd></div>
+      <div><dt><label htmlFor={`feature-${id}-shape`}>Shape</label></dt>
+        <dd><select id={`feature-${id}-shape`} value={shape} disabled={locked} onChange={(event) => setShape(event.target.value)}>
+          {Object.keys(SHAPES).map((item) => <option key={item} value={item}>{item}</option>)}
+        </select></dd></div>
+      {Object.keys(SHAPES[shape] ?? {}).map((key) => {
+        const value = feature.params[key];
+        return <div key={key}>
+          <dt><label htmlFor={`feature-${id}-${key}`}>{BODY_LABELS[key]} (mm)</label></dt>
+          <dd>{typeof value === "string"
+            ? <NumericInput id={`feature-${id}-${key}`} value={value} disabled={locked} min={BODY_MIN} max={BODY_MAX} onValueChange={(text) => setParam(key, text)} />
+            : <span id={`feature-${id}-${key}`} title="Parameter reference, preserved unchanged">
+              {`= ${value.$param} (${sequence?.parameters.find((item) => item.name === value.$param)?.value ?? "?"})`}</span>}</dd>
+        </div>;
+      })}
+      {POSE_LABELS.map((label, i) => <div key={label}>
+        <dt><label htmlFor={`pose-${id}-${i}`}>{label}</label></dt>
+        <dd><NumericInput id={`pose-${id}-${i}`} value={poseOf(feature)[i]} disabled={locked} onValueChange={(value) => onChange((item) => {
+          const pose = [...poseOf(item)]; pose[i] = value; return { ...item, pose };
+        })} /></dd>
+      </div>)}
+    </dl>
+    <p className="design-feature-inspector__note">Position is the body centre. Direction is the cylinder axis and the box local x; box local z is global z projected perpendicular to it (global y when the direction is vertical).</p>
+  </>;
+}
+
 export default function DesignFeatureInspector({ projectId, versionId, component, draftRevision, disabled, onApplied, onMarkerChange }: Props) {
   const [markerId, setMarkerId] = useState<string | null>(null);
   const [mode, setMode] = useState<"translate" | "rotate">("translate");
   const [read, setRead] = useState<ComponentFeatureHistory | null>(null);
   const [features, setFeatures] = useState<DraftFeature[]>([]);
+  const [draftNote, setDraftNote] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [undoStack, setUndoStack] = useState<FeatureSequence[]>([]);
   const [busy, setBusy] = useState(false);
@@ -98,11 +182,12 @@ export default function DesignFeatureInspector({ projectId, versionId, component
   dirtyRef.current = dirty;
   const scope = `${projectId}:${versionId}:${component.id}`;
   const scopeRef = useRef(scope);
+  const show = (sequence: FeatureSequence | null) => { setFeatures(toDraft(sequence)); setDraftNote(sequence?.draft_note ?? null); };
 
   // The session undo stack belongs to one component of one version.
   useEffect(() => {
     scopeRef.current = scope;
-    setUndoStack([]); setRead(null); setFeatures([]); setDirty(false); setProblem(null); setRefused(null);
+    setUndoStack([]); setRead(null); show(null); setDirty(false); setProblem(null); setRefused(null);
   }, [scope]);
 
   useEffect(() => {
@@ -111,7 +196,7 @@ export default function DesignFeatureInspector({ projectId, versionId, component
     void getComponentFeatureHistory(projectId, versionId, component.id).then((item) => {
       if (!live) return;
       setRead(item);
-      if (!dirtyRef.current) setFeatures(toDraft(item.sequence));
+      if (!dirtyRef.current) show(item.sequence);
     }).catch((cause: unknown) => { if (live) setLoadError(cause instanceof Error ? cause.message : "Feature history is unavailable."); });
     return () => { live = false; };
   }, [scope, component.revision, component.geometry_candidate_id]);
@@ -130,10 +215,22 @@ export default function DesignFeatureInspector({ projectId, versionId, component
       connect_to: connect ? { from_port: "port_a", to_feature_id: previous.feature_id, to_port: "port_b" } : null
     }]);
   };
+  const addBody = () => {
+    let n = 1;
+    while (features.some((feature) => feature.feature_id === `body_${n}` || feature.params.label === `Body ${n}`)) n += 1;
+    edit([...features, {
+      feature_id: `body_${n}`, enabled: true, kind: "filled_body", created_by: "user",
+      params: { label: `Body ${n}`, shape: "cylinder", ...bodyDefaults("cylinder") },
+      frame: { origin: [0, 0, 0], direction: [1, 0, 0] }
+    }]);
+  };
   const remove = (id: string) => {
     const dependent = features.find((feature) => feature.connect_to?.to_feature_id === id);
     if (dependent) { setProblem(`${dependent.feature_id} connects to ${id}; remove ${dependent.feature_id} first.`); return; }
-    edit(features.filter((feature) => feature.feature_id !== id));
+    const removed = features.find((feature) => feature.feature_id === id)!;
+    const rest = features.filter((feature) => feature !== removed);
+    setDraftNote(draftNoteAfterRemoval(draftNote, removed, rest));
+    edit(rest);
   };
   // Functional update: the viewport handle keeps this callback across renders and must not revert other edits.
   const patch = (id: string, change: (feature: DraftFeature) => DraftFeature) => {
@@ -147,7 +244,7 @@ export default function DesignFeatureInspector({ projectId, versionId, component
     try {
       const next = await putComponentFeatureHistory(projectId, versionId, component, sequence, draftRevision);
       if (scopeRef.current !== scope) return;
-      setRead(next); setFeatures(toDraft(next.sequence)); setDirty(false);
+      setRead(next); show(next.sequence); setDirty(false);
       setUndoStack((stack) => (undoing ? stack.slice(0, -1) : previous ? [...stack, previous] : stack));
       await onApplied();
     } catch (cause) {
@@ -157,11 +254,11 @@ export default function DesignFeatureInspector({ projectId, versionId, component
   const rebuild = () => {
     const issue = featureDraftProblem(features);
     if (issue) { setProblem(issue); return; }
-    void send(toSequence(read?.sequence ?? null, features), false);
+    void send(toSequence(read?.sequence ?? null, features, draftNote), false);
   };
   const undo = () => { const last = undoStack[undoStack.length - 1]; if (last) void send(last, true); };
 
-  const markerFeature = features.find((item) => item.feature_id === markerId && !item.connect_to);
+  const markerFeature = features.find((item) => item.feature_id === markerId && !item.connect_to && item.kind !== "filled_body");
   const markerValues = markerFeature ? placementOf(markerFeature) : null;
   const markerKey = markerValues?.join(",");
   useEffect(() => {
@@ -181,14 +278,19 @@ export default function DesignFeatureInspector({ projectId, versionId, component
             : read.attached_candidate_id ? "The attached geometry has no editable feature list; rebuilding replaces it."
               : "No geometry yet. Add a feature, then rebuild."}
     </p>
+    {!read?.persisted && read?.sequence?.features[0]?.kind === "filled_body" ? <p className="design-feature-inspector__note">Listed from the attached geometry with literal values: disabled bodies and parameter links of an earlier sequence do not come back.</p> : null}
+    {draftNote ? <p><span className="design-project__reduced-status design-project__reduced-status--obsolete">Draft</span> {draftNote}</p> : null}
     {features.length ? <ol className="design-feature-inspector__list">
       {features.map((feature, index) => <li key={feature.feature_id}>
         <div className="design-project__node-head">
-          <strong>{KINDS.find((item) => item.kind === feature.kind)?.label}</strong><code>{feature.feature_id}</code>
+          <strong>{KINDS.find((item) => item.kind === feature.kind)?.label ?? "Filled body"}</strong><code>{feature.feature_id}</code>
+          {feature.created_by ? <span className="design-project__reduced-status">{CREATORS[feature.created_by]}</span> : null}
           <label><input type="checkbox" checked={feature.enabled} disabled={locked}
             onChange={(event) => patch(feature.feature_id, (item) => ({ ...item, enabled: event.target.checked }))} /> Enabled</label>
           <button type="button" disabled={locked} aria-label={`Remove ${feature.feature_id}`} onClick={() => remove(feature.feature_id)}>Remove</button>
         </div>
+        {feature.kind === "filled_body" ? <FilledBodyFields feature={feature} sequence={read?.sequence ?? null} locked={Boolean(locked)}
+          onChange={(change) => patch(feature.feature_id, change)} /> : <>
         <dl className="design-project__fields">
           {Object.entries(feature.params).map(([key, value]) => <div key={key}>
             <dt><label htmlFor={`feature-${feature.feature_id}-${key}`}>{LABELS[key] ?? key}{unitOf(key) ? ` (${unitOf(key)})` : ""}</label></dt>
@@ -213,10 +315,12 @@ export default function DesignFeatureInspector({ projectId, versionId, component
           <label><input type="checkbox" checked={markerId === feature.feature_id} disabled={locked} onChange={(event) => setMarkerId(event.target.checked ? feature.feature_id : null)} /> Place in viewport</label>
           {markerId === feature.feature_id ? <label>Handle mode <select value={mode} onChange={(event) => setMode(event.target.value as "translate" | "rotate")}><option value="translate">Move</option><option value="rotate">Rotate</option></select></label> : null}
         </> : null}
+        </>}
       </li>)}
     </ol> : null}
     <div className="design-feature-inspector__actions" role="group" aria-label="Add feature">
       {KINDS.map((item) => <button key={item.kind} type="button" disabled={locked} onClick={() => add(item.kind)}>Add {item.label.toLowerCase()}</button>)}
+      <button type="button" disabled={locked} onClick={addBody}>Add filled body</button>
     </div>
     {problem ? <p role="alert" className="design-project__error">{problem}</p> : null}
     {refused ? <p role="alert" className="design-project__error">Not applied: {refused} The previous geometry is still attached.</p> : null}

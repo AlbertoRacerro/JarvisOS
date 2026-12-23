@@ -94,15 +94,20 @@ export const attachDesignGeometry = (projectId: string, versionId: string, compo
     expected_draft_revision: draftRevision
   });
 /** A `feature_sequence_v1` feature; numeric params are literals or `{ $param }` references into `parameters`. */
-export type FeatureKind = "tube_run" | "bend" | "manifold" | "serpentine";
-export type FeatureParamValue = number | { $param: string };
+export type FeatureKind = "tube_run" | "bend" | "manifold" | "serpentine" | "filled_body";
+/** A string is only a filled body's `label` or `shape`. */
+export type FeatureParamValue = number | string | { $param: string };
 export type FeatureStep = {
   feature_id: string; enabled: boolean; kind: FeatureKind; params: Record<string, FeatureParamValue>;
   frame?: { origin: [number, number, number]; direction: [number, number, number] } | null;
   connect_to?: { from_port: string; to_feature_id: string; to_port: string } | null;
+  /** Filled bodies only; unset shows no badge. */
+  created_by?: "user" | "assistant" | null;
 };
 export type FeatureSequence = {
   schema_version: "feature_sequence_v1"; parameters: { name: string; value: number; unit: "mm" | "deg" }[]; features: FeatureStep[];
+  /** A chat draft's mark, kept across rebuilds. */
+  draft_note?: string | null;
 };
 export type ComponentFeatureHistory = {
   component_id: string; persisted: boolean; revision: number | null; sequence: FeatureSequence | null;
