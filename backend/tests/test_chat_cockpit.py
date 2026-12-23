@@ -269,7 +269,6 @@ def test_dictation_runs_in_its_own_process_and_can_restart(monkeypatch: pytest.M
         owner.stop()
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="parent-death signals are a Linux feature")
 def test_the_worker_outlives_the_thread_that_asked_for_it() -> None:
     """A process tied to its starting thread dies with it; the spawner thread stays."""
     code = "import ctypes, signal, time; ctypes.CDLL(None).prctl(1, signal.SIGKILL); print(1, flush=True); time.sleep(30)"
