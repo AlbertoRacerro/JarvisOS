@@ -222,6 +222,19 @@ def test_a_part_that_already_holds_a_fem_mesh_is_inspected_and_run(tmp_path: Pat
             record["results"]["max_displacement"]["value_mm"], rel=0.05)
 
 
+def test_gmsh_works_in_the_run_directory_with_the_chosen_threads_and_is_logged(tmp_path: Path, steel: None) -> None:
+    digest = _make(tmp_path, "part", BOX)
+    inspected = fem_service.inspect_part("main", digest, None, None, "user")
+    record = _analyse(digest, {"fixed": [{"faces": [_face_at(inspected, 0, 0.0)]}], "self_weight_enabled": True})
+    run_dir = build_paths().bluecad_freecad_fem_dir("main") / "runs" / record["run_id"]
+    geo = (run_dir / "mesh" / "shape2mesh.geo").read_text(encoding="utf-8")
+    for line in ("General.NumThreads = 1;", "Mesh.Optimize = 1;", "Mesh.OptimizeNetgen = 0;", "Mesh.HighOrderOptimize = 1;"):
+        assert line in geo
+    assert list((run_dir / "mesh").glob("*.brep")) and list((run_dir / "mesh").glob("*.unv"))
+    assert not (run_dir / "tmp").exists()
+    assert "Info    : Meshing 3D" in record["log"]
+
+
 def _end_faces(inspected: dict) -> tuple[dict, dict]:
     planar = [f for f in inspected["faces"] if f["normal"] and abs(f["normal"][0]) > 0.99]
     low, high = min(planar, key=lambda f: f["centroid_mm"][0]), max(planar, key=lambda f: f["centroid_mm"][0])

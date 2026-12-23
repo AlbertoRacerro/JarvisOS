@@ -31,6 +31,7 @@ ALIAS = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 PART_NAME = "part.FCStd"
 ANALYSIS_NAME = "analysis.FCStd"
 WORKDIR = "solver"
+MESHDIR = "mesh"  # geometry, Gmsh script and mesh of the run, kept with it
 FEM_SOLID = "JarvisFemSolid"  # copy of a contained solid, placed globally, that the analysis refers to
 
 
@@ -248,6 +249,8 @@ def _set_prefs(freecad, tools, cpus):
     gmsh = freecad.ParamGet("User parameter:BaseApp/Preferences/Mod/Fem/Gmsh")
     gmsh.SetBool("UseStandardGmshLocation", False)
     gmsh.SetString("gmshBinaryPath", tools["gmsh"]["path"])
+    gmsh.SetInt("NumOfThreads", int(cpus))  # FreeCAD's default is every host CPU
+    gmsh.SetString("LogVerbosity", "4")
 
 
 def _refs(obj, faces):
@@ -305,6 +308,24 @@ def _set_mesh(mesh, part, settings):
     mesh.Algorithm2D = settings.get("mesh_algorithm_2d", "Automatic")
     mesh.Algorithm3D = settings.get("mesh_algorithm_3d", "Automatic")
     mesh.ElementDimension = "3D"
+
+
+def _make_mesh(tool):
+    """FreeCAD's ``create_mesh`` works in the system temp directory, discards Gmsh's output and ignores its errors."""
+    tool.update_mesh_data()
+    tool.get_tmp_file_paths(os.path.abspath(MESHDIR), True)
+    tool.get_gmsh_command()
+    tool.write_gmsh_input_files()
+    process = tool.compute()
+    finished = process.waitForFinished(-1)
+    output = "".join(bytes(channel.data()).decode("utf-8", "replace")
+                     for channel in (process.readAllStandardOutput(), process.readAllStandardError()))
+    print(output, flush=True)
+    errors = [line.strip() for line in output.splitlines() if line.startswith("Error")]
+    crashed = not finished or process.exitStatus() != type(process).ExitStatus.NormalExit
+    if crashed or process.exitCode() != 0 or errors:
+        reason = errors[0] if errors else "it did not finish" if crashed else f"exit code {process.exitCode()}"
+        raise WorkerError("FREECAD_FEM_MESH_FAILED", f"Gmsh failed: {reason}")
 
 
 def _solve_and_load(fea):
@@ -406,8 +427,9 @@ def _run(job):
     doc.recompute()
     os.makedirs(WORKDIR, exist_ok=True)
 
-    gmsh = GmshTools(mesh)
-    gmsh.create_mesh()
+    mesh.WorkingDirectory = os.path.abspath(MESHDIR)
+    os.makedirs(MESHDIR, exist_ok=True)
+    _make_mesh(GmshTools(mesh))
     fem_mesh = mesh.FemMesh
     if not fem_mesh.VolumeCount:
         raise WorkerError("FREECAD_FEM_MESH_FAILED", "Gmsh produced no volume elements")

@@ -874,6 +874,75 @@ def test_worker_mesh_optimises_curved_second_order_elements() -> None:
     assert (mesh.ElementOrder, mesh.HighOrderOptimize) == ("1st", "None")
 
 
+def test_worker_gmsh_uses_the_chosen_threads_and_logs_at_info_level() -> None:
+    written = {}
+    group = SimpleNamespace(SetBool=lambda *a: None, SetString=written.__setitem__, SetInt=written.__setitem__)
+    _load_real_worker()._set_prefs(SimpleNamespace(ParamGet=lambda path: group), {"ccx": {"path": "ccx"}, "gmsh": {"path": "gmsh"}}, 3)
+    assert written["NumOfThreads"] == 3 and written["LogVerbosity"] == "4"
+
+
+class _FakeGmsh:
+    ExitStatus = SimpleNamespace(NormalExit=0)
+
+    def __init__(self, output: bytes, code: int, status: int = 0) -> None:
+        self.output, self.code, self.status, self.working_dir = output, code, status, None
+
+    def update_mesh_data(self) -> None: ...
+    def get_gmsh_command(self) -> None: ...
+    def write_gmsh_input_files(self) -> None: ...
+
+    def get_tmp_file_paths(self, directory: str, create: bool) -> None:
+        self.working_dir = directory
+
+    def compute(self):
+        return self
+
+    def waitForFinished(self, timeout: int) -> bool:  # noqa: N802 - QProcess
+        return True
+
+    def readAllStandardOutput(self):  # noqa: N802
+        return SimpleNamespace(data=lambda: self.output)
+
+    def readAllStandardError(self):  # noqa: N802
+        return SimpleNamespace(data=lambda: b"")
+
+    def exitStatus(self) -> int:  # noqa: N802
+        return self.status
+
+    def exitCode(self) -> int:  # noqa: N802
+        return self.code
+
+
+@pytest.mark.parametrize(("output", "code", "status", "message"), [
+    (b"Info    : Meshing 3D...\nError   : PLC Error\n", 1, 0, "PLC Error"),
+    (b"Error   : bad face\n", 0, 0, "bad face"),
+    (b"Info    : Meshing 3D...\n", 1, 0, "exit code 1"),
+    (b"", 0, 1, "did not finish"),
+])
+def test_worker_gmsh_errors_fail_the_run_and_its_output_is_logged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                  capsys: pytest.CaptureFixture[str], output: bytes,
+                                                                  code: int, status: int, message: str) -> None:
+    monkeypatch.chdir(tmp_path)
+    worker, gmsh = _load_real_worker(), _FakeGmsh(output, code, status)
+    with pytest.raises(worker.WorkerError, match=message) as failed:
+        worker._make_mesh(gmsh)
+    assert failed.value.code == "FREECAD_FEM_MESH_FAILED"
+    assert gmsh.working_dir == str(tmp_path / "mesh") and output.decode() in capsys.readouterr().out
+
+
+def test_worker_scratch_files_stay_in_the_run_directory_and_are_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = tmp_path / "fake_worker.py"
+    script.write_text("import json, os, tempfile\n"
+                      "path = tempfile.mkstemp(prefix='fcfem_')[1]\n"
+                      "json.dump({'ok': True, 'scratch': path}, open('result.json', 'w'))\n", encoding="utf-8")
+    monkeypatch.setattr(execution, "WORKER_SCRIPT", script)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    limits = execution.RunLimits(wall_seconds=30, memory_bytes=2**30, disk_bytes=2**30, output_bytes=2**20, disk_path=run_dir)
+    result = execution.run_worker("run", run_dir, {}, limits, Path(sys.executable))
+    assert Path(result["scratch"]).parent == run_dir / "tmp" and not (run_dir / "tmp").exists()
+
+
 def test_worker_caps_ccx_threads_at_the_chosen_cpus(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NUMBER_OF_CPUS", raising=False)
     monkeypatch.delenv("CCX_NPROC_EQUATION_SOLVER", raising=False)

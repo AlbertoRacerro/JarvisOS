@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ ANALYSIS_NAME = "analysis.FCStd"
 JOB_FILE = "job.json"
 RESULT_FILE = "result.json"
 LOG_FILE = "worker.log"
+TMP_DIR = "tmp"
 MAX_RESULT_BYTES = 16 * MIB
 MAX_MEMORY_BYTES = 16 * 1024 * MIB
 MAX_DISK_BYTES = 8 * 1024 * MIB
@@ -126,11 +128,14 @@ def _env(run_dir: Path, runtime: Path) -> dict[str, str]:
     profile = run_dir / "profile"
     for name in ("home", "config", "data", "cache"):
         (profile / name).mkdir(parents=True, exist_ok=True)
+    # FreeCAD and its tools put scratch files in TMPDIR: inside the run they count against its disk limit.
+    (run_dir / TMP_DIR).mkdir(exist_ok=True)
     # The official Linux bundle's Python does not find FreeCAD by itself: its modules sit in ../lib.
     lib = runtime.resolve().parent.parent / "lib"
     return {
         **({"PYTHONPATH": str(lib)} if (lib / "FreeCAD.so").is_file() else {}),
         "PATH": os.environ.get("PATH", ""),
+        "TMPDIR": str(run_dir / TMP_DIR),
         "HOME": str(profile / "home"),
         "XDG_CONFIG_HOME": str(profile / "config"),
         "XDG_DATA_HOME": str(profile / "data"),
@@ -153,6 +158,8 @@ def run_worker(operation: str, run_dir: Path, job: dict[str, Any], limits: RunLi
         done = _run_limited(command, run_dir, _env(run_dir, runtime), limits, None, None)
     except (OSError, ToolRegistryError) as exc:
         raise FemExecutionError("FREECAD_FEM_RUNTIME_UNAVAILABLE", "FreeCAD non è partito.", 502) from exc
+    finally:
+        shutil.rmtree(run_dir / TMP_DIR, ignore_errors=True)
     log = (done.stdout or "") + (("\n" + done.stderr) if done.stderr else "")
     with (run_dir / LOG_FILE).open("a", encoding="utf-8") as handle:
         handle.write(f"--- {operation} ---\n{log}\n")

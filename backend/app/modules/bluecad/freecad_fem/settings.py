@@ -120,7 +120,7 @@ FIELDS: dict[str, dict[str, Any]] = {
     "solver_matrix_type": {"section": "solver", "kind": "enum", "unit": "", "default": "default", "choices": list(MATRIX_SOLVERS),
                            "target": "Fem::SolverCcxTools.MatrixSolverType", "domain": "FreeCAD enumeration"},
     "solver_cpus": {"section": "solver", "kind": "int", "unit": "cpus", "default": 1, "minimum": 1,
-                    "target": "FreeCAD preference Mod/Fem/Ccx AnalysisNumCPUs", "domain": "1 to the host CPU count; matrix assembly and stresses only"},
+                    "target": "FreeCAD preference Mod/Fem/Ccx AnalysisNumCPUs", "domain": "1 to the host CPU count; Gmsh meshing, matrix assembly and stresses (equation solver fixed at 1)"},
     "solver_timeout_s": {"section": "solver", "kind": "int", "unit": "s", "default": 600, "minimum": TIMEOUT_MIN_S, "maximum": TIMEOUT_MAX_S,
                          "target": "Jarvis RunLimits wall time (kills the whole process group)", "domain": f"{TIMEOUT_MIN_S} to {TIMEOUT_MAX_S}"},
 }
