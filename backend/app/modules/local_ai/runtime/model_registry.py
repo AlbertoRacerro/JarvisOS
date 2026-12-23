@@ -48,6 +48,7 @@ class ModelEntry:
     min_p: float | None = None
     reasoning_effort_analysis: str | None = None
     reasoning_effort_final: str | None = None
+    vision: bool | None = None
     binary_path: str | None = None
     library_dirs: tuple[str, ...] | None = None
     pinned_build_id: str | None = None
@@ -329,6 +330,10 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
                     raise ValueError("invalid reasoning_effort_final")
                 reasoning_effort_final = reasoning_effort_final_raw
 
+            vision = row.get("vision")
+            if vision is not None and type(vision) is not bool:
+                raise ValueError("invalid vision")
+
             ctx_size_raw = row.get("ctx_size")
             if ctx_size_raw is not None and (
                 type(ctx_size_raw) is not int or isinstance(ctx_size_raw, bool) or ctx_size_raw <= 0
@@ -392,6 +397,7 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
                 min_p=min_p,
                 reasoning_effort_analysis=reasoning_effort_analysis,
                 reasoning_effort_final=reasoning_effort_final,
+                vision=vision,
                 binary_path=binary_path,
                 library_dirs=library_dirs,
                 pinned_build_id=pinned_build_id,
@@ -520,6 +526,14 @@ def get_active_model_entry() -> ModelEntry | None:
     return determine_initial_model(entries)
 
 
+
+
+def active_model_reads_images() -> bool:
+    """The active model's own setting; without one, the shared llama-server setting."""
+    entry = get_active_model_entry()
+    if entry is not None and entry.vision is not None:
+        return entry.vision
+    return llama_cpp_runtime_config().vision
 
 
 def list_models() -> dict[str, Any]:

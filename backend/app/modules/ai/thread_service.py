@@ -419,7 +419,7 @@ def submit_interaction(
 
 
 def _route_accepts_images(payload: AIThreadSubmit) -> bool:
-    """Only a local llama.cpp route started with a vision projector can see screenshots.
+    """Only a local route whose active model reads images can see screenshots.
 
     The Hermes agent relays text-only turns, the synthetic responder is not a model, and
     screenshots never leave the machine, so every other route reports them unsupported.
@@ -427,12 +427,12 @@ def _route_accepts_images(payload: AIThreadSubmit) -> bool:
     if not payload.images or payload.route_class == "hermes:agent":
         return False
     try:
-        from app.modules.local_ai.runtime.llama_cpp import llama_cpp_runtime_config
+        from app.modules.local_ai.runtime.model_registry import active_model_reads_images
 
         binding, _ = resolve_binding(resolve_effective_route_class(
             task_kind=payload.task_kind, route_class=payload.route_class))
         return bool(binding is not None and not binding.requires_network
-                    and binding.provider_id == "local_llamacpp" and llama_cpp_runtime_config().vision)
+                    and binding.provider_id == "local_llamacpp" and active_model_reads_images())
     except Exception:
         return False
 
