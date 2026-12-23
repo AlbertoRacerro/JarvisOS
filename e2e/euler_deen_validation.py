@@ -34,6 +34,12 @@ LIQUID_HEIGHT_M = 0.45
 SPARGER_MM = 30.0
 SUPERFICIAL_GAS_M_S = 0.0049  # column superficial gas velocity, Deen et al. (2001)
 INLET_ALPHA = 0.5
+# One closure set for every validation case, chosen from the bubble properties before any run used it. Air bubbles of a few
+# millimetres in water are distorted (Eo about 2 at 4 mm), so a rigid-sphere drag lets them rise too fast. IshiiZuber moves
+# between the viscous, distorted and cap regimes by itself; Tomiyama lift follows Eo; Burns is the dispersion that goes with
+# a Reynolds-averaged liquid.
+CLOSURES = {"drag_model": "IshiiZuber", "lift_model": "Tomiyama", "virtual_mass_coeff": 0.5,
+            "turbulent_dispersion_model": "Burns", "two_phase_turbulence": "mixtureKEpsilon"}
 HOLDUP_BAND = (0.012, 0.035)
 MIN_UPWARD_LIQUID_M_S = 0.05
 MAX_LIQUID_DRIFT = 0.03
@@ -282,8 +288,7 @@ def main(case=None) -> int:
         write_interval = window / 11.0 if window < 5.0 else 1.0
         values = {
             "solver_mode": "twoPhaseEulerFoam", "gravity_m_s2": [0.0, 0.0, -9.81],
-            "bubble_diameter_m": 0.004, "drag_model": "SchillerNaumann", "virtual_mass_coeff": 0.5,
-            "two_phase_turbulence": "mixtureKEpsilon", "operating_temp_k": 293.15,
+            "bubble_diameter_m": 0.004, **CLOSURES, "operating_temp_k": 293.15,
             "inlet_alpha_gas": INLET_ALPHA, "inlet_gas_velocity_m_s": round(u_gas, 6),
             "inlet_liquid_velocity_m_s": 0.0,
             "initial_liquid_fill_fraction": round(LIQUID_HEIGHT_M / (COLUMN_MM[2] / 1000.0), 6),
