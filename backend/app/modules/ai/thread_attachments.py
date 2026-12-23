@@ -7,6 +7,7 @@ import math
 import re
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
@@ -55,7 +56,7 @@ def extract_file(name: str, raw: bytes) -> ExtractedFile:
             text = _xlsx_text(raw)
         else:
             text = _plain_text(raw)
-    except (zipfile.BadZipFile, KeyError, ElementTree.ParseError, RecursionError) as exc:
+    except (zipfile.BadZipFile, zlib.error, EOFError, KeyError, ElementTree.ParseError, RuntimeError) as exc:
         raise AttachmentError("The file could not be read.") from exc
     text = text.replace("\x00", "").strip()
     if not text:

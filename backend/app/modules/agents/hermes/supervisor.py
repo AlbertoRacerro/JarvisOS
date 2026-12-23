@@ -2277,6 +2277,7 @@ class HermesSupervisor:
 
     def _handle_tool(self, frame: dict[str, Any]) -> None:
         now = datetime.now(UTC)
+        turn = self.active_interaction_id
         ref: AgentSessionRef | None = None
         arguments: dict[str, Any] = {}
         tool_name = "unknown"
@@ -2355,6 +2356,8 @@ class HermesSupervisor:
                                        turn_tool_outputs=self.turn_tool_outputs,
                                        turn_files=tuple(item.text for item in self.active_turn_files),
                                        trigger_codes=self.turn_fired_triggers)
+                if turn is not None and turn in self.stopped_turns:
+                    return  # its answer was stopped meanwhile: the result belongs to no running turn
             if result.error_code is not None:
                 refusal_note = refusal_message(
                     call, result.error_code, turn_views=self.active_knowledge_views

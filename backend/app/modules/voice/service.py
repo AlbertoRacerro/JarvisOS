@@ -94,14 +94,17 @@ class DictationOwner:
 
     def stop(self) -> None:
         """End the process now, also in the middle of a recording."""
-        process = self._process
-        if not self._lock.acquire(timeout=1) and process is not None:
-            process.kill()  # whoever waits for its answer gets an error and lets go of the lock
-            self._lock.acquire()
-        try:
-            self._unload()
-        finally:
-            self._lock.release()
+        held = self._lock.acquire(timeout=1)
+        if not held:
+            process = self._process
+            if process is not None:
+                process.kill()  # whoever waits for its answer gets an error and lets go of the lock
+            held = self._lock.acquire(timeout=10)
+        if held:
+            try:
+                self._unload()
+            finally:
+                self._lock.release()
 
     def _idle(self) -> None:
         if self._lock.acquire(blocking=False):  # busy: the recording under way sets a new timer

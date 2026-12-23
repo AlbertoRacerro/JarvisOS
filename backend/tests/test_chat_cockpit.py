@@ -33,12 +33,25 @@ from app.modules.local_ai.runtime.model_registry import ModelEntry
 from app.modules.voice.service import DictationOwner, VoiceError
 
 
-def _zip(members: dict[str, str]) -> bytes:
+def _zip(members: dict[str, str], method: int = zipfile.ZIP_STORED) -> bytes:
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
+    with zipfile.ZipFile(buffer, "w", method) as archive:
         for name, text in members.items():
             archive.writestr(name, text)
     return buffer.getvalue()
+
+
+def _damaged() -> bytes:
+    raw = bytearray(_zip({"word/document.xml": "<w>" + "abc " * 200 + "</w>"}, zipfile.ZIP_DEFLATED))
+    raw[60:75] = b"\xff" * 15
+    return bytes(raw)
+
+
+def _locked() -> bytes:
+    raw = bytearray(_zip({"word/document.xml": "<w/>"}))
+    raw[6] |= 1
+    raw[raw.index(b"PK\x01\x02") + 8] |= 1
+    return bytes(raw)
 
 
 def test_word_excel_and_text_files_become_text() -> None:
@@ -57,6 +70,7 @@ def test_word_excel_and_text_files_become_text() -> None:
 
 @pytest.mark.parametrize(("name", "raw"), [
     ("a.exe", b"MZ\x00\x00"), ("a.txt", b"  "), ("a.docx", b"not a zip"), ("a.pdf", b"%PDF-broken"),
+    ("a.docx", _damaged()), ("a.docx", _locked()),
     ("a.docx", _zip({"word/document.xml": "<!DOCTYPE x [<!ENTITY a 'b'>]><x/>"})),
 ])
 def test_unreadable_files_are_refused(name: str, raw: bytes) -> None:
@@ -304,3 +318,42 @@ def test_a_stuck_dictation_process_is_ended(monkeypatch: pytest.MonkeyPatch, tmp
         owner.transcribe(b"ciao")
     assert time.monotonic() - began < 5 and owner.status().state == "idle"
     owner.stop()
+
+
+def test_an_ending_request_leaves_the_next_one_stoppable() -> None:
+    first, second = live_usage.RunningRequest("s"), live_usage.RunningRequest("s")
+    here, there = socket.socketpair()
+    with first:
+        with second:
+            first.__exit__()
+            assert live_usage.abort_request("s") is True and second.aborted and not first.aborted
+            # stopped before the connection was there: it ends as soon as it opens
+            second.trace("connection.connect_tcp.complete",
+                         {"return_value": SimpleNamespace(get_extra_info=lambda _name: here)})
+            there.settimeout(2)
+            assert there.recv(1) == b""
+    here.close()
+    there.close()
+    assert live_usage.abort_request("s") is False
+
+
+def test_answers_of_a_dead_server_are_closed_at_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.database import initialize_database, open_sqlite_connection
+    from app.modules.ai.thread_service import recover_interrupted
+
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", str(tmp_path))
+    initialize_database()
+    now = "2026-12-23T10:00:00+00:00"
+    with open_sqlite_connection() as db:
+        db.execute("INSERT INTO workspaces (id, slug, name, created_at, updated_at) VALUES ('w','w','w',?,?)", (now, now))
+        db.execute("INSERT INTO ai_threads (id, workspace_id, title, created_at, updated_at) VALUES ('t','w','t',?,?)", (now, now))
+        for name in ("open", "alone"):
+            db.execute("INSERT INTO ai_flows (id, task_kind, state, created_at, updated_at) VALUES (?,'general','running',?,?)", (name, now, now))
+        db.execute("INSERT INTO ai_thread_interactions (id, thread_id, request_id, request_digest, interaction_index, user_text, "
+                   "flow_id, persistence_state, created_at, updated_at) VALUES ('i','t','r',?,1,'q','open','dispatching',?,?)", ("a" * 64, now, now))
+        db.commit()
+    assert recover_interrupted() == 1 and recover_interrupted() == 0
+    with open_sqlite_connection() as db:
+        states = {row["id"]: (row["state"], row["terminal_reason"]) for row in db.execute("SELECT * FROM ai_flows")}
+        kept = db.execute("SELECT persistence_state FROM ai_thread_interactions").fetchone()[0]
+    assert states == {"open": ("cancelled_terminal", "server_restarted"), "alone": ("running", None)} and kept == "capture_failed"

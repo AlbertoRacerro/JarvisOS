@@ -216,12 +216,15 @@ class LocalLlamaCppAdapter:
         try:
             request_url = f"{base_url}/chat/completions"
             timeout = llama_cpp_runtime_config().request_timeout_s
-            if running is not None:
+
+            def post(content: dict[str, Any]) -> Any:
+                if running is None:
+                    return client.post(request_url, json=content, headers=headers, timeout=timeout)
                 with running:
-                    response = client.post(request_url, json=payload, headers=headers, timeout=timeout,
-                                           extensions={"trace": running.trace})
-            else:
-                response = client.post(request_url, json=payload, headers=headers, timeout=timeout)
+                    return client.post(request_url, json=content, headers=headers, timeout=timeout,
+                                       extensions={"trace": running.trace})
+
+            response = post(payload)
             try:
                 response.raise_for_status()
             except httpx.HTTPStatusError as exc:
@@ -230,7 +233,7 @@ class LocalLlamaCppAdapter:
                 logger.warning("llama-server rejected JSON schema; retrying once without response_format")
                 retry_payload = dict(payload)
                 retry_payload.pop("response_format", None)
-                response = client.post(request_url, json=retry_payload, headers=headers, timeout=timeout)
+                response = post(retry_payload)
                 response.raise_for_status()
                 schema_fallback = True
             body_raw = response.json()

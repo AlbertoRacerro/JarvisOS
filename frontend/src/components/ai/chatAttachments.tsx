@@ -51,7 +51,11 @@ export function useChatAttachments() {
       const id = `a${++nextId.current}`;
       const name = file.name || (kind === "image" ? "image" : "file");
       setItems((list) => [...list, { id, name, kind, state: "reading" }]);
-      const settle = (change: Partial<ChatAttachment>) => setItems((list) => list.map((item) => item.id === id ? { ...item, ...change } : item));
+      const settle = (change: Partial<ChatAttachment>) => {
+        const apply = (list: ChatAttachment[]) => list.map((item) => item.id === id ? { ...item, ...change } : item);
+        setItems(apply);
+        for (const [conversation, list] of stash.current) stash.current.set(conversation, apply(list)); // it was left meanwhile
+      };
       if (kind === "image") void readImage(file).then((dataUrl) => settle({ state: "ready", dataUrl })).catch(() => settle({ state: "failed", note: "This image could not be read." }));
       else void extractFile(file)
         .then((found) => settle({ state: "ready", text: found.text, name: found.name, note: [found.pages ? `${found.pages} page${found.pages === 1 ? "" : "s"}` : null, found.truncated ? "only the first part fits" : null].filter(Boolean).join(" · ") }))
@@ -63,7 +67,7 @@ export function useChatAttachments() {
   /** Each conversation keeps its own files. */
   const follow = useCallback((conversation: string | null) => {
     if (conversation === owner.current) return;
-    stash.current.set(owner.current, current.current.filter((item) => item.state === "ready"));
+    stash.current.set(owner.current, current.current.filter((item) => item.state !== "failed"));
     owner.current = conversation;
     setNotice(null);
     setItems(stash.current.get(conversation) ?? []);

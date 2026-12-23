@@ -211,6 +211,7 @@ function relativeTime(iso: string): string {
 
 function outcomeNotice(interaction: ThreadInteraction): string | null {
   if (interaction.terminal_reason === "stopped_by_user") return "You stopped this answer.";
+  if (interaction.terminal_reason === "server_restarted") return "JarvisOS restarted during this answer. Send it again.";
   if (interaction.flow_state === "partial_terminal") {
     return interaction.terminal_reason === "output_length_limit" || interaction.terminal_reason === "length"
       ? "This answer stopped at the output limit. You can ask Jarvis to continue."
@@ -800,6 +801,8 @@ export function useJarvisSidecar(
     if (composerTarget === "relay") { await sendRelay(); return; }
     const text = prompt.trim();
     if (!text || attachments.busy) return;
+    // The same message while its new conversation is being created: a second press of Enter, not a second message.
+    if (submitting && inFlight?.threadId === null && inFlight.requestId === null && inFlight.prompt.startsWith(text)) return;
     if ((submitting || detailRunning) && workspaceId) {
       const ready = attachments.items.filter((item) => item.state === "ready");
       setQueue((list) => [...list, { id: ++queueIds.current, workspaceId, threadId: selectedThreadId, text, ready, effort }]);
@@ -983,7 +986,11 @@ export function useJarvisSidecar(
     setStopping(true);
     try {
       // An answer that is still starting cannot be stopped yet: ask again until it can, or until it has ended.
-      while (runningTurnRef.current === runningTurn && !(await stopThread(runningThreadId)).accepted) await new Promise((next) => window.setTimeout(next, 500));
+      const giveUp = Date.now() + 60_000;
+      while (runningTurnRef.current === runningTurn && !(await stopThread(runningThreadId)).accepted) {
+        if (Date.now() > giveUp) { setError("This answer could not be stopped."); break; }
+        await new Promise((next) => window.setTimeout(next, 500));
+      }
     }
     catch { setError("The JarvisOS server did not answer."); }
     finally { setStopping(false); }

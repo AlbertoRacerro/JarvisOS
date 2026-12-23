@@ -14,6 +14,11 @@ const after = splitAnswer("5 bar.\n\nNumbers:\n- p = 5 bar\n\n- Q = 2 L/s\n\nThe
 assert.equal(after.lead, "5 bar.\n\nThe pump is undersized: do not start it.\n\n## Next steps\n- measure");
 assert.deepEqual(after.sections.map(({ kind, count }) => [kind, count]), [["numbers", 2], ["caveats", 1]]);
 
+assert.equal(splitAnswer("5 bar.\n\nSources:\n- ref 1\n\n**Conclusion:** use pump B, not A.").lead, "5 bar.\n\n**Conclusion:** use pump B, not A.");
+assert.equal(splitAnswer("5 bar.\n\nSources:\n- ref 1\n**Conclusion:** use B.").lead, "5 bar.\n\n**Conclusion:** use B.");
+assert.equal(splitAnswer("5 bar.\n\nSources:\n- ref 1\n\n1. Close V1\n2. Open V2").lead, "5 bar.\n\n1. Close V1\n2. Open V2");
+assert.equal(splitAnswer("5 bar.\n\nSources:\n1. ref 1\n\n2. ref 2").lead, "5 bar.");
+
 // Text that only mentions the words, code, or an answer made of sections alone stays whole.
 for (const whole of ["Numbers in the table are wrong.\nSources differ.", "```\nNumbers: 1\n```", "Numbers:\n- 1"]) {
   assert.deepEqual(splitAnswer(whole), { lead: whole, sections: [] });

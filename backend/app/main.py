@@ -137,11 +137,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             # Runtime-truth observation must never make JarvisOS fail to start.
             app.state.runtime_startup_snapshot = startup_snapshot_unavailable()
         await lifecycle.startup()
+        from app.modules.ai.thread_service import recover_interrupted as recover_answers
         from app.modules.bluecad.cfd_pipe.case_runs import recover_interrupted as recover_cfd_runs
         from app.modules.memory.research_jobs import recover_interrupted as recover_research_jobs
         from app.modules.process_stack.dynamic_jobs import recover_interrupted
         from app.modules.process_stack.solve_jobs import recover_interrupted as recover_process_solves
 
+        await asyncio.to_thread(recover_answers)
         await asyncio.to_thread(recover_interrupted)
         await asyncio.to_thread(recover_process_solves)
         await asyncio.to_thread(recover_cfd_runs)

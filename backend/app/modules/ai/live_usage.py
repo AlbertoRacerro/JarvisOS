@@ -6,13 +6,13 @@ import json
 import socket
 import sqlite3
 import threading
+from contextlib import suppress
 from typing import Any
 
 import httpx
 from pydantic import BaseModel
 
-_sockets: dict[str, socket.socket] = {}
-_aborted: set[str] = set()
+_running: dict[str, RunningRequest] = {}
 _guard = threading.Lock()
 
 
@@ -26,20 +26,18 @@ class RunningRequest:
 
     def __init__(self, session: str) -> None:
         self.session = session
+        self.aborted = False
+        self.connection: socket.socket | None = None
 
     def __enter__(self) -> RunningRequest:
         with _guard:
-            _aborted.discard(self.session)
+            _running[self.session] = self
         return self
 
     def __exit__(self, *_: object) -> None:
         with _guard:
-            _sockets.pop(self.session, None)
-
-    @property
-    def aborted(self) -> bool:
-        with _guard:
-            return self.session in _aborted
+            if _running.get(self.session) is self:  # the next turn may already have its own
+                del _running[self.session]
 
     def trace(self, event: str, info: dict[str, Any]) -> None:
         """httpx trace hook: remember the connection the answer will come back on."""
@@ -48,20 +46,24 @@ class RunningRequest:
         connection = info["return_value"].get_extra_info("socket")
         if isinstance(connection, socket.socket):
             with _guard:
-                _sockets[self.session] = connection
+                self.connection = connection
+                if self.aborted:  # stopped while it was connecting
+                    self.hang_up()
+
+    def hang_up(self) -> None:
+        if self.connection is not None:
+            with suppress(OSError):
+                self.connection.shutdown(socket.SHUT_RDWR)
 
 
 def abort_request(session: str) -> bool:
     """Hang up: the model server stops writing when its reader leaves."""
     with _guard:
-        connection = _sockets.pop(session, None)
-        if connection is None:
+        request = _running.get(session)
+        if request is None:
             return False
-        _aborted.add(session)
-        try:
-            connection.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            return False
+        request.aborted = True
+        request.hang_up()
     return True
 
 

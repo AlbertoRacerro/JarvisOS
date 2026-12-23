@@ -779,6 +779,7 @@ def turn_weight(question: str, *, has_ui_context: bool) -> str:
 
 
 STOPPED_BY_USER = "stopped_by_user"
+SERVER_RESTARTED = "server_restarted"
 
 
 def _mark_hermes_failed(interaction_id: str, reservation_flow_id: str, error: object) -> None:
@@ -792,6 +793,23 @@ def _mark_hermes_failed(interaction_id: str, reservation_flow_id: str, error: ob
         pass
     _best_effort_mark_capture_failed(interaction_id, reservation_flow_id,
                                      error if isinstance(error, Exception) else RuntimeError(str(error)))
+
+
+def recover_interrupted() -> int:
+    """Close the answers a previous server left open: nothing is writing them, and an open one blocks its conversation."""
+    from app.modules.ai.token_flow_service import transition_flow_state
+    with open_sqlite_connection() as connection:
+        found = connection.execute(
+            "SELECT i.id, i.flow_id FROM ai_thread_interactions i JOIN ai_flows f ON f.id = i.flow_id "
+            "WHERE f.state = 'running'").fetchall()
+    for row in found:
+        try:
+            transition_flow_state(flow_id=str(row["flow_id"]), new_state="cancelled_terminal", terminal_reason=SERVER_RESTARTED)
+        except Exception as exc:  # one answer that cannot be closed must not keep the server from starting
+            _LOGGER.warning("Interrupted answer %s stays open: %s", row["id"], type(exc).__name__)
+            continue
+        _best_effort_mark_capture_failed(str(row["id"]), str(row["flow_id"]), RuntimeError(SERVER_RESTARTED))
+    return len(found)
 
 
 def _ensure_hermes_thread_session(worker: HermesSupervisor, *, thread_id: str, workspace_id: str, role_id: str | None = None) -> None:
