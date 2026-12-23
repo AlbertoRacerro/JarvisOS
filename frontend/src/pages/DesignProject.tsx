@@ -20,7 +20,8 @@ import { listStudioLibrary, type StudioLibraryEntry } from "../api/studio";
 import ProcessDraftEditor from "../stages/ProcessDraftEditor";
 import Studio from "./Studio";
 import type { EngineeringPropertiesController } from "../components/engineering/EngineeringProperties";
-import { getDraft, type DraftObject } from "../api/processDraft";
+import { getDraft, type CfdBinding, type DraftObject } from "../api/processDraft";
+import { cfdNote } from "../components/process/cfdBindingLogic";
 import ReducedModelsPanel from "./ReducedModelsPanel";
 import { CfdResultBlocks, CfdRunPicker, type CfdRunsRead } from "./CfdResultsCompare";
 import CfdGenericFlowPanel from "./CfdGenericFlowPanel";
@@ -175,6 +176,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const [library, setLibrary] = useState<StudioLibraryEntry[]>([]);
   const [sourceUnit, setSourceUnit] = useState<DraftObject | null>(null);
   const [sourceRevision, setSourceRevision] = useState<string | null>(null);
+  const [sourceLinks, setSourceLinks] = useState<CfdBinding[]>([]);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [sourceNonce, setSourceNonce] = useState(0);
   const [geometryCandidates, setGeometryCandidates] = useState<BluecadCandidate[]>([]);
@@ -298,11 +300,12 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   }, [active?.data_workspace_id, selected?.geometry_candidate_id, selected?.geometry_workspace_id]);
   useEffect(() => {
     let live = true;
-    setSourceUnit(null); setSourceRevision(null); setSourceError(null);
+    setSourceUnit(null); setSourceRevision(null); setSourceError(null); setSourceLinks([]);
     if (active && selected?.source_draft_id && selected.source_unit_id) {
       void getDraft(active.data_workspace_id, selected.source_draft_id).then((process) => {
         if (!live) return;
         setSourceRevision(process.revision);
+        setSourceLinks(process.cfd_bindings ?? []);
         const unit = process.objects.find((item) => item.id === selected.source_unit_id && item.kind === "unit");
         if (unit) setSourceUnit(unit);
         else setSourceError("The source Process unit is no longer in this draft.");
@@ -635,11 +638,12 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
               <dl className="design-project__fields">
                 <div><dt>Source</dt><dd title={selected.source_unit_id ? "Read from this version's Process draft" : undefined}>{selected.source_unit_id ? "Process" : <Empty />}</dd></div>
                 <div><dt>Unit</dt><dd>{sourceUnit ? `${sourceUnit.tag} · ${sourceUnit.type}` : <Empty />}</dd></div>
-                {parameterEntries.map(([key, value]) => <div key={key}><dt title={key}>{readableKey(key)}</dt><dd>{value.value} {value.unit}</dd></div>)}
+                {parameterEntries.map(([key, value]) => <div key={key}><dt title={key}>{readableKey(key)}</dt><dd>{value.value} {value.unit}
+                  {sourceLinks.filter((link) => link.unit_id === sourceUnit?.id && link.param_key === key).map((link) => <small key={link.binding_id}> · {cfdNote(link)}</small>)}</dd></div>)}
               </dl>
               {sourceError ? <p role="status" className="design-project__error">{sourceError}</p> : null}
             </> : selectedNode === "Mesh" && active ? <CfdMeshPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} />
-              : selectedNode === "Physics" && active ? <CfdGenericFlowPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} />
+              : selectedNode === "Physics" && active ? <CfdGenericFlowPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} initialRunId={view.runId} />
               : selectedNode === "Results" ? <>
                 <CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />
                 <details className="design-project__about"><summary>Details</summary><p>Checked runs are shown one below the other in the viewport. Study templates define the CFD inputs; they are recorded and run in the Study templates fold below.</p></details>

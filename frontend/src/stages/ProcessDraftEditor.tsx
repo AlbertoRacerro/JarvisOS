@@ -17,6 +17,8 @@ import { designViewHref, STAGE_NODE } from "../pages/designView";
 import ReactorKinetics from "../components/process/ReactorKinetics";
 import ReactorResults from "../components/process/ReactorResults";
 import QuantityInput from "../components/process/QuantityInput";
+import { CfdBoundValue, CfdLinkPicker } from "../components/process/CfdBindingPanel";
+import { cfdBindableMode } from "../components/process/cfdBindingLogic";
 import { ownerLabel, ownerShort } from "../components/process/processOwners";
 import { failureTouchesUnit } from "../components/process/pbrLogic";
 import ResultProperties from "../components/process/ResultProperties";
@@ -48,6 +50,8 @@ import {
   optionLabel,
   optionValue,
   patchDraft,
+  bindCfdResult,
+  unbindCfdResult,
   startSolve,
   stopSolve,
   restoreDraftRevision,
@@ -366,7 +370,9 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               current.revision === next.revision &&
               JSON.stringify(current.proposals.map((p) => [p.proposal_id, p.state])) ===
                 JSON.stringify(next.proposals.map((p) => [p.proposal_id, p.state])) &&
-              current.results.last_attempt?.run_id === next.results.last_attempt?.run_id
+              current.results.last_attempt?.run_id === next.results.last_attempt?.run_id &&
+              // The CFD side stales a linked value without a new revision (spec 505).
+              JSON.stringify(current.cfd_bindings) === JSON.stringify(next.cfd_bindings)
             )
               return current;
             revisionRef.current = next.revision;
@@ -426,18 +432,18 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     setupRef.current?.focus({ preventScroll: true });
   }, [setupOpen]);
 
-  const apply = useCallback(
-    (ops: DraftOp[], options?: { rethrow?: boolean }) => {
+  const write = useCallback(
+    (send: (draftId: string, revision: string) => Promise<DraftProjection>, options?: { rethrow?: boolean }) => {
       if (!draft) return Promise.resolve(false);
       const draftId = draft.draft_id;
       let failureMessage: string | null = null;
       const next = queue.current.then(async () => {
         try {
-          accept(await patchDraft(workspaceId, draftId, revisionRef.current, ops));
+          accept(await send(draftId, revisionRef.current));
           setNotice(null);
           return true;
         } catch (cause) {
-          const message = cause instanceof DraftApiError && cause.status === 409
+          const message = cause instanceof DraftApiError && cause.status === 409 && !cause.code.startsWith("CFD_")
             ? "The draft changed elsewhere. It was reloaded; re-apply your edit."
             : errorText(cause);
           failureMessage = message;
@@ -463,6 +469,11 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
       return next;
     },
     [accept, draft, loadDraft, workspaceId],
+  );
+  const apply = useCallback(
+    (ops: DraftOp[], options?: { rethrow?: boolean }) =>
+      write((draftId) => patchDraft(workspaceId, draftId, revisionRef.current, ops), options),
+    [write, workspaceId],
   );
 
   const objects = useMemo(() => draft?.objects ?? [], [draft]);
@@ -1319,7 +1330,11 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     const params = spec.params.filter(
       (param) => (param.classification ?? "input") === "input" && (!param.modes.length || param.modes.includes(activeMode)),
     );
-    const quantities = params.filter((param) => !isOptionParam(param));
+    // A linked value stays visible in every mode: in another mode it shows as inactive (spec 505).
+    const links = (draft.cfd_bindings ?? []).filter((item) => item.unit_id === unit.id);
+    const quantities = params.filter((param) => !isOptionParam(param) && !links.some((item) => item.param_key === param.key));
+    const bindCfd = (paramKey: string) => (componentId: string, runId: string) => void write((draftId, revision) =>
+      bindCfdResult(workspaceId, draftId, revision, { unit_id: unit.id, param_key: paramKey, component_id: componentId, run_id: runId }));
     const options = params.filter(isOptionParam);
     const connected = (end: "source" | "target", port: number, energy: boolean) =>
       objects.find((item) => item.kind === "stream" && isEnergy(item) === energy && item[end]?.unit === unit.id && item[end]?.port === port)?.tag ?? "—";
@@ -1347,7 +1362,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           {(spec.energy_inlets ?? []).map((name, port) => (<div key={`ein${port}`} className="is-energy"><dt>{name}</dt><dd>{connected("target", port, true)}</dd></div>))}
           {(spec.energy_outlets ?? []).map((name, port) => (<div key={`eout${port}`} className="is-energy"><dt>{name}</dt><dd>{connected("source", port, true)}</dd></div>))}
         </dl>
-        {(modes.length > 0 || params.length > 0 || spec.reactions) && (
+        {(modes.length > 0 || params.length > 0 || links.length > 0 || spec.reactions) && (
           <fieldset className="draft-fieldset draft-inputs" aria-label="Inputs">
             <legend>Inputs</legend>
             {modes.length > 0 && (
@@ -1358,16 +1373,40 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
                 </select>
               </label>
             )}
-            {quantities.map((param) => (
-              <QuantityInput
-                key={param.key}
-                label={param.label}
-                kind={param.kind}
-                stored={activeMode === (unit.mode ?? "") ? unit.params?.[param.key] : undefined}
-                units={registry.quantity_units[param.kind]?.display ?? []}
-                value={form[param.key]}
-                onChange={(next) => setForm((current) => ({ ...current, [param.key]: next }))}
+            {links.map((binding) => (
+              <CfdBoundValue
+                key={`${unit.id}:${binding.param_key}`}
+                workspaceId={workspaceId}
+                draftId={draft.draft_id}
+                label={spec.params.find((param) => param.key === binding.param_key)?.label ?? binding.param_key}
+                stored={unit.params?.[binding.param_key]}
+                binding={binding}
+                navigate={navigate}
+                onBind={bindCfd(binding.param_key)}
+                onUnbind={() => void write((draftId, revision) => unbindCfdResult(workspaceId, draftId, revision, unit.id, binding.param_key))}
               />
+            ))}
+            {quantities.map((param) => (
+              <Fragment key={param.key}>
+                <QuantityInput
+                  label={param.label}
+                  kind={param.kind}
+                  stored={activeMode === (unit.mode ?? "") ? unit.params?.[param.key] : undefined}
+                  units={registry.quantity_units[param.kind]?.display ?? []}
+                  value={form[param.key]}
+                  onChange={(next) => setForm((current) => ({ ...current, [param.key]: next }))}
+                />
+                {cfdBindableMode(unit.type, param.key) === activeMode && (
+                  <CfdLinkPicker
+                    key={unit.id}
+                    workspaceId={workspaceId}
+                    draftId={draft.draft_id}
+                    buttonText="Collega a risultato CFD"
+                    disabledReason={unit.mode === activeMode ? undefined : "Applica prima la nuova modalità con Apply inputs."}
+                    onBind={bindCfd(param.key)}
+                  />
+                )}
+              </Fragment>
             ))}
             {options.map((param) => optionControl(param, unit.options?.[param.key]))}
             <button
@@ -1665,7 +1704,9 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
         </span>
         <span className={`draft-state draft-state--${results.state}`} data-testid="results-state">
           {/* Spec 229: names its subsystem, so it is never read as the Dynamic Studio prediction. */}
-          Steady-state solve · {results.state === "none" ? "No results" : results.state === "current" ? "Results current" : `Results stale (${results.edits_since} edits)`}
+          Steady-state solve · {results.state === "none" ? "No results" : results.state === "current" ? "Results current"
+            : !results.edits_since && draft.cfd_bindings?.some((item) => item.status !== "current") ? "Results stale (valore CFD collegato)"
+            : `Results stale (${results.edits_since} edits)`}
         </span>
         <details className="draft-secondary"><summary>More controls</summary>
           <label className="draft-field draft-field--inline"><span>Draft</span><select aria-label="Process draft" value={draft.draft_id} onChange={(event) => {
