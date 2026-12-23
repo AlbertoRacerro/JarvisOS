@@ -699,9 +699,10 @@ def _run_work_turn(
     other_blocks = [b for b in rest if b.get("source") != VISIBLE_PAGE_SOURCE]
     agent_blocks.extend(page_blocks + other_blocks)
 
+    attached: dict[str, Any] = {"images": images} if images else {}
     return worker.turn(prompt, interaction_id=interaction_id, context_blocks=agent_blocks,
                        allowed_tools=_turn_tools(surface_brief.surface, prompt),
-                       sheldon_mode=payload.sheldon_mode, **({"images": images} if images else {}))
+                       sheldon_mode=payload.sheldon_mode, **attached)
 
 
 def _is_local_turn(worker: Any) -> bool:
