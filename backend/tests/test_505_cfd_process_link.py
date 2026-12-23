@@ -16,6 +16,8 @@ from fastapi.testclient import TestClient
 from app.core.database import initialize_database, open_sqlite_connection
 from app.core.paths import build_paths
 from app.main import app
+from app.modules.bluecad.cfd_pipe import case_runs
+from app.modules.bluecad.cfd_pipe.generic_flow_execution import GenericFlowExecution
 from app.modules.process_stack import (
     cfd_binding,
     draft,
@@ -33,6 +35,7 @@ from tests.test_491_design_generic_cfd import (
     _host,  # noqa: F401 - autouse host readings for the real mesh setup below
     _put_generic_setup,
     _setup_component_with_mesh,
+    _wait,
 )
 from tests.test_process_draft_155 import _FakeDwsim
 from tests.test_process_mixed_168 import _fake_light
@@ -637,3 +640,33 @@ def test_a_deleted_source_is_run_changed_not_an_error(monkeypatch: pytest.Monkey
         assert [item["code"] for item in view["reasons"]] == ["CFD_BINDING_RUN_CHANGED"]
         assert view["stale_reasons"] == ["source_missing"]
         assert linked.solve_code(monkeypatch) == "CFD_BINDING_RUN_CHANGED"
+
+
+def test_a_run_written_by_case_runs_binds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the solver is faked: the record, its settings and the context are the production ones."""
+
+    def solver(admission: Any, **kwargs: Any) -> GenericFlowExecution:
+        return GenericFlowExecution(
+            status="finished", solver_mode=admission.values["solver_mode"],
+            settings={"values": dict(admission.values), "sources": dict(admission.sources)},
+            setup_digest=admission.setup_digest, mesh_run_id=kwargs["mesh_run_id"],
+            candidate_digest=kwargs["current_candidate_digest"],
+            mesh_setup_digest=kwargs["current_mesh_setup_digest"], residual_converged=True, final_time="1",
+            observables={"pressure_drop_pa": 12.5, "pressure_drop_kind": "static_delta_p",
+                         "mass_imbalance_rel": 0.001, "mass_flow_in_kg_s": 0.1},
+            coverage={"state": "known", "entries": []},
+        )
+
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id, mesh_run_id = _setup_component_with_mesh(client, monkeypatch, "cfd-link-run")
+        assert _put_generic_setup(client, base, project_id, component_id, mesh_run_id).status_code == 200
+        monkeypatch.setattr(case_runs, "execute_generic_flow", solver)
+        run_id = client.post(f"{base}/{component_id}/generic-cfd-runs").json()["run_id"]
+        _wait(client, f"{base}/{component_id}/generic-cfd-runs/{run_id}", {"finished", "failed"})
+        linked = Env(client, project_id, component_id, {})
+        linked.patch(*TRAIN)
+        linked.bind(run_id=run_id)
+        view = linked.view()
+        assert (view["status"], view["value_si"], view["run_id"]) == ("current", 12.5, run_id)
+        assert view["settings"]["sources"] and view["inlet"]["volumetric_flow_m3_s"] > 0
