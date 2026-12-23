@@ -669,6 +669,10 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
         if edited := sorted(bound & (set(op.values) | set(op.unset))):
             raise DraftError("CFD_BINDING_PARAM_BOUND",
                              f"{edited[0]} is linked to a CFD result; unbind it before editing.", field=edited[0])
+        linked = sorted(key for key, item in op.values.items() if item.source is not None and item.source.kind == "result")
+        if linked:  # only a CFD link writes this source; typed in, it would look linked and never go stale
+            raise DraftError("CFD_BINDING_SOURCE_RESERVED",
+                             f"{linked[0]}: a result source is set only by linking a CFD run.", field=linked[0])
         if op.unset:
             if unit["type"] == "ShearExposure":
                 bad = sorted({key for key in op.unset if key not in SHEAR_OPTIONAL_PARAM_KEYS})

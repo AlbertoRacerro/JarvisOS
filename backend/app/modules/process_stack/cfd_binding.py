@@ -95,7 +95,24 @@ def _version_exists(project_id: str, version_id: str) -> bool:
 def _run_currency(project_id: str, version_id: str, component_id: str, run_id: str) -> dict[str, Any]:
     from app.modules.workspaces.design_generic_cfd import generic_run_currency
 
-    return generic_run_currency(project_id, version_id, component_id, run_id)
+    current = generic_run_currency(project_id, version_id, component_id, run_id)
+    return current if current["run"] is None or _readable(current["run"]) else {**current, "run": None}
+
+
+def _readable(run: dict[str, Any]) -> bool:
+    """A run file with the wrong shape counts as missing: a draft must open whatever its CFD files contain."""
+    coverage = run.get("coverage") or {}
+    settings = run.get("settings") or {}
+    if not all(isinstance(item, dict) for item in (run.get("observables") or {}, settings, coverage)):
+        return False
+    entries = coverage.get("entries") or []
+    return (isinstance(settings.get("values") or {}, dict) and isinstance(run.get("observable_errors") or [], list)
+            and isinstance(entries, list)
+            and all(isinstance(entry, dict) and isinstance(entry.get("affected_outputs", []), list) for entry in entries))
+
+
+def _runs(workspace_id: str, component_id: str) -> list[dict[str, Any]]:
+    return [run for run in case_runs.list_generic_flow_runs(workspace_id, component_id) if _readable(run)]
 
 
 # ---------------------------------------------------------------- the run side
@@ -294,7 +311,7 @@ def _operating_point(binding: dict[str, Any], document: dict[str, Any], unit: di
 def _newer_run(binding: dict[str, Any], workspace_id: str, bound: dict[str, Any] | None) -> dict[str, Any] | None:
     row = OBSERVABLES[binding["observable"]]
     since = str((bound or {}).get("queued_at") or binding["created_at"])
-    for run in case_runs.list_generic_flow_runs(workspace_id, binding["component_id"]):
+    for run in _runs(workspace_id, binding["component_id"]):
         if (run["run_id"] != binding["run_id"] and str(run.get("queued_at") or "") > since
                 and _refusal(run, row) is None
                 and not _run_currency(binding["project_id"], binding["version_id"], binding["component_id"],
@@ -369,7 +386,7 @@ def eligible_runs(workspace_id: str, draft_id: str, observable: str = "pressure_
             scope).fetchall()
     result = []
     for component in components:
-        for run in case_runs.list_generic_flow_runs(workspace_id, component["id"]):
+        for run in _runs(workspace_id, component["id"]):
             refusal = _refusal(run, row)
             stale: list[str] = []
             if refusal is None:
