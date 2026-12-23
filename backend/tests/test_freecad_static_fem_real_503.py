@@ -158,6 +158,70 @@ def test_reactions_balance_when_the_load_acts_on_support_nodes(tmp_path: Path, s
         assert res["reactions"]["per_constraint"][1]["shared_nodes_counted_earlier"] > 0
 
 
+CONTAINERS = """
+    f = doc.addObject('Part::Box', 'Beam'); f.Length, f.Width, f.Height = 100, 20, 20
+    f.Placement.Base = FreeCAD.Vector(5, 0, 0)
+    inner = doc.addObject('App::Part', 'Inner'); inner.addObject(f)
+    inner.Placement = FreeCAD.Placement(FreeCAD.Vector(10, 20, 30), FreeCAD.Rotation(FreeCAD.Vector(0, 1, 0), 90))
+    outer = doc.addObject('App::Part', 'Outer'); outer.addObject(inner)
+    outer.Placement = FreeCAD.Placement(FreeCAD.Vector(0, 0, 7), FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), 30))
+"""
+
+
+def test_a_solid_inside_containers_is_inspected_and_run_where_freecad_places_it(tmp_path: Path, steel: None) -> None:
+    digest = _make(tmp_path, "contained", CONTAINERS)
+    inspected = fem_service.inspect_part("main", digest, None, None, "user")
+    # FreeCAD's own global shape of the outermost container, computed independently of the worker
+    truth = tmp_path / "truth.py"
+    truth.write_text(
+        "import sys, json, FreeCAD, Part\n"
+        "doc = FreeCAD.openDocument(sys.argv[1])\n"
+        "shape = Part.getShape(doc.getObject('Outer'))\n"
+        "faces = [{'area': f.Area, 'centroid': list(f.CenterOfMass)} for f in shape.Faces]\n"
+        "open(sys.argv[2], 'w').write(json.dumps({'volume': shape.Volume, 'centroid': list(shape.Solids[0].CenterOfMass),"
+        " 'faces': faces}))\n", encoding="utf-8")
+    subprocess.run([str(_RUNTIME[0]), str(truth), str(tmp_path / "contained.FCStd"), str(tmp_path / "truth.json")],  # noqa: S603
+                   check=True, timeout=300, cwd=tmp_path, env=execution._env(tmp_path, _RUNTIME[0]))
+    real = json.loads((tmp_path / "truth.json").read_text(encoding="utf-8"))
+    assert inspected["object"] == "Beam" and inspected["volume_mm3"] == pytest.approx(real["volume"])
+    for face, expected in zip(inspected["faces"], real["faces"], strict=True):
+        assert face["area_mm2"] == pytest.approx(expected["area"])
+        assert face["centroid_mm"] == pytest.approx(expected["centroid"], abs=1e-6)
+
+    # clamp one end, push 1 MPa on a long side face: the resultant follows the rotated face normal
+    ends = sorted((f for f in inspected["faces"] if f["area_mm2"] < 500), key=lambda f: f["face"])
+    side = next(f for f in inspected["faces"] if f["area_mm2"] > 500)
+    keys = ("face", "area_mm2", "centroid_mm", "normal")
+    record = _analyse(digest, {"fixed": [{"faces": [{k: ends[0][k] for k in keys}]}],
+                               "pressures": [{"faces": [{k: side[k] for k in keys}], "magnitude_mpa": 1.0}]})
+    res = record["results"]
+    assert res["equilibrium"]["applied_force_n"] == pytest.approx([-2000.0 * n for n in side["normal"]], abs=1e-6)
+    assert res["equilibrium"]["status"] == "ok", res["equilibrium"]
+    nodes, _ = _fields(record)
+    centre = [sum(c) / len(nodes) for c in zip(*nodes.values(), strict=True)]
+    assert centre == pytest.approx(real["centroid"], abs=0.5)
+
+
+def test_a_part_that_already_holds_a_fem_mesh_is_inspected_and_run(tmp_path: Path, steel: None) -> None:
+    for name, body in (("plain", BOX), ("contained", CONTAINERS)):
+        digest = _make(tmp_path, name, body)
+        first = fem_service.inspect_part("main", digest, None, None, "user")
+        keys = ("face", "area_mm2", "centroid_mm", "normal")
+        ends = [{k: f[k] for k in keys} for f in first["faces"] if f["area_mm2"] < 500]
+        setup = {"fixed": [{"faces": [ends[0]]}], "pressures": [{"faces": [ends[1]], "magnitude_mpa": 1.0}]}
+        record = _analyse(digest, setup)
+        analysis = build_paths().bluecad_freecad_fem_dir("main") / "runs" / record["run_id"] / record["analysis_file"]
+        again = hashlib.sha256(analysis.read_bytes()).hexdigest()
+        source = build_paths().bluecad_freecad_source_file("main", again)
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(analysis.read_bytes())
+        inspected = fem_service.inspect_part("main", again, None, None, "user")
+        assert inspected["object"] == "Beam" and inspected["volume_mm3"] == pytest.approx(40000.0)
+        rerun = _analyse(again, setup)
+        assert rerun["results"]["max_displacement"]["value_mm"] == pytest.approx(
+            record["results"]["max_displacement"]["value_mm"], rel=0.05)
+
+
 def _end_faces(inspected: dict) -> tuple[dict, dict]:
     planar = [f for f in inspected["faces"] if f["normal"] and abs(f["normal"][0]) > 0.99]
     low, high = min(planar, key=lambda f: f["centroid_mm"][0]), max(planar, key=lambda f: f["centroid_mm"][0])

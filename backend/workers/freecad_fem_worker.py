@@ -31,6 +31,7 @@ ALIAS = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 PART_NAME = "part.FCStd"
 ANALYSIS_NAME = "analysis.FCStd"
 WORKDIR = "solver"
+FEM_SOLID = "JarvisFemSolid"  # copy of a contained solid, placed globally, that the analysis refers to
 
 
 class WorkerError(Exception):
@@ -147,18 +148,36 @@ def _open_copy(job):
     return doc
 
 
+def _shape_of(obj):
+    """The object's own geometry; None for a container (an App::Part only shows its children) and for a FEM mesh
+    object, whose ``Shape`` is a link to another object."""
+    shape = getattr(obj, "Shape", None)
+    if not hasattr(shape, "isNull") or shape.isNull() or obj.isDerivedFrom("App::Part"):
+        return None
+    return shape
+
+
+def _global_shape(obj):
+    """The solid where FreeCAD places it, containers included: the frame Gmsh meshes it in."""
+    shape = obj.Shape.copy()
+    shape.Placement = obj.getGlobalPlacement()
+    return shape
+
+
 def _solid(doc, name):
     candidates = []
     for obj in doc.Objects:
-        shape = getattr(obj, "Shape", None)
-        if shape is None or shape.isNull() or not shape.Solids:
+        shape = _shape_of(obj)
+        if shape is None or not shape.Solids:
             continue
         if name is not None and obj.Name != name:
             continue
         candidates.append(obj)
     if name is None:
+        # an earlier run's analysis.FCStd also holds our copy of the solid: the original is the part
+        candidates = [obj for obj in candidates if not obj.Name.startswith(FEM_SOLID)] or candidates
         # prefer solids no other object consumes (the visible result of the model tree)
-        top = [obj for obj in candidates if not [o for o in obj.InList if getattr(o, "Shape", None) is not None]]
+        top = [obj for obj in candidates if not [o for o in obj.InList if _shape_of(o) is not None]]
         candidates = top or candidates
     if len(candidates) != 1:
         raise WorkerError("FREECAD_FEM_SOLID_AMBIGUOUS" if candidates else "FREECAD_FEM_SOLID_MISSING",
@@ -173,9 +192,9 @@ def _vec(vector):
     return [float(vector.x), float(vector.y), float(vector.z)]
 
 
-def _faces(obj):
+def _faces(shape):
     out = []
-    for index, face in enumerate(obj.Shape.Faces, start=1):
+    for index, face in enumerate(shape.Faces, start=1):
         entry = {"face": index, "surface": type(face.Surface).__name__, "area_mm2": float(face.Area),
                  "centroid_mm": _vec(face.CenterOfMass), "normal": None}
         if entry["surface"] == "Plane":
@@ -205,13 +224,14 @@ def _inspect(job):
     doc = _open_copy(job)
     solids = []
     for obj in doc.Objects:
-        shape = getattr(obj, "Shape", None)
-        if shape is not None and not shape.isNull() and shape.Solids:
+        shape = _shape_of(obj)
+        if shape is not None and shape.Solids:
             solids.append({"object": obj.Name, "label": obj.Label, "solids": len(shape.Solids),
                            "volume_mm3": float(shape.Volume)})
     target = _solid(doc, job.get("object_name"))
-    result = {"solids": solids, "object": target.Name, "faces": _faces(target), "aliases": _aliases(doc),
-              "volume_mm3": float(target.Shape.Volume)}
+    shape = _global_shape(target)
+    result = {"solids": solids, "object": target.Name, "faces": _faces(shape), "aliases": _aliases(doc),
+              "volume_mm3": float(shape.Volume)}
     freecad.closeDocument(doc.Name)
     return result
 
@@ -324,8 +344,12 @@ def _run(job):
     _set_prefs(freecad, tools, settings.get("solver_cpus", 1))
 
     doc = _open_copy(job)
-    part = _solid(doc, job.get("object_name"))
-    faces_now = {item["face"] for item in _faces(part)}
+    source = part = _solid(doc, job.get("object_name"))
+    if source.getParentGeoFeatureGroup() is not None:
+        # FreeCAD's mesher and constraint writers read the object's local shape, not where its container puts it.
+        part = doc.addObject("Part::Feature", FEM_SOLID)
+        part.Shape = _global_shape(source)
+    faces_now = {item["face"] for item in _faces(part.Shape)}
     for group in ("fixed", "forces", "pressures"):
         for constraint in settings.get(group) or []:
             for ref in constraint["faces"]:
@@ -407,7 +431,7 @@ def _run(job):
     if not frd:
         raise WorkerError("FREECAD_FEM_SOLVER_FAILED", "the solver wrote no .frd result file")
     doc.saveAs(os.path.abspath(ANALYSIS_NAME))
-    result = {"object": part.Name, "mesh": mesh_info, "fixed_set_names": fixed_set_names, "volume_mm3": float(part.Shape.Volume),
+    result = {"object": source.Name, "mesh": mesh_info, "fixed_set_names": fixed_set_names, "volume_mm3": float(part.Shape.Volume),
               "frd": frd[0], "dat": dat[0] if dat else None, "inp": os.path.relpath(fea.inp_file_name),
               "analysis_file": ANALYSIS_NAME,
               "freecad_version": ".".join(str(p) for p in freecad.Version()[:4])}

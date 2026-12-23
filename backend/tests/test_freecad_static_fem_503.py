@@ -833,6 +833,25 @@ def test_env_points_the_bundled_python_at_freecad_libraries(tmp_path: Path) -> N
     assert execution._env(tmp_path / "run", runtime)["PYTHONPATH"] == str(lib.resolve())
 
 
+def _doc_object(name: str, shape, *, kind: str = "Part::Feature", users: list | None = None):
+    return SimpleNamespace(Name=name, Shape=shape, InList=users or [], isDerivedFrom=lambda other, k=kind: other == k)
+
+
+def test_worker_picks_the_solid_not_its_container_or_a_fem_mesh_object() -> None:
+    worker = _load_real_worker()
+    shape = SimpleNamespace(isNull=lambda: False, Solids=[object()])
+    beam = _doc_object("Beam", shape)
+    container = _doc_object("Cont", shape, kind="App::Part")  # an App::Part shows its child's solid as its own Shape
+    mesh = _doc_object("Mesh", beam, kind="Fem::FemMeshObject")  # a mesh object's Shape is a link, not a shape
+    beam.InList = [container, mesh]
+    copy = _doc_object(worker.FEM_SOLID, shape)
+    doc = SimpleNamespace(Objects=[container, beam, mesh, copy])
+    assert worker._solid(doc, None) is beam
+    assert worker._solid(doc, "Beam") is beam
+    with pytest.raises(worker.WorkerError):
+        worker._solid(doc, "Cont")
+
+
 def test_worker_requests_nodal_reactions_for_fixed_sets_only(tmp_path: Path) -> None:
     deck = tmp_path / "Mesh.inp"
     deck.write_text("*NODE PRINT, NSET=FIXED, TOTALS=ONLY\nRF\n*NODE PRINT, NSET=OTHER, TOTALS=ONLY\nRF\n", encoding="utf-8")

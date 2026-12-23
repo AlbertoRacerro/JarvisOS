@@ -83,7 +83,10 @@ In scope:
 3. **Input model.** The part is an `.FCStd` file the user already registered (Spec 327 references); the worker always works on a copy in the run directory and never writes the source. Spec 492 named
    parameters enter the job as `parameter_overrides` (`{alias, expression, source}`), validated with
    `validate_spreadsheet_edits`, applied to the copy and followed by `doc.recompute()`; a failed recompute fails the run
-   with its typed code. The live GUI document is not touched.
+   with its typed code. The live GUI document is not touched. A solid inside
+   an `App::Part` is inspected and analysed where FreeCAD places it: the analysis refers to a global copy of it
+   (`JarvisFemSolid`), so the run's analysis container does not follow later edits of the original in that one case. A FEM
+   mesh already in the file is not a candidate solid.
 4. **Settings contract** (`freecad_fem/settings.py`, versioned like Spec 491): one typed object for UI, chat and worker;
    each field has native bounds, a unit, its FreeCAD target (object type and property), a default and a per-field source
    in `default | local_model | chat | user`. A value outside bounds or a deferred setting is refused with a reason for
