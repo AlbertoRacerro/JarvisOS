@@ -646,7 +646,7 @@ def get_component_feature_history(project_id: str, version_id: str, component_id
         ).fetchone()
         if attached_id and (row is None or attached_id != row["candidate_id"]):
             sequence = _attached_feature_sequence(connection, attached_id)
-            filled = bool(sequence) and sequence.features[0].kind == "filled_body"
+            filled = sequence is not None and sequence.features[0].kind == "filled_body"
             # A stored row gives way only to filled bodies, so a chat-made body over it can be edited.
             if sequence and (row is None or filled):
                 if filled:

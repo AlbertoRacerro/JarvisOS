@@ -164,6 +164,7 @@ def compile_feature_sequence(
         values = ({key: raw if key in ("label", "shape") else _parameter_value(feature.feature_id, key, raw, parameters)
                    for key, raw in feature.params.items()}
                   if feature.kind == "filled_body" else _resolved(feature, parameters))
+        new_parts: list[dict[str, Any]]
         try:
             if feature.kind == "tube_run":
                 tube = TubeTemplateParams.model_validate(values)

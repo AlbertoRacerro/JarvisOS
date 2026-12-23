@@ -245,7 +245,7 @@ def test_direct_creation_history_events_parent_and_failed_build(monkeypatch) -> 
         assert first["persisted"] and first["revision"] == 1 and first["updated_by"] == "local-user"
         assert _creators(first) == {"body_1": "user"}
         assert _revision(client, base, component) == revision + 1
-        second = _applied(client, project, base, component, _sequence(_body(length=200)))
+        second = _applied(client, project, base, component, _sequence(_body(length=200, direction=(1, 0, 1))))
         assert second["revision"] == 2 and second["candidate_id"] != first["candidate_id"]
         with open_sqlite_connection() as connection:
             candidate = connection.execute(
@@ -257,7 +257,7 @@ def test_direct_creation_history_events_parent_and_failed_build(monkeypatch) -> 
         assert candidate["parent_candidate_id"] == first["candidate_id"] and events == 2
         spec = _base_spec(project, second["candidate_id"])
         assert spec["parts"][0]["params"] == {"shape": "cylinder", "diameter": 10, "length": 200}
-        assert "draft" not in spec
+        assert spec["parts"][0]["frame"]["direction"] == [1.0, 0.0, 1.0] and "draft" not in spec
 
         from app.modules.bluecad import candidate_build
         from app.modules.bluecad.models import BluecadError, BuildResult
