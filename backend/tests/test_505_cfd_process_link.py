@@ -371,7 +371,24 @@ def test_a_changed_or_missing_run_reports_run_changed(env: Env, monkeypatch: pyt
     assert env.codes() == []
 
 
-@pytest.mark.parametrize("tamper", ["digest", "value", "param", "copied_unit"])
+@pytest.mark.parametrize("over", [
+    {"observables": []}, {"settings": []}, {"coverage": []}, {"coverage": {"entries": ["x"]}}, {"state": None},
+    {"coverage": {"entries": [{"status": "skipped", "affected_outputs": None}]}}, b"\xff\xfe"])
+def test_a_malformed_run_file_never_makes_the_draft_unreadable(env: Env, over: dict[str, Any] | bytes) -> None:
+    env.bind()
+    for run_id in (NEWER, RUN):  # as just another run of the component, then as the linked one
+        env.run_path(run_id).parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(over, bytes):
+            env.run_path(run_id).write_bytes(over)
+        else:
+            path = env.run_path(run_id)
+            path.write_text(json.dumps({**_fixture_run(env.component_id, run_id), **over}), encoding="utf-8")
+        codes = env.codes()
+        assert codes == ([] if run_id == NEWER else ["CFD_BINDING_RUN_CHANGED"])
+        assert env.client.get(f"{env.base}/{env.draft_id}/cfd-bindings/eligible-runs").status_code == 200
+
+
+@pytest.mark.parametrize("tamper", ["digest", "value", "param", "source", "copied_unit"])
 def test_tampering_reports_digest_invalid(env: Env, monkeypatch: pytest.MonkeyPatch, tamper: str) -> None:
     env.bind()
     document = copy.deepcopy(env.document()[1])
@@ -382,6 +399,8 @@ def test_tampering_reports_digest_invalid(env: Env, monkeypatch: pytest.MonkeyPa
         unit["cfd_bindings"]["pressure_drop"]["value_si"] = 1.0
     elif tamper == "param":
         unit["params"]["pressure_drop"]["si"] = 1.0
+    elif tamper == "source":
+        unit["params"]["pressure_drop"]["source"]["ref_id"] = "another-binding"
     else:
         unit["cfd_bindings"]["pressure_drop"]["unit_id"] = "v2"
     env.write_document(document)
@@ -543,6 +562,9 @@ def test_bound_parameter_is_edited_only_after_unbinding(env: Env) -> None:
     env.revision = removed.json()["revision"]
     unit = env.document()[1]["objects"]["v1"]
     assert "cfd_bindings" not in unit and "pressure_drop" not in unit["params"]
+    disguised = {**edit, "values": {"pressure_drop": {**q(5, "Pa"), "source": {
+        "kind": "result", "ref_id": "x", "label": "CFD result (unvalidated)"}}}}
+    assert env.patch(disguised, status=422)["detail"]["code"] == "CFD_BINDING_SOURCE_RESERVED"
     env.patch(edit)
     assert env.document()[1]["objects"]["v1"]["params"]["pressure_drop"] == {"si": 5.0, "value": 5.0, "unit": "Pa"}
 
@@ -563,6 +585,7 @@ def test_newer_run_is_announced_and_only_a_rebind_changes_the_link(env: Env) -> 
     env.write_run(NEWER, setup_digest="setup-2", queued_at="2026-01-02T10:00:00Z",
                   observables={"pressure_drop_pa": 2000.0})
     env.write_run("9" * 32, setup_digest="setup-2", queued_at="2026-01-03T10:00:00Z", residual_converged=False)
+    env.write_run("8" * 32, setup_digest="setup-1", queued_at="2026-01-04T10:00:00Z")  # newest, but itself stale
     stored = env.document()
     view = env.view()
     assert view["newer_run"] == {"run_id": NEWER, "queued_at": "2026-01-02T10:00:00Z", "value_si": 2000.0,
@@ -570,7 +593,7 @@ def test_newer_run_is_announced_and_only_a_rebind_changes_the_link(env: Env) -> 
     assert view["status"] == "stale" and view["run_id"] == RUN and view["value_si"] == 1234.5
     assert env.document() == stored
     rows = env.client.get(f"{env.base}/{env.draft_id}/cfd-bindings/eligible-runs").json()
-    assert {row["run_id"]: row["eligible"] for row in rows} == {RUN: False, NEWER: True, "9" * 32: False}
+    assert {row["run_id"]: row["eligible"] for row in rows} == {RUN: False, NEWER: True, "9" * 32: False, "8" * 32: False}
     env.bind(run_id=NEWER)
     rebound = env.view()
     assert rebound["supersedes"] == first["binding_digest"] and rebound["value_si"] == 2000.0

@@ -116,9 +116,9 @@ def _run_dir(workspace_id: str, component_id: str, run_id: str) -> Path:
 def _read(path: Path) -> dict[str, Any]:
     try:
         value = json.loads((path / "run.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # ValueError: invalid JSON or invalid UTF-8
         raise CaseRunError("cfd_run_not_found", "CFD run was not found", 404) from exc
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or not isinstance(value.get("state"), str):
         raise CaseRunError("cfd_run_not_found", "CFD run was not found", 404)
     return value
 
