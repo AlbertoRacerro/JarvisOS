@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -586,3 +587,66 @@ def test_unqualified_default_reserves_full_host(tmp_path: Path, monkeypatch: pyt
     with pytest.raises(ValueError, match="resources exhausted"):
         jobs.start(["explicit"], job_type="compute", cores=1, **common)
 
+
+SESSION = "7f92f791-1c0a-4bba-8c0c-a083abfd7d28"
+
+
+def cut_off_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: dict[str, Any]) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    task = tmp_path / "task.txt"
+    task.write_text("task", encoding="utf-8")
+    monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
+    monkeypatch.setattr(jobs, "ledger", lambda *args: None)
+    routing = jobs._sibling("worker_routing")
+    monkeypatch.setattr(routing, "read_pools", lambda: {"claude": routing.Pool("claude", {"5h": 0.9}, 0.9)})
+    model = next(m for m in routing.MODELS if m.key == "sonnet")
+    common = {"root": tmp_path / "control", "spawn": lambda cmd: None, "wait": 0}
+    job = jobs.start(["bash", "-c", routing.bare_command(model)], worker="sonnet", inputs=[task], label="case",
+                     authority="spec 951", cwd=tmp_path, wall_hours=1, **common)
+    Path(job["log"]).write_text(json.dumps({"type": "result", "session_id": SESSION, **result}) +
+                                "\n[relay-jobs] failed (exit 1)\n", encoding="utf-8")
+    job.update(status="failed", exit_code=1, ended_at=jobs.iso(jobs.now_utc()))
+    jobs.write_json_atomic(jobs.job_path(job["id"], common["root"]), job)
+    return routing, job, common
+
+
+def test_a_worker_cut_off_by_the_usage_limit_goes_on_in_its_own_session_once(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, job, common = cut_off_worker(tmp_path, monkeypatch, {"api_error": "usage_limit_reached"})
+    lines = jobs.resume_cut_off(**common)
+    assert len(lines) == 1 and "resumed as" in lines[0]
+    again = next(j for j in jobs.all_jobs(common["root"]) if j["id"] != job["id"])
+    assert f"--resume {SESSION} " in again["argv"][2] and "TASK_FILE" not in again["argv"][2]
+    assert (again["cwd"], again["inputs"], again["authority"]) == (job["cwd"], job["inputs"], job["authority"])
+    assert jobs._validated_worker_pool(again) == "claude"
+    assert jobs.resume_cut_off(**common) == []  # the resumed worker owns the worktree now
+
+
+def test_work_a_later_worker_took_over_elsewhere_is_not_resumed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, job, common = cut_off_worker(tmp_path, monkeypatch, {"api_error": "usage_limit_reached"})
+    job["spec"] = "503"
+    jobs.write_json_atomic(jobs.job_path(job["id"], common["root"]), job)
+    later = {**job, "id": "j-20991231T000000Z-abcdef", "cwd": "/elsewhere", "created_at": "2099-12-31T00:00:00Z", "status": "succeeded"}
+    jobs.write_json_atomic(jobs.job_path(later["id"], common["root"]), later)
+    assert jobs.resume_cut_off(**common) == []
+
+
+def test_a_cut_off_worker_waits_when_quota_is_not_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    routing, _, common = cut_off_worker(tmp_path, monkeypatch, {"api_error": "usage_limit_reached"})
+    monkeypatch.setattr(routing, "read_pools", lambda: {"claude": routing.Pool("claude", {"5h": 0.0}, 0.0)})
+    assert "not resumed" in jobs.resume_cut_off(**common)[0]
+    assert len(jobs.all_jobs(common["root"])) == 1
+
+
+@pytest.mark.parametrize("result", [{"api_error": "overloaded"}, {"api_error": "usage_limit_reached", "session_id": "x; rm"}])
+def test_only_a_usage_limit_with_a_real_session_is_resumed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                           result: dict[str, Any]) -> None:
+    _, _, common = cut_off_worker(tmp_path, monkeypatch, result)
+    assert jobs.resume_cut_off(**common) == []
+
+
+def test_a_resume_line_is_the_only_other_command_a_worker_may_run() -> None:
+    routing = jobs._sibling("worker_routing")
+    model = next(m for m in routing.MODELS if m.key == "sonnet")
+    line = routing.bare_command(model, None, SESSION)
+    assert routing.is_worker_command("sonnet", None, ["bash", "-c", line])
+    assert not routing.is_worker_command("sonnet", None, ["bash", "-c", line + " && true"])
