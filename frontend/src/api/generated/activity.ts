@@ -6,6 +6,7 @@ export type ActivityProgress = {
   done: number;
   total: number;
   unit: string;
+  per_second: number | null;
 };
 
 export type ActivityLink = {
@@ -18,7 +19,7 @@ export type ActivityRow = {
   key: string;
   kind: "supervisor" | "worker" | "job" | "dynamic" | "research" | "script" | "generation" | "ai_error" | "download";
   title: string;
-  runner: "supervisione" | "modello di lavoro" | "motore locale" | "lavoro notturno";
+  runner: "supervisione" | "modello di lavoro" | "motore locale" | "lavoro notturno" | "Claude";
   started_at: string | null;
   ended_at: string | null;
   state: "running" | "done" | "failed" | "unknown";
@@ -46,6 +47,16 @@ export type ActivityQuota = {
   pools: ActivityQuotaPool[];
 };
 
+export type ActivityWait = {
+  key: string;
+  title: string;
+  who: string;
+  needs: "time" | "event" | "you";
+  since: string | null;
+  until: string | null;
+  note: string | null;
+};
+
 export type ActivityRead = {
   generated_at: string;
   running: number;
@@ -54,6 +65,7 @@ export type ActivityRead = {
   quota: ActivityQuota;
   downloads: ActivityRow[];
   downloads_empty: string;
+  waits: ActivityWait[];
 };
 
 export type ActivityDetailRead = {

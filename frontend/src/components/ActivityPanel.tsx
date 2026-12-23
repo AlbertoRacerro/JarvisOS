@@ -8,6 +8,7 @@ import {
   type ActivityDetailRead,
   type ActivityRead,
   type ActivityRow,
+  type ActivityWait,
   type SimulationCauseClass,
   type SimulationKind,
   type SimulationReportDetail,
@@ -56,8 +57,55 @@ function formatValue(value: unknown): string {
   return String(value);
 }
 
+const comma = (value: number, digits: number) => value.toLocaleString("it-IT", { maximumFractionDigits: digits });
+
+function duration(seconds: number): string {
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 1) return "meno di 1 min";
+  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
+  return `${Math.floor(minutes / 1440)} g ${Math.floor((minutes % 1440) / 60)} h`;
+}
+
+/** "2,1 di 4,3 GB · 3 MB/s · ancora 12 min" for a download; nothing for other work. */
+export function downloadProgress(row: ActivityRow): string | null {
+  const progress = row.progress;
+  if (!progress || row.kind !== "download") return null;
+  const [scale, unit, digits] = progress.total >= 1000 ? [1024, "GB", 1] as const : [1, "MB", 0] as const;
+  const amount = `${comma(progress.done / scale, digits)} di ${comma(progress.total / scale, digits)} ${unit}`;
+  if (row.state !== "running" || progress.per_second == null) return amount;
+  if (progress.per_second < 0.01) return `${amount} · fermo`;
+  return `${amount} · ${comma(progress.per_second, 1)} MB/s · ancora ${duration((progress.total - progress.done) / progress.per_second)}`;
+}
+
+/** The clock of a wait: the time left and the hour it ends, or how long it has lasted. */
+export function waitClock(wait: ActivityWait, now: number): string {
+  const until = wait.until ? Date.parse(wait.until) : NaN;
+  const since = wait.since ? Date.parse(wait.since) : NaN;
+  if (Number.isFinite(until)) {
+    const left = (until - now) / 1000;
+    if (left <= 0) return "scaduto";
+    const end = new Date(until);
+    const day = end.toDateString() === new Date(now).toDateString() ? "" : `${end.toLocaleDateString("it-IT", { weekday: "short", day: "numeric" })}, `;
+    return `tra ${duration(left)} · ${day}${end.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })}`;
+  }
+  return Number.isFinite(since) ? `da ${duration((now - since) / 1000)}` : "";
+}
+
+export function WaitView({ wait, now }: Readonly<{ wait: ActivityWait; now: number }>) {
+  const from = wait.since ? Date.parse(wait.since) : NaN;
+  const to = wait.until ? Date.parse(wait.until) : NaN;
+  const clock = waitClock(wait, now);
+  return <li className="activity-wait" data-needs={wait.needs}>
+    <strong>{wait.title}</strong>
+    <span className="activity-row__meta">{[wait.who, wait.note, clock].filter(Boolean).join(" · ")}</span>
+    {Number.isFinite(from) && to > from ? <progress value={Math.min(now - from, to - from)} max={to - from} aria-label="Tempo passato" /> : null}
+  </li>;
+}
+
 export function ActivityRowView({ row, now, onOpen }: Readonly<{ row: ActivityRow; now: number; onOpen?: (row: ActivityRow) => void }>) {
   const running = row.state === "running";
+  const downloaded = downloadProgress(row);
   return <li className="activity-row" data-state={row.state}>
     <button type="button" className="activity-row__open" onClick={() => onOpen?.(row)}>
       <strong>{row.title}</strong>
@@ -65,7 +113,7 @@ export function ActivityRowView({ row, now, onOpen }: Readonly<{ row: ActivityRo
       {row.progress
         ? <progress value={row.progress.done} max={row.progress.total} aria-label="Avanzamento" />
         : running ? <span className="activity-spinner" role="status" aria-label="In corso, avanzamento non misurabile" /> : null}
-      {row.step ? <span className="activity-row__step">{row.step}</span> : null}
+      {row.step || downloaded ? <span className="activity-row__step">{[row.step, downloaded].filter(Boolean).join(" · ")}</span> : null}
       {row.outcome && row.outcome !== row.state_word ? <span className="activity-row__outcome">{row.outcome}</span> : null}
     </button>
   </li>;
@@ -82,6 +130,10 @@ export function ActivityView({ data, now, onOpen }: Readonly<{ data: ActivityRea
       <p key={group.id} className="activity-group-down">{group.title}: non disponibile ({group.reason})</p>)}
     {data.rows.length === 0 ? <p>Nessuna attività in corso.</p>
       : <ul className="activity-list">{data.rows.map((row) => <ActivityRowView key={row.key} row={row} now={now} onOpen={onOpen} />)}</ul>}
+    {data.waits?.length ? <section aria-label="In attesa">
+      <h3>In attesa</h3>
+      <ul className="activity-list">{data.waits.map((wait) => <WaitView key={wait.key} wait={wait} now={now} />)}</ul>
+    </section> : null}
     <section aria-label="Download">
       <h3>Download</h3>
       {data.downloads.length === 0 ? <p>{data.downloads_empty || NO_DOWNLOADS}</p>

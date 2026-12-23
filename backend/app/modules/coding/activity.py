@@ -19,6 +19,7 @@ from app.core.database import open_sqlite_connection
 from app.modules.coding import control_room, provider_quota, relay_monitor
 from app.modules.coding.control_room import RegistryRow, parse_registry, short_title
 from app.modules.coding.runtime_truth import CANONICAL_RUNTIME_REPOSITORY
+from app.modules.coding.waits import ActivityWait, read_waits
 from app.modules.process_stack import dynamic_jobs
 
 MAX_ROWS = 50
@@ -30,7 +31,7 @@ WORKER_CLIS = frozenset({"claude", "codex", "gemini", "copilot", "agy"})
 ACTIVE_MISSION = frozenset({"running", "checkpointed", "queued", "waiting"})
 SCAN_FILES = 150
 
-Runner = Literal["supervisione", "modello di lavoro", "motore locale", "lavoro notturno"]
+Runner = Literal["supervisione", "modello di lavoro", "motore locale", "lavoro notturno", "Claude"]
 State = Literal["running", "done", "failed", "unknown"]
 ActivityKind = Literal[
     "supervisor",
@@ -49,6 +50,7 @@ class ActivityProgress(BaseModel):
     done: float
     total: float
     unit: str
+    per_second: float | None = None
 
 
 class ActivityLink(BaseModel):
@@ -97,6 +99,7 @@ class ActivityRead(BaseModel):
     quota: ActivityQuota
     downloads: list[ActivityRow]
     downloads_empty: str
+    waits: list[ActivityWait]
 
 
 class ActivityDetailRead(BaseModel):
@@ -226,7 +229,7 @@ def _supervisor_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[Ac
     word = MISSION_WORDS.get(state, NOT_VERIFIABLE)
     since = snap.get("waiting_since") or (snap.get("turn") or {}).get("at") or snap.get("at")
     rows = [ActivityRow(
-        key="mission", kind="supervisor", title="Il supervisore sta portando avanti il lavoro",
+        key="mission", kind="supervisor", title="Il supervisore sta portando avanti il lavoro" if state in ACTIVE_MISSION else "Supervisore",
         runner="supervisione", started_at=since, ended_at=None,
         state="running" if state in ACTIVE_MISSION else "unknown", state_word=word, progress=None,
         step=word, outcome=None, links=[])]
@@ -484,6 +487,8 @@ def _download_rows(now: datetime) -> list[ActivityRow]:
                 done=round(done_val / (1024 * 1024), 1),
                 total=round(float(bytes_total) / (1024 * 1024), 1),
                 unit="MB",
+                per_second=round(float(speed) / (1024 * 1024), 2)
+                if row_state == "running" and isinstance(speed := data.get("bytes_per_second"), (int, float)) else None,
             )
 
         row_id = str(data.get("id") or path.stem)
@@ -492,7 +497,7 @@ def _download_rows(now: datetime) -> list[ActivityRow]:
                 key=f"download:{row_id}",
                 kind="download",
                 title=title,
-                runner="motore locale",
+                runner="Claude" if data.get("by") == "Claude" else "motore locale",
                 started_at=data.get("started_at"),
                 ended_at=ended,
                 state=row_state,
@@ -536,6 +541,7 @@ def read(now: datetime | None = None) -> ActivityRead:
         quota=_quota(),
         downloads=downloads,
         downloads_empty="nessun download registrato",
+        waits=read_waits(now),
     )
 
 
