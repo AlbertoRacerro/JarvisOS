@@ -141,7 +141,7 @@ assert.match(inspector, /\{BODY_LABELS\[key\]\} \(mm\)/);
 for (const label of ["Position X (mm)", "Position Y (mm)", "Position Z (mm)", "Direction X", "Direction Y", "Direction Z"]) assert.ok(inspector.includes(`"${label}"`), label);
 for (const shape of ["box", "cylinder", "sphere"]) assert.match(inspector, new RegExp(`${shape}: \\{`));
 assert.match(inspector, /box local z is global z projected perpendicular to it/);
-assert.match(inspector, /disabled bodies and parameter links of an earlier sequence do not come back/);
+assert.match(inspector, /disabled bodies and parameter links of an earlier sequence do not come back\. Rebuild geometry replaces the whole earlier tube or bend history on this component/);
 assert.match(api, /"serpentine" \| "filled_body"/);
 assert.match(api, /created_by\?: "user" \| "assistant" \| null/);
 assert.match(pkg, /npm run test:508/);

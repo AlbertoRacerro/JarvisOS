@@ -286,7 +286,7 @@ export default function DesignFeatureInspector({ projectId, versionId, component
             : read.attached_candidate_id ? "The attached geometry has no editable feature list; rebuilding replaces it."
               : "No geometry yet. Add a feature, then rebuild."}
     </p>
-    {!read?.persisted && read?.sequence?.features[0]?.kind === "filled_body" ? <p className="design-feature-inspector__note">Listed from the attached geometry with literal values: disabled bodies and parameter links of an earlier sequence do not come back.</p> : null}
+    {!read?.persisted && read?.sequence?.features[0]?.kind === "filled_body" ? <p className="design-feature-inspector__note">Listed from the attached geometry with literal values: disabled bodies and parameter links of an earlier sequence do not come back. Rebuild geometry replaces the whole earlier tube or bend history on this component, if it has one.</p> : null}
     {draftNote ? <p><span className="design-project__reduced-status design-project__reduced-status--obsolete">Draft</span> {draftNote}</p> : null}
     {features.length ? <ol className="design-feature-inspector__list">
       {features.map((feature, index) => <li key={feature.feature_id}>
