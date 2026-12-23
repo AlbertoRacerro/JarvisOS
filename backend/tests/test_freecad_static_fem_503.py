@@ -1044,3 +1044,350 @@ def test_worker_probe_reads_enumerations_from_the_object_it_made(monkeypatch: py
     monkeypatch.setattr(worker, "_freecad", lambda: freecad)
     result = worker._probe({"contract_properties": {"Fem::FemMeshGmsh": ["Algorithm2D"]}})
     assert result["contract_ok"] and result["enumerations"] == {"Fem::FemMeshGmsh.Algorithm2D": ["Automatic"]}
+
+
+# ---- protections: containment, integrity and limits --------------------------------------------------
+
+def test_result_paths_from_the_worker_stay_inside_the_run_directory(tmp_path: Path) -> None:
+    run_dir, outside = tmp_path / "run", tmp_path / "outside"
+    (run_dir / "solver").mkdir(parents=True)
+    outside.mkdir()
+    (run_dir / "solver" / "job.frd").write_text("x", encoding="utf-8")
+    (outside / "job.frd").write_text("x", encoding="utf-8")
+    (run_dir / "link.frd").symlink_to(run_dir / "solver" / "job.frd")
+    (run_dir / "away").symlink_to(outside)
+    assert fem_service._inside(run_dir, "solver/job.frd") == run_dir / "solver" / "job.frd"
+    for bad in (str(run_dir / "solver" / "job.frd"), "solver/../solver/job.frd", "../outside/job.frd", "link.frd", "away/job.frd",
+                "", None, 7):
+        with pytest.raises(execution.FemExecutionError) as refused:
+            fem_service._inside(run_dir, bad)
+        assert refused.value.code == "FREECAD_FEM_WORKER_PROTOCOL_ERROR"
+
+
+@pytest.mark.parametrize("tamper", ["content", "file_symlink", "directory_symlink"])
+def test_a_tampered_or_symlinked_source_file_is_refused(env, tamper: str) -> None:
+    from app.core.paths import build_paths
+
+    tmp_path, digest = env
+    source = build_paths().bluecad_freecad_source_file("main", digest)
+    body = source.read_bytes()
+    if tamper == "content":
+        source.write_bytes(body + b"x")
+    elif tamper == "file_symlink":
+        (tmp_path / "elsewhere.FCStd").write_bytes(body)
+        source.unlink()
+        source.symlink_to(tmp_path / "elsewhere.FCStd")
+    else:
+        real = tmp_path / "moved"
+        source.parent.rename(real)
+        source.parent.symlink_to(real)
+    with pytest.raises(execution.FemExecutionError) as refused:
+        fem_service.get_setup("main", digest)
+    assert refused.value.code == ("FREECAD_FILE_INVALID" if tamper == "content" else "FREECAD_FILE_NOT_FOUND")
+
+
+def _call_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str, **limits) -> dict:
+    worker = tmp_path / "scripted_worker.py"
+    worker.write_text(script, encoding="utf-8")
+    monkeypatch.setattr(execution, "WORKER_SCRIPT", worker)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(exist_ok=True)
+    values = {"wall_seconds": 30, "memory_bytes": 2**30, "disk_bytes": 2**30, "output_bytes": 2**20, **limits}
+    return execution.run_worker("run", run_dir, {}, execution.RunLimits(disk_path=run_dir, **values), Path(sys.executable))
+
+
+OK_RESULT = "open('result.json', 'w').write('{\"ok\": true}')\n"
+
+
+def test_the_worker_gets_a_minimal_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JARVISOS_TEST_API_KEY", "not-for-the-worker")
+    result = _call_worker(tmp_path, monkeypatch, "import json, os\n"
+                          "json.dump({'ok': True, 'env': sorted(os.environ)}, open('result.json', 'w'))\n")
+    allowed = {"PATH", "PYTHONPATH", "TMPDIR", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+               "QT_QPA_PLATFORM", "LANG", "LC_ALL", "PYTHONIOENCODING", "OMP_NUM_THREADS"}
+    assert set(result["env"]) - {"LC_CTYPE"} <= allowed
+
+
+def test_a_result_left_by_an_earlier_call_is_never_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "result.json").write_text('{"ok": true}', encoding="utf-8")
+    with pytest.raises(execution.FemExecutionError) as refused:
+        _call_worker(tmp_path, monkeypatch, "pass\n")
+    assert refused.value.code == "FREECAD_FEM_WORKER_PROTOCOL_ERROR"
+
+
+def test_a_symlinked_or_oversized_result_file_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "planted.json").write_text('{"ok": true}', encoding="utf-8")
+    with pytest.raises(execution.FemExecutionError):
+        _call_worker(tmp_path, monkeypatch, f"import os\nos.symlink({str(tmp_path / 'planted.json')!r}, 'result.json')\n")
+    monkeypatch.setattr(execution, "MAX_RESULT_BYTES", 8)
+    with pytest.raises(execution.FemExecutionError) as refused:
+        _call_worker(tmp_path, monkeypatch, OK_RESULT)
+    assert refused.value.code == "FREECAD_FEM_WORKER_PROTOCOL_ERROR"
+
+
+def test_a_resource_limit_is_a_typed_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(execution.FemExecutionError) as limit:
+        _call_worker(tmp_path, monkeypatch, OK_RESULT + "print('x' * 100000)\n", output_bytes=100)
+    assert limit.value.code == "FREECAD_FEM_LIMIT"
+
+
+@pytest.mark.parametrize(("free", "code"), [(2**60, None), (2**20, "FREECAD_FEM_HOST_RESOURCES")])
+def test_run_limits_are_capped_and_have_a_floor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free: int, code: str | None) -> None:
+    monkeypatch.setattr(execution, "read_host", lambda root: None)
+    monkeypatch.setattr(execution, "host_ceilings", lambda host: {"memory_bytes": free, "disk_bytes": free})
+    if code is None:
+        limits = execution.make_limits(tmp_path, 60)
+        assert (limits.memory_bytes, limits.disk_bytes) == (execution.MAX_MEMORY_BYTES, execution.MAX_DISK_BYTES)
+        return
+    with pytest.raises(execution.FemExecutionError) as refused:
+        execution.make_limits(tmp_path, 60)
+    assert refused.value.code == code
+
+
+def test_inspect_is_refused_while_another_analysis_runs(env) -> None:
+    _, digest = env
+    assert fem_service._RUN_LOCK.acquire(blocking=False)
+    try:
+        with _client() as client:
+            busy = client.post(f"{BASE}/setup/inspect", json={"file_sha256": digest})
+            assert busy.status_code == 409 and busy.json()["detail"]["code"] == "FREECAD_FEM_BUSY"
+    finally:
+        fem_service._RUN_LOCK.release()
+
+
+@pytest.mark.parametrize("damage", ["node_count", "missing_field_node", "no_terminator"])
+def test_an_incomplete_frd_is_a_parse_error(tmp_path: Path, damage: str) -> None:
+    lines, mesh_nodes = _frd().splitlines(), 4
+    if damage == "node_count":
+        mesh_nodes = 5
+    elif damage == "missing_field_node":
+        del lines[next(i for i, line in enumerate(lines) if "DISP" in line) + 5]
+    else:
+        lines.remove(" 9999")
+    (tmp_path / "r.frd").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with pytest.raises(results.ResultParseError):
+        results.evaluate(frd_path=tmp_path / "r.frd", dat_path=None, inp_path=None, setup_values=_setup(**_full_values())["values"],
+                         mesh={"nodes": mesh_nodes}, density_tonne_mm3=None, volume_mm3=None, yield_mpa=None, fixed_count=1,
+                         fixed_set_names=["FIXED"])
+
+
+def test_a_repeated_reaction_set_is_not_evaluated(tmp_path: Path) -> None:
+    assert _evaluate(tmp_path, dat=_dat() + _dat())["equilibrium"]["status"] == "not_evaluated"
+
+
+# ---- protections inside the worker, against a fake FreeCAD -------------------------------------------
+
+class _Stop(Exception):
+    """Raised at the mesh step: everything the job asked for has been built."""
+
+
+def _fake_freecad(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, worker, *, state: tuple = ()) -> SimpleNamespace:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "part.FCStd").write_bytes(b"PK")
+    for name in ("NUMBER_OF_CPUS", "CCX_NPROC_EQUATION_SOLVER"):
+        monkeypatch.setenv(name, "")
+    seen = SimpleNamespace(prefs={}, made={}, sheet_edits=[])
+
+    def add(kind: str, name: str):
+        obj = SimpleNamespace(Name=name, TypeId=kind, State=[], InList=[], addObject=lambda item: None)
+        seen.made[name] = seen.made[kind] = obj
+        doc.Objects.append(obj)
+        return obj
+
+    point = SimpleNamespace(x=0.0, y=0.0, z=0.0)
+    face = SimpleNamespace(Surface=object(), Area=1.0, CenterOfMass=point)
+    shape = SimpleNamespace(isNull=lambda: False, Solids=[object()], Faces=[face, face], Volume=1.0)
+    beam = SimpleNamespace(Name="Beam", TypeId="Part::Feature", Shape=shape, InList=[], State=list(state),
+                           isDerivedFrom=lambda kind: False, getParentGeoFeatureGroup=lambda: None)
+    def cell_value(cell: str):
+        text = seen.sheet_edits[-1][1] if seen.sheet_edits else "200 mm"
+        unit = {"mm": (1, 0, 0), "kg": (0, 1, 0), "deg": (0, 0, 1)}.get(text.split()[-1])
+        return float(text.split()[0]) if unit is None else SimpleNamespace(Unit=SimpleNamespace(Signature=unit))
+
+    sheet = SimpleNamespace(Name="Params", TypeId="Spreadsheet::Sheet", State=[], InList=[], isDerivedFrom=lambda kind: False,
+                            getCellFromAlias={"Length": "A1"}.get, get=cell_value,
+                            set=lambda cell, text: seen.sheet_edits.append((cell, text)))
+    doc = SimpleNamespace(Name="d", Objects=[beam, sheet], addObject=add, recompute=lambda: None)
+    seen.beam = beam
+
+    def group(path: str):
+        values = seen.prefs.setdefault(path.rsplit("/", 1)[-1], {})
+        return SimpleNamespace(SetBool=values.__setitem__, SetString=values.__setitem__, SetInt=values.__setitem__)
+
+    monkeypatch.setattr(worker, "_freecad", lambda: SimpleNamespace(ParamGet=group, openDocument=lambda name: doc,
+                                                                      Vector=lambda *c: c))
+    makers = ("Analysis", "SolverCalculiXCcxTools", "MaterialSolid", "ConstraintFixed", "ConstraintForce",
+              "ConstraintPressure", "ConstraintSelfWeight", "MeshGmsh")
+    fem_objects = {"make" + kind: lambda doc_, name="Mesh", kind=kind: add(kind, name) for kind in makers}
+    monkeypatch.setitem(sys.modules, "ObjectsFem", SimpleNamespace(**fem_objects))
+    monkeypatch.setitem(sys.modules, "femmesh", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "femmesh.gmshtools", SimpleNamespace(GmshTools=lambda mesh: None))
+    monkeypatch.setitem(sys.modules, "femtools", SimpleNamespace(ccxtools=None))
+    monkeypatch.setattr(worker, "_probe", lambda job: {"contract_ok": True, "property_drift": {}})
+
+    def stop(tool):
+        raise _Stop
+
+    monkeypatch.setattr(worker, "_make_mesh", stop)
+    return seen
+
+
+def _worker_job(**settings) -> dict:
+    values = {"fixed": [{"faces": [{"face": 1}]}], "solver_cpus": 2, **settings}
+    return {"operation": "run", "object_name": None, "parameter_overrides": [], "settings": values,
+            "material": {"name": "JarvisMaterial", "youngs_modulus_mpa": 2.0e5, "poisson_ratio": 0.3, "density_tonne_mm3": 7.85e-9},
+            "tools": {"ccx": {"path": "/pinned/ccx"}, "gmsh": {"path": "/pinned/gmsh"}}}
+
+
+def test_worker_builds_loads_material_and_tool_paths_from_the_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = _load_real_worker()
+    seen = _fake_freecad(monkeypatch, tmp_path, worker)
+    job = _worker_job(forces=[{"faces": [{"face": 2}], "magnitude_n": 100.0, "direction": [0, 3, -4], "reversed": True}],
+                      pressures=[{"faces": [{"face": 2}], "magnitude_mpa": 3.0, "reversed": True}],
+                      self_weight_enabled=True, gravity_m_s2=[0.0, 0.0, -9810.0])
+    with pytest.raises(_Stop):
+        worker._run(job)
+    force, pressure, line = seen.made["ConstraintForce"], seen.made["ConstraintPressure"], seen.made["ForceDirection"]
+    assert (force.Force, force.Reversed) == ("100.0 N", True) and force.References == [(seen.beam, ["Face2"])]
+    assert (line.X2, line.Y2, line.Z2) == pytest.approx((0.0, 0.6, -0.8)) and force.Direction == (line, ["Edge1"])
+    assert (pressure.Pressure, pressure.Reversed) == ("3.0 MPa", True)
+    assert seen.made["ConstraintFixed"].References == [(seen.beam, ["Face1"])]
+    material = seen.made["MaterialSolid"].Material
+    assert float(material["Density"].split()[0]) == pytest.approx(7850.0) and material["Density"].endswith("kg/m^3")
+    assert material["YoungsModulus"] == "200000.0 MPa" and material["PoissonRatio"] == "0.3"
+    assert seen.made["ConstraintSelfWeight"].GravityDirection == pytest.approx((0.0, 0.0, -1.0))
+    assert seen.prefs["Ccx"]["ccxBinaryPath"] == "/pinned/ccx" and seen.prefs["Ccx"]["UseStandardCcxLocation"] is False
+    assert seen.prefs["Gmsh"]["gmshBinaryPath"] == "/pinned/gmsh" and seen.prefs["Gmsh"]["UseStandardGmshLocation"] is False
+
+
+@pytest.mark.parametrize(("case", "code"), [
+    ("unknown_face", "FACE_UNKNOWN"), ("drift", "FREECAD_FEM_CONTRACT_DRIFT"), ("recompute", "FREECAD_RECOMPUTE_FAILED"),
+    ("alias", "FREECAD_ALIAS_NOT_FOUND"),
+])
+def test_worker_refuses_what_the_part_or_freecad_does_not_have(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                              case: str, code: str) -> None:
+    worker = _load_real_worker()
+    _fake_freecad(monkeypatch, tmp_path, worker, state=("Invalid",) if case == "recompute" else ())
+    job = _worker_job()
+    if case == "unknown_face":
+        job["settings"]["fixed"] = [{"faces": [{"face": 3}]}]
+    elif case == "drift":
+        monkeypatch.setattr(worker, "_probe", lambda job: {"contract_ok": False, "property_drift": {"X": ["Y"]}})
+    elif case == "alias":
+        job["parameter_overrides"] = [{"alias": "Width", "expression": "1 mm", "source": "user"}]
+    with pytest.raises(worker.WorkerError) as refused:
+        worker._run(job)
+    assert refused.value.code == code
+
+
+def test_worker_applies_a_known_alias_to_the_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = _load_real_worker()
+    seen = _fake_freecad(monkeypatch, tmp_path, worker)
+    job = _worker_job()
+    job["parameter_overrides"] = [{"alias": "Length", "expression": "210 mm", "source": "user"}]
+    with pytest.raises(_Stop):
+        worker._run(job)
+    assert seen.sheet_edits == [("A1", "210 mm")]
+
+
+@pytest.mark.parametrize(("expression", "accepted"), [("210 mm", True), ("210", True), ("300 kg", False), ("300 deg", False)])
+def test_worker_refuses_an_override_of_another_unit_dimension(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                             expression: str, accepted: bool) -> None:
+    worker = _load_real_worker()
+    _fake_freecad(monkeypatch, tmp_path, worker)
+    job = _worker_job()
+    job["parameter_overrides"] = [{"alias": "Length", "expression": expression, "source": "user"}]
+    with pytest.raises(_Stop if accepted else worker.WorkerError) as raised:
+        worker._run(job)
+    if not accepted:
+        assert raised.value.code == "FREECAD_ALIAS_UNIT_MISMATCH"
+
+
+@pytest.mark.parametrize("patch", [
+    {"mesh_max_length_mm": 10**400},
+    {"gravity_m_s2": [0, 0, 10**400]},
+    {"forces": [{"faces": [_face(2)], "magnitude_n": 10**400, "direction": [0, 0, -1]}]},
+    {"fixed": [{"faces": [{"face": 1, "area_mm2": 10**400}]}]},
+])
+def test_a_huge_integer_is_a_422_not_a_crash(env, patch: dict) -> None:
+    _, digest = env
+    with _client() as client:
+        response = client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": patch})
+    assert response.status_code == 422 and response.json()["detail"]["code"] == "SETTING_NOT_FINITE"
+
+
+def test_a_direction_too_large_to_normalise_is_refused() -> None:
+    with pytest.raises(fem.FemSettingError):
+        _setup(forces=[{"faces": [_face(2)], "magnitude_n": 1.0, "direction": [1e200, 0, 0]}])
+
+
+@pytest.mark.parametrize("content", ["{not json", "[]", '{"values": {}, "sources": {}}'])
+def test_a_corrupt_setup_is_reported_and_only_a_whole_setup_replaces_it(env, content: str) -> None:
+    _, digest = env
+    with _client() as client:
+        _ready_setup(client, digest)
+        fem_service._setup_path("main", digest).write_text(content, encoding="utf-8")
+        for response in (client.get(f"{BASE}/setup", params={"file_sha256": digest}),
+                         client.post(f"{BASE}/runs", json={"file_sha256": digest}),
+                         client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": {"mesh_max_length_mm": 2.0}})):
+            assert response.status_code == 409 and response.json()["detail"]["code"] == "FREECAD_FEM_SETUP_CORRUPT"
+        assert fem_service._setup_path("main", digest).read_text(encoding="utf-8") == content
+        whole = {**fem.default_setup()["values"], **_full_values()}
+        assert client.put(f"{BASE}/setup", json={"file_sha256": digest, "values": whole}).status_code == 200
+        assert client.get(f"{BASE}/setup", params={"file_sha256": digest}).json()["values"]["material_id"] == "pet"
+
+
+def test_concurrent_setup_changes_are_not_lost(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    import time
+
+    _, digest = env
+    real = fem.apply_patch
+
+    def slow(*args, **kwargs):
+        time.sleep(0.2)  # both writers have read the setup unless the change is serialised
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(fem, "apply_patch", slow)
+    failures: list[BaseException] = []
+
+    def change(patch: dict) -> None:
+        try:
+            fem_service.put_setup("main", digest, patch, "user")
+        except BaseException as exc:  # noqa: BLE001 - reported by the assertion below
+            failures.append(exc)
+
+    writers = [threading.Thread(target=change, args=(patch,)) for patch in ({"mesh_max_length_mm": 2.0}, {"mesh_element_order": 1})]
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join()
+    values = fem_service.get_setup("main", digest)["values"]
+    assert not failures and (values["mesh_max_length_mm"], values["mesh_element_order"]) == (2.0, 1)
+
+
+def test_worker_probe_reports_a_missing_property(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = _load_real_worker()
+    names = ("makeMaterialSolid", "makeConstraintFixed", "makeConstraintForce", "makeConstraintPressure",
+             "makeConstraintSelfWeight", "makeMeshGmsh", "makeSolverCalculiXCcxTools")
+    monkeypatch.setitem(sys.modules, "ObjectsFem",
+                        SimpleNamespace(**dict.fromkeys(names, lambda doc: SimpleNamespace(PropertiesList=["Force"]))))
+    monkeypatch.setattr(worker, "_freecad", lambda: SimpleNamespace(newDocument=lambda name: SimpleNamespace(Name=name),
+                                                                      closeDocument=lambda name: None, Version=lambda: ["1"]))
+    result = worker._probe({"contract_properties": {"Fem::ConstraintForce": ["Force", "Reversed"], "Fem::Unknown": []}})
+    assert not result["contract_ok"]
+    assert result["property_drift"] == {"Fem::ConstraintForce": ["Reversed"], "Fem::Unknown": ["<object type unknown to the worker>"]}
+
+
+@pytest.mark.parametrize("job", [
+    {"parameter_overrides": [{"alias": "a b", "expression": "1"}]},
+    {"parameter_overrides": [{"alias": "A", "expression": "1", "script": "x"}]},
+    {"material": {"name": "S", "script": "x"}},
+])
+def test_worker_refuses_a_malformed_alias_or_material(tmp_path: Path, job: dict) -> None:
+    worker = _load_real_worker()
+    (tmp_path / "job.json").write_text(json.dumps({"operation": "run", **job}), encoding="utf-8")
+    with pytest.raises(worker.WorkerError) as refused:
+        worker._load_job(str(tmp_path / "job.json"))
+    assert refused.value.code == "FREECAD_FEM_JOB_INVALID"

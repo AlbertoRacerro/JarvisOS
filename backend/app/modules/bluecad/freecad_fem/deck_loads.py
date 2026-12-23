@@ -91,7 +91,9 @@ def _face_vectors(points: list[Vector]) -> list[Vector]:
 
 
 def _cards(lines: Iterable[str]) -> Iterator[tuple[str, dict[str, str], list[str]]]:
-    keyword, params, data = "", {}, []
+    keyword = ""
+    params: dict[str, str] = {}
+    data: list[str] = []
     for raw in lines:
         line = raw.strip()
         if not line or line.startswith("**"):
@@ -174,10 +176,10 @@ def _external_loads(inp_path: Path, nodes: set[int]) -> dict[int, Vector]:
             loads[node] = [a + b for a, b in zip(loads[node], force, strict=True)]
 
     for line in concentrated:
-        node, dof, value = (token.strip() for token in line.split(",")[:3])
-        if not node.isdigit() or dof not in ("1", "2", "3"):
+        number, dof, value = (token.strip() for token in line.split(",")[:3])
+        if not number.isdigit() or dof not in ("1", "2", "3"):
             raise UncorrectableLoad("carico non calcolabile: *CLOAD su un insieme o su un grado di libertà non traslazionale")
-        add(int(node), [float(value) if axis == int(dof) - 1 else 0.0 for axis in range(3)])
+        add(int(number), [float(value) if axis == int(dof) - 1 else 0.0 for axis in range(3)])
     for line in distributed:
         target, label, *values = (token.strip() for token in line.split(",") if token.strip())
         label = label.upper()

@@ -83,7 +83,9 @@ In scope:
 3. **Input model.** The part is an `.FCStd` file the user already registered (Spec 327 references); the worker always works on a copy in the run directory and never writes the source. Spec 492 named
    parameters enter the job as `parameter_overrides` (`{alias, expression, source}`), validated with
    `validate_spreadsheet_edits`, applied to the copy and followed by `doc.recompute()`; a failed recompute fails the run
-   with its typed code. The live GUI document is not touched. A solid inside
+   with its typed code; a new
+   value whose unit dimension differs from the one it replaces is refused (`FREECAD_ALIAS_UNIT_MISMATCH`; a plain number is
+   accepted). The live GUI document is not touched. A solid inside
    an `App::Part` is inspected and analysed where FreeCAD places it: the analysis refers to a global copy of it
    (`JarvisFemSolid`), so the run's analysis container does not follow later edits of the original in that one case. A FEM
    mesh already in the file is not a candidate solid.
@@ -131,7 +133,8 @@ In scope:
    change it there; the UI offers it for download. Reading edits made in the FreeCAD GUI back into the Jarvis setup is a
    follow-up (PARK item). Each run stores the full settings with sources, the part file hash, the parameter overrides with
    sources, tool versions and binary hashes, results, log and typed errors, as JSON beside the
-   artifacts under the data root, with no SQLite migration. The record is written as `running` before the worker starts; a
+   artifacts under the data root, with no SQLite migration. A saved setup that cannot be read is reported (`FREECAD_FEM_SETUP_CORRUPT`), never
+   replaced by defaults. The record is written as `running` before the worker starts; a
    run the backend no longer owns reads as `interrupted`, and a read or write error ends as `failed`.
 8. **Spec 501.** The 501 screening section stays where it is, above the new section; this slice does not link the two.
    Letting `fem_x10_check` read a FreeCAD run is a PARK item in `docs/FUTURE_IMPROVEMENTS.md` (it needs the 501 geometry,

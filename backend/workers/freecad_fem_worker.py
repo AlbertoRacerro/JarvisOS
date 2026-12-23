@@ -120,6 +120,13 @@ def _probe(job):
             "property_drift": missing, "enumerations": enums, "contract_ok": not missing}
 
 
+def _dimension(value):
+    """Unit signature of a spreadsheet value; None for a plain number or text."""
+    unit = getattr(value, "Unit", None)
+    signature = None if unit is None else tuple(unit.Signature)
+    return signature if signature and any(signature) else None
+
+
 def _open_copy(job):
     freecad = _freecad()
     if not os.path.isfile(PART_NAME):
@@ -129,23 +136,30 @@ def _open_copy(job):
     except Exception as exc:  # FreeCAD raises generic exceptions
         raise WorkerError("FREECAD_FEM_PART_UNREADABLE", f"FreeCAD could not open the part: {exc}") from exc
     overrides = job.get("parameter_overrides") or []
+    changed = []
     if overrides:
+        doc.recompute()  # the values being replaced
         sheets = [obj for obj in doc.Objects if obj.TypeId == "Spreadsheet::Sheet"]
         for item in overrides:
             cell = None
             for sheet in sheets:
                 cell = sheet.getCellFromAlias(item["alias"])
                 if cell:
+                    changed.append((item["alias"], sheet, cell, _dimension(sheet.get(cell))))
                     sheet.set(cell, item["expression"])
                     break
             if not cell:
                 raise WorkerError("FREECAD_ALIAS_NOT_FOUND", "alias not found in any spreadsheet: {}".format(item["alias"]))
-        doc.recompute()
-    else:
-        doc.recompute()
+    doc.recompute()
     bad = [obj.Name for obj in doc.Objects if "Invalid" in obj.State or "Error" in obj.State]
     if bad:
         raise WorkerError("FREECAD_RECOMPUTE_FAILED", "recompute failed for: {}".format(", ".join(bad[:10])))
+    for alias, sheet, cell, before in changed:
+        after = _dimension(sheet.get(cell))
+        # FreeCAD would read "300 kg" as 300 mm; a plain number takes the unit of whatever uses the parameter.
+        if after is not None and after != before:
+            raise WorkerError("FREECAD_ALIAS_UNIT_MISMATCH",
+                              f"the unit of the new value of {alias} does not match the one it replaces")
     return doc
 
 

@@ -34,6 +34,7 @@ RUN_ID_RE = re.compile(r"^femrun_[0-9a-f]{12}$")
 LOG_KEEP_CHARS = 200_000
 MAX_OVERRIDES = 50
 _RUN_LOCK = threading.Lock()
+_SETUP_LOCK = threading.Lock()  # a setup change reads, merges and writes
 _ACTIVE: set[str] = set()  # run ids this process is running
 _INTERRUPTED = "Il backend si è fermato durante l'analisi: nessun risultato è stato registrato."
 
@@ -131,9 +132,26 @@ def _known_faces(workspace_id: str, file_sha256: str) -> dict[int, dict[str, Any
     return {int(face["face"]): face for face in cached["faces"] if isinstance(face, dict) and "face" in face}
 
 
+def _stored_setup(workspace_id: str, file_sha256: str) -> tuple[dict[str, Any] | None, bool]:
+    """The saved setup, and whether a file is there that cannot be read as one."""
+    path = _setup_path(workspace_id, file_sha256)
+    stored = _read_json(path)
+    if stored is not None and stored.get("version") == fem.FREECAD_FEM_SETTINGS_VERSION and all(
+            isinstance(stored.get(part), dict) and set(stored[part]) == set(fem.FIELDS) for part in ("values", "sources")):
+        return stored, False
+    return None, path.exists()
+
+
+def _corrupt_setup() -> FemExecutionError:
+    return FemExecutionError("FREECAD_FEM_SETUP_CORRUPT",
+                             "Le impostazioni salvate non sono leggibili: invia tutte le impostazioni per sostituirle.", 409)
+
+
 def get_setup(workspace_id: str, file_sha256: str) -> dict[str, Any]:
     _source_file(workspace_id, file_sha256)
-    stored = _read_json(_setup_path(workspace_id, file_sha256))
+    stored, corrupt = _stored_setup(workspace_id, file_sha256)
+    if corrupt:
+        raise _corrupt_setup()
     if stored is None:
         return {**fem.default_setup(), "file_sha256": file_sha256, "updated_at": None}
     return stored
@@ -142,13 +160,17 @@ def get_setup(workspace_id: str, file_sha256: str) -> dict[str, Any]:
 def put_setup(workspace_id: str, file_sha256: str, patch: dict[str, Any], source: str) -> dict[str, Any]:
     """Change named fields; ``source`` is supplied by the caller (route or tool), never by a request body."""
     _source_file(workspace_id, file_sha256)
-    current = _read_json(_setup_path(workspace_id, file_sha256))
-    try:
-        admitted = fem.apply_patch(current, patch, source, known_faces=_known_faces(workspace_id, file_sha256))
-    except fem.FemSettingError as exc:
-        raise FemExecutionError(exc.code, f"{exc.field} {exc.message}", 400, {"field": exc.field, **exc.detail}) from exc
-    record = {**admitted, "file_sha256": file_sha256, "updated_at": _now()}
-    _write_json(_setup_path(workspace_id, file_sha256), record)
+    with _SETUP_LOCK:
+        current, corrupt = _stored_setup(workspace_id, file_sha256)
+        if corrupt and set(patch) != set(fem.FIELDS):  # only a whole setup may replace an unreadable one
+            raise _corrupt_setup()
+        try:
+            admitted = fem.apply_patch(current, patch, source, known_faces=_known_faces(workspace_id, file_sha256))
+        except fem.FemSettingError as exc:
+            status = 422 if exc.code == "SETTING_NOT_FINITE" else 400
+            raise FemExecutionError(exc.code, f"{exc.field} {exc.message}", status, {"field": exc.field, **exc.detail}) from exc
+        record = {**admitted, "file_sha256": file_sha256, "updated_at": _now()}
+        _write_json(_setup_path(workspace_id, file_sha256), record)
     return record
 
 

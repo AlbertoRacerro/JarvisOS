@@ -235,6 +235,22 @@ def test_gmsh_works_in_the_run_directory_with_the_chosen_threads_and_is_logged(t
     assert "Info    : Meshing 3D" in record["log"]
 
 
+def test_an_override_of_another_unit_dimension_is_refused(tmp_path: Path, steel: None) -> None:
+    digest = _make(tmp_path, "parametric", """
+        sheet = doc.addObject('Spreadsheet::Sheet', 'Params')
+        sheet.set('A1', '100 mm'); sheet.setAlias('A1', 'Length')
+        box = doc.addObject('Part::Box', 'Beam'); box.Width = box.Height = 20
+        box.setExpression('Length', 'Params.Length')
+    """)
+    for expression, volume in (("150 mm", 60000.0), ("150", 60000.0), ("0.3 m", 120000.0)):
+        inspected = fem_service.inspect_part("main", digest, None, [{"alias": "Length", "expression": expression}], "user")
+        assert inspected["volume_mm3"] == pytest.approx(volume), expression
+    for expression in ("300 kg", "300 deg", "300 s"):
+        with pytest.raises(execution.FemExecutionError) as refused:
+            fem_service.inspect_part("main", digest, None, [{"alias": "Length", "expression": expression}], "user")
+        assert refused.value.code == "FREECAD_ALIAS_UNIT_MISMATCH", expression
+
+
 def _end_faces(inspected: dict) -> tuple[dict, dict]:
     planar = [f for f in inspected["faces"] if f["normal"] and abs(f["normal"][0]) > 0.99]
     low, high = min(planar, key=lambda f: f["centroid_mm"][0]), max(planar, key=lambda f: f["centroid_mm"][0])

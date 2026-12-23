@@ -138,7 +138,12 @@ EDITABLE_FIELDS = tuple(FIELDS)
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an integer too large for a float
+        return False
 
 
 def _real(name: str, value: Any, low: float, high: float, *, low_open: bool = False) -> float:
@@ -214,8 +219,8 @@ def _constraint_list(name: str, value: Any, known: Mapping[int, Mapping[str, Any
         if name == "forces":
             item["magnitude_n"] = _real(name, entry.get("magnitude_n"), 0.0, FORCE_MAX_N, low_open=True)
             direction = _vector(name, entry.get("direction"))
-            if math.sqrt(sum(c * c for c in direction)) < 1e-12:
-                raise FemSettingError("SETTING_OUT_OF_BOUNDS", name, "direction must not be the zero vector")
+            if not 1e-12 <= math.sqrt(sum(c * c for c in direction)) < math.inf:
+                raise FemSettingError("SETTING_OUT_OF_BOUNDS", name, "direction must be a usable non-zero vector")
             item["direction"] = direction
         if name == "pressures":
             item["magnitude_mpa"] = _real(name, entry.get("magnitude_mpa"), 0.0, PRESSURE_MAX_MPA, low_open=True)
