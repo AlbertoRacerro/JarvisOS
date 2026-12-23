@@ -47,6 +47,7 @@ def control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "control"
     root.mkdir()
     monkeypatch.setattr(relay_monitor, "control_root", lambda: root)
+    monkeypatch.setattr(activity, "SERVER_STARTED", stamp(60))
     monkeypatch.setattr(relay_monitor, "relay_repo", lambda: tmp_path / "repo")
     monkeypatch.setattr(activity.provider_quota, "quotas", lambda **_: {"providers": [
         {"label": "Claude", "provider": "claude", "windows": [{"remaining_percent": 60}, {"remaining_percent": 88}]},
@@ -372,3 +373,26 @@ def test_malformed_download_record_is_skipped(control: Path) -> None:
     assert len(result.downloads) == 1
     assert result.downloads[0].key == "download:d-good"
 
+
+
+def test_an_answer_is_shown_once_and_never_after_its_server_has_ended(control: Path) -> None:
+    def flow(name: str, minutes_ago: int, in_chat: bool) -> None:
+        with open_sqlite_connection() as db:
+            db.execute("PRAGMA foreign_keys = OFF")
+            db.execute("INSERT INTO ai_flows (id, task_kind, state, created_at, updated_at, requested_route_class) VALUES (?,?,?,?,?,?)",
+                       (name, "chat", "running", stamp(minutes_ago), stamp(minutes_ago), "hermes:agent" if in_chat else "local:x"))
+            if in_chat:
+                db.execute("INSERT INTO ai_thread_interactions (id, thread_id, request_id, request_digest, interaction_index, "
+                           "user_text, flow_id, persistence_state, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           (f"i-{name}", "t", name, "d", 1, "q", name, "dispatching", stamp(minutes_ago), stamp(minutes_ago)))
+            db.commit()
+
+    flow("before-restart", 90, False)
+    assert [r for r in activity.read(NOW).rows if r.kind == "generation"] == []
+    flow("step", 2, False)
+    assert [r.title for r in activity.read(NOW).rows if r.kind == "generation"] == ["Una risposta in generazione"]
+    flow("chat", 3, True)
+    assert [r.title for r in activity.read(NOW).rows if r.kind == "generation"] == ["Jarvis risponde in chat"]
+    flow("another", 4, False)
+    assert [r.title for r in activity.read(NOW).rows if r.kind == "generation"] == [
+        "Jarvis risponde in chat", "Una risposta in generazione"]
