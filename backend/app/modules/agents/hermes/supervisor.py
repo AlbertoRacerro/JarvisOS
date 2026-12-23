@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import logging
 import math
@@ -23,7 +24,7 @@ from app.core.paths import build_paths
 from app.modules.agents.hermes.broker_mcp import _TOOL_DISCOVER_TOOL
 from app.modules.agents.hermes.message_budget import (
     DEFAULT_STEP_OVERHEAD,
-    compact_local_messages,
+    fit_local_messages,
     measured_overhead,
     preserve_local_messages,
 )
@@ -491,7 +492,10 @@ def bench_input_capacity(route: str, requested_output: Any) -> tuple[int | None,
 
     binding, _ = resolve_binding(route)
     entry = get_active_model_entry()
-    window = getattr(entry, "ctx_size", None) or (binding.context_window_tokens if binding else None)
+    # The active model serves only the llama route; another local runtime keeps its own window.
+    serves_route = binding is None or getattr(binding, "provider_id", "local_llamacpp") == "local_llamacpp"
+    window = (getattr(entry, "ctx_size", None) if serves_route else None) or (
+        binding.context_window_tokens if binding else None)
     output = requested_output if isinstance(requested_output, int) and not isinstance(requested_output, bool) \
         and requested_output > 0 else DEFAULT_LOCAL_OUTPUT_CAP
     if binding is not None:
@@ -1835,6 +1839,7 @@ class HermesSupervisor:
         self.turn_tool_outputs: list[dict[str, Any]] = []
         self.active_turn_plan: dict[str, Any] = {"steps": [], "findings": []}
         self.active_turn_prompt: str = ""
+        self.active_turn_images: list[str] = []
         self.active_knowledge_views: list[str] | None = None
         self.turn_unlocked_tools: set[str] = set()
         self.turn_all_admitted_tools: list[dict[str, Any]] = []
@@ -2104,16 +2109,16 @@ class HermesSupervisor:
             if selected_route.startswith("local:"):
                 frame["tools"] = compact_tool_schemas(tools)
                 tools = frame["tools"]
-                capacity, context_window, output_reserve = (bench_input_capacity(selected_route, frame.get("max_output_tokens"))
-                                                             if self.bench_preserve_context else (None, None, None))
+                capacity, context_window, output_reserve = bench_input_capacity(
+                    selected_route, frame.get("max_output_tokens"))
                 tool_prompts = [_local_tool_prompt(tool) for tool in tools]
                 protocol = (RELAY_TOOL_PROTOCOL + tool_protocol_suffix) if tools else ""
                 if self.bench_preserve_context:
                     frame["messages"], step_size = preserve_local_messages(
                         frame.get("messages", []), tool_prompts, protocol, self.step_overhead, budget=capacity)
                 else:
-                    frame["messages"], step_size = compact_local_messages(
-                        frame.get("messages", []), tool_prompts, protocol, self.step_overhead)
+                    frame["messages"], step_size = fit_local_messages(
+                        frame.get("messages", []), tool_prompts, protocol, self.step_overhead, capacity)
                 if self.bench_preserve_context and step_size is not None and (capacity is None or step_size["over_budget"]):
                     record_event("hermes.context_over_budget", {
                         "step": self.turn_step_count, "estimated_tokens": step_size["estimated_tokens"],
@@ -2204,8 +2209,12 @@ class HermesSupervisor:
                                                         if self.bench_preserve_context or self.bench_intermediate_prose
                                                         else {})})
 
+                # The step is one text for the model, so the turn's images go with each of its steps. Never to a cloud route.
+                sees_images = (self.active_turn_images and is_local_route(selected_route)
+                               and envelope.task_kind == "general")
                 result = run_governed_inference(
-                    envelope, runner=self.runner,
+                    envelope, runner=(functools.partial(self.runner, images=list(self.active_turn_images))
+                                      if sees_images else self.runner),
                     structured_output_schema=tool_response_schema(tools) if tools else None,
                     cancelled=lambda value: value in self.cancelled,
                     on_outcome=record_flow,
@@ -2719,11 +2728,28 @@ class HermesSupervisor:
              sheldon_mode: bool = False,
              light: bool = False,
              turn_timeout: float = 600,
-             test_time_attempts: int | None = None) -> dict[str, Any]:
+             test_time_attempts: int | None = None,
+             images: list[str] | None = None) -> dict[str, Any]:
         if self.session is None:
             raise RuntimeError("no bound Hermes session")
         if not prompt or len(prompt) > 12_000:
             raise ValueError("Hermes turn prompt must be 1..12000 characters")
+        if images:
+            note = {"source": "jarvis:attached-images", "content": (
+                f"{len(images)} image(s) from the user are attached to this message and you can see them. "
+                "Read what they show directly; say when a detail is not legible.")}
+            context_blocks = [*(context_blocks or [])[:2], note, *(context_blocks or [])[2:]]
+        self.active_turn_images = list(images or [])
+        try:
+            return self._run_attempts(
+                prompt, interaction_id=interaction_id, context_blocks=context_blocks, allowed_tools=allowed_tools,
+                sheldon_mode=sheldon_mode, light=light, turn_timeout=turn_timeout, test_time_attempts=test_time_attempts)
+        finally:
+            self.active_turn_images = []
+
+    def _run_attempts(self, prompt: str, *, interaction_id: str | None, context_blocks: list[dict[str, str]] | None,
+                      allowed_tools: list[str] | None, sheldon_mode: bool, light: bool, turn_timeout: float,
+                      test_time_attempts: int | None) -> dict[str, Any]:
         effective_attempts = 1 if light else resolve_test_time_attempts(test_time_attempts)
         if effective_attempts == 1:
             try:

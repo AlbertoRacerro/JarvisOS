@@ -368,8 +368,14 @@ def bench_preserve_context_enabled() -> bool:
     return os.environ.get("JARVISOS_BENCH_PRESERVE_CONTEXT") == "1"
 
 
+# One tool result as the model first sees it. Fitting the whole step to the chosen model is the supervisor's job.
+TOOL_RESULT_CONTEXT_BYTES = 24_000
+
+
 def tool_payload_for_context(payload: Any) -> Any:
-    return payload if bench_preserve_context_enabled() else compact_tool_payload(payload)
+    if bench_preserve_context_enabled():
+        return payload
+    return compact_tool_payload(payload, max_bytes=TOOL_RESULT_CONTEXT_BYTES)
 
 
 def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
