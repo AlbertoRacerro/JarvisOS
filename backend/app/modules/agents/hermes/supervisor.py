@@ -491,7 +491,10 @@ def bench_input_capacity(route: str, requested_output: Any) -> tuple[int | None,
 
     binding, _ = resolve_binding(route)
     entry = get_active_model_entry()
-    window = getattr(entry, "ctx_size", None) or (binding.context_window_tokens if binding else None)
+    # The active model serves only the llama route; another local runtime keeps its own window.
+    serves_route = binding is None or getattr(binding, "provider_id", "local_llamacpp") == "local_llamacpp"
+    window = (getattr(entry, "ctx_size", None) if serves_route else None) or (
+        binding.context_window_tokens if binding else None)
     output = requested_output if isinstance(requested_output, int) and not isinstance(requested_output, bool) \
         and requested_output > 0 else DEFAULT_LOCAL_OUTPUT_CAP
     if binding is not None:

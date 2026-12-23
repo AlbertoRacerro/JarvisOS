@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any
 
 from app.modules.agents.hermes.worker_shim import _PLAN_HEADER, shrink_tool_history
+from app.modules.ai.agent_contracts import MAX_PROMPT_CHARS
 
 LOCAL_STEP_TOKEN_BUDGET = 6000  # target of actual input tokens: estimated envelope + measured overhead
 DEFAULT_STEP_OVERHEAD = 2500  # tokens the runtime adds outside the envelope, until one is measured
@@ -306,6 +308,38 @@ def preserve_local_messages(
     return messages, payload
 
 
+MAX_STEP_CHARS = MAX_PROMPT_CHARS - 2_000  # what one inference request may carry
+_DIGIT = re.compile(r"\d")
+_MARK = re.compile(r"[^\w\s]")
+
+
+def dense_tokens(text: str) -> int:
+    """Token estimate that holds for tables of numbers too: local tokenizers spend about one token per digit or mark."""
+    digits, marks = len(_DIGIT.findall(text)), len(_MARK.findall(text))
+    return math.ceil(digits + marks + (len(text) - digits - marks) / 3.5)
+
+
+def _prompt_text(messages: list[dict[str, Any]], tools: list[dict[str, Any]], protocol: str) -> str:
+    if not tools:
+        return json.dumps(messages, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False, separators=(",", ":")) + protocol
+
+
+def _cut_results(messages: list[dict[str, Any]], indexes: list[int], room: int) -> list[dict[str, Any]]:
+    """Cut the longest of these results until together they take at most `room` characters."""
+    lengths = sorted(_length(messages[i].get("content")) for i in indexes)
+    limit, left = 0, room
+    for position, length in enumerate(lengths):
+        limit = left // (len(lengths) - position)
+        if length > limit:
+            break
+        left -= length
+    limit = max(TOOL_RESULT_LIMIT, limit - len(TRIMMED_MARKER))
+    return [{**m, "content": m["content"][:limit] + TRIMMED_MARKER}
+            if i in indexes and _length(m.get("content")) > limit + len(TRIMMED_MARKER) else m
+            for i, m in enumerate(messages)]
+
+
 def fit_local_messages(
     messages: Any, tools: list[dict[str, Any]], protocol: str, overhead: int = DEFAULT_STEP_OVERHEAD,
     capacity: int | None = None,
@@ -315,23 +349,55 @@ def fit_local_messages(
     `capacity` is the model's window minus the reserved answer; unknown keeps the fixed local budget. An unchanged
     beginning also lets the model server reuse what it already read at the previous step.
     """
-    budget = capacity if capacity is not None and capacity > LOCAL_STEP_TOKEN_BUDGET else LOCAL_STEP_TOKEN_BUDGET
-    whole, payload = preserve_local_messages(messages, tools, protocol, overhead, budget)
-    if payload is None or (capacity is not None and not payload["over_budget"]):
-        return whole, payload
-    working, payload = compact_local_messages(messages, tools, protocol, overhead, budget)
-    if payload is None or not payload["over_budget"]:
-        return working, payload
-    # Only the latest results are left whole and they alone are too long: share the room that remains among them.
-    long_results = [i for i, m in enumerate(working) if m.get("role") == "tool" and _length(m.get("content")) > TOOL_RESULT_LIMIT]
-    if not long_results:
-        return working, payload
-    excess = math.ceil((payload["estimated_tokens"] + overhead - budget) * 3.5)
-    total = sum(_length(working[i]["content"]) for i in long_results)
-    limit = max(TOOL_RESULT_LIMIT, (total - excess) // len(long_results) - 2 * len(TRIMMED_MARKER))
-    fitted = [{**m, "content": m["content"][:limit] + TRIMMED_MARKER}
-              if i in long_results and _length(m["content"]) > limit else m for i, m in enumerate(working)]
-    estimated = estimate_tokens(_prompt_chars(fitted, tools, protocol))
-    return fitted, {**payload, **size_breakdown(fitted, tools, protocol), "estimated_tokens": estimated,
-                    "over_budget": estimated + overhead > budget, "trimmed_tool_results": _trimmed_count(fitted),
-                    "lost_text_chars": _lost_text_chars(messages, fitted, tools, protocol)}
+    if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) for m in messages):
+        return messages, None
+    if capacity is not None and capacity <= LOCAL_STEP_TOKEN_BUDGET:
+        capacity = None  # too small to plan with: the fixed budget keeps its behaviour
+    budget = capacity or LOCAL_STEP_TOKEN_BUDGET
+
+    def count(text: str) -> int:
+        # The fixed budget was set in plain characters; only a real window needs the closer count.
+        return dense_tokens(text) if capacity is not None else estimate_tokens(len(text))
+
+    def measured(sent: list[dict[str, Any]], payload: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        text = _prompt_text(sent, tools, protocol)
+        tokens = count(text)
+        return sent, {**payload, **size_breakdown(sent, tools, protocol), "estimated_tokens": tokens,
+                      "over_budget": tokens + overhead > budget or len(text) > MAX_STEP_CHARS,
+                      "trimmed_tool_results": _trimmed_count(sent),
+                      "lost_text_chars": _lost_text_chars(messages, sent, tools, protocol)}
+
+    _, whole = preserve_local_messages(messages, tools, protocol, overhead, budget)
+    assert whole is not None
+    sent, payload = measured(messages, whole)
+    if capacity is not None and not payload["over_budget"]:
+        return sent, payload
+
+    def room_chars(current: list[dict[str, Any]]) -> int:
+        """Characters this mix of text and numbers may take within the budget."""
+        text = _prompt_text(current, tools, protocol)
+        return min(MAX_STEP_CHARS, int(max(0, budget - overhead) * len(text) / max(1, count(text))))
+
+    # A single long new result must not push out what the turn already found: it is cut first.
+    latest = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
+    newest = [i for i, m in enumerate(messages) if i > latest and m.get("role") == "tool"]
+    working = messages
+    if newest and payload["over_budget"]:
+        room = room_chars(working)
+        others = payload_chars = len(_prompt_text(working, tools, protocol))
+        others -= sum(_length(messages[i].get("content")) for i in newest)
+        if payload_chars > room:
+            working = _cut_results(working, newest, max(room - others - 300, int(room * 0.4)))
+    compacted, reduced = compact_local_messages(working, tools, protocol, overhead,
+                                                estimate_tokens(room_chars(working)) + overhead)
+    assert reduced is not None
+    sent, payload = measured(compacted, reduced)
+    for _ in range(3):  # the remaining mix can be denser than the whole one
+        long_results = [i for i, m in enumerate(sent) if m.get("role") == "tool" and _length(m.get("content")) > TOOL_RESULT_LIMIT]
+        if not payload["over_budget"] or not long_results:
+            break
+        text = _prompt_text(sent, tools, protocol)
+        kept = sum(_length(sent[i]["content"]) for i in long_results)
+        excess = max(len(text) - MAX_STEP_CHARS, payload["estimated_tokens"] + overhead - budget, 0)
+        sent, payload = measured(_cut_results(sent, long_results, max(0, kept - excess - 200)), payload)
+    return sent, payload

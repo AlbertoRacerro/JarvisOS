@@ -21,6 +21,7 @@ from app.modules.agents.hermes.message_budget import (
     compact_local_messages,
     digest_older_steps,
     estimate_tokens,
+    fit_local_messages,
     measured_overhead,
 )
 from app.modules.agents.hermes.supervisor import (
@@ -33,7 +34,7 @@ from app.modules.agents.hermes.supervisor import (
     infer_envelope,
 )
 from app.modules.agents.hermes.worker_shim import inject_saved_plan
-from app.modules.ai.agent_contracts import AgentSessionRef
+from app.modules.ai.agent_contracts import MAX_PROMPT_CHARS, AgentSessionRef
 from app.modules.ai.contracts import AIUsage, AIUsageSource
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -336,3 +337,35 @@ def test_agent_eval_reports_steps_over_6000_actual_input_tokens(tmp_path: Path) 
         db.execute("UPDATE ai_jobs SET normalized_usage_source = 'estimated' WHERE input_tokens = 9000")
     assert read_job_metrics(tmp_path, start, end)["steps_over_6000_input_tokens"] is None
     assert read_job_metrics(tmp_path / "missing", start, end)["steps_over_6000_input_tokens"] is None
+
+
+def _steps_with(results: list[str]) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "rules"}, {"role": "user", "content": "question"}]
+    for i, content in enumerate(results):
+        messages += [{"role": "assistant", "content": "", "tool_calls": [
+            {"id": f"c{i}", "type": "function", "function": {"name": "read", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": f"c{i}", "content": content}]
+    return messages
+
+
+@pytest.mark.parametrize("capacity", [8192, 24_576, 57_344])
+def test_results_full_of_numbers_stay_inside_the_window(capacity: int) -> None:
+    numbers = ",".join(f"{i * 7919 % 100_003}.{i:06d}" for i in range(1800))[:22_000]
+    sent, payload = fit_local_messages(_steps_with([numbers] * 5), [], "", DEFAULT_STEP_OVERHEAD, capacity)
+    digits = sum(char.isdigit() for char in json.dumps(sent))
+    assert payload is not None and payload["over_budget"] is False
+    assert digits + DEFAULT_STEP_OVERHEAD <= capacity
+
+
+def test_a_long_turn_stays_under_the_request_limit() -> None:
+    sent, payload = fit_local_messages(_steps_with(["word " * 4600] * 9), [], "", DEFAULT_STEP_OVERHEAD, 57_344)
+    assert payload is not None and payload["over_budget"] is False
+    assert len(json.dumps(sent, ensure_ascii=False, separators=(",", ":"))) <= MAX_PROMPT_CHARS
+
+
+@pytest.mark.parametrize("capacity", [None, 8192])
+def test_one_long_result_does_not_push_out_the_earlier_ones(capacity: int | None) -> None:
+    earlier = ["A" * 1500, "B" * 1500, "C" * 1500]
+    sent, _ = fit_local_messages(_steps_with([*earlier, "word " * 4780]), [], "", DEFAULT_STEP_OVERHEAD, capacity)
+    contents = [m["content"] for m in sent if m["role"] == "tool"]
+    assert contents[:3] == earlier and contents[3].startswith("word word")
