@@ -435,6 +435,7 @@ def test_worker_binds_validated_input_and_cwd_at_execution(tmp_path: Path, monke
 
 
 def test_workers_share_live_pool_admission_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(jobs, "MAX_WORKERS", 99)  # this test is about quota, not about the overall cap
     root = tmp_path / "control"
     task = tmp_path / "task.txt"
     task.write_text("task", encoding="utf-8")
@@ -666,3 +667,22 @@ def test_a_resume_line_is_the_only_other_command_a_worker_may_run() -> None:
     line = routing.bare_command(model, None, SESSION)
     assert routing.is_worker_command("sonnet", None, ["bash", "-c", line])
     assert not routing.is_worker_command("sonnet", None, ["bash", "-c", line + " && true"])
+
+
+def test_a_fifth_worker_waits_while_calculations_still_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    task = tmp_path / "task.txt"
+    task.write_text("task", encoding="utf-8")
+    monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
+    monkeypatch.setattr(jobs, "ledger", lambda *args: None)
+    routing = jobs._sibling("worker_routing")
+    monkeypatch.setattr(routing, "read_pools", lambda: {"claude": routing.Pool("claude", {"5h": 1.0}, 1.0)})
+    model = next(m for m in routing.MODELS if m.key == "sonnet")
+    common = {"authority": "cap", "wall_hours": 1, "root": tmp_path / "control", "spawn": lambda cmd: None, "wait": 0}
+    argv = ["bash", "-c", routing.bare_command(model)]
+    for i in range(5):
+        (tmp_path / str(i)).mkdir()
+    for i in range(4):
+        jobs.start(argv, worker="sonnet", inputs=[task], label=str(i), cwd=tmp_path / str(i), **common)
+    with pytest.raises(ValueError, match="4 workers already running"):
+        jobs.start(argv, worker="sonnet", inputs=[task], label="4", cwd=tmp_path / "4", **common)
+    assert jobs.start(["solve"], job_type="compute", cores=1, label="cfd", cwd=tmp_path, **common)["status"] == "starting"
