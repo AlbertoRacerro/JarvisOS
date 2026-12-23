@@ -57,6 +57,7 @@ ID_RE = re.compile(r"j-\d{8}T\d{6}Z-[0-9a-f]{6}")
 ACTIVE = ("starting", "running")
 UNRESOLVED = ("orphaned", "unknown")
 TERMINAL = ("succeeded", "failed", "cancelled", "timeout", "interrupted", "lost")
+MAX_WORKERS = 4  # maintainer, 2026-12-23: more in parallel burn a whole quota window in an hour
 MAX_RUNNING = 4
 MAX_CORES = 24
 MAX_GPUS = 1
@@ -493,6 +494,9 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
         compute = [j for j, pool in classified if pool is None]
         unknown_workers = sum(1 for j, pool in classified if j.get("job_type") == "worker" and pool is None)
         if worker is not None:
+            active_workers = sum(1 for j in running if j.get("job_type") == "worker")
+            if active_workers >= MAX_WORKERS:
+                raise ValueError(f"{active_workers} workers already running (limit {MAX_WORKERS}): start this one when one ends")
             try:
                 models = {model.key: model for model in routing.all_models()}
                 model = models.get(worker)
