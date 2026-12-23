@@ -8,6 +8,7 @@ import {
   readRelayMonitorTimeline,
   type RelayMonitorItem,
   type RelayMonitorSnapshot,
+  type RelayWorker,
 } from "../../api/coding";
 
 // The server bounds and checks the owner snapshot, timeline and maintainer actions.
@@ -42,7 +43,7 @@ const REFUSAL_MESSAGES: Record<string, string> = {
 
 // The terminal marks (⏺, ⎿) are missing from common UI fonts; the browser shows the same kinds with plain glyphs.
 const KIND_MARKS: Record<RelayMonitorItem["kind"], string> = {
-  message: "●", tool: "▸", output: "↳", edit: "▸", error: "✗", done: "✓", turn: "──", mission: "──", gap: "…",
+  message: "●", thinking: "◦", agent: "◆", tool: "▸", output: "↳", edit: "▸", error: "✗", done: "✓", turn: "──", mission: "──", gap: "…",
 };
 
 const KIND_LABELS: Partial<Record<RelayMonitorItem["kind"], string>> = {
@@ -50,11 +51,45 @@ const KIND_LABELS: Partial<Record<RelayMonitorItem["kind"], string>> = {
   error: "Error:",
 };
 
+// What a person reads by default: the model's words, not the commands it runs or what they print.
+const READABLE = new Set<RelayMonitorItem["kind"]>(["message", "thinking", "agent", "error", "done", "turn", "gap"]);
+const QUIET_MINUTES = 10;
+
+function readableText(item: RelayMonitorItem): string {
+  if (item.kind === "turn") return "Nuovo turno";
+  if (item.kind === "done") return item.failed ? "Turno finito con un errore" : "Turno finito";
+  if (item.kind === "agent") return `Avvia un sottoagente: ${item.text}`;
+  return item.agent ? `Sottoagente: ${item.text}` : item.text;
+}
+
+function minutes(from: string | null | undefined, to: string | undefined): number | null {
+  const value = (Date.parse(to ?? "") - Date.parse(from ?? "")) / 60000;
+  return Number.isFinite(value) ? Math.max(0, Math.round(value)) : null;
+}
+
+function span(value: number): string {
+  return value < 60 ? `${value} min` : `${Math.floor(value / 60)} h ${value % 60} min`;
+}
+
+function WorkerCard({ worker, at }: Readonly<{ worker: RelayWorker; at?: string }>) {
+  const running = minutes(worker.started_at, at);
+  const silent = minutes(worker.last_at, at);
+  const quiet = silent !== null && silent >= QUIET_MINUTES;
+  const last = worker.notes[worker.notes.length - 1];
+  const earlier = worker.notes.slice(0, -1);
+  return <li data-quiet={quiet ? "true" : undefined}>
+    <strong>{worker.label}</strong>
+    <span>{worker.calculation ? "calcolo" : worker.worker ?? "worker"}{running === null ? "" : ` · da ${span(running)}`}{quiet ? ` · non scrive da ${span(silent)}` : ""}</span>
+    {last ? <p>{last}</p> : null}
+    {earlier.length ? <details><summary>Prima</summary>{earlier.map((note, index) => <p key={index}>{note}</p>)}</details> : null}
+  </li>;
+}
+
 function words(code: string): string {
   return code.replace(/[_|]/g, " ");
 }
 
-export function RelayMonitorView({ snapshot, items, error, connected, timelineRef, busyAction, actionFeedback, onControl, onAnswerQuestion, otherDrafts, onOtherDraftChange }: Readonly<{
+export function RelayMonitorView({ snapshot, items, error, connected, timelineRef, busyAction, actionFeedback, onControl, onAnswerQuestion, otherDrafts, onOtherDraftChange, showCommands = true, onShowCommands }: Readonly<{
   snapshot: RelayMonitorSnapshot | null;
   items: readonly RelayMonitorItem[];
   error: string | null;
@@ -66,6 +101,8 @@ export function RelayMonitorView({ snapshot, items, error, connected, timelineRe
   onAnswerQuestion?: (questionId: string, answer: { option_index?: number; custom_text?: string }) => void;
   otherDrafts?: Readonly<Record<string, string>>;
   onOtherDraftChange?: (questionId: string, text: string) => void;
+  showCommands?: boolean;
+  onShowCommands?: (show: boolean) => void;
 }>) {
   const [confirmStop, setConfirmStop] = useState(false);
   const state = snapshot?.state ?? "unknown";
@@ -103,9 +140,12 @@ export function RelayMonitorView({ snapshot, items, error, connected, timelineRe
   const launchError = rawLaunchError.length > 220
     ? `${rawLaunchError.slice(0, 219).trimEnd()}…`
     : rawLaunchError;
-  const visibleItems = launchError
-    ? items.filter((item) => !(item.kind === "error" && item.text.replace(/\s+/g, " ").trim() === launchError))
-    : items;
+  const visibleItems = items.filter((item) => (showCommands || READABLE.has(item.kind))
+    && !(launchError && item.kind === "error" && item.text.replace(/\s+/g, " ").trim() === launchError));
+  const lastItem = items[items.length - 1];
+  const lastAction = [...items].reverse().find((item) => item.kind === "tool");
+  const doing = !showCommands && state === "running" && lastItem?.kind !== "done" ? lastAction?.says : null;
+  const workers = snapshot?.workers ?? [];
   const alerts = [...(snapshot?.incidents ?? []), ...(snapshot?.problems ?? [])];
   return <section className="coding-control-section coding-relay-monitor" aria-label="Relay owner">
     <header>
@@ -135,19 +175,23 @@ export function RelayMonitorView({ snapshot, items, error, connected, timelineRe
     {error ? <p className="coding-control-empty" role="status">Owner state unavailable: {words(error)}</p> : null}
     {snapshot && state === "unknown" ? <p className="coding-control-empty" role="status">The owner state cannot be determined{snapshot.reason ? ` (${words(snapshot.reason)})` : ""}. Nothing is shown as running.</p> : null}
     {mission ? <dl className="coding-relay-summary">
-      <dt>Mission</dt><dd><code>{mission.id}</code>{mission.task ? ` · task ${mission.task}` : ""}{mission.agent ? ` · ${mission.agent}` : ""}</dd>
+      {showCommands ? <><dt>Mission</dt><dd><code>{mission.id}</code>{mission.task ? ` · task ${mission.task}` : ""}{mission.agent ? ` · ${mission.agent}` : ""}</dd></> : null}
       {mission.label ? <><dt>Task</dt><dd>{mission.label}</dd></> : null}
-      {turn.turn ? <><dt>Turn</dt><dd>{turn.turn}{turn.status ? ` · ${words(turn.status)}` : turn.running ? " · in progress" : ""}</dd></> : null}
+      {showCommands && turn.turn ? <><dt>Turn</dt><dd>{turn.turn}{turn.status ? ` · ${words(turn.status)}` : turn.running ? " · in progress" : ""}</dd></> : null}
       {turn.next_step ? <><dt>Next step</dt><dd>{turn.next_step}</dd></> : null}
       {snapshot?.question ? <><dt>Open question</dt><dd>{snapshot.question}</dd></> : null}
     </dl> : snapshot && state !== "unknown" ? <p className="coding-control-note">No mission is active{snapshot.roadmap?.enabled ? " · roadmap mode on" : ""}.</p> : null}
     {alerts.length ? <ul className="coding-relay-alerts">{alerts.map((code) => <li key={code}>{words(code)}</li>)}</ul> : null}
-    {visibleItems.length ? <ol className="coding-relay-timeline" aria-label="Owner timeline" ref={timelineRef}>{visibleItems.map((item) => {
-      const line = <><span className="coding-relay-mark" aria-hidden="true">{item.failed && item.kind === "output" ? "✗" : KIND_MARKS[item.kind] ?? item.mark}</span> {KIND_LABELS[item.kind] ? `${KIND_LABELS[item.kind]} ` : ""}{item.text}</>;
+    {workers.length ? <ul className="coding-relay-workers" aria-label="Lavori in parallelo">{workers.map((worker) => <WorkerCard key={worker.id} worker={worker} at={snapshot?.at} />)}</ul> : null}
+    {onShowCommands ? <label className="coding-relay-commands"><input type="checkbox" checked={showCommands} onChange={(event) => onShowCommands(event.target.checked)} /> Mostra i comandi</label> : null}
+    {visibleItems.length ? <ol className="coding-relay-timeline" data-readable={showCommands ? undefined : "true"} aria-label="Owner timeline" ref={timelineRef}>{visibleItems.map((item) => {
+      const text = showCommands ? `${KIND_LABELS[item.kind] ? `${KIND_LABELS[item.kind]} ` : ""}${item.text}` : readableText(item);
+      const line = <><span className="coding-relay-mark" aria-hidden="true">{item.failed && item.kind === "output" ? "✗" : KIND_MARKS[item.kind] ?? item.mark}</span> {text}</>;
       return <li key={`${item.session}/${item.turn}/${item.offset}/${item.kind}/${item.text.slice(0, 40)}`} data-kind={item.kind} data-failed={item.failed ? "true" : undefined}>
         {item.detail ? <details><summary>{line}</summary><pre>{item.detail}</pre></details> : line}
       </li>;
     })}</ol> : snapshot && !error ? <p className="coding-control-note">No timeline events yet.</p> : null}
+    {doing ? <p className="coding-relay-doing"><strong>Adesso:</strong> {doing}</p> : null}
   </section>;
 }
 
@@ -159,6 +203,7 @@ export default function RelayMonitorPanel() {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [otherDrafts, setOtherDrafts] = useState<Record<string, string>>({});
+  const [showCommands, setShowCommands] = useState(false);
   const runAction = async (name: string, call: () => ReturnType<typeof controlRelaySupervisor>) => {
     setBusyAction(name); setActionFeedback(null);
     try {
@@ -181,7 +226,7 @@ export default function RelayMonitorPanel() {
   useLayoutEffect(() => {
     const list = timeline.current;
     if (list && pinned.current) list.scrollTop = list.scrollHeight;
-  }, [items]);
+  }, [items, showCommands]);
   useEffect(() => {
     const list = timeline.current;
     if (!list) return undefined;
@@ -225,6 +270,7 @@ export default function RelayMonitorPanel() {
   }, []);
 
   return <RelayMonitorView snapshot={snapshot} items={items} error={error} connected={connected} timelineRef={timeline} busyAction={busyAction} actionFeedback={actionFeedback}
+    showCommands={showCommands} onShowCommands={setShowCommands}
     onControl={(action) => void runAction(action, () => controlRelaySupervisor(action, action === "stop"))}
     onAnswerQuestion={(id, answer) => void runAction(id, () => answerRelayQuestion(id, answer))}
     otherDrafts={otherDrafts} onOtherDraftChange={(id, text) => setOtherDrafts((drafts) => ({ ...drafts, [id]: text }))} />;

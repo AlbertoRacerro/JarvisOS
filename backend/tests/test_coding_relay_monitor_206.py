@@ -292,14 +292,15 @@ def test_session_handoff_mid_timeline_and_next_mission_are_ordered_markers(owner
     assert texts(history)[-1] == "quattro"
 
 
-def test_items_are_bounded_scrubbed_and_never_carry_reasoning(owner: tuple[Path, Path]) -> None:
+def test_items_are_bounded_and_scrubbed_and_written_reasoning_is_shown(owner: tuple[Path, Path]) -> None:
     root, repo = owner
     mission(root, M1)
     store_state(root, M1, phase="running", chain=[S1], head_session=S1, agent="claude")
     long = "x" * 5000
     events = [
         {"type": "assistant", "message": {"content": [
-            {"type": "thinking", "thinking": "hidden reasoning"},
+            {"type": "thinking", "thinking": ""},
+            {"type": "thinking", "thinking": f"I should check {GHP} in /home/user/notes.md"},
             {"type": "text", "text": f"token {GHP} at /home/user/jarvis-control/work/continuity/serve.lock {long}"},
             {"type": "tool_use", "name": "Read", "input": {"file_path": "/home/user/src/JarvisOS/AGENTS.md"}}]}},
         {"type": "user", "message": {"content": [{"type": "tool_result", "is_error": True,
@@ -309,8 +310,9 @@ def test_items_are_bounded_scrubbed_and_never_carry_reasoning(owner: tuple[Path,
     output(repo, S1, 1, "".join(json.dumps(e) + "\n" for e in events))
     page = get_page()
     body = json.dumps(page)
-    assert "ghp_" not in body and "/home/" not in body and "hidden reasoning" not in body
-    message, tool, result, done = page["items"][2:]
+    assert "ghp_" not in body and "/home/" not in body
+    thought, message, tool, result, done = page["items"][2:]
+    assert thought["kind"] == "thinking" and thought["text"] == "I should check [redacted] in …/notes.md"
     assert len(message["text"]) <= 600 and len(message["detail"]) <= ro.DETAIL_LIMIT
     assert "…/serve.lock" in message["text"] and "[redacted]" in message["text"]
     assert tool["text"] == "Read(…/AGENTS.md)" and "detail" not in tool
@@ -320,6 +322,39 @@ def test_items_are_bounded_scrubbed_and_never_carry_reasoning(owner: tuple[Path,
     # the terminal monitor renders the same events from the same items
     assert ro.render_event(events[0])[0].startswith("● token [redacted]")
     assert ro.render_event(events[1]) == ["  ✗ line one line two"]
+
+
+def test_subagents_and_the_words_for_a_command_reach_the_page() -> None:
+    nested = {"type": "assistant", "parent_tool_use_id": "toolu_1", "message": {"content": [
+        {"type": "text", "text": "Reading the spec"}, {"type": "tool_use", "name": "Read", "input": {}}]}}
+    assert [(i["kind"], i["text"], i["agent"]) for i in ro.event_items(nested)] == [("message", "Reading the spec", True)]
+    assert ro.render_event(nested) == []
+    start = {"type": "system", "subtype": "task_started", "task_type": "local_agent", "description": "Review 506"}
+    assert [(i["kind"], i["text"]) for i in ro.event_items(start)] == [("agent", "Review 506")]
+    assert ro.event_items({**start, "task_type": "local_bash"}) == []
+    bash = {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "ls", "description": "List the jobs"}}]}}
+    assert ro.event_items(bash)[0]["says"] == "List the jobs"
+
+
+def test_running_workers_show_the_last_things_they_wrote(owner: tuple[Path, Path], tmp_path: Path,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _repo = owner
+    cwd = "/home/user/src/worktrees/k1-508"
+    base = {"schema": rc.relay_jobs.SCHEMA, "cwd": cwd, "spec": "508", "started_at": rc.iso(T0), "created_at": rc.iso(T0)}
+    jobs = rc.relay_jobs.jobs_dir(root)
+    jobs.mkdir(parents=True, exist_ok=True)
+    for number, extra in enumerate(({"job_type": "worker", "worker": "sonnet", "label": "626 508 review fixes"},
+                                    {"job_type": "compute", "label": "pipe run"}, {"job_type": "worker", "label": "old"})):
+        name = f"j-20261022T08000{number}Z-aaaaa{number}"
+        (jobs / f"{name}.json").write_text(json.dumps({**base, "id": name, **extra}))
+    monkeypatch.setattr(rc.relay_jobs, "effective_status", lambda j: "succeeded" if j["label"] == "old" else "running")
+    folder = Path(rc.sandbox_provider_env(tmp_path)["CLAUDE_CONFIG_DIR"]) / "projects" / "-home-user-src-worktrees-k1-508"
+    folder.mkdir(parents=True)
+    (folder / "s.jsonl").write_text(say("one") + say(f"two {GHP}") + '{"torn')
+    worker, compute = ro.workers(root, T0, tmp_path)
+    assert (worker["label"], worker["worker"], worker["notes"]) == ("508 review fixes", "sonnet", ["one", "two [redacted]"])
+    assert worker["last_at"] and compute["calculation"] and compute["notes"] == [] and compute["last_at"] is None
 
 
 def test_secret_check_refuses_the_payload(owner: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
