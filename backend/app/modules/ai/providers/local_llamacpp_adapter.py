@@ -182,12 +182,8 @@ class LocalLlamaCppAdapter:
                 "name": "jarvis_agent_response", "strict": True,
                 "schema": request.structured_output_schema,
             }}
-        # The model's own entry decides. A shared "off" is meant for models without an effort setting:
-        # sent to one that has it, it would silently switch its reasoning off.
+        # The model's own entry decides; the shared setting is for models that do not state it.
         thinking = active_entry.thinking if active_entry and active_entry.thinking else llama_cpp_runtime_config().thinking
-        if (thinking == "off" and active_entry and not active_entry.thinking
-                and active_entry.reasoning_effort_analysis):
-            thinking = "default"
         if thinking in {"on", "off"}:
             payload["chat_template_kwargs"] = {"enable_thinking": thinking == "on"}
         if active_entry:

@@ -28,9 +28,9 @@ def _sent(monkeypatch: pytest.MonkeyPatch, **fields) -> dict:
     return sent
 
 
-def test_a_model_with_an_effort_keeps_thinking_when_the_shared_setting_is_off(monkeypatch):
-    sent = _sent(monkeypatch, reasoning_effort_analysis="low", reasoning_effort_final="low")
-    assert sent["chat_template_kwargs"] == {"reasoning_effort": "low"}
+def test_a_model_that_states_thinking_keeps_it_when_the_shared_setting_is_off(monkeypatch):
+    sent = _sent(monkeypatch, thinking="on", reasoning_effort_analysis="low", reasoning_effort_final="low")
+    assert sent["chat_template_kwargs"] == {"enable_thinking": True, "reasoning_effort": "low"}
 
 
 @pytest.mark.parametrize(("fields", "expected"), [({"thinking": "on"}, True), ({"thinking": "off"}, False), ({}, False)])
