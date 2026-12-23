@@ -295,7 +295,7 @@ def test_one_result_longer_than_the_model_is_cut_to_fit_and_sent(monkeypatch: py
     payload = json.loads(connection.execute("SELECT payload FROM events").fetchone()["payload"])
     assert payload["over_budget"] is False and payload["trimmed_tool_results"] == 1
     assert estimate_tokens(len(prompts[0])) + DEFAULT_STEP_OVERHEAD <= 8000
-    assert "r" * 5000 in prompts[0]
+    assert "r" * 2000 in prompts[0]
 
 
 def test_a_large_model_reads_every_result_whole(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -369,3 +369,12 @@ def test_one_long_result_does_not_push_out_the_earlier_ones(capacity: int | None
     sent, _ = fit_local_messages(_steps_with([*earlier, "word " * 4780]), [], "", DEFAULT_STEP_OVERHEAD, capacity)
     contents = [m["content"] for m in sent if m["role"] == "tool"]
     assert contents[:3] == earlier and contents[3].startswith("word word")
+
+
+def test_two_long_results_share_the_room_of_a_real_window() -> None:
+    numbers = ",".join(f"{i * 7919 % 100_003}.{i:06d}" for i in range(1800))[:22_000]
+    sent, payload = fit_local_messages(_steps_with([numbers, numbers]), [], "", DEFAULT_STEP_OVERHEAD, 24_576)
+    first, second = (len(m["content"]) for m in sent if m["role"] == "tool")
+    assert first == second > 8_000
+    assert payload is not None and payload["over_budget"] is False
+    assert payload["estimated_tokens"] + DEFAULT_STEP_OVERHEAD > 0.8 * 24_576
