@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi import Path as PathParam
 from starlette.concurrency import run_in_threadpool
 
 from app.modules.bluecad.cfd_pipe import case_runs
@@ -17,6 +18,7 @@ from app.modules.process_stack import (
     solve_jobs,
 )
 from app.modules.process_stack.draft_models import (
+    ID_PATTERN,
     BindCfdRequest,
     CreateDraft,
     PatchRequest,
@@ -117,8 +119,8 @@ def bind_cfd(workspace_id: str, draft_id: str, payload: BindCfdRequest) -> dict[
 
 
 @router.delete("/{draft_id}/cfd-bindings/{unit_id}/{param_key}")
-def unbind_cfd(workspace_id: str, draft_id: str, unit_id: str, param_key: str,
-               expected_revision: str) -> dict[str, Any]:
+def unbind_cfd(workspace_id: str, draft_id: str, param_key: str, expected_revision: str,
+               unit_id: str = PathParam(pattern=ID_PATTERN)) -> dict[str, Any]:
     try:
         return cfd_binding.unbind(workspace_id, draft_id, unit_id, param_key, expected_revision)
     except draft.DraftError as exc:

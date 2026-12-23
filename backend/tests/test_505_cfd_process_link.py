@@ -21,6 +21,7 @@ from app.modules.process_stack import (
     draft,
     draft_compiler,
     dynamic_engine,
+    dynamic_jobs,
     editor,
     mixed,
     mixed_runtime,
@@ -323,6 +324,8 @@ def test_each_currency_change_stales_blocks_and_restores(env: Env, monkeypatch: 
     env.bind()
     stored, prints = env.document(), env.fingerprints()
     original = dict(env.current)
+    job = {"identity": {"content_digest": draft.current_digest(env.project_id, env.draft_id)}}
+    assert dynamic_jobs._current(env.project_id, env.draft_id, job) is True
     env.current.update(change)
     view = env.view()
     assert view["status"] == "stale" and view["stale_reasons"] == [reason] and view["value_si"] == 1234.5
@@ -334,6 +337,7 @@ def test_each_currency_change_stales_blocks_and_restores(env: Env, monkeypatch: 
     with pytest.raises(dynamic_engine.DynamicError) as refused:
         dynamic_engine.prepare(env.project_id, env.draft_id, "any")
     assert refused.value.code == "CFD_BINDING_STALE"
+    assert dynamic_jobs._current(env.project_id, env.draft_id, job) is False
     assert all(a != b for a, b in zip(env.fingerprints(), prints, strict=True))
     assert env.document() == stored
     assert "check_state" not in stored[1]["objects"]["v1"]["params"]["pressure_drop"]["source"]
@@ -528,6 +532,8 @@ def test_bound_parameter_is_edited_only_after_unbinding(env: Env) -> None:
     assert env.document() == stored
     # The link operations are not reachable through the generic patch route.
     env.patch({"op": "remove_cfd_binding", "unit": "v1", "param_key": "pressure_drop"}, status=422)
+    assert env.client.delete(f"{env.base}/{env.draft_id}/cfd-bindings/NOT%20AN%20ID/pressure_drop",
+                             params={"expected_revision": env.revision}).status_code == 422
     removed = env.client.delete(f"{env.base}/{env.draft_id}/cfd-bindings/v1/pressure_drop",
                                 params={"expected_revision": env.revision})
     assert removed.status_code == 200, removed.text
