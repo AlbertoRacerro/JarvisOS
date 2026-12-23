@@ -31,6 +31,9 @@ MAX_MEMORY_BYTES = 16 * 1024 * MIB
 MAX_DISK_BYTES = 8 * 1024 * MIB
 OUTPUT_BYTES = 8 * MIB
 TOOLS = {"ccx": "calculix", "gmsh": "gmsh"}
+# FreeCAD copies the material name into the CalculiX deck, so the user's text never reaches the job.
+JOB_MATERIAL_NAME = "JarvisMaterial"
+JOB_MATERIAL_VALUES = ("youngs_modulus_mpa", "poisson_ratio", "density_tonne_mm3")
 
 _RUNTIME_CODES = {
     "FREECAD_BRIDGE_UNAVAILABLE": "FREECAD_FEM_RUNTIME_UNAVAILABLE",
@@ -102,7 +105,7 @@ def build_job(
         settings = {name: values[name] for name in values if name not in ("material_id", "solver_timeout_s")}
         settings["gravity_m_s2"] = [fem.m_s2_to_mm_s2(c) for c in values["gravity_m_s2"]]
         job["settings"] = settings
-        job["material"] = material
+        job["material"] = None if material is None else {"name": JOB_MATERIAL_NAME, **{k: material[k] for k in JOB_MATERIAL_VALUES}}
         job["tools"] = {name: {"path": tool["path"]} for name, tool in (tools or {}).items()}
     return job
 

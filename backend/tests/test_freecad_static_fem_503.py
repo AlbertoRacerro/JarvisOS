@@ -342,6 +342,48 @@ def test_worker_refuses_unknown_job_and_settings_fields(tmp_path: Path) -> None:
         assert exc.value.code == "FREECAD_FEM_JOB_INVALID"
 
 
+@pytest.mark.parametrize(
+    "job",
+    [
+        {"material": {"name": "S\n*INCLUDE, INPUT=/x"}},
+        {"object_name": "Beam\n"},
+        {"parameter_overrides": [{"alias": "Length\n", "expression": "1"}]},
+        {"parameter_overrides": [{"alias": "Length", "expression": "1\r*X"}]},
+        {"settings": {"solver_matrix_type": "default\u2028*X"}},
+        {"settings": {"forces": [{"faces": [{"face": "2\x00"}]}]}},
+        {"tools": {"ccx": {"path": "/opt/ccx\x7f"}}},
+        {"contract_properties": {"Fem::\tX": []}},
+    ],
+)
+def test_worker_refuses_control_characters_in_any_job_string(tmp_path: Path, job: dict) -> None:
+    worker = _load_real_worker()
+    path = tmp_path / "job.json"
+    path.write_text(json.dumps({"operation": "run", **job}), encoding="utf-8")
+    with pytest.raises(worker.WorkerError, match="control characters"):
+        worker._load_job(str(path))
+
+
+def test_the_material_name_never_reaches_the_job_and_stays_in_the_run_record(env) -> None:
+    from app.core.database import open_sqlite_connection
+    from app.core.paths import build_paths
+    from app.modules.materials import service as materials
+    from app.modules.materials.models import MaterialCreateRequest
+
+    hostile = "Steel\n*INCLUDE, INPUT=/etc/hostname"
+    properties = [{"key": key, "label": key, "value": value, "unit": unit, "source": "test"}
+                  for key, value, unit in (("youngs_modulus", 2.0e11, "Pa"), ("poisson_ratio", 0.3, "1"), ("density", 7850.0, "kg/m3"))]
+    with open_sqlite_connection() as connection:
+        workspace = materials.resolve_materials_workspace_id(connection, "main")
+        materials.create_material(connection, workspace, MaterialCreateRequest(material_id="hostile", name=hostile, properties=properties))
+    _, digest = env
+    with _client() as client:
+        _ready_setup(client, digest, material_id="hostile")
+        record = client.post(f"{BASE}/runs", json={"file_sha256": digest}).json()
+    assert record["status"] == "completed" and record["material"]["name"] == hostile
+    job = (build_paths().bluecad_freecad_fem_dir("main") / "runs" / record["run_id"] / "job.json").read_text(encoding="utf-8")
+    assert "INCLUDE" not in job and json.loads(job)["material"]["name"] == execution.JOB_MATERIAL_NAME
+
+
 def test_worker_main_writes_typed_error_without_freecad(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     worker = _load_real_worker()
     monkeypatch.chdir(tmp_path)

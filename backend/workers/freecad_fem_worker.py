@@ -16,6 +16,7 @@ import os
 import re
 import sys
 import traceback
+import unicodedata
 
 OPERATIONS = ("probe", "inspect", "run")
 JOB_FIELDS = ("operation", "part", "object_name", "parameter_overrides", "settings", "material", "tools",
@@ -39,11 +40,22 @@ class WorkerError(Exception):
         self.message = message
 
 
+def _has_control_characters(value):
+    """A newline in any job string could become a live card in the CalculiX deck or a line of the Gmsh script."""
+    if isinstance(value, str):
+        return any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in value)
+    if isinstance(value, dict):
+        return any(_has_control_characters(item) for pair in value.items() for item in pair)
+    return isinstance(value, list) and any(_has_control_characters(item) for item in value)
+
+
 def _load_job(path):
     with open(path, encoding="utf-8") as handle:
         job = json.load(handle)
     if not isinstance(job, dict) or set(job) - set(JOB_FIELDS):
         raise WorkerError("FREECAD_FEM_JOB_INVALID", "job holds unknown fields")
+    if _has_control_characters(job):
+        raise WorkerError("FREECAD_FEM_JOB_INVALID", "job strings must not hold control characters")
     if job.get("operation") not in OPERATIONS:
         raise WorkerError("FREECAD_FEM_JOB_INVALID", "unknown operation")
     if job.get("part", PART_NAME) != PART_NAME:

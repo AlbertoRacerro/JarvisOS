@@ -322,9 +322,7 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
                 ref["area_mm2"] = actual["area_mm2"]
                 ref["normal"] = actual.get("normal") if actual.get("surface") == "Plane" else None
         job = execution.build_job("run", object_name=inspected.get("object") or name, overrides=overrides, setup_values=values,
-                                  material={"name": material["name"], "youngs_modulus_mpa": material["youngs_modulus_mpa"],
-                                            "poisson_ratio": material["poisson_ratio"], "density_tonne_mm3": material["density_tonne_mm3"]},
-                                  tools=tools)
+                                  material=material, tools=tools)
         result = execution.run_worker("run", run_dir, job, limits, runtime)
         record["log"] += str(result.pop("_log", ""))
         result.pop("_usage", None)
