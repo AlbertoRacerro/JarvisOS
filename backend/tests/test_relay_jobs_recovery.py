@@ -630,6 +630,22 @@ def test_work_a_later_worker_took_over_elsewhere_is_not_resumed(tmp_path: Path, 
     assert jobs.resume_cut_off(**common) == []
 
 
+def test_a_worker_cannot_enter_a_session_no_cut_off_worker_left(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    routing, job, common = cut_off_worker(tmp_path, monkeypatch, {"api_error": "usage_limit_reached"})
+    model = next(m for m in routing.MODELS if m.key == "sonnet")
+    line = routing.bare_command(model, None, "00000000-0000-0000-0000-000000000000")
+    with pytest.raises(ValueError, match="resume refused"):
+        jobs.start(["bash", "-c", line], worker="sonnet", inputs=[tmp_path / "task.txt"], label="case", authority="spec 951",
+                   cwd=tmp_path, wall_hours=1, **common)
+
+
+def test_a_damaged_record_does_not_stop_the_others(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, job, common = cut_off_worker(tmp_path, monkeypatch, {"api_error": "usage_limit_reached"})
+    broken = {k: v for k, v in job.items() if k not in ("cwd", "spec")} | {"id": "j-20260101T000000Z-abcdef"}
+    jobs.write_json_atomic(jobs.job_path(broken["id"], common["root"]), broken)
+    assert "resumed as" in jobs.resume_cut_off(**common)[0]
+
+
 def test_a_cut_off_worker_waits_when_quota_is_not_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     routing, _, common = cut_off_worker(tmp_path, monkeypatch, {"api_error": "usage_limit_reached"})
     monkeypatch.setattr(routing, "read_pools", lambda: {"claude": routing.Pool("claude", {"5h": 0.0}, 0.0)})

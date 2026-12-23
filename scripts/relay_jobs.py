@@ -456,6 +456,10 @@ def start(argv: list[str], *, label: str, authority: str, cwd: Path, wall_hours:
         digests[str(path)] = _digest(path)
     if worker is not None and (len(input_paths) != 1 or len(digests) != 1):
         raise ValueError("worker requires exactly one input file")
+    # A worker may re-enter only the session that was cut off in this very worktree, never another one.
+    session = re.search(r" --resume (\S+) ", argv[2]) if worker is not None and len(argv) == 3 else None
+    if session and not any(cut == session[1] and Path(j["cwd"]) == cwd for j, cut in cut_off_jobs(root)):
+        raise ValueError("worker resume refused: no cut-off worker left that session in this worktree")
     created = now_utc()
     job_id = f"j-{created.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
     log = jobs_dir(root) / f"{job_id}.log"
@@ -828,12 +832,12 @@ def cut_off_jobs(root: Path | None = None) -> list[tuple[dict[str, Any], str]]:
     recent = now_utc() - RESUME_WITHIN
 
     def taken_over(job: dict[str, Any]) -> bool:
-        return any(str(j.get("created_at")) >= str(job["ended_at"]) and (j.get("cwd") == job.get("cwd") or (
+        return any(str(j.get("created_at")) >= str(job.get("ended_at")) and (j.get("cwd") == job.get("cwd") or (
             job.get("spec") and j.get("spec") == job["spec"] and not str(j.get("retry_reason") or "").startswith(RESUMED)))
-            for j in workers if j["id"] != job["id"])
+            for j in workers if j.get("id") != job.get("id"))
 
     return [(j, session) for j in workers
-            if (ended := parse_iso(j.get("ended_at"))) is not None and ended >= recent and Path(j["cwd"]).is_dir()
+            if (ended := parse_iso(j.get("ended_at"))) is not None and ended >= recent and Path(j.get("cwd") or "/nonexistent").is_dir()
             and not taken_over(j) and (session := quota_cut_session(j))]
 
 
