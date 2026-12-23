@@ -304,3 +304,34 @@ def preserve_local_messages(
                "overhead": overhead, "over_budget": budget is not None and estimated + overhead > budget,
                "shrunk_tool_results": 0, "trimmed_tool_results": 0, "lost_text_chars": 0}
     return messages, payload
+
+
+def fit_local_messages(
+    messages: Any, tools: list[dict[str, Any]], protocol: str, overhead: int = DEFAULT_STEP_OVERHEAD,
+    capacity: int | None = None,
+) -> tuple[Any, dict[str, Any] | None]:
+    """Chat path: send everything while it fits the selected model, shorten only when it does not.
+
+    `capacity` is the model's window minus the reserved answer; unknown keeps the fixed local budget. An unchanged
+    beginning also lets the model server reuse what it already read at the previous step.
+    """
+    budget = capacity if capacity is not None and capacity > LOCAL_STEP_TOKEN_BUDGET else LOCAL_STEP_TOKEN_BUDGET
+    whole, payload = preserve_local_messages(messages, tools, protocol, overhead, budget)
+    if payload is None or (capacity is not None and not payload["over_budget"]):
+        return whole, payload
+    working, payload = compact_local_messages(messages, tools, protocol, overhead, budget)
+    if payload is None or not payload["over_budget"]:
+        return working, payload
+    # Only the latest results are left whole and they alone are too long: share the room that remains among them.
+    long_results = [i for i, m in enumerate(working) if m.get("role") == "tool" and _length(m.get("content")) > TOOL_RESULT_LIMIT]
+    if not long_results:
+        return working, payload
+    excess = math.ceil((payload["estimated_tokens"] + overhead - budget) * 3.5)
+    total = sum(_length(working[i]["content"]) for i in long_results)
+    limit = max(TOOL_RESULT_LIMIT, (total - excess) // len(long_results) - 2 * len(TRIMMED_MARKER))
+    fitted = [{**m, "content": m["content"][:limit] + TRIMMED_MARKER}
+              if i in long_results and _length(m["content"]) > limit else m for i, m in enumerate(working)]
+    estimated = estimate_tokens(_prompt_chars(fitted, tools, protocol))
+    return fitted, {**payload, **size_breakdown(fitted, tools, protocol), "estimated_tokens": estimated,
+                    "over_budget": estimated + overhead > budget, "trimmed_tool_results": _trimmed_count(fitted),
+                    "lost_text_chars": _lost_text_chars(messages, fitted, tools, protocol)}

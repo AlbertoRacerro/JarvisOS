@@ -154,7 +154,7 @@ def test_preserved_context_and_explicit_failure(monkeypatch: pytest.MonkeyPatch)
     assert preserved == messages and size["lost_text_chars"] == 0
     assert compact_history(messages) != messages
     assert compact_tool_payload({"result": exact}, max_chars=10) != {"result": exact}
-    oversized_payload = {"result": exact * 100}
+    oversized_payload = {"result": exact * 1000}
     monkeypatch.delenv("JARVISOS_BENCH_PRESERVE_CONTEXT", raising=False)
     assert tool_payload_for_context(oversized_payload) != oversized_payload
     monkeypatch.setenv("JARVISOS_BENCH_PRESERVE_CONTEXT", "1")

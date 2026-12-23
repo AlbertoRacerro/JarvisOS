@@ -23,7 +23,7 @@ from app.core.paths import build_paths
 from app.modules.agents.hermes.broker_mcp import _TOOL_DISCOVER_TOOL
 from app.modules.agents.hermes.message_budget import (
     DEFAULT_STEP_OVERHEAD,
-    compact_local_messages,
+    fit_local_messages,
     measured_overhead,
     preserve_local_messages,
 )
@@ -2104,16 +2104,16 @@ class HermesSupervisor:
             if selected_route.startswith("local:"):
                 frame["tools"] = compact_tool_schemas(tools)
                 tools = frame["tools"]
-                capacity, context_window, output_reserve = (bench_input_capacity(selected_route, frame.get("max_output_tokens"))
-                                                             if self.bench_preserve_context else (None, None, None))
+                capacity, context_window, output_reserve = bench_input_capacity(
+                    selected_route, frame.get("max_output_tokens"))
                 tool_prompts = [_local_tool_prompt(tool) for tool in tools]
                 protocol = (RELAY_TOOL_PROTOCOL + tool_protocol_suffix) if tools else ""
                 if self.bench_preserve_context:
                     frame["messages"], step_size = preserve_local_messages(
                         frame.get("messages", []), tool_prompts, protocol, self.step_overhead, budget=capacity)
                 else:
-                    frame["messages"], step_size = compact_local_messages(
-                        frame.get("messages", []), tool_prompts, protocol, self.step_overhead)
+                    frame["messages"], step_size = fit_local_messages(
+                        frame.get("messages", []), tool_prompts, protocol, self.step_overhead, capacity)
                 if self.bench_preserve_context and step_size is not None and (capacity is None or step_size["over_budget"]):
                     record_event("hermes.context_over_budget", {
                         "step": self.turn_step_count, "estimated_tokens": step_size["estimated_tokens"],

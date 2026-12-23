@@ -239,6 +239,7 @@ def _relay(monkeypatch: pytest.MonkeyPatch, messages: list[dict[str, Any]], prom
 
 def test_relay_compacts_local_route_and_writes_counts_only_event(monkeypatch: pytest.MonkeyPatch) -> None:
     prompts: list[str] = []
+    monkeypatch.setattr(supervisor_module, "bench_input_capacity", lambda *_a: (None, None, None))
     sent, connection = _relay(monkeypatch, _transcript(40), prompts)
     assert sent[-1]["status"] == "success", sent[-1]
     assert estimate_tokens(len(prompts[0])) + DEFAULT_STEP_OVERHEAD <= LOCAL_STEP_TOKEN_BUDGET
@@ -283,19 +284,34 @@ def test_supervisor_keeps_default_overhead_for_estimated_usage(monkeypatch: pyte
     assert supervisor.step_overhead == DEFAULT_STEP_OVERHEAD
 
 
-def test_relay_over_budget_is_sent_not_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_one_result_longer_than_the_model_is_cut_to_fit_and_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(supervisor_module, "bench_input_capacity", lambda *_a: (8000, 16_192, 8192))
     messages = _transcript(3)
     messages[-1]["content"] = "r" * 40_000
     prompts: list[str] = []
     sent, connection = _relay(monkeypatch, messages, prompts)
     assert sent[-1]["status"] == "success" and prompts
     payload = json.loads(connection.execute("SELECT payload FROM events").fetchone()["payload"])
-    assert payload["over_budget"] is True
+    assert payload["over_budget"] is False and payload["trimmed_tool_results"] == 1
+    assert estimate_tokens(len(prompts[0])) + DEFAULT_STEP_OVERHEAD <= 8000
+    assert "r" * 5000 in prompts[0]
+
+
+def test_a_large_model_reads_every_result_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(supervisor_module, "bench_input_capacity", lambda *_a: (57_344, 65_536, 8192))
+    messages = _transcript(12)
+    first_result = next(m for m in messages if m["role"] == "tool")
+    first_result["content"] = "s" * 20_000
+    prompts: list[str] = []
+    sent, connection = _relay(monkeypatch, messages, prompts)
+    assert sent[-1]["status"] == "success" and "s" * 20_000 in prompts[0]
+    payload = json.loads(connection.execute("SELECT payload FROM events").fetchone()["payload"])
+    assert payload["lost_text_chars"] == 0 and payload["compacted_steps"] == 0
 
 
 def test_cloud_route_is_refused_by_relay_before_any_compaction(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[int] = []
-    monkeypatch.setattr(supervisor_module, "compact_local_messages", lambda *a, **k: calls.append(1))
+    monkeypatch.setattr(supervisor_module, "fit_local_messages", lambda *a, **k: calls.append(1))
     supervisor = HermesSupervisor("unused", route_for_task=lambda _task: "external:cheap")
     supervisor.session = SESSION
     sent: list[dict[str, Any]] = []
