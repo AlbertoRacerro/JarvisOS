@@ -874,6 +874,32 @@ def test_worker_mesh_optimises_curved_second_order_elements() -> None:
     assert (mesh.ElementOrder, mesh.HighOrderOptimize) == ("1st", "None")
 
 
+def test_native_mesh_settings_are_listed_fixed_and_recorded_when_a_run_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in ("solver_matrix_type_pastix", "solver_matrix_type_pardiso", "high_order_optimize", "gmsh_optimize_std",
+                "gmsh_optimize_netgen", "gmsh_threads"):
+        assert fem.settings_contract()["not_yet_editable"][key]
+    for solver in ("pastix", "pardiso"):
+        with pytest.raises(fem.FemSettingError) as refused:
+            fem.apply_patch(None, {"solver_matrix_type": solver}, "chat")
+        assert refused.value.code == "SETTING_DEFERRED" and "not linked" in refused.value.detail["reason"]
+    worker = _load_real_worker()
+    for order in (1, 2):
+        mesh = SimpleNamespace()
+        worker._set_mesh(mesh, "part", {"mesh_element_order": order})
+        fixed = fem.fixed_native_settings({"mesh_element_order": order, "solver_cpus": 1})
+        for prop in ("HighOrderOptimize", "OptimizeStd", "OptimizeNetgen"):
+            assert getattr(mesh, prop) == fixed[f"Fem::FemMeshGmsh.{prop}"]
+    initialize_storage(seed_default=True)
+    _install_fake(tmp_path, monkeypatch, mode="recompute")
+    digest = _register_part(tmp_path)
+    with _client() as client:
+        _ready_setup(client, digest)
+        record = client.post(f"{BASE}/runs", json={"file_sha256": digest}).json()
+    assert record["status"] == "failed"
+    assert record["fixed_native_settings"]["Fem::FemMeshGmsh.HighOrderOptimize"] == "Optimization"
+    assert record["fixed_native_settings"]["gmsh General.NumThreads"] == 1
+
+
 def test_worker_gmsh_uses_the_chosen_threads_and_logs_at_info_level() -> None:
     written = {}
     group = SimpleNamespace(SetBool=lambda *a: None, SetString=written.__setitem__, SetInt=written.__setitem__)

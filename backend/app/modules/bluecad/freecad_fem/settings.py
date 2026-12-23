@@ -43,9 +43,12 @@ CONTRACT_PROPERTIES: dict[str, tuple[str, ...]] = {
     "Fem::ConstraintPressure": ("Pressure", "Reversed", "References"),
     "Fem::ConstraintSelfWeight": ("GravityAcceleration", "GravityDirection"),
     "Fem::FemMeshGmsh": ("CharacteristicLengthMax", "CharacteristicLengthMin", "ElementOrder", "HighOrderOptimize", "Algorithm2D", "Algorithm3D",
-                          "Shape"),
+                          "OptimizeStd", "OptimizeNetgen", "Shape"),
     "Fem::SolverCcxTools": ("AnalysisType", "MatrixSolverType", "GeometricalNonlinearity"),
 }
+
+# Values of an editable enumeration that FreeCAD offers but are not selectable yet.
+DEFERRED_MATRIX_SOLVERS = {"pastix": "solver_matrix_type_pastix", "pardiso": "solver_matrix_type_pardiso"}
 
 DEFERRED_SETTINGS: dict[str, str] = {
     "geometric_nonlinearity": "needs convergence handling and a second validation case",
@@ -73,6 +76,13 @@ DEFERRED_SETTINGS: dict[str, str] = {
     "mesh_recombination": "Gmsh optimisation, recombination and curvature sizing have no verified effect on the validation cases yet",
     "mesh_optimisation": ("not selectable yet: high-order optimisation is fixed to 'Optimization' for second-order meshes so curved "
                           "elements stay valid (shown with each run's mesh), other optimisation passes keep FreeCAD's defaults"),
+    "solver_matrix_type_pastix": "matrix solver 'pastix': the verified CalculiX 2.21 build is not linked with PaStiX and stops with an error",
+    "solver_matrix_type_pardiso": "matrix solver 'pardiso': the verified CalculiX 2.21 build is not linked with PARDISO and stops with an error",
+    "high_order_optimize": ("Gmsh HighOrderOptimize, fixed to 'Optimization' for second-order meshes: without it curved elements on a "
+                            "thin wall come out inverted and CalculiX refuses the mesh"),
+    "gmsh_optimize_std": "Gmsh Mesh.Optimize, fixed on (FreeCAD's default): the validation cases are not checked without it",
+    "gmsh_optimize_netgen": "Gmsh Mesh.OptimizeNetgen, fixed off (FreeCAD's default): the validation cases are not checked with it",
+    "gmsh_threads": "Gmsh General.NumThreads follows solver_cpus, so one setting bounds the CPUs of mesher and solver",
     "materials": "multiple materials per part and assemblies: one solid, one material",
     "assembly": "multiple materials per part and assemblies: one solid, one material",
 }
@@ -248,6 +258,9 @@ def _check_field(name: str, value: Any, known: Mapping[int, Mapping[str, Any]] |
             raise FemSettingError("SETTING_OUT_OF_BOUNDS", name, f"must be between {spec['minimum']} and {high}",
                                   {"minimum": spec["minimum"], "maximum": high})
         return value
+    if name == "solver_matrix_type" and isinstance(value, str) and value in DEFERRED_MATRIX_SOLVERS:
+        reason = DEFERRED_SETTINGS[DEFERRED_MATRIX_SOLVERS[value]]
+        raise FemSettingError("SETTING_DEFERRED", name, reason, {"reason": reason})
     if isinstance(value, bool) or value not in spec["choices"] or type(value) is not type(spec["choices"][0]):
         raise FemSettingError("SETTING_OUT_OF_BOUNDS", name, "is not one of the allowed values", {"choices": spec["choices"]})
     return value
@@ -330,6 +343,17 @@ def settings_contract(host_cpus: int | None = None) -> dict[str, Any]:
         "sources": list(SOURCES),
         "analysis_type": "static",
         "contract_properties": {kind: list(props) for kind, props in CONTRACT_PROPERTIES.items()},
+    }
+
+
+def fixed_native_settings(values: Mapping[str, Any]) -> dict[str, Any]:
+    """Native settings the worker fixes for a run: recorded with it, also when it fails; see DEFERRED_SETTINGS."""
+    return {
+        "Fem::FemMeshGmsh.HighOrderOptimize": "Optimization" if values["mesh_element_order"] == 2 else "None",
+        "Fem::FemMeshGmsh.OptimizeStd": True,
+        "Fem::FemMeshGmsh.OptimizeNetgen": False,
+        "gmsh General.NumThreads": values["solver_cpus"],
+        "ccx equation-solver threads": 1,
     }
 
 

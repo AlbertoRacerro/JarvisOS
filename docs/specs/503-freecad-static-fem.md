@@ -112,8 +112,10 @@ In scope:
    - arbitrary extra CalculiX keyword cards and Gmsh script text: free text would reopen arbitrary execution;
    - Netgen mesher, per-face refinement and other Gmsh options (optimisation passes, recombination, curvature sizing): no verified effect on the validation cases yet;
    - multiple materials per part and assemblies: one solid, one material;
-   - Gmsh works in the run directory with `solver_cpus` threads; its output is part of the run log and a Gmsh error fails
-     the run (`FREECAD_FEM_MESH_FAILED`);
+   - matrix solvers `pastix` and `pardiso`: the verified CalculiX 2.21 build is not linked with either;
+   - Gmsh `HighOrderOptimize` (`Optimization` for second-order meshes), `Mesh.Optimize` (on), `Mesh.OptimizeNetgen` (off)
+     and thread count (follows `solver_cpus`): fixed, and listed in every run record also when the run fails. Gmsh works
+     in the run directory and its output is part of the run log; a Gmsh error fails the run (`FREECAD_FEM_MESH_FAILED`);
    - equation-solver threads, fixed at 1: with 8 SPOOLES threads the distribution's CalculiX 2.21 returned wrong displacements with exit code 0 in 2 of 12 identical runs (one of them 25 % off, one 0.1 %), with one thread in none of 24. `solver_cpus` drives meshing, matrix assembly and stresses only.
 6. **Results** (`results.py`): parse the solver's `.frd`/`.dat` with the existing parsers; return maximum displacement and its
    location, maximum von Mises and its location, reaction force and moment per fixed constraint, applied-versus-reaction

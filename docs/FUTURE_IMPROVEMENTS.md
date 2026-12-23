@@ -323,7 +323,7 @@ Each entry must contain:
 ### F45 — Editable Gmsh high-order and other mesh defaults for FreeCAD static FEM — PARK
 
 - **Origin:** spec 503 real validation on FreeCAD 1.1.4 (Case B).
-- **Observation:** with FreeCAD's defaults the 10 mm mesh of a 3 mm tube wall has inverted second-order elements and CalculiX refuses it. The worker now fixes `HighOrderOptimize` to `Optimization` for second-order meshes and records it with each run's mesh, but neither user nor AI can change it. `OptimizeStd`, `MeshSizeFromCurvature` and the Gmsh thread count also keep FreeCAD's defaults and are not selectable.
+- **Observation:** with FreeCAD's defaults the 10 mm mesh of a 3 mm tube wall has inverted second-order elements and CalculiX refuses it. The worker now fixes `HighOrderOptimize` to `Optimization` for second-order meshes, `OptimizeStd` on, `OptimizeNetgen` off and the Gmsh threads to `solver_cpus`, and records them with each run, but neither user nor AI can change them. `MeshSizeFromCurvature` keeps FreeCAD's default and is not selectable.
 - **Disposition:** PARK: spec 503 section 5 keeps other Gmsh options out of the editable list; promoting one is a contract change.
 - **Expected benefit:** every native mesh setting visible and editable, as `AGENTS.md` requires for external tools.
 - **Likely surface:** `backend/app/modules/bluecad/freecad_fem/settings.py`, `backend/workers/freecad_fem_worker.py`, the Design FEM section.

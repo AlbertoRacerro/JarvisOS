@@ -297,6 +297,7 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
         "version": RUN_RECORD_VERSION, "run_id": run_id, "workspace_id": workspace_id, "file_sha256": file_sha256,
         "part_sha256": part_sha256, "object_name": name, "created_at": _now(), "finished_at": None, "status": "running",
         "settings": {"version": setup["version"], "values": setup["values"], "sources": setup["sources"]},
+        "fixed_native_settings": fem.fixed_native_settings(setup["values"]),
         "parameter_overrides": overrides,
         "material": {k: v for k, v in material.items()},
         "tools": {"freecad": {"runtime_sha256": runtime_digest}, **{n: dict(t) for n, t in tools.items()}},

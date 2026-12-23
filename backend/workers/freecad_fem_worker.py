@@ -308,6 +308,8 @@ def _set_mesh(mesh, part, settings):
     mesh.Algorithm2D = settings.get("mesh_algorithm_2d", "Automatic")
     mesh.Algorithm3D = settings.get("mesh_algorithm_3d", "Automatic")
     mesh.ElementDimension = "3D"
+    mesh.OptimizeStd = True
+    mesh.OptimizeNetgen = False
 
 
 def _make_mesh(tool):
