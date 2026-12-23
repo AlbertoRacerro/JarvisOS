@@ -749,8 +749,6 @@
 .draft-cfd-link p, .draft-cfd-link ul { margin: 0; }
 .draft-cfd-link ul { padding-left: 16px; }
 .draft-cfd-link > details { justify-self: stretch; min-width: 0; }
-.draft-cfd-link table { width: 100%; table-layout: fixed; font-size: 11px; }
-.draft-cfd-link td, .draft-cfd-link th { text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .draft-cfd-link pre { max-height: 14rem; overflow: auto; white-space: pre-wrap; font-size: 10px; }
 .draft-cfd-link__reasons,
 .draft-cfd-link__warning { color: var(--color-status-warning-text); }

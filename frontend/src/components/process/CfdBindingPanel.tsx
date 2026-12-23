@@ -94,14 +94,11 @@ function RunSettings({ binding }: Readonly<{ binding: CfdBinding }>) {
   return (
     <details onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Impostazioni del run e loro fonte</summary>
-      <table aria-label="Impostazioni del run collegato">
-        <thead><tr><th>Impostazione</th><th>Valore</th><th>Unità</th><th>Fonte</th></tr></thead>
-        <tbody>
-          {cfdSettingRows(binding.settings, schema?.settings ?? null).map((row) => (
-            <tr key={row.name}><td>{row.name}</td><td>{row.value}</td><td>{row.unit}</td><td>{row.source}</td></tr>
-          ))}
-        </tbody>
-      </table>
+      <ul aria-label="Impostazioni del run collegato">
+        {cfdSettingRows(binding.settings, schema?.settings ?? null).map((row) => (
+          <li key={row.name}>{row.name}: <strong>{row.value} {row.unit}</strong> · fonte {row.source}</li>
+        ))}
+      </ul>
     </details>
   );
 }
@@ -133,7 +130,7 @@ function RunLog({ binding }: Readonly<{ binding: CfdBinding }>) {
     <details onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Log della simulazione</summary>
       {error ? <p role="alert">{error}</p> : null}
-      {log?.droppedLines ? <p className="draft-hint">Mostrate le ultime {log.lines.length} righe; il log completo è in Design → CFD → Physics.</p> : null}
+      {log?.droppedLines ? <p className="draft-hint">Mostrate solo le ultime {log.lines.length} righe di log.</p> : null}
       <pre aria-label="Log della simulazione collegata">
         {log ? log.lines.map((entry) => `${entry.stream}: ${entry.line.replace(/\r?\n$/, "")}`).join("\n") || "Nessuna riga di log." : "Lettura…"}
       </pre>
