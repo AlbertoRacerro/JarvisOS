@@ -252,7 +252,7 @@ def command_missions(args: argparse.Namespace) -> int:
 
 def command_roadmap(args: argparse.Namespace) -> int:
     """Roadmap mode (spec 203): `start` under a recorded directive, `stop` pauses it, `status` shows it. A running
-    cycle is never interrupted; use `stop` (the owner's) for that."""
+    turn is never interrupted; a paused cycle starts no further turn until `start`."""
     root = control_root()
     if args.action == "status":
         print(json.dumps(load_roadmap(root), indent=1))
