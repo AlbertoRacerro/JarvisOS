@@ -5,9 +5,14 @@ import { modelDisplayName } from "../src/components/ai/modelDisplayName.ts";
 const answer = splitAnswer("Answer: 171 Pa.\nIt is turbulent.\n\n**Numbers:**\n- Re = 23,900\n- λ = 0.0254\n\nSources: Haaland (1983)\n\n## Caveats\nSmooth pipe.\n");
 assert.equal(answer.lead, "171 Pa.\nIt is turbulent.");
 assert.deepEqual(answer.sections.map(({ kind, count }) => [kind, count]), [["numbers", 2], ["sources", 1], ["caveats", 1]]);
-assert.equal(splitAnswer("Risposta: ok\nFonti: nessuna\nLimiti: tubo liscio").sections.length, 1);
+assert.deepEqual(splitAnswer("Risposta: ok\nFonti: nessuna\nLimiti: tubo liscio").sections.map(({ kind, count }) => [kind, count]), [["sources", 0], ["caveats", 1]]);
 
-assert.deepEqual(splitAnswer("It is 5 bar. Numbers: p = 5 bar. Sources: none").sections.map(({ body }) => body), ["p = 5 bar."]);
+assert.deepEqual(splitAnswer("It is 5 bar. Numbers: p = 5 bar. Sources: none").sections.map(({ body }) => body), ["p = 5 bar.", "none"]);
+
+// A conclusion written after the numbers stays in view.
+const after = splitAnswer("5 bar.\n\nNumbers:\n- p = 5 bar\n\n- Q = 2 L/s\n\nThe pump is undersized: do not start it.\n\n## Caveats\n- estimate\n\n## Next steps\n- measure");
+assert.equal(after.lead, "5 bar.\n\nThe pump is undersized: do not start it.\n\n## Next steps\n- measure");
+assert.deepEqual(after.sections.map(({ kind, count }) => [kind, count]), [["numbers", 2], ["caveats", 1]]);
 
 // Text that only mentions the words, code, or an answer made of sections alone stays whole.
 for (const whole of ["Numbers in the table are wrong.\nSources differ.", "```\nNumbers: 1\n```", "Numbers:\n- 1"]) {

@@ -34,6 +34,8 @@ export function useChatAttachments() {
   const current = useRef(items);
   current.current = items;
   const nextId = useRef(0);
+  const owner = useRef<string | null>(null);
+  const stash = useRef(new Map<string | null, ChatAttachment[]>());
 
   const add = useCallback((files: Iterable<File>) => {
     setNotice(null);
@@ -57,11 +59,21 @@ export function useChatAttachments() {
     }
   }, []);
   const remove = useCallback((id: string) => { setNotice(null); setItems((list) => list.filter((item) => item.id !== id)); }, []);
-  const clear = useCallback(() => { setNotice(null); setItems([]); }, []);
+  const clear = useCallback(() => { setNotice(null); setItems([]); stash.current.clear(); }, []);
+  /** Each conversation keeps its own files. */
+  const follow = useCallback((conversation: string | null) => {
+    if (conversation === owner.current) return;
+    stash.current.set(owner.current, current.current.filter((item) => item.state === "ready"));
+    owner.current = conversation;
+    setNotice(null);
+    setItems(stash.current.get(conversation) ?? []);
+  }, []);
+  /** The new conversation has just been given its name. */
+  const adopt = useCallback((conversation: string) => { owner.current = conversation; stash.current.delete(null); }, []);
   /** After a message has gone: its images are done, its files stay available to the next questions. */
-  const sent = useCallback(() => setItems((list) => list.filter((item) => item.kind === "file" && item.state === "ready").map((item) => ({ ...item, announced: true }))), []);
-  const restoreImages = useCallback((images: ChatAttachment[]) => setItems((list) => [...images.filter((image) => !list.some((item) => item.id === image.id)), ...list]), []);
-  return { items, notice, add, remove, clear, sent, restoreImages, busy: items.some((item) => item.state === "reading") };
+  const sent = useCallback(() => setItems((list) => list.flatMap((item) => item.state === "reading" ? [item] : item.kind === "file" && item.state === "ready" ? [{ ...item, announced: true }] : [])), []);
+  const restore = useCallback((back: readonly ChatAttachment[]) => setItems((list) => [...list, ...back.filter((item) => !list.some((other) => other.id === item.id))]), []);
+  return { items, notice, add, remove, clear, sent, restore, follow, adopt, busy: items.some((item) => item.state === "reading") };
 }
 
 export function AttachmentChips({ attachments, warning }: Readonly<{ attachments: ChatAttachments; warning: string | null }>) {

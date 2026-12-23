@@ -14,6 +14,8 @@ from pydantic import BaseModel
 
 MAX_AUDIO_BYTES = 40 * 1024 * 1024
 IDLE_SECONDS = 300
+LOAD_SECONDS = 90.0
+ANSWER_SECONDS = 180.0
 
 
 class VoiceError(RuntimeError):
@@ -91,6 +93,24 @@ class DictationOwner:
         return Transcript.model_validate(reply)
 
     def stop(self) -> None:
+        """End the process now, also in the middle of a recording."""
+        process = self._process
+        if not self._lock.acquire(timeout=1) and process is not None:
+            process.kill()  # whoever waits for its answer gets an error and lets go of the lock
+            self._lock.acquire()
+        try:
+            self._unload()
+        finally:
+            self._lock.release()
+
+    def _idle(self) -> None:
+        if self._lock.acquire(blocking=False):  # busy: the recording under way sets a new timer
+            try:
+                self._unload()
+            finally:
+                self._lock.release()
+
+    def _unload(self) -> None:
         with self._lock:
             if self._timer is not None:
                 self._timer.cancel()
@@ -116,7 +136,7 @@ class DictationOwner:
         self._process = subprocess.Popen(
             [str(python), "-u", str(worker), str(model)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, env=_environment())
-        self._ready = self._read(self._process).get("ready") is True
+        self._ready = self._read(self._process, LOAD_SECONDS).get("ready") is True
         self._schedule_unload()
         return self._process
 
@@ -126,17 +146,23 @@ class DictationOwner:
             process.stdin.write(json.dumps(request) + "\n")
             process.stdin.flush()
         except OSError as exc:
-            self.stop()
+            self._unload()
             raise VoiceError("Dictation stopped. Try again.") from exc
-        return self._read(process)
+        return self._read(process, ANSWER_SECONDS)
 
-    def _read(self, process: subprocess.Popen[str]) -> dict[str, Any]:
+    def _read(self, process: subprocess.Popen[str], seconds: float) -> dict[str, Any]:
         assert process.stdout is not None
-        line = process.stdout.readline()
+        limit = threading.Timer(seconds, process.kill)  # a stuck process ends its pipe, and the read with it
+        limit.daemon = True
+        limit.start()
+        try:
+            line = process.stdout.readline()
+        finally:
+            limit.cancel()
         try:
             reply = json.loads(line)
         except ValueError as exc:
-            self.stop()
+            self._unload()
             raise VoiceError("Dictation stopped. Try again.") from exc
         return reply if isinstance(reply, dict) else {}
 
@@ -144,7 +170,7 @@ class DictationOwner:
         """Give the memory back once dictation is over."""
         if self._timer is not None:
             self._timer.cancel()
-        self._timer = threading.Timer(self.idle_seconds, self.stop)
+        self._timer = threading.Timer(self.idle_seconds, self._idle)
         self._timer.daemon = True
         self._timer.start()
 

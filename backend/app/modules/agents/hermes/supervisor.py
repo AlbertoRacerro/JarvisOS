@@ -80,6 +80,7 @@ from app.modules.ai.contracts import AIUsageSource
 from app.modules.ai.execution import AiTaskOutcome, run_ai_task
 from app.modules.ai.jarvis_context import PRODUCTION_CAPABILITY_REGISTRY, build_jarvis_context_preview
 from app.modules.ai.jarvis_context_models import JarvisCapabilityDescriptor, JarvisContextRequest
+from app.modules.ai.live_usage import chat_session
 from app.modules.ai.thread_attachments import ThreadAttachment, with_files
 from app.modules.events.service import log_event
 
@@ -983,6 +984,7 @@ def run_governed_inference(
     reasoning_effort: str | None = None,
     allow_tool_call_finalization: bool = True,
     pre_answer_check: Callable[[str], str | None] | None = None,
+    session: str | None = None,
 ) -> dict[str, Any]:
     if envelope.agent_session is None:
         return {"status": "refused"}
@@ -1015,6 +1017,8 @@ def run_governed_inference(
         metadata: dict[str, str] = {"reasoning_phase": reasoning_phase} if reasoning_phase else {}
         if reasoning_effort is not None:
             metadata["reasoning_effort"] = reasoning_effort
+        if session is not None:
+            metadata["session"] = session
         runner_kwargs["metadata"] = metadata
         outcome = runner(**runner_kwargs)
         if on_outcome is not None:
@@ -1166,6 +1170,7 @@ def dispatch_tool(
     browser_page_runner: Any = None,
     active_plan: dict[str, Any] | None = None,
     turn_tool_outputs: list[dict[str, Any]] | None = None,
+    turn_files: tuple[str, ...] = (),
     trigger_codes: list[str] | None = None,
 ) -> StructuredToolResult:
     now = datetime.now(UTC)
@@ -1206,6 +1211,7 @@ def dispatch_tool(
                 call,
                 turn_id=interaction_id,
                 turn_tool_outputs=turn_tool_outputs,
+                turn_files=turn_files,
                 trigger_codes=trigger_codes,
             )
         else:
@@ -1833,6 +1839,7 @@ class HermesSupervisor:
         self.session: AgentSessionRef | None = None
         self.last_error: str | None = None
         self.cancelled: set[str] = set()
+        self.stopped_turns: set[str] = set()
         self.live_grants: dict[str, CapabilityGrantRef] = {}
         self.last_flow: dict[str, str] = {}
         self.last_ledger_id: dict[str, str] = {}
@@ -2009,6 +2016,11 @@ class HermesSupervisor:
 
     def _handle_relay(self, frame: dict[str, Any]) -> None:
         result: dict[str, Any]
+        turn = self.active_interaction_id  # a stopped turn's last step may end after the next one has begun
+
+        def stopped(_value: str = "") -> bool:
+            return turn is not None and turn in self.stopped_turns
+
         try:
             selected_route: str | None
             if self.route_for_role is not None:
@@ -2043,7 +2055,7 @@ class HermesSupervisor:
                 try:
                     with open_sqlite_connection() as connection:
                         log_event(connection, event_type=event_type, actor="jarvis",
-                                  target_type="ai_thread_interaction", target_id=self.active_interaction_id,
+                                  target_type="ai_thread_interaction", target_id=turn,
                                   workspace_id=self.session.workspace_id if self.session else None,
                                   payload=payload)
                         connection.commit()
@@ -2154,6 +2166,8 @@ class HermesSupervisor:
                 step_outcomes: list[AiTaskOutcome] = []
 
                 def record_flow(outcome: AiTaskOutcome) -> None:
+                    if stopped():
+                        return
                     step_outcomes.append(outcome)
                     usage = getattr(outcome.response, "usage", None)
                     if (step_size is not None and usage is not None and usage.usage_source == AIUsageSource.actual
@@ -2230,7 +2244,7 @@ class HermesSupervisor:
                     envelope, runner=(functools.partial(self.runner, images=list(self.active_turn_images))
                                       if sees_images else self.runner),
                     structured_output_schema=tool_response_schema(tools) if tools else None,
-                    cancelled=lambda value: value in self.cancelled,
+                    cancelled=lambda value: value in self.cancelled or stopped(),
                     on_outcome=record_flow,
                     reasoning_phase=reasoning_phase,
                     on_guard=record_guard,
@@ -2238,7 +2252,10 @@ class HermesSupervisor:
                     reasoning_effort="low" if self.turn_light else self.active_turn_effort,
                     allow_tool_call_finalization=not self.turn_tool_call_finalization_used,
                     pre_answer_check=pre_answer_check if not self.turn_light and tools else None,
+                    session=chat_session(self.session.jarvis_thread_id) if self.session else None,
                 )
+                if stopped():
+                    return
                 if result.pop("_tool_call_finalization_used", False):
                     self.turn_tool_call_finalization_used = True
                 for index, outcome in enumerate(step_outcomes):
@@ -2336,6 +2353,7 @@ class HermesSupervisor:
                                        browser_page_runner=self.browser_page_runner,
                                        active_plan=self.active_turn_plan,
                                        turn_tool_outputs=self.turn_tool_outputs,
+                                       turn_files=tuple(item.text for item in self.active_turn_files),
                                        trigger_codes=self.turn_fired_triggers)
             if result.error_code is not None:
                 refusal_note = refusal_message(

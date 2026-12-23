@@ -3,14 +3,66 @@
 from __future__ import annotations
 
 import json
+import socket
 import sqlite3
+import threading
 from typing import Any
 
 import httpx
 from pydantic import BaseModel
 
-# Name of the chat's requests at the model server, so a control request reaches the running one.
-CHAT_SESSION = "jarvis-chat"
+_sockets: dict[str, socket.socket] = {}
+_aborted: set[str] = set()
+_guard = threading.Lock()
+
+
+def chat_session(thread_id: str) -> str:
+    """Name of one conversation's requests at the model server, so a control request reaches only those."""
+    return f"jarvis-{thread_id}"
+
+
+class RunningRequest:
+    """Makes one conversation's request to the model server stoppable while it runs."""
+
+    def __init__(self, session: str) -> None:
+        self.session = session
+
+    def __enter__(self) -> RunningRequest:
+        with _guard:
+            _aborted.discard(self.session)
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        with _guard:
+            _sockets.pop(self.session, None)
+
+    @property
+    def aborted(self) -> bool:
+        with _guard:
+            return self.session in _aborted
+
+    def trace(self, event: str, info: dict[str, Any]) -> None:
+        """httpx trace hook: remember the connection the answer will come back on."""
+        if event != "connection.connect_tcp.complete":
+            return
+        connection = info["return_value"].get_extra_info("socket")
+        if isinstance(connection, socket.socket):
+            with _guard:
+                _sockets[self.session] = connection
+
+
+def abort_request(session: str) -> bool:
+    """Hang up: the model server stops writing when its reader leaves."""
+    with _guard:
+        connection = _sockets.pop(session, None)
+        if connection is None:
+            return False
+        _aborted.add(session)
+        try:
+            connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            return False
+    return True
 
 
 class TurnUsageRead(BaseModel):
@@ -94,12 +146,12 @@ def engine_usage() -> EngineUsageRead | None:
     )
 
 
-def answer_now() -> bool:
+def answer_now(thread_id: str) -> bool:
     """End the running reply's reasoning so the model answers with what it has."""
     url = _engine_url()
     if url is None:
         return False
     try:
-        return httpx.post(f"{url}/v1/answer_now", json={"session_id": CHAT_SESSION}, timeout=2.0).is_success
+        return httpx.post(f"{url}/v1/answer_now", json={"session_id": chat_session(thread_id)}, timeout=2.0).is_success
     except httpx.HTTPError:
         return False

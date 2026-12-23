@@ -7,6 +7,9 @@ const SECTIONS: Record<string, AnswerSection["kind"] | "answer"> = {
 // "Numbers:", "**Numbers:**", "## Numbers" and "Numbers: text on the same line".
 const HEADING = /^\s*(#{1,4}\s+)?(\*\*|`)?([A-Za-z]+)(:)?(\*\*|`)?(:)?\s*(.*)$/;
 
+const LIST_OR_TABLE = /^\s*([-*•|>]|\d+[.)]\s|```)|^\s{2,}/;
+const OTHER_HEADING = /^\s*(#{1,6}\s+\S|\*\*[^*]+\*\*:?\s*$)/;
+
 /** The answer first, its numbers, sources and caveats apart. Text without that shape stays whole. */
 export function splitAnswer(text: string): { lead: string; sections: AnswerSection[] } {
   const parts: { kind: AnswerSection["kind"] | "answer"; lines: string[] }[] = [{ kind: "answer", lines: [] }];
@@ -18,15 +21,21 @@ export function splitAnswer(text: string): { lead: string; sections: AnswerSecti
     const match = fenced ? null : HEADING.exec(line);
     const kind = match ? SECTIONS[match[3].toLowerCase()] : undefined;
     const marked = match && (match[4] || match[6] || ((match[1] || match[2]) && !match[7]));
+    const open = parts[parts.length - 1];
+    // Another heading, or a new plain paragraph, is the answer going on: it must stay in view.
+    const goesOn = !fenced && open.kind !== "answer" && line.trim() !== "" && (OTHER_HEADING.test(line)
+      || (open.lines.length > 1 && !open.lines[open.lines.length - 1].trim() && open.lines.some((item) => item.trim()) && !LIST_OR_TABLE.test(line)));
     if (match && kind && marked) parts.push({ kind, lines: match[7] ? [match[7]] : [] });
-    else parts[parts.length - 1].lines.push(line);
+    else if (goesOn) parts.push({ kind: "answer", lines: [line] });
+    else open.lines.push(line);
   }
   const body = (lines: string[]) => lines.join("\n").trim();
-  const lead = body(parts.filter((part) => part.kind === "answer").flatMap((part) => [...part.lines, ""]));
+  const lead = parts.filter((part) => part.kind === "answer").map((part) => body(part.lines)).filter(Boolean).join("\n\n");
   if (!lead) return { lead: text, sections: [] };
   const sections = parts.flatMap((part) => {
     const content = body(part.lines);
-    if (part.kind === "answer" || !content || /^(none|nessun[ao]?|n\/a|-)\.?$/i.test(content)) return [];
+    if (part.kind === "answer" || !content) return [];
+    if (/^(none|nessun[ao]?|n\/a|-)\.?$/i.test(content)) return [{ kind: part.kind, body: content, count: 0 }];
     return [{ kind: part.kind, body: content, count: content.split("\n").filter((line) => /^\s*([-*•]|\d+[.)])\s+/.test(line)).length || 1 }];
   });
   return { lead, sections };

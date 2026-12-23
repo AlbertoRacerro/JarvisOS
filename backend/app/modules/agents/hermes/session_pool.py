@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from app.modules.agents.hermes.supervisor import HermesSupervisor
+from app.modules.ai.live_usage import abort_request, chat_session
 
 
 class HermesSessionPool:
@@ -59,8 +60,10 @@ class HermesSessionPool:
             if worker is None or process is None or process.poll() is not None or worker.active_interaction_id is None:
                 return False
             worker.stop_requested = True
+            worker.stopped_turns.add(worker.active_interaction_id)
             process.kill()
-            return True
+        abort_request(chat_session(thread_id))
+        return True
 
     def answer_now(self, thread_id: str) -> None:
         """The rest of this turn thinks as little as possible."""

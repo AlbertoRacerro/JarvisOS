@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import io
 import json
+import socket
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,13 +17,14 @@ from pydantic import ValidationError
 
 from app.modules.agents.hermes.session_pool import HermesSessionPool
 from app.modules.agents.hermes.supervisor import _SPAWNER
-from app.modules.ai import live_usage, thread_routes
+from app.modules.ai import live_usage, thread_attachments, thread_routes
 from app.modules.ai.contracts import AIRequest, AITaskType
 from app.modules.ai.providers.local_llamacpp_adapter import LocalLlamaCppAdapter
 from app.modules.ai.thread_attachments import (
     AttachmentError,
     ThreadAttachment,
     extract_file,
+    files_block,
     with_files,
 )
 from app.modules.ai.thread_models import AIThreadSubmit
@@ -39,10 +42,11 @@ def _zip(members: dict[str, str]) -> bytes:
 
 
 def test_word_excel_and_text_files_become_text() -> None:
-    word = _zip({"word/document.xml": '<w:document xmlns:w="w"><w:p><w:r><w:t>Tube </w:t></w:r><w:r><w:t>80 mm</w:t></w:r></w:p></w:document>'})
-    assert extract_file("a.docx", word).text == "Tube 80 mm"
+    word = _zip({"word/document.xml": '<w:document xmlns:w="w"><w:p><w:r><w:t>Tube </w:t></w:r><w:r><w:t>80 mm</w:t></w:r></w:p><w:p><w:r><w:AlternateContent><w:Choice><w:txbxContent><w:p><w:r><w:t>Box</w:t></w:r></w:p></w:txbxContent></w:Choice><w:Fallback><w:p><w:r><w:t>Box</w:t></w:r></w:p></w:Fallback></w:AlternateContent></w:r></w:p></w:document>'})
+    assert extract_file("a.docx", word).text == "Tube 80 mm\n\nBox"
     sheet = _zip({
-        "xl/workbook.xml": '<workbook><sheets><sheet name="Loop"/></sheets></workbook>',
+        "xl/workbook.xml": '<workbook xmlns:r="r"><sheets><sheet name="Chart" r:id="r1"/><sheet name="Loop" r:id="r2"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": '<Relationships><Relationship Id="r2" Target="worksheets/sheet1.xml"/><Relationship Id="r1" Target="chartsheets/sheet1.xml"/></Relationships>',
         "xl/sharedStrings.xml": "<sst><si><t>Flow</t></si></sst>",
         "xl/worksheets/sheet1.xml": '<worksheet><sheetData><row><c r="A1" t="s"><v>0</v></c><c r="B1"><v>5.5</v></c></row></sheetData></worksheet>',
     })
@@ -58,6 +62,59 @@ def test_word_excel_and_text_files_become_text() -> None:
 def test_unreadable_files_are_refused(name: str, raw: bytes) -> None:
     with pytest.raises(AttachmentError):
         extract_file(name, raw)
+
+
+def test_the_parts_of_a_file_share_one_unpacked_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(thread_attachments, "_MAX_XML_BYTES", 400)
+    with pytest.raises(AttachmentError, match="too large"):
+        extract_file("a.docx", _zip({"word/document.xml": f"<w>{' ' * 500}</w>"}))
+
+
+def test_two_pdfs_are_never_read_at_the_same_time(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from app.modules.memory import pdf_text
+
+    inside: list[int] = []
+    most: list[int] = []
+
+    def slow(_path: Path) -> list[str]:
+        inside.append(1)
+        most.append(len(inside))
+        time.sleep(0.02)
+        inside.pop()
+        return ["x"]
+
+    monkeypatch.setattr(pdf_text, "_read_pdf_pages", slow)
+    readers = [threading.Thread(target=pdf_text.read_pdf_pages, args=(tmp_path,)) for _ in range(4)]
+    for reader in readers:
+        reader.start()
+    for reader in readers:
+        reader.join()
+    assert most == [1, 1, 1, 1]
+
+
+def test_one_request_also_has_a_limit_in_characters() -> None:
+    from app.modules.agents.hermes.message_budget import MAX_STEP_CHARS
+
+    block = files_block([ThreadAttachment(name="a", text="word " * 39_000)], 1_000_000)
+    assert len(block) < MAX_STEP_CHARS * 0.51 and "[file cut here" in block
+
+
+def test_numbers_of_an_attached_file_do_not_leave_in_a_consult(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.agents.hermes import consult_tool
+
+    seen: list[Any] = []
+
+    def consult(_connection: Any, request: Any, **_kwargs: Any) -> Any:
+        seen.append(request)
+        return SimpleNamespace(status="refused", code="x", consult_id=None, reason=None, offending=(), answer=None)
+
+    monkeypatch.setattr(consult_tool, "request_consult", consult)
+    call = SimpleNamespace(session_ref=SimpleNamespace(workspace_id="w", jarvis_thread_id="t"),
+                           arguments={"kind": "review", "question": "Is 4.73 bar plausible?"})
+    consult_tool.dispatch_consult_tool(call, turn_id="i", turn_tool_outputs=[], turn_files=("pressure 4.73 bar",))  # type: ignore[arg-type]
+    assert seen[0].tool_outputs == ("pressure 4.73 bar",)
+    from app.modules.consult.gate import GateSources, number_taint
+    assert number_taint("Is 4.73 bar plausible?", GateSources(tool_outputs=seen[0].tool_outputs))[0].result == "rewrite_required"
 
 
 def test_files_go_next_to_the_question_and_leave_half_of_the_window() -> None:
@@ -92,15 +149,41 @@ def test_the_chosen_effort_reaches_the_model(monkeypatch: pytest.MonkeyPatch, me
     seen: dict[str, Any] = {}
 
     class Client:
-        def post(self, _url: str, *, json: Any, headers: dict[str, str], timeout: float) -> Any:
+        def post(self, _url: str, *, json: Any, headers: dict[str, str], timeout: float, extensions: Any) -> Any:
             seen.update(json, headers=headers)
             return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {
                 "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
 
     LocalLlamaCppAdapter(client_factory=Client).complete(
-        AIRequest(prompt="p", task_type=AITaskType.synthesis, metadata=metadata))
+        AIRequest(prompt="p", task_type=AITaskType.synthesis, metadata={**metadata, "session": "jarvis-t"}))
     assert seen["chat_template_kwargs"]["reasoning_effort"] == sent
-    assert seen["headers"]["X-Session-Id"] == live_usage.CHAT_SESSION
+    assert seen["headers"]["X-Session-Id"] == "jarvis-t"
+
+
+def test_stop_hangs_up_on_the_model_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The server must see its reader leave, and the caller must get its thread back at once."""
+    server = socket.create_server(("127.0.0.1", 0))
+    entry = ModelEntry(id="m", label="M", runtime="strata", qualification="default", host="127.0.0.1",
+                       port=server.getsockname()[1], served_model="served")
+    monkeypatch.setattr(model_registry, "get_active_model_entry", lambda: entry)
+    monkeypatch.setattr("app.modules.local_ai.runtime.host_start.get_strata_controller",
+                        lambda: SimpleNamespace(get_state=lambda *_a: SimpleNamespace(state="ready")))
+    answers: list[Any] = []
+    request = AIRequest(prompt="p", task_type=AITaskType.synthesis, metadata={"session": "jarvis-t"})
+    caller = threading.Thread(target=lambda: answers.append(LocalLlamaCppAdapter().complete(request)))
+    caller.start()
+    server.settimeout(5)
+    reader, _address = server.accept()
+    reader.settimeout(5)
+    assert b"X-Session-Id: jarvis-t" in reader.recv(65536)
+    assert live_usage.abort_request("jarvis-other") is False
+    assert live_usage.abort_request("jarvis-t") is True
+    while reader.recv(65536):
+        pass
+    caller.join(timeout=5)
+    reader.close()
+    server.close()
+    assert not caller.is_alive() and answers[0].error.message == "Stopped by the user."
 
 
 def test_live_usage_reads_the_running_request(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,7 +225,7 @@ def test_stop_ends_only_a_running_turn() -> None:
     killed: list[bool] = []
     process = SimpleNamespace(poll=lambda: None, kill=lambda: killed.append(True))
     worker = SimpleNamespace(process=process, active_interaction_id=None, stop_requested=False,
-                             active_turn_effort="high")
+                             active_turn_effort="high", stopped_turns=set())
     pool = HermesSessionPool(lambda: worker)  # type: ignore[arg-type, return-value]
     assert pool.stop_turn("t") is False
     pool.for_thread("t")
@@ -153,6 +236,7 @@ def test_stop_ends_only_a_running_turn() -> None:
     pool.answer_now("t")
     assert worker.active_turn_effort == "low"
     assert pool.stop_turn("t") is True and killed == [True] and worker.stop_requested is True
+    assert worker.stopped_turns == {"i"}
 
 
 FAKE_WORKER = """
@@ -204,3 +288,20 @@ def test_the_worker_outlives_the_thread_that_asked_for_it() -> None:
             started[0].wait(timeout=0.5)
     finally:
         started[0].kill()
+
+
+def test_a_stuck_dictation_process_is_ended(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from app.modules.voice import service
+
+    (tmp_path / "dictation_worker.py").write_text(
+        "import sys, time\nprint('{\"ready\": true}', flush=True)\nsys.stdin.readline()\ntime.sleep(60)\n")
+    monkeypatch.setattr(service, "__file__", str(tmp_path / "service.py"))
+    monkeypatch.setattr(service, "ANSWER_SECONDS", 0.3)
+    monkeypatch.setenv("JARVIS_DICTATION_PYTHON", sys.executable)
+    monkeypatch.setenv("JARVIS_DICTATION_MODEL", str(tmp_path))
+    owner = DictationOwner()
+    began = time.monotonic()
+    with pytest.raises(VoiceError):
+        owner.transcribe(b"ciao")
+    assert time.monotonic() - began < 5 and owner.status().state == "idle"
+    owner.stop()

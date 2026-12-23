@@ -1,4 +1,4 @@
-import { useRef, type RefObject } from "react";
+import { useRef, type KeyboardEvent, type RefObject } from "react";
 import { Microphone, Paperclip, Stop } from "@phosphor-icons/react";
 
 import type { Effort } from "../../api/chatTools";
@@ -22,9 +22,17 @@ export function storeEffort(effort: Effort): void {
 /** How hard the model thinks: one glance, one click. */
 export function EffortControl({ value, onChange }: Readonly<{ value: string | null; onChange(effort: Effort): void }>) {
   const chosen = EFFORTS.findIndex((item) => item.value === value);
+  const move = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[event.key];
+    const next = step === undefined ? undefined : EFFORTS[index + step];
+    if (step !== undefined) event.preventDefault();
+    if (!next) return;
+    onChange(next.value);
+    (event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=radio]")[index + (step ?? 0)])?.focus();
+  };
   return <div className="jarvis-effort" role="radiogroup" aria-label="Thinking effort">
     <span aria-hidden="true">Effort</span>
-    {EFFORTS.map((item, index) => <button key={item.value} type="button" role="radio" aria-checked={index === chosen}
+    {EFFORTS.map((item, index) => <button key={item.value} type="button" role="radio" aria-checked={index === chosen} tabIndex={index === Math.max(chosen, 0) ? 0 : -1} onKeyDown={(event) => move(event, index)}
       className={index <= chosen ? "is-filled" : undefined} aria-label={item.label} title={`${item.label}: ${item.hint}`} onClick={() => onChange(item.value)}><i aria-hidden="true" /></button>)}
     <span className="jarvis-effort__name">{EFFORTS[chosen]?.label ?? "Auto"}</span>
   </div>;

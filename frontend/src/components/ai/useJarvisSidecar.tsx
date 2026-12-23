@@ -291,6 +291,11 @@ function failureMessage(caught: unknown): string {
   return "The JarvisOS server did not answer. Your message is kept; sending it again is safe and will not duplicate it.";
 }
 
+/** A message written while Jarvis was busy, with everything it needs to leave by itself. */
+type QueuedMessage = Readonly<{ id: number; workspaceId: string; threadId: string | null; text: string; ready: readonly ChatAttachment[]; effort: Effort | null }>;
+const MAX_PROMPT_CHARS = 12_000;
+const FILE_CHARS_PER_WINDOW_TOKEN = 1.5; // files get half of the window, about three characters per token
+
 export function useJarvisSidecar(
   workspaceId: string | null,
   routeId: string,
@@ -319,7 +324,10 @@ export function useJarvisSidecar(
   const [activeModel, setActiveModel] = useState<ActiveModel | null>(null);
   const [effort, setEffort] = useState<Effort | null>(storedEffort);
   const [wide, setWide] = useState(() => { try { return window.localStorage.getItem(WIDE_STORAGE_KEY) === "1"; } catch { return false; } });
-  const [queued, setQueued] = useState<{ text: string; threadId: string | null } | null>(null);
+  const [queue, setQueue] = useState<QueuedMessage[]>([]);
+  const [queuePaused, setQueuePaused] = useState(false);
+  const [sendingQueued, setSendingQueued] = useState<number | null>(null);
+  const queueIds = useRef(0);
   const [stopping, setStopping] = useState(false);
   const [historyQuery, setHistoryQuery] = useState("");
   const [dropping, setDropping] = useState(false);
@@ -502,7 +510,6 @@ export function useJarvisSidecar(
     setPending(null);
     setInFlight(null);
     setPrompt("");
-    setQueued(null);
     attachments.clear();
     setLoadingThreads(false);
     setPreviewLoading(false);
@@ -778,8 +785,6 @@ export function useJarvisSidecar(
     setDetail(null);
     setPending(null);
     setError(null);
-    setQueued(null);
-    attachments.clear();
     followTranscript.current = true;
   };
 
@@ -795,14 +800,22 @@ export function useJarvisSidecar(
     if (composerTarget === "relay") { await sendRelay(); return; }
     const text = prompt.trim();
     if (!text || attachments.busy) return;
-    if (submitting || detailRunning) { setQueued({ text, threadId: selectedThreadId }); setPrompt(""); return; }
+    if ((submitting || detailRunning) && workspaceId) {
+      const ready = attachments.items.filter((item) => item.state === "ready");
+      setQueue((list) => [...list, { id: ++queueIds.current, workspaceId, threadId: selectedThreadId, text, ready, effort }]);
+      setPrompt("");
+      attachments.sent();
+      return;
+    }
     await sendPrompt(text);
   };
 
   // `bubble` marks a submit from Bubu's speech bubble: same thread, route class and
   // context handling, but it leaves the panel's own draft alone and reports failures
   // back through the shared conversation store instead.
-  const sendPrompt = async (message: string, bubble?: BubuExtras) => {
+  // `queued` is a message from the waiting list: the text being written now is not touched.
+  // Answers whether the message was taken.
+  const sendPrompt = async (message: string, bubble?: BubuExtras, queued?: QueuedMessage): Promise<boolean> => {
     let text = message;
     const fromBubble = bubble !== undefined;
     if (fromBubble) publishBubuFailedPrompt(null);
@@ -814,17 +827,20 @@ export function useJarvisSidecar(
       setError(loadingThreads || submitting ? "Jarvis is still busy. Try again in a moment." : "Jarvis is not available right now.");
       publishBubuFailedPrompt(text);
     }
-    if (!workspaceId || !text || loadingThreads || submitting || unavailable) return;
+    if (queued && unavailable) setError("Jarvis is not available right now.");
+    if (!workspaceId || !text || loadingThreads || submitting || unavailable) return false;
     const workspaceToken = workspaceOwner.current;
-    const ready = fromBubble ? [] : attachments.items.filter((item) => item.state === "ready");
+    // From the bubble go the files that already belong to the conversation, not what waits in the panel.
+    const ready = queued?.ready ?? attachments.items.filter((item) => item.state === "ready" && (!fromBubble || (isAgent && item.kind === "file" && item.announced)));
     const files = ready.flatMap((item) => item.text ? [{ name: item.name, text: item.text }] : []);
-    if (files.length && !isAgent) { setError("Files can only be read by the Jarvis agent. Choose it below, or remove the files."); return; }
+    if (files.length && !isAgent) { setError("Files can only be read by the Jarvis agent. Choose it below, or remove the files."); return false; }
     const sentImages: ChatAttachment[] = ready.filter((item) => item.dataUrl);
     const added = ready.filter((item) => item.text && !item.announced).map((item) => item.name);
-    if (added.length && !text.includes("[Attached: ")) text = `${text}\n\n[Attached: ${added.join(", ")}]`;
+    const named = `\n\n[Attached: ${added.join(", ")}]`;
+    if (added.length && !text.includes("[Attached: ") && text.length + named.length <= MAX_PROMPT_CHARS) text += named;
     const extras = bubble ?? (sentImages.length ? { images: sentImages.map((item) => item.dataUrl!) } : undefined);
-    const chosenEffort = isAgent ? effort : null;
-    const attachmentKey = `${chosenEffort ?? ""}|${ready.map((item) => item.id).join(",")}`;
+    const chosenEffort = isAgent ? (queued ? queued.effort : effort) : null;
+    const attachmentKey = `${chosenEffort ?? ""}|${ready.map((item) => item.id).sort().join(",")}`;
     const creationToken = ++submitOwner.current;
     setError(null);
     followTranscript.current = true;
@@ -833,18 +849,20 @@ export function useJarvisSidecar(
     if (!threadId) {
       try {
         const created = await createThread(workspaceId, text.slice(0, 70));
-        if (workspaceOwner.current !== workspaceToken || submitOwner.current !== creationToken) return;
+        if (workspaceOwner.current !== workspaceToken || submitOwner.current !== creationToken) return false;
         threadId = created.id;
         setThreads((current) => [created, ...current]);
         selectedThreadRef.current = created.id;
         threadWorkspaceRef.current = workspaceId;
+        attachments.adopt(created.id);
+        setQueue((list) => list.map((item) => item.threadId === null && item.workspaceId === workspaceId ? { ...item, threadId: created.id } : item));
         setSelectedThreadId(created.id);
       } catch (caught) {
-        if (workspaceOwner.current !== workspaceToken || submitOwner.current !== creationToken) return;
+        if (workspaceOwner.current !== workspaceToken || submitOwner.current !== creationToken) return false;
         setError(failureMessage(caught));
         if (fromBubble) publishBubuFailedPrompt(text);
         setSubmitting(false);
-        return;
+        return false;
       }
     }
 
@@ -868,7 +886,7 @@ export function useJarvisSidecar(
       setSubmitting(false);
       setError("Project context is empty or out of date. Refresh it, or turn project context off.");
       if (fromBubble) publishBubuFailedPrompt(text);
-      return;
+      return false;
     }
 
     const captured: PendingSubmit = reusable
@@ -892,8 +910,10 @@ export function useJarvisSidecar(
         };
     setPending(captured);
     setInFlight({ workspaceId, threadId, requestId: captured.requestId, prompt: text, routeClass, startedAt: Date.now(), roleId: captured.roleId, sheldonMode: captured.sheldonMode });
-    if (!fromBubble) setPrompt("");
-    if (!fromBubble) attachments.sent();
+    if (!queued) {
+      if (!fromBubble) setPrompt("");
+      if (!fromBubble) attachments.sent();
+    }
     try {
       await submitThreadInteraction(
         captured.workspaceId,
@@ -913,7 +933,7 @@ export function useJarvisSidecar(
           sheldonMode: captured.sheldonMode ?? false
         }
       );
-      if (workspaceOwner.current !== workspaceToken) return;
+      if (workspaceOwner.current !== workspaceToken) return true;
       setPending(null);
       setThreads((current) => {
         const hit = current.find((item) => item.id === captured.threadId);
@@ -922,10 +942,18 @@ export function useJarvisSidecar(
       // Publish only into the conversation this turn belongs to.
       if (selectedThreadRef.current === captured.threadId) loadDetail(captured.threadId, false);
       if (captured.contextEnabled) setPreviewNonce((current) => current + 1);
+      return true;
     } catch (caught) {
-      if (workspaceOwner.current !== workspaceToken) return;
+      if (workspaceOwner.current !== workspaceToken) return false;
       if (fromBubble) publishBubuFailedPrompt(captured.prompt);
-      else { setPrompt((current) => current || captured.prompt); attachments.restoreImages(sentImages); }
+      else if (!queued) {
+        const typed = promptRef.current?.value.trim();
+        if (typed && typed !== captured.prompt) {
+          // Something new is being written already: the message that did not go waits beside it.
+          setQueue((list) => [{ id: ++queueIds.current, workspaceId, threadId, text: captured.prompt, ready, effort: chosenEffort }, ...list]);
+          setQueuePaused(true);
+        } else { setPrompt(captured.prompt); attachments.restore(sentImages); }
+      }
       if (caught instanceof ThreadsRequestError && caught.status === 409 && (captured.contextEnabled || captured.knowledgeContext)) {
         setPending(null);
         setError("The selected context changed while you were writing. Remove it and add it again, then send.");
@@ -934,6 +962,7 @@ export function useJarvisSidecar(
         setError(failureMessage(caught));
       }
       if (selectedThreadRef.current === captured.threadId) loadDetail(captured.threadId, true);
+      return false;
     } finally {
       if (workspaceOwner.current === workspaceToken) setSubmitting(false);
     }
@@ -942,6 +971,7 @@ export function useJarvisSidecar(
   const runningThreadId = inFlight ? inFlight.threadId ?? selectedThreadId : detailRunning ? selectedThreadId : null;
   const runningHere = inFlightHere || detailRunning;
   const runningInteraction = detail?.interactions.find((interaction) => !TERMINAL_FLOW_STATES.has(interaction.flow_state)) ?? null;
+  const runningAgent = runningHere && (inFlightHere ? inFlight?.routeClass : runningInteraction?.route_class) === "hermes:agent";
   const live = useLiveUsage(runningHere && isAgent, runningInteraction?.id ?? null);
   const lastUsage = [...(detail?.interactions ?? [])].reverse().find((interaction) => interaction.turn_usage)?.turn_usage;
 
@@ -958,11 +988,25 @@ export function useJarvisSidecar(
   };
 
   // A message written while Jarvis works waits here and leaves by itself.
+  // It stays in the list until it is taken; after a failure the list waits for the user.
+  const waiting = queue.filter((item) => item.workspaceId === workspaceId && item.threadId === selectedThreadId && item.id !== sendingQueued);
+  const nextQueued = waiting[0];
+  const settled = !submitting && !detailRunning && !loadingThreads && (selectedThreadId === null || detail !== null);
   useEffect(() => {
-    if (!queued || submitting || detailRunning || loadingThreads || queued.threadId !== null && queued.threadId !== selectedThreadId) return;
-    setQueued(null);
-    void sendPrompt(queued.text);
-  }, [queued, submitting, detailRunning, loadingThreads, selectedThreadId]);
+    if (!nextQueued || queuePaused || sendingQueued !== null || !settled) return;
+    setSendingQueued(nextQueued.id);
+    void sendPrompt(nextQueued.text, undefined, nextQueued)
+      .then((taken) => { if (taken) setQueue((list) => list.filter((item) => item.id !== nextQueued.id)); else setQueuePaused(true); })
+      .finally(() => setSendingQueued(null));
+  }, [nextQueued?.id, queuePaused, sendingQueued, settled]);
+  const takeBack = (item: QueuedMessage) => {
+    setPrompt((current) => current.trim() ? `${item.text}\n\n${current}` : item.text);
+    attachments.restore(item.ready);
+    setQueue((list) => list.filter((other) => other.id !== item.id));
+    setQueuePaused(false);
+  };
+
+  useEffect(() => { attachments.follow(selectedThreadId); }, [selectedThreadId, attachments.follow]);
 
   const editQuestion = (text: string) => { setPrompt(text.replace(/\n\n\[Attached: [^\]]*\]$/, "")); promptRef.current?.focus(); };
   const toggleWide = () => setWide((current) => {
@@ -1018,14 +1062,14 @@ export function useJarvisSidecar(
     return turns;
   }, [detail, optimisticVisible, optimisticPrompt]);
   const bubuPending = inFlight !== null || detailRunning;
-  const bubuHandlers = useRef({ submit: async (_prompt: string, _extras?: BubuExtras) => {}, sleep: () => {}, askClaude: (_turnId: string) => {} });
+  const bubuHandlers = useRef({ submit: async (_prompt: string, _extras?: BubuExtras): Promise<unknown> => undefined, sleep: () => {}, askClaude: (_turnId: string) => {} });
   bubuHandlers.current = {
     submit: (promptText, extras) => sendPrompt(promptText.trim(), extras ?? {}),
     sleep: () => { publishBubuFailedPrompt(null); setError(null); selectThread(null); },
     // Bubu's "Ask Claude": the same reviewed Relay escalation as the panel's Escalate, started from a bubble turn.
     askClaude: turnId => { void prepareRelayEscalation(turnId); }
   };
-  useEffect(() => registerBubuHandlers({ submit: (promptText, extras) => bubuHandlers.current.submit(promptText, extras), sleep: () => bubuHandlers.current.sleep(), askClaude: turnId => bubuHandlers.current.askClaude(turnId) }), []);
+  useEffect(() => registerBubuHandlers({ submit: async (promptText, extras) => { await bubuHandlers.current.submit(promptText, extras); }, sleep: () => bubuHandlers.current.sleep(), askClaude: turnId => bubuHandlers.current.askClaude(turnId) }), []);
   useEffect(() => { publishBubuRelayEnabled(Boolean(relayStatus?.enabled)); }, [relayStatus?.enabled]);
   useEffect(() => { publishBubuConversation({ ready: Boolean(workspaceId), turns: bubuTurns, pending: bubuPending, error }); }, [workspaceId, bubuTurns, bubuPending, error]);
   const sendDisabledReason = !workspaceId ? "Select a workspace to talk to Jarvis."
@@ -1402,7 +1446,8 @@ export function useJarvisSidecar(
   const shownThreads = threads.filter((thread) => (thread.title ?? "").toLowerCase().includes(historyQuery.trim().toLowerCase()));
   const currentTitle = threads.find((thread) => thread.id === selectedThreadId)?.title;
   const attachmentWarning = attachments.items.some((item) => item.kind === "image") && isAgent && activeModel && !activeModel.reads_images ? "This model cannot see images."
-    : attachments.items.some((item) => item.kind === "file") && !isAgent ? "Files need the Jarvis agent." : null;
+    : attachments.items.some((item) => item.kind === "file") && !isAgent ? "Files need the Jarvis agent."
+      : activeModel?.context_window && attachments.items.reduce((sum, item) => sum + (item.text?.length ?? 0), 0) > activeModel.context_window * FILE_CHARS_PER_WINDOW_TOKEN ? "Too long to read in full: the last part of the files is left out." : null;
 
   return <div className={`jarvis-sidecar${wide ? " jarvis-sidecar--wide" : ""}${dropping ? " is-dropping" : ""}`} data-testid="jarvis-sidecar"
     onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDropping(true); } }}
@@ -1460,7 +1505,9 @@ export function useJarvisSidecar(
         <p className="jarvis-sidecar__hint">Task for {modelDisplayName(null, relayAgent)} via Relay · {accessModeLabel(relayStatus.access_mode)} access at level {relayStatus.repository_level}. {relayStatus.blocked_reason ?? "Only submit a task that contains no strategic or domain IP."}</p>
         <label className="jarvis-sidecar__toggle"><input type="checkbox" checked={relayAttested} disabled={relayWorking} onChange={event => setRelayAttested(event.target.checked)} />This task contains no strategic/domain IP (cloud-safe)</label>
       </div> : null}
-      {queued ? <p className="jarvis-queued" role="status"><span>Next: {queued.text}</span><button type="button" className="jarvis-link-button" onClick={() => { setPrompt((current) => current || queued.text); setQueued(null); }}>Take back</button></p> : null}
+      {waiting.map((item) => <p key={item.id} className="jarvis-queued" role="status"><span>{queuePaused ? "Not sent" : "Next"}: {item.text}</span>
+        {queuePaused ? <button type="button" className="jarvis-link-button" onClick={() => { setError(null); setQueuePaused(false); }}>Send</button> : null}
+        <button type="button" className="jarvis-link-button" onClick={() => takeBack(item)}>Take back</button></p>)}
       {composerTarget === "jarvis" && roleUnavailableReason ? <p className="jarvis-sidecar__error jarvis-role-unavailable" role="alert">{roleUnavailableReason}</p> : null}
       <div className="jarvis-sidecar__input">
         <AttachmentChips attachments={attachments} warning={attachmentWarning} />
@@ -1496,11 +1543,11 @@ export function useJarvisSidecar(
           Sheldon mode (devil&apos;s advocate / rigor review)
         </label> : null}
           </div></details> : null}
-          {composerTarget === "jarvis" && isAgent ? <EffortControl value={effort ?? activeModel?.default_effort ?? null} onChange={(next) => { setEffort(next); storeEffort(next); }} /> : null}
-          {dictation.interim || dictation.error ? <span className={`jarvis-sidecar__dictation${dictation.error ? " is-error" : ""}`} role="status">{dictation.interim || dictation.error}</span> : null}
+          {composerTarget === "jarvis" && isAgent && activeModel?.default_effort ? <EffortControl value={effort ?? activeModel?.default_effort ?? null} onChange={(next) => { setEffort(next); storeEffort(next); }} /> : null}
+          {dictation.interim || dictation.error ? <span className={`jarvis-sidecar__dictation${dictation.error ? " is-error" : ""}`} role={dictation.listening ? undefined : "status"}>{dictation.interim || dictation.error}</span> : null}
           <span className="jarvis-sidecar__tools-gap" />
-          {composerTarget === "jarvis" && runningHere ? <StopButton onStop={() => void stopAnswer()} /> : null}
-        {composerTarget === "jarvis" && runningHere && !prompt.trim() ? null : <button type="submit" disabled={!workspaceId || !prompt.trim() || loadingThreads || (composerTarget === "jarvis" ? (!activeRoute || !effectiveRouteAvailable || !contextReady || attachments.busy) : (!relayAgent || !relayAttested || relayWorking || Boolean(relayStatus?.blocked_reason)))} className="jarvis-send" aria-label={composerTarget === "relay" ? "Send to Relay agent" : composerLabel} title={composerTarget === "relay" ? "Send to Relay agent" : runningHere ? "Send when this answer is done" : composerLabel}>{relayWorking ? <span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span> : <ArrowUp size={16} weight="bold" aria-hidden="true" />}</button>}
+          {composerTarget === "jarvis" && runningAgent ? <StopButton onStop={() => void stopAnswer()} /> : null}
+        {composerTarget === "jarvis" && runningAgent && !prompt.trim() ? null : <button type="submit" disabled={!workspaceId || !prompt.trim() || loadingThreads || (composerTarget === "jarvis" ? (!activeRoute || !effectiveRouteAvailable || !contextReady || attachments.busy) : (!relayAgent || !relayAttested || relayWorking || Boolean(relayStatus?.blocked_reason)))} className="jarvis-send" aria-label={composerTarget === "relay" ? "Send to Relay agent" : composerLabel} title={composerTarget === "relay" ? "Send to Relay agent" : runningHere ? "Send when this answer is done" : composerLabel}>{relayWorking ? <span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span> : <ArrowUp size={16} weight="bold" aria-hidden="true" />}</button>}
         </div>
       </div>
       <div className="jarvis-sidecar__composer-bar">

@@ -222,16 +222,13 @@ def answer_thread_now(thread_id: str, request: Request) -> dict[str, bool]:
     pool = request.app.state._state.get("hermes_supervisor")
     if pool is not None and hasattr(pool, "answer_now"):
         pool.answer_now(thread_id)
-    return {"accepted": answer_now()}
+    return {"accepted": answer_now(thread_id)}
 
 
 @router.post("/{thread_id}/stop")
 def stop_thread_turn(thread_id: str, request: Request) -> dict[str, bool]:
     pool = request.app.state._state.get("hermes_supervisor")
-    stopped = bool(pool is not None and hasattr(pool, "stop_turn") and pool.stop_turn(thread_id))
-    if stopped:
-        answer_now()  # shortens the step the model server is still writing
-    return {"accepted": stopped}
+    return {"accepted": bool(pool is not None and hasattr(pool, "stop_turn") and pool.stop_turn(thread_id))}
 
 
 def _hermes_agent_availability(

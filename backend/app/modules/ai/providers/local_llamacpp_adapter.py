@@ -21,7 +21,7 @@ from app.modules.ai.contracts import (
     AIUsageSource,
     ModelRegistryEntry,
 )
-from app.modules.ai.live_usage import CHAT_SESSION
+from app.modules.ai.live_usage import RunningRequest
 from app.modules.local_ai.runtime.llama_cpp import get_llama_cpp_runtime_owner, llama_cpp_runtime_config
 
 logger = logging.getLogger(__name__)
@@ -133,10 +133,11 @@ class LocalLlamaCppAdapter:
             )
 
         base_url = self._base_url()
+        session = request.metadata.get("session") if request.metadata else None
         if active_entry and active_entry.runtime == "strata":
             model_id = active_entry.served_model or active_entry.id
-            # Lets "answer now" reach this request while it runs.
-            headers: dict[str, str] = {"X-Session-Id": CHAT_SESSION}
+            # Lets "answer now" and "stop" reach this conversation's request while it runs.
+            headers: dict[str, str] = {"X-Session-Id": session} if session else {}
         else:
             model_id = request.model_preference or (
                 active_entry.id
@@ -211,10 +212,16 @@ class LocalLlamaCppAdapter:
                 payload.setdefault("chat_template_kwargs", {})["reasoning_effort"] = effort
         client = self._client_factory()
         schema_fallback = False
+        running = RunningRequest(str(session)) if session else None
         try:
             request_url = f"{base_url}/chat/completions"
             timeout = llama_cpp_runtime_config().request_timeout_s
-            response = client.post(request_url, json=payload, headers=headers, timeout=timeout)
+            if running is not None:
+                with running:
+                    response = client.post(request_url, json=payload, headers=headers, timeout=timeout,
+                                           extensions={"trace": running.trace})
+            else:
+                response = client.post(request_url, json=payload, headers=headers, timeout=timeout)
             try:
                 response.raise_for_status()
             except httpx.HTTPStatusError as exc:
@@ -231,6 +238,14 @@ class LocalLlamaCppAdapter:
                 raise ValueError("llama-server response must be an object")
             body: dict[str, Any] = body_raw
         except Exception as exc:
+            if running is not None and running.aborted:
+                return AIResponse(
+                    provider_id=self.provider_id, model_id=model_id, request_id=request.request_id,
+                    correlation_id=request.correlation_id, finish_reason="error", safety_status="allowed",
+                    usage=AIUsage(provider_id=self.provider_id, model_id=model_id),
+                    error=AIProviderError(code=AIProviderErrorCode.provider_unavailable,
+                                          message="Stopped by the user.", retryable=False),
+                )
             # Bounded cause only (HTTP status or exception class); never prompt or body text.
             cause = (f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError)
                      else type(exc).__name__)
