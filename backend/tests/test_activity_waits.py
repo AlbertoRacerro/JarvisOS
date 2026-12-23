@@ -100,3 +100,21 @@ def test_speed_counts_the_last_seconds_only(track: ModuleType) -> None:
         last = rate.add(moment, 500)
     assert last == 0
 
+
+
+def test_a_slow_quota_reading_never_holds_the_screen(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.coding import provider_quota
+
+    gate = threading.Event()
+    calls: list[int] = []
+
+    def slow() -> dict[str, object]:
+        calls.append(1)
+        gate.wait(5)
+        return {"providers": [len(calls)]}
+
+    monkeypatch.setattr(provider_quota, "quotas", slow)
+    soon = provider_quota._Soon()
+    assert soon.get(0.02) == {} and soon.get(0.02) == {} and calls == [1]
+    gate.set()
+    assert soon.get(2) == {"providers": [1]}

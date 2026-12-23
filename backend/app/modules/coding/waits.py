@@ -6,6 +6,7 @@ Read-only. Each source is read on its own; an unreadable one is left out and nev
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -109,16 +110,16 @@ def recorded_waits(root: Path, now: datetime) -> list[ActivityWait]:
     return waits
 
 
-def read_waits(now: datetime) -> list[ActivityWait]:
+def read_waits(now: datetime, snapshot: Callable[[], dict[str, Any]]) -> list[ActivityWait]:
     from app.modules.coding import provider_quota
     from app.modules.local_ai.runtime.llama_cpp import get_llama_cpp_runtime_owner
 
     waits: list[ActivityWait] = []
     for source in (
-        lambda: supervisor_waits(relay_monitor.snapshot(now)),
+        lambda: supervisor_waits(snapshot()),
         lambda: model_waits(get_llama_cpp_runtime_owner().status()),
         lambda: recorded_waits(relay_monitor.control_root(), now),
-        lambda: quota_waits(provider_quota.quotas(), now),
+        lambda: quota_waits(provider_quota.quotas_soon(), now),
     ):
         try:
             waits.extend(source())

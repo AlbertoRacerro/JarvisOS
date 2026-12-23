@@ -6,6 +6,7 @@ fails the panel. Nothing here starts, stops or writes anything.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from collections.abc import Callable
@@ -23,6 +24,7 @@ from app.modules.coding.waits import ActivityWait, read_waits
 from app.modules.process_stack import dynamic_jobs
 
 MAX_ROWS = 50
+SERVER_STARTED = datetime.now(UTC).isoformat()
 WINDOW = timedelta(hours=24)
 LOG_LINES = 40
 LOG_LINE_CHARS = 400
@@ -213,11 +215,12 @@ def _spec_links(spec: RegistryRow | None) -> list[ActivityLink]:
             for n in spec.implementation_prs[:2]]
 
 
-def _supervisor_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[ActivityRow]:
+def _supervisor_rows(now: datetime, registry: dict[str, RegistryRow],
+                     snapshot: Callable[[], dict[str, Any]] | None = None) -> list[ActivityRow]:
     root = relay_monitor.control_root()
     if not root.is_dir():
         raise OSError("owner_state_missing")
-    snap = relay_monitor.snapshot(now)
+    snap = snapshot() if snapshot else relay_monitor.snapshot(now)
     if snap.get("state") == "refused":
         raise OSError("snapshot_refused")
     mission = snap.get("mission")
@@ -316,13 +319,18 @@ def _script_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[Activi
 
 
 def _flow_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[ActivityRow]:
-    cutoff = _iso(now - WINDOW)
+    # Answers live in this server: one begun before it started ended with the previous server.
+    cutoff = max(_iso(now - WINDOW), SERVER_STARTED)
     with open_sqlite_connection(read_only=True) as connection:
         found = connection.execute(
-            "SELECT created_at FROM ai_flows WHERE state = 'running' AND created_at >= ? "
-            "ORDER BY created_at DESC LIMIT ?", (cutoff, MAX_ROWS)).fetchall()
+            "SELECT f.created_at, i.id IS NOT NULL AS in_chat FROM ai_flows f "
+            "LEFT JOIN ai_thread_interactions i ON i.flow_id = f.id WHERE f.state = 'running' AND f.created_at >= ? "
+            "ORDER BY f.created_at DESC LIMIT ?", (cutoff, MAX_ROWS)).fetchall()
+    if any(record["in_chat"] for record in found):  # the steps of a chat answer are not other answers
+        found = [record for record in found if record["in_chat"]]
     return [ActivityRow(
-        key=f"flow:{index}:{record['created_at']}", kind="generation", title="Una risposta in generazione",
+        key=f"flow:{index}:{record['created_at']}", kind="generation",
+        title="Jarvis risponde in chat" if record["in_chat"] else "Una risposta in generazione",
         runner="motore locale", started_at=record["created_at"], ended_at=None, state="running",
         state_word="in corso", progress=None, step="sto generando il testo", outcome=None, links=[])
         for index, record in enumerate(found)]
@@ -397,7 +405,7 @@ SOURCES: list[tuple[str, str, Callable[[datetime, dict[str, RegistryRow]], list[
 
 def _quota() -> ActivityQuota:
     try:
-        providers = provider_quota.quotas().get("providers") or []
+        providers = provider_quota.quotas_soon().get("providers") or []
         pools = []
         for provider in providers:
             free = [w["remaining_percent"] for w in provider.get("windows") or []
@@ -517,9 +525,10 @@ def read(now: datetime | None = None) -> ActivityRead:
     registry = _registry()
     rows: list[ActivityRow] = []
     groups: list[ActivityGroup] = []
+    snapshot = functools.cache(lambda: relay_monitor.snapshot(now))  # read once for the rows and for the waits
     for source_id, title, reader in SOURCES:
         try:
-            rows.extend(reader(now, registry))
+            rows.extend(_supervisor_rows(now, registry, snapshot) if source_id == "supervisor" else reader(now, registry))
             groups.append(ActivityGroup(id=source_id, title=title, state="ok", reason=None))
         except Exception:  # noqa: BLE001 - one unreadable source never fails the whole panel
             reason = "stato del supervisore non leggibile" if source_id == "supervisor" else "lettura non riuscita"
@@ -541,7 +550,7 @@ def read(now: datetime | None = None) -> ActivityRead:
         quota=_quota(),
         downloads=downloads,
         downloads_empty="nessun download registrato",
-        waits=read_waits(now),
+        waits=read_waits(now, snapshot),
     )
 
 
