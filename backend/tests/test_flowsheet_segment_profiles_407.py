@@ -364,7 +364,7 @@ def test_results_profiles_and_hermes_flowsheet_profiles_view(
         profile_id="isaac",
         workspace_id=workspace_id,
         generation=1,
-        upstream_revision="2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19",
+        upstream_revision="a6a705983d77be85fa50121eb5f7768f4f6c321d",
     )
     grant = CapabilityGrantRef(
         grant_id="grant-407",

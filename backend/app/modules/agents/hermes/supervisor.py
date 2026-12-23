@@ -96,7 +96,7 @@ INTERMEDIATE_PROSE_INSTRUCTIONS = (
 
 logger = logging.getLogger(__name__)
 
-UPSTREAM_REVISION = "2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19"
+UPSTREAM_REVISION = "a6a705983d77be85fa50121eb5f7768f4f6c321d"
 _MAPPING_EVENT = "hermes.session_bound"
 _AGENT_EVENT = "hermes.agent_event"
 _CONTROL_EVENT = "hermes.control"

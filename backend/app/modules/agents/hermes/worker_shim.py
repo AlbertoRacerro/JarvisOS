@@ -17,12 +17,12 @@ from importlib import util
 from pathlib import Path
 from typing import Any
 
-UPSTREAM_REVISION = "2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19"
+UPSTREAM_REVISION = "a6a705983d77be85fa50121eb5f7768f4f6c321d"
 AUXILIARY_TASKS = (
     "vision", "compression", "skills_hub", "approval", "review", "mcp",
     "title_generation", "memory_query_rewrite", "tts_audio_tags", "triage_specifier",
     "kanban_decomposer", "profile_describer", "goal_judge", "curator", "monitor",
-    "background_review", "moa_reference", "moa_aggregator",
+    "background_review", "moa_reference", "moa_aggregator", "cache_warm", "plugin_fork",
 )
 
 

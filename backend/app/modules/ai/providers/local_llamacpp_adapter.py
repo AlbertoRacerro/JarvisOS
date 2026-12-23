@@ -145,8 +145,10 @@ class LocalLlamaCppAdapter:
         # Same precedence as the Ollama route: the assembled prompt carries the Jarvis envelope.
         if request.prompt is not None:
             content: Any = request.prompt
-            if request.images and getattr(llama_cpp_runtime_config(), "vision", False):
-                # OpenAI-compatible multimodal parts; needs a llama-server started with --mmproj.
+            reads_images = (active_entry.vision if active_entry and active_entry.vision is not None
+                            else getattr(llama_cpp_runtime_config(), "vision", False))
+            if request.images and reads_images:
+                # OpenAI-compatible multimodal parts; needs a server started with image input.
                 content = [{"type": "text", "text": request.prompt},
                            *({"type": "image_url", "image_url": {"url": image}} for image in request.images)]
             messages = [{"role": "user", "content": content}]
@@ -180,9 +182,10 @@ class LocalLlamaCppAdapter:
                 "name": "jarvis_agent_response", "strict": True,
                 "schema": request.structured_output_schema,
             }}
-        config = llama_cpp_runtime_config()
-        if config.thinking in {"on", "off"}:
-            payload["chat_template_kwargs"] = {"enable_thinking": config.thinking == "on"}
+        # The model's own entry decides; the shared setting is for models that do not state it.
+        thinking = active_entry.thinking if active_entry and active_entry.thinking else llama_cpp_runtime_config().thinking
+        if thinking in {"on", "off"}:
+            payload["chat_template_kwargs"] = {"enable_thinking": thinking == "on"}
         if active_entry:
             is_final_or_routing = False
             if request.metadata and request.metadata.get("reasoning_phase") == "final":
