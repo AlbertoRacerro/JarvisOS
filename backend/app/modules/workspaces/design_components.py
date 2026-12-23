@@ -623,7 +623,8 @@ def _set_body_creators(connection, candidate_id: str, row, sequence: FeatureSequ
             if row is None or row["candidate_id"] != next_id:
                 return
             stored = FeatureSequence.model_validate(json.loads(row["sequence_json"]))
-            creators = {item.feature_id: item.created_by for item in stored.features if item.kind == "filled_body"}
+            creators = {item.feature_id: item.created_by for item in stored.features
+                        if item.enabled and item.kind == "filled_body"}
             for feature in sequence.features:
                 feature.created_by = creators.get(feature.feature_id)
             return

@@ -334,6 +334,20 @@ def test_creator_rules_follow_the_candidate_lineage() -> None:
         assert _creators(_listed(client, base, other)) == {"body_1": None}
 
 
+def test_a_disabled_body_vouches_for_no_assistant_made_part_with_its_id() -> None:
+    initialize_database()
+    with TestClient(app) as client:
+        project, base, component = _project(client, "filled-disabled")
+        spare = {**_body("body_1_2", label="Spare"), "enabled": False}
+        first = _applied(client, project, base, component, _sequence(_body(), spare))
+        request = ActionRequest.model_validate({"surface": "bluecad", "base_revision": first["candidate_id"],
+                                                "actions": [{"op": "duplicate_part", "part": "body_1"}]})
+        outcome = submit(project, request, ActionOrigin(kind="local", thread_id="t", interaction_id=str(uuid4())))
+        assert outcome.state == "applied", outcome.reason
+        _attach_candidate(client, base, project, component, outcome.child_candidate_id)
+        assert _creators(_listed(client, base, component)) == {"body_1": "user", "body_1_2": None}
+
+
 def test_the_466_refusals_and_set_part_param_hold_for_a_user_made_body() -> None:
     initialize_database()
     with TestClient(app) as client:
