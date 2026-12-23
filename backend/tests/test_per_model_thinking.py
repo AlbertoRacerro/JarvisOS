@@ -6,14 +6,17 @@ import pytest
 
 from app.modules.ai.contracts import AIRequest, AITaskType
 from app.modules.ai.providers import local_llamacpp_adapter as adapter_module
-from app.modules.local_ai.runtime import model_registry
+from app.modules.local_ai.runtime import llama_cpp, model_registry
+from app.modules.local_ai.runtime.llama_cpp import LlamaCppRuntimeConfig
 from app.modules.local_ai.runtime.model_registry import ModelEntry
 
 IMAGE = "data:image/png;base64,AAAA"
 
 
 def _sent(monkeypatch: pytest.MonkeyPatch, **fields) -> dict:
-    monkeypatch.setenv("JARVISOS_LLAMACPP_THINKING", "off")
+    shared = LlamaCppRuntimeConfig(binary_path="", model_path="", model_sha256="", model_id="m", thinking="off")
+    monkeypatch.setattr(adapter_module, "llama_cpp_runtime_config", lambda: shared)
+    monkeypatch.setattr(llama_cpp, "llama_cpp_runtime_config", lambda: shared)
     entry = ModelEntry(id="m", label="M", runtime="llama_cpp", qualification="default", **fields)
     monkeypatch.setattr(model_registry, "get_active_model_entry", lambda: entry)
     sent: dict = {}

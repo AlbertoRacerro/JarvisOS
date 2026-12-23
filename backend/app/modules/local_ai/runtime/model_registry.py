@@ -530,10 +530,12 @@ def get_active_model_entry() -> ModelEntry | None:
 
 def active_model_reads_images() -> bool:
     """The active model's own setting; without one, the shared llama-server setting."""
+    from app.modules.local_ai.runtime import llama_cpp
+
     entry = get_active_model_entry()
     if entry is not None and entry.vision is not None:
         return entry.vision
-    return llama_cpp_runtime_config().vision
+    return llama_cpp.llama_cpp_runtime_config().vision
 
 
 def list_models() -> dict[str, Any]:
