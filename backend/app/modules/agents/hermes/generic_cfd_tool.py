@@ -10,7 +10,11 @@ from fastapi import HTTPException
 from app.core.config import get_settings
 from app.core.database import open_sqlite_connection
 from app.modules.ai.agent_contracts import StructuredToolCall
-from app.modules.bluecad.cfd_pipe.generic_flow_settings import generic_flow_schema, generic_flow_setting_active
+from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
+    NO_INTERNAL_BODY,
+    generic_flow_schema,
+    generic_flow_setting_active,
+)
 from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitError, read_host
 from app.modules.workspaces.design_generic_cfd import (
     GenericCfdSetupSet,
@@ -24,6 +28,7 @@ from app.modules.workspaces.design_generic_cfd import (
     start_component_generic_cfd_run,
     stop_component_generic_cfd_run,
 )
+from app.modules.workspaces.design_mesh import get_component_mesh_setup
 
 _READ_OPS = frozenset({"get_schema", "get_setup", "list_runs", "get_run"})
 _READ_ALLOWED_KEYS = frozenset({"op", "component_id", "run_id"})
@@ -93,6 +98,23 @@ def _http_error_code(exc: HTTPException) -> str:
     return "generic_cfd_unavailable"
 
 
+def _domain(project_id: str, version_id: str, component_id: str) -> dict[str, Any]:
+    """Whether the saved mesh setup maps an internal body, stated in words for the chat (spec 506)."""
+    setup = get_component_mesh_setup(project_id, version_id, component_id)
+    if setup is None or setup["stale"]:
+        why = "no mesh setup is saved" if setup is None else setup["stale_reason"]
+        return {"internal_body": None, "enclosure_id": None, "solid_id": None,
+                "statement": f"domain not known until the mesh setup is saved again ({why}); whether solid_wall "
+                             "settings and solid_* results apply is not known"}
+    mapping = setup["mapping"]
+    if mapping["solid_id"] is None:
+        return {"internal_body": False, "enclosure_id": mapping["enclosure_id"], "solid_id": None,
+                "statement": f"{NO_INTERNAL_BODY}; the fluid is the enclosure interior and solid_wall settings "
+                             "and solid_* results do not apply"}
+    return {"internal_body": True, "enclosure_id": mapping["enclosure_id"], "solid_id": mapping["solid_id"],
+            "statement": f"enclosure {mapping['enclosure_id']} around internal solid {mapping['solid_id']}"}
+
+
 def dispatch_generic_cfd_read_tool(
     call: StructuredToolCall,
     workspace_id: str,
@@ -159,6 +181,7 @@ def dispatch_generic_cfd_read_tool(
                 "component_id": component_id,
                 "revision": component_revision,
                 "setup": setup,
+                "domain": _domain(project_id, version_id, component_id),
             }, error
         if op == "list_runs":
             runs = list_component_generic_cfd_runs(project_id, version_id, component_id)

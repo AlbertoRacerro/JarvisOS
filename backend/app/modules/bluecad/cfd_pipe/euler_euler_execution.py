@@ -19,7 +19,11 @@ from app.modules.bluecad.cfd_pipe.generic_flow_execution import (
     parse_foam_field,
     verify_checked_mesh,
 )
-from app.modules.bluecad.cfd_pipe.generic_flow_settings import GenericFlowSettingsAdmission, generic_flow_run_limits
+from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
+    WALL_ROLES,
+    GenericFlowSettingsAdmission,
+    generic_flow_run_limits,
+)
 from app.modules.bluecad.cfd_pipe.mesh_reading import cell_geometry, face_geometry
 from app.modules.bluecad.cfd_pipe.residuals import IterationResiduals
 from app.modules.bluecad.cfd_pipe.snappy_execution import POLYMESH_FILES
@@ -46,8 +50,9 @@ def mesh_geometry(mesh: Mapping[str, Any], face_areas: np.ndarray, inlet: str,
 
 def _foam_field(name: str, dims: str, internal: str, patches: Mapping[str, str],
                 inlet: dict[str, Any], outlet: dict[str, Any], wall: dict[str, Any]) -> str:
-    boundary = {patches["inlet"]: inlet, patches["outlet"]: outlet,
-                patches["enclosure_wall"]: wall, patches["solid_wall"]: wall,
+    # No solid_wall patch without an internal body (spec 506).
+    walls = {patches[role]: wall for role in WALL_ROLES if role in patches}
+    boundary = {patches["inlet"]: inlet, patches["outlet"]: outlet, **walls,
                 "background": {"type": "zeroGradient"}}
     return render("volVectorField" if name.startswith("U.") else "volScalarField", "0", name,
                   {"dimensions": dims, "internalField": internal, "boundaryField": boundary})
@@ -704,6 +709,7 @@ def euler_coverage(admission: GenericFlowSettingsAdmission, mesh_run_id: str,
                    patches: Mapping[str, str]) -> dict[str, Any]:
     v = admission.values
     mapping = mesh_setup.get("mapping") or {}
+    body = "" if mapping.get("solid_id") else ", no internal body"
     domain = {"kind": "checked_spec_478_mesh", "mesh_run_id": mesh_run_id,
               "cells": (mesh_run_record.get("mesh") or {}).get("cells"), "patches": dict(patches),
               "enclosure_id": mapping.get("enclosure_id"), "solid_id": mapping.get("solid_id")}
@@ -716,7 +722,7 @@ def euler_coverage(admission: GenericFlowSettingsAdmission, mesh_run_id: str,
                    else "phase temperatures unbounded"))
     entries = [
         {"id": "solved_domain", "category": "solved_domain", "label": "solved domain", "state": "known",
-         "status": "covered", "detail": f"checked Spec 478 mesh {mesh_run_id}; patches {dict(patches)}",
+         "status": "covered", "detail": f"checked Spec 478 mesh {mesh_run_id}{body}; patches {dict(patches)}",
          "source": f"candidate_digest {mesh_run_record.get('candidate_digest')}", "affected_outputs": []},
         {"id": "modelled_physics", "category": "modelled_physics", "label": "modelled physics", "state": "known",
          "status": "covered", "detail": modelled, "source": admission.setup_digest, "affected_outputs": []},

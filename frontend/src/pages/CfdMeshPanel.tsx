@@ -8,7 +8,7 @@ import {
 import { Empty } from "../components/design/DesignStatus";
 import { readableProse, runLabel } from "../components/design/designText";
 import {
-  draftDiffers, draftFrom, draftProblems, faceLabel, flatRows, logNotice, MESH_ROLES, readEvents, refusalOf, ROLE_LABELS,
+  draftDiffers, draftFrom, draftProblems, faceLabel, activeRoles, flatRows, logNotice, MESH_ROLES, NO_INTERNAL_BODY_LABEL, readEvents, refusalOf, ROLE_LABELS,
   rolesFor, runBlocked, setupPayload, STALE_REASON_TEXT, swapParts, valueText, type DraftValue, type MeshDraft, type Refusal,
 } from "./cfdMeshSetup";
 import { shortDigest } from "./studyTemplateForm";
@@ -71,8 +71,8 @@ function MeshRunEvidence({ run }: { run: MeshRunDetail }) {
       {run.stale ? ` · stale: ${run.stale_reasons.map((reason) => STALE_REASON_TEXT[reason] ?? reason).join("; ")}` : ""}</p>
     {setup ? <>
       <h4>Setup this run used</h4>
-      <dl className="design-project__fields" aria-label="Patches this run used">{MESH_ROLES.map((role) => <div key={role}>
-        <dt>{ROLE_LABELS[role]}</dt><dd>{setup.mapping[role].name} · {setup.mapping[role].faces.map(faceLabel).join(", ")}</dd></div>)}</dl>
+      <dl className="design-project__fields" aria-label="Patches this run used">{MESH_ROLES.map((role) => { const patch = setup.mapping[role]; return <div key={role}>
+        <dt>{ROLE_LABELS[role]}</dt><dd>{patch ? `${patch.name} · ${patch.faces.map(faceLabel).join(", ")}` : `not applicable: ${NO_INTERNAL_BODY_LABEL.toLowerCase()}`}</dd></div>; })}</dl>
     </> : <p role="status">The setup this run used cannot be read.</p>}
     <h4>Settings {mesh?.settings ? "admitted for this run" : "as saved for this run"}</h4>
     <SourcedTable label="Settings this run used" part={mesh?.settings ?? setup?.settings} />
@@ -260,11 +260,13 @@ export default function CfdMeshPanel({ projectId, versionId, component, onChange
       {saved?.stale ? <p role="alert" className="design-project__error">Saved setup is stale: {saved.stale_reason}. Map the faces again and save.</p> : null}
       {saved && !saved.stale ? <p>Saved {saved.updated_at} by {saved.source}.{dirty ? <strong> Unsaved changes.</strong> : null}</p> : null}
       {draft && faces && schema ? <>
-        <p>Enclosure: <strong>{draft.enclosureId}</strong> · Body: <strong>{draft.solidId}</strong>{" "}
-          <button type="button" onClick={() => setDraft(swapParts(draft, faces))}>Swap enclosure and body</button></p>
+        {draft.solidId === null
+          ? <p>Enclosure: <strong>{draft.enclosureId}</strong> · <strong>{NO_INTERNAL_BODY_LABEL}</strong>: the fluid is the enclosure interior, so only inlet, outlet and enclosure wall are mapped.</p>
+          : <p>Enclosure: <strong>{draft.enclosureId}</strong> · Body: <strong>{draft.solidId}</strong>{" "}
+            <button type="button" onClick={() => setDraft(swapParts(draft, faces))}>Swap enclosure and body</button></p>}
         <p className="draft-hint">Units: {faces.solids.map((solid) => `${solid.part_id} ${solid.units} (${solid.units_provenance ?? "provenance not reported"})`).join(" · ")}</p>
         <fieldset><legend>Patch names</legend>
-          {MESH_ROLES.map((role) => <label key={role}>{ROLE_LABELS[role]}{" "}
+          {activeRoles(draft).map((role) => <label key={role}>{ROLE_LABELS[role]}{" "}
             <input aria-label={`${ROLE_LABELS[role]} patch name`} value={draft.names[role]} aria-invalid={invalidRoles.has(role) || undefined}
               onChange={(event) => setDraft({ ...draft, names: { ...draft.names, [role]: event.target.value } })} /></label>)}
         </fieldset>

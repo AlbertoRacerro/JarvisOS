@@ -3,8 +3,8 @@
 The mesh files are parsed here, not through OpenFOAM, and face areas, cell volumes and
 cell centres are computed with OpenFOAM's own decomposition: face triangles around the
 average point, cell pyramids around the mean face centre. Every cell centre is classified
-by the CAD kernel's solid classifier against the fluid (enclosure less solid) with the region
-tolerance; a centre it reports on a boundary or outside the fluid refuses the mesh. Its "on"
+by the CAD kernel's solid classifier against the fluid (enclosure less solid, or the enclosure
+interior when there is no internal solid) with the region tolerance; a centre it reports on a boundary or outside the fluid refuses the mesh. Its "on"
 state is a classifier tolerance, exact on planar faces but ray-dependent on curved faces
 within about one tolerance, so it is not a distance measurement. The
 fluid volume and the area of every mapped patch are compared with the CAD within declared
@@ -199,7 +199,7 @@ def read_mesh_against_cad(region: CheckedRegion, polymesh: Path,
     magnitudes = np.linalg.norm(face_areas, axis=1)
     mapping = region.mapping
     record["patches"] = {}
-    for role in ("inlet", "outlet", "enclosure_wall", "solid_wall"):
+    for role in mapping.roles:
         patch = getattr(mapping, role)
         cad_area = sum(float(region.faces[identity].area)
                        * metres_per_unit(region.face_sources[identity].units) ** 2
@@ -213,7 +213,7 @@ def read_mesh_against_cad(region: CheckedRegion, polymesh: Path,
         elif not error <= bands["area_relative"]:
             reasons.append(f"patch {patch.name} area differs from the CAD by {error:.3%}, "
                            f"above the band of {bands['area_relative']:.3%}")
-    mapped = {getattr(mapping, role).name for role in ("inlet", "outlet", "enclosure_wall", "solid_wall")}
+    mapped = {getattr(mapping, role).name for role in mapping.roles}
     unmapped = {name: count for name, (_, count) in mesh["patches"].items() if name not in mapped and count}
     if unmapped:
         reasons.append(f"faces on unmapped patches: {unmapped}")

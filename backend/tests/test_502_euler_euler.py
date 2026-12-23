@@ -16,6 +16,7 @@ from app.modules.agents.hermes.generic_cfd_tool import (
 from app.modules.bluecad.cfd_pipe import euler_euler_execution
 from app.modules.bluecad.cfd_pipe.euler_euler_execution import (
     _window_mean,
+    euler_coverage,
     euler_euler_dictionaries,
     mesh_geometry,
     parse_euler_log,
@@ -145,6 +146,23 @@ def test_mesh_normal_and_v2412_dictionary_targets(tmp_path: Path) -> None:
         _admit(gravity_m_s2=[-4, -3, 0], initial_liquid_fill_fraction=0.5), CUSTOM_PATCHES, mesh, areas)
     assert "clipPlaneToCell" in tilted["system/setFieldsDict"]
     assert tilted["system/setFieldsDict"].count("{") == tilted["system/setFieldsDict"].count("}")
+
+
+def test_a_mesh_without_internal_body_writes_no_solid_wall_and_says_so(tmp_path: Path) -> None:
+    """Spec 506 maps an empty column with three patches; the Euler-Euler writer must take them."""
+    poly = tmp_path / "polyMesh"
+    _write_unit_cube_polymesh(poly)
+    mesh = read_polymesh(poly)
+    _centres, areas = face_geometry(mesh["points"], mesh["faces"])
+    three = {role: name for role, name in CUSTOM_PATCHES.items() if role != "solid_wall"}
+    admission = _admit(gravity_m_s2=[-9.81, 0, 0])
+    files = euler_euler_dictionaries(admission, three, mesh, areas)
+    fields = [text for name, text in files.items() if name.startswith("0/")]
+    assert fields and all(three["enclosure_wall"] in text and CUSTOM_PATCHES["solid_wall"] not in text for text in fields)
+    coverage = euler_coverage(admission, "m", {}, {"mapping": {"enclosure_id": "column", "solid_id": None}}, three)
+    assert "no internal body" in coverage["entries"][0]["detail"] and coverage["scope"]["domain"]["solid_id"] is None
+    with_body = euler_coverage(admission, "m", {}, {"mapping": {"enclosure_id": "column", "solid_id": "tube"}}, CUSTOM_PATCHES)
+    assert "no internal body" not in with_body["entries"][0]["detail"]
 
 
 def test_temperature_limiter_is_an_editable_bounded_setting(tmp_path: Path) -> None:
@@ -583,6 +601,7 @@ def test_hermes_forwards_euler_values_with_chat_source_and_undo(monkeypatch) -> 
     assert not error and switched is not None
     assert "inlet_velocity_m_s" not in captured["payload"].settings.values
     monkeypatch.setattr(generic_cfd_tool, "get_component_generic_cfd_setup", lambda *_a: created)
+    monkeypatch.setattr(generic_cfd_tool, "get_component_mesh_setup", lambda *_a: None)
     read, error = dispatch_generic_cfd_read_tool(call({"op": "get_setup", "component_id": "component"}), "project", "")
     assert not error and read is not None
     assert read["setup"]["settings"]["values"]["solver_mode"] == "twoPhaseEulerFoam"

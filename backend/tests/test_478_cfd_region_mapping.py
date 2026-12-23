@@ -208,7 +208,7 @@ def test_body_inlet_exports_with_its_actual_source_and_closed_surfaces(tmp_path:
     manifest = export_cfd_region(contract, box, body, tmp_path)
     inlet = manifest["patches"]["inlet"]
     assert inlet["source_part_id"] == "body"
-    assert inlet["source_part_ids"] == ["body"]
+    assert "source_part_ids" not in inlet
     assert inlet["kernel_face_area_m2"] == pytest.approx(0.01 * math.pi)
     assert manifest["triangulation_checks"]["body"]["closed_oriented"] is True
     assert manifest["triangulation_checks"]["enclosure"]["closed_oriented"] is True

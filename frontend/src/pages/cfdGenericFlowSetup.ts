@@ -40,6 +40,7 @@ export const GENERIC_STALE_REASON_TEXT: Readonly<Record<string, string>> = {
   mesh_run_missing: "the referenced mesh run is missing",
   mesh_run_not_meshed: "the referenced mesh run is not a finished meshed run",
   mesh_run_stale: "the referenced mesh run is stale against the current geometry or mesh setup",
+  solid_wall_settings_without_body: "solid_wall settings do not apply: no internal body",
   setup_changed: "the generic CFD setup was saved again after this run",
   setup_missing: "no generic CFD setup is saved now",
   mesh_run_changed: "the generic CFD setup now references a different mesh run",
@@ -232,10 +233,10 @@ export function draftProblems(draft: GenericFlowDraft): string[] {
 }
 
 /** Why simpleFoam needs walls adiabatic if a thermal mode was carried over from buoyant mode. */
-export function isothermalWallConflict(schema: GenericCfdSchema, draft: GenericFlowDraft): boolean {
+export function isothermalWallConflict(schema: GenericCfdSchema, draft: GenericFlowDraft, hasBody = true): boolean {
   const eff = effectiveValues(schema, draft);
   if (eff.solver_mode !== "simpleFoam") return false;
-  return eff.enclosure_wall_thermal_mode !== "adiabatic" || eff.solid_wall_thermal_mode !== "adiabatic";
+  return eff.enclosure_wall_thermal_mode !== "adiabatic" || (hasBody && eff.solid_wall_thermal_mode !== "adiabatic");
 }
 
 /** Why Run simulation is disabled, or null when ready. */
@@ -310,8 +311,21 @@ type TemperatureLimit = {
 
 export type ObservableRow = { key: string; label: string; value: string; unit: string };
 
+/** Spec 506: without an internal body the solid_* settings and observables do not apply; never shown as zero. */
+export const NO_INTERNAL_BODY_REASON = "no internal body";
+export const DOMAIN_UNKNOWN_REASON = "domain not known until the mesh setup is saved again";
+export type MeshDomain = "body" | "no_body" | "unknown";
+
+/** What the saved mesh setup says about the domain; a stale or missing setup says nothing (spec 506). */
+export function meshDomain(setup: { stale: boolean; mapping: { solid_id: string | null } } | null): MeshDomain {
+  if (!setup || setup.stale) return "unknown";
+  return setup.mapping.solid_id === null ? "no_body" : "body";
+}
+export const NOT_APPLICABLE_NO_BODY = `not applicable: ${NO_INTERNAL_BODY_REASON}`;
+export const SOLID_WALL_SECTION = "solid_wall";
+
 /** Build ordered observable rows with honest units and pressure-drop distinction (static vs piezometric). */
-export function observableRows(obs: GenericCfdObservables | undefined, solverMode: string): ObservableRow[] {
+export function observableRows(obs: GenericCfdObservables | undefined, solverMode: string, hasBody = true): ObservableRow[] {
   if (!obs) return [];
   if (solverMode === "twoPhaseEulerFoam") {
     const definitions: [string, string, string][] = [
@@ -379,7 +393,7 @@ export function observableRows(obs: GenericCfdObservables | undefined, solverMod
       { key: "energy_imbalance_rel", label: "Relative energy imbalance", value: formatObservableValue(obs.energy_imbalance_rel), unit: "dimensionless" },
     );
   }
-  return rows;
+  return hasBody ? rows : rows.map((row) => row.key.startsWith("solid_") ? { ...row, value: NOT_APPLICABLE_NO_BODY, unit: "" } : row);
 }
 
 /** Whether a saved setup shows assistant / chat attribution. */

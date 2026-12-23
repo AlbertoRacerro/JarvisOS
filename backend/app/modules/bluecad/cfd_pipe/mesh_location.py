@@ -1,7 +1,7 @@
 """Checked ``locationInMesh`` for the generic snappy path (spec 478, typed contract).
 
-The point must lie strictly inside the fluid, outside the internal solid and off every
-mesh face, including after refinement. Candidates are the fluid volume centroid, then a
+The point must lie strictly inside the fluid, outside the internal solid (when there is one)
+and off every mesh face, including after refinement. Candidates are the fluid volume centroid, then a
 7 x 7 x 7 lattice inside the enclosure bounds in lexicographic order; each is offset by
 ``0.3141`` of a background cell size on every axis, so it stays off background faces and
 off their refinement halvings. The first candidate the kernel classifies as fluid, with
@@ -57,6 +57,8 @@ def _fluid(region: CheckedRegion) -> Any:
     import build123d as bd
 
     outer = _metre_shape(region.enclosure.shape, metres_per_unit(region.enclosure.units), bd)
+    if region.solid is None:  # no internal body: the fluid is the enclosure interior
+        return outer
     inner = _metre_shape(region.solid.shape, metres_per_unit(region.solid.units), bd)
     return outer - inner
 
