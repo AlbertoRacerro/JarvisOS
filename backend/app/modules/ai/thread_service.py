@@ -20,6 +20,7 @@ from app.modules.ai.jarvis_context import (
     JarvisContextConflictError,
     require_dispatchable_preview,
 )
+from app.modules.ai.live_usage import turn_usage
 from app.modules.ai.settings import ensure_ai_settings
 from app.modules.ai.thread_models import (
     AIThreadCreate,
@@ -236,6 +237,12 @@ def submit_interaction(
         digest_payload["ui_context"] = payload.ui_context.model_dump(mode="json")
     if payload.images:
         digest_payload["images"] = images_digest(payload.images)
+    if payload.effort is not None:
+        digest_payload["effort"] = payload.effort
+    if payload.files:
+        if payload.route_class != "hermes:agent":
+            raise AIThreadError("Files need the Jarvis agent")
+        digest_payload["files"] = [item.model_dump() for item in payload.files]
     request_digest = canonical_digest(digest_payload)
 
     duplicate_id = _find_existing_interaction(
@@ -541,15 +548,17 @@ def _submit_hermes_interaction(
         _mark_hermes_failed(interaction_id, reservation_flow_id, "Hermes session owner is unavailable")
         return AIThreadSubmitRead(interaction=_read_interaction(
             workspace_id=workspace_id, thread_id=thread_id, interaction_id=interaction_id))
+    worker: Any = None
     try:
         worker = pool.for_thread(thread_id)
         lock = pool.lock_for(thread_id)
         with lock:
+            worker.stop_requested = False
             _ensure_hermes_thread_session(worker, thread_id=thread_id, workspace_id=workspace_id, role_id=payload.role_id)
             blocks = list(context_blocks or [])
             image_kwargs: dict[str, Any] = {"images": images} if images else {}
             result: dict[str, Any] = {}
-            if (not images and turn_weight(prompt, has_ui_context=payload.ui_context is not None) == "light"
+            if (not images and not payload.files and turn_weight(prompt, has_ui_context=payload.ui_context is not None) == "light"
                     and _is_local_turn(worker)):
                 # Spec 375: one tool-less low-effort step with the page description; no grants are installed.
                 result = worker.turn(
@@ -563,7 +572,8 @@ def _submit_hermes_interaction(
                     route_availability=route_availability, surface_brief=surface_brief, **image_kwargs)
     except Exception as exc:
         _LOGGER.warning("Hermes turn %s raised %s: %.300s", interaction_id, type(exc).__name__, exc)
-        _mark_hermes_failed(interaction_id, reservation_flow_id, exc)
+        _mark_hermes_failed(interaction_id, reservation_flow_id,
+                            STOPPED_BY_USER if getattr(worker, "stop_requested", False) is True else exc)
         if hasattr(pool, "schedule_idle_stop"):
             pool.schedule_idle_stop(thread_id)
         return AIThreadSubmitRead(interaction=_read_interaction(
@@ -576,6 +586,7 @@ def _submit_hermes_interaction(
         _LOGGER.warning("Hermes turn %s ended without a final answer: status=%s error=%.300s",
                         interaction_id, result.get("status"), result.get("error"))
         _mark_hermes_failed(interaction_id, reservation_flow_id,
+                            STOPPED_BY_USER if getattr(worker, "stop_requested", False) is True else
                             "turn_deadline" if result.get("error") == "turn_deadline" else
                             "Hermes did not produce a successful final inference")
         pool.schedule_idle_stop(thread_id)
@@ -700,6 +711,10 @@ def _run_work_turn(
     agent_blocks.extend(page_blocks + other_blocks)
 
     attached: dict[str, Any] = {"images": images} if images else {}
+    if payload.files:
+        attached["files"] = payload.files
+    if payload.effort is not None:
+        attached["effort"] = payload.effort
     return worker.turn(prompt, interaction_id=interaction_id, context_blocks=agent_blocks,
                        allowed_tools=_turn_tools(surface_brief.surface, prompt),
                        sheldon_mode=payload.sheldon_mode, **attached)
@@ -763,17 +778,41 @@ def turn_weight(question: str, *, has_ui_context: bool) -> str:
     return "work"
 
 
+STOPPED_BY_USER = "stopped_by_user"
+SERVER_RESTARTED = "server_restarted"
+
+
 def _mark_hermes_failed(interaction_id: str, reservation_flow_id: str, error: object) -> None:
     from app.modules.ai.token_flow_service import get_flow, transition_flow_state
     try:
         flow = get_flow(reservation_flow_id)
         if flow.get("state") == "running":
             transition_flow_state(flow_id=reservation_flow_id, new_state="cancelled_terminal",
-                                  terminal_reason="turn_deadline" if error == "turn_deadline" else "agent_failed")
+                                  terminal_reason=error if error in {"turn_deadline", STOPPED_BY_USER} else "agent_failed")
     except Exception:
         pass
     _best_effort_mark_capture_failed(interaction_id, reservation_flow_id,
                                      error if isinstance(error, Exception) else RuntimeError(str(error)))
+
+
+def recover_interrupted() -> int:
+    """Close the answers a previous server left open: nothing is writing them, and an open one blocks its conversation."""
+    from app.modules.ai.token_flow_service import transition_flow_state
+    try:
+        with open_sqlite_connection() as connection:
+            found = connection.execute(
+                "SELECT i.id, i.flow_id FROM ai_thread_interactions i JOIN ai_flows f ON f.id = i.flow_id "
+                "WHERE f.state = 'running'").fetchall()
+    except sqlite3.OperationalError:  # a new installation has no conversations yet
+        return 0
+    for row in found:
+        try:
+            transition_flow_state(flow_id=str(row["flow_id"]), new_state="cancelled_terminal", terminal_reason=SERVER_RESTARTED)
+        except Exception as exc:  # one answer that cannot be closed must not keep the server from starting
+            _LOGGER.warning("Interrupted answer %s stays open: %s", row["id"], type(exc).__name__)
+            continue
+        _best_effort_mark_capture_failed(str(row["id"]), str(row["flow_id"]), RuntimeError(SERVER_RESTARTED))
+    return len(found)
 
 
 def _ensure_hermes_thread_session(worker: HermesSupervisor, *, thread_id: str, workspace_id: str, role_id: str | None = None) -> None:
@@ -1879,7 +1918,8 @@ SELECT
     flow.terminal_attempt_id,
     flow.requested_route_class,
     terminal_job.execution_class,
-    terminal_job.model_id,
+    -- The binding keeps its configured name; the model that answered is recorded beside it.
+    COALESCE(json_extract(terminal_job.route_reason_json, '$.served_model_id'), terminal_job.model_id) AS model_id,
     terminal_job.provider_id,
     terminal_job.usage_source,
     flow.completed_at,
@@ -2301,6 +2341,7 @@ def _interaction_from_row(
         latency_ms=row["latency_ms"],
         completed_at=completed_at,
         elapsed_ms=_elapsed_ms(str(row["created_at"]), completed_at),
+        turn_usage=turn_usage(connection, str(row["id"])) if connection is not None else None,
         activity=activity,
         turn_plan=turn_plan,
         live_steps=live_steps,
