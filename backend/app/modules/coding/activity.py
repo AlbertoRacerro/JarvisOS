@@ -323,11 +323,13 @@ def _flow_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[Activity
     cutoff = max(_iso(now - WINDOW), SERVER_STARTED)
     with open_sqlite_connection(read_only=True) as connection:
         found = connection.execute(
-            "SELECT f.created_at, i.id IS NOT NULL AS in_chat FROM ai_flows f "
+            "SELECT f.created_at, f.requested_route_class AS route, i.id IS NOT NULL AS in_chat FROM ai_flows f "
             "LEFT JOIN ai_thread_interactions i ON i.flow_id = f.id WHERE f.state = 'running' AND f.created_at >= ? "
             "ORDER BY f.created_at DESC LIMIT ?", (cutoff, MAX_ROWS)).fetchall()
-    if any(record["in_chat"] for record in found):  # the steps of a chat answer are not other answers
-        found = [record for record in found if record["in_chat"]]
+    # The agent answers a chat one step at a time, and the running step has a flow of its own: not another answer.
+    steps = sum(1 for record in found if record["in_chat"] and record["route"] == "hermes:agent")
+    others = [record for record in found if not record["in_chat"]]
+    found = [record for record in found if record["in_chat"]] + others[steps:]
     return [ActivityRow(
         key=f"flow:{index}:{record['created_at']}", kind="generation",
         title="Jarvis risponde in chat" if record["in_chat"] else "Una risposta in generazione",
@@ -455,6 +457,8 @@ def _download_rows(now: datetime) -> list[ActivityRow]:
             except OSError:
                 is_stale = True
             if is_stale:
+                if not _recent(_iso(datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)), now):
+                    continue  # its writer ended without saying so, long ago
                 row_state: State = "unknown"
                 state_word = "da verificare"
                 step = None

@@ -106,8 +106,7 @@ export function WaitView({ wait, now }: Readonly<{ wait: ActivityWait; now: numb
 export function ActivityRowView({ row, now, onOpen }: Readonly<{ row: ActivityRow; now: number; onOpen?: (row: ActivityRow) => void }>) {
   const running = row.state === "running";
   const downloaded = downloadProgress(row);
-  return <li className="activity-row" data-state={row.state}>
-    <button type="button" className="activity-row__open" onClick={() => onOpen?.(row)}>
+  const body = <>
       <strong>{row.title}</strong>
       <span className="activity-row__meta">{row.runner} · {elapsed(row, now)} · {row.state_word}</span>
       {row.progress
@@ -115,7 +114,9 @@ export function ActivityRowView({ row, now, onOpen }: Readonly<{ row: ActivityRo
         : running ? <span className="activity-spinner" role="status" aria-label="In corso, avanzamento non misurabile" /> : null}
       {row.step || downloaded ? <span className="activity-row__step">{[row.step, downloaded].filter(Boolean).join(" · ")}</span> : null}
       {row.outcome && row.outcome !== row.state_word ? <span className="activity-row__outcome">{row.outcome}</span> : null}
-    </button>
+  </>;
+  return <li className="activity-row" data-state={row.state}>
+    {onOpen ? <button type="button" className="activity-row__open" onClick={() => onOpen(row)}>{body}</button> : <div className="activity-row__open">{body}</div>}
   </li>;
 }
 

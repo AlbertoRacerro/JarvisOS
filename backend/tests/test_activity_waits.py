@@ -75,6 +75,8 @@ def test_a_download_is_followed_until_all_its_bytes_are_there(track: ModuleType,
     (pieces / "0.bin").write_bytes(b"x" * 40)
     (tmp_path / "model.bin.tmp").write_bytes(b"x" * 40)
     assert track.arrived(target) == 40
+    (pieces / "link.bin").symlink_to(pieces / "0.bin")
+    assert track.arrived(target) == 40
     end = threading.Timer(0.15, lambda: (pieces / "1.bin").write_bytes(b"x" * 60))
     end.start()
     assert track.follow_download("Model", target, 100, "Claude", poll=0.02) == 0

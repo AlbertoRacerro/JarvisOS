@@ -379,8 +379,8 @@ def test_an_answer_is_shown_once_and_never_after_its_server_has_ended(control: P
     def flow(name: str, minutes_ago: int, in_chat: bool) -> None:
         with open_sqlite_connection() as db:
             db.execute("PRAGMA foreign_keys = OFF")
-            db.execute("INSERT INTO ai_flows (id, task_kind, state, created_at, updated_at) VALUES (?,?,?,?,?)",
-                       (name, "chat", "running", stamp(minutes_ago), stamp(minutes_ago)))
+            db.execute("INSERT INTO ai_flows (id, task_kind, state, created_at, updated_at, requested_route_class) VALUES (?,?,?,?,?,?)",
+                       (name, "chat", "running", stamp(minutes_ago), stamp(minutes_ago), "hermes:agent" if in_chat else "local:x"))
             if in_chat:
                 db.execute("INSERT INTO ai_thread_interactions (id, thread_id, request_id, request_digest, interaction_index, "
                            "user_text, flow_id, persistence_state, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -393,3 +393,6 @@ def test_an_answer_is_shown_once_and_never_after_its_server_has_ended(control: P
     assert [r.title for r in activity.read(NOW).rows if r.kind == "generation"] == ["Una risposta in generazione"]
     flow("chat", 3, True)
     assert [r.title for r in activity.read(NOW).rows if r.kind == "generation"] == ["Jarvis risponde in chat"]
+    flow("another", 4, False)
+    assert [r.title for r in activity.read(NOW).rows if r.kind == "generation"] == [
+        "Jarvis risponde in chat", "Una risposta in generazione"]

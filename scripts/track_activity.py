@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -28,16 +29,17 @@ from fetch_file import Rate, control_root, downloads_dir, iso, now_utc, write_js
 POLL_SECONDS = 2.0
 HEARTBEAT_SECONDS = 30.0
 GIVE_UP_SECONDS = 6 * 3600.0
+KEEP_SECONDS = 30 * 86400.0
 
 
 def arrived(path: Path) -> int:
-    """Bytes of PATH plus its unfinished pieces (PATH.part, PATH.parts/); ``.tmp`` copies of the pieces do not count."""
+    """Bytes of PATH plus its unfinished pieces (PATH.part, PATH.parts/); ``.tmp`` copies and links do not count."""
     roots = [path] if path.is_dir() else [path, path.with_name(path.name + ".part"), path.with_name(path.name + ".parts")]
     total = 0
     for root in roots:
         for item in root.rglob("*") if root.is_dir() else [root]:
             try:
-                if item.is_file() and item.suffix != ".tmp":
+                if item.is_file() and not item.is_symlink() and item.suffix != ".tmp":
                     total += item.stat().st_size
             except OSError:
                 continue  # a piece merged away between the listing and the read
@@ -74,6 +76,10 @@ def follow_wait(label: str, until: datetime | None, by: str, command: list[str])
     record = {**new_record("w", label, by), "until": iso(until) if until else None, "watched": bool(command)}
     target = control_root() / "waits" / f"{record['id']}.json"
     write_json_atomic(target, record)
+    for old in target.parent.glob("*.json"):
+        with suppress(OSError):
+            if time.time() - old.stat().st_mtime > KEEP_SECONDS:
+                old.unlink()
     if not command:
         return 0
     ended = threading.Event()
