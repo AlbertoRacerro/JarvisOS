@@ -9,7 +9,7 @@ const FAMILIES: Record<string, string> = {
   astra: "Astra", terra: "Terra", flash: "Flash", pro: "Pro", mini: "Mini", nano: "Nano"
 };
 // Packaging and quantisation noise that never belongs in a human name.
-const NOISE = /^(it|instruct|chat|qat|gguf|bf16|fp16|f16|f32|awq|gptq|exl2|imatrix|ud|latest|preview|q\d.*|iq\d.*|k|m|s|xl|xs|l)$/i;
+const NOISE = /^(it|instruct|chat|qat|gguf|bf16|fp16|f16|f32|awq|gptq|exl2|imatrix|ud|latest|preview|q\d.*|iq\d.*|k|m|s|xl|xs|l|a\d+b|stq|nvfp4|\d+(\.\d+)?bpw|\d+gb)$/i;
 
 export function modelDisplayName(modelId: string | null | undefined, agent?: string | null): string {
   if (!modelId) return agent ? FAMILIES[agent] ?? capitalise(agent) : "Unknown model";

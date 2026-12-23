@@ -252,10 +252,9 @@
 .jarvis-sidecar__composer { flex: 0 0 auto; display: grid; gap: 6px; margin-top: 0; }
 .jarvis-sidecar__relay-target { display: grid; gap: 4px; padding: 6px 8px; border-radius: 6px; background: var(--color-bg-subtle); }
 .jarvis-sidecar__input {
-  display: flex;
-  align-items: flex-end;
+  display: grid;
   gap: 6px;
-  padding: 6px 6px 6px 10px;
+  padding: 8px 8px 8px 12px;
   border: 1px solid var(--color-border-default);
   border-radius: 12px;
   background: var(--color-bg-surface-raised);
@@ -312,9 +311,14 @@
 .jarvis-sidecar__stage-context { display: none; }
 .jarvis-sidecar__stage-context--visible { display: grid; gap: 6px; }
 
-/* Conversation history: low priority, below the composer. */
-.jarvis-sidecar__history { flex: 0 0 auto; font-size: 12px; color: var(--color-text-secondary); }
-.jarvis-sidecar__history > summary { cursor: pointer; }
+/* Conversations: the open one is named, the others are one click away. */
+.jarvis-sidecar__history { position: relative; flex: 0 0 auto; font-size: 12px; color: var(--color-text-secondary); }
+.jarvis-sidecar__history > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; }
+.jarvis-sidecar__history > summary::before { content: "▸"; color: var(--color-text-muted); }
+.jarvis-sidecar__history[open] > summary::before { content: "▾"; }
+.jarvis-sidecar__history > summary span { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--color-text-primary); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.jarvis-sidecar__history > summary small { flex: 0 0 auto; color: var(--color-text-muted); }
+.jarvis-sidecar__history input[type="search"] { width: 100%; margin-top: 6px; padding: 5px 8px; font: inherit; }
 .jarvis-sidecar__history ul { display: grid; gap: 1px; max-height: 30vh; margin: 6px 0 0; padding: 0; overflow: auto; list-style: none; }
 .jarvis-sidecar__history button {
   width: 100%;
@@ -337,7 +341,7 @@
 
 /* Header priority: the status stays readable; "New conversation" gives way to
    its icon (name and tooltip kept) before the status is ever truncated. */
-@container jarvis-header (max-width: 372px) {
+@container jarvis-header (max-width: 520px) {
   .jarvis-sidecar .jarvis-sidecar__header button.jarvis-icon-button--new-conversation { width: 30px; justify-content: center; padding-inline: 4px; }
   .jarvis-icon-button--new-conversation span { display: none; }
 }
@@ -892,3 +896,91 @@
 .jarvis-research__basis {
   font-weight: 600;
 }
+
+/* Chat cockpit: model and memory always in sight, tools in one row under the text. */
+.jarvis-hud { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--color-text-secondary); }
+.jarvis-hud__model { min-width: 0; overflow: hidden; color: var(--color-text-primary); text-overflow: ellipsis; white-space: nowrap; }
+.jarvis-hud__context { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.jarvis-hud__bar { display: block; width: 72px; height: 5px; overflow: hidden; border-radius: 3px; background: var(--color-border-default); }
+.jarvis-hud__bar i { display: block; height: 100%; background: var(--color-text-muted); transition: width .4s; }
+.jarvis-hud__context--high .jarvis-hud__bar i { background: var(--color-status-warning-text); }
+.jarvis-hud__context--full .jarvis-hud__bar i { background: var(--color-status-danger-text); }
+.jarvis-hud__context--full { color: var(--color-status-danger-text); }
+
+.jarvis-working__live { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; min-height: 22px; margin-top: 4px !important; color: var(--color-text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.jarvis-live-tokens { display: inline-flex; align-items: center; gap: 8px; }
+.jarvis-live-tokens progress { width: 90px; height: 5px; accent-color: var(--color-accent-primary); }
+
+.jarvis-answer-sections { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.jarvis-answer-section { min-width: 0; border: 1px solid var(--color-border-default); border-radius: 8px; font-size: 12px; }
+.jarvis-answer-section > summary { padding: 3px 9px; color: var(--color-text-secondary); cursor: pointer; list-style: none; }
+.jarvis-answer-section > summary::-webkit-details-marker { display: none; }
+.jarvis-answer-section[open] { flex: 1 1 100%; }
+.jarvis-answer-section[open] > .jarvis-message-text { padding: 2px 10px 8px; }
+.jarvis-answer-section--caveats { border-color: var(--color-status-warning-text); }
+
+.jarvis-sidecar .jarvis-sidecar__input textarea { font-size: 14px; line-height: 1.5; }
+.jarvis-sidecar__tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.jarvis-sidecar__tools-gap { flex: 1 1 0; }
+.jarvis-sidecar .jarvis-tool-button { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--color-text-secondary); cursor: pointer; }
+.jarvis-sidecar .jarvis-tool-button:is(:hover, :focus-visible):not(:disabled) { border-color: var(--color-border-default); color: var(--color-text-primary); }
+.jarvis-sidecar .jarvis-tool-button:disabled { opacity: .4; cursor: default; }
+.jarvis-sidecar .jarvis-tool-button.is-recording { border-color: var(--color-status-danger-text); color: var(--color-status-danger-text); }
+.jarvis-sidecar__dictation { color: var(--color-text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.jarvis-sidecar__dictation.is-error { color: var(--color-status-danger-text); }
+.jarvis-sidecar .jarvis-send--stop { background: var(--color-text-primary); color: var(--color-bg-surface); }
+
+.jarvis-effort { display: inline-flex; align-items: center; gap: 2px; color: var(--color-text-secondary); font-size: 12px; }
+.jarvis-effort > span:first-child { margin-right: 4px; }
+.jarvis-sidecar .jarvis-effort button { display: inline-grid; place-items: center; width: 18px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; cursor: pointer; }
+.jarvis-effort button i { width: 12px; height: 8px; border: 1px solid var(--color-text-muted); border-radius: 2px; }
+.jarvis-effort button.is-filled i { border-color: var(--color-accent-primary); background: var(--color-accent-primary); }
+.jarvis-effort button:focus-visible { outline: 2px solid var(--color-focus-ring); }
+.jarvis-effort__name { min-width: 3.6em; margin-left: 4px; color: var(--color-text-primary); }
+
+.jarvis-role-menu { position: relative; }
+.jarvis-role-menu > summary { list-style: none; }
+.jarvis-role-menu > summary::-webkit-details-marker { display: none; }
+.jarvis-role-menu[open] > .jarvis-role-chooser { position: absolute; bottom: calc(100% + 8px); left: -72px; z-index: 5; width: min(340px, 78vw); box-shadow: 0 10px 28px rgba(0, 0, 0, .28); background: var(--color-bg-surface-raised); }
+
+.jarvis-attachments { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.jarvis-attachment { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; padding: 3px 5px; border: 1px solid var(--color-border-default); border-radius: 8px; font-size: 12px; }
+.jarvis-attachment img { width: 34px; height: 34px; border-radius: 5px; object-fit: cover; }
+.jarvis-attachment__name { min-width: 0; max-width: 18em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jarvis-attachment small, .jarvis-attachments__notice { color: var(--color-text-muted); font-size: 11px; }
+.jarvis-attachment--failed, .jarvis-attachment--failed small { border-color: var(--color-status-danger-text); color: var(--color-status-danger-text); }
+.jarvis-sidecar .jarvis-attachment button { display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; background: transparent; color: var(--color-text-secondary); cursor: pointer; }
+
+.jarvis-queued { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 10px; border: 1px dashed var(--color-border-default); border-radius: 8px; font-size: 12px; }
+.jarvis-queued span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jarvis-sidecar.is-dropping .jarvis-sidecar__input { border-color: var(--color-accent-primary); border-style: dashed; }
+
+@media (min-width: 1100px) {
+  .application-shell--final .shell-sidecar:has(.jarvis-sidecar--wide) { width: min(860px, 52vw); }
+}
+
+/* The shell gives every button a pill; the chat's small controls stay plain. */
+.application-shell .jarvis-sidecar .jarvis-sidecar__tools button.jarvis-tool-button,
+.application-shell .jarvis-sidecar .jarvis-bubble__actions button.jarvis-icon-button,
+.application-shell .jarvis-sidecar .jarvis-sidecar__header button.jarvis-icon-button,
+.application-shell .jarvis-sidecar .jarvis-attachment button,
+.application-shell .jarvis-sidecar .jarvis-effort button {
+  min-width: 0; min-height: 0; padding: 0; border: 1px solid transparent; border-radius: 7px; background: transparent; box-shadow: none; color: var(--color-text-secondary);
+}
+.application-shell .jarvis-sidecar .jarvis-sidecar__tools button.jarvis-tool-button { width: 32px; height: 32px; }
+.application-shell .jarvis-sidecar .jarvis-bubble__actions button.jarvis-icon-button { height: 24px; padding: 0 5px; }
+.application-shell .jarvis-sidecar .jarvis-sidecar__header button.jarvis-icon-button { height: 28px; padding: 0 6px; }
+.application-shell .jarvis-sidecar .jarvis-attachment button { width: 20px; height: 20px; }
+.application-shell .jarvis-sidecar .jarvis-effort button { width: 18px; height: 26px; }
+.application-shell .jarvis-sidecar :is(.jarvis-tool-button, .jarvis-icon-button, .jarvis-attachment button):is(:hover, [aria-pressed="true"]):not(:disabled) { background: var(--color-bg-subtle); color: var(--color-text-primary); }
+.application-shell .jarvis-sidecar .jarvis-sidecar__tools button.jarvis-tool-button.is-recording { border-color: var(--color-status-danger-text); color: var(--color-status-danger-text); }
+.application-shell .jarvis-sidecar button.jarvis-send { width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 0; }
+.application-shell .jarvis-sidecar button.jarvis-link-button { min-height: 0; padding: 2px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.jarvis-sidecar .jarvis-research { padding: 0 0 4px; }
+.jarvis-sidecar__composer-bar .jarvis-chip { min-height: 24px; padding: 2px 9px; font-size: 11px; }
+
+/* The activity button floats over the panel's corner. */
+@media (min-width: 761px) { .application-shell--final .jarvis-sidecar__header { padding-inline-end: 148px; } }
+.application-shell .jarvis-sidecar .jarvis-sidecar__input textarea:focus-visible { outline: none; }
+.application-shell .jarvis-sidecar .jarvis-sidecar__input:focus-within { border-color: var(--color-focus-ring); box-shadow: 0 0 0 1px var(--color-focus-ring); }
+.application-shell .jarvis-sidecar .jarvis-escalate__more { min-width: 22px; min-height: 24px; padding: 0 4px; border-color: transparent; border-radius: 6px; background: transparent; box-shadow: none; }

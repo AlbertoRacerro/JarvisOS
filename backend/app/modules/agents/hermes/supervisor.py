@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -79,6 +80,7 @@ from app.modules.ai.contracts import AIUsageSource
 from app.modules.ai.execution import AiTaskOutcome, run_ai_task
 from app.modules.ai.jarvis_context import PRODUCTION_CAPABILITY_REGISTRY, build_jarvis_context_preview
 from app.modules.ai.jarvis_context_models import JarvisCapabilityDescriptor, JarvisContextRequest
+from app.modules.ai.thread_attachments import ThreadAttachment, with_files
 from app.modules.events.service import log_event
 
 # Rule clauses from JuliusBrussee/caveman, skills/caveman/SKILL.md (Apache-2.0),
@@ -143,6 +145,9 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "jarvis_consult", "jarvis_consult_read",
                                   "mcp__jarvis__jarvis_tool_discover", "jarvis_tool_discover",
                                   "memory", "session_search"})
+# "--die-with-parent" follows the thread that starts the worker, not the whole server: started from a request's
+# short-lived thread, the worker was killed in the middle of a later answer. This thread lasts as long as the server.
+_SPAWNER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hermes-spawner")
 _BWRAP_PREFIX = ("bwrap", "--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", "--")
 
 _HERMES_CONTEXT_CAPABILITY = JarvisCapabilityDescriptor(
@@ -1008,8 +1013,8 @@ def run_governed_inference(
         runner_kwargs = run_ai_task_kwargs(current, structured_output_schema=structured_output_schema,
                                            temperature=temperature)
         metadata: dict[str, str] = {"reasoning_phase": reasoning_phase} if reasoning_phase else {}
-        if reasoning_effort == "low":
-            metadata["reasoning_effort"] = "low"
+        if reasoning_effort is not None:
+            metadata["reasoning_effort"] = reasoning_effort
         runner_kwargs["metadata"] = metadata
         outcome = runner(**runner_kwargs)
         if on_outcome is not None:
@@ -1840,6 +1845,9 @@ class HermesSupervisor:
         self.active_turn_plan: dict[str, Any] = {"steps": [], "findings": []}
         self.active_turn_prompt: str = ""
         self.active_turn_images: list[str] = []
+        self.active_turn_files: list[ThreadAttachment] = []
+        self.active_turn_effort: str | None = None
+        self.stop_requested = False
         self.active_knowledge_views: list[str] | None = None
         self.turn_unlocked_tools: set[str] = set()
         self.turn_all_admitted_tools: list[dict[str, Any]] = []
@@ -1962,8 +1970,9 @@ class HermesSupervisor:
                        self.python, "-m", "app.modules.agents.hermes.worker_shim"]
             process_env = env
         with open(self.home / "worker.stderr.log", "w", encoding="utf-8") as stderr_log:
-            process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                       stderr=stderr_log, text=True, bufsize=1, env=process_env)
+            process = _SPAWNER.submit(
+                subprocess.Popen, command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=stderr_log, text=True, bufsize=1, env=process_env).result()
         with self.response_ready:
             self.process = process
             self.worker_lost = False
@@ -2041,6 +2050,11 @@ class HermesSupervisor:
                 except (sqlite3.OperationalError, sqlite3.IntegrityError) as exc:
                     if "no such table: events" not in str(exc) and "foreign key constraint failed" not in str(exc).lower():
                         raise
+
+            if self.active_turn_files and is_local_route(selected_route):
+                frame["messages"] = with_files(
+                    frame.get("messages", []), self.active_turn_files,
+                    bench_input_capacity(selected_route, frame.get("max_output_tokens"))[0])
 
             if not self.turn_light and selected_route.startswith("local:"):
                 from app.modules.consult.config import load_consult_config
@@ -2221,7 +2235,7 @@ class HermesSupervisor:
                     reasoning_phase=reasoning_phase,
                     on_guard=record_guard,
                     max_continuations=max(0, MAX_CONTINUATIONS - self.turn_continuations),
-                    reasoning_effort="low" if self.turn_light else None,
+                    reasoning_effort="low" if self.turn_light else self.active_turn_effort,
                     allow_tool_call_finalization=not self.turn_tool_call_finalization_used,
                     pre_answer_check=pre_answer_check if not self.turn_light and tools else None,
                 )
@@ -2657,6 +2671,9 @@ class HermesSupervisor:
         prompt = _assemble_turn_prompt(prompt, context_blocks or [], include_rules=False)
         with self.evidence_lock:
             self.turn_evidence_ledger = extract_prompt_numeric_evidence(prompt)
+            for item in self.active_turn_files:
+                self.turn_evidence_ledger.extend(
+                    replace(found, source_ref=item.name) for found in extract_prompt_numeric_evidence(item.text))
         from app.modules.agents.hermes.roles import get_role_instructions
 
         role_instructions = get_role_instructions(self.session.profile_id, sheldon_mode=sheldon_mode)
@@ -2729,7 +2746,9 @@ class HermesSupervisor:
              light: bool = False,
              turn_timeout: float = 600,
              test_time_attempts: int | None = None,
-             images: list[str] | None = None) -> dict[str, Any]:
+             images: list[str] | None = None,
+             files: list[ThreadAttachment] | None = None,
+             effort: str | None = None) -> dict[str, Any]:
         if self.session is None:
             raise RuntimeError("no bound Hermes session")
         if not prompt or len(prompt) > 12_000:
@@ -2740,12 +2759,16 @@ class HermesSupervisor:
                 "Read what they show directly; say when a detail is not legible.")}
             context_blocks = [*(context_blocks or [])[:2], note, *(context_blocks or [])[2:]]
         self.active_turn_images = list(images or [])
+        self.active_turn_files = list(files or [])
+        self.active_turn_effort = effort
         try:
             return self._run_attempts(
                 prompt, interaction_id=interaction_id, context_blocks=context_blocks, allowed_tools=allowed_tools,
                 sheldon_mode=sheldon_mode, light=light, turn_timeout=turn_timeout, test_time_attempts=test_time_attempts)
         finally:
             self.active_turn_images = []
+            self.active_turn_files = []
+            self.active_turn_effort = None
 
     def _run_attempts(self, prompt: str, *, interaction_id: str | None, context_blocks: list[dict[str, str]] | None,
                       allowed_tools: list[str] | None, sheldon_mode: bool, light: bool, turn_timeout: float,

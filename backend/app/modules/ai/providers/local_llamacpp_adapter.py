@@ -21,6 +21,7 @@ from app.modules.ai.contracts import (
     AIUsageSource,
     ModelRegistryEntry,
 )
+from app.modules.ai.live_usage import CHAT_SESSION
 from app.modules.local_ai.runtime.llama_cpp import get_llama_cpp_runtime_owner, llama_cpp_runtime_config
 
 logger = logging.getLogger(__name__)
@@ -134,7 +135,8 @@ class LocalLlamaCppAdapter:
         base_url = self._base_url()
         if active_entry and active_entry.runtime == "strata":
             model_id = active_entry.served_model or active_entry.id
-            headers: dict[str, str] = {}
+            # Lets "answer now" reach this request while it runs.
+            headers: dict[str, str] = {"X-Session-Id": CHAT_SESSION}
         else:
             model_id = request.model_preference or (
                 active_entry.id
@@ -202,8 +204,9 @@ class LocalLlamaCppAdapter:
                 if is_final_or_routing
                 else active_entry.reasoning_effort_analysis
             )
-            if effort is not None and request.metadata and request.metadata.get("reasoning_effort") == "low":
-                effort = "low"  # Spec 375: a light turn can only lower the effort.
+            chosen = request.metadata.get("reasoning_effort") if request.metadata else None
+            if effort is not None and (chosen == "low" or (chosen in {"medium", "high"} and not is_final_or_routing)):
+                effort = str(chosen)  # The user's choice, or low for a light turn (spec 375); composing stays quick.
             if effort is not None:
                 payload.setdefault("chat_template_kwargs", {})["reasoning_effort"] = effort
         client = self._client_factory()

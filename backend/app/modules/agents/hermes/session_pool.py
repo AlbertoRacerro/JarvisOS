@@ -51,6 +51,24 @@ class HermesSessionPool:
         self.for_thread(thread_id)
         return self._locks[thread_id]
 
+    def stop_turn(self, thread_id: str) -> bool:
+        """End the running turn of one conversation; its next message starts a fresh worker with the saved history."""
+        with self._guard:
+            worker = self._items.get(thread_id)
+            process = worker.process if worker is not None else None
+            if worker is None or process is None or process.poll() is not None or worker.active_interaction_id is None:
+                return False
+            worker.stop_requested = True
+            process.kill()
+            return True
+
+    def answer_now(self, thread_id: str) -> None:
+        """The rest of this turn thinks as little as possible."""
+        with self._guard:
+            worker = self._items.get(thread_id)
+            if worker is not None and worker.active_interaction_id is not None:
+                worker.active_turn_effort = "low"
+
     def schedule_idle_stop(self, thread_id: str) -> None:
         with self._guard:
             timer = self._timers.pop(thread_id, None)

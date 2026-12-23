@@ -1,6 +1,7 @@
 from functools import lru_cache
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 
 from app.modules.ai.cloud_escalation import (
     CloudEscalationError,
@@ -16,7 +17,10 @@ from app.modules.ai.cloud_escalation import (
     list_cloud_escalations,
 )
 from app.modules.ai.egress_persistence import EgressStateError
+from app.modules.ai.live_usage import LiveUsageRead, answer_now, engine_usage, turn_usage
+from app.modules.ai.thread_attachments import MAX_FILE_BYTES, AttachmentError, ExtractedFile, extract_file
 from app.modules.ai.thread_models import (
+    ActiveModelRead,
     AIConversationOptions,
     AIConversationRoute,
     AIConversationRouteAvailability,
@@ -162,7 +166,7 @@ def read_conversation_options(request: Request) -> AIConversationOptions:
                     message="Local model availability could not be checked.",
                 )
         routes.append(AIConversationRoute(
-            route_class=route, label=label, model_id=binding.model_id,
+            route_class=route, label=label, model_id=availability.active_model_id or binding.model_id,
             execution_class=binding.execution_class, availability=availability,
         ))
     role_options = _hermes_roles_availability(request)
@@ -171,7 +175,63 @@ def read_conversation_options(request: Request) -> AIConversationOptions:
         route_class="hermes:agent", label="Jarvis agent (Hermes)", model_id="hermes:agent",
         execution_class="agent", availability=agent_availability, roles=role_options,
     ))
-    return AIConversationOptions(routes=routes, availability="configured" if routes else "unavailable", roles=role_options)
+    return AIConversationOptions(routes=routes, availability="configured" if routes else "unavailable",
+                                 roles=role_options, active_model=_active_model())
+
+
+def _active_model() -> ActiveModelRead | None:
+    from app.modules.local_ai.runtime.model_registry import active_model_reads_images, get_active_model_entry
+
+    try:
+        entry = get_active_model_entry()
+        if entry is None:
+            return None
+        return ActiveModelRead(
+            id=entry.id, label=entry.label.split(" (")[0].strip() or entry.id, context_window=entry.ctx_size,
+            reads_images=active_model_reads_images(), default_effort=entry.reasoning_effort_analysis)
+    except Exception:
+        return None
+
+
+@router.get("/live-usage", response_model=LiveUsageRead)
+def read_live_usage(interaction_id: str | None = Query(default=None, max_length=128)) -> LiveUsageRead:
+    """Tokens and speed of the answer being written, from the model server itself."""
+    from app.core.database import open_sqlite_connection
+
+    turn = None
+    if interaction_id:
+        with open_sqlite_connection(read_only=True) as connection:
+            turn = turn_usage(connection, interaction_id)
+    return LiveUsageRead(engine=engine_usage(), turn=turn)
+
+
+@router.post("/files", response_model=ExtractedFile)
+async def read_attached_file(request: Request, name: str = Query(min_length=1, max_length=300)) -> ExtractedFile:
+    """Text of one file for the chat; the file itself is not stored."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="The file is larger than 20 MB.")
+    try:
+        return await run_in_threadpool(extract_file, name, await request.body())
+    except AttachmentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/{thread_id}/answer-now")
+def answer_thread_now(thread_id: str, request: Request) -> dict[str, bool]:
+    pool = request.app.state._state.get("hermes_supervisor")
+    if pool is not None and hasattr(pool, "answer_now"):
+        pool.answer_now(thread_id)
+    return {"accepted": answer_now()}
+
+
+@router.post("/{thread_id}/stop")
+def stop_thread_turn(thread_id: str, request: Request) -> dict[str, bool]:
+    pool = request.app.state._state.get("hermes_supervisor")
+    stopped = bool(pool is not None and hasattr(pool, "stop_turn") and pool.stop_turn(thread_id))
+    if stopped:
+        answer_now()  # shortens the step the model server is still writing
+    return {"accepted": stopped}
 
 
 def _hermes_agent_availability(
@@ -302,7 +362,7 @@ def _hermes_roles_availability(request: Request | None) -> list[HermesRoleOption
                 display_name=role.display_name,
                 purpose=role.purpose,
                 route=route,
-                model_id=binding.model_id,
+                model_id=route_status.active_model_id or binding.model_id,
                 available=True,
                 unavailable_reason=None,
                 reason_code=None,

@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowUp, ChatCircleDots, Info, X } from "@phosphor-icons/react";
+import { ArrowsInLineHorizontal, ArrowsOutLineHorizontal, ArrowUp, ChatCircleDots, Copy, Info, PencilSimple, X } from "@phosphor-icons/react";
 
 import type { KnowledgeContextPreview } from "../../api/knowledgeActions";
 import { applyWorkspaceAction, dismissWorkspaceAction, getSurfaceBrief, getWorkspaceAction, undoWorkspaceAction, WorkspaceActionRequestError, type ActionOutcome, type SurfaceRef } from "../../api/workspaceActions";
@@ -41,6 +41,13 @@ import {
   type NumberProvenanceEntry,
   type ConsultBlock
 } from "../../api/threads";
+import { answerNow, stopThread, type ActiveModel, type Effort } from "../../api/chatTools";
+import { useDictation } from "../bubu/useDictation";
+import AnswerText from "./AnswerText";
+import { AttachmentChips, useChatAttachments, type ChatAttachment } from "./chatAttachments";
+import { AttachButton, DictateButton, EffortControl, StopButton, storedEffort, storeEffort } from "./chatComposer";
+import { ChatHud, LiveTokens, useLiveUsage } from "./ChatHud";
+import { compactTokens } from "./chatPresentation";
 import ConsultCard from "./ConsultCard";
 import { publishBubuConversation, publishBubuFailedPrompt, publishBubuRelayEnabled, registerBubuHandlers, type BubuExtras, type BubuTurn } from "../bubu/conversationStore";
 import { useGuidedTourActive } from "../bubu/guidedTourActivity";
@@ -58,6 +65,7 @@ const DEFAULT_SELECTION: ContextSelection = {};
 const KNOWLEDGE_ROUTES = new Set(["memory-project-basis", "memory-models", "memory-literature"]);
 const TERMINAL_FLOW_STATES = new Set(["complete", "partial_terminal", "failed_terminal", "cancelled_terminal"]);
 const RESPONDER_STORAGE_KEY = "jarvisos.jarvis.responder";
+const WIDE_STORAGE_KEY = "jarvisos.jarvis.wide";
 
 const DEFAULT_ROLES: HermesRoleOption[] = [
   {
@@ -121,6 +129,9 @@ type PendingSubmit = Readonly<{
   extras?: BubuExtras;
   roleId?: string | null;
   sheldonMode?: boolean;
+  effort: Effort | null;
+  files: { name: string; text: string }[];
+  attachmentKey: string;
 }>;
 
 type InFlight = Readonly<{
@@ -199,6 +210,7 @@ function relativeTime(iso: string): string {
 }
 
 function outcomeNotice(interaction: ThreadInteraction): string | null {
+  if (interaction.terminal_reason === "stopped_by_user") return "You stopped this answer.";
   if (interaction.flow_state === "partial_terminal") {
     return interaction.terminal_reason === "output_length_limit" || interaction.terminal_reason === "length"
       ? "This answer stopped at the output limit. You can ask Jarvis to continue."
@@ -260,6 +272,13 @@ function ResponderMenu({ items, children, disabled }: Readonly<{ items: ContextM
   return <MenuButton label="Responder and send target" items={menuItems} className="jarvis-chip" disabled={disabled}>{children}</MenuButton>;
 }
 
+function CopyButton({ text }: Readonly<{ text: string }>) {
+  const [copied, setCopied] = useState(false);
+  return <button type="button" className="jarvis-icon-button" aria-label="Copy answer" title="Copy answer" onClick={() => {
+    void navigator.clipboard.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); }).catch(() => {});
+  }}><Copy size={13} aria-hidden="true" />{copied ? <span role="status">Copied</span> : null}</button>;
+}
+
 function accessModeLabel(accessMode: "repository" | "derivative"): string {
   return accessMode === "repository" ? "real repository (read-write clone)" : "derivative workspace, no source";
 }
@@ -297,6 +316,14 @@ export function useJarvisSidecar(
   const [routesLoaded, setRoutesLoaded] = useState(false);
   const [routeClass, setRouteClass] = useState("");
   const [optionsError, setOptionsError] = useState(false);
+  const [activeModel, setActiveModel] = useState<ActiveModel | null>(null);
+  const [effort, setEffort] = useState<Effort | null>(storedEffort);
+  const [wide, setWide] = useState(() => { try { return window.localStorage.getItem(WIDE_STORAGE_KEY) === "1"; } catch { return false; } });
+  const [queued, setQueued] = useState<{ text: string; threadId: string | null } | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [dropping, setDropping] = useState(false);
+  const attachments = useChatAttachments();
   const activeKnowledge = knowledgeContext?.workspace_id === workspaceId && knowledgeContext.route_id === routeId ? knowledgeContext : null;
   const contextEnabled = projectPackEnabled && !activeKnowledge;
   const activeRoute = routes.find(route => route.route_class === routeClass);
@@ -314,6 +341,7 @@ export function useJarvisSidecar(
     const refresh = () => void getConversationOptions().then(result => {
       if (!alive) return;
       setRoutes(result.routes);
+      setActiveModel(result.active_model ?? null);
       const incomingRoles = result.roles ?? result.routes.find(r => r.execution_class === "agent")?.roles;
       if (incomingRoles && incomingRoles.length > 0) {
         setHermesRoles(incomingRoles);
@@ -377,6 +405,9 @@ export function useJarvisSidecar(
   const threadWorkspaceRef = useRef<string | null>(null);
   const emittedActionIds = useRef(new Set<string>());
   const transcriptRef = useRef<HTMLOListElement | null>(null);
+  const followTranscript = useRef(true);
+  const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const dictation = useDictation({ onFinal: (text) => { setPrompt((current) => (current.trim() ? `${current.trimEnd()} ${text}` : text)); promptRef.current?.focus(); } });
   const selectionKey = useMemo(() => selectionIdentity(selection), [selection]);
   const surfaceContext: SurfaceRef = useMemo(() => buildSurfaceRef(routeId, selection, processSurface, studioModelId), [routeId, selection, processSurface, studioModelId]);
   const surfaceContextKey = JSON.stringify(surfaceContext);
@@ -471,6 +502,8 @@ export function useJarvisSidecar(
     setPending(null);
     setInFlight(null);
     setPrompt("");
+    setQueued(null);
+    attachments.clear();
     setLoadingThreads(false);
     setPreviewLoading(false);
     setSubmitting(false);
@@ -705,7 +738,7 @@ export function useJarvisSidecar(
 
   useEffect(() => {
     const list = transcriptRef.current;
-    if (list) list.scrollTop = list.scrollHeight;
+    if (list && followTranscript.current) list.scrollTop = list.scrollHeight;
   }, [detail, inFlightHere, cloudDraft, cloudSource, cloudResults, relayRuns, relayDraft]);
 
   useEffect(() => {
@@ -745,6 +778,9 @@ export function useJarvisSidecar(
     setDetail(null);
     setPending(null);
     setError(null);
+    setQueued(null);
+    attachments.clear();
+    followTranscript.current = true;
   };
 
   const chooseResponder = (next: string) => {
@@ -757,13 +793,17 @@ export function useJarvisSidecar(
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     if (composerTarget === "relay") { await sendRelay(); return; }
-    await sendPrompt(prompt.trim());
+    const text = prompt.trim();
+    if (!text || attachments.busy) return;
+    if (submitting || detailRunning) { setQueued({ text, threadId: selectedThreadId }); setPrompt(""); return; }
+    await sendPrompt(text);
   };
 
   // `bubble` marks a submit from Bubu's speech bubble: same thread, route class and
   // context handling, but it leaves the panel's own draft alone and reports failures
   // back through the shared conversation store instead.
-  const sendPrompt = async (text: string, bubble?: BubuExtras) => {
+  const sendPrompt = async (message: string, bubble?: BubuExtras) => {
+    let text = message;
     const fromBubble = bubble !== undefined;
     if (fromBubble) publishBubuFailedPrompt(null);
     // Wait for thread ownership to settle before auto-creating or dispatching.
@@ -776,8 +816,18 @@ export function useJarvisSidecar(
     }
     if (!workspaceId || !text || loadingThreads || submitting || unavailable) return;
     const workspaceToken = workspaceOwner.current;
+    const ready = fromBubble ? [] : attachments.items.filter((item) => item.state === "ready");
+    const files = ready.flatMap((item) => item.text ? [{ name: item.name, text: item.text }] : []);
+    if (files.length && !isAgent) { setError("Files can only be read by the Jarvis agent. Choose it below, or remove the files."); return; }
+    const sentImages: ChatAttachment[] = ready.filter((item) => item.dataUrl);
+    const added = ready.filter((item) => item.text && !item.announced).map((item) => item.name);
+    if (added.length && !text.includes("[Attached: ")) text = `${text}\n\n[Attached: ${added.join(", ")}]`;
+    const extras = bubble ?? (sentImages.length ? { images: sentImages.map((item) => item.dataUrl!) } : undefined);
+    const chosenEffort = isAgent ? effort : null;
+    const attachmentKey = `${chosenEffort ?? ""}|${ready.map((item) => item.id).join(",")}`;
     const creationToken = ++submitOwner.current;
     setError(null);
+    followTranscript.current = true;
     setInFlight({ workspaceId, threadId: selectedThreadId, requestId: null, prompt: text, routeClass, startedAt: Date.now(), roleId: isAgent ? selectedRoleId : undefined, sheldonMode: isAgent && selectedRoleId === "isaac" && sheldonMode });
     let threadId = selectedThreadId;
     if (!threadId) {
@@ -806,6 +856,7 @@ export function useJarvisSidecar(
       && pending.routeClass === routeClass
       && pending.roleId === (isAgent ? selectedRoleId : undefined)
       && pending.sheldonMode === (isAgent && selectedRoleId === "isaac" ? sheldonMode : false)
+      && pending.attachmentKey === attachmentKey
       && JSON.stringify(pending.surfaceContext) === surfaceContextKey
       && pending.knowledgeContext?.context_digest === activeKnowledge?.context_digest;
     const currentDigest = contextEnabled
@@ -832,13 +883,17 @@ export function useJarvisSidecar(
           routeClass,
           knowledgeContext: activeKnowledge,
           surfaceContext,
-          extras: bubble,
+          extras,
+          effort: chosenEffort,
+          files,
+          attachmentKey,
           roleId: isAgent ? selectedRoleId : undefined,
           sheldonMode: isAgent && selectedRoleId === "isaac" ? sheldonMode : false
         };
     setPending(captured);
     setInFlight({ workspaceId, threadId, requestId: captured.requestId, prompt: text, routeClass, startedAt: Date.now(), roleId: captured.roleId, sheldonMode: captured.sheldonMode });
     if (!fromBubble) setPrompt("");
+    if (!fromBubble) attachments.sent();
     try {
       await submitThreadInteraction(
         captured.workspaceId,
@@ -853,6 +908,7 @@ export function useJarvisSidecar(
           knowledgeContext: captured.knowledgeContext,
           surfaceContext: captured.surfaceContext,
           ui_context: captured.extras?.ui_context, images: captured.extras?.images,
+          files: captured.files, effort: captured.effort,
           roleId: captured.roleId ?? undefined,
           sheldonMode: captured.sheldonMode ?? false
         }
@@ -869,7 +925,7 @@ export function useJarvisSidecar(
     } catch (caught) {
       if (workspaceOwner.current !== workspaceToken) return;
       if (fromBubble) publishBubuFailedPrompt(captured.prompt);
-      else setPrompt((current) => current || captured.prompt);
+      else { setPrompt((current) => current || captured.prompt); attachments.restoreImages(sentImages); }
       if (caught instanceof ThreadsRequestError && caught.status === 409 && (captured.contextEnabled || captured.knowledgeContext)) {
         setPending(null);
         setError("The selected context changed while you were writing. Remove it and add it again, then send.");
@@ -882,6 +938,37 @@ export function useJarvisSidecar(
       if (workspaceOwner.current === workspaceToken) setSubmitting(false);
     }
   };
+
+  const runningThreadId = inFlight ? inFlight.threadId ?? selectedThreadId : detailRunning ? selectedThreadId : null;
+  const runningHere = inFlightHere || detailRunning;
+  const runningInteraction = detail?.interactions.find((interaction) => !TERMINAL_FLOW_STATES.has(interaction.flow_state)) ?? null;
+  const live = useLiveUsage(runningHere && isAgent, runningInteraction?.id ?? null);
+  const lastUsage = [...(detail?.interactions ?? [])].reverse().find((interaction) => interaction.turn_usage)?.turn_usage;
+
+  const stopAnswer = async () => {
+    if (!runningThreadId || stopping) return;
+    setStopping(true);
+    try { if (!(await stopThread(runningThreadId)).accepted) setError("This answer could not be stopped: it is starting or already ending."); }
+    catch { setError("The JarvisOS server did not answer."); }
+    finally { setStopping(false); }
+  };
+  const answerWithWhatYouHave = async () => {
+    if (!runningThreadId) return;
+    try { await answerNow(runningThreadId); } catch { /* the answer goes on as before */ }
+  };
+
+  // A message written while Jarvis works waits here and leaves by itself.
+  useEffect(() => {
+    if (!queued || submitting || detailRunning || loadingThreads || queued.threadId !== null && queued.threadId !== selectedThreadId) return;
+    setQueued(null);
+    void sendPrompt(queued.text);
+  }, [queued, submitting, detailRunning, loadingThreads, selectedThreadId]);
+
+  const editQuestion = (text: string) => { setPrompt(text.replace(/\n\n\[Attached: [^\]]*\]$/, "")); promptRef.current?.focus(); };
+  const toggleWide = () => setWide((current) => {
+    try { window.localStorage.setItem(WIDE_STORAGE_KEY, current ? "0" : "1"); } catch { /* preference only */ }
+    return !current;
+  });
 
   const pendingRetryReady = Boolean(
     pending
@@ -902,8 +989,10 @@ export function useJarvisSidecar(
     ? "jarvis-sidecar__stage-context jarvis-sidecar__stage-context--visible"
     : "jarvis-sidecar__stage-context";
   const state = readiness(activeRoute, currentRoleOption, optionsError, routesLoaded);
-  const usableRoutes = routes.filter(routeUsable);
-  const unavailableRoutes = routes.filter((route) => !routeUsable(route));
+  // The menu offers what can answer here; canned test replies only where nothing else is configured.
+  const answering = routes.filter((route) => route.execution_class !== "synthetic" && routeUsable(route));
+  const usableRoutes = answering.length ? answering : routes.filter(routeUsable);
+  const unavailableRoutes = routes.filter((route) => route.execution_class === "agent" && !routeUsable(route));
   const serverHasInFlight = Boolean(inFlight?.requestId && detail?.interactions.some((interaction) => interaction.request_id === inFlight.requestId));
   const showOptimistic = inFlight && inFlight.workspaceId === workspaceId && (inFlight.threadId === selectedThreadId || inFlight.threadId === null) && !serverHasInFlight;
   const inFlightRole = inFlight?.roleId ? hermesRoles.find(r => r.role_id === inFlight.roleId) : null;
@@ -1165,7 +1254,7 @@ export function useJarvisSidecar(
     }
 
     if (!consultBlocks || consultBlocks.length === 0) {
-      return <JarvisMessageText text={text} />;
+      return <AnswerText text={text} />;
     }
 
     const blockMap = new Map<string, ConsultBlock>(consultBlocks.map(b => [b.consult_id, b]));
@@ -1219,7 +1308,7 @@ export function useJarvisSidecar(
       : viaAgent
         ? (interaction.sheldon_mode ? "Sheldon" : roleMatch?.display_name ?? interaction.role_id ?? "Jarvis")
         : "Jarvis";
-    const metadata = [modelName ?? "Model unknown", viaAgent ? "Jarvis agent" : null, providerKind, elapsed != null ? `${(elapsed / 1000).toFixed(1)}s` : null, interaction.cost_estimate_usd ? `$${interaction.cost_estimate_usd.toFixed(4)}` : null].filter(Boolean).join(" · ");
+    const metadata = [modelName ?? "Model unknown", providerKind, elapsed != null ? `${(elapsed / 1000).toFixed(elapsed < 10000 ? 1 : 0)}s` : null, interaction.turn_usage ? `${compactTokens(interaction.turn_usage.input_tokens)} tokens read, ${compactTokens(interaction.turn_usage.output_tokens)} written` : null, interaction.cost_estimate_usd ? `$${interaction.cost_estimate_usd.toFixed(4)}` : null].filter(Boolean).join(" · ");
     const escalatable = !running && Boolean(interaction.assistant_text) && (interaction.execution_class === "local_compute" || viaAgent);
     const followups = sortCreatedChronologically([
       ...cloudResults.filter(item => item.source_interaction_id === interaction.id),
@@ -1229,6 +1318,10 @@ export function useJarvisSidecar(
     return [
       <li key={`${interaction.id}-user`} className="jarvis-turn jarvis-turn--user">
         <div className="jarvis-bubble jarvis-bubble--user"><p>{interaction.user_text}</p></div>
+        <div className="jarvis-bubble__actions">
+          {interaction.image_count ? <span className="jarvis-bubble__metadata">{interaction.image_count} image{interaction.image_count === 1 ? "" : "s"}</span> : null}
+          <button type="button" className="jarvis-icon-button" title="Edit and ask again" aria-label="Edit and ask again" onClick={() => editQuestion(interaction.user_text)}><PencilSimple size={13} aria-hidden="true" /></button>
+        </div>
       </li>,
       <li key={interaction.id} className="jarvis-turn">
         <div className={`jarvis-bubble jarvis-bubble--jarvis${running ? " is-working" : ""}${notice && !interaction.assistant_text ? " is-failed" : ""}`}>
@@ -1237,6 +1330,7 @@ export function useJarvisSidecar(
             ? (
               <>
                 <p className="jarvis-working"><span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span>{(interaction.activity === "Sage sta ragionando in locale" || interaction.consult_blocks?.some(b => b.state === "approved" && b.model_id === "sage")) ? "Sage sta ragionando in locale" : (interaction.activity ?? "Thinking…")} · {Math.max(0, Math.floor((now - Date.parse(interaction.created_at)) / 1000))}s</p>
+                {viaAgent ? <p className="jarvis-working__live"><LiveTokens live={live} />{live?.engine ? <button type="button" className="jarvis-link-button" title="Stop thinking and answer with what it has" onClick={() => void answerWithWhatYouHave()}>Answer now</button> : null}</p> : null}
                 {hasProgress && (
                   <div className="jarvis-live-progress" data-testid="jarvis-live-progress">
                     {renderTurnPlan(interaction.turn_plan)}
@@ -1253,7 +1347,7 @@ export function useJarvisSidecar(
                   () => { if (selectedThreadId) loadDetail(selectedThreadId, true); }
                 )
               : null}
-          {interaction.surface_summary ? <p className="jarvis-surface-summary">{interaction.surface_summary}</p> : null}
+          {interaction.surface_summary && interaction.surface_summary !== surfaceBrief?.summary ? <p className="jarvis-surface-summary" title="What this answer was looking at; the page has changed since">{interaction.surface_summary}</p> : null}
           <WorkspaceActionCards actions={interaction.actions ?? []} onApply={applyAction} onDismiss={dismissAction} onUndo={undoAction}
             technicalDetails={interaction.technical_details}
             technicalInfo={unsafeAssistantText ? interaction.assistant_text : undefined} />
@@ -1278,11 +1372,12 @@ export function useJarvisSidecar(
           )}
         </div>
         {!running ? <div className="jarvis-bubble__actions">
+          {interaction.assistant_text ? <CopyButton text={interaction.assistant_text} /> : null}
           {interaction.flow_state === "partial_terminal" ? <button type="button" className="jarvis-link-button" disabled={submitting} onClick={() => setPrompt(`Continue the previous answer from where it stopped. Do not repeat the completed part. Original request: ${interaction.user_text.slice(0, 1500)}\n\nPrevious partial answer:\n${(interaction.assistant_text ?? "").slice(-8500)}`)}>Continue answer</button> : null}
-          {interaction.flow_state === "failed_terminal" ? <button type="button" className="jarvis-link-button" disabled={submitting} onClick={() => setPrompt(interaction.user_text)}>Try again</button> : null}
+          {interaction.flow_state === "failed_terminal" || (interaction.flow_state === "cancelled_terminal" && !interaction.assistant_text) ? <button type="button" className="jarvis-link-button" disabled={submitting} onClick={() => editQuestion(interaction.user_text)}>Try again</button> : null}
           {escalatable ? <EscalateControl disabled={submitting || cloudWorking || relayEscalating} onRelay={() => void prepareRelayEscalation(interaction.id)} onApi={() => startApiEscalation(interaction.id)} /> : null}
           {interaction.assistant_text ? <p className="jarvis-bubble__metadata">{metadata}{interaction.assistant_text && !synthetic ? " · advisory" : ""}</p> : null}
-          <details className="jarvis-bubble__details"><summary aria-label="Show answer information"><Info size={13} aria-hidden="true" /> Info</summary><dl><div><dt>Responder</dt><dd>{viaAgent ? "Jarvis agent (Hermes)" : interaction.route_class ?? "Unknown"}</dd></div><div><dt>Model</dt><dd>{interaction.model_id ?? "Unknown"}</dd></div><div><dt>Provider</dt><dd>{interaction.provider_id ?? "Unknown"}</dd></div><div><dt>Run state</dt><dd>{interaction.flow_state}</dd></div><div><dt>Persistence</dt><dd>{interaction.persistence_state}</dd></div><div><dt>Attempts</dt><dd>{interaction.attempt_count}</dd></div><div><dt>Tokens</dt><dd>{interaction.input_tokens ?? "unknown"} in · {interaction.output_tokens ?? "unknown"} out</dd></div><div><dt>Cost</dt><dd>{interaction.cost_estimate_usd == null ? "unknown" : `$${interaction.cost_estimate_usd}`}</dd></div><div><dt>Latency</dt><dd>{interaction.latency_ms == null ? "unknown" : `${interaction.latency_ms} ms`}</dd></div><div><dt>Flow</dt><dd><code>{interaction.flow_id}</code></dd></div></dl>{interaction.persistence_error ? <p>Persistence diagnostic: {interaction.persistence_error}</p> : null}{interaction.proposal_ids.length ? <p>Proposal refs: {interaction.proposal_ids.join(", ")}</p> : null}<p>Answers are advice: nothing in the project changes until you accept a proposal.</p></details>
+          <details className="jarvis-bubble__details"><summary aria-label="Show answer information"><Info size={13} aria-hidden="true" /> Info</summary><dl><div><dt>Responder</dt><dd>{viaAgent ? "Jarvis agent (Hermes)" : interaction.route_class ?? "Unknown"}</dd></div><div><dt>Model</dt><dd>{interaction.model_id ?? "Unknown"}</dd></div><div><dt>Provider</dt><dd>{interaction.provider_id ?? "Unknown"}</dd></div><div><dt>Run state</dt><dd>{interaction.flow_state}</dd></div><div><dt>Persistence</dt><dd>{interaction.persistence_state}</dd></div><div><dt>Attempts</dt><dd>{interaction.attempt_count}</dd></div><div><dt>Tokens</dt><dd>{interaction.input_tokens ?? "unknown"} in · {interaction.output_tokens ?? "unknown"} out</dd></div>{interaction.turn_usage ? <div><dt>Whole turn</dt><dd>{interaction.turn_usage.input_tokens} in · {interaction.turn_usage.output_tokens} out ({interaction.turn_usage.reasoning_tokens} thinking) · {interaction.turn_usage.steps} step{interaction.turn_usage.steps === 1 ? "" : "s"}</dd></div> : null}<div><dt>Cost</dt><dd>{interaction.cost_estimate_usd == null ? "unknown" : `$${interaction.cost_estimate_usd}`}</dd></div><div><dt>Latency</dt><dd>{interaction.latency_ms == null ? "unknown" : `${interaction.latency_ms} ms`}</dd></div><div><dt>Flow</dt><dd><code>{interaction.flow_id}</code></dd></div></dl>{interaction.persistence_error ? <p>Persistence diagnostic: {interaction.persistence_error}</p> : null}{interaction.proposal_ids.length ? <p>Proposal refs: {interaction.proposal_ids.join(", ")}</p> : null}<p>Answers are advice: nothing in the project changes until you accept a proposal.</p></details>
         </div> : null}
       </li>,
       ...followups,
@@ -1304,7 +1399,15 @@ export function useJarvisSidecar(
   ];
   const activeResponderName = composerTarget === "relay" ? `Relay · ${modelDisplayName(null, relayAgent)}` : activeRoute ? responderLabel(activeRoute) : "No responder";
 
-  return <div className="jarvis-sidecar" data-testid="jarvis-sidecar">
+  const shownThreads = threads.filter((thread) => (thread.title ?? "").toLowerCase().includes(historyQuery.trim().toLowerCase()));
+  const currentTitle = threads.find((thread) => thread.id === selectedThreadId)?.title;
+  const attachmentWarning = attachments.items.some((item) => item.kind === "image") && isAgent && activeModel && !activeModel.reads_images ? "This model cannot see images."
+    : attachments.items.some((item) => item.kind === "file") && !isAgent ? "Files need the Jarvis agent." : null;
+
+  return <div className={`jarvis-sidecar${wide ? " jarvis-sidecar--wide" : ""}${dropping ? " is-dropping" : ""}`} data-testid="jarvis-sidecar"
+    onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDropping(true); } }}
+    onDragLeave={(event) => { if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDropping(false); }}
+    onDrop={(event) => { setDropping(false); if (event.dataTransfer.files.length) { event.preventDefault(); attachments.add(event.dataTransfer.files); } }}>
     <header className="jarvis-sidecar__header">
       <div className="jarvis-sidecar__title">
         <h2 id="jarvis-sidecar-title" tabIndex={-1} data-sidecar-focus>Jarvis</h2>
@@ -1312,13 +1415,21 @@ export function useJarvisSidecar(
       </div>
       <div className="jarvis-sidecar__header-actions">
         <button type="button" className="jarvis-icon-button jarvis-icon-button--new-conversation" onClick={() => selectThread(null)} disabled={!workspaceId || submitting || selectedThreadId === null} title="Start a new conversation" aria-label="New conversation"><ChatCircleDots size={15} aria-hidden="true" /><span>New conversation</span></button>
+        <button type="button" className="jarvis-icon-button" aria-pressed={wide} aria-label={wide ? "Narrower chat" : "Wider chat"} title={wide ? "Narrower chat" : "Wider chat"} onClick={toggleWide}>{wide ? <ArrowsInLineHorizontal size={15} aria-hidden="true" /> : <ArrowsOutLineHorizontal size={15} aria-hidden="true" />}</button>
         <SidecarChromeActions />
       </div>
     </header>
 
+    <ChatHud model={isAgent || activeRoute?.execution_class === "local_compute" ? activeModel : null} live={live} last={lastUsage} />
+
+    {workspaceId && threads.length ? <details className="jarvis-sidecar__history"><summary title="Conversations"><span>{currentTitle || "New conversation"}</span><small>{threads.length} conversation{threads.length === 1 ? "" : "s"}</small></summary>
+      {threads.length > 6 ? <input type="search" aria-label="Search conversations" placeholder="Search conversations" value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} /> : null}
+      <ul>{shownThreads.map((thread) => <li key={thread.id}><button type="button" aria-current={thread.id === selectedThreadId ? "true" : undefined} disabled={submitting} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); selectThread(thread.id); }}><span>{(thread.title || "Untitled conversation").slice(0, 90)}</span><small>{relativeTime(thread.last_activity_at)}</small></button></li>)}{!shownThreads.length ? <li className="jarvis-sidecar__hint">No conversation found</li> : null}</ul>
+    </details> : null}
+
     <ResearchJobsControls workspaceId={workspaceId} threadId={selectedThreadId} initialQuestion={prompt} />
 
-    <ol className="jarvis-sidecar__transcript" aria-label="Jarvis conversation" aria-live="polite" ref={transcriptRef}>
+    <ol className="jarvis-sidecar__transcript" aria-label="Jarvis conversation" aria-live="polite" ref={transcriptRef} onScroll={(event) => { const list = event.currentTarget; followTranscript.current = list.scrollHeight - list.scrollTop - list.clientHeight < 80; }}>
       {!workspaceId ? <li className="jarvis-sidecar__welcome">Select a workspace to talk to Jarvis.</li>
         : !detail && !showOptimistic ? <li className="jarvis-sidecar__welcome">{loadingThreads ? "Loading conversations…" : "Ask about this workspace."}</li> : null}
       {detail?.interactions.flatMap(renderInteraction)}
@@ -1328,6 +1439,7 @@ export function useJarvisSidecar(
           <div className="jarvis-bubble jarvis-bubble--jarvis is-working">
             <div className="jarvis-bubble__meta"><span className="jarvis-bubble__author">{optimisticAuthor}</span><span>working…</span></div>
             <p className="jarvis-working"><span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span>{workingLabel(inFlight.startedAt, inFlight.routeClass)}</p>
+            <p className="jarvis-working__live"><LiveTokens live={live} /></p>
             {hermesCold ? <p className="jarvis-bubble__notice">The first message starts the agent; later replies are faster.</p> : null}
           </div>
         </li>
@@ -1348,7 +1460,15 @@ export function useJarvisSidecar(
         <p className="jarvis-sidecar__hint">Task for {modelDisplayName(null, relayAgent)} via Relay · {accessModeLabel(relayStatus.access_mode)} access at level {relayStatus.repository_level}. {relayStatus.blocked_reason ?? "Only submit a task that contains no strategic or domain IP."}</p>
         <label className="jarvis-sidecar__toggle"><input type="checkbox" checked={relayAttested} disabled={relayWorking} onChange={event => setRelayAttested(event.target.checked)} />This task contains no strategic/domain IP (cloud-safe)</label>
       </div> : null}
-      {composerTarget === "jarvis" && isAgent ? <div className="jarvis-role-chooser" role="radiogroup" aria-label="Hermes persona">
+      {queued ? <p className="jarvis-queued" role="status"><span>Next: {queued.text}</span><button type="button" className="jarvis-link-button" onClick={() => { setPrompt((current) => current || queued.text); setQueued(null); }}>Take back</button></p> : null}
+      {composerTarget === "jarvis" && roleUnavailableReason ? <p className="jarvis-sidecar__error jarvis-role-unavailable" role="alert">{roleUnavailableReason}</p> : null}
+      <div className="jarvis-sidecar__input">
+        <AttachmentChips attachments={attachments} warning={attachmentWarning} />
+        <textarea id="jarvis-prompt" aria-label={composerTarget === "relay" ? "Task for the Relay agent" : "Message"} value={prompt} ref={promptRef} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); attachments.add(event.clipboardData.files); } }} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={12000} rows={Math.min(8, Math.max(2, prompt.split("\n").length))} disabled={!workspaceId} placeholder={composerTarget === "relay" ? "Task for the Relay agent…" : dictation.interim || (runningHere ? "Write the next message…" : "Ask Jarvis…")} />
+        <div className="jarvis-sidecar__tools">
+          {composerTarget === "jarvis" ? <AttachButton attachments={attachments} disabled={!workspaceId} /> : null}
+          <DictateButton dictation={dictation} disabled={!workspaceId} />
+          {composerTarget === "jarvis" && isAgent ? <details className="jarvis-role-menu"><summary className="jarvis-chip" title="Who answers">{sheldonMode && selectedRoleId === "isaac" ? "Sheldon" : currentRoleOption?.display_name}</summary><div className="jarvis-role-chooser" role="radiogroup" aria-label="Hermes persona">
         <div className="jarvis-role-options">
           {hermesRoles.map(role => (
             <label key={role.role_id} className={`jarvis-role-option${selectedRoleId === role.role_id ? " is-selected" : ""}${!role.available ? " is-unavailable" : ""}`}>
@@ -1375,11 +1495,13 @@ export function useJarvisSidecar(
           />
           Sheldon mode (devil&apos;s advocate / rigor review)
         </label> : null}
-        {roleUnavailableReason ? <p className="jarvis-sidecar__error jarvis-role-unavailable" role="alert">{roleUnavailableReason}</p> : null}
-      </div> : null}
-      <div className="jarvis-sidecar__input">
-        <textarea id="jarvis-prompt" aria-label={composerTarget === "relay" ? "Task for the Relay agent" : "Message"} value={prompt} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={12000} rows={Math.min(8, Math.max(2, prompt.split("\n").length))} disabled={!workspaceId} placeholder={composerTarget === "relay" ? "Task for the Relay agent…" : "Ask Jarvis…"} />
-        <button type="submit" disabled={!workspaceId || !prompt.trim() || loadingThreads || (composerTarget === "jarvis" ? (!activeRoute || !effectiveRouteAvailable || submitting || !contextReady) : (!relayAgent || !relayAttested || relayWorking || Boolean(relayStatus?.blocked_reason)))} className="jarvis-send" aria-label={composerTarget === "relay" ? "Send to Relay agent" : composerLabel} title={composerTarget === "relay" ? "Send to Relay agent" : composerLabel}>{submitting || relayWorking ? <span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span> : <ArrowUp size={16} weight="bold" aria-hidden="true" />}</button>
+          </div></details> : null}
+          {composerTarget === "jarvis" && isAgent ? <EffortControl value={effort ?? activeModel?.default_effort ?? null} onChange={(next) => { setEffort(next); storeEffort(next); }} /> : null}
+          {dictation.interim || dictation.error ? <span className={`jarvis-sidecar__dictation${dictation.error ? " is-error" : ""}`} role="status">{dictation.interim || dictation.error}</span> : null}
+          <span className="jarvis-sidecar__tools-gap" />
+          {composerTarget === "jarvis" && runningHere ? <StopButton onStop={() => void stopAnswer()} /> : null}
+        {composerTarget === "jarvis" && runningHere && !prompt.trim() ? null : <button type="submit" disabled={!workspaceId || !prompt.trim() || loadingThreads || (composerTarget === "jarvis" ? (!activeRoute || !effectiveRouteAvailable || !contextReady || attachments.busy) : (!relayAgent || !relayAttested || relayWorking || Boolean(relayStatus?.blocked_reason)))} className="jarvis-send" aria-label={composerTarget === "relay" ? "Send to Relay agent" : composerLabel} title={composerTarget === "relay" ? "Send to Relay agent" : runningHere ? "Send when this answer is done" : composerLabel}>{relayWorking ? <span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span> : <ArrowUp size={16} weight="bold" aria-hidden="true" />}</button>}
+        </div>
       </div>
       <div className="jarvis-sidecar__composer-bar">
         <ResponderMenu items={optionItems} disabled={submitting || relayWorking}>{activeResponderName} ▾</ResponderMenu>
@@ -1396,9 +1518,5 @@ export function useJarvisSidecar(
         {sendDisabledReason && !effectiveRouteAvailable && composerTarget === "jarvis" ? <small className="jarvis-sidecar__hint">{roleUnavailableReason ?? sendDisabledReason}</small> : null}
       </div>
     </form>
-
-    {workspaceId && threads.length ? <details className="jarvis-sidecar__history"><summary>Conversations · {threads.length}</summary>
-      <ul>{threads.map((thread) => <li key={thread.id}><button type="button" aria-current={thread.id === selectedThreadId ? "true" : undefined} disabled={submitting} onClick={() => selectThread(thread.id)}><span>{(thread.title || "Untitled conversation").slice(0, 60)}</span><small>{relativeTime(thread.last_activity_at)}</small></button></li>)}</ul>
-    </details> : null}
   </div>;
 }

@@ -59,6 +59,8 @@ from app.modules.runner.routes import router as runner_router
 from app.modules.secrets.routes import router as secrets_router
 from app.modules.studio.routes import router as studio_router
 from app.modules.studio_runtime.routes import router as studio_runtime_router
+from app.modules.voice.routes import router as voice_router
+from app.modules.voice.service import get_dictation_owner
 from app.modules.workspace_actions.routes import router as workspace_actions_router
 from app.modules.workspaces.design_components import router as design_components_router
 from app.modules.workspaces.design_generic_cfd import router as design_generic_cfd_router
@@ -162,6 +164,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await recovery_task
         await lifecycle.shutdown()
         await asyncio.to_thread(get_llama_cpp_runtime_owner().stop)
+        await asyncio.to_thread(get_dictation_owner().stop)
         from app.modules.process_stack import dwsim_pool
 
         await asyncio.to_thread(dwsim_pool.shutdown)
@@ -235,6 +238,7 @@ def create_app() -> FastAPI:
     app.include_router(local_ai_models_router)
     app.include_router(development_router)
     app.include_router(relay_gateway_router)
+    app.include_router(voice_router)
     app.include_router(consult_router)
     app.include_router(economics_router)
     app.include_router(materials_router)

@@ -1,0 +1,49 @@
+import { useRef, type RefObject } from "react";
+import { Microphone, Paperclip, Stop } from "@phosphor-icons/react";
+
+import type { Effort } from "../../api/chatTools";
+import type { DictationState } from "../bubu/useDictation";
+import type { ChatAttachments } from "./chatAttachments";
+
+const EFFORTS: { value: Effort; label: string; hint: string }[] = [
+  { value: "low", label: "Low", hint: "Quick answers" },
+  { value: "medium", label: "Medium", hint: "Thinks longer before answering" },
+  { value: "high", label: "High", hint: "Slowest, for hard problems" }
+];
+const EFFORT_STORAGE_KEY = "jarvisos.jarvis.effort";
+
+export function storedEffort(): Effort | null {
+  try { return EFFORTS.find((item) => item.value === window.localStorage.getItem(EFFORT_STORAGE_KEY))?.value ?? null; } catch { return null; }
+}
+export function storeEffort(effort: Effort): void {
+  try { window.localStorage.setItem(EFFORT_STORAGE_KEY, effort); } catch { /* preference only */ }
+}
+
+/** How hard the model thinks: one glance, one click. */
+export function EffortControl({ value, onChange }: Readonly<{ value: string | null; onChange(effort: Effort): void }>) {
+  const chosen = EFFORTS.findIndex((item) => item.value === value);
+  return <div className="jarvis-effort" role="radiogroup" aria-label="Thinking effort">
+    <span aria-hidden="true">Effort</span>
+    {EFFORTS.map((item, index) => <button key={item.value} type="button" role="radio" aria-checked={index === chosen}
+      className={index <= chosen ? "is-filled" : undefined} aria-label={item.label} title={`${item.label}: ${item.hint}`} onClick={() => onChange(item.value)}><i aria-hidden="true" /></button>)}
+    <span className="jarvis-effort__name">{EFFORTS[chosen]?.label ?? "Auto"}</span>
+  </div>;
+}
+
+export function AttachButton({ attachments, disabled }: Readonly<{ attachments: ChatAttachments; disabled: boolean }>) {
+  const input = useRef<HTMLInputElement | null>(null);
+  return <>
+    <button type="button" className="jarvis-tool-button" disabled={disabled} aria-label="Attach images or files" title="Attach images, PDF, Word, Excel or text files (you can also paste or drop them here)" onClick={() => input.current?.click()}><Paperclip size={17} aria-hidden="true" /></button>
+    <input ref={input} type="file" multiple hidden onChange={(event) => { attachments.add(event.target.files ?? []); event.target.value = ""; }} />
+  </>;
+}
+
+export function DictateButton({ dictation, disabled }: Readonly<{ dictation: DictationState & { toggle(): void }; disabled: boolean }>) {
+  const label = !dictation.supported ? "Dictation is not available" : dictation.listening ? "Stop and write what I said" : "Dictate (on this computer)";
+  return <button type="button" className={`jarvis-tool-button${dictation.listening ? " is-recording" : ""}`} aria-pressed={dictation.listening}
+    disabled={disabled || !dictation.supported || dictation.writing} aria-label={label} title={label} onClick={dictation.toggle}><Microphone size={17} weight={dictation.listening ? "fill" : "regular"} aria-hidden="true" /></button>;
+}
+
+export function StopButton({ onStop, buttonRef }: Readonly<{ onStop(): void; buttonRef?: RefObject<HTMLButtonElement> }>) {
+  return <button ref={buttonRef} type="button" className="jarvis-send jarvis-send--stop" aria-label="Stop this answer" title="Stop this answer" onClick={onStop}><Stop size={14} weight="fill" aria-hidden="true" /></button>;
+}

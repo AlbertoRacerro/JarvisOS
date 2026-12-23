@@ -3,6 +3,7 @@ import type { NumberProvenance } from "./generated/numberProvenance";
 export type { NumberProvenance, NumberProvenanceEntry } from "./generated/numberProvenance";
 import type { KnowledgeContextPreview } from "./knowledgeActions";
 import type { ActionOutcome, SurfaceRef } from "./workspaceActions";
+import type { ActiveModel, Effort, TurnUsage } from "./chatTools";
 
 export type HermesRoleOption = {
   role_id: string;
@@ -118,6 +119,7 @@ export type ThreadInteraction = {
   latency_ms?: number | null;
   completed_at?: string | null;
   elapsed_ms?: number | null;
+  turn_usage?: TurnUsage | null;
   activity?: string | null;
   turn_plan?: TurnPlan | null;
   live_steps?: LiveStep[];
@@ -241,7 +243,7 @@ export async function listThreads(workspaceId: string): Promise<ThreadSummary[]>
   return result.threads;
 }
 
-export function getConversationOptions(): Promise<{routes: ConversationRoute[]; availability: "configured" | "unavailable"; roles?: HermesRoleOption[]}> {
+export function getConversationOptions(): Promise<{routes: ConversationRoute[]; availability: "configured" | "unavailable"; roles?: HermesRoleOption[]; active_model?: ActiveModel | null}> {
   return requestJson("/ai/threads/conversation-options");
 }
 
@@ -288,6 +290,8 @@ export async function submitThreadInteraction(
     knowledgeContext?: KnowledgeContextPreview | null;
     surfaceContext?: SurfaceRef;
     ui_context?: ThreadUiContext; images?: string[];
+    files?: { name: string; text: string }[];
+    effort?: Effort | null;
   }
 ): Promise<ThreadInteraction> {
   const result = await requestJson<{ interaction: ThreadInteraction }>(
@@ -303,6 +307,8 @@ export async function submitThreadInteraction(
         ...(options?.surfaceContext ? { surface_context: options.surfaceContext } : {}),
         ...(options?.ui_context ? { ui_context: options.ui_context } : {}),
         ...(options?.images?.length ? { images: options.images } : {}),
+        ...(options?.files?.length ? { files: options.files } : {}),
+        ...(options?.effort ? { effort: options.effort } : {}),
         ...(options?.knowledgeContext ? {
           jarvis_context: {
             workspace_id: options.knowledgeContext.workspace_id,

@@ -1,126 +1,95 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export type DictationState = { supported: boolean; listening: boolean; interim: string; error: string | null };
+import { getVoiceStatus, prepareVoice, transcribeVoice } from "../../api/chatTools";
+import { dictationErrorText, recordingLabel } from "./dictationText";
 
-export type DictationResult = { readonly isFinal: boolean; readonly [index: number]: { readonly transcript: string } };
+export type DictationState = { supported: boolean; listening: boolean; writing: boolean; interim: string; error: string | null };
 
-type RecognitionErrorEvent = { error: string };
-type RecognitionEvent = { resultIndex: number; results: ArrayLike<DictationResult> };
-interface RecognitionLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((event: RecognitionEvent) => void) | null;
-  onerror: ((event: RecognitionErrorEvent) => void) | null;
-  onend: (() => void) | null;
-  start(): void;
-  stop(): void;
-  abort(): void;
-}
-type RecognitionCtor = new () => RecognitionLike;
+const MAX_SECONDS = 600;
 
-export function dictationErrorText(code: string): string {
-  switch (code) {
-    case "not-allowed":
-    case "service-not-allowed":
-      return "Microphone blocked";
-    case "no-speech":
-      return "No speech heard";
-    case "audio-capture":
-      return "No microphone";
-    case "network":
-      return "Dictation needs a connection";
-    default:
-      return "Dictation stopped";
-  }
-}
+type Recording = { recorder: MediaRecorder | null; stream: MediaStream | null; discard: boolean };
 
-// Finals from fromIndex on are the new text to hand over; interim is the still-changing tail.
-export function mergeResults(results: ArrayLike<DictationResult>, fromIndex = 0): { final: string; interim: string } {
-  const finals: string[] = [];
-  const interims: string[] = [];
-  for (let i = 0; i < results.length; i++) {
-    const result = results[i];
-    const text = (result[0]?.transcript ?? "").trim();
-    if (!text) continue;
-    if (!result.isFinal) interims.push(text);
-    else if (i >= fromIndex) finals.push(text);
-  }
-  return { final: finals.join(" "), interim: interims.join(" ") };
-}
-
-function recognitionCtor(): RecognitionCtor | null {
-  if (typeof window === "undefined") return null;
-  const w = window as unknown as { SpeechRecognition?: RecognitionCtor; webkitSpeechRecognition?: RecognitionCtor };
-  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
-}
-
-export function useDictation(options: { lang?: string; onFinal(text: string): void }): DictationState & { start(): void; stop(): void; toggle(): void } {
-  const { lang } = options;
+/** Speech to text on this computer: record, stop, and the text arrives. The audio never leaves the machine. */
+export function useDictation(options: { onFinal(text: string): void }): DictationState & { start(): void; stop(): void; toggle(): void } {
   const onFinalRef = useRef(options.onFinal);
   onFinalRef.current = options.onFinal;
-  const recognitionRef = useRef<RecognitionLike | null>(null);
-  const [listening, setListening] = useState(false);
-  const [interim, setInterim] = useState("");
+  const recording = useRef<Recording | null>(null);
+  const mounted = useRef(true);
+  const [available, setAvailable] = useState(false);
+  const [seconds, setSeconds] = useState<number | null>(null);
+  const [writing, setWriting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const supported = recognitionCtor() !== null;
+  const listening = seconds !== null;
 
-  const start = useCallback(() => {
-    const Ctor = recognitionCtor();
-    if (!Ctor || recognitionRef.current) return;
-    const recognition = new Ctor();
-    recognition.lang = lang || navigator.language;
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.onresult = (event) => {
-      const merged = mergeResults(event.results, event.resultIndex);
-      if (merged.final) onFinalRef.current(merged.final);
-      if (recognitionRef.current === recognition) setInterim(merged.interim);
-    };
-    recognition.onerror = (event) => {
-      if (recognitionRef.current !== recognition) return;
-      recognitionRef.current = null;
-      setListening(false);
-      setInterim("");
-      setError(dictationErrorText(event.error));
-    };
-    recognition.onend = () => {
-      if (recognitionRef.current !== recognition) return;
-      recognitionRef.current = null;
-      setListening(false);
-      setInterim("");
-    };
-    recognitionRef.current = recognition;
-    try {
-      recognition.start();
-      setListening(true);
-      setInterim("");
-      setError(null);
-    } catch {
-      recognitionRef.current = null;
-      setError(dictationErrorText(""));
+  useEffect(() => {
+    mounted.current = true;
+    if (typeof navigator !== "undefined" && navigator.mediaDevices && typeof MediaRecorder !== "undefined") {
+      void getVoiceStatus().then((status) => { if (mounted.current) setAvailable(status.state !== "unavailable"); }).catch(() => {});
     }
-  }, [lang]);
+    return () => {
+      mounted.current = false;
+      const active = recording.current;
+      recording.current = null;
+      if (!active) return;
+      active.discard = true;
+      if (active.recorder?.state === "recording") active.recorder.stop();
+      active.stream?.getTracks().forEach((track) => track.stop());
+    };
+  }, []);
 
   const stop = useCallback(() => {
-    const recognition = recognitionRef.current;
-    if (!recognition) return;
-    recognitionRef.current = null;
-    setListening(false);
-    setInterim("");
-    recognition.stop();
+    const active = recording.current;
+    if (!active) return;
+    recording.current = null;
+    setSeconds(null);
+    if (active.recorder?.state === "recording") active.recorder.stop();
+    else active.discard = true; // stopped before the microphone was granted
   }, []);
 
-  const toggle = useCallback(() => {
-    if (recognitionRef.current) stop();
-    else start();
-  }, [start, stop]);
-
-  useEffect(() => () => {
-    const recognition = recognitionRef.current;
-    recognitionRef.current = null;
-    recognition?.abort();
+  const start = useCallback(() => {
+    if (recording.current) return;
+    const active: Recording = { recorder: null, stream: null, discard: false };
+    recording.current = active;
+    setError(null);
+    setSeconds(0);
+    void prepareVoice().catch(() => {}); // the speech model loads while the user speaks
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).then((stream) => {
+      const release = () => stream.getTracks().forEach((track) => track.stop());
+      if (active.discard || !mounted.current) { release(); return; }
+      const recorder = new MediaRecorder(stream);
+      const chunks: Blob[] = [];
+      active.stream = stream;
+      active.recorder = recorder;
+      recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+      recorder.onstop = () => {
+        release();
+        if (active.discard || !mounted.current) return;
+        setWriting(true);
+        transcribeVoice(new Blob(chunks, { type: recorder.mimeType }))
+          .then(({ text }) => { if (!mounted.current) return; if (text.trim()) onFinalRef.current(text.trim()); else setError(dictationErrorText("empty")); })
+          .catch((caught: unknown) => { if (mounted.current) setError(caught instanceof Error ? caught.message : dictationErrorText("")); })
+          .finally(() => { if (mounted.current) setWriting(false); });
+      };
+      recorder.start();
+    }).catch((caught: unknown) => {
+      if (recording.current === active) recording.current = null;
+      if (!mounted.current) return;
+      setSeconds(null);
+      setError(dictationErrorText((caught as { name?: string } | null)?.name ?? ""));
+    });
   }, []);
 
-  return { supported, listening, interim, error, start, stop, toggle };
+  useEffect(() => {
+    if (!listening) return;
+    const began = Date.now();
+    const timer = window.setInterval(() => {
+      const elapsed = Math.floor((Date.now() - began) / 1000);
+      if (elapsed >= MAX_SECONDS) stop(); else setSeconds(elapsed);
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [listening, stop]);
+
+  const toggle = useCallback(() => { if (recording.current) stop(); else start(); }, [start, stop]);
+  const interim = listening ? recordingLabel(seconds) : writing ? "Writing what you said…" : "";
+  return { supported: available, listening, writing, interim, error, start, stop, toggle };
 }
