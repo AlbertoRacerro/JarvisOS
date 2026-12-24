@@ -314,8 +314,9 @@ async function meshRequest<T>(path: string, method = "GET", body?: unknown): Pro
 }
 /** A stored CFD or mesh setup: a save can finish after its panel is gone, so the page listens here (spec 505). */
 export const DESIGN_CFD_CHANGED_EVENT = "jarvis:design-cfd-changed";
+export const announceDesignCfdChanged = () => window.dispatchEvent(new Event(DESIGN_CFD_CHANGED_EVENT));
 const announced = <T>(write: Promise<T>): Promise<T> => write.then((result) => {
-  window.dispatchEvent(new Event(DESIGN_CFD_CHANGED_EVENT));
+  announceDesignCfdChanged();
   return result;
 });
 export const getComponentMeshFaces = (projectId: string, versionId: string, componentId: string) =>

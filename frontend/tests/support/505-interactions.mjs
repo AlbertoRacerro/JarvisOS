@@ -19,6 +19,7 @@ export async function run({ binding, stored, run: eligible }) {
   await linkedVersion({ load });
   await processEditor({ binding, stored, eligible });
   await designPage({ binding, stored });
+  await chatTurn();
 }
 
 async function panelControls({ load, panel, binding, stored, eligible }) {
@@ -570,4 +571,34 @@ async function designPage({ binding, stored }) {
   assert.match(last.container.textContent, /La versione di Design indicata dal collegamento non esiste più/);
   assert.equal(window.location.search, "?stage=cfd");
   await last.unmount();
+}
+
+// The assistant's tools act inside a turn and leave no action record: the end of the turn is what the page hears.
+async function chatTurn() {
+  const { tick } = installDom();
+  const load = loader();
+  const { useJarvisSidecar } = load("components/ai/useJarvisSidecar");
+  const { DESIGN_CFD_CHANGED_EVENT } = load("api/designProject");
+  const ui = mount(load);
+  let flow = "running";
+  fakeFetch((method, path) => {
+    if (path.startsWith("/ai/threads?")) return { threads: [{ id: "t", workspace_id: "w", title: "T" }] };
+    if (/^\/ai\/threads\/t(\?|$)/.test(path)) return { id: "t", workspace_id: "w", interactions: [{
+      id: "i", request_id: "r", interaction_index: 0, user_text: "set nu", assistant_text: null, flow_state: flow,
+      route_class: "hermes:agent", proposal_ids: [], proposal_count: 0,
+    }] };
+    return [404, {}];
+  });
+  let announced = 0;
+  window.addEventListener(DESIGN_CFD_CHANGED_EVENT, () => { announced += 1; });
+  const Probe = () => { useJarvisSidecar("w", "design-project", null); return null; };
+  await ui.render(ui.React.createElement(Probe));
+  await ui.act(tick);
+  assert.equal(announced, 0, "nothing to say while the turn runs");
+  flow = "complete";
+  await ui.act(tick);
+  assert.equal(announced, 1);
+  await ui.act(tick);
+  assert.equal(announced, 1, "once per turn");
+  await ui.unmount();
 }

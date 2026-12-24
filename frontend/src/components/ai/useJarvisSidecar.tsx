@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type For
 import { ArrowsInLineHorizontal, ArrowsOutLineHorizontal, ArrowUp, ChatCircleDots, Copy, Info, PencilSimple, X } from "@phosphor-icons/react";
 
 import type { KnowledgeContextPreview } from "../../api/knowledgeActions";
+import { announceDesignCfdChanged } from "../../api/designProject";
 import { applyWorkspaceAction, dismissWorkspaceAction, getSurfaceBrief, getWorkspaceAction, undoWorkspaceAction, WorkspaceActionRequestError, type ActionOutcome, type SurfaceRef } from "../../api/workspaceActions";
 import { currentProcessSurface, listenForProcessSurface, publishWorkspaceAction } from "../../app/workspaceActionSurface";
 import { pushHistoryEntry } from "../../app/navHistory";
@@ -742,6 +743,13 @@ export function useJarvisSidecar(
   // conversations; poll the selected conversation until it settles.
   const detailRunning = Boolean(detail?.interactions.some((interaction) => !TERMINAL_FLOW_STATES.has(interaction.flow_state)));
   const inFlightHere = Boolean(inFlight && inFlight.threadId === selectedThreadId);
+  // An assistant tool can store a CFD setup without an action record: pages read again when a turn ends (spec 505).
+  const turnRunning = submitting || detailRunning;
+  const turnWasRunning = useRef(false);
+  useEffect(() => {
+    if (turnWasRunning.current && !turnRunning) announceDesignCfdChanged();
+    turnWasRunning.current = turnRunning;
+  }, [turnRunning]);
   useEffect(() => {
     if (!selectedThreadId || !(detailRunning || inFlightHere)) return;
     const timer = window.setInterval(() => loadDetail(selectedThreadId, true), 2500);

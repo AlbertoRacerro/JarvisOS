@@ -96,6 +96,9 @@ export function installDom() {
   return { window, document, tick };
 }
 
+// The icon package's CommonJS build does not load under Node; an icon draws nothing here.
+const noIcons = new Proxy({}, { get: (_target, name) => (name === "__esModule" ? true : () => null) });
+
 /** Loads a module of `src` with its real imports. `stubs` replace a module, keyed by its path under `src`. */
 export function loader(stubs = {}) {
   const cache = new Map();
@@ -114,6 +117,7 @@ export function loader(stubs = {}) {
     }).outputText;
     new Function("require", "module", "exports", code)((name) => {
       if (name.endsWith(".css")) return {};
+      if (name === "@phosphor-icons/react") return noIcons;
       if (!name.startsWith(".")) return require(name);
       return load(resolve(dirname(file), name).slice(src.length + 1));
     }, mod, mod.exports);
