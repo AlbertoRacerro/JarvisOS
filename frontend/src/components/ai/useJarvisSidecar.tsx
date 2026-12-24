@@ -1485,7 +1485,7 @@ export function useJarvisSidecar(
     ...attachments.items.filter((item) => item.state === "ready").map((item) => ({ id: item.id, label: item.name, tokens: item.text ? estimateTokens(item.text) : null, onRemove: () => attachments.remove(item.id) })),
     ...(activeKnowledge ? [{ id: "knowledge", label: `${activeKnowledge.included_count} selected record${activeKnowledge.included_count === 1 ? "" : "s"}` }] : []),
     ...(contextEnabled ? [{ id: "records", label: "Project records", tokens: preview?.estimated_token_count, onRemove: () => setContextEnabled(false) }] : []),
-    ...(localResponder ? kept.items.map((item) => ({ id: item.id, label: item.title, text: item.text, detail: `Kept · ${item.source}`, off: !sentKeptIds.has(item.id), onRemove: () => kept.choose(item.id, false), onAdd: sentKeptIds.size < MAX_KEPT_SENT ? () => kept.choose(item.id, true) : undefined })) : [])
+    ...(localResponder ? kept.items.map((item) => ({ id: item.id, label: item.title, text: item.text, detail: `Kept · ${item.source.split(" Question: ")[0]}`, off: !sentKeptIds.has(item.id), onRemove: () => kept.choose(item.id, false), onAdd: sentKeptIds.size < MAX_KEPT_SENT ? () => kept.choose(item.id, true) : undefined })) : [])
   ];
 
   return <div className={`jarvis-sidecar${wide ? " jarvis-sidecar--wide" : ""}${dropping ? " is-dropping" : ""}`} data-testid="jarvis-sidecar"

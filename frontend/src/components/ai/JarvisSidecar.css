@@ -954,13 +954,14 @@
 /* The shell gives every button a pill; the chat's small controls stay plain. */
 .application-shell .jarvis-sidecar .jarvis-sidecar__tools button.jarvis-tool-button,
 .application-shell .jarvis-sidecar .jarvis-bubble__actions button.jarvis-icon-button,
+.application-shell .jarvis-sidecar .jarvis-sees button.jarvis-icon-button,
 .application-shell .jarvis-sidecar .jarvis-sidecar__header button.jarvis-icon-button,
 .application-shell .jarvis-sidecar .jarvis-attachment button,
 .application-shell .jarvis-sidecar .jarvis-effort button {
   min-width: 0; min-height: 0; padding: 0; border: 1px solid transparent; border-radius: 7px; background: transparent; box-shadow: none; color: var(--color-text-secondary);
 }
 .application-shell .jarvis-sidecar .jarvis-sidecar__tools button.jarvis-tool-button { width: 32px; height: 32px; }
-.application-shell .jarvis-sidecar .jarvis-bubble__actions button.jarvis-icon-button { height: 24px; padding: 0 5px; }
+.application-shell .jarvis-sidecar :is(.jarvis-bubble__actions, .jarvis-sees) button.jarvis-icon-button { height: 24px; padding: 0 5px; }
 .application-shell .jarvis-sidecar .jarvis-sidecar__header button.jarvis-icon-button { height: 28px; padding: 0 6px; }
 .application-shell .jarvis-sidecar .jarvis-attachment button { width: 20px; height: 20px; }
 .application-shell .jarvis-sidecar .jarvis-effort button { width: 18px; height: 26px; }

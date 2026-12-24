@@ -34,6 +34,8 @@ export function useKeptAnswers(workspaceId: string | null) {
   };
 }
 
+const showInFull = (form: HTMLFormElement | null) => form?.scrollIntoView({ block: "nearest" });
+
 /** Keep an answer as a decision of the project: shorten it, then it goes with the next questions. */
 export function KeepAnswer({ kept, threadId, interactionId, question, answer }: Readonly<{ kept: KeptAnswers; threadId: string; interactionId: string; question: string; answer: string }>) {
   const existing = kept.items.find((item) => item.interaction_id === interactionId);
@@ -46,7 +48,7 @@ export function KeepAnswer({ kept, threadId, interactionId, question, answer }: 
   };
   if (existing) return <button type="button" className="jarvis-link-button jarvis-keep is-kept" disabled={busy} title={`Kept as “${existing.title}”. Click to stop keeping it.`} onClick={() => run(() => kept.drop(existing.id))}><BookmarkSimple size={13} weight="fill" aria-hidden="true" />{failure ?? "Kept"}</button>;
   if (!draft) return <button type="button" className="jarvis-link-button jarvis-keep" title="Keep this as a decision of the project: Jarvis will know it in the next conversations" onClick={() => setDraft({ title: firstWords(question, 80), text: firstWords(splitAnswer(answer).lead, MAX_KEPT_CHARS) })}><BookmarkSimple size={13} aria-hidden="true" />Keep</button>;
-  return <form className="jarvis-keep-form" aria-label="Keep this answer" onSubmit={(event) => { event.preventDefault(); run(() => kept.keep(threadId, interactionId, draft.title.trim(), draft.text.trim())); }}>
+  return <form ref={showInFull} className="jarvis-keep-form" aria-label="Keep this answer" onSubmit={(event) => { event.preventDefault(); run(() => kept.keep(threadId, interactionId, draft.title.trim(), draft.text.trim())); }}>
     <label className="jarvis-sidecar__field"><span>Title</span><input value={draft.title} maxLength={120} autoFocus onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></label>
     <label className="jarvis-sidecar__field"><span>What to keep <small>{MAX_KEPT_CHARS - draft.text.length} left</small></span><textarea value={draft.text} rows={5} maxLength={MAX_KEPT_CHARS} onChange={(event) => setDraft({ ...draft, text: event.target.value })} /></label>
     {failure ? <p className="jarvis-bubble__notice" role="alert">{failure}</p> : null}
