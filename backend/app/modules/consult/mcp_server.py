@@ -21,6 +21,8 @@ from typing import Any
 
 from app.modules.agents.hermes.browser_page_tool import execute_browser_page_read
 from app.modules.agents.hermes.paper_search_tool import execute_paper_search
+from app.modules.consult.managed_search import managed_search
+from app.modules.consult.outgoing_query import NOT_CHECKED, prepare_outgoing_query
 
 DEFAULT_SEARCH_GUARD_URL = "http://127.0.0.1:8889/search"
 
@@ -68,8 +70,14 @@ def execute_web_search(
     count: int = 5,
     opener: Any = None,
     search_guard_url: str = DEFAULT_SEARCH_GUARD_URL,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
-    """Execute guarded web search calling the local search guard proxy."""
+    """Make the query generic, check it, then search: Hermes' engine first, the local metasearch engine otherwise."""
+    outgoing = prepare_outgoing_query(query, workspace_id)
+    if outgoing.text is None:
+        return {"error": f"search_guard_blocked:{NOT_CHECKED}", "results": [], "count": 0}
+    changed = {"searched_as": outgoing.text, "removed": outgoing.removed} if outgoing.removed else {}
+    query = outgoing.text
     allowed, reason = evaluate_search_guard(query)
     if not allowed:
         return {"error": f"search_guard_blocked:{reason}", "results": [], "count": 0}
@@ -77,6 +85,8 @@ def execute_web_search(
         return {"error": "search_proxy_invalid_url", "results": [], "count": 0}
 
     count = max(1, min(int(count), 50))
+    if opener is None and (found := managed_search(query, count)):
+        return {"query": query, "results": found[:count], "count": len(found[:count]), "unresponsive_engines": [], **changed}
     params = urllib.parse.urlencode({"q": query, "format": "json"})
     url = f"{search_guard_url}?{params}"
     req = urllib.request.Request(url, headers={"User-Agent": "Jarvis-Consult-MCP/1.0"})
@@ -93,7 +103,7 @@ def execute_web_search(
         results = data["results"][:count]
         return {
             "query": query, "results": results, "count": len(results),
-            "unresponsive_engines": _engine_names(data.get("unresponsive_engines")),
+            "unresponsive_engines": _engine_names(data.get("unresponsive_engines")), **changed,
         }
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
         return {"error": f"search_proxy_error:{type(exc).__name__}", "results": [], "count": 0}

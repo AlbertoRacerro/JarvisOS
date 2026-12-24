@@ -722,6 +722,7 @@ def execute_browser_page_read(
     dns_resolver: Callable[[str], list[str]] | None = None,
     blocked_tokens: Iterable[str] | None = None,
     upstream_connector: Callable[[str, int], socket.socket] | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Perform pre-flight safety checks and execute headless Chromium page read."""
     now_iso = datetime.now(UTC).isoformat()
@@ -794,6 +795,17 @@ def execute_browser_page_read(
         clean_search_term = search_term.strip()
         if len(clean_search_term) > MAX_SEARCH_TERM_LENGTH:
             return {"error": "invalid_arguments", "status": "error"}
+
+    from app.modules.consult.outgoing_query import prepare_outgoing_query, search_words_in
+
+    asked = search_words_in(url)  # the search box of a site, reached through its address
+    if asked and prepare_outgoing_query(asked, workspace_id).text != " ".join(asked.split()):
+        return {
+            "error": "egress_blocked_private_content",
+            "status": "error",
+            "reason_code": "address_searches_too_much",
+            "message": "This address searches for something too close to the project. Use jarvis_web_search, or general words.",
+        }
 
     # Zone-C unified egress guard (spec 382)
     from app.modules.consult.zone_c_guard import evaluate_zone_c_request
@@ -1044,6 +1056,7 @@ def dispatch_browser_page_tool(
         dns_resolver=dns_resolver,
         blocked_tokens=blocked_tokens,
         upstream_connector=upstream_connector,
+        workspace_id=workspace_id,
     )
 
     if result.get("error"):

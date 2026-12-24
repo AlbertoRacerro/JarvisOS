@@ -36,6 +36,7 @@ from app.modules.ai.contracts import AIRequest, AIResponse, AIUsage
 from app.modules.ai.execution import AiTaskOutcome, run_ai_task
 from app.modules.ai.execution_types import ProviderBinding
 from app.modules.consult.config import load_consult_config, read_consult_config
+from app.modules.consult.outgoing_query import NOT_CHECKED, NOT_CHECKED_MESSAGE
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,7 @@ REFUSAL_MESSAGES: dict[str, str] = {
     "invalid_query": "Request blocked: invalid query format.",
     "pack_load_error": "Request blocked: pack configuration error.",
     "vault_load_error": "Request blocked: private vault configuration error.",
+    NOT_CHECKED: NOT_CHECKED_MESSAGE,
     "guard_error": "Request blocked: internal guard error.",
     "zone_c_inference_judge": "Request blocked: local inference judge detected risk of leaking protected project knowledge or local-only items. Rephrase generically without implying proprietary design details.",
     "mosaic_group_threshold": "Request blocked: 30-day concept group threshold reached. Queries over time touch too many protected concept groups. Wait for the rolling window to clear or broaden your search.",
