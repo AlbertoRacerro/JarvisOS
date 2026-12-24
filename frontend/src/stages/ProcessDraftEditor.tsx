@@ -18,7 +18,7 @@ import ReactorKinetics from "../components/process/ReactorKinetics";
 import ReactorResults from "../components/process/ReactorResults";
 import QuantityInput from "../components/process/QuantityInput";
 import { CfdBoundValue, CfdLinkPicker } from "../components/process/CfdBindingPanel";
-import { cfdBindableMode } from "../components/process/cfdBindingLogic";
+import { cfdBindableMode, cfdRebindBlock, keepObjectsOnSameRevision } from "../components/process/cfdBindingLogic";
 import { ownerLabel, ownerShort } from "../components/process/processOwners";
 import { failureTouchesUnit } from "../components/process/pbrLogic";
 import ResultProperties from "../components/process/ResultProperties";
@@ -313,7 +313,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
 
   const accept = useCallback((next: DraftProjection) => {
     revisionRef.current = next.revision;
-    setDraft(next);
+    setDraft((current) => keepObjectsOnSameRevision(current, next));
   }, []);
 
   const loadDraft = useCallback(
@@ -376,7 +376,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             )
               return current;
             revisionRef.current = next.revision;
-            return next;
+            return keepObjectsOnSameRevision(current, next);
           });
         })
         .catch(() => undefined);
@@ -470,6 +470,17 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     },
     [accept, draft, loadDraft, workspaceId],
   );
+  // Linking and unlinking swap the control that had focus for another one; that one takes it (spec 505).
+  const cfdFocus = useRef<string | null>(null);
+  const cfdFocusRef = (key: string) => (node: HTMLElement | null) => {
+    if (!node || cfdFocus.current !== key) return;
+    cfdFocus.current = null;
+    if (!document.activeElement || document.activeElement === document.body) node.focus();
+  };
+  const writeCfd = (focus: string, send: (draftId: string, revision: string) => Promise<DraftProjection>) => {
+    cfdFocus.current = focus;
+    void write(send).then((ok) => { if (!ok && cfdFocus.current === focus) cfdFocus.current = null; });
+  };
   const apply = useCallback(
     (ops: DraftOp[], options?: { rethrow?: boolean }) =>
       write((draftId) => patchDraft(workspaceId, draftId, revisionRef.current, ops), options),
@@ -1333,8 +1344,11 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     // A linked value stays visible in every mode: in another mode it shows as inactive (spec 505).
     const links = (draft.cfd_bindings ?? []).filter((item) => item.unit_id === unit.id);
     const quantities = params.filter((param) => !isOptionParam(param) && !links.some((item) => item.param_key === param.key));
-    const bindCfd = (paramKey: string) => (componentId: string, runId: string) => void write((draftId, revision) =>
+    const bindCfd = (paramKey: string) => (componentId: string, runId: string) => writeCfd(`bound:${unit.id}:${paramKey}`, (draftId, revision) =>
       bindCfdResult(workspaceId, draftId, revision, { unit_id: unit.id, param_key: paramKey, component_id: componentId, run_id: runId }));
+    // After unlinking, the next control is the link button or, in a mode that hides it, the mode selector.
+    const modeFocus = cfdFocus.current?.startsWith(`picker:${unit.id}:`)
+      && cfdBindableMode(unit.type, cfdFocus.current.split(":").pop()!) !== activeMode ? cfdFocus.current : null;
     const options = params.filter(isOptionParam);
     const connected = (end: "source" | "target", port: number, energy: boolean) =>
       objects.find((item) => item.kind === "stream" && isEnergy(item) === energy && item[end]?.unit === unit.id && item[end]?.port === port)?.tag ?? "—";
@@ -1368,7 +1382,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             {modes.length > 0 && (
               <label className="draft-field">
                 <span>Mode</span>
-                <select aria-label="Unit mode" value={activeMode} onChange={(event) => { setMode(event.target.value); setForm({}); setOptionForm({}); }}>
+                <select aria-label="Unit mode" ref={modeFocus ? cfdFocusRef(modeFocus) : undefined} value={activeMode} onChange={(event) => { setMode(event.target.value); setForm({}); setOptionForm({}); }}>
                   {spec.modes.map((item) => (<option key={modeKey(item)} value={modeKey(item)}>{modeLabel(item)}</option>))}
                 </select>
               </label>
@@ -1382,8 +1396,11 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
                 stored={unit.params?.[binding.param_key]}
                 binding={binding}
                 navigate={navigate}
+                rebindBlock={cfdRebindBlock(unit.type, binding.param_key, unit.mode)}
+                focusRef={cfdFocusRef(`bound:${unit.id}:${binding.param_key}`)}
                 onBind={bindCfd(binding.param_key)}
-                onUnbind={() => void write((draftId, revision) => unbindCfdResult(workspaceId, draftId, revision, unit.id, binding.param_key))}
+                onUnbind={() => writeCfd(`picker:${unit.id}:${binding.param_key}`, (draftId, revision) =>
+                  unbindCfdResult(workspaceId, draftId, revision, unit.id, binding.param_key))}
               />
             ))}
             {quantities.map((param) => (
@@ -1403,6 +1420,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
                     draftId={draft.draft_id}
                     buttonText="Collega a risultato CFD"
                     disabledReason={unit.mode === activeMode ? undefined : "Applica prima la nuova modalità con Apply inputs."}
+                    buttonRef={cfdFocusRef(`picker:${unit.id}:${param.key}`)}
                     onBind={bindCfd(param.key)}
                   />
                 )}

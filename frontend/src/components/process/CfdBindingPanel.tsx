@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-import { getComponentGenericCfdRunEvents, getComponentGenericCfdSchema, type GenericCfdSchema } from "../../api/designProject";
+import { useEffect, useRef, useState } from "react";
+import {
+  getComponentGenericCfdRunEvents, getComponentGenericCfdSchema, listDesignComponents, listDesignVersions, type GenericCfdSchema,
+} from "../../api/designProject";
 import { listCfdEligibleRuns, type CfdBinding, type CfdEligibleRun, type StoredQuantity } from "../../api/processDraft";
 import AppLink, { type Navigate } from "../../app/AppLink";
 import { formatStaleReasons } from "../../pages/cfdGenericFlowSetup";
@@ -7,10 +9,11 @@ import { applyEvents, emptyConsole, type ConsoleState } from "../../pages/cfdRun
 import { designViewHref } from "../../pages/designView";
 import SourceChip from "./SourceChip";
 import {
-  CFD_STATUS_TEXT, cfdRecordRows, cfdSettingRows, gateLabel, gateValueText, operatingPointText,
+  CFD_STATUS_TEXT, cfdRecordRows, cfdRunErrorsText, cfdSettingRows, gateLabel, gateValueText, operatingPointText,
 } from "./cfdBindingLogic";
 
 type Bind = (componentId: string, runId: string) => void;
+type FocusRef = (node: HTMLElement | null) => void;
 const errorText = (cause: unknown) => (cause instanceof Error ? cause.message : "Lettura non riuscita.");
 
 export function CfdRunList({ runs, onBind }: Readonly<{ runs: CfdEligibleRun[]; onBind: Bind }>) {
@@ -51,12 +54,13 @@ export function CfdRunList({ runs, onBind }: Readonly<{ runs: CfdEligibleRun[]; 
   );
 }
 
-export function CfdLinkPicker({ workspaceId, draftId, buttonText, disabledReason, onBind }: Readonly<{
-  workspaceId: string; draftId: string; buttonText: string; disabledReason?: string; onBind: Bind;
+export function CfdLinkPicker({ workspaceId, draftId, buttonText, disabledReason, buttonRef, onBind }: Readonly<{
+  workspaceId: string; draftId: string; buttonText: string; disabledReason?: string; buttonRef?: FocusRef; onBind: Bind;
 }>) {
   const [open, setOpen] = useState(false);
   const [runs, setRuns] = useState<CfdEligibleRun[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const toggle = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (!open) return;
     let live = true;
@@ -69,33 +73,38 @@ export function CfdLinkPicker({ workspaceId, draftId, buttonText, disabledReason
   }, [open, workspaceId, draftId]);
   return (
     <div className="draft-cfd-link__picker">
-      <button type="button" aria-expanded={open} disabled={Boolean(disabledReason)} onClick={() => setOpen((value) => !value)}>{buttonText}</button>
+      <button type="button" ref={(node) => { toggle.current = node; buttonRef?.(node); }} aria-expanded={open}
+        disabled={Boolean(disabledReason)} onClick={() => setOpen((value) => !value)}>{buttonText}</button>
       {disabledReason ? <p className="draft-hint">{disabledReason}</p> : null}
       {open && !disabledReason ? (
         error ? <p role="alert">{error}</p>
-          : runs ? <CfdRunList runs={runs} onBind={(componentId, runId) => { setOpen(false); onBind(componentId, runId); }} />
+          // The list closes on a choice: focus goes to the button that stays, not to the page.
+          : runs ? <CfdRunList runs={runs} onBind={(componentId, runId) => { toggle.current?.focus(); setOpen(false); onBind(componentId, runId); }} />
             : <p role="status">Lettura delle simulazioni…</p>
       ) : null}
     </div>
   );
 }
 
-function RunSettings({ binding }: Readonly<{ binding: CfdBinding }>) {
+function RunSettings({ binding, summaryRef }: Readonly<{ binding: CfdBinding; summaryRef?: FocusRef }>) {
   const [open, setOpen] = useState(false);
   const [schema, setSchema] = useState<GenericCfdSchema | null>(null);
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
     let live = true;
+    setError(null);
     getComponentGenericCfdSchema(binding.project_id, binding.version_id, binding.component_id)
       .then((next) => { if (live) setSchema(next); })
-      .catch(() => { if (live) setSchema(null); });
+      .catch((cause: unknown) => { if (live) setError(errorText(cause)); });
     return () => { live = false; };
   }, [open, binding.project_id, binding.version_id, binding.component_id]);
   return (
     <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>Impostazioni del run e loro fonte</summary>
+      <summary ref={summaryRef}>Impostazioni del run e loro fonte</summary>
+      {error ? <p role="alert">Unità non lette: {error} Chiudi e riapri per riprovare.</p> : null}
       <ul aria-label="Impostazioni del run collegato">
-        {cfdSettingRows(binding.settings, schema?.settings ?? null).map((row) => (
+        {cfdSettingRows(binding.settings, schema?.settings ?? null, error ? "non disponibile" : "in lettura").map((row) => (
           <li key={row.name}>{row.name}: <strong>{row.value} {row.unit}</strong> · fonte {row.source}</li>
         ))}
       </ul>
@@ -132,21 +141,56 @@ function RunLog({ binding }: Readonly<{ binding: CfdBinding }>) {
       {error ? <p role="alert">{error}</p> : null}
       {log?.droppedLines ? <p className="draft-hint">Mostrate solo le ultime {log.lines.length} righe di log.</p> : null}
       <pre aria-label="Log della simulazione collegata">
-        {log ? log.lines.map((entry) => `${entry.stream}: ${entry.line.replace(/\r?\n$/, "")}`).join("\n") || "Nessuna riga di log." : "Lettura…"}
+        {log ? log.lines.map((entry) => `${entry.stream}: ${entry.line.replace(/\r?\n$/, "")}`).join("\n") || "Nessuna riga di log."
+          : error ? "Log non letto. Chiudi e riapri per riprovare." : "Lettura…"}
       </pre>
     </details>
   );
 }
 
+type RunTarget =
+  | { state: "reading" | "version_missing" | "component_missing" | "active" }
+  | { state: "inactive"; label: string }
+  | { state: "failed"; error: string };
+
+/** Component ids differ between Design versions: the link names the bound run's version and exists only if it does. */
+function DesignRunLink({ binding, navigate }: Readonly<{ binding: CfdBinding; navigate: Navigate }>) {
+  const [target, setTarget] = useState<RunTarget>({ state: "reading" });
+  const reasons = binding.stale_reasons.join();
+  useEffect(() => {
+    let live = true;
+    setTarget({ state: "reading" });
+    const read = async (): Promise<RunTarget> => {
+      const set = await listDesignVersions(binding.project_id);
+      const version = set.versions.find((item) => item.id === binding.version_id);
+      if (!version) return { state: "version_missing" };
+      const components = await listDesignComponents(binding.project_id, binding.version_id);
+      if (!components.some((item) => item.id === binding.component_id)) return { state: "component_missing" };
+      return set.active_version_id === version.id ? { state: "active" } : { state: "inactive", label: version.label };
+    };
+    read().then((next) => { if (live) setTarget(next); })
+      .catch((cause: unknown) => { if (live) setTarget({ state: "failed", error: errorText(cause) }); });
+    return () => { live = false; };
+  }, [binding.project_id, binding.version_id, binding.component_id, reasons]);
+  if (target.state === "reading") return <p className="draft-hint">Verifica della versione di Design del run…</p>;
+  if (target.state === "version_missing") return <p className="draft-hint">Simulazione non apribile: la versione di Design del run collegato non esiste più.</p>;
+  if (target.state === "component_missing") return <p className="draft-hint">Simulazione non apribile: il componente del run collegato non esiste più nella sua versione di Design.</p>;
+  if (target.state === "failed") return <p role="alert">Simulazione non apribile: la versione di Design del run non si legge. {target.error}</p>;
+  const href = designViewHref({ stage: "CFD", componentId: binding.component_id, node: "Physics", runId: binding.run_id, versionId: binding.version_id }, "");
+  return (
+    <AppLink href={href} navigate={navigate}>
+      Apri la simulazione in Design → CFD → Physics{target.state === "inactive" ? ` (attiva la versione «${target.label}»)` : ""}
+    </AppLink>
+  );
+}
+
 /** A linked parameter: read-only, with where the number came from and whether Process may use it. */
-export function CfdBoundValue({ workspaceId, draftId, label, stored, binding, navigate, onBind, onUnbind }: Readonly<{
+export function CfdBoundValue({ workspaceId, draftId, label, stored, binding, navigate, rebindBlock, focusRef, onBind, onUnbind }: Readonly<{
   workspaceId: string; draftId: string; label: string; stored?: StoredQuantity; binding: CfdBinding;
-  navigate?: Navigate; onBind: Bind; onUnbind: () => void;
+  navigate?: Navigate; rebindBlock?: string; focusRef?: FocusRef; onBind: Bind; onUnbind: () => void;
 }>) {
   const current = binding.status === "current";
   const source = stored?.source ? { ...stored.source, check_state: binding.status === "stale" ? ("stale" as const) : stored.source.check_state } : null;
-  const errors = binding.run ? binding.run.observable_errors ?? [] : null;
-  const designHref = designViewHref({ stage: "CFD", componentId: binding.component_id, node: "Physics", runId: binding.run_id }, "");
   return (
     <section className={`draft-cfd-link${current ? "" : " is-stale"}`} aria-label={`${label} da risultato CFD`} data-status={binding.status}>
       <span className="draft-quantity__label-row"><span>{label}</span><SourceChip source={source} /></span>
@@ -169,7 +213,7 @@ export function CfdBoundValue({ workspaceId, draftId, label, stored, binding, na
             Esiste una simulazione più recente: {binding.newer_run.run_id.slice(0, 8)}, {binding.newer_run.value_si} {binding.newer_run.unit} · unvalidated.
             Il collegamento non cambia da solo.
           </p>
-          <button type="button" onClick={() => onBind(binding.component_id, binding.newer_run!.run_id)}>Ricollega a questa simulazione</button>
+          <button type="button" disabled={Boolean(rebindBlock)} onClick={() => onBind(binding.component_id, binding.newer_run!.run_id)}>Ricollega a questa simulazione</button>
         </div>
       ) : null}
       <p className={binding.operating_point.status === "mismatch" ? "draft-cfd-link__warning" : "draft-hint"}>{operatingPointText(binding.operating_point)}</p>
@@ -178,11 +222,9 @@ export function CfdBoundValue({ workspaceId, draftId, label, stored, binding, na
         {binding.skipped_effects.length ? binding.skipped_effects.map((effect) => <li key={effect.id}>{effect.label}: {effect.detail}</li>)
           : <li>Nessun effetto saltato registrato per {binding.observable}.</li>}
       </ul>
-      <p className="draft-hint">
-        Errori registrati: {errors === null ? "non disponibili, la simulazione non si legge" : errors.join("; ") || "nessuno"}
-      </p>
-      {navigate ? <AppLink href={designHref} navigate={navigate}>Apri la simulazione in Design → CFD → Physics</AppLink> : null}
-      <RunSettings binding={binding} />
+      <p className="draft-hint">Errori registrati: {cfdRunErrorsText(binding)}</p>
+      {navigate ? <DesignRunLink binding={binding} navigate={navigate} /> : null}
+      <RunSettings binding={binding} summaryRef={focusRef} />
       <details>
         <summary>Controlli di idoneità registrati</summary>
         <dl className="draft-results-inline">
@@ -198,7 +240,7 @@ export function CfdBoundValue({ workspaceId, draftId, label, stored, binding, na
           {cfdRecordRows(binding).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}
         </dl>
       </details>
-      <CfdLinkPicker workspaceId={workspaceId} draftId={draftId} buttonText="Ricollega a un'altra simulazione" onBind={onBind} />
+      <CfdLinkPicker workspaceId={workspaceId} draftId={draftId} buttonText="Ricollega a un'altra simulazione" disabledReason={rebindBlock} onBind={onBind} />
       <button type="button" onClick={onUnbind}>Scollega (rimuove il valore)</button>
     </section>
   );

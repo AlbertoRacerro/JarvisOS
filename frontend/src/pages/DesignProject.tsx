@@ -20,8 +20,10 @@ import { listStudioLibrary, type StudioLibraryEntry } from "../api/studio";
 import ProcessDraftEditor from "../stages/ProcessDraftEditor";
 import Studio from "./Studio";
 import type { EngineeringPropertiesController } from "../components/engineering/EngineeringProperties";
-import { getDraft, type CfdBinding, type DraftObject } from "../api/processDraft";
-import { cfdNote } from "../components/process/cfdBindingLogic";
+import type { DraftObject } from "../api/processDraft";
+import { cfdLinksFor, cfdNote } from "../components/process/cfdBindingLogic";
+import { useLinkedVersion } from "./useLinkedVersion";
+import { useProcessSource } from "./useProcessSource";
 import ReducedModelsPanel from "./ReducedModelsPanel";
 import { CfdResultBlocks, CfdRunPicker, type CfdRunsRead } from "./CfdResultsCompare";
 import CfdGenericFlowPanel from "./CfdGenericFlowPanel";
@@ -174,11 +176,8 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const [homeVersions, setHomeVersions] = useState<DesignVersionSet | null>(null);
   const [components, setComponents] = useState<DesignComponent[]>([]);
   const [library, setLibrary] = useState<StudioLibraryEntry[]>([]);
-  const [sourceUnit, setSourceUnit] = useState<DraftObject | null>(null);
-  const [sourceRevision, setSourceRevision] = useState<string | null>(null);
-  const [sourceLinks, setSourceLinks] = useState<CfdBinding[]>([]);
-  const [sourceError, setSourceError] = useState<string | null>(null);
-  const [sourceNonce, setSourceNonce] = useState(0);
+  // Counts the changes made on this page: what was read from Process before them is read again.
+  const [changes, setChanges] = useState(0);
   const [geometryCandidates, setGeometryCandidates] = useState<BluecadCandidate[]>([]);
   const [geometrySelection, setGeometrySelection] = useState("");
   const [geometryAggregate, setGeometryAggregate] = useState<BluecadCandidateAggregateRead | null>(null);
@@ -204,6 +203,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
 
   const reload = useCallback(async () => {
     if (!projectId) return;
+    setChanges((value) => value + 1);
     const next = await listDesignVersions(projectId);
     const active = next.versions.find((item) => item.id === next.active_version_id);
     if (!active) throw new Error("The active Design version is unavailable.");
@@ -255,10 +255,24 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const plantDraftId = plantDraftIds.length === 1 ? plantDraftIds[0] : undefined;
   useEffect(() => { setWorkshop(null); }, [active?.id]);
   const selected = components.find((item) => item.id === selectedId);
+  const { unit: sourceUnit, revision: sourceRevision, links: sourceLinks, error: sourceError } = useProcessSource({
+    workspaceId: active?.data_workspace_id, draftId: selected?.source_draft_id, unitId: selected?.source_unit_id,
+    shown: selectedNode === "Parameters", changes,
+  });
   // Keep the URL truthful: a component that is not in the loaded version (another project's, a deleted one) and
   // malformed values are corrected in place, never as a new entry.
+  useLinkedVersion({
+    requested: view.versionId, projectId, versions,
+    activate: (versionId, expected) => void perform(() => activateDesignVersion(projectId!, versionId, expected)),
+    opened: () => showView({ ...view, versionId: null }, true),
+    missing: () => {
+      setError("La versione di Design indicata dal collegamento non esiste più.");
+      showView({ ...view, versionId: null, componentId: null }, true);
+    },
+  });
   useEffect(() => {
-    const known = !selectedId || versions === null || components.some((item) => item.id === selectedId);
+    // A component of a version still being activated is not unknown.
+    const known = !selectedId || view.versionId || versions === null || components.some((item) => item.id === selectedId);
     showView(known ? view : { ...view, componentId: null }, true);
   }, [search, versions, components]);
   // A view reached by Back/Forward or a link starts as a fresh selection would: inspector forms follow the component.
@@ -298,23 +312,6 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     }
     return () => { live = false; };
   }, [active?.data_workspace_id, selected?.geometry_candidate_id, selected?.geometry_workspace_id]);
-  useEffect(() => {
-    let live = true;
-    setSourceUnit(null); setSourceRevision(null); setSourceError(null); setSourceLinks([]);
-    if (active && selected?.source_draft_id && selected.source_unit_id) {
-      void getDraft(active.data_workspace_id, selected.source_draft_id).then((process) => {
-        if (!live) return;
-        setSourceRevision(process.revision);
-        setSourceLinks(process.cfd_bindings ?? []);
-        const unit = process.objects.find((item) => item.id === selected.source_unit_id && item.kind === "unit");
-        if (unit) setSourceUnit(unit);
-        else setSourceError("The source Process unit is no longer in this draft.");
-      }).catch((cause: unknown) => {
-        if (live) setSourceError(cause instanceof Error ? cause.message : "Process source is unavailable.");
-      });
-    }
-    return () => { live = false; };
-  }, [active?.data_workspace_id, selected?.source_draft_id, selected?.source_unit_id, sourceNonce]);
   // Spec 229: tree badges for CFD-owned nodes read the same owners as the stage panels. They are re-read on every node
   // change (a panel may have started a run or pinned a model); only a different component resets them to "checking…".
   const cfdReadOf = useRef<string | null>(null);
@@ -639,7 +636,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
                 <div><dt>Source</dt><dd title={selected.source_unit_id ? "Read from this version's Process draft" : undefined}>{selected.source_unit_id ? "Process" : <Empty />}</dd></div>
                 <div><dt>Unit</dt><dd>{sourceUnit ? `${sourceUnit.tag} · ${sourceUnit.type}` : <Empty />}</dd></div>
                 {parameterEntries.map(([key, value]) => <div key={key}><dt title={key}>{readableKey(key)}</dt><dd>{value.value} {value.unit}
-                  {sourceLinks.filter((link) => link.unit_id === sourceUnit?.id && link.param_key === key).map((link) => <small key={link.binding_id}> · {cfdNote(link)}</small>)}</dd></div>)}
+                  {cfdLinksFor(sourceLinks, sourceUnit?.id, key).map((link) => <small key={link.binding_id}> · {cfdNote(link)}</small>)}</dd></div>)}
               </dl>
               {sourceError ? <p role="status" className="design-project__error">{sourceError}</p> : null}
             </> : selectedNode === "Mesh" && active ? <CfdMeshPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} />
@@ -652,7 +649,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
           </section>
           {active && selectedNode === "Reduced model" ? <ReducedModelsPanel projectId={projectId} versionId={active.id} component={selected}
             draftRevision={selected.source_draft_id ? sourceRevision : null}
-            onChanged={async () => { await reload(); setSourceNonce((value) => value + 1); }} /> : null}
+            onChanged={reload} /> : null}
           {active && selectedNode === "Results" ? <details className="design-project__fold"><summary>Study templates</summary>
             <StudyTemplatesPanel projectId={projectId} versionId={active.id} component={selected}
               onChanged={async () => { await reload(); }} onRunsChange={onRunsChange} /></details> : null}

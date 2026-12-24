@@ -1,5 +1,5 @@
 // Spec 505: texts and units of a CFD value linked to a Process parameter. The server decides; this only words it.
-import type { CfdBinding } from "../../api/processDraft";
+import type { CfdBinding, DraftProjection } from "../../api/processDraft";
 
 /** (unit type, parameter) -> unit mode that uses it; mirrors the backend observable registry. */
 const BINDABLE: Record<string, string> = { "Valve.pressure_drop": "pressure_drop" };
@@ -11,9 +11,39 @@ export const CFD_STATUS_TEXT: Record<CfdBinding["status"], string> = {
   inactive: "inattivo",
 };
 
+/** A linked value repeated outside the inspector; `unread` marks a status whose read is not the one on screen. */
+export type CfdNoteLink = CfdBinding & { unread?: "pending" | "failed" };
+const UNREAD_TEXT = { pending: "stato in lettura", failed: "stato non letto" } as const;
+
 /** One line for places that repeat a linked value outside the Process inspector. */
-export const cfdNote = (binding: CfdBinding) =>
-  `Risultato CFD, simulazione ${binding.run_id.slice(0, 8)} · ${binding.label} · ${CFD_STATUS_TEXT[binding.status]}`;
+export const cfdNote = (link: CfdNoteLink) =>
+  `Risultato CFD, simulazione ${link.run_id.slice(0, 8)} · ${link.label} · ${link.unread ? UNREAD_TEXT[link.unread] : CFD_STATUS_TEXT[link.status]}`;
+
+export const cfdLinksFor = <T extends CfdBinding>(links: readonly T[], unitId: string | undefined, paramKey: string): T[] =>
+  links.filter((link) => link.unit_id === unitId && link.param_key === paramKey);
+
+/** Why the server would refuse to link this parameter again, or undefined when it would not. */
+export const cfdRebindBlock = (unitType: string, paramKey: string, unitMode: string | null | undefined): string | undefined => {
+  const mode = cfdBindableMode(unitType, paramKey);
+  return mode && unitMode !== mode ? `Per ricollegare imposta Unit mode su ${mode} e premi Apply inputs.` : undefined;
+};
+
+const NOT_READ: [string, string][] = [
+  ["CFD_BINDING_DIGEST_INVALID", "il collegamento non supera il controllo di integrità"],
+  ["CFD_BINDING_VERSION_MISMATCH", "il collegamento è di un'altra versione di Design"],
+  ["CFD_BINDING_NO_DESIGN_VERSION", "questa bozza non appartiene a una versione di Design"],
+];
+
+export const cfdRunErrorsText = (binding: CfdBinding): string => {
+  if (binding.run) return (binding.run.observable_errors ?? []).join("; ") || "nessuno";
+  const skipped = NOT_READ.find(([code]) => binding.reasons.some((reason) => reason.code === code));
+  return skipped ? `non letti: ${skipped[1]}, quindi la simulazione non è stata riletta`
+    : "non disponibili, la simulazione non si legge";
+};
+
+/** A re-read of the same revision keeps the objects: their identity is what keeps unsaved inspector input. */
+export const keepObjectsOnSameRevision = (current: DraftProjection | null, next: DraftProjection): DraftProjection =>
+  current && current.draft_id === next.draft_id && current.revision === next.revision ? { ...next, objects: current.objects } : next;
 
 export const operatingPointText = (point: CfdBinding["operating_point"]): string => {
   const flow = (value: number | null) => (value == null ? "non nota" : `${value.toPrecision(4)} m³/s`);
@@ -51,11 +81,12 @@ export type CfdSettingRow = { name: string; value: string; unit: string; source:
 export const cfdSettingRows = (
   settings: CfdBinding["settings"],
   units: Record<string, { unit: string }> | null,
+  unread = "non disponibile",
 ): CfdSettingRow[] =>
   Object.keys(settings.values).sort().map((name) => ({
     name,
     value: Array.isArray(settings.values[name]) ? (settings.values[name] as unknown[]).join(", ") : String(settings.values[name] ?? "none"),
-    unit: units ? units[name]?.unit ?? "non dichiarata" : "non disponibile",
+    unit: units ? units[name]?.unit ?? "non dichiarata" : unread,
     source: settings.sources[name] ?? "default",
   }));
 

@@ -6,13 +6,14 @@ import { DESIGN_NODES, type DesignNode } from "../components/design/DesignCompon
 export const STAGES = ["Plant", "Dynamic", "Materials", "CAD", "Motion/Mechanics", "CFD", "Optics", "Reduced model", "Costi"] as const;
 export type Stage = (typeof STAGES)[number];
 /** `draftId` is Dynamic's chosen Process draft (`&draft=<id>`); absent means the version's Plant draft. `axial` opens Axial O2 drawer.
- *  `runId` opens that flow run on the Physics node (`&run=<id>`). */
-export type DesignView = Readonly<{ stage: Stage; componentId: string | null; node: DesignNode; draftId?: string | null; axial?: boolean; runId?: string | null }>;
+ *  `runId` opens that flow run on the Physics node (`&run=<id>`). `versionId` (`&version=<id>`) is consumed once: Design
+ *  activates that version, then drops it from the URL. */
+export type DesignView = Readonly<{ stage: Stage; componentId: string | null; node: DesignNode; draftId?: string | null; axial?: boolean; runId?: string | null; versionId?: string | null }>;
 
 const STAGE_SLUG: Record<Stage, string> = { Plant: "plant", Dynamic: "dynamic", Materials: "materials", CAD: "cad", "Motion/Mechanics": "mechanics", CFD: "cfd", Optics: "optics", "Reduced model": "reduced-model", Costi: "costs" };
 /** The node each stage opens on; a link with a component but no node opens there too. */
 export const STAGE_NODE: Record<Stage, DesignNode> = { Plant: "Parameters", Dynamic: "Parameters", Materials: "Materials", CAD: "Geometry", "Motion/Mechanics": "Physics", CFD: "Results", Optics: "Physics", "Reduced model": "Reduced model", Costi: "Parameters" };
-const VIEW_PARAMS = ["stage", "component", "node", "draft", "axial", "run"] as const;
+const VIEW_PARAMS = ["stage", "component", "node", "draft", "axial", "run", "version"] as const;
 const nodeSlug = (node: DesignNode) => node.toLowerCase().replace(/ /g, "-");
 /** Retired node slugs that old links still carry: Studies merged into Results. */
 const NODE_ALIASES: Readonly<Record<string, DesignNode>> = { studies: "Results" };
@@ -28,7 +29,9 @@ export function readDesignView(search: string): DesignView {
   const draftId = stage === "Dynamic" ? idParam(params.get("draft")) : null;
   const axial = params.get("axial") === "true" || params.get("axial") === "1";
   const runId = node === "Physics" ? idParam(params.get("run")) : null;
-  return { stage, componentId, node: node ?? STAGE_NODE[stage], ...(draftId ? { draftId } : {}), ...(axial ? { axial: true } : {}), ...(runId ? { runId } : {}) };
+  const versionId = componentId ? idParam(params.get("version")) : null;
+  return { stage, componentId, node: node ?? STAGE_NODE[stage], ...(draftId ? { draftId } : {}), ...(axial ? { axial: true } : {}), ...(runId ? { runId } : {}),
+    ...(versionId ? { versionId } : {}) };
 }
 
 /** Plant without a component is the bare /design/project; other query parameters are kept as they are. */
@@ -40,6 +43,7 @@ export function designViewHref(view: DesignView, search: string): string {
   if (view.stage === "Dynamic" && view.draftId) params.set("draft", view.draftId);
   if (view.stage === "Dynamic" && view.axial) params.set("axial", "true");
   if (view.componentId && view.node === "Physics" && view.runId) params.set("run", view.runId);
+  if (view.componentId && view.versionId) params.set("version", view.versionId);
   const query = params.toString();
   return `/design/project${query ? `?${query}` : ""}`;
 }
