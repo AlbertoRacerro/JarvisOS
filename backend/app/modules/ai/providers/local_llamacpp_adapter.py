@@ -219,26 +219,32 @@ class LocalLlamaCppAdapter:
             request_url = f"{base_url}/chat/completions"
             timeout = llama_cpp_runtime_config().request_timeout_s
 
-            def post(content: dict[str, Any]) -> Any:
+            def ask(content: dict[str, Any]) -> Any:
                 if running is None:
-                    return client.post(request_url, json=content, headers=headers, timeout=timeout)
-                with running:
-                    return client.post(request_url, json=content, headers=headers, timeout=timeout,
-                                       extensions={"trace": running.trace})
+                    response = client.post(request_url, json=content, headers=headers, timeout=timeout)
+                    response.raise_for_status()
+                    return response.json()
+                # A conversation is read as it is written, so its reasoning can be shown meanwhile.
+                streamed = {**content, "stream": True, "stream_options": {"include_usage": True}}
+                if active_entry and active_entry.runtime == "strata":
+                    del streamed["max_tokens"]  # it may think as long as its memory allows; the user can end it
+                with running, client.stream("POST", request_url, json=streamed, headers=headers, timeout=timeout,
+                                            extensions={"trace": running.trace}) as response:
+                    if response.is_error:
+                        response.read()
+                    response.raise_for_status()
+                    return running.read(response.iter_bytes())
 
-            response = post(payload)
             try:
-                response.raise_for_status()
+                body_raw = ask(payload)
             except httpx.HTTPStatusError as exc:
                 if not _is_schema_rejection(exc):
                     raise
                 logger.warning("llama-server rejected JSON schema; retrying once without response_format")
                 retry_payload = dict(payload)
                 retry_payload.pop("response_format", None)
-                response = post(retry_payload)
-                response.raise_for_status()
+                body_raw = ask(retry_payload)
                 schema_fallback = True
-            body_raw = response.json()
             if not isinstance(body_raw, dict):
                 raise ValueError("llama-server response must be an object")
             body: dict[str, Any] = body_raw

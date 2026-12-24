@@ -1,17 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { getLiveUsage, type ActiveModel, type LiveUsage, type TurnUsage } from "../../api/chatTools";
+import { getLiveUsage, type ActiveModel, type LiveUsage, type Thinking, type TurnUsage } from "../../api/chatTools";
 import { compactTokens, contextFill } from "./chatPresentation";
 import { modelDisplayName } from "./modelDisplayName";
 
-/** Tokens of the answer being written, read from the model server every second. */
-export function useLiveUsage(running: boolean, interactionId: string | null): LiveUsage | null {
-  const [live, setLive] = useState<LiveUsage | null>(null);
+/** Tokens and reasoning of the answer being written, read every second. */
+export function useLiveUsage(running: boolean, interactionId: string | null): (LiveUsage & { interactionId: string | null }) | null {
+  const [live, setLive] = useState<(LiveUsage & { interactionId: string | null }) | null>(null);
   useEffect(() => {
     setLive(null);
     if (!running) return;
     let alive = true;
-    const refresh = () => void getLiveUsage(interactionId).then((next) => { if (alive) setLive(next); }).catch(() => {});
+    let known = "";
+    let end = 0;
+    // Only the new part of the reasoning travels; what was already read stays here.
+    const refresh = () => void getLiveUsage(interactionId, end).then((next) => {
+      if (!alive) return;
+      const thinking = next.thinking;
+      if (thinking && (thinking.start === end || thinking.start === 0)) {
+        known = thinking.start === 0 ? thinking.text : known + thinking.text;
+        end = thinking.end;
+      }
+      setLive({ ...next, interactionId, thinking: thinking && { ...thinking, start: 0, text: known } });
+    }).catch(() => {});
     refresh();
     const timer = window.setInterval(refresh, 1000);
     return () => { alive = false; window.clearInterval(timer); };
@@ -28,6 +39,21 @@ export function LiveTokens({ live }: Readonly<{ live: LiveUsage | null }>) {
   }
   const written = (live?.turn?.output_tokens ?? 0) + engine.generated_tokens;
   return <span className="jarvis-live-tokens">{compactTokens(written)} tokens written{engine.tokens_per_second ? ` · ${Math.round(engine.tokens_per_second)}/s` : ""}</span>;
+}
+
+/** The model's own reasoning, in a box that opens and closes; while it grows it follows the last line. */
+export function ThinkingBox({ thinking, running }: Readonly<{ thinking: Thinking | null | undefined; running: boolean }>) {
+  const body = useRef<HTMLDivElement | null>(null);
+  const following = useRef(true);
+  useEffect(() => {
+    if (running && following.current && body.current) body.current.scrollTop = body.current.scrollHeight;
+  }, [thinking?.text, running]);
+  if (!thinking?.text) return null;
+  return <details className="jarvis-thinking" open={running}>
+    <summary>{running ? "Reasoning" : "How it reasoned"}{running && thinking.repeating ? <span className="jarvis-thinking__warning" role="status">It may be repeating itself</span> : null}</summary>
+    <div ref={body} className="jarvis-thinking__text" tabIndex={0} aria-live="off" aria-label="Reasoning"
+      onScroll={(event) => { const box = event.currentTarget; following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 24; }}>{thinking.text}</div>
+  </details>;
 }
 
 /** One line that is always there: which model answers, and how much of its memory this conversation fills. */

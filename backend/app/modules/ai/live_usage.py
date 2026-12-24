@@ -6,6 +6,8 @@ import json
 import socket
 import sqlite3
 import threading
+import time
+from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from typing import Any
 
@@ -14,6 +16,8 @@ from pydantic import BaseModel
 from app.modules.local_ai.runtime import live_requests
 
 _running: dict[str, RunningRequest] = {}
+_turns: dict[str, tuple[str, list[RunningRequest]]] = {}  # each conversation's latest turn and its steps
+_KEPT_TURNS = 8
 _guard = threading.Lock()
 
 
@@ -29,10 +33,21 @@ class RunningRequest:
         self.session = session
         self.aborted = False
         self.connection: socket.socket | None = None
+        self.thinking: list[str] = []
+        self.pieces = 0
+        self.first_piece_at: float | None = None
 
     def __enter__(self) -> RunningRequest:
         with _guard:
+            before = _running.get(self.session)
+            if before is not None and before is not self:
+                # A conversation asks one thing at a time: nobody is waiting for the older answer any more.
+                before.aborted = True
+                before.hang_up()
             _running[self.session] = self
+            steps = _turns.setdefault(self.session, ("", []))[1]
+            if self not in steps:  # the same step may ask a second time
+                steps.append(self)
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -51,10 +66,49 @@ class RunningRequest:
                 if self.aborted:  # stopped while it was connecting
                     self.hang_up()
 
+    def read(self, received: Iterable[bytes]) -> dict[str, Any]:
+        """Collect a streamed answer into the shape of a whole one, keeping the reasoning readable meanwhile."""
+        body: dict[str, Any] = {}
+        content: list[str] = []
+        finish: str | None = None
+        for line in _lines(received):
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                message = {"role": "assistant", "content": "".join(content), "reasoning_content": "".join(self.thinking)}
+                return {**body, "choices": [{"index": 0, "message": message, "finish_reason": finish}]}
+            chunk = json.loads(data)
+            if not isinstance(chunk, dict) or chunk.get("error"):
+                raise ValueError("the model server reported an error while writing")
+            body.update({key: chunk[key] for key in ("usage", "timings") if chunk.get(key)})
+            for choice in (chunk.get("choices") or [])[:1]:
+                delta = choice.get("delta") or {}
+                if delta.get("reasoning_content"):
+                    self.thinking.append(delta["reasoning_content"])
+                if delta.get("content"):
+                    content.append(delta["content"])
+                if delta.get("reasoning_content") or delta.get("content"):
+                    self.pieces += 1
+                    self.first_piece_at = self.first_piece_at or time.monotonic()
+                finish = choice.get("finish_reason") or finish
+        raise ValueError("the model server stopped before the end of the answer")
+
     def hang_up(self) -> None:
         if self.connection is not None:
             with suppress(OSError):
                 self.connection.shutdown(socket.SHUT_RDWR)
+
+
+def _lines(received: Iterable[bytes]) -> Iterator[str]:
+    """Only a newline ends a line: other separators may stand inside the text the model writes."""
+    rest = b""
+    for part in received:
+        *whole, rest = (rest + part).split(b"\n")
+        for line in whole:
+            yield line.decode().rstrip("\r")
+    if rest:
+        yield rest.decode()
 
 
 def abort_request(session: str) -> bool:
@@ -66,6 +120,45 @@ def abort_request(session: str) -> bool:
         request.aborted = True
         request.hang_up()
     return True
+
+
+def begin_turn(session: str, turn_id: str) -> None:
+    """A new question: the reasoning of the previous one is no longer the live one."""
+    with _guard:
+        if _turns.get(session, ("", []))[0] == turn_id:  # the same question goes on
+            return
+        _turns.pop(session, None)
+        _turns[session] = (turn_id, [])
+        while len(_turns) > _KEPT_TURNS:
+            del _turns[next(iter(_turns))]
+
+
+class ThinkingRead(BaseModel):
+    """The reasoning of the running turn, from where the reader had arrived; `end` is where to go on from."""
+
+    start: int
+    end: int
+    text: str
+    repeating: bool = False
+
+
+def _repeats(text: str) -> bool:
+    """The last sentence or so was already written several times just before."""
+    tail = text[-160:]
+    return len(tail) == 160 and text[-8000:].count(tail) >= 3
+
+
+def turn_thinking(session: str, turn_id: str, start: int = 0) -> ThinkingRead | None:
+    with _guard:
+        known, running = _turns.get(session, ("", []))
+        steps = list(running)
+    if known != turn_id:
+        return None
+    text = "\n\n".join(part for step in steps if (part := "".join(step.thinking).strip("\n")))
+    if not text:
+        return None
+    start = start if 0 <= start <= len(text) else 0
+    return ThinkingRead(start=start, end=len(text), text=text[start:], repeating=_repeats("".join(steps[-1].thinking)))
 
 
 class TurnUsageRead(BaseModel):
@@ -91,6 +184,7 @@ class EngineUsageRead(BaseModel):
 class LiveUsageRead(BaseModel):
     engine: EngineUsageRead | None = None
     turn: TurnUsageRead | None = None
+    thinking: ThinkingRead | None = None
 
 
 def _count(value: object) -> int:
@@ -116,10 +210,21 @@ def turn_usage(connection: sqlite3.Connection, interaction_id: str) -> TurnUsage
     )
 
 
-def engine_usage() -> EngineUsageRead | None:
+def _counted_here(session: str | None) -> EngineUsageRead | None:
+    """For a server that does not describe its running request: what has arrived so far."""
+    with _guard:
+        request = _running.get(session) if session else None
+    if request is None or request.first_piece_at is None:
+        return None
+    seconds = time.monotonic() - request.first_piece_at
+    return EngineUsageRead(state="writing", reading_tokens=0, prompt_tokens=0, generated_tokens=request.pieces,
+                           tokens_per_second=request.pieces / seconds if seconds > 1 else None)
+
+
+def engine_usage(session: str | None = None) -> EngineUsageRead | None:
     slot = live_requests.running_slot()
     if slot is None:
-        return None
+        return _counted_here(session)
     speed = slot.get("tok_s")
     return EngineUsageRead(
         state=str(slot.get("state") or "working")[:40],

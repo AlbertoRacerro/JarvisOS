@@ -49,6 +49,7 @@ from app.modules.agents.hermes.worker_shim import (
     COMPACT_METHODOLOGY,
     DEFAULT_LOCAL_OUTPUT_CAP,
     FINAL_TOOL_RESULT_RULES,
+    LOCAL_STEP_SECONDS,
     PRESENTATION_INSTRUCTIONS,
     RESEARCH_BUDGET_NOTICE,
     STEP_CAP_MESSAGE,
@@ -80,7 +81,7 @@ from app.modules.ai.contracts import AIUsageSource
 from app.modules.ai.execution import AiTaskOutcome, run_ai_task
 from app.modules.ai.jarvis_context import PRODUCTION_CAPABILITY_REGISTRY, build_jarvis_context_preview
 from app.modules.ai.jarvis_context_models import JarvisCapabilityDescriptor, JarvisContextRequest
-from app.modules.ai.live_usage import chat_session
+from app.modules.ai.live_usage import abort_request, begin_turn, chat_session
 from app.modules.ai.thread_attachments import ThreadAttachment, with_files
 from app.modules.events.service import log_event
 
@@ -475,6 +476,9 @@ def worker_environment(home: Path, backend_root: Path) -> dict[str, str]:
     env = {
         "PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(backend_root),
         "HERMES_HOME": str(home), "PYTHONUNBUFFERED": "1",
+        # Jarvis sends each answer whole, so the agent hears nothing while the model thinks: it must not give up first.
+        "HERMES_LOCAL_STREAM_STALE_TIMEOUT": str(LOCAL_STEP_SECONDS + 300),
+        "HERMES_API_TIMEOUT": str(LOCAL_STEP_SECONDS + 300),
         "HERMES_DISABLE_LAZY_INSTALLS": "1", "HERMES_ACP_SKIP_CONFIGURED_MCP": "1",
         "HTTP_PROXY": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9",
         "http_proxy": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9",
@@ -1085,6 +1089,9 @@ def run_governed_inference(
                 on_guard("length", usable)
             if not usable and length_retries == 0:
                 length_retries = 1
+                if session is not None and getattr(active_entry, "runtime", None) == "strata":
+                    reasoning_effort = "low"  # it filled its memory thinking: the same again would end the same way
+                    continue
                 current = current.model_copy(update={"max_output_tokens": min(8192, (current.max_output_tokens or 2048) * 2)})
                 continue
             if not usable:
@@ -2252,7 +2259,8 @@ class HermesSupervisor:
                     reasoning_effort="low" if self.turn_light else self.active_turn_effort,
                     allow_tool_call_finalization=not self.turn_tool_call_finalization_used,
                     pre_answer_check=pre_answer_check if not self.turn_light and tools else None,
-                    session=chat_session(self.session.jarvis_thread_id) if self.session else None,
+                    session=(chat_session(self.session.jarvis_thread_id)
+                             if self.session and envelope.task_kind == "general" else None),
                 )
                 if stopped():
                     return
@@ -2647,7 +2655,8 @@ class HermesSupervisor:
             if "no such table: ai_jobs" not in str(exc):
                 raise
             rows = []
-        self.step_deadline_seconds = step_deadline_from_rows(rows, output_cap)
+        unhurried = is_local_route(selected_route) and getattr(active_entry, "runtime", None) == "strata"
+        self.step_deadline_seconds = LOCAL_STEP_SECONDS if unhurried else step_deadline_from_rows(rows, output_cap)
         if turn_timeout == 600:
             turn_timeout = turn_deadline(self.step_deadline_seconds, self.turn_cap)
         self.turn_light = bool(light and is_local_route(selected_route))
@@ -2782,11 +2791,14 @@ class HermesSupervisor:
         self.active_turn_images = list(images or [])
         self.active_turn_files = list(files or [])
         self.active_turn_effort = effort
+        session = chat_session(self.session.jarvis_thread_id)
+        begin_turn(session, interaction_id or "")
         try:
             return self._run_attempts(
                 prompt, interaction_id=interaction_id, context_blocks=context_blocks, allowed_tools=allowed_tools,
                 sheldon_mode=sheldon_mode, light=light, turn_timeout=turn_timeout, test_time_attempts=test_time_attempts)
         finally:
+            abort_request(session)  # the turn is over: a step nobody waits for must not keep the model busy
             self.active_turn_images = []
             self.active_turn_files = []
             self.active_turn_effort = None
