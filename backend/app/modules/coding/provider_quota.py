@@ -26,7 +26,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1395,3 +1395,32 @@ _cache = QuotaCache()
 
 def quotas(*, refresh: bool = False) -> dict[str, Any]:
     return _cache.get(refresh=refresh)
+
+
+class _Soon:
+    """Quotas for a screen that must not wait: a slow reading goes on in the background."""
+
+    def __init__(self) -> None:
+        self.reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="quota-reading")
+        self.guard = threading.Lock()
+        self.pending: Future[dict[str, Any]] | None = None
+        self.last: dict[str, Any] = {}
+
+    def get(self, wait: float) -> dict[str, Any]:
+        with self.guard:
+            if self.pending is None or self.pending.done():
+                self.pending = self.reader.submit(quotas)
+            pending = self.pending
+        try:
+            self.last = pending.result(timeout=wait)
+        except TimeoutError:
+            pass
+        return self.last
+
+
+_soon = _Soon()
+
+
+def quotas_soon(wait: float = 0.3) -> dict[str, Any]:
+    """The latest quotas at once, or the previous ones while new ones are being read (empty the first time)."""
+    return _soon.get(wait)

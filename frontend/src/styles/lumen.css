@@ -196,7 +196,7 @@ html { background: var(--color-bg-canvas); }
   margin: 14px 14px 14px 4px;
   background: radial-gradient(90% 40% at 50% 0%, var(--lumen-sidecar-bloom), transparent 70%), var(--lumen-sidecar-bg);
 }
-.application-shell :is(.jarvis-sidecar__composer, .jarvis-sidecar__context, .jarvis-sidecar__context-body) {
+.application-shell :is(.jarvis-sidecar__composer, .jarvis-sidecar__context-body) {
   background: var(--lumen-sidecar-inset);
   border-color: var(--color-border-default);
 }

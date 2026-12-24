@@ -21,6 +21,7 @@ from app.modules.agents.hermes.message_budget import (
     compact_local_messages,
     digest_older_steps,
     estimate_tokens,
+    fit_local_messages,
     measured_overhead,
 )
 from app.modules.agents.hermes.supervisor import (
@@ -33,7 +34,7 @@ from app.modules.agents.hermes.supervisor import (
     infer_envelope,
 )
 from app.modules.agents.hermes.worker_shim import inject_saved_plan
-from app.modules.ai.agent_contracts import AgentSessionRef
+from app.modules.ai.agent_contracts import MAX_PROMPT_CHARS, AgentSessionRef
 from app.modules.ai.contracts import AIUsage, AIUsageSource
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -239,6 +240,7 @@ def _relay(monkeypatch: pytest.MonkeyPatch, messages: list[dict[str, Any]], prom
 
 def test_relay_compacts_local_route_and_writes_counts_only_event(monkeypatch: pytest.MonkeyPatch) -> None:
     prompts: list[str] = []
+    monkeypatch.setattr(supervisor_module, "bench_input_capacity", lambda *_a: (None, None, None))
     sent, connection = _relay(monkeypatch, _transcript(40), prompts)
     assert sent[-1]["status"] == "success", sent[-1]
     assert estimate_tokens(len(prompts[0])) + DEFAULT_STEP_OVERHEAD <= LOCAL_STEP_TOKEN_BUDGET
@@ -283,19 +285,34 @@ def test_supervisor_keeps_default_overhead_for_estimated_usage(monkeypatch: pyte
     assert supervisor.step_overhead == DEFAULT_STEP_OVERHEAD
 
 
-def test_relay_over_budget_is_sent_not_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_one_result_longer_than_the_model_is_cut_to_fit_and_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(supervisor_module, "bench_input_capacity", lambda *_a: (8000, 16_192, 8192))
     messages = _transcript(3)
     messages[-1]["content"] = "r" * 40_000
     prompts: list[str] = []
     sent, connection = _relay(monkeypatch, messages, prompts)
     assert sent[-1]["status"] == "success" and prompts
     payload = json.loads(connection.execute("SELECT payload FROM events").fetchone()["payload"])
-    assert payload["over_budget"] is True
+    assert payload["over_budget"] is False and payload["trimmed_tool_results"] == 1
+    assert estimate_tokens(len(prompts[0])) + DEFAULT_STEP_OVERHEAD <= 8000
+    assert "r" * 2000 in prompts[0]
+
+
+def test_a_large_model_reads_every_result_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(supervisor_module, "bench_input_capacity", lambda *_a: (57_344, 65_536, 8192))
+    messages = _transcript(12)
+    first_result = next(m for m in messages if m["role"] == "tool")
+    first_result["content"] = "s" * 20_000
+    prompts: list[str] = []
+    sent, connection = _relay(monkeypatch, messages, prompts)
+    assert sent[-1]["status"] == "success" and "s" * 20_000 in prompts[0]
+    payload = json.loads(connection.execute("SELECT payload FROM events").fetchone()["payload"])
+    assert payload["lost_text_chars"] == 0 and payload["compacted_steps"] == 0
 
 
 def test_cloud_route_is_refused_by_relay_before_any_compaction(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[int] = []
-    monkeypatch.setattr(supervisor_module, "compact_local_messages", lambda *a, **k: calls.append(1))
+    monkeypatch.setattr(supervisor_module, "fit_local_messages", lambda *a, **k: calls.append(1))
     supervisor = HermesSupervisor("unused", route_for_task=lambda _task: "external:cheap")
     supervisor.session = SESSION
     sent: list[dict[str, Any]] = []
@@ -320,3 +337,66 @@ def test_agent_eval_reports_steps_over_6000_actual_input_tokens(tmp_path: Path) 
         db.execute("UPDATE ai_jobs SET normalized_usage_source = 'estimated' WHERE input_tokens = 9000")
     assert read_job_metrics(tmp_path, start, end)["steps_over_6000_input_tokens"] is None
     assert read_job_metrics(tmp_path / "missing", start, end)["steps_over_6000_input_tokens"] is None
+
+
+def _steps_with(results: list[str]) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "rules"}, {"role": "user", "content": "question"}]
+    for i, content in enumerate(results):
+        messages += [{"role": "assistant", "content": "", "tool_calls": [
+            {"id": f"c{i}", "type": "function", "function": {"name": "read", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": f"c{i}", "content": content}]
+    return messages
+
+
+@pytest.mark.parametrize("capacity", [8192, 24_576, 57_344])
+def test_results_full_of_numbers_stay_inside_the_window(capacity: int) -> None:
+    numbers = ",".join(f"{i * 7919 % 100_003}.{i:06d}" for i in range(1800))[:22_000]
+    sent, payload = fit_local_messages(_steps_with([numbers] * 5), [], "", DEFAULT_STEP_OVERHEAD, capacity)
+    digits = sum(char.isdigit() for char in json.dumps(sent))
+    assert payload is not None and payload["over_budget"] is False
+    assert digits + DEFAULT_STEP_OVERHEAD <= capacity
+
+
+def test_a_long_turn_stays_under_the_request_limit() -> None:
+    sent, payload = fit_local_messages(_steps_with(["word " * 4600] * 9), [], "", DEFAULT_STEP_OVERHEAD, 57_344)
+    assert payload is not None and payload["over_budget"] is False
+    assert len(json.dumps(sent, ensure_ascii=False, separators=(",", ":"))) <= MAX_PROMPT_CHARS
+
+
+@pytest.mark.parametrize("capacity", [None, 8192])
+def test_one_long_result_does_not_push_out_the_earlier_ones(capacity: int | None) -> None:
+    earlier = ["A" * 1500, "B" * 1500, "C" * 1500]
+    sent, _ = fit_local_messages(_steps_with([*earlier, "word " * 4780]), [], "", DEFAULT_STEP_OVERHEAD, capacity)
+    contents = [m["content"] for m in sent if m["role"] == "tool"]
+    assert contents[:3] == earlier and contents[3].startswith("word word")
+
+
+def test_two_long_results_share_the_room_of_a_real_window() -> None:
+    numbers = ",".join(f"{i * 7919 % 100_003}.{i:06d}" for i in range(1800))[:22_000]
+    sent, payload = fit_local_messages(_steps_with([numbers, numbers]), [], "", DEFAULT_STEP_OVERHEAD, 24_576)
+    first, second = (len(m["content"]) for m in sent if m["role"] == "tool")
+    assert first == second > 8_000
+    assert payload is not None and payload["over_budget"] is False
+    assert payload["estimated_tokens"] + DEFAULT_STEP_OVERHEAD > 0.8 * 24_576
+
+
+@pytest.mark.parametrize(("route", "expected"), [("local:llamacpp", ["data:image/png;base64,AA"]), ("external:cheap", None)])
+def test_turn_images_go_with_a_local_step_and_never_to_the_cloud(monkeypatch: pytest.MonkeyPatch, route: str,
+                                                                 expected: list[str] | None) -> None:
+    connection = _db()
+    monkeypatch.setattr(supervisor_module, "open_sqlite_connection", lambda: _Keep(connection))
+    seen: list[dict[str, Any]] = []
+
+    def runner(**kwargs: Any) -> Any:
+        seen.append(kwargs)
+        return SimpleNamespace(status="success", flow_id=None, response=SimpleNamespace(
+            text=json.dumps({"answer": "done"}), finish_reason="stop"))
+
+    supervisor = HermesSupervisor("unused", runner=runner, route_for_task=lambda _task: route)
+    supervisor.session = SESSION
+    supervisor.active_turn_images = ["data:image/png;base64,AA"]
+    monkeypatch.setattr(supervisor, "_send", lambda _frame: None)
+    supervisor._handle_relay({"type": "relay_request", "id": "r", "session_ref": SESSION.model_dump(mode="json"),
+                              "messages": _transcript(2), "tools": TOOLS, "allowed_tools": TOOL_NAMES})
+    assert all(call.get("images") == expected for call in seen)
+    assert bool(seen) or expected is None
