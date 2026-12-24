@@ -195,7 +195,7 @@ def test_governed_inference_repairs_once_with_tools_still_offered() -> None:
     tool_outcomes: list[dict[str, Any]] = []
     calls: list[dict[str, Any]] = []
     guards: list[tuple[str, bool | None]] = []
-    answers = iter(['{"answer":"The result is 999."}', "partial second reply"])
+    answers = iter(['{"answer":"The result is 999."}', "Answer: partial second reply"])
 
     def runner(**kwargs: Any):
         calls.append(kwargs)
@@ -217,7 +217,7 @@ def test_governed_inference_repairs_once_with_tools_still_offered() -> None:
         pre_answer_check=check,
         on_guard=lambda kind, parsed: guards.append((kind, parsed)),
     )
-    assert result["text"] == "partial second reply"
+    assert result["text"] == "Answer: partial second reply"
     assert len(calls) == 2
     assert all(call["structured_output_schema"] == schema for call in calls)
     assert "999" in calls[1]["user_prompt"]
@@ -308,7 +308,7 @@ def test_turn_uses_assembled_prompt_evidence_and_returns_repair_annotation(
 def test_a_correction_changes_the_draft_and_an_ok_keeps_it() -> None:
     draft = "Answer: The result is 999. The rest stays."
     for reply, expected in (("The result is 999 => The result is 42", "Answer: The result is 42. The rest stays."),
-                            ("OK", draft)):
+                            ("OK, all the numbers are supported.", draft), ("I checked and 999 is right.", draft), ("", draft)):
         answers = iter([draft, reply])
         result = run_governed_inference(
             _envelope(),

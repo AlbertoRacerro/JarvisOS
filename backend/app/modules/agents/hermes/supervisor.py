@@ -1077,8 +1077,8 @@ def run_governed_inference(
         parts = [asked]
         if kept:
             parts.append(f"Your reasoning so far; go on from it, do not start over:\n{kept}")
-            if draft:
-                parts.append(f"Your draft answer:\n{draft}")
+        if draft:
+            parts.append(f"Your draft answer:\n{draft}")
         return {"prompt": "\n\n".join([*parts, request])}
 
     while True:
@@ -1104,8 +1104,11 @@ def run_governed_inference(
             note = user_note("\n\n".join(written))
             current = envelope.model_copy(update=going_on(note))
             asked = f"{asked}\n\n{note}"
+            pre_answer_repair_requested, checked_draft = False, ""
             continue
         if outcome.status != "success" or outcome.response is None:
+            if checked_draft:
+                break
             if finalization_pass:
                 if on_guard:
                     on_guard("finalization_failed", False)
@@ -1219,22 +1222,27 @@ def run_governed_inference(
                 continue
         break
 
-    if outcome.status != "success" or outcome.response is None or outcome.response.text is None:
+    answered = outcome.status == "success" and outcome.response is not None and outcome.response.text is not None
+    if not answered and not checked_draft:
         return {"status": "refused"}
-    final_text = outcome.response.text
+    final_text = str(outcome.response.text) if answered and outcome.response is not None else ""
     if local and isinstance(final_text, str):
         final_text = strip_template_from_reply(final_text)
-    if checked_draft and isinstance(final_text, str):
+    kept_draft = False
+    if checked_draft and not _tool_call_syntax(final_text, admitted=set(HERMES_TOOL_ALLOWLIST)):
         from app.modules.agents.hermes.provenance import corrected_answer
 
-        checked_draft = strip_template_from_reply(checked_draft) if local else checked_draft
-        final_text = corrected_answer(_answer_words(checked_draft), _answer_words(final_text)) or final_text
+        reply = _answer_words(final_text)
+        checked_draft = _answer_words(strip_template_from_reply(checked_draft) if local else checked_draft)
+        labelled = f"Answer: {reply}" if reply != final_text else reply
+        final_text = corrected_answer(checked_draft, labelled)
+        kept_draft = final_text != labelled
     result: dict[str, Any] = {"status": "success", "text": final_text}
     if thought:
         result["reasoning"] = thought
     if finalization_used:
         result["_tool_call_finalization_used"] = True
-    finish_reason = getattr(outcome.response, "finish_reason", None)
+    finish_reason = "stop" if kept_draft else getattr(outcome.response, "finish_reason", None)
     if finish_reason is not None:
         result["finish_reason"] = finish_reason
     if reasoning_phase == "final":
@@ -2576,11 +2584,21 @@ class HermesSupervisor:
                         replace(evidence, own_constants=own_constants)
                         for evidence in extracted_evidence
                     ]
+                elif tool_name.endswith(("_act", "_turn_plan")):
+                    # Such a result repeats what the model asked for: that alone is not a source.
+                    with self.evidence_lock:
+                        own_constants = own_script_constants(repr(arguments), self.turn_evidence_ledger)
+                    chosen = [float(constant) for constant in own_constants]
+                    extracted_evidence = [replace(evidence, own_constants=own_constants)
+                                          if evidence.value in chosen else evidence for evidence in extracted_evidence]
                 if extracted_evidence:
                     with self.evidence_lock:
                         self.turn_evidence_ledger.extend(extracted_evidence)
                         if len(self.turn_evidence_ledger) > 1000:
-                            self.turn_evidence_ledger = self.turn_evidence_ledger[:1000]
+                            # What the user gave stays, then the newest results.
+                            given = [item for item in self.turn_evidence_ledger if item.tool_name == "prompt"]
+                            read = [item for item in self.turn_evidence_ledger if item.tool_name != "prompt"]
+                            self.turn_evidence_ledger = [*given, *read[-max(200, 1000 - len(given)):]]
         except (ValueError, KeyError, sqlite3.Error):
             result = StructuredToolResult(
                 call_id=call_id, capability_id=capability_id,

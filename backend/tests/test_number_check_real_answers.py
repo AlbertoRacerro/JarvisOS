@@ -1,5 +1,7 @@
 """The number check on what models really wrote: it speaks up for invented numbers, and only for those."""
 
+import random
+
 import pytest
 
 from app.modules.agents.hermes.provenance import (
@@ -51,10 +53,41 @@ def test_an_invented_number_is_still_flagged() -> None:
     assert raws == ["7,42", "1.873"]
 
 
+def test_a_number_the_model_chose_must_be_called_an_assumption() -> None:
+    asked = extract_prompt_numeric_evidence("Tubo da 8 m e 62 mm: che resa?")
+    evidence = [*asked, *_python("print(7.42)", "7.42", asked)]
+    assert [f["kind"] for f in pre_answer_findings("La resa è 7,42 kg.", evidence, [])] == ["own_choice"]
+    assert pre_answer_findings("La resa, stimata, è 7,42 kg.", evidence, []) == []
+    assert own_script_constants("eta = 0.8; k = 0.62; L = 0.062", asked) == ("0.8", "0.62")
+    assert own_script_constants("eta = 0.62", extract_prompt_numeric_evidence("rendimento 62 %")) == ()
+
+
+def test_common_values_and_other_units_do_not_cover_inventions() -> None:
+    answer = "Resa 64 %, costo 2300 €, 4000 ore, 37 °C, 230 V, 640 mm e −5,31 bar."
+    evidence = extract_prompt_numeric_evidence("La pressione è 5,31 bar.")
+    assert len(pre_answer_findings(answer, evidence, [])) == 7
+    assert pre_answer_findings("Servono 2000 W.", _python("print(1)", "1612.9", []), [])
+    pressure = extract_prompt_numeric_evidence("Pressione 12 500 Pa, volume 1.234.567 L")
+    assert pre_answer_findings("A 12 500 Pa (12,5 kPa) e 1234567 L.", pressure, []) == []
+
+
+def test_few_invented_numbers_pass_among_hundreds_of_results() -> None:
+    dice = random.Random(1)
+
+    def number() -> float:
+        return float(f"{dice.uniform(1, 10) * 10 ** dice.randint(-4, 4):.6g}")
+
+    evidence = [NumericEvidence(number(), "r", "jarvis_process_read", "c") for _ in range(300)]
+    invented = [f"{float(f'{number():.3g}'):f}".rstrip("0").rstrip(".") for _ in range(300)]
+    missed = sum(not pre_answer_findings(f"Vale {text} kg.", evidence, []) for text in invented)
+    assert missed < 0.25 * len(invented)
+
+
 def test_corrections_change_only_their_words() -> None:
-    draft = "Answer: Servono **1613 W**.\n\nLa portata è 5 L/s."
-    assert corrected_answer(draft, "OK") == draft
-    reply = 'Answer: "**1613 W**" => "**1613 W** (rendimento assunto 0,62)"\n<non presente> => <altro>'
-    assert corrected_answer(draft, reply) == draft.replace("**1613 W**", "**1613 W** (rendimento assunto 0,62)")
-    assert corrected_answer(draft, "Servono 1500 W.\n\nHo rifatto il conto.") is None
-    assert corrected_answer(draft, '{"tool_calls":[{"name":"jarvis_python","arguments":{}}]}') is None
+    draft = "Answer: Servono **1613 W** a 15 L/s.\n\n| P | 1613 W |"
+    for reply in ("OK", "OK, tutto a posto.", "", "Ho controllato: 1613 è giusto.", "1613 W =>", "5 L/s => 6 L/s"):
+        assert corrected_answer(draft, reply) == draft
+    reply = 'Ecco:\n```\n1. "1613 W" => "1613 W (rendimento assunto 0,62)"\n<non presente> => <altro>\n```'
+    assert corrected_answer(draft, reply) == draft.replace("1613 W", "1613 W (rendimento assunto 0,62)")
+    again = "Answer: Servono 1500 W.\n\nHo rifatto il conto."
+    assert corrected_answer(draft, again) == again

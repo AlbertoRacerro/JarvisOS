@@ -34,11 +34,14 @@ PRE_ANSWER_REPAIR_REQUEST = (
 _COMMON_KNOWLEDGE = (
     9.80665, math.pi, math.e, 8.314462618, 6.02214076e23, 1.380649e-23, 5.670374419e-8, 96485.33212,  # physics
     101325.0, 1.01325, 273.15, 293.15, 298.15, 22.414,  # reference conditions
-    998.2, 1.002e-3, 1.004e-6, 4184.0, 4186.0, 4.186, 1.204, 1.225, 287.05,  # water at 20 °C and air
+    998.2, 1.002e-3, 1.0016e-3, 1.004e-6, 4184.0, 4186.0, 1.204, 1.225, 287.05,  # water at 20 °C and air
     735.49875, 745.699872, 3.6e6, 86400.0,  # units
-    0.3164, 2.51, 3.7, 5.74, 64.0, 2300.0, 4000.0,  # friction in pipes
 )
-_UNIT_SCALES = (1.0, 10.0, 100.0, 1e3, 1e4, 1e5, 1e6)
+_FORMULA_COEFFICIENTS = (0.3164, 0.316, 2.51, 3.7, 5.74, 64.0, 2300.0, 4000.0)  # friction: part of the formula, not a choice
+_UNIT_SCALES = (1e3, 1e-3, 1e5, 1e-5)  # kW and W, m and mm, bar and Pa
+MAX_SHOWN_ROUNDING = 0.05
+_CALLED_ASSUMPTION = re.compile(r"assum|ipot[ei]|stim|suppo|tipic|prudenzial|scelt|impost|estimat|typical|chosen|guess|circa|about|≈|~",
+                                re.IGNORECASE)
 MISSING_DATA_PHRASES_EN = (
     "data missing", "missing data", "data unavailable", "data is unavailable",
     "not available", "not found", "could not find", "cannot find", "unable to find",
@@ -92,8 +95,11 @@ _FORMULA_MARKS = (  # how formulas write a number, and how prose does
     (re.compile(r"\\[,;:!]|\\ |~"), "\u202f"),
     (re.compile(r"\\(?:cdot|times)(?![A-Za-z])\s*"), "×"),
     (re.compile(r"\^\{\s*([-+−]?\d+)\s*\}"), r"^\1"),
-    (re.compile(r"(?<![\d.,])(\d{1,3})((?:[ \u00a0\u2009\u202f]\d{3})+)(?![\d])"), lambda m: m[1] + re.sub(r"\s", "", m[2])),
+    (re.compile(r"(?<![\d.,])(?<!DN )(?<!PN )(\d{1,3})((?:[ \u00a0\u2009\u202f]\d{3})+)(?![\d])"),
+     lambda m: m[1] + re.sub(r"\s", "", m[2])),
+    (re.compile(r"(?<![\d.,])\d{1,3}(?:(?:\.\d{3}){2,}|(?:,\d{3}){2,})(?![\d])"), lambda m: re.sub(r"[.,]", "", m[0])),
 )
+_HUNDREDTHS = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:%|cm\b)")
 _EXPONENT_PATTERN = re.compile(r"\^[-+−]?\d+")
 _THOUSANDS = re.compile(r"\d{1,3}(?:[.,]\d{3})+")
 
@@ -149,6 +155,9 @@ def _is_exempt_own_constant(value: float) -> bool:
     return math.isclose(absolute, 10.0**exponent, rel_tol=1e-12, abs_tol=0.0)
 
 
+_ANSWER_LABEL = re.compile(r"\s*(?:Answer|Risposta)\s*:\s*", re.IGNORECASE)
+
+
 def _is_plain_number(text: str) -> bool:
     try:
         return math.isfinite(float(text))
@@ -167,7 +176,7 @@ def own_script_constants(
     for raw, value in _number_literals(code):
         if _is_exempt_own_constant(value) or value in seen:
             continue
-        if any(_states(raw, value, evidence.value, any_unit=True) for evidence in evidence_ledger):
+        if any(_same_in_a_unit(value, evidence.value) for evidence in evidence_ledger):
             continue
         seen.add(value)
         constants.append(raw[:MAX_RAW_LEN])
@@ -176,6 +185,7 @@ def own_script_constants(
 
 def extract_prompt_numeric_evidence(prompt: str) -> list[NumericEvidence]:
     """Treat numeric values in the assembled user/context prompt as supplied evidence."""
+    values = [*_all_numbers(prompt), *(value / 100 for share in _HUNDREDTHS.findall(prompt) for value in number_tokens(share))]
     return [
         NumericEvidence(
             value=value,
@@ -183,7 +193,7 @@ def extract_prompt_numeric_evidence(prompt: str) -> list[NumericEvidence]:
             tool_name="prompt",
             tool_call_id="prompt",
         )
-        for value in number_tokens(prompt)[:MAX_LEDGER_ITEMS]
+        for value in values[:MAX_LEDGER_ITEMS]
     ]
 
 
@@ -202,17 +212,40 @@ def _digits(raw: str) -> tuple[str, str]:
     return digits, digits if re.search(r"[.,]", raw) else digits.rstrip("0")
 
 
-def _states(raw: str, value: float, known: float, *, any_unit: bool = False) -> bool:
+def _plain(text: str) -> str:
+    """The text with its numbers written the plain way."""
+    for pattern, written in _FORMULA_MARKS:
+        text = pattern.sub(written, text)
+    return text
+
+
+def _all_numbers(text: str) -> list[float]:
+    """The numbers of a source, read both as they stand and the plain way."""
+    values = number_tokens(text)
+    plain = _plain(text)
+    return values if plain == text else [*values, *number_tokens(plain)]
+
+
+def _same_in_a_unit(value: float, known: float) -> bool:
+    return any(_same_number(value, known * scale) for scale in (1.0, *_UNIT_SCALES))
+
+
+def _states(raw: str, value: float, known: float, *, other_units: bool = True,
+            rounding: float = MAX_SHOWN_ROUNDING) -> bool:
     """Whether a number is a known one as shown: rounded to the digits written, or in a larger or smaller unit."""
     if not value or not known or not math.isfinite(known):
         return value == known
+    if (value < 0) != (known < 0):
+        return False
     shown, sure = _digits(raw)
     for size in {len(shown), len(sure)} - {0}:
         rounded = float(f"{known:.{min(size, 17) - 1}e}")
-        ratio = abs(value / rounded)
-        for scale in _UNIT_SCALES if size > 1 or any_unit or re.search(r"[×x·]\s*10", raw) else (1.0,):
-            if math.isclose(ratio, scale, rel_tol=1e-9) or math.isclose(ratio, 1 / scale, rel_tol=1e-9):
-                return True
+        if abs(rounded - known) > rounding * abs(known):
+            continue
+        precise = size > 2 or re.search(r"[×x·]\s*10", raw)
+        scales = () if not other_units or size < 2 and not precise else _UNIT_SCALES if precise else _UNIT_SCALES[:2]
+        if any(math.isclose(value, rounded * scale, rel_tol=1e-9) for scale in (1.0, *scales)):
+            return True
     return False
 
 
@@ -232,14 +265,22 @@ def pre_answer_findings(
     """Numbers with no source, values a calculation assumed without the answer saying so, and reads that failed."""
     findings: list[dict[str, Any]] = []
     seen: set[str] = set()
+    plain = _plain(answer_text)
     stated = [reading for number in extract_assistant_numbers(answer_text) for reading in _readings(*number)]
     assumed = {constant: float(constant) for evidence in evidence_ledger for constant in evidence.own_constants
                if _is_plain_number(constant)}
-    supplied = [*_COMMON_KNOWLEDGE, *assumed.values()]
+
+    def common(raw: str, value: float) -> bool:
+        return any(_states(raw, value, known, other_units=False, rounding=0.01) for known in _COMMON_KNOWLEDGE)
+
+    def called_assumption(raw: str) -> bool:
+        """The words around the number say that it was chosen."""
+        return any(_CALLED_ASSUMPTION.search(plain[max(0, found.start() - 80):found.end() + 60])
+                   for found in re.finditer(re.escape(raw), plain))
 
     def told(constant: str) -> bool:
         value = assumed[constant]
-        return any(_states(constant, value, known) for known in _COMMON_KNOWLEDGE) or any(
+        return common(constant, value) or value in _FORMULA_COEFFICIENTS or any(
             _states(raw, number, value) for raw, number in stated)
 
     for number in extract_assistant_numbers(answer_text):
@@ -250,9 +291,14 @@ def pre_answer_findings(
         readings = _readings(*number)
         matches = [evidence for evidence in evidence_ledger
                    if any(_states(shown, value, evidence.value) for shown, value in readings)]
-        if not matches:
-            if not any(_states(shown, value, known) for shown, value in readings for known in supplied):
-                findings.append({"kind": "untraced_number", "raw": raw})
+        if any(common(*reading) for reading in readings):
+            continue
+        if any(_states(shown, value, own) for shown, value in readings for own in assumed.values()) and all(
+                evidence.own_constants for evidence in matches):
+            if not called_assumption(raw):
+                findings.append({"kind": "own_choice", "raw": raw})
+        elif not matches:
+            findings.append({"kind": "untraced_number", "raw": raw})
         elif all(evidence.own_constants for evidence in matches):
             silent = [constant for constant in dict.fromkeys(
                 constant for evidence in matches for constant in evidence.own_constants
@@ -312,9 +358,10 @@ def pre_answer_repair_items(findings: Sequence[dict[str, Any]]) -> list[str]:
             raw = finding.get("raw")
             if isinstance(raw, str):
                 assumed = finding.get("own_constants")
-                items.append(f"{raw[:MAX_RAW_LEN]}: calculated with values the answer does not mention "
-                             f"({', '.join(assumed)})"[:MAX_ITEM_LEN] if assumed else
-                             f"{raw[:MAX_RAW_LEN]}: not in the prompt nor in a tool result")
+                doubt = (f"calculated with values the answer does not mention ({', '.join(assumed)})" if assumed else
+                         "your own choice; say that it is an assumption" if finding.get("kind") == "own_choice" else
+                         "not in the prompt nor in a tool result")
+                items.append(f"{raw[:MAX_RAW_LEN]}: {doubt}"[:MAX_ITEM_LEN])
     return items[:MAX_REPAIR_ITEMS]
 
 
@@ -323,21 +370,22 @@ def pre_answer_repair_message(items: Sequence[str]) -> str:
     return f"{PRE_ANSWER_REPAIR_REQUEST}\n" + "\n".join(f"- {item}" for item in bounded)
 
 
-def corrected_answer(draft: str, reply: str) -> str | None:
-    """The draft with only the changes the model asked for, or None when the reply is a new answer or a tool call."""
-    text = re.sub(r"^\s*(?:Answer|Risposta)\s*:\s*", "", reply).strip()
-    if re.fullmatch(r"\W*(?:ok|okay|none|no changes?|nessuna modifica)\W*", text, re.IGNORECASE):
-        return draft
+def corrected_answer(draft: str, reply: str) -> str:
+    """The draft with the changes the model asked for. Only a reply that says it is a new answer takes its place."""
     changes = []
-    for line in filter(None, (line.strip() for line in text.splitlines())):
-        old, arrow, new = line.removeprefix("- ").partition("=>")
-        if not arrow or not old.strip():
-            return None
-        changes.append((_unquoted(old), _unquoted(new)))
+    for line in reply.splitlines():
+        old, arrow, new = re.sub(r"^(?:[-*•]|\d+[.)])\s+", "", _ANSWER_LABEL.sub("", line).strip()).partition("=>")
+        if arrow and _unquoted(old) and _unquoted(new):
+            changes.append((_unquoted(old), _unquoted(new)))
     for old, new in changes:
-        if draft.count(old) == 1:
-            draft = draft.replace(old, new)
-    return draft if changes else None
+        # Not inside a longer number: `5 L/s` is not part of `15 L/s`.
+        start = r"(?<![\d.,])" if old[0].isdigit() else ""
+        end = r"(?![.,]?\d)" if old[-1].isdigit() else ""
+        draft = re.sub(start + re.escape(old) + end, lambda _, new=new: new, draft)  # type: ignore[misc]
+    if changes or not _ANSWER_LABEL.match(reply):
+        return draft
+    words = _ANSWER_LABEL.sub("", reply).strip()
+    return draft if not words or re.match(r"\W*(?:ok\b|no changes?\b|nessuna modifica)", words, re.IGNORECASE) else reply
 
 
 def _unquoted(words: str) -> str:
@@ -559,7 +607,7 @@ def extract_tool_numeric_evidence(
             # filesystem paths and secrets, while bounding the text scanned.
             if _FORBIDDEN_PATH_OR_SECRET.search(obj):
                 return
-            for tok in number_tokens(obj[:100_000]):
+            for tok in _all_numbers(obj[:100_000]):
                 if len(evidence) >= MAX_LEDGER_ITEMS:
                     break
                 evidence.append(
@@ -581,8 +629,7 @@ def extract_assistant_numbers(text: str) -> list[tuple[str, float]]:
     if not text:
         return []
 
-    for pattern, written in _FORMULA_MARKS:
-        text = pattern.sub(written, text)
+    text = _plain(text)
 
     # Identify spans to skip:
     skip_spans: list[tuple[int, int]] = []
@@ -700,6 +747,10 @@ def compute_number_provenance(
 
     for raw, value in raw_candidates:
         status, ev = match_number(raw, value, evidence_ledger)
+        if ev is None:
+            ev = next((known for known in evidence_ledger
+                       if any(_states(*reading, known.value) for reading in _readings(raw, value))), None)
+            status = "verified" if ev is not None else status
         entry: dict[str, Any] = {
             "raw": raw[:MAX_RAW_LEN],
             "value": value,
