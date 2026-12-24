@@ -123,7 +123,7 @@ def test_the_message_remembers_only_what_reached_the_model() -> None:
     assert sent([kept, records, brief], None) == ("Process draft", ["Pump"], True)
     assert sent([kept, records, brief], "size the loop") == ("Process draft", ["Pump"], True)
     assert sent([kept, records, brief], "x" * 50_000) == ("Process draft", ["Pump"], True)  # a long message costs them nothing
-    full = {"source": "jarvis:agent-grant", "content": "g" * 12_000}
+    full = {"source": "jarvis:agent-grant", "content": "g" * 24_000}
     assert sent([full, kept, records, brief], "size the loop") == (None, [], False)  # no room left beside the first block
     assert sent([page], "open the runtime page") == ("buttons of the open page", [], False)  # a light turn
 

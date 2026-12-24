@@ -34,6 +34,7 @@ assert.equal(modelDisplayName("qwen4-35b-a3b-stq"), "Qwen 4 35B");
 const kept = Array.from({ length: 9 }, (_, index) => ({ id: `k${index}` }));
 const carried = { page: null, files: [], kept: [], records: false, images: 0 };
 assert.equal(seenInputs(carried), "");
+assert.equal(seenInputs({ ...carried, project: true }), "project sheet");
 assert.equal(seenInputs({ ...carried, page: "Process draft", files: ["a.csv"], kept: ["Pump"], records: true, images: 2 }), "Process draft · a.csv · 2 images · project records · kept: Pump");
 const sent = (chosen) => sentByDefault(kept, chosen).map(({ id }) => id).join(" ");
 assert.equal(sent({}), "k0 k1 k2 k3 k4 k5");

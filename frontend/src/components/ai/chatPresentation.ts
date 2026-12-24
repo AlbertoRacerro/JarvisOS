@@ -86,6 +86,6 @@ export function estimateTokens(text: string): number {
 }
 
 /** What a message really carried, as one line; empty when it was only text. */
-export const seenInputs = (inputs: { page: string | null; files: string[]; kept: string[]; records: boolean; images: number }): string =>
-  [inputs.page, ...inputs.files, inputs.images ? `${inputs.images} image${inputs.images === 1 ? "" : "s"}` : null, inputs.records ? "project records" : null,
+export const seenInputs = (inputs: { page: string | null; files: string[]; kept: string[]; records: boolean; images: number; project?: boolean }): string =>
+  [inputs.project ? "project sheet" : null, inputs.page, ...inputs.files, inputs.images ? `${inputs.images} image${inputs.images === 1 ? "" : "s"}` : null, inputs.records ? "project records" : null,
     ...inputs.kept.map((title) => `kept: ${title}`)].filter(Boolean).join(" · ");

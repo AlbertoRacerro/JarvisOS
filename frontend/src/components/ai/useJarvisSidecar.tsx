@@ -47,6 +47,7 @@ import AnswerText from "./AnswerText";
 import { AttachmentChips, useChatAttachments, type ChatAttachment } from "./chatAttachments";
 import { AttachButton, DictateButton, EffortControl, StopButton, storedEffort, storeEffort } from "./chatComposer";
 import { ChatHud, LiveTokens, ThinkingBox, useLiveUsage } from "./ChatHud";
+import { NumberCheckNote, WayLabels } from "./AnswerChecks";
 import { compactTokens, estimateTokens, MAX_KEPT_SENT, seenInputs } from "./chatPresentation";
 import { JarvisSees, type SeenItem } from "./JarvisSees";
 import { KeepAnswer, useKeptAnswers } from "./keptAnswers";
@@ -748,6 +749,13 @@ export function useJarvisSidecar(
     return () => window.clearInterval(timer);
   }, [selectedThreadId, detailRunning, inFlightHere, loadDetail]);
 
+  const checkingNumbers = Boolean(detail?.interactions.some((interaction) => interaction.number_check?.state === "running"));
+  useEffect(() => {
+    if (!selectedThreadId || !checkingNumbers || detailRunning || inFlightHere) return;
+    const timer = window.setInterval(() => loadDetail(selectedThreadId, true), 5000);
+    return () => window.clearInterval(timer);
+  }, [selectedThreadId, checkingNumbers, detailRunning, inFlightHere, loadDetail]);
+
   useEffect(() => {
     if (!inFlight && !detailRunning && !relayRunsActive && cloudPendingStarted === null) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -1405,7 +1413,7 @@ export function useJarvisSidecar(
       </li>,
       <li key={interaction.id} className="jarvis-turn">
         <div className={`jarvis-bubble jarvis-bubble--jarvis${running ? " is-working" : ""}${notice && !interaction.assistant_text ? " is-failed" : ""}`}>
-          <div className="jarvis-bubble__meta"><span className="jarvis-bubble__author">{authorLabel}</span>{running ? <span>working…</span> : null}</div>
+          <div className="jarvis-bubble__meta"><span className="jarvis-bubble__author">{authorLabel}</span>{running ? <span>working…</span> : null}<WayLabels ways={interaction.ways} onDrop={running && viaAgent && selectedThreadId ? (way) => sendNote(selectedThreadId, `Risposta normale, senza «${way}».`).then((sent) => sent.accepted) : undefined} /></div>
           {running
             ? (
               <>
@@ -1434,7 +1442,7 @@ export function useJarvisSidecar(
           <WorkspaceActionCards actions={interaction.actions ?? []} onApply={applyAction} onDismiss={dismissAction} onUndo={undoAction}
             technicalDetails={interaction.technical_details}
             technicalInfo={unsafeAssistantText ? interaction.assistant_text : undefined} />
-          {!running && renderNumberProvenance(interaction.number_provenance)}
+          {running ? null : interaction.number_check ? <NumberCheckNote check={interaction.number_check} /> : renderNumberProvenance(interaction.number_provenance)}
           {notice ? <p className="jarvis-bubble__notice" role="status">{notice}</p> : null}
           {interaction.assistant_text_truncated ? <p className="jarvis-bubble__notice">This saved answer was shortened for storage.</p> : null}
           {(interaction.verification_summary?.warning_count ?? 0) > 0 ? <span className="jarvis-verification-warning" role="status" title="Check the answer's units, magnitudes, and physical bounds">⚠ {interaction.verification_summary?.warning_count} verification warning{interaction.verification_summary?.warning_count === 1 ? "" : "s"}</span> : null}

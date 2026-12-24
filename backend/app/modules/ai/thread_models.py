@@ -2,6 +2,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.modules.agents.hermes.number_check import NumberCheckRead
 from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS
 from app.modules.ai.jarvis_context_models import JarvisContextRequest
 from app.modules.ai.kept_answers import MAX_KEPT_PER_TURN, TurnInputsRead
@@ -215,6 +216,10 @@ class AIThreadInteractionRead(BaseModel):
     activity: str | None = None
     turn_plan: TurnPlanRead | None = None
     live_steps: list[LiveStepRead] = Field(default_factory=list)
+    # The ways of working understood from the message, as the chat names them.
+    ways: list[str] = Field(default_factory=list)
+    # Estimates recalculated with Python after the answer.
+    number_check: NumberCheckRead | None = None
     verification_summary: dict[str, Any] | None = None
     number_provenance: NumberProvenanceRead | None = None
     surface_summary: str | None = None
