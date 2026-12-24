@@ -92,13 +92,15 @@ _CODE_PATTERN = re.compile(  # a revision or a hash, and the number of a standar
     r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{8,}\b|\b(?:ISO|EN|UNI|DIN|ASTM|ASME|IEC|NFPA|API)(?:[ -]+[A-Z]{1,4})*[ -]*\d[\d.:-]*")
 _FORMULA_MARKS = (  # how formulas write a number, and how prose does
     (re.compile(r"\{,\}"), ","),
-    (re.compile(r"\\[,;:!]|\\ |~"), "\u202f"),
+    (re.compile(r"\\+[,;:!]|\\ |~|\u200a|&(?:nbsp|thinsp);"), "\u202f"),
     (re.compile(r"\\(?:cdot|times)(?![A-Za-z])\s*"), "×"),
     (re.compile(r"\^\{\s*([-+−]?\d+)\s*\}"), r"^\1"),
     (re.compile(r"(?<![\d.,])(?<!DN )(?<!PN )(\d{1,3})((?:[ \u00a0\u2009\u202f]\d{3})+)(?![\d])"),
      lambda m: m[1] + re.sub(r"\s", "", m[2])),
     (re.compile(r"(?<![\d.,])\d{1,3}(?:(?:\.\d{3}){2,}|(?:,\d{3}){2,})(?![\d])"), lambda m: re.sub(r"[.,]", "", m[0])),
 )
+_SAID_LESS = re.compile(r"\b(?:in meno|inferior|più bass|riduzion|ridott|cal[oai]\b|diminu|perdit|less|lower|below|drop|decreas|reduc|loss)",
+                        re.IGNORECASE)
 _HUNDREDTHS = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:%|cm\b)")
 _EXPONENT_PATTERN = re.compile(r"\^[-+−]?\d+")
 _THOUSANDS = re.compile(r"\d{1,3}(?:[.,]\d{3})+")
@@ -273,10 +275,13 @@ def pre_answer_findings(
     def common(raw: str, value: float) -> bool:
         return any(_states(raw, value, known, other_units=False, rounding=0.01) for known in _COMMON_KNOWLEDGE)
 
+    def around(words: re.Pattern[str], raw: str, before: int, after: int) -> bool:
+        return any(words.search(plain[max(0, found.start() - before):found.end() + after])
+                   for found in re.finditer(re.escape(raw), plain))
+
     def called_assumption(raw: str) -> bool:
         """The words around the number say that it was chosen."""
-        return any(_CALLED_ASSUMPTION.search(plain[max(0, found.start() - 80):found.end() + 60])
-                   for found in re.finditer(re.escape(raw), plain))
+        return around(_CALLED_ASSUMPTION, raw, 80, 60)
 
     def told(constant: str) -> bool:
         value = assumed[constant]
@@ -289,6 +294,8 @@ def pre_answer_findings(
             continue
         seen.add(raw)
         readings = _readings(*number)
+        if number[1] > 0 and around(_SAID_LESS, raw, 30, 30):  # "2,4% in meno" shows a result of -2.4
+            readings = [*readings, *((shown, -value) for shown, value in readings)]
         matches = [evidence for evidence in evidence_ledger
                    if any(_states(shown, value, evidence.value) for shown, value in readings)]
         if any(common(*reading) for reading in readings):

@@ -47,6 +47,12 @@ def test_an_assumption_is_flagged_only_when_the_answer_hides_it() -> None:
     assert pre_answer_findings("Servono 1,6 kW, assumendo un rendimento di 0,62.", evidence, []) == []
 
 
+def test_a_loss_told_in_words_matches_a_negative_result() -> None:
+    evidence = _python("", "-2.4417 30000.0", [])
+    assert pre_answer_findings(r"Il 2,44% in meno, a 30\\,000 Pa.", evidence, []) == []
+    assert [f["raw"] for f in pre_answer_findings("Il guadagno è 2,44 euro.", evidence, [])] == ["2,44"]
+
+
 def test_an_invented_number_is_still_flagged() -> None:
     evidence = extract_prompt_numeric_evidence("Tubo da 50 mm e 20 m.")
     raws = [f["raw"] for f in pre_answer_findings("La letteratura riporta 7,42 W e 1.873 ore su 20 m.", evidence, [])]
