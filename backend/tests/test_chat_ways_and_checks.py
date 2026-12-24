@@ -1,0 +1,317 @@
+"""The chat reads the user's own words, starts from the state of the project and checks its estimates afterwards."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from app.core.database import initialize_database, open_sqlite_connection
+from app.modules.agents.hermes import number_check as checks
+from app.modules.agents.hermes import supervisor as hermes
+from app.modules.agents.hermes.calc_run_tool import run_script
+from app.modules.agents.hermes.supervisor import HERMES_TOOL_ALLOWLIST, run_governed_inference
+from app.modules.agents.hermes.ways import WAYS, WAYS_EVENT, criticism, interaction_ways, previous_ways, recognise_ways
+from app.modules.ai import thread_service
+from app.modules.ai.kept_answers import NOTE_PREFIX
+from app.modules.ai.project_sheet import MAX_SHEET_CHARS, project_sheet
+from app.modules.ai.settings import ensure_ai_settings
+from app.modules.ai.thread_models import AIThreadCreate, AIThreadSubmit
+from app.modules.ai.thread_service import _turn_tools
+from app.modules.consult.heuristics import search_heuristics
+from app.modules.consult.method_sheets import METHOD_SHEETS, method_sheets_for, method_sheets_text
+from app.modules.events.service import log_event
+from app.modules.modeling.models import DecisionCreate
+from app.modules.modeling.project_knowledge_owner import create_decision_in_transaction
+from tests.test_tool_path_repair_426 import _envelope
+
+NOW = "2026-12-24T01:00:00Z"
+
+
+@pytest.fixture(autouse=True)
+def project(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", str(tmp_path))
+    initialize_database()
+    with open_sqlite_connection() as connection:
+        connection.execute("INSERT INTO workspaces (id, name, slug, description, created_at, updated_at) "
+                           "VALUES ('loop', 'Water loop', 'loop', 'A closed loop on a bench.', ?, ?)", (NOW, NOW))
+        connection.commit()
+    ensure_ai_settings()
+
+
+def _reply(text: str, status: str = "success") -> SimpleNamespace:
+    return SimpleNamespace(status=status, response=SimpleNamespace(text=text, finish_reason="stop", usage=None,
+                                                                   raw_provider_metadata={}), flow_id=None, ledger_id=None)
+
+
+def _model(replies: list[str], seen: list[dict[str, Any]]):
+    def run(**request: Any) -> SimpleNamespace:
+        seen.append(request)
+        return _reply(replies.pop(0))
+    return run
+
+
+def _thread() -> str:
+    return thread_service.create_thread(AIThreadCreate(workspace_id="loop", title="Loop")).id
+
+
+def _ask(question: str, thread: str):
+    return thread_service.submit_interaction(workspace_id="loop", thread_id=thread, payload=AIThreadSubmit(
+        request_id=question.replace(" ", "-"), prompt=question, route_class=None)).interaction
+
+
+# --- ways of working -------------------------------------------------------------------------------------------------
+def test_the_words_of_the_message_choose_the_ways_and_again_repeats_them() -> None:
+    seen: list[dict[str, Any]] = []
+    asked = recognise_ways("ancora", ["explore"], runner=_model(['{"ways": ["explore", "nonsense", "explore"]}'], seen),
+                           route_class="local:x", workspace_id="w", session="s")
+    assert asked == ["explore"]
+    assert "previous message asked for: explore" in seen[0]["user_prompt"] and seen[0]["user_prompt"].endswith("ancora")
+    assert all(f"\n{name}: " in seen[0]["user_prompt"] for name in WAYS)
+    for unreadable in ("", "[]", '{"other": 1}'):
+        assert recognise_ways("q", [], runner=_model([unreadable], []), route_class=None, workspace_id=None, session="s") == []
+
+
+def test_a_message_remembers_its_ways_for_the_next_one_and_for_the_chat() -> None:
+    thread = _thread()
+    first, second, third = (_ask(question, thread) for question in ("one", "two", "three"))
+    with open_sqlite_connection() as connection:
+        log_event(connection, event_type=WAYS_EVENT, actor="jarvis", target_type="ai_thread_interaction",
+                  target_id=first.id, workspace_id="loop", payload={"ways": ["explore"]})
+        connection.commit()
+        assert previous_ways(connection, thread, third.id) == []  # only the message just before counts
+        assert interaction_ways(connection, first.id) == ["Esploriamo"] and interaction_ways(connection, second.id) == []
+    assert thread_service.get_thread(workspace_id="loop", thread_id=thread).interactions[0].ways == ["Esploriamo"]
+
+
+def test_each_way_brings_its_tools_whatever_words_were_used() -> None:
+    names = {tool.removeprefix("mcp__jarvis__jarvis_") for tool in _turn_tools("none", "cosa fanno gli altri?", ["state_of_art"])}
+    assert {"web_search", "browser_page_read", "paper_search", "paper_pdf_read", "patent_read"} <= names
+    assert {"records_read", "records_act"} <= {
+        tool.removeprefix("mcp__jarvis__jarvis_") for tool in _turn_tools("process", "scegliamo", ["decide"])}
+    assert "mcp__jarvis__jarvis_process_act" in _turn_tools("process", "scegliamo", ["decide"])
+    for way in WAYS:
+        tools = _turn_tools("none", "", [way])
+        assert set(tools) <= HERMES_TOOL_ALLOWLIST and len(tools) == len(set(tools))
+
+
+def test_a_critic_sees_the_users_words_and_a_silent_one_changes_nothing() -> None:
+    seen: list[dict[str, Any]] = []
+    said = criticism("am I naive?", ["I want a wet cloth on the tank"], "SHEET", runner=_model([" It fails at night. "], seen),
+                     route_class="local:x", workspace_id="w", session="s")
+    assert said == "It fails at night."
+    assert "wet cloth" in seen[0]["user_prompt"] and "SHEET" in seen[0]["user_prompt"]
+    assert criticism("q", [], None, runner=lambda **_: _reply("x", "failed"), route_class=None, workspace_id=None, session="s") is None
+
+
+def test_in_a_conversation_a_short_reply_is_the_answer_and_an_announcement_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.modules.local_ai.runtime.model_registry.get_active_model_entry", lambda: None)
+
+    def replies(texts: list[str], conversation: bool) -> tuple[str, int]:
+        seen: list[dict[str, Any]] = []
+        result = run_governed_inference(_envelope(), runner=_model(texts, seen), structured_output_schema={"type": "object"},
+                                        max_continuations=1, conversation=conversation)
+        return result["text"], len(seen)
+
+    assert replies(["Sì, basta un tubo da 40."], True) == ("Sì, basta un tubo da 40.", 1)
+    assert replies(["Ora cerco i dati:", "Basta un tubo da 40."], True) == ("Basta un tubo da 40.", 2)
+    assert replies(["Yes, 40 is enough.", "Answer: 40."], False) == ("Answer: 40.", 2)  # the fixed format still wants its label
+
+
+# --- the state of the project ----------------------------------------------------------------------------------------
+def _decide(title: str, text: str = "Because.", **extra: Any) -> str:
+    with open_sqlite_connection() as connection:
+        row = create_decision_in_transaction(connection, "loop", DecisionCreate(
+            title=title, decision_text=text, **{"status": "accepted", **extra}))
+        connection.commit()
+    return str(row["id"])
+
+
+def test_the_sheet_holds_what_is_true_now_and_nothing_replaced() -> None:
+    assert project_sheet("loop") is None and project_sheet("missing") is None
+    current = _decide("Tubes in PVC")
+    _decide("Tubes in glass", ledger_state="superseded", ledger_reason="fragile", superseded_by_decision_id=current)
+    _decide("Cooling by fan", ledger_state="discarded", ledger_reason="Air is warmer than the water.")
+    _decide("Second pump", ledger_state="parked", ledger_reason="Too early.", reopen_condition="the flow doubles")
+    _decide("Kept from the chat", notes=f"{NOTE_PREFIX}i1")
+    for status in ("draft", "proposed", "rejected"):
+        _decide("Not accepted", status=status)
+    with open_sqlite_connection() as connection:
+        for key, value, replaces, status in (("p1", "0.3", None, "accepted"), ("p2", "0.5", "p1", "accepted"),
+                                             ("p3", "9.9", "p2", "proposed"), ("p4", "8.8", "p2", "rejected")):
+            connection.execute("INSERT INTO parameters (id, workspace_id, name, value, unit, supersedes_parameter_id, source_ref, "
+                               "status, created_at, updated_at) VALUES (?, 'loop', 'velocity', ?, 'm/s', ?, 'test 3', ?, ?, ?)",
+                               (key, value, replaces, status, NOW, NOW))
+        connection.execute("INSERT INTO parameters (id, workspace_id, name, value_min, unit, created_at, updated_at) "
+                           "VALUES ('p5', 'loop', 'gap', 2, 'mm', ?, ?)", (NOW, NOW))
+        connection.execute("INSERT INTO freshness_invalidations VALUES ('i1', 'loop', 'p1', 'p2', 'd', 1, 0, 0, ?)", (NOW,))
+        connection.execute("INSERT INTO freshness_marks VALUES ('m1', 'loop', 'i1', 'calc_run:r1', 'calc_run', 'r1', 'c', '[]', 'd', ?)",
+                           (NOW,))
+        connection.execute("INSERT INTO design_questions (id, workspace_id, title, what_changes, created_at, updated_at) "
+                           "VALUES ('q1', 'loop', 'Where does the sensor go?', 'the node', ?, ?)", (NOW, NOW))
+        connection.commit()
+    sheet = project_sheet("loop") or ""
+    for present in ("Water loop", "A closed loop", "Tubes in PVC", "velocity = 0.5 m/s", "gap = at least 2 mm", "velocity went from 0.3 to 0.5 m/s", "1 earlier result(s)", "test 3", "Air is warmer",
+                    "Reopen if: the flow doubles", "Where does the sensor go? — the node"):
+        assert present in sheet
+    for absent in ("glass", "= 0.3 m/s", "9.9", "8.8", "Kept from the chat", "Not accepted"):
+        assert absent not in sheet
+    assert sheet.index("Tubes in PVC") < sheet.index("Ideas set aside") < sheet.index("Cooling by fan")
+
+
+def test_a_long_sheet_says_what_it_leaves_out() -> None:
+    for number in range(60):
+        _decide(f"Choice {number}", "word " * 80)
+    sheet = project_sheet("loop") or ""
+    assert len(sheet) < MAX_SHEET_CHARS + 500
+    shown = sum(line.startswith("- Choice") for line in sheet.splitlines())
+    assert f"and {60 - shown} more: read them with" in sheet and "Choice 59" in sheet
+
+
+# --- method sheets ---------------------------------------------------------------------------------------------------
+def test_method_sheets_are_found_in_both_languages_and_by_the_heuristics_tool() -> None:
+    for question, sheet in (("Quanta potenza per la pompa?", "method-pump"), ("How much heat does the exchanger move?", "method-heat"),
+                            ("La perdita di carico nel tubo", "method-pressure-drop"), ("Il telaio affonda? serve più spinta", "method-buoyancy"),
+                            ("Quanto ossigeno togliere con le bolle", "method-gas-exchange")):
+        assert method_sheets_for(question)[0]["id"] == sheet
+    assert method_sheets_text("Grazie, chiaro.") is None
+    assert any(item["id"] == "method-pump" for item in search_heuristics(None, query="pump power")["items"])
+    assert all(len(item["checklist"]) == 4 for item in METHOD_SHEETS)
+
+
+# --- the check after the answer --------------------------------------------------------------------------------------
+_POINTS = json.dumps({"conclusion_holds": False, "summary": "Too small.", "points": [
+    {"said": "5 W", "found": "50 W", "why": "Efficiency.", "judgement": "wrong"},
+    {"said": "1 m/s", "found": "1 m/s", "why": "Fine.", "judgement": "right"}]})
+_ANSWER = "About 5 W, at 1 m/s, with 3 kPa."
+
+
+def _wait(interaction_id: str, state: str) -> checks.NumberCheckRead:
+    for _ in range(200):
+        with open_sqlite_connection() as connection:
+            found = checks.number_check(connection, interaction_id)
+        if found is not None and found.state == state:
+            return found
+        time.sleep(0.02)
+    raise AssertionError(f"never {state}: {found}")
+
+
+def _schedule(interaction_id: str, runner: Any, answer: str = _ANSWER) -> bool:
+    return checks.schedule(interaction_id=interaction_id, workspace_id="loop", route_class="local:x", question="Which pump?",
+                           answer=answer, runner=runner)
+
+
+def test_the_check_corrects_and_the_next_question_knows(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran = []
+    monkeypatch.setattr("app.modules.agents.hermes.calc_run_tool.run_script",
+                        lambda code: (ran.append(code) or "P 50 W", len(ran) > 1))  # the first script fails
+    thread = _thread()
+    interaction = _ask("Which pump", thread)
+    seen: list[dict[str, Any]] = []
+    assert _schedule(interaction.id, _model(["```python\nbad\n```", "Efficiency is low.\n```python\ngood\n```", _POINTS], seen))
+    done = _wait(interaction.id, "done")
+    assert ran == ["bad\n", "good\n"] and "did not run" in seen[1]["user_prompt"]
+    assert [(item.said, item.found) for item in done.findings] == [("5 W", "50 W")] and done.conclusion_holds is False
+    assert "Efficiency is low." in seen[2]["user_prompt"] and seen[2]["metadata"]["session"] == checks.SESSION
+    assert "found 50 W" in checks.checked_block(thread)[0]["content"] and checks.checked_block(_thread()) == []
+
+
+def test_an_answer_without_numbers_is_not_checked() -> None:
+    for answer in ("Use a pump. It is quieter.", "1. Usa un tubo\n2. Chiedi al fornitore\n3) Prova\n\nHai 3 opzioni, 2 prove e 4 tubi."):
+        assert not _schedule("none", _model([], []), answer)
+    assert checks.has_numbers_to_check("Circa 3,5 m³/h, 2–3 kPa e $20\\,\\text{W}$.")
+
+
+def test_the_check_sees_what_the_answer_had() -> None:
+    thread = _thread()
+    worker = SimpleNamespace(turn_tool_outputs=[{"price": 42}])
+    data = checks.data_of_answer(worker, thread, [{"source": "x", "content": "SHEET"}], [SimpleNamespace(name="a.csv", text="flow 7")], 1)
+    for part in ("flow 7", "1 image(s) that you cannot see", '{"price": 42}', "SHEET"):
+        assert part in data
+    assert len(checks.data_of_answer(worker, thread, [{"source": "x", "content": "y" * 90_000}], None, 0)) < 24_100
+    assert checks.data_of_answer(object(), thread, [], None, 0) == ""  # an answer is never lost for its check
+
+
+def test_stop_before_the_first_step_ends_the_question() -> None:
+    worker = SimpleNamespace(stopped_turns={"stopped"})
+    thread_service._end_if_stopped(worker, "running")
+    with pytest.raises(RuntimeError):
+        thread_service._end_if_stopped(worker, "stopped")
+
+
+def test_a_word_from_the_user_is_heard_while_the_ways_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = hermes.HermesSupervisor("python")
+    worker.session = SimpleNamespace(jarvis_thread_id=_thread(), workspace_id="loop")  # type: ignore[assignment]
+    worker.selected_turn_route = lambda: "local:x"  # type: ignore[method-assign]
+    heard = []
+    monkeypatch.setattr(hermes, "recognise_ways", lambda *_, **__: heard.append(worker.add_note("not so")) or ["explore"])
+    assert worker.read_ways("ideas?", "i1") == ["explore"] and heard == [True] and worker.waiting_notes == ["not so"]
+
+
+def test_the_users_question_interrupts_the_check_which_then_starts_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.modules.agents.hermes.calc_run_tool.run_script", lambda code: ("P 50 W", True))
+    asking, free, calls = threading.Event(), threading.Event(), []
+
+    def runner(**request: Any) -> SimpleNamespace:
+        calls.append(request)
+        asking.set()
+        if len(calls) == 1:
+            free.wait(5)
+        return _reply(_POINTS if "structured_output_schema" in request else "```python\nx\n```")
+
+    interaction = _ask("Which pump", _thread())
+    assert _schedule(interaction.id, runner) and asking.wait(5)
+    with checks.user_turn():
+        free.set()
+        time.sleep(0.2)
+        assert len(calls) == 1  # nothing is asked while the user waits for an answer
+    _wait(interaction.id, "done")
+    assert len(calls) == 3
+
+
+def test_a_check_lost_with_the_server_is_not_shown_as_running() -> None:
+    interaction = _ask("Which pump", _thread())
+    checks._record(interaction.id, "loop", checks.NumberCheckRead(state="running"))
+    with open_sqlite_connection() as connection:
+        found = checks.number_check(connection, interaction.id)
+    assert found is not None and found.state == "stopped"
+
+
+def test_a_script_outside_the_conversation_says_whether_it_ended_well(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JARVISOS_STUDIO_USER_CODE_ENABLED", "0")
+    text, ended_well = run_script("print(1)")
+    assert not ended_well and "disabled" in text
+
+
+def test_only_a_conversation_estimates_and_leaves_the_fixed_format() -> None:
+    worker = hermes.HermesSupervisor("python")
+    assert not worker.turn_conversation and not worker.turn_estimates
+    assert not thread_service._is_conversation(SimpleNamespace(selected_turn_route=lambda: "local:x"))
+    chat = SimpleNamespace(selected_turn_route=lambda: "local:x", read_ways=lambda *_: [])
+    assert thread_service._is_conversation(chat)
+    chat.bench_preserve_context = True
+    assert not thread_service._is_conversation(chat)
+
+
+def test_a_cloud_route_never_reads_the_decisions_of_the_project() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.agents.hermes.records_tool import dispatch_records_read_tool
+    from app.modules.ai.agent_contracts import CapabilityGrantRef, CapabilityScope
+
+    _decide("Tubes in PVC")
+    now = datetime.now(UTC)
+    read = {}
+    for route in ("local:qwen", "openrouter:some-model"):
+        grant = CapabilityGrantRef(
+            grant_id="g", capability_id="jarvis.records_read", issuer="jarvis_policy", scope=CapabilityScope(workspace_id="loop"),
+            constraints=thread_service._turn_route(SimpleNamespace(selected_turn_route=lambda route=route: route)),
+            issued_at=now, expires_at=now + timedelta(minutes=1))
+        read[route], _ = dispatch_records_read_tool(SimpleNamespace(arguments={}, session_ref=None), "loop", "error", grant=grant)
+    assert [row["title"] for row in read["local:qwen"]["decisions"]["items"]] == ["Tubes in PVC"]
+    assert read["openrouter:some-model"]["decisions"]["items"] == []
+    assert "1 decisions exist but" in read["openrouter:some-model"]["notice"]

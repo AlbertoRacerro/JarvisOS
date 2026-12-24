@@ -1007,3 +1007,14 @@
 .jarvis-keep.is-kept { color: var(--color-text-primary); }
 .jarvis-keep-form { display: grid; flex: 1 0 100%; gap: 8px; margin: 4px 0; padding: 10px; border: 1px solid var(--color-border-default); border-radius: 10px; background: var(--color-bg-surface); }
 .jarvis-keep-form label small { color: var(--color-text-muted); }
+
+.jarvis-ways { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.jarvis-way { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border: 1px solid var(--color-border-default); border-radius: 999px; background: none; color: var(--color-text-secondary); font: inherit; font-size: 11px; line-height: 18px; }
+button.jarvis-way { cursor: pointer; }
+button.jarvis-way:hover { color: var(--color-text-primary); border-color: currentColor; }
+.jarvis-check { margin: 6px 0 0; color: var(--color-text-muted); font-size: 12px; line-height: 1.5; }
+.jarvis-check > summary { cursor: pointer; }
+.jarvis-check--warning > summary { color: var(--color-status-warning-text); }
+.jarvis-check ul { margin: 4px 0; padding-left: 18px; }
+.jarvis-check strong { color: var(--color-text-primary); }
+.jarvis-check__work pre { max-height: 200px; overflow: auto; font-size: 11px; }

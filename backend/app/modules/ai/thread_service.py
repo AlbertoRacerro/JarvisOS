@@ -5,13 +5,16 @@ import logging
 import math
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 from app.core.database import open_sqlite_connection
+from app.modules.agents.hermes.number_check import checked_block, data_of_answer, number_check, user_turn
+from app.modules.agents.hermes.number_check import schedule as schedule_number_check
+from app.modules.agents.hermes.ways import WAYS, interaction_ways
 from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS
 from app.modules.ai.context_builder import (
     ContextSelectionSpec,
@@ -32,6 +35,7 @@ from app.modules.ai.kept_answers import (
     turn_inputs,
 )
 from app.modules.ai.live_usage import turn_usage
+from app.modules.ai.project_sheet import PROJECT_SHEET_SOURCE, project_sheet_block
 from app.modules.ai.settings import ensure_ai_settings
 from app.modules.ai.thread_models import (
     AIThreadCreate,
@@ -57,6 +61,7 @@ from app.modules.ai.thread_ui_context import (
     render_visible_page_block,
 )
 from app.modules.ai.token_flow_service import create_flow_in_transaction
+from app.modules.consult.method_sheets import method_sheets_text
 from app.modules.engineering.operator_service import capability_reads, evaluator_registry
 from app.modules.events.service import utc_now
 from app.modules.workspaces.service import get_workspace
@@ -309,7 +314,10 @@ def submit_interaction(
     record_sources = {str(block.get("source")) for block in context_blocks or []}
     # Append only after expected selection digests have been checked: those digests
     # continue to bind the user-inspected context, while this envelope stays transient.
+    sheet = project_sheet_block(workspace_id) if _is_local_route_class(
+        effective_route_class, role_id=payload.role_id) else []
     context_blocks = [
+        *sheet,
         *([kept_block(kept)] if kept else []),
         *(context_blocks or []),
         {"source": "jarvis:surface-brief", "content": surface_brief.text},
@@ -366,7 +374,7 @@ def submit_interaction(
     planned = TurnInputsRead(
         page=None if surface_brief.surface == "none" else surface_brief.summary,
         files=[item.name for item in payload.files], kept=[item.title for item in kept],
-        records=bool(record_sources), images=len(model_images or []))
+        records=bool(record_sources), images=len(model_images or []), project=bool(sheet))
 
     if payload.route_class == "hermes:agent":
         from app.modules.agents.hermes.roles import get_role
@@ -575,7 +583,7 @@ def _submit_hermes_interaction(
     try:
         worker = pool.for_thread(thread_id)
         lock = pool.lock_for(thread_id)
-        with lock:
+        with lock, user_turn():
             worker.stop_requested = False
             _ensure_hermes_thread_session(worker, thread_id=thread_id, workspace_id=workspace_id, role_id=payload.role_id)
             blocks = list(context_blocks or [])
@@ -596,6 +604,10 @@ def _submit_hermes_interaction(
                     worker, prompt=prompt, payload=payload, interaction_id=interaction_id, blocks=blocks,
                     workspace_id=workspace_id, thread_id=thread_id, app_state=app_state,
                     route_availability=route_availability, surface_brief=surface_brief, record_sent=record_sent, **image_kwargs)
+            estimates = getattr(worker, "turn_estimates", False) is True
+            check_route = worker.selected_turn_route() if estimates else None
+            check_question = "\n\n".join([prompt, *(text for _, text in worker.turn_notes)]) if estimates else prompt
+            check_data = data_of_answer(worker, thread_id, blocks, payload.files, len(images or [])) if estimates else ""
     except Exception as exc:
         _LOGGER.warning("Hermes turn %s raised %s: %.300s", interaction_id, type(exc).__name__, exc)
         _mark_hermes_failed(interaction_id, reservation_flow_id,
@@ -696,6 +708,10 @@ def _submit_hermes_interaction(
                 raise
     except Exception as exc:
         _mark_hermes_failed(interaction_id, reservation_flow_id, exc)
+    else:
+        if estimates and bounded:
+            schedule_number_check(interaction_id=interaction_id, workspace_id=workspace_id, route_class=check_route,
+                                  question=check_question, answer=bounded, data=check_data, runner=worker.runner)
     pool.schedule_idle_stop(thread_id)
     return AIThreadSubmitRead(interaction=_read_interaction(
         workspace_id=workspace_id, thread_id=thread_id, interaction_id=interaction_id))
@@ -707,6 +723,24 @@ def _run_work_turn(
     route_availability: list[dict[str, object]], surface_brief: Any, images: list[str] | None = None,
     record_sent: Callable[..., None] | None = None,
 ) -> dict[str, Any]:
+    # A local model in the chat: a conversation in plain words, with the ways of working this message asks for.
+    ways: list[str] | None = None
+    if _is_conversation(worker):
+        ways = worker.read_ways(prompt, interaction_id)
+        _end_if_stopped(worker, interaction_id)
+        blocks = [*blocks, *checked_block(thread_id)]
+        sheets = method_sheets_text(prompt)
+        if sheets:
+            blocks.append({"source": "jarvis:method-sheets", "content": sheets})
+        if "challenge" in ways:
+            sheet = next((str(item["content"]) for item in blocks if item.get("source") == PROJECT_SHEET_SOURCE), None)
+            objections = worker.independent_criticism(prompt, sheet)
+            _end_if_stopped(worker, interaction_id)
+            if objections:
+                blocks.append({"source": "jarvis:independent-criticism", "content": (
+                    "Objections by a reader who saw the user's words but none of your answers. Weigh each one: use what "
+                    f"holds, drop what does not.\n{objections}")})
+    tools = _turn_tools(surface_brief.surface, prompt, ways or ())
     workspace = get_workspace(workspace_id)
     refreshed_envelope = _jarvis_system_envelope(
         workspace_id=workspace_id,
@@ -715,7 +749,7 @@ def _run_work_turn(
         route_availability=route_availability,
         route_class=payload.route_class,
         role_id=payload.role_id,
-        granted_tools=_turn_tools(surface_brief.surface, prompt),
+        granted_tools=tools,
     )
     grant_text = _install_hermes_retrieval_grant(worker, payload, workspace_id, thread_id,
                                                  compact=True) or ""
@@ -742,11 +776,18 @@ def _run_work_turn(
         attached["files"] = payload.files
     if payload.effort is not None:
         attached["effort"] = payload.effort
+    if ways is not None:
+        attached["ways"] = ways
     if record_sent is not None:
         record_sent(agent_blocks, prompt)
     return worker.turn(prompt, interaction_id=interaction_id, context_blocks=agent_blocks,
-                       allowed_tools=_turn_tools(surface_brief.surface, prompt),
-                       sheldon_mode=payload.sheldon_mode, **attached)
+                       allowed_tools=tools, sheldon_mode=payload.sheldon_mode, **attached)
+
+
+def _is_conversation(worker: Any) -> bool:
+    """A bench measures the fixed format; a cloud role keeps it too."""
+    return (_is_local_turn(worker) and hasattr(worker, "read_ways")
+            and not (getattr(worker, "bench_preserve_context", False) or getattr(worker, "bench_intermediate_prose", False)))
 
 
 def _record_sent(workspace_id: str, interaction_id: str, planned: TurnInputsRead, record_sources: set[str],
@@ -762,6 +803,7 @@ def _record_sent(workspace_id: str, interaction_id: str, planned: TurnInputsRead
         "page": (planned.page if "jarvis:surface-brief" in sent
                  else "buttons of the open page" if VISIBLE_PAGE_SOURCE in sent else None),
         "kept": planned.kept if KEPT_SOURCE in sent else [],
+        "project": PROJECT_SHEET_SOURCE in sent,
         "records": bool(sent & record_sources)}))
 
 
@@ -773,6 +815,17 @@ def _is_local_turn(worker: Any) -> bool:
         return is_local_route(worker.selected_turn_route())
     except Exception:
         return False
+
+
+def _end_if_stopped(worker: Any, interaction_id: str) -> None:
+    """A question stopped before its first step must not start a new worker."""
+    if interaction_id in getattr(worker, "stopped_turns", ()):
+        raise RuntimeError("stopped before the first step")
+
+
+def _turn_route(worker: Any) -> dict[str, str | int | float | bool]:
+    """Where this turn runs, as a read grant records it."""
+    return {"route_class": str(worker.selected_turn_route()), "is_local": True} if _is_local_turn(worker) else {"is_local": False}
 
 
 def _has_final_answer(result: dict[str, Any]) -> bool:
@@ -1169,7 +1222,7 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
     records_read_grant_id = str(uuid4())
     worker.live_grants[records_read_grant_id] = CapabilityGrantRef(
         grant_id=records_read_grant_id, capability_id="jarvis.records_read", issuer="jarvis_policy",
-        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id), constraints=_turn_route(worker),
         issued_at=now, expires_at=now + lifetime,
     )
     records_act_grant_id = str(uuid4())
@@ -1421,8 +1474,8 @@ def _first_brief_bluecad_part(text: str) -> str | None:
     return parts[0].get("part_id") if parts and isinstance(parts[0].get("part_id"), str) else None
 
 
-def _turn_tools(surface: str, question: str = "") -> list[str]:
-    """Choose at most seven model-visible tools by fixed surface and word rules."""
+def _turn_tools(surface: str, question: str = "", ways: Sequence[str] = ()) -> list[str]:
+    """Choose at most seven model-visible tools by fixed surface and word rules, after those the asked way needs."""
     prefix = "mcp__jarvis__jarvis_"
     names = ["python"]
     words = set(re.findall(r"[a-z]+", question.lower()))
@@ -1478,7 +1531,11 @@ def _turn_tools(surface: str, question: str = "") -> list[str]:
     elif surface == "bluecad":
         names.extend(["bench_read", "bench_run"])
     else:
-        names.extend(["knowledge_read", "turn_plan", "paper_search"])
+        names.extend(["knowledge_read", "turn_plan", "paper_search", "records_read"])
+    needed = [name for way in ways for name in WAYS[way].tools]
+    if needed:
+        names = [*names[:3 if surface in {"process", "bluecad", "studio", "versions"} else 1], *needed]
+        return [prefix + name for name in dict.fromkeys(names)]
     return [prefix + name for name in names[:7]]
 
 
@@ -2393,6 +2450,8 @@ def _interaction_from_row(
         live_steps=live_steps,
         verification_summary=verification_summary,
         number_provenance=number_provenance,
+        ways=interaction_ways(connection, str(row["id"])) if connection is not None else [],
+        number_check=number_check(connection, str(row["id"])) if connection is not None else None,
         id=str(row["id"]),
         request_id=str(row["request_id"]),
         interaction_index=int(row["interaction_index"]),

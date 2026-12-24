@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.core.database import open_sqlite_connection
+from app.modules.agents.hermes.ip_boundary import is_local_route
 from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCall
 from app.modules.workspace_actions import service as wa_service
 from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
@@ -120,6 +121,11 @@ def dispatch_records_read_tool(
         ).fetchall()
         decisions = [_compact_record(dict(row)) for row in decision_rows]
 
+    # Decisions are the project's own words, like the project sheet: a route outside this computer never reads them.
+    withheld = decisions_total if grant is not None and not is_local_route(grant=grant) else 0
+    if withheld:
+        decisions = []
+
     roadmap_truncated = roadmap_total > _ROADMAP_LIMIT
     reminders_truncated = reminders_total > _REMINDER_LIMIT
     decisions_truncated = decisions_total > _DECISION_LIMIT
@@ -132,6 +138,8 @@ def dispatch_records_read_tool(
             if any_truncated
             else "All matching records returned within bounds."
         )
+        if withheld:
+            notice += f" {withheld} decisions exist but are only read by a model on this computer."
         return {
             "notice": notice,
             "roadmap_items": {

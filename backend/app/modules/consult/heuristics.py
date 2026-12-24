@@ -6,6 +6,8 @@ import re
 import sqlite3
 from typing import Any
 
+from app.modules.consult.method_sheets import METHOD_SHEETS
+
 _TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
 _POSIX_PATH_RE = re.compile(
     r"(?:^|(?<=[\s(\"'=,:]))(?:/(?:Users|home|var|tmp|etc|opt|srv|mnt|root|app|data)[^\s\"'`<>|),;]*|/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+){2,})"
@@ -446,7 +448,7 @@ def search_heuristics(
     query_tokens = _tokenize(normalized_query)
     scored: list[tuple[float, int, str, dict[str, Any]]] = []
 
-    for entry in BUILTIN_HEURISTICS:
+    for entry in (*BUILTIN_HEURISTICS, *METHOD_SHEETS):
         if normalized_domain and entry["domain"] != normalized_domain:
             continue
         score = _score_builtin(entry, query_tokens)

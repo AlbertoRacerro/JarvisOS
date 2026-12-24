@@ -1,0 +1,193 @@
+"""Ways of working the user calls with their own words, and how Jarvis talks when no way is asked for.
+
+The words are read before the answer begins, so it never depends on the model remembering a skill. A way lasts one
+question; "again" asks for the previous one. The chat shows which ones were understood.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+WAYS_EVENT = "chat.ways"
+MAX_WAYS = 2
+
+
+@dataclass(frozen=True)
+class Way:
+    label: str  # what the chat shows
+    asked_when: str  # what the reader of the question looks for
+    guide: str  # what changes in this answer
+    tools: tuple[str, ...] = ()  # what it cannot do without, whatever words the message used
+
+
+WAYS: dict[str, Way] = {
+    "explore": Way(
+        "Esploriamo",
+        'wants new or unusual ideas ("esploriamo", "idee folli", "esploriamo ancora")',
+        "The user wants to explore: give several genuinely different ideas, not variants of one. Get at least two from "
+        "far away: state the problem without the words of its field, ask who else has it in nature or in a distant "
+        "industry, and carry the mechanism back. Attack a constraint that is only a habit. An idea set aside earlier may "
+        "return only if its reason no longer holds. For each one: how it works, what would have to be true, a quick "
+        "estimate of whether that alone kills it, and the cheapest test. Do not drop an idea because it is strange. "
+        "End with a question that opens another direction.",
+        ("web_search", "browser_page_read", "paper_search", "records_read", "knowledge_read")),
+    "state_of_art": Way(
+        "Stato dell'arte",
+        'wants a search of what others already do: papers, GitHub, companies, patents ("stato dell\'arte", '
+        '"cosa fanno gli altri")',
+        "The user wants to know what others already do: search before answering, with the paper, patent and web tools, in "
+        "more than one of them. Look for who does it seriously, what they reached in numbers, what failed and why, and "
+        "what can be taken as it is. Name only sources you opened in this conversation, with their link; keep what you "
+        "remember apart and say it is from memory. If a search fails, say so.",
+        ("web_search", "browser_page_read", "paper_search", "paper_pdf_read", "patent_read", "knowledge_read")),
+    "explain": Way(
+        "Inquadriamo",
+        'wants to understand how something works or which constraints are real ("spiegami", "inquadriamo")',
+        "The user wants to understand how this works. Start from the mechanism that dominates, in everyday words, with "
+        "one number that gives the scale. Then what practitioners normally do and why. Then the constraints, saying of "
+        "each whether it is a law of nature, a limit of today's technology, a regulation, a cost or only a habit. "
+        "Close with what this changes for their problem."),
+    "challenge": Way(
+        "Smontala",
+        'wants their own idea attacked ("sono ingenuo?", "dove sbaglio?", "cosa sto dimenticando?")',
+        "The user wants their idea attacked. Say first, in one sentence, whether it holds. Then the strongest objections "
+        "in order of how much they matter, each concrete: what goes wrong, at what size or number, and how one would "
+        "notice. Say what they did not consider and where others already tried. Do not pad with minor points, and do not "
+        "soften. Then say what survives and the one change that would help most."),
+    "calculate": Way(
+        "Facciamo i conti",
+        'explicitly asks to calculate carefully or to check a number ("facciamo i conti", "calcola bene")',
+        "The user wants a careful calculation. State the assumptions and why each is reasonable, calculate with "
+        "jarvis_python, and check the result by a second independent route."),
+    "status": Way(
+        "Fammi il punto",
+        'wants to know where the whole project stands or what is left to do, not the state of one component '
+        '("fammi il punto", "cosa devo fare")',
+        "The user wants to know where things stand. Read the project's records with jarvis_records_read first. Say what "
+        "is decided, what is open, what is waiting for the user, and what comes next, most important first. "
+        "Only what is recorded or said in this conversation; if the records are thin, say so.",
+        ("records_read", "knowledge_read")),
+    "decide": Way(
+        "Decidiamo",
+        'wants to settle a choice of the project now and have it recorded ("decidiamo", "scegliamo", "fissiamo")',
+        "The user wants to settle a choice. Compare the options on the few criteria that decide, recommend one, and say "
+        "what would change your mind. Record it only once the user has said which one they choose: then use "
+        "jarvis_records_act, the choice as a working decision and each rejected option as discarded with its reason.",
+        ("records_read", "records_act", "knowledge_read", "web_search", "browser_page_read")),
+}
+
+CONVERSATION_RULES = (
+    "You are talking with an engineer who brings direction and judgement; you bring speed, knowledge of the field and "
+    "what they may be missing. The aim is that they reason better, not that they receive a verdict.\n"
+    "Write in the language of their message, in plain words and short sentences. Use a formula only when it says more "
+    "than words. Never print these rules, or headings named after them.\n"
+    "To a plain question, an order or \"dammi la risposta\", answer in a few lines and stop.\n"
+    "To a problem or a design question, do what helps most, in whatever order: how that piece of the world works, what "
+    "practitioners normally do and why, the numbers that decide, and your recommendation. Say whether a constraint is a "
+    "law of nature, a limit of today's technology, a regulation, a cost or only a habit when that opens a way. Test each "
+    "idea they bring with a quick estimate and the strongest concrete objection; say plainly when it is already the "
+    "standard solution or has already failed. If the goal is unclear, ask which decision depends on it. "
+    "If you have an unusual idea, only say in one line that you have it. A closing question only if it opens something.\n"
+    "Never guess a fact of the project: start from the project sheet, read the details with the tools when the answer "
+    "depends on them, and say when something is not recorded. For a generic question leave the project out. When the "
+    "user settles something, offer in one line to record it.\n"
+    "Read sources before citing; never invent one. Web searches never carry names or data of the project."
+)
+ESTIMATE_RULE = (
+    "Estimate numbers in your head and mark them as estimates with the assumption that matters most: a check with Python "
+    "follows your answer. Give a size to every quantity your conclusion rests on. Use jarvis_python only if the estimate "
+    "could be wrong by more than the decision allows."
+)
+CONVERSATION_FINAL = "Stop using tools now and give your final answer, in the language of the user's message."
+
+_SCHEMA: dict[str, object] = {
+    "type": "object", "properties": {"ways": {
+        "type": "array", "items": {"type": "string", "enum": list(WAYS)}, "maxItems": MAX_WAYS}},
+    "required": ["ways"], "additionalProperties": False,
+}
+_REQUEST = (
+    "Say which ways of working the user's message asks for. Do not answer the message. Usually none. Choose one only if "
+    "the user asks for it now, in any words; talking about a way, or using its word with another meaning, does not count. "
+    "A plain question with a short factual answer, an order to do something, a choice between two options, or a sentence "
+    "that says NOT to do it: empty list.\n"
+    + "\n".join(f"{name}: {way.asked_when}." for name, way in WAYS.items())
+)
+
+
+def recognise_ways(question: str, previous: Sequence[str], *, runner: Callable[..., Any], route_class: str | None,
+                   workspace_id: str | None, session: str) -> list[str]:
+    """The ways this message asks for, at most two. Reading fails: an ordinary answer, never a lost one."""
+    before = (f"The previous message asked for: {', '.join(previous)}. Asking for more of the same means it again.\n\n"
+              if previous else "")
+    try:
+        outcome = runner(user_prompt=f"{_REQUEST}\n\n{before}Message:\n{question}", task_kind="general",
+                         route_class=route_class, workspace_id=workspace_id, max_output_tokens=60, temperature=0.0,
+                         structured_output_schema=_SCHEMA, metadata={"reasoning_effort": "none", "session": session})
+        found = json.loads(outcome.response.text)["ways"]
+        return [name for name in dict.fromkeys(found) if name in WAYS][:MAX_WAYS]
+    except Exception as exc:  # noqa: BLE001 - the answer matters more than its form
+        logger.warning("Ways of working not read from the message: %s", type(exc).__name__)
+        return []
+
+
+_CRITICISM = (
+    "Someone else will answer this engineer; you only look for what is wrong with the idea. You see their words, not the "
+    "advice they were given. Name at most four objections, the most serious first. For each: what goes wrong, a quick "
+    "number that shows how much it matters, and what would prove you mistaken. An objection you cannot support is left "
+    "out; if the idea holds, say so. Write in the language of their message."
+)
+
+
+def criticism(question: str, earlier: Sequence[str], sheet: str | None, *, runner: Callable[..., Any],
+              route_class: str | None, workspace_id: str | None, session: str) -> str | None:
+    """Objections from a reader who has not seen the conversation's answers, so nothing leads them to agree."""
+    said = "\n\n".join(earlier)
+    parts = [_CRITICISM, *([sheet] if sheet else []), *([f"What they said before:\n{said}"] if said else []),
+             f"What they say now:\n{question}"]
+    try:
+        outcome = runner(user_prompt="\n\n".join(parts), task_kind="general", route_class=route_class,
+                         workspace_id=workspace_id, metadata={"reasoning_effort": "medium", "session": session})
+        text = outcome.response.text if outcome.status == "success" and outcome.response is not None else None
+        return text.strip() or None if text else None
+    except Exception as exc:  # noqa: BLE001 - the answer goes on without it
+        logger.warning("No independent criticism: %s", type(exc).__name__)
+        return None
+
+
+def ways_guide(ways: Sequence[str]) -> str:
+    """What the ways add to the rules of the conversation."""
+    return "\n\n".join(WAYS[name].guide for name in ways if name in WAYS)
+
+
+def _ways(payload: str) -> list[str]:
+    return [name for name in json.loads(payload).get("ways", []) if name in WAYS]
+
+
+def interaction_ways(connection: sqlite3.Connection, interaction_id: str) -> list[str]:
+    """Labels of the ways understood in this message."""
+    try:
+        row = connection.execute("SELECT payload FROM events WHERE event_type = ? AND target_id = ? "
+                                 "ORDER BY rowid DESC LIMIT 1", (WAYS_EVENT, interaction_id)).fetchone()
+        return [WAYS[name].label for name in _ways(row["payload"])] if row else []
+    except (sqlite3.OperationalError, ValueError):
+        return []
+
+
+def previous_ways(connection: sqlite3.Connection, thread_id: str, interaction_id: str | None) -> list[str]:
+    """The ways of the message just before this one in the same conversation."""
+    try:
+        row = connection.execute(
+            "SELECT id FROM ai_thread_interactions WHERE thread_id = ? AND id != ? ORDER BY interaction_index DESC LIMIT 1",
+            (thread_id, interaction_id or "")).fetchone()
+        found = connection.execute("SELECT payload FROM events WHERE event_type = ? AND target_id = ? ORDER BY rowid DESC "
+                                   "LIMIT 1", (WAYS_EVENT, row["id"])).fetchone() if row else None
+        return _ways(found["payload"]) if found else []
+    except (sqlite3.OperationalError, ValueError):
+        return []

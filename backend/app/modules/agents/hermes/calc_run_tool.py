@@ -102,6 +102,20 @@ def argument_problem(arguments: dict[str, Any]) -> str:
     return "invalid arguments: `code` is too large to run"
 
 
+def _run_sandboxed(source: str) -> Any:
+    from app.modules.studio_runtime import runtime
+
+    table = runtime.PROFILES["calculation"]
+    limits = runtime.Limits(**{name: table[name] for name in runtime.AppliedLimits.model_fields})
+    return runtime.run(runtime.RunRequest(source=source, inputs={}, limits=limits), profile="calculation")
+
+
+def run_script(code: str) -> tuple[str, bool]:
+    """Run a script in the same sandbox outside a conversation: what it printed, and whether it ended well."""
+    record = _run_sandboxed(code + _MAIN_SUFFIX)
+    return _result_text(record), record.classification == "ok" and bool((record.stdout or "").strip())
+
+
 def dispatch_calc_run_tool(call: StructuredToolCall, workspace_id: str,
                            error: str) -> tuple[dict[str, Any] | None, str]:
     """Run the script; refusals return (None, code) and run nothing. Never raises."""
@@ -117,9 +131,7 @@ def dispatch_calc_run_tool(call: StructuredToolCall, workspace_id: str,
     except UnicodeEncodeError:
         return None, "invalid_arguments"
     try:
-        table = runtime.PROFILES["calculation"]
-        limits = runtime.Limits(**{name: table[name] for name in runtime.AppliedLimits.model_fields})
-        record = runtime.run(runtime.RunRequest(source=source, inputs={}, limits=limits), profile="calculation")
+        record = _run_sandboxed(source)
     except Exception:
         return None, "calc_unavailable"
     _log_run(call, workspace_id, record)

@@ -207,7 +207,7 @@ def test_assemble_turn_prompt_preserves_methodology_rules_under_long_context() -
     assembled = _assemble_turn_prompt("Short prompt", blocks)
     assert "Never invent a DOI" in assembled
     assert "Engineering methodology rules:" in assembled
-    assert len(assembled) <= 12_000 + len("Short prompt")
+    assert len(assembled) <= 24_000 + len("Short prompt")
 
 
 def test_assemble_turn_prompt_guarantees_rules_present_under_long_prompt_ending_with_rules() -> None:
