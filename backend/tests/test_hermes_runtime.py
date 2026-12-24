@@ -341,6 +341,23 @@ def test_turn_without_a_model_answer_is_reported_failed() -> None:
     assert "empty_response_exhausted" in frames[0]["error"]
 
 
+def test_a_conversation_hermes_cannot_summarise_goes_on() -> None:
+    from app.modules.agents.hermes.worker_shim import Worker as ShimWorker
+
+    shim = ShimWorker.__new__(ShimWorker)
+    shim.history, shim.session_id = [], lambda: "hermes-session"
+    summarising: list[bool] = []
+
+    def run(**_kwargs: Any) -> dict[str, Any]:
+        summarising.append(shim.agent.compression_enabled)
+        reason = "context_compression_timeout" if summarising[-1] else "text_response(finish_reason=stop)"
+        return {"turn_exit_reason": reason, "api_calls": 0, "final_response": "137 litres"}
+
+    shim.agent = SimpleNamespace(run_conversation=run, compression_enabled=True)
+    assert shim._converse("how many litres?")["final_response"] == "137 litres"
+    assert summarising == [True, False] and shim.agent.compression_enabled
+
+
 def test_governed_inference_maps_result_and_cancellation() -> None:
     envelope = infer_envelope(_frame())
     calls: list[dict[str, object]] = []

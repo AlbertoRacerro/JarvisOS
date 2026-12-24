@@ -1225,6 +1225,21 @@ class Worker:
         compressor.update_model(compressor.model, window, compressor.base_url, compressor.api_key,
                                 compressor.provider, compressor.api_mode)
 
+    def _converse(self, prompt: str) -> dict[str, Any]:
+        """One message through Hermes. When it finds nothing to summarise (a few very long messages) it would end the
+        conversation there: the message then goes as it is, and Jarvis shortens the oldest part to fit."""
+        for summarise in (True, False):
+            before = getattr(self.agent, "compression_enabled", False)
+            self.agent.compression_enabled = before and summarise
+            try:
+                result: dict[str, Any] = self.agent.run_conversation(
+                    user_message=prompt, conversation_history=list(self.history), task_id=self.session_id())
+            finally:
+                self.agent.compression_enabled = before
+            if result.get("turn_exit_reason") != "context_compression_timeout" or result.get("api_calls"):
+                break
+        return result
+
     def run_turn(self, request_id: str, prompt: str, allowed_tools: list[str] | None = None,
                  sheldon_mode: bool = False, ephemeral_attempt: bool = False) -> None:
         if not self.turn_lock.acquire(blocking=False):
@@ -1261,8 +1276,7 @@ class Worker:
                 self.agent.ephemeral_system_prompt = instructions
             if self.context_window:
                 self._size_compaction(self.context_window)
-            result = self.agent.run_conversation(
-                user_message=prompt, conversation_history=list(self.history), task_id=self.session_id())
+            result = self._converse(prompt)
             next_history = (list(result.get("messages") or self.history) if bench_preserve_context_enabled()
                             else (carried_history if self.context_window else compact_history)(
                                 result.get("messages") or self.history))
