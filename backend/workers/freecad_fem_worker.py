@@ -14,6 +14,7 @@ import json
 import math
 import os
 import re
+import signal
 import sys
 import traceback
 import unicodedata
@@ -477,11 +478,32 @@ def _run(job):
     return result
 
 
+def _watch_lifeline():
+    """Kill the whole run when Jarvis dies: its limits die with it, and Gmsh and ccx would go on.
+
+    Jarvis holds the write end of our stdin and never writes. The watcher is a process, not a thread,
+    because FreeCAD may keep the interpreter lock while it waits for a tool.
+    """
+    if os.environ.pop("JARVIS_FEM_LIFELINE", None) != "stdin":
+        return
+    if os.fork() == 0:
+        try:
+            while os.read(0, 4096):
+                pass
+        finally:
+            os.killpg(0, signal.SIGKILL)  # the group Jarvis started for this run, this process included
+            os._exit(1)
+    devnull = os.open(os.devnull, os.O_RDONLY)  # Gmsh and ccx need not see the pipe
+    os.dup2(devnull, 0)
+    os.close(devnull)
+
+
 def main(argv):
     if len(argv) != 4 or argv[1] not in OPERATIONS:
         sys.stderr.write("usage: freecad_fem_worker.py <probe|inspect|run> job.json result.json\n")
         return 2
     operation, job_path, result_path = argv[1:4]
+    _watch_lifeline()  # before FreeCAD is imported: forking is safe only while there is one thread
     result = {"operation": operation, "ok": False, "error": None}
     try:
         job = _load_job(job_path)

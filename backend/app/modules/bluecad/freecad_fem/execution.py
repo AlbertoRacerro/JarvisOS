@@ -1,7 +1,8 @@
 """Fail-closed execution of the FreeCAD FEM worker (spec 503).
 
 The worker runs under the one hash-pinned FreeCAD runtime of Spec 327/492 (`_configured_runtime`), in its own
-Linux process session under `RunLimits`, so a timeout kills the worker and the solver and mesher it started.
+Linux process session under `RunLimits`, so a timeout kills the worker and the solver and mesher it started;
+the worker does the same itself when the backend dies (its stdin pipe closes).
 `ccx` and `gmsh` come from the existing hash-pinned registry entries. Nothing here accepts free text for
 the worker: the job is data built from validated settings.
 """
@@ -145,6 +146,7 @@ def _env(run_dir: Path, runtime: Path) -> dict[str, str]:
         "LC_ALL": "C.UTF-8",
         "PYTHONIOENCODING": "utf-8",
         "OMP_NUM_THREADS": "1",
+        "JARVIS_FEM_LIFELINE": "stdin",
     }
 
 
@@ -155,7 +157,7 @@ def run_worker(operation: str, run_dir: Path, job: dict[str, Any], limits: RunLi
     result_path.unlink(missing_ok=True)
     command = [str(runtime), str(WORKER_SCRIPT), operation, JOB_FILE, RESULT_FILE]
     try:
-        done = _run_limited(command, run_dir, _env(run_dir, runtime), limits, None, None)
+        done = _run_limited(command, run_dir, _env(run_dir, runtime), limits, None, None, lifeline=True)
     except (OSError, ToolRegistryError) as exc:
         raise FemExecutionError("FREECAD_FEM_RUNTIME_UNAVAILABLE", "FreeCAD non è partito.", 502) from exc
     finally:

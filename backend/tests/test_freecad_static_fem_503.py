@@ -146,8 +146,11 @@ import hashlib  # noqa: E402
 import importlib.util  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
+import signal  # noqa: E402
 import stat  # noqa: E402
+import subprocess  # noqa: E402
 import sys  # noqa: E402
+import time  # noqa: E402
 import zipfile  # noqa: E402
 from pathlib import Path  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
@@ -1094,6 +1097,80 @@ def test_result_paths_from_the_worker_stay_inside_the_run_directory(tmp_path: Pa
         assert refused.value.code == "FREECAD_FEM_WORKER_PROTOCOL_ERROR"
 
 
+# Stands in for FreeCAD waiting on Gmsh or ccx: a child process that outlives its parent unless something kills it.
+_SLOW_FREECAD = """import os, subprocess, time
+child = subprocess.Popen(["sleep", "60"])
+with open("pids.tmp", "w") as handle:
+    handle.write(f"{os.getpid()} {child.pid}")
+os.replace("pids.tmp", "pids")
+time.sleep(60)
+"""
+_BACKEND = """import sys
+from pathlib import Path
+from app.modules.bluecad.freecad_fem import execution
+run_dir = Path(sys.argv[1])
+limits = execution.RunLimits(wall_seconds=60, memory_bytes=2**30, disk_bytes=2**30, output_bytes=2**20, disk_path=run_dir)
+execution.run_worker("probe", run_dir, {"operation": "probe"}, limits, Path(sys.argv[2]))
+"""
+
+
+def _fake_runtime(tmp_path: Path, freecad_module: str) -> Path:
+    """A runtime whose Python finds a stand-in FreeCAD, so the real worker script runs."""
+    (tmp_path / "fake").mkdir()
+    (tmp_path / "fake" / "FreeCAD.py").write_text(freecad_module, encoding="utf-8")
+    runtime = tmp_path / "python"
+    runtime.write_text(f'#!/bin/sh\nPYTHONPATH="{tmp_path / "fake"}" exec "{sys.executable}" "$@"\n', encoding="utf-8")
+    runtime.chmod(0o755)
+    return runtime
+
+
+def _running(pid: int) -> bool:
+    try:
+        line = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return False
+    return line[line.rfind(")") + 2] != "Z"
+
+
+def _wait_for(condition, seconds: float = 10.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return condition()
+
+
+def test_the_worker_and_its_tools_stop_when_the_backend_is_killed(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    runtime = _fake_runtime(tmp_path, _SLOW_FREECAD)
+    backend = subprocess.Popen([sys.executable, "-c", _BACKEND, str(run_dir), str(runtime)],  # noqa: S603
+                               env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1])})
+    pids: list[int] = []
+    try:
+        assert _wait_for((run_dir / "pids").exists, 30)
+        pids = [int(pid) for pid in (run_dir / "pids").read_text().split()]
+        assert all(map(_running, pids))
+        backend.kill()
+        backend.wait()
+        assert _wait_for(lambda: not any(map(_running, pids))), [pid for pid in pids if _running(pid)]
+    finally:
+        backend.kill()
+        backend.wait()
+        for pid in pids:
+            if _running(pid):
+                os.kill(pid, signal.SIGKILL)
+
+
+def test_the_watcher_does_not_hold_up_a_worker_that_ends_by_itself(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    runtime = _fake_runtime(tmp_path, "raise ImportError('stand-in failure')\n")
+    limits = execution.RunLimits(wall_seconds=30, memory_bytes=2**30, disk_bytes=2**30, output_bytes=2**20, disk_path=run_dir)
+    result = execution.run_worker("probe", run_dir, {"operation": "probe"}, limits, runtime)
+    assert result["ok"] is False and "stand-in failure" in result["error"]["message"]
+    assert result["_usage"]["output_open"] is False and result["_usage"]["elapsed_seconds"] < 10
+
+
 @pytest.mark.parametrize("tamper", ["content", "file_symlink", "directory_symlink"])
 def test_a_tampered_or_symlinked_source_file_is_refused(env, tamper: str) -> None:
     from app.core.paths import build_paths
@@ -1134,7 +1211,8 @@ def test_the_worker_gets_a_minimal_environment(tmp_path: Path, monkeypatch: pyte
     result = _call_worker(tmp_path, monkeypatch, "import json, os\n"
                           "json.dump({'ok': True, 'env': sorted(os.environ)}, open('result.json', 'w'))\n")
     allowed = {"PATH", "PYTHONPATH", "TMPDIR", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
-               "QT_QPA_PLATFORM", "LANG", "LC_ALL", "PYTHONIOENCODING", "OMP_NUM_THREADS"}
+               "QT_QPA_PLATFORM", "LANG", "LC_ALL", "PYTHONIOENCODING", "OMP_NUM_THREADS",
+               "JARVIS_FEM_LIFELINE"}
     assert set(result["env"]) - {"LC_CTYPE"} <= allowed
 
 
