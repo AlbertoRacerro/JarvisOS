@@ -34,7 +34,7 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/events` | live | Audit event log with redaction of secret-bearing keys. | 0 / 0 | — (+38 through imports) | 2 / 0 / 0 | yes (55) | yes (8) | n/a | meets | 100 |
 | `backend/app/modules/files` | live | Artifact records and a small artifact registry. | 0 / 0 | — (+38 through imports) | 4 / 0 / 0 | no (0) | no (0) | n/a | meets | <100 |
 | `backend/app/modules/flowsheet` | live | Record lineage graph: dependency, provenance and freshness between model specs, runs, artifacts, parameters, decisions, AI jobs and evidence. Not a process flowsheet; to be rethought. | 1 / 6 | — (+38 through imports) | 4 / 0 / 0 | yes (5) | no (0) | n/a | built_badly | 2100 |
-| `backend/app/modules/local_ai` | live | Local model runtime (llama.cpp, Ollama), advisory classification and the local-model selection and resource arbiter. | 4 / 5 | `decide` (+37 through imports) | 24 / 1 / 0 | yes (32) | no (0) | n/a | meets | 5500 |
+| `backend/app/modules/local_ai` | live | Local model runtime (llama.cpp, Ollama), advisory classification and the local-model selection and resource arbiter. | 4 / 5 | `decide` (+37 through imports) | 24 / 1 / 0 | yes (33) | no (0) | n/a | meets | 5500 |
 | `backend/app/modules/local_ai_eval` | in-development | Re-evaluation harnesses for local models (classification budget, fast intake, routing). Written for earlier model generations and to be improved; not reachable from the app. | 0 / 0 | — | 0 / 0 / 6 | yes (4) | no (0) | n/a | built_badly | 5500 |
 | `backend/app/modules/materials` | live | Extensible workspace-scoped engineering materials library with provenanced properties, missing-data tracking, and shared CAD/FEM/optics/economics adapters. | 7 / 7 | — (+8 through imports) | 5 / 0 / 0 | yes (2) | no (0) | n/a | meets | 1500 |
 | `backend/app/modules/memory` | live | Proposal and promotion lifecycle for engineering records, literature records and search, and the Jarvis knowledge actions. | 22 / 24 | — (+38 through imports) | 18 / 0 / 0 | yes (33) | yes (9) | n/a | meets | 5500 |
@@ -180,7 +180,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 - `backend/app/modules/economics` (`tested=yes (7)`, `e2e=yes (1)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/environment` (`tested=yes (9)`, `e2e=yes (3)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/events` (`tested=yes (55)`, `e2e=yes (8)`, `public_case=n/a`, `alpha_target=meets`)
-- `backend/app/modules/local_ai` (`tested=yes (32)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/local_ai` (`tested=yes (33)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/materials` (`tested=yes (2)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/memory` (`tested=yes (33)`, `e2e=yes (9)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/modeling` (`tested=yes (46)`, `e2e=yes (4)`, `public_case=n/a`, `alpha_target=meets`)
@@ -202,7 +202,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `backend/app/api` | live | System routes: health check, system info and storage initialization. | `/health`, `/system/info`, `/system/initialize` | 400 |
 | `backend/app/core` | live | Configuration, data-root paths, the SQLite database with additive schema (one `*_schema.py` per owner), the project-pack loader, the optional private vault overlay, bootstrap, errors and static serving of the built frontend. | `database.py`, `schema.py`, `packs.py`, `paths.py`, `config.py`, `theme_loader.py`, `appearance_profiles.py` | 6000 |
 | `backend/app/schemas` | backlog-candidate | One shared dataclass (ServiceStatus) with no consumer in the app; delete it or give it a purpose. | `common.py` | <100 |
-| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 212900 |
+| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 213000 |
 | `configs` | live | Declarative configuration: AI provider catalog, cloud escalation and egress policy, architecture-enforcement rules, BLUECAD tool registry, relay gateway. | `ai_providers.yaml`, `ai_egress_policy.json`, `architecture_enforcement.json` | <100 |
 | `e2e` | in-development | End-to-end browser walks (Playwright) over the built frontend; the required check for UI-changing PRs. Seed suite, to be developed (shared runner, CI, generated app path map). | `README.md`, `design_discovery_walk.mjs`, `case_walk.mjs` | 22900 |
 | `eval` | in-development | Local-model re-evaluation: classification and intake quality, latency, llama.cpp qualification and the second-brain retrieval benchmark. Everything here is marked to improve. | `local/README.md`, `local/llamacpp_qualification.py` | 1000 |

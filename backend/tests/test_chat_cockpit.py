@@ -151,8 +151,10 @@ def test_effort_and_files_are_validated() -> None:
             AIThreadSubmit(**base, **wrong)
 
 
-def _written(*chunks: dict[str, Any], end: bool = True) -> list[str]:
-    return [line for chunk in chunks for line in (f"data: {json.dumps(chunk)}", "")] + (["data: [DONE]"] if end else [])
+def _written(*chunks: dict[str, Any], end: bool = True) -> list[bytes]:
+    """The stream of a model server, broken at places that are not the ends of its lines."""
+    text = "".join(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n" for chunk in chunks) + ("data: [DONE]\n\n" if end else "")
+    return [text.encode()[at:at + 7] for at in range(0, len(text.encode()), 7)]
 
 
 def _piece(**delta: str) -> dict[str, Any]:
@@ -160,48 +162,70 @@ def _piece(**delta: str) -> dict[str, Any]:
 
 
 def test_the_reasoning_can_be_read_while_the_model_writes() -> None:
-    live_usage.begin_turn("s")
-    assert live_usage.turn_thinking("s") is None
+    live_usage.begin_turn("s", "one")
+    assert live_usage.turn_thinking("s", "one") is None
     seen: list[Any] = []
 
     def arriving() -> Any:
         yield from _written(_piece(role="assistant"), _piece(reasoning_content="First "), _piece(reasoning_content="idea."), end=False)
-        seen.append((live_usage.turn_thinking("s"), live_usage.turn_thinking("s", 6), live_usage._counted_here("s")))
+        seen.append((live_usage.turn_thinking("s", "one"), live_usage.turn_thinking("s", "one", 6), live_usage._counted_here("s")))
         yield from _written(_piece(content="42"), {"choices": [{"delta": {}, "finish_reason": "stop"}], "timings": {"prompt_n": 3}},
                             {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 4}})
 
     with live_usage.RunningRequest("s") as request:
         body = request.read(arriving())
     whole, rest, counted = seen[0]
-    assert (whole.start, whole.text, rest.start, rest.text) == (0, "First idea.", 6, "idea.")
+    assert (whole.start, whole.end, whole.text, rest.start, rest.text) == (0, 11, "First idea.", 6, "idea.")
     assert counted.generated_tokens == 2
     assert body == {"timings": {"prompt_n": 3}, "usage": {"prompt_tokens": 3, "completion_tokens": 4}, "choices": [{
         "index": 0, "message": {"role": "assistant", "content": "42", "reasoning_content": "First idea."}, "finish_reason": "stop"}]}
-    # the next step of the same turn adds to it; a new question starts afresh
+    # the next step of the same turn adds to it; a new question starts afresh and never shows the old one
+    live_usage.begin_turn("s", "one")
     with live_usage.RunningRequest("s") as request:
         request.read(_written(_piece(reasoning_content="Second.")))
-    after = live_usage.turn_thinking("s", 999)
+    after = live_usage.turn_thinking("s", "one", 999)
     assert after is not None and (after.start, after.text, after.repeating) == (0, "First idea.\n\nSecond.", False)
-    live_usage.begin_turn("s")
-    assert live_usage.turn_thinking("s") is None
+    assert live_usage.turn_thinking("s", "two") is None
+    live_usage.begin_turn("s", "two")
+    assert live_usage.turn_thinking("s", "one") is None and live_usage.turn_thinking("s", "two") is None
+
+
+def test_every_character_the_model_writes_arrives() -> None:
+    text = "a\u2028b\u2029c\u0085d 𝑥 = 2 🔹 è"
+    with live_usage.RunningRequest("s") as request:
+        body = request.read(_written(_piece(content=text)))
+    assert body["choices"][0]["message"]["content"] == text
+
+
+def test_the_agent_waits_longer_than_one_step_may_take(tmp_path: Path) -> None:
+    from app.modules.agents.hermes.supervisor import worker_environment
+    from app.modules.agents.hermes.worker_shim import LOCAL_STEP_SECONDS
+
+    env = worker_environment(tmp_path, tmp_path)
+    assert min(float(env[name]) for name in ("HERMES_LOCAL_STREAM_STALE_TIMEOUT", "HERMES_API_TIMEOUT")) > LOCAL_STEP_SECONDS
+
+
+def test_the_conversations_kept_in_memory_are_few() -> None:
+    for number in range(30):
+        live_usage.begin_turn(f"many-{number}", "i")
+    assert len(live_usage._turns) == live_usage._KEPT_TURNS and "many-29" in live_usage._turns
 
 
 @pytest.mark.parametrize("lines", [_written(_piece(content="4"), end=False), _written({"error": {"message": "x"}})])
-def test_an_answer_cut_short_is_not_taken_as_whole(lines: list[str]) -> None:
+def test_an_answer_cut_short_is_not_taken_as_whole(lines: list[bytes]) -> None:
     with live_usage.RunningRequest("cut") as request, pytest.raises(ValueError, match="model server"):
         request.read(lines)
-    live_usage.begin_turn("cut")
 
 
 def test_reasoning_that_goes_round_in_circles_is_pointed_out() -> None:
     circle = "Wait, maybe the pressure drop counts twice, so let me check the loop again from the pump to the header. "
     varied = " ".join(f"Step {n} looks at tube {n * 7} and finds {n * n} litres." for n in range(60))
-    for text, expected in ((circle * 6, True), (varied, False), ("short " * 3, False)):
+    for number, (text, expected) in enumerate(((circle * 6, True), (varied, False), ("short " * 3, False))):
+        live_usage.begin_turn("loop", str(number))
         with live_usage.RunningRequest("loop") as request:
             request.read(_written(_piece(reasoning_content=text)))
-        found = live_usage.turn_thinking("loop")
+        found = live_usage.turn_thinking("loop", str(number))
         assert found is not None and found.repeating is expected
-    live_usage.begin_turn("loop")
 
 
 @pytest.mark.parametrize(("metadata", "sent"), [
@@ -221,7 +245,7 @@ def test_the_chosen_effort_reaches_the_model(monkeypatch: pytest.MonkeyPatch, me
         def stream(self, _method: str, _url: str, *, json: Any, headers: dict[str, str], timeout: float,
                    extensions: Any) -> Any:
             seen.update(json, headers=headers)
-            yield SimpleNamespace(is_error=False, raise_for_status=lambda: None, iter_lines=lambda: iter(_written(
+            yield SimpleNamespace(is_error=False, raise_for_status=lambda: None, iter_bytes=lambda: iter(_written(
                 {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})))
 
     answer = LocalLlamaCppAdapter(client_factory=Client).complete(
@@ -378,13 +402,14 @@ def test_a_stuck_dictation_process_is_ended(monkeypatch: pytest.MonkeyPatch, tmp
     owner.stop()
 
 
-def test_an_ending_request_leaves_the_next_one_stoppable() -> None:
+def test_a_newer_request_ends_the_older_one_and_stays_stoppable() -> None:
     first, second = live_usage.RunningRequest("s"), live_usage.RunningRequest("s")
     here, there = socket.socketpair()
     with first:
         with second:
+            assert first.aborted and not second.aborted
             first.__exit__()
-            assert live_usage.abort_request("s") is True and second.aborted and not first.aborted
+            assert live_usage.abort_request("s") is True and second.aborted
             # stopped before the connection was there: it ends as soon as it opens
             second.trace("connection.connect_tcp.complete",
                          {"return_value": SimpleNamespace(get_extra_info=lambda _name: here)})

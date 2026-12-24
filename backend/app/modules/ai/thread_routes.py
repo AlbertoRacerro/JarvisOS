@@ -215,7 +215,7 @@ def read_live_usage(interaction_id: str | None = Query(default=None, max_length=
                                      (interaction_id,)).fetchone()
             session = chat_session(row["thread_id"]) if row else None
     return LiveUsageRead(engine=engine_usage(session), turn=turn,
-                         thinking=turn_thinking(session, thinking_from) if session else None)
+                         thinking=turn_thinking(session, interaction_id, thinking_from) if session and interaction_id else None)
 
 
 @router.get("/kept", response_model=list[KeptAnswerRead])

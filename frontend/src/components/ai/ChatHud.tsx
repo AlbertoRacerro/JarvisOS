@@ -5,18 +5,23 @@ import { compactTokens, contextFill } from "./chatPresentation";
 import { modelDisplayName } from "./modelDisplayName";
 
 /** Tokens and reasoning of the answer being written, read every second. */
-export function useLiveUsage(running: boolean, interactionId: string | null): LiveUsage | null {
-  const [live, setLive] = useState<LiveUsage | null>(null);
+export function useLiveUsage(running: boolean, interactionId: string | null): (LiveUsage & { interactionId: string | null }) | null {
+  const [live, setLive] = useState<(LiveUsage & { interactionId: string | null }) | null>(null);
   useEffect(() => {
     setLive(null);
     if (!running) return;
     let alive = true;
     let known = "";
+    let end = 0;
     // Only the new part of the reasoning travels; what was already read stays here.
-    const refresh = () => void getLiveUsage(interactionId, known.length).then((next) => {
+    const refresh = () => void getLiveUsage(interactionId, end).then((next) => {
       if (!alive) return;
-      if (next.thinking && next.thinking.start <= known.length) known = known.slice(0, next.thinking.start) + next.thinking.text;
-      setLive({ ...next, thinking: next.thinking && { ...next.thinking, start: 0, text: known } });
+      const thinking = next.thinking;
+      if (thinking && (thinking.start === end || thinking.start === 0)) {
+        known = thinking.start === 0 ? thinking.text : known + thinking.text;
+        end = thinking.end;
+      }
+      setLive({ ...next, interactionId, thinking: thinking && { ...thinking, start: 0, text: known } });
     }).catch(() => {});
     refresh();
     const timer = window.setInterval(refresh, 1000);

@@ -7,7 +7,7 @@ import socket
 import sqlite3
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from typing import Any
 
@@ -16,7 +16,8 @@ from pydantic import BaseModel
 from app.modules.local_ai.runtime import live_requests
 
 _running: dict[str, RunningRequest] = {}
-_turns: dict[str, list[RunningRequest]] = {}  # every step of each conversation's current turn
+_turns: dict[str, tuple[str, list[RunningRequest]]] = {}  # each conversation's latest turn and its steps
+_KEPT_TURNS = 8
 _guard = threading.Lock()
 
 
@@ -38,8 +39,15 @@ class RunningRequest:
 
     def __enter__(self) -> RunningRequest:
         with _guard:
+            before = _running.get(self.session)
+            if before is not None and before is not self:
+                # A conversation asks one thing at a time: nobody is waiting for the older answer any more.
+                before.aborted = True
+                before.hang_up()
             _running[self.session] = self
-            _turns.setdefault(self.session, []).append(self)
+            steps = _turns.setdefault(self.session, ("", []))[1]
+            if self not in steps:  # the same step may ask a second time
+                steps.append(self)
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -58,12 +66,12 @@ class RunningRequest:
                 if self.aborted:  # stopped while it was connecting
                     self.hang_up()
 
-    def read(self, lines: Iterable[str]) -> dict[str, Any]:
+    def read(self, received: Iterable[bytes]) -> dict[str, Any]:
         """Collect a streamed answer into the shape of a whole one, keeping the reasoning readable meanwhile."""
         body: dict[str, Any] = {}
         content: list[str] = []
         finish: str | None = None
-        for line in lines:
+        for line in _lines(received):
             if not line.startswith("data:"):
                 continue
             data = line[5:].strip()
@@ -92,6 +100,17 @@ class RunningRequest:
                 self.connection.shutdown(socket.SHUT_RDWR)
 
 
+def _lines(received: Iterable[bytes]) -> Iterator[str]:
+    """Only a newline ends a line: other separators may stand inside the text the model writes."""
+    rest = b""
+    for part in received:
+        *whole, rest = (rest + part).split(b"\n")
+        for line in whole:
+            yield line.decode().rstrip("\r")
+    if rest:
+        yield rest.decode()
+
+
 def abort_request(session: str) -> bool:
     """Hang up: the model server stops writing when its reader leaves."""
     with _guard:
@@ -103,16 +122,22 @@ def abort_request(session: str) -> bool:
     return True
 
 
-def begin_turn(session: str) -> None:
+def begin_turn(session: str, turn_id: str) -> None:
     """A new question: the reasoning of the previous one is no longer the live one."""
     with _guard:
+        if _turns.get(session, ("", []))[0] == turn_id:  # the same question goes on
+            return
         _turns.pop(session, None)
+        _turns[session] = (turn_id, [])
+        while len(_turns) > _KEPT_TURNS:
+            del _turns[next(iter(_turns))]
 
 
 class ThinkingRead(BaseModel):
-    """The reasoning of the running turn, from the character the reader asked for."""
+    """The reasoning of the running turn, from where the reader had arrived; `end` is where to go on from."""
 
     start: int
+    end: int
     text: str
     repeating: bool = False
 
@@ -123,14 +148,17 @@ def _repeats(text: str) -> bool:
     return len(tail) == 160 and text[-8000:].count(tail) >= 3
 
 
-def turn_thinking(session: str, start: int = 0) -> ThinkingRead | None:
+def turn_thinking(session: str, turn_id: str, start: int = 0) -> ThinkingRead | None:
     with _guard:
-        steps = list(_turns.get(session, ()))
+        known, running = _turns.get(session, ("", []))
+        steps = list(running)
+    if known != turn_id:
+        return None
     text = "\n\n".join(part for step in steps if (part := "".join(step.thinking).strip("\n")))
     if not text:
         return None
     start = start if 0 <= start <= len(text) else 0
-    return ThinkingRead(start=start, text=text[start:], repeating=_repeats("".join(steps[-1].thinking)))
+    return ThinkingRead(start=start, end=len(text), text=text[start:], repeating=_repeats("".join(steps[-1].thinking)))
 
 
 class TurnUsageRead(BaseModel):

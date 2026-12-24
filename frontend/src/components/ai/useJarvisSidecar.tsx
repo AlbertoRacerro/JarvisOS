@@ -996,7 +996,7 @@ export function useJarvisSidecar(
   const live = useLiveUsage(runningHere && isAgent, runningInteraction?.id ?? null);
   // The reasoning of the answers given while this page is open stays readable under them.
   const reasoned = useRef(new Map<string, Thinking>());
-  if (runningInteraction && live?.thinking) reasoned.current.set(runningInteraction.id, live.thinking);
+  if (runningInteraction && live?.thinking && live.interactionId === runningInteraction.id) reasoned.current.set(runningInteraction.id, live.thinking);
   const lastUsage = [...(detail?.interactions ?? [])].reverse().find((interaction) => interaction.turn_usage)?.turn_usage;
 
   const stopAnswer = async () => {
@@ -1403,7 +1403,7 @@ export function useJarvisSidecar(
             ? (
               <>
                 <p className="jarvis-working"><span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span>{(interaction.activity === "Sage sta ragionando in locale" || interaction.consult_blocks?.some(b => b.state === "approved" && b.model_id === "sage")) ? "Sage sta ragionando in locale" : (interaction.activity ?? "Thinking…")} · {Math.max(0, Math.floor((now - Date.parse(interaction.created_at)) / 1000))}s</p>
-                {viaAgent ? <ThinkingBox thinking={live?.thinking} running /> : null}
+                {viaAgent ? <ThinkingBox thinking={live?.interactionId === interaction.id ? live.thinking : null} running /> : null}
                 {viaAgent ? <p className="jarvis-working__live"><LiveTokens live={live} />{live?.engine ? <button type="button" className="jarvis-link-button" title="Stop thinking and answer with what it has" onClick={() => void answerWithWhatYouHave()}>Answer now</button> : null}</p> : null}
                 {hasProgress && (
                   <div className="jarvis-live-progress" data-testid="jarvis-live-progress">

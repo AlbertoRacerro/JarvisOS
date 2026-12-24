@@ -233,7 +233,7 @@ class LocalLlamaCppAdapter:
                     if response.is_error:
                         response.read()
                     response.raise_for_status()
-                    return running.read(response.iter_lines())
+                    return running.read(response.iter_bytes())
 
             try:
                 body_raw = ask(payload)

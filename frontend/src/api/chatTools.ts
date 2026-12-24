@@ -8,8 +8,8 @@ export type EngineUsage = {
   state: string; reading_tokens: number; prompt_tokens: number; generated_tokens: number;
   tokens_per_second: number | null; context_window: number | null;
 };
-/** The model's reasoning in this turn: `text` starts at character `start` when it comes from the server. */
-export type Thinking = { start: number; text: string; repeating: boolean };
+/** The model's reasoning in this turn. The server sends the part from `start` on; `end` is where to ask from next. */
+export type Thinking = { start: number; end: number; text: string; repeating: boolean };
 export type LiveUsage = { engine: EngineUsage | null; turn: TurnUsage | null; thinking: Thinking | null };
 export type ExtractedFile = { name: string; text: string; pages: number | null; truncated: boolean };
 export type VoiceStatus = { state: "unavailable" | "idle" | "loading" | "ready" };
