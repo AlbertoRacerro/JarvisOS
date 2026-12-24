@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,7 +14,7 @@ from app.modules.agents.hermes import supervisor as hermes
 from app.modules.agents.hermes.effort_choice import choose_effort
 from app.modules.agents.hermes.message_budget import carry_reasoning, dense_tokens, fit_local_messages, newest_part
 from app.modules.agents.hermes.supervisor import infer_envelope, run_governed_inference
-from app.modules.agents.hermes.worker_shim import with_notes_kept
+from app.modules.agents.hermes.worker_shim import tool_payload_for_context, with_notes_kept
 from app.modules.ai import live_usage
 from tests.test_tool_path_repair_426 import _envelope
 
@@ -52,6 +54,7 @@ def test_one_enormous_thought_keeps_its_end_and_every_result() -> None:
 
 
 def test_newest_part_fits_even_when_it_is_all_numbers() -> None:
+    assert newest_part("a=1", 1) == ""
     text = "words and words " * 500 + "1234567890" * 300
     assert dense_tokens(newest_part(text, 1000)) <= 1000 and text.endswith(newest_part(text, 1000))
     assert newest_part(text, 0) == "" and newest_part("short", 50) == "short"
@@ -99,14 +102,14 @@ def _choice(text: str, seen: list[dict[str, Any]]) -> Any:
 def test_the_model_chooses_the_level_and_doubt_goes_up(said: str, level: str) -> None:
     seen: list[dict[str, Any]] = []
     earlier = [{"role": "user", "content": "airlift or pump?"}, {"role": "assistant", "content": "A pump."}]
-    chosen = choose_effort("and why?", earlier, runner=_choice(json.dumps({"effort": said}), seen), route_class="local:x", workspace_id="w")
-    assert chosen == level and seen[0]["metadata"] == {"reasoning_effort": "none"}
+    chosen = choose_effort("and why?", earlier, runner=_choice(json.dumps({"effort": said}), seen), route_class="local:x", workspace_id="w", session="s")
+    assert chosen == level and seen[0]["metadata"] == {"reasoning_effort": "none", "session": "s"}
     assert "airlift or pump?" in seen[0]["user_prompt"] and seen[0]["user_prompt"].endswith("and why?")
 
 
 @pytest.mark.parametrize("text", ["", "high", "{}", "[]"])
 def test_an_unreadable_choice_is_medium(text: str) -> None:
-    assert choose_effort("q", [], runner=_choice(text, []), route_class=None, workspace_id=None) == "medium"
+    assert choose_effort("q", [], runner=_choice(text, []), route_class=None, workspace_id=None, session="s") == "medium"
 
 
 def test_the_chosen_level_belongs_to_its_question() -> None:
@@ -151,18 +154,99 @@ def test_nobody_hears_a_note_when_nothing_runs() -> None:
     assert worker.add_note("late") is False and worker.waiting_notes == []
 
 
-def test_a_note_ends_the_running_request_and_reaches_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+def _hearing(monkeypatch: pytest.MonkeyPatch) -> tuple[hermes.HermesSupervisor, list[dict[str, Any]]]:
     worker = hermes.HermesSupervisor("python")
     worker.session = SimpleNamespace(jarvis_thread_id="t")  # type: ignore[assignment]
     worker.active_interaction_id = "i"
     sent: list[dict[str, Any]] = []
     monkeypatch.setattr(worker, "_send", sent.append)
-    with live_usage.RunningRequest(live_usage.chat_session("t")) as request:
-        assert worker.add_note("the tube is 50 mm") is True
-        assert request.aborted
+    return worker, sent
+
+
+def test_a_note_ends_the_running_request_and_reaches_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker, sent = _hearing(monkeypatch)
+    ended: list[bool] = []
+
+    def model(**_request: Any) -> Any:
+        with live_usage.RunningRequest(live_usage.chat_session("t")) as request:
+            assert worker.add_note("the tube is 50 mm") is True
+            ended.append(request.aborted)
+
+    worker._listening(model)()
+    assert ended == [True]
     assert sent[0]["type"] == "note" and worker._take_notes(3) == ["the tube is 50 mm"]
     assert worker.turn_notes == [(3, "the tube is 50 mm")] and worker._take_notes(5) == []
     assert any("50" in str(item) for item in worker.turn_evidence_ledger)
+
+
+def test_a_note_written_before_the_request_reaches_the_model_still_ends_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker, _sent = _hearing(monkeypatch)
+
+    def model(**_request: Any) -> Any:
+        assert worker.add_note("use sea water") is True
+        with live_usage.RunningRequest(live_usage.chat_session("t")) as request:
+            deadline = time.monotonic() + 5
+            while not request.aborted and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert request.aborted
+
+    worker._listening(model)()
+
+
+def test_a_note_already_read_ends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker, _sent = _hearing(monkeypatch)
+
+    def model(**_request: Any) -> Any:
+        with live_usage.RunningRequest(live_usage.chat_session("t")) as request:
+            worker.waiting_notes = []  # the step that asks now has it
+            assert worker._overtaken(live_usage.chat_session("t"), "use sea water") and not request.aborted
+
+    worker._listening(model)()
+
+
+def test_a_note_after_the_answer_is_refused_so_it_becomes_the_next_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker, sent = _hearing(monkeypatch)
+    worker._listening(lambda **_request: None)()
+    assert worker._take_notes(3) == []  # the step ended with nothing waiting
+    assert worker.add_note("and in steel?") is False and worker.waiting_notes == [] and sent == []
+    worker.hears_notes = True
+    worker.stopped_turns.add("i")
+    assert worker.add_note("too late") is False
+
+
+def test_a_retry_after_a_note_still_carries_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    runner, prompts = _model(monkeypatch, [("", "", "stop"), ("", "", "stop"), ("", "Answer: 2 bar", "stop"),
+                                           ("", "Answer: 2.1 bar", "stop")])
+    waiting = [["use sea water"], ["at 20 C"], [], []]
+    run_governed_inference(_envelope(), runner=runner, structured_output_schema={"type": "object"}, session="s",
+                           pre_answer_check=lambda text: "Check it.", new_notes=lambda: waiting.pop(0))
+    assert all("use sea water" in prompt for prompt in prompts[1:])
+    assert all("at 20 C" in prompt for prompt in prompts[2:]) and prompts[3].endswith("Check it.")
+
+
+def test_a_step_that_breaks_still_answers_its_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker, sent = _hearing(monkeypatch)
+
+    def locked(_kind: str) -> str:
+        raise sqlite3.OperationalError("database is locked")
+
+    worker.route_for_role, worker.route_for_task = None, locked
+    worker._handle_relay({"type": "relay_request", "id": "r", "messages": []})
+    assert sent == [{"type": "relay_result", "id": "r", "status": "refused"}]
+
+
+def test_nine_whole_pages_reach_the_model() -> None:
+    pages = {"items": [{"page": number, "text": "x" * 5_000} for number in range(9)], "next_pages": "10-18"}
+    assert tool_payload_for_context(pages) == pages
+
+
+def test_one_long_message_does_not_erase_the_conversation() -> None:
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute("CREATE TABLE ai_thread_interactions (thread_id, interaction_index, user_text, assistant_text, persistence_state)")
+    connection.executemany("INSERT INTO ai_thread_interactions VALUES ('t', ?, ?, 'ok', 'captured')",
+                           [(1, "x" * 300_000), (2, "y" * 190_000), (3, "z" * 500_000)])
+    assert [item["content"][:1] for item in hermes.durable_history(connection, "t")] == ["z", "o"]
 
 
 def test_no_clock_and_no_count_ends_a_local_answer() -> None:

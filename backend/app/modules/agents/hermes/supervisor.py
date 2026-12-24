@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -120,7 +121,7 @@ _AGENT_EVENT = "hermes.agent_event"
 _CONTROL_EVENT = "hermes.control"
 _MAX_FRAME = 2_000_000
 _SEED_INTERACTIONS = 20
-_SEED_CHARS = 60_000
+_SEED_CHARS = 2 * MAX_USER_PROMPT_CHARS
 # Tool schemas Jarvis admits in a relayed model request. Only the broker tool reaches Jarvis
 # capabilities; memory and session search remain read-only worker-local tools.
 HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
@@ -478,7 +479,7 @@ def durable_history(connection: sqlite3.Connection, thread_id: str) -> list[dict
         pair = [{"role": "user", "content": row["user_text"] or ""},
                 {"role": "assistant", "content": row["assistant_text"] or ""}]
         used += sum(len(item["content"]) for item in pair)
-        if used > _SEED_CHARS:
+        if used > _SEED_CHARS and history:  # the latest exchange is never forgotten
             break
         history[:0] = pair
     return history
@@ -1046,11 +1047,12 @@ def run_governed_inference(
     pre_answer_repair_requested = False
     first_request = requests_made(session) if session else 0
     thought = ""
+    asked = envelope.prompt  # with every note written meanwhile
 
     def going_on(request: str, *, draft: str = "", room: int = room_tokens) -> dict[str, str]:
         """Ask again from what the model already thought and wrote, instead of from nothing."""
-        kept = newest_part(thought, room - dense_tokens(draft))
-        parts = [envelope.prompt]
+        kept = newest_part(thought, room - dense_tokens(draft) - dense_tokens(asked[len(envelope.prompt):]))
+        parts = [asked]
         if kept:
             parts.append(f"Your reasoning so far; go on from it, do not start over:\n{kept}")
             if draft:
@@ -1075,7 +1077,9 @@ def run_governed_inference(
             return {"status": "cancelled"}
         if new_notes is not None and (written := new_notes()):
             # What it was writing is overtaken: it goes on from its reasoning, with what the user has just said.
-            current = envelope.model_copy(update=going_on(user_note("\n\n".join(written))))
+            note = user_note("\n\n".join(written))
+            current = envelope.model_copy(update=going_on(note))
+            asked = f"{asked}\n\n{note}"
             continue
         if outcome.status != "success" or outcome.response is None:
             if finalization_pass:
@@ -1171,7 +1175,7 @@ def run_governed_inference(
             structured_output_schema = None
             offered = False
             reasoning_phase = "final"
-            current = envelope.model_copy(update={"prompt": f"{envelope.prompt}\n\nGive your final answer now."})
+            current = envelope.model_copy(update={"prompt": f"{asked}\n\nGive your final answer now."})
             nudges = 0
             continue
         if (
@@ -1919,6 +1923,8 @@ class HermesSupervisor:
         self.waiting_notes: list[str] = []  # written by the user during this turn, not yet seen by the model
         self.turn_notes: list[tuple[int, str]] = []  # already seen, with their place in the conversation
         self.notes_lock = threading.Lock()
+        self.hears_notes = False  # from a step's request to the end of its tools; never once the answer is finished
+        self.asking = False  # a request is on its way to the model or being written
         self.active_knowledge_views: list[str] | None = None
         self.turn_unlocked_tools: set[str] = set()
         self.turn_all_admitted_tools: list[dict[str, Any]] = []
@@ -2313,9 +2319,10 @@ class HermesSupervisor:
                 # The step is one text for the model, so the turn's images go with each of its steps. Never to a cloud route.
                 sees_images = (self.active_turn_images and is_local_route(selected_route)
                                and envelope.task_kind == "general")
+                runner = (functools.partial(self.runner, images=list(self.active_turn_images))
+                          if sees_images else self.runner)
                 result = run_governed_inference(
-                    envelope, runner=(functools.partial(self.runner, images=list(self.active_turn_images))
-                                      if sees_images else self.runner),
+                    envelope, runner=self._listening(runner) if envelope.task_kind == "general" else runner,
                     structured_output_schema=tool_response_schema(tools) if tools else None,
                     cancelled=lambda value: value in self.cancelled or stopped(),
                     on_outcome=record_flow,
@@ -2345,7 +2352,8 @@ class HermesSupervisor:
                     _record_step_measurement(record_event, outcome, self.turn_step_count, kind_hint)
                 if is_capped:
                     result["admitted_tools"] = []
-        except (ValueError, KeyError):
+        except Exception as exc:  # noqa: BLE001 - a step without a reply would keep the worker waiting for a day
+            logger.warning("Hermes step refused: %s", type(exc).__name__)
             result = {"status": "refused"}
         try:
             self._send({"type": "relay_result", "id": frame.get("id"), **result})
@@ -2355,6 +2363,7 @@ class HermesSupervisor:
     def _handle_tool(self, frame: dict[str, Any]) -> None:
         now = datetime.now(UTC)
         turn = self.active_interaction_id
+        self.hears_notes = True  # the next step will read them
         ref: AgentSessionRef | None = None
         arguments: dict[str, Any] = {}
         tool_name = "unknown"
@@ -2696,10 +2705,18 @@ class HermesSupervisor:
     def add_note(self, text: str) -> bool:
         """The user corrects or completes the running question; the model hears it at once."""
         turn = self.active_interaction_id
-        if turn is None or self.session is None:
+        if turn is None or self.session is None or turn in self.stopped_turns:
             return False
         with self.notes_lock:
+            if not self.hears_notes:
+                return False
             self.waiting_notes.append(text)
+        session = chat_session(self.session.jarvis_thread_id)
+        if not self._overtaken(session, text):  # the request has not reached the model yet
+            def overtake() -> None:
+                while not self._overtaken(session, text):
+                    time.sleep(0.05)
+            threading.Thread(target=overtake, daemon=True).start()
         try:
             with open_sqlite_connection() as connection:
                 connection.execute(
@@ -2707,18 +2724,34 @@ class HermesSupervisor:
                 connection.commit()
         except sqlite3.OperationalError as exc:
             logger.warning("User note not kept with its question: %s", type(exc).__name__)
-        with contextlib.suppress(RuntimeError):  # a lost worker starts again from the saved history, note included
+        with contextlib.suppress(RuntimeError):  # a lost worker ends the turn, and says so
             self._send({"type": "note", "id": str(uuid4()), "text": text})
         with self.evidence_lock:
             from app.modules.agents.hermes.provenance import extract_prompt_numeric_evidence
 
             self.turn_evidence_ledger.extend(extract_prompt_numeric_evidence(text))
-        abort_request(chat_session(self.session.jarvis_thread_id))
         return True
 
+    def _overtaken(self, session: str, note: str) -> bool:
+        """End the request that lacks this note. Under the lock no step can take the note in between."""
+        with self.notes_lock:
+            return note not in self.waiting_notes or not self.asking or abort_request(session)
+
+    def _listening(self, runner: Callable[..., AiTaskOutcome]) -> Callable[..., AiTaskOutcome]:
+        """While the model is asked, the user can still be heard."""
+        def ask(**request: Any) -> AiTaskOutcome:
+            self.hears_notes = self.asking = True
+            try:
+                return runner(**request)
+            finally:
+                self.asking = False
+        return ask
+
     def _take_notes(self, position: int) -> list[str]:
+        """What was written meanwhile. With nothing to take the step is over, and only its tools may reopen it."""
         with self.notes_lock:
             taken, self.waiting_notes = self.waiting_notes, []
+            self.hears_notes = False
             self.turn_notes.extend((position, text) for text in taken)
         return taken
 
@@ -2730,7 +2763,8 @@ class HermesSupervisor:
         except sqlite3.OperationalError:
             earlier = []
         effort = choose_effort(prompt, earlier, runner=self.runner, route_class=route,
-                               workspace_id=self.session.workspace_id)
+                               workspace_id=self.session.workspace_id,
+                               session=chat_session(self.session.jarvis_thread_id))
         note_effort(chat_session(self.session.jarvis_thread_id), interaction_id or "", effort)
         self._record_turn_event(interaction_id, "hermes.effort_choice", {"effort": effort})
         return effort
@@ -2773,6 +2807,7 @@ class HermesSupervisor:
         self.turn_light = bool(light and is_local_route(selected_route))
         if (self.active_turn_effort is None and unhurried and not self.turn_light
                 and getattr(active_entry, "reasoning_effort_analysis", None) is not None):
+            self.active_interaction_id = interaction_id  # Stop works from here on
             self.active_turn_effort = self._choose_effort(prompt, interaction_id, selected_route)
         if self.turn_light:
             # A light turn has no grants. Discard grants left by the preceding work turn
@@ -2907,7 +2942,7 @@ class HermesSupervisor:
         self.active_turn_effort = effort
         session = chat_session(self.session.jarvis_thread_id)
         with self.notes_lock:
-            self.waiting_notes, self.turn_notes = [], []
+            self.waiting_notes, self.turn_notes, self.hears_notes = [], [], False
         begin_turn(session, interaction_id or "")
         try:
             return self._run_attempts(

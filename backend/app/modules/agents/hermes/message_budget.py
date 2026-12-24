@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Iterator
 from typing import Any
 
 from app.modules.agents.hermes.worker_shim import _PLAN_HEADER, shrink_tool_history
@@ -299,10 +300,16 @@ def preserve_local_messages(
     messages: Any, tools: list[dict[str, Any]], protocol: str, overhead: int = DEFAULT_STEP_OVERHEAD,
     budget: int | None = None,
 ) -> tuple[Any, dict[str, Any] | None]:
-    """Bench path: keep every message byte; compare with the selected model's input capacity."""
+    """Bench path: keep every message byte; compare with the selected model's input capacity. Only reasoning gives way."""
     if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) for m in messages):
         return messages, None
     estimated = estimate_tokens(_prompt_chars(messages, tools, protocol))
+    if budget is not None:
+        for fewer in _giving_up_reasoning(messages, budget - overhead):
+            if estimated + overhead <= budget:
+                break
+            messages = fewer
+            estimated = estimate_tokens(_prompt_chars(messages, tools, protocol))
     sizes = size_breakdown(messages, tools, protocol)
     payload = {**sizes, "estimated_tokens": estimated, "compacted_steps": 0,
                "overhead": overhead, "over_budget": budget is not None and estimated + overhead > budget,
@@ -348,8 +355,23 @@ def newest_part(text: str, tokens: int) -> str:
     if tokens <= 0:
         return ""
     while (needed := dense_tokens(text)) > tokens:
-        text = text[-int(len(text) * tokens / needed * 0.98):]
+        kept = int(len(text) * tokens / needed * 0.98)
+        if not kept:
+            return ""
+        text = text[-kept:]
     return text
+
+
+def _giving_up_reasoning(messages: list[dict[str, Any]], room: int) -> Iterator[list[dict[str, Any]]]:
+    """Reasoning gives way before results: the oldest first, and the latest step keeps the end of its own."""
+    thinking = [i for i, m in enumerate(messages) if m.get("role") == "assistant" and m.get("reasoning_content")]
+    latest_step = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
+    for i in thinking:
+        message = {key: value for key, value in messages[i].items() if key != "reasoning_content"}
+        if i == latest_step and (kept := newest_part(messages[i]["reasoning_content"], room // 3)):
+            message["reasoning_content"] = kept
+        messages = [*messages[:i], message, *messages[i + 1:]]
+        yield messages
 
 
 def _cut_results(messages: list[dict[str, Any]], indexes: list[int], room: int) -> list[dict[str, Any]]:
@@ -400,18 +422,11 @@ def fit_local_messages(
     if capacity is not None and not payload["over_budget"]:
         return sent, payload
 
-    # Reasoning gives way before results: the oldest first, and the latest step keeps the end of its own.
-    thinking = [i for i, m in enumerate(messages) if m.get("role") == "assistant" and m.get("reasoning_content")]
-    if thinking:
-        latest_step = max(i for i, m in enumerate(messages) if m.get("role") == "assistant")
-        for i in thinking:
-            message = {key: value for key, value in messages[i].items() if key != "reasoning_content"}
-            if i == latest_step and (kept := newest_part(messages[i]["reasoning_content"], (budget - overhead) // 3)):
-                message["reasoning_content"] = kept
-            messages = [*messages[:i], message, *messages[i + 1:]]
-            sent, payload = measured(messages, whole)
-            if capacity is not None and not payload["over_budget"]:
-                return sent, payload
+    for fewer in _giving_up_reasoning(messages, budget - overhead):
+        messages = fewer
+        sent, payload = measured(messages, whole)
+        if capacity is not None and not payload["over_budget"]:
+            return sent, payload
 
     def room_chars(current: list[dict[str, Any]]) -> int:
         """Characters this mix of text and numbers may take within the budget."""

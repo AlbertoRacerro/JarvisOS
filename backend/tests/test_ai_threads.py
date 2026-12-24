@@ -328,7 +328,7 @@ def test_hermes_retrieval_grant_without_refs_allows_workspace_navigation() -> No
     assert grant.scope.workspace_id == "workspace-a"
     assert grant.scope.jarvis_thread_id == "thread-a"
     assert grant.scope.object_refs == ()
-    assert 0 < (grant.expires_at - grant.issued_at).total_seconds() <= 3660
+    assert 0 < (grant.expires_at - grant.issued_at).total_seconds() <= 86_460
     decision_grant = next(item for item in worker.live_grants.values() if item.capability_id == "jarvis.decide")
     assert decision_grant.scope == type(grant.scope)(workspace_id="workspace-a", jarvis_thread_id="thread-a")
     dev_read_grant = next(item for item in worker.live_grants.values() if item.capability_id == "jarvis.dev_read")
@@ -581,7 +581,7 @@ def test_schema_initialization_is_idempotent_and_thread_bounds_are_enforced() ->
         AIThreadCreate(workspace_id=workspace_id, title="x" * 121)
     thread = create_thread(AIThreadCreate(workspace_id=workspace_id))
     with pytest.raises(ValidationError):
-        AIThreadSubmit(request_id="request-long", prompt="x" * 12_001)
+        AIThreadSubmit(request_id="request-long", prompt="x" * 200_001)
     with pytest.raises(AIThreadError):
         list_threads(workspace_id=workspace_id, limit=51)
     with pytest.raises(AIThreadError):

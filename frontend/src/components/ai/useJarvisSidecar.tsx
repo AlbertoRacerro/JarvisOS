@@ -822,9 +822,8 @@ export function useJarvisSidecar(
         setPrompt("");
         const heard = await sendNote(threadId, text).then((answer) => answer.accepted, () => false);
         if (heard) { if (selectedThreadRef.current === threadId) loadDetail(threadId, false); return; }
-      }
+      } else setPrompt("");
       setQueue((list) => [...list, { id: ++queueIds.current, workspaceId, threadId: selectedThreadId, text, ready, effort, page: pageShared ? surfaceContext : null, kept: keptIds }]);
-      setPrompt("");
       attachments.sent();
       return;
     }

@@ -378,7 +378,7 @@ def bench_preserve_context_enabled() -> bool:
 
 
 # One tool result as the model first sees it. Fitting the whole step to the chosen model is the supervisor's job.
-TOOL_RESULT_CONTEXT_BYTES = 24_000
+TOOL_RESULT_CONTEXT_BYTES = 400_000
 
 
 def tool_payload_for_context(payload: Any) -> Any:
@@ -387,7 +387,7 @@ def tool_payload_for_context(payload: Any) -> Any:
     return compact_tool_payload(payload, max_bytes=TOOL_RESULT_CONTEXT_BYTES)
 
 
-def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
+def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 16_000,
                              *, preserve: bool = False) -> str:
     if not isinstance(plan, dict):
         return ""
@@ -398,7 +398,7 @@ def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
     lines = [_PLAN_HEADER]
     if steps:
         lines.append("Steps:")
-        for step in steps if preserve else steps[:10]:
+        for step in steps:
             if not isinstance(step, dict):
                 continue
             s_id = str(step.get("id", "")) if preserve else str(step.get("id", ""))[:32]
@@ -409,7 +409,7 @@ def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
             lines.append(f"- [{status}] {s_id}: {title}{note_part}")
     if findings:
         lines.append("Findings:")
-        for f in findings if preserve else findings[:24]:
+        for f in findings:
             if not isinstance(f, dict):
                 continue
             k = str(f.get("key", "")) if preserve else str(f.get("key", ""))[:64]
@@ -426,7 +426,7 @@ def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
 def inject_saved_plan(
     messages: list[dict[str, Any]],
     plan: dict[str, Any] | None,
-    max_len: int = 2400,
+    max_len: int = 16_000,
     *, preserve: bool = False,
 ) -> list[dict[str, Any]]:
     if not isinstance(messages, list) or not plan:
