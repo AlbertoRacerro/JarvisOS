@@ -2178,8 +2178,10 @@ class HermesSupervisor:
             if selected_route.startswith("local:"):
                 frame["messages"] = compact_system_message(frame.get("messages", []), self.compact_system_prompt)
             if self.active_turn_plan and (self.active_turn_plan.get("steps") or self.active_turn_plan.get("findings")):
+                window = bench_input_capacity(selected_route, frame.get("max_output_tokens"))[0] or 0
                 frame["messages"] = inject_saved_plan(frame.get("messages", []), self.active_turn_plan,
-                                                        preserve=self.bench_preserve_context)
+                                                      max_len=max(2400, window // 4),  # characters: a small part of it
+                                                      preserve=self.bench_preserve_context)
 
             scope_frame_knowledge_views(frame, question=self.active_turn_prompt)
             from app.modules.agents.hermes.knowledge_read_tool import scope_knowledge_views

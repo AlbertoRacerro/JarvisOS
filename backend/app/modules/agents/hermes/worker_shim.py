@@ -387,7 +387,7 @@ def tool_payload_for_context(payload: Any) -> Any:
     return compact_tool_payload(payload, max_bytes=TOOL_RESULT_CONTEXT_BYTES)
 
 
-def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 16_000,
+def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
                              *, preserve: bool = False) -> str:
     if not isinstance(plan, dict):
         return ""
@@ -426,7 +426,7 @@ def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 16_000,
 def inject_saved_plan(
     messages: list[dict[str, Any]],
     plan: dict[str, Any] | None,
-    max_len: int = 16_000,
+    max_len: int = 2400,
     *, preserve: bool = False,
 ) -> list[dict[str, Any]]:
     if not isinstance(messages, list) or not plan:
