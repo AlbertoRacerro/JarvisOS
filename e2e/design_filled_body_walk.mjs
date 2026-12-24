@@ -51,7 +51,8 @@ await runProof({ script: "design_filled_body_walk.mjs", defaultPort: 8508, tmpPr
 
   const addComponent = async (name) => {
     await stages.getByRole("button", { name: "CAD", exact: true }).click();
-    await page.getByLabel("Add a component").fill(name);
+    // With a component selected the same field reads "Add within <name>".
+    await page.getByLabel(/^Add (a component|within )/).fill(name);
     await page.getByRole("complementary", { name: "Model tree" }).getByRole("button", { name: "Add", exact: true }).click();
     await tree.getByRole("treeitem", { name: new RegExp(`^${name}\\b`) }).click();
     const geometry = tree.getByRole("treeitem", { name: /^Geometry\b/ });
