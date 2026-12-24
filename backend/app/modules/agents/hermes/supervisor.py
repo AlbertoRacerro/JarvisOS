@@ -52,6 +52,8 @@ from app.modules.agents.hermes.ways import (
     CONVERSATION_FINAL,
     CONVERSATION_LANGUAGE,
     CONVERSATION_RULES,
+    ENOUGH_SEARCHING,
+    ENOUGH_SEARCHING_STEPS,
     ESTIMATE_RULE,
     WAYS_EVENT,
     criticism,
@@ -2236,6 +2238,9 @@ class HermesSupervisor:
                 frame["allowed_tools"] = []
             elif self._apply_sage_overlap_restriction(frame):
                 pass
+            elif (answering and self.turn_conversation and "source" in self.turn_ways
+                    and self.turn_step_count > ENOUGH_SEARCHING_STEPS and isinstance(frame.get("messages"), list)):
+                frame["messages"] = [*frame["messages"], {"role": "user", "content": ENOUGH_SEARCHING}]
 
             def record_event(event_type: str, payload: dict[str, object]) -> None:
                 try:

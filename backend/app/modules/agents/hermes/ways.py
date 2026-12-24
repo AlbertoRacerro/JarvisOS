@@ -131,6 +131,14 @@ CONVERSATION_FINAL = "Stop using tools now and give your final answer, in the la
 # At the end of the message, where it is not lost: a small model slips words of other languages into its Italian.
 CONVERSATION_LANGUAGE = "(Think in English. Answer in the language I wrote in, every word of it, unless I asked for another.)"
 
+# Said again while it searches: read only at the start, a small model forgets it and goes on for a quarter of an hour.
+ENOUGH_SEARCHING_STEPS = 5
+ENOUGH_SEARCHING = (
+    "(From Jarvis, not the user: you have searched for a while. If one precise fact would still change which one to buy, "
+    "look for that one only. Otherwise write the whole answer now: duty, type, table with links and prices, your choice, "
+    "what to ask the supplier. What you did not find is \"not published\".)"
+)
+
 _SCHEMA: dict[str, object] = {
     "type": "object", "properties": {"ways": {
         "type": "array", "items": {"type": "string", "enum": list(WAYS)}, "maxItems": MAX_WAYS}},
