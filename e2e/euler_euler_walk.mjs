@@ -358,7 +358,7 @@ try {
     await settingControl("Solver", "solver_mode").selectOption("twoPhaseEulerFoam");
     await settingControl("Gas & liquid phases", "gravity_m_s2").fill("-9.81 0 0");
     await settingControl("Gas & liquid phases", "bubble_diameter_m").fill("0.006");
-    await settingControl("Interphase closures", "drag_model").selectOption("IshiiZuber");
+    await settingControl("Interphase closures", "drag_model").selectOption("TomiyamaCorrelated");
     await settingControl("Transient numerics & averaging", "end_time_s").fill("0.01");
     await settingControl("Transient numerics & averaging", "averaging_start_s").fill("0.005");
     await settingControl("Transient numerics & averaging", "write_interval_s").fill("0.001");
@@ -375,7 +375,16 @@ try {
     assert(saved.settings.sources.gravity_m_s2 === "user", "gravity lost its user source");
     assert(saved.settings.values.log_mb === 16 && saved.settings.sources.log_mb === "user",
       "solver log limit was not saved from the run limits table");
+    assert(saved.settings.values.drag_model === "TomiyamaCorrelated", "drag choice was not saved");
+    assert(saved.settings.values.lift_model === "Tomiyama" && saved.settings.values.turbulent_dispersion_model === "Burns",
+      "lift and dispersion defaults are not Tomiyama and Burns");
+    await physicsSetup.getByLabel("Bubble regime").getByText(saved.bubble_regime.summary, { exact: false }).waitFor();
+    for (const name of ["drag_model", "lift_model", "turbulent_dispersion_model"]) {
+      await physicsSetup.getByLabel(`Range check: ${name}`)
+        .getByText(saved.bubble_regime.closures[name].reason, { exact: false }).waitFor();
+    }
     await view("04-euler-settings-saved", physicsSetup);
+    await view("04b-closure-advice", physicsSetup.getByRole("table", { name: "Interphase closures settings" }));
     return { setup_digest: saved.setup_digest, mesh_run_id: saved.mesh_run_id };
   });
 
@@ -391,6 +400,7 @@ try {
     assert(run.tool_runs.some((item) => item.tool === "openfoam_twophaseeulerfoam"), "solver was not executed");
     assert(run.tool_runs.some((item) => item.tool === "openfoam_postprocess"), "postProcess was not executed");
     assert(run.tool_runs.every((item) => item.returncode === 0), "a tool exited unsuccessfully");
+    assert(run.settings.values.drag_model === "TomiyamaCorrelated", "the run did not use the chosen drag");
     assert(Array.isArray(run.observable_errors) && run.observable_errors.length === 0,
       `observable errors: ${JSON.stringify(run.observable_errors)}`);
     assert(!(run.reasons?.length), `solver errors: ${JSON.stringify(run.reasons)}`);

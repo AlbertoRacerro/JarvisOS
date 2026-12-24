@@ -127,19 +127,26 @@ function Fields({ label, value }: { label: string; value: unknown }) {
 /** Spec 502: the bubble regime text is computed by the backend; chat reads the same object. */
 function BubbleRegimeNote({ regime }: { regime: GenericCfdBubbleRegime }) {
   return (
-    <p className="draft-hint" aria-label="Bubble regime" title={`${regime.velocity_method ?? ""}. ${regime.regime_limits ?? ""}`}>
-      {regime.summary} {regime.fit?.text}
-    </p>
+    <>
+      <p className="draft-hint" aria-label="Bubble regime" title={`${regime.velocity_method ?? ""}. ${regime.regime_limits ?? ""}`}>
+        {regime.summary} {regime.fit?.text}
+      </p>
+      {/* Full width, outside the table: inside a value cell the text is cut off by the table's sideways scroll. */}
+      {Object.entries(regime.closures ?? {}).map(([name, advice]) => (
+        <p key={name} className="draft-hint" aria-label={`Range check: ${name}`}>
+          {advice.model} <strong>{advice.status}</strong>: {advice.reason} Range: {advice.range}.
+        </p>
+      ))}
+    </>
   );
 }
 
 function ClosureNote({ regime, name, value }: { regime?: GenericCfdBubbleRegime; name: string; value: string }) {
   const advice = regime?.closures?.[name];
   if (!advice) return null;
-  if (advice.model !== value) return <small className="draft-hint">Save to check this choice.</small>;
   return (
-    <small className="draft-hint" aria-label={`Range check: ${name}`} style={{ display: "block" }}>
-      <strong>{advice.status}</strong>: {advice.reason} Range: {advice.range}.
+    <small className="draft-hint" style={{ display: "block" }}>
+      {advice.model === value ? <strong>{advice.status}</strong> : "Save to check this choice."}
     </small>
   );
 }
