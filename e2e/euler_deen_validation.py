@@ -187,7 +187,8 @@ def main(case=None) -> int:
     evidence.mkdir(parents=True, exist_ok=True)
     registry = evidence / "operator_registry.yaml"
     shutil.copyfile(args.registry, registry)
-    data_root = Path(tempfile.mkdtemp(prefix="jarvisos-502-airlift-" if case else "jarvisos-502-deen-"))
+    slug = getattr(case, "slug", "airlift") if case else "deen"
+    data_root = Path(tempfile.mkdtemp(prefix=f"jarvisos-502-{slug}-"))
     (data_root / "host").mkdir(mode=0o700)
     os.environ.update({
         "JARVISOS_DATA_ROOT": str(data_root), "JARVISOS_BLUECAD_TOOL_REGISTRY": str(registry),
@@ -231,6 +232,7 @@ def main(case=None) -> int:
         "worktree_dirty": bool(subprocess.run(["git", "status", "--porcelain"], check=False, cwd=root,
                                               capture_output=True, text=True).stdout.strip()),
         "data_root": "fresh temporary JARVISOS_DATA_ROOT",
+        "blocks": " ".join(map(str, blocks)),
         "geometry": case.geometry(blocks) if case else geometry_spec(sparger_height_mm, floor_gap_mm),
         "classification": NEAR_FLOOR_CLASSIFICATION if near_floor else "exploratory_elevated_inlet",
         "modelling_notes": [
@@ -245,7 +247,7 @@ def main(case=None) -> int:
         "steps": [],
     }
     if case:
-        summary["classification"] = "case_2_two_part_airlift"
+        summary["classification"] = getattr(case, "classification", "case_2_two_part_airlift")
         summary["modelling_notes"] = case.notes(blocks)
 
     def record(name: str, **data) -> None:
@@ -256,15 +258,15 @@ def main(case=None) -> int:
         readings = read_host(data_root)
         check_host_memory(readings.available_memory_bytes, int(host_ceilings(readings)["memory_bytes"]), args.processors)
         ws = create_workspace_endpoint(WorkspaceCreate(
-            name="Spec 502 Airlift" if case else "Spec 502 Deen",
-            slug=f"{'airlift' if case else 'deen'}-{uuid.uuid4().hex[:8]}")).model_dump()
+            name=getattr(case, "workspace_name", "Spec 502 Airlift") if case else "Spec 502 Deen",
+            slug=f"{slug}-{uuid.uuid4().hex[:8]}")).model_dump()
         versions = list_design_versions(ws["id"]).model_dump()
         version_id = versions["active_version_id"]
         with open_sqlite_connection() as connection:
             data_ws = connection.execute("SELECT data_workspace_id FROM design_project_versions WHERE id = ?",
                                          (version_id,)).fetchone()[0]
         component = create_design_component(ws["id"], version_id, ComponentCreate(
-            name="Airlift column" if case else "Deen column", parent_id=None,
+            name=getattr(case, "component_name", "Airlift column") if case else "Deen column", parent_id=None,
             expected_active_version_id=version_id)).model_dump()
 
         candidate_id = build_candidate(data_ws, summary["geometry"], summary["case"])
@@ -284,8 +286,9 @@ def main(case=None) -> int:
             "enclosure_wall": {"name": "walls", "faces": sorted(f["id"] for f in by_part["column"] if f is not column_top)},
             "solid_wall": {"name": "sparger_wall", "faces": sorted(f["id"] for f in by_part["sparger"] if f is not sparger_top)},
         }
+        mesh_values = {"blocks": blocks, **getattr(case, "mesh_values", {})}
         setup = set_component_mesh_setup(ws["id"], version_id, component["id"], MeshSetupSet.model_validate({
-            "mapping": mapping, "settings": {"values": {"blocks": blocks}, "sources": {"blocks": "user"}},
+            "mapping": mapping, "settings": {"values": mesh_values, "sources": {k: "user" for k in mesh_values}},
             "limits": {"values": {"memory_bytes": MEMORY_LIMIT_MB * MIB}, "sources": {"memory_bytes": "user"}},
             "expected_revision": component["revision"], "expected_active_version_id": version_id}))
         record("mesh_setup", mapping=mapping, setup_digest=setup.get("setup_digest"))

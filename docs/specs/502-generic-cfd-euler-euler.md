@@ -55,12 +55,16 @@ Nothing is deleted. Existing single-phase `simpleFoam` and `buoyantBoussinesqSim
     - `gas_residual_alpha` and `liquid_residual_alpha` (each real in `[1e-6, 0.1]`, default `0.01`, dimensionless; `residualAlpha` for the respective phase in `constant/phaseProperties`). The separate controls regularize the vanishing-phase equations at the gas/liquid interface; v2412's bubbleColumn tutorial uses `1e-6`, but the resolved Deen free surface needs stronger regularization.
     - `gravity_m_s2` (real3, non-zero vector, default `[0.0, 0.0, -9.81]`, `m/s²`; zero vector refused for `twoPhaseEulerFoam`).
   - **Interphase closures (`constant/phaseProperties`):**
-    - `drag_model` (enum `{"SchillerNaumann", "IshiiZuber", "TomiyamaCorrelated"}`, default `"SchillerNaumann"`),
-    - `lift_model` (enum `{"none", "constantCoefficient", "Tomiyama"}`, default `"none"`),
+    - `drag_model` (enum `{"SchillerNaumann", "IshiiZuber", "TomiyamaCorrelated"}`, default `"IshiiZuber"`),
+    - `lift_model` (enum `{"none", "constantCoefficient", "Tomiyama"}`, default `"Tomiyama"`),
     - `lift_coeff` (real in `[-0.5, 0.5]`, default `0.5`, `applies_when={"solver_mode": "twoPhaseEulerFoam", "lift_model": "constantCoefficient"}`),
     - `virtual_mass_coeff` (real in `[0.0, 1.0]`, default `0.5`, `Cvm`; `0.0` disables virtual mass),
-    - `turbulent_dispersion_model` (enum `{"none", "Burns"}`, default `"none"`),
+    - `turbulent_dispersion_model` (enum `{"none", "Burns"}`, default `"Burns"`),
     - `p_min_pa` (real in `[1000.0, 90000.0]`, default `10000.0`, `Pa`, `pMin`).
+  - **Closure defaults and the bubble regime (`bubble_regime.py`):**
+    - The defaults follow the bubbles the default properties describe: air bubbles of a few millimetres in water are distorted (Eo about 2 at 4 mm), so rigid-sphere drag lets them rise too fast. `IshiiZuber` switches between the viscous, distorted and cap regimes by itself, `Tomiyama` lift follows Eo, and `Burns` is the dispersion for a Reynolds-averaged liquid. One set for every case; no coefficient is tuned and nothing depends on a case name or geometry.
+    - A setup keeps the value it recorded for every setting left at default, in the same solver mode: saving it again, chat edits and new runs do not move a stored setup to newer defaults, and past runs keep their values and digests. Setting a value is the way to change it.
+    - A deterministic advisory computes Eo, Mo, terminal velocity, Re and the shape regime from bubble diameter, densities, liquid viscosity, surface tension and gravity, names the closures that fit, and says for each selected drag, lift and dispersion model whether these bubbles are inside its range, with the range and one reason. Ranges not checked against the original paper are marked as not verified. The panel shows it next to the three choices and the chat read tool returns the same object. It never changes a setting or blocks a run.
   - **Turbulence (`constant/turbulenceProperties.{air,water}`):**
     - `two_phase_turbulence` (enum `{"laminar", "mixtureKEpsilon"}`, default `"mixtureKEpsilon"`).
   - **Boundary & initial conditions (`0/*`, `system/setFieldsDict`):**
@@ -114,6 +118,7 @@ Nothing is deleted. Existing single-phase `simpleFoam` and `buoyantBoussinesqSim
 - Emit a Spec 470 physical coverage manifest:
   - `solved_domain`: checked Spec 478 mesh run, patches, and enclosed internal body (if present),
   - `modelled_physics`: transient isothermal Euler–Euler gas–liquid two-phase flow, interphase drag (`drag_model`), virtual mass (`virtual_mass_coeff`), optional lift/turbulent dispersion, turbulence mode (`two_phase_turbulence`),
+  - `validity_range`: the regime, each selected closure with its status and range, one fixed bubble size, and that break-up and coalescence are not modelled (Spec 507); `out_of_range` when a selected closure is outside its range,
   - `unmodelled_physics`: `population_balance_polydispersity`, `interphase_mass_transfer`, `free_surface_interface_tracking`, `thermal_heat_transfer`, `wall_roughness`, `non_newtonian_rheology`, `radiation`, `conjugate_heat_transfer`.
 
 ### 3. Persistence, REST, Hermes AI tools, and UI
@@ -128,11 +133,19 @@ Nothing is deleted. Existing single-phase `simpleFoam` and `buoyantBoussinesqSim
 
 ### 4. Public-case validation (Real OpenFOAM v2412, required before closure)
 
-Per `req-f75e488b`, offline fake-tool tests never close a CFD stage. Before closure, run real OpenFOAM v2412 (`twoPhaseEulerFoam` + `setFields`) on isolated data roots for two public cases:
+Per `req-f75e488b`, offline fake-tool tests never close a CFD stage. Before closure, run real OpenFOAM v2412 (`twoPhaseEulerFoam` + `setFields`) on isolated data roots for three public cases. Cases 1 and 3 take the same closure set, unchanged; no band is widened and no coefficient tuned to pass. The validation scripts ask for a 1 GiB memory limit (twice the largest recorded peak; MPI ranks are not covered by the monitor) and refuse before meshing on a host that cannot give it.
 
-1. **Case 1 — Deen, Solberg & Hjertager (2001) Rectangular Bubble Column** (*Chem. Eng. Sci.* 56:6341–6349): $0.15\text{ m} \times 0.15\text{ m} \times 0.45\text{ m}$ liquid height ($0.55\text{ m}$ total column height with headspace), central bottom sparger, air–water at $293.15\text{ K}$, $d_b = 4\text{ mm}$, column superficial gas velocity $u_{sg} = 0.0049\text{ m/s}$, `SchillerNaumann` drag, `Cvm = 0.5`, `mixtureKEpsilon`. The floor sparger is modelled as a near-floor inlet within two background cells of the floor, recorded as a mesh-resolution caveat (criterion 5).
+1. **Case 1 — Deen, Solberg & Hjertager (2001) Rectangular Bubble Column** (*Chem. Eng. Sci.* 56:6341–6349): $0.15\text{ m} \times 0.15\text{ m} \times 0.45\text{ m}$ liquid height ($0.55\text{ m}$ total column height with headspace), central bottom sparger, air–water at $293.15\text{ K}$, $d_b = 4\text{ mm}$, column superficial gas velocity $u_{sg} = 0.0049\text{ m/s}$, `IshiiZuber` drag, `Tomiyama` lift, `Burns` dispersion, `Cvm = 0.5`, `mixtureKEpsilon`. The open-top runs model 1.0 m of total height (more headspace than the column), liquid height unchanged. The floor sparger is modelled as a near-floor inlet within two background cells of the floor, recorded as a mesh-resolution caveat (criterion 5).
    - **Predeclared acceptance criteria:** solver completes cleanly to `end_time_s` with no divergence; $\alpha_{\text{air}} \ge 0$ within floating round-off ($10^{-12}$) and $\le 1.001$; no limitTemperature clamp event and complete limiter telemetry (a clamp alters the energy solution); liquid volume drift $|\Delta V_L / V_{L,0}| \le 3\%$; quasi-steady time-averaged global gas holdup in the published Deen (2001) / drift-flux band $[0.012, 0.035]$; mean upward liquid circulation velocity $> 0.05\text{ m/s}$. Record exact settings, mesh count, wall time, and observables as evidence.
+   - **What the holdup band is:** a published / drift-flux range, not a measurement of the holdup of this column. Passing it is weaker evidence than Case 3.
+   - **Recorded failure:** with `SchillerNaumann` drag, no lift and no dispersion the 40 s run gave holdup 0.0109 (below the band) and was refused for 78 temperature-clamp log lines (evidence `502-deen-Q-3bec9128`). It stays a failure.
 2. **Case 2 — Generic Two-Part CAD Airlift (Enclosure + Internal Draft Baffle on a checked Spec 478 mesh):** proves end-to-end Spec 478 checked mesh → `twoPhaseEulerFoam` with positive gas holdup, buoyancy-driven liquid circulation around the internal body, mass/volume conservation checks, Spec 470 coverage manifest, and stale-mesh invalidation when geometry or mesh changes.
+3. **Case 3 — Díaz et al. (2008) partially aerated flat bubble column** (*Chem. Eng. J.* 139:363–379; original not read, data as reused by arXiv 1906.01189): 0.2 m wide, 0.04 m deep, water to 0.45 m, sparger of eight 1 mm holes at 6 mm pitch (modelled as a 24 × 12 mm near-floor inlet), $u_{sg} = 0.0024\text{ m/s}$, $d_b = 5.05\text{ mm}$ as published, the Case 1 closures unchanged. Driver: `e2e/euler_diaz_validation.py`; 620 mm of domain (0.15 m headspace). Declared before any run:
+   - **Measured:** total gas holdup 0.0069 and plume oscillation period 11.38 s. No measurement uncertainty was found.
+   - **Declared engineering bands, not uncertainties** (largest relative error of the three published simulations in arXiv 1906.01189, Table 5): holdup $0.0069 \pm 11\%$ = $[0.0061, 0.0077]$; period $11.38\text{ s} \pm 22\%$ = $[8.88, 13.88]\text{ s}$. The period band is wide because published k-ε simulations under-predict it.
+   - **Window:** period from upward mean-crossings of the horizontal liquid velocity in a fixed box 0.225 m above the inlet (at least 5 periods, rms at least 0.02 m/s); holdup averaged over whole periods after 30 s, up to 150 s, as the mean gas fraction from the inlet to 0.40 m above it (free-surface cells excluded).
+   - **Mesh pair, fixed geometry:** 20 × 4 × 62 (about 10 mm) and 35 × 7 × 108 (about 5.75 mm) cells, no refinement; cells stay above the bubble diameter, which limits the finer mesh. The fine mesh must meet both bands, and holdup and period of the two meshes must agree within 10 %.
+   - Also required: clean completion, $\alpha$ bounds, no clamp, liquid volume drift $\le 3\%$, and inlet gas mass flow within 5 % of the published one.
 
 ## Native settings: editable and not yet editable
 
@@ -152,6 +165,7 @@ Names are the keys of `SETTING_FIELDS` in `generic_flow_settings.py`; the fixed 
 | Phase heat transfer (`heatTransfer`, RanzMarshall) | residualAlpha 1e-4 | Phase heat transfer is outside the isothermal contract. |
 | Wall lubrication (`wallLubrication`) | empty | Deferred to its own validation contract (see Deferred settings in §1). |
 | Turbulent dispersion (`turbulentDispersion`, Burns) | sigma 1 | Only the on/off choice is exposed until dispersion is validated. |
+| TomiyamaCorrelated coefficient (`drag`, `A`) | 24 (slightly contaminated water) | v2412 requires it; other water purities are not validated. |
 | Lift scope (`lift`) | applied to (air in water) only; Tomiyama takes no coefficient | Per-pair lift has no validation evidence. |
 | Virtual mass scope (`virtualMass`) | one `Cvm` for both pairs | Per-pair coefficients are not validated. |
 | Isothermal diameter reference (`diameterModel isothermal`) | p0 = 1e5 Pa | Reference pressure has no validation evidence for other values. |
@@ -179,7 +193,7 @@ Names are the keys of `SETTING_FIELDS` in `generic_flow_settings.py`; the fixed 
 2. `euler_euler_execution.py` generates valid OpenFOAM v2412 dictionaries (including `setFieldsDict` when `initial_liquid_fill_fraction < 1.0`), verifies mesh/candidate/setup digests fail-closed, executes pinned tools with cancellation and limits, parses multiphase observables, and emits an honest Spec 470 coverage manifest.
 3. Offline tests cover settings admission/refusal, dictionary rendering, patch-normal/setFields geometry derivation, observable parsing, fake-tool end-to-end execution, REST routes, Hermes read/act/Undo, and stale-mesh invalidation.
 4. Frontend builds cleanly (`npm run build`), static `.mjs` tests cover the `twoPhaseEulerFoam` UI controls and observables, and an AI browser walk from `/` passes on a clean profile with evidence.
-5. Real OpenFOAM v2412 public-case validation (Case 1 Deen et al. 2001 bubble column and Case 2 Spec 478 two-part CAD airlift) executes on installed `twoPhaseEulerFoam` and `setFields`, meets its predeclared conservation and physical acceptance bands, and records honest evidence (including any mesh-resolution caveat).
+5. Real OpenFOAM v2412 public-case validation (Case 1 Deen et al. 2001 bubble column, Case 2 Spec 478 two-part CAD airlift and Case 3 Díaz et al. 2008 flat column) executes on installed `twoPhaseEulerFoam` and `setFields`, meets its predeclared conservation and physical acceptance bands, and records honest evidence (including any mesh-resolution caveat).
 
 ## Risk and review tier
 
