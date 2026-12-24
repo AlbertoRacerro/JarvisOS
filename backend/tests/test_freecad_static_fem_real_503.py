@@ -168,6 +168,32 @@ CONTAINERS = """
 """
 
 
+FOLDER = BOX + "; folder = doc.addObject('App::DocumentObjectGroup', 'Folder'); folder.addObject(f)"
+LINKED = BOX + """
+link = doc.addObject('App::Link', 'Instance'); link.LinkedObject = f
+holder = doc.addObject('App::Part', 'Holder'); holder.addObject(link)
+link.Placement = FreeCAD.Placement(FreeCAD.Vector(200, 0, 0), FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), 90))
+holder.Placement.Base = FreeCAD.Vector(0, 0, 500)
+"""
+
+
+@pytest.mark.parametrize(("body", "solid", "end", "centre"), [
+    (FOLDER, "Beam", (0, 0.0), [0.0, 10.0, 10.0]),
+    (LINKED, "Instance", (1, 0.0), [190.0, 0.0, 510.0]),
+], ids=["plain folder", "link in a placed part"])
+def test_a_solid_in_a_folder_or_behind_a_link_runs_where_freecad_shows_it(
+        tmp_path: Path, steel: None, body: str, solid: str, end: tuple[int, float], centre: list[float]) -> None:
+    digest = _make(tmp_path, "indirect", body)
+    inspected = fem_service.inspect_part("main", digest, None, None, "user")
+    assert inspected["object"] == solid
+    clamp = _face_at(inspected, *end)
+    assert clamp["centroid_mm"] == pytest.approx(centre, abs=1e-6)
+    far = _face_at(inspected, end[0], 100.0)
+    record = _analyse(digest, {"fixed": [{"faces": [clamp]}],
+                               "forces": [{"faces": [far], "magnitude_n": 100.0, "direction": [0, 0, -1]}]})
+    assert record["results"]["equilibrium"]["status"] == "ok", record["results"]["equilibrium"]
+
+
 def test_a_solid_inside_containers_is_inspected_and_run_where_freecad_places_it(tmp_path: Path, steel: None) -> None:
     digest = _make(tmp_path, "contained", CONTAINERS)
     inspected = fem_service.inspect_part("main", digest, None, None, "user")

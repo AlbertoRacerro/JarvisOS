@@ -824,6 +824,10 @@ def test_a_node_in_two_constraints_is_counted_once(tmp_path: Path) -> None:
     (_inp() + "*DLOAD\nMissing,GRAV,9810,0,0,-1\n", "non è leggibile"),
     (_inp("FIXED,3,-1\n"), "insieme"),
     (_inp().replace("C3D4", "C3D8"), "C3D8"),
+    (_inp() + "*CLOAD, OP=NEW\n3,3,-1\n", "parametri"),
+    (_inp() + "*DLOAD, OP=NEW\n1,P1,0\n", "parametri"),
+    (_inp() + "*DENSITY\n1e-9\n*DENSITY\n2e-9\n*DLOAD\n1,GRAV,0,0,0,-1\n", "densità"),
+    (_inp() + "*ELSET, ELSET=Espan, GENERATE\n1, 1, 1\n", "GENERATE"),
 ])
 def test_a_load_that_cannot_be_corrected_leaves_equilibrium_not_evaluated(tmp_path: Path, inp: str, reason: str) -> None:
     out = _evaluate(tmp_path, dat=_dat(), inp=inp)
@@ -925,6 +929,35 @@ def test_worker_picks_the_solid_not_its_container_or_a_fem_mesh_object() -> None
     assert worker._solid(doc, "Beam") is beam
     with pytest.raises(worker.WorkerError):
         worker._solid(doc, "Cont")
+
+
+def test_worker_skips_folders_and_link_array_elements() -> None:
+    worker = _load_real_worker()
+    shape = SimpleNamespace(isNull=lambda: False, Solids=[object()])
+    beam = _doc_object("Beam", shape)
+    folder = _doc_object("Folder", shape, kind="App::DocumentObjectGroup")
+    element = _doc_object("Link_i0", shape, kind="App::LinkElement")
+    beam.InList = [folder]
+    doc = SimpleNamespace(Objects=[folder, beam, element])
+    assert worker._solid(doc, None) is beam
+    for name in ("Folder", "Link_i0"):
+        with pytest.raises(worker.WorkerError) as refused:
+            worker._solid(doc, name)
+        assert refused.value.code == "FREECAD_FEM_SOLID_MISSING"
+
+
+@pytest.mark.parametrize(("contained", "placement"), [(False, "link"), (True, "container*link")])
+def test_worker_places_a_link_which_has_no_global_placement(contained: bool, placement: str) -> None:
+    worker = _load_real_worker()
+
+    class Placement(str):
+        def multiply(self, other):
+            return f"{self}*{other}"
+
+    container = SimpleNamespace(getGlobalPlacement=lambda: Placement("container"))
+    link = SimpleNamespace(Shape=SimpleNamespace(copy=lambda: SimpleNamespace(Placement="link")),
+                           getParentGeoFeatureGroup=lambda: container if contained else None)
+    assert worker._global_shape(link).Placement == placement
 
 
 def test_worker_requests_nodal_reactions_for_fixed_sets_only(tmp_path: Path) -> None:
@@ -1307,7 +1340,8 @@ def _fake_freecad(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, worker, *, st
     face = SimpleNamespace(Surface=object(), Area=1.0, CenterOfMass=point)
     shape = SimpleNamespace(isNull=lambda: False, Solids=[object()], Faces=[face, face], Volume=1.0)
     beam = SimpleNamespace(Name="Beam", TypeId="Part::Feature", Shape=shape, InList=[], State=list(state),
-                           isDerivedFrom=lambda kind: False, getParentGeoFeatureGroup=lambda: None)
+                           isDerivedFrom=lambda kind: False, getParentGeoFeatureGroup=lambda: None,
+                           getGlobalPlacement=lambda: None)
     def cell_value(cell: str):
         text = seen.sheet_edits[-1][1] if seen.sheet_edits else "200 mm"
         unit = {"mm": (1, 0, 0), "kg": (0, 1, 0), "deg": (0, 0, 1)}.get(text.split()[-1])
@@ -1410,6 +1444,19 @@ def test_worker_refuses_an_override_of_another_unit_dimension(tmp_path: Path, mo
         worker._run(job)
     if not accepted:
         assert raised.value.code == "FREECAD_ALIAS_UNIT_MISMATCH"
+        assert "same kind of unit as the current one, or a plain number" in raised.value.message
+
+
+def test_worker_says_what_to_type_for_a_plain_number_parameter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = _load_real_worker()
+    seen = _fake_freecad(monkeypatch, tmp_path, worker)
+    doc = worker._freecad().openDocument("part")
+    doc.Objects[1].get = lambda cell: SimpleNamespace(Unit=SimpleNamespace(Signature=(1, 0, 0))) if seen.sheet_edits else 100.0
+    job = _worker_job()
+    job["parameter_overrides"] = [{"alias": "Length", "expression": "120 mm", "source": "user"}]
+    with pytest.raises(worker.WorkerError) as refused:
+        worker._run(job)
+    assert "type a number or a formula without a unit: 120, not 120 mm" in refused.value.message
 
 
 @pytest.mark.parametrize("patch", [
@@ -1425,12 +1472,28 @@ def test_a_huge_integer_is_a_422_not_a_crash(env, patch: dict) -> None:
     assert response.status_code == 422 and response.json()["detail"]["code"] == "SETTING_NOT_FINITE"
 
 
+def test_a_setup_saved_on_a_larger_host_is_not_corrupt(env) -> None:
+    _, digest = env
+    path = fem_service._setup_path("main", digest)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_stored({"solver_cpus": 100_000}), encoding="utf-8")
+    assert fem_service.get_setup("main", digest)["values"]["solver_cpus"] == 100_000
+
+
 def test_a_direction_too_large_to_normalise_is_refused() -> None:
     with pytest.raises(fem.FemSettingError):
         _setup(forces=[{"faces": [_face(2)], "magnitude_n": 1.0, "direction": [1e200, 0, 0]}])
 
 
-@pytest.mark.parametrize("content", ["{not json", "[]", '{"values": {}, "sources": {}}'])
+def _stored(values: dict | None = None, sources: dict | None = None) -> str:
+    setup = fem.default_setup()
+    return json.dumps({**setup, "values": {**setup["values"], **(values or {})}, "sources": {**setup["sources"], **(sources or {})}})
+
+
+@pytest.mark.parametrize("content", [
+    "{not json", "[]", '{"values": {}, "sources": {}}', _stored({"fixed": "abc"}), _stored({"mesh_max_length_mm": "10"}),
+    _stored({"mesh_min_length_mm": 50.0}), _stored(sources={"fixed": "robot"}),
+], ids=["not json", "not an object", "no fields", "constraint as text", "number as text", "min above max", "unknown source"])
 def test_a_corrupt_setup_is_reported_and_only_a_whole_setup_replaces_it(env, content: str) -> None:
     _, digest = env
     with _client() as client:

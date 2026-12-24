@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import shutil
+import sys
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -138,7 +139,12 @@ def _stored_setup(workspace_id: str, file_sha256: str) -> tuple[dict[str, Any] |
     stored = _read_json(path)
     if stored is not None and stored.get("version") == fem.FREECAD_FEM_SETTINGS_VERSION and all(
             isinstance(stored.get(part), dict) and set(stored[part]) == set(fem.FIELDS) for part in ("values", "sources")):
-        return stored, False
+        try:  # this host's CPU count is no reason to call a saved setup unreadable
+            fem.admit_setup(stored["values"], stored["sources"], host_cpus=sys.maxsize)
+        except fem.FemSettingError:
+            pass
+        else:
+            return stored, False
     return None, path.exists()
 
 

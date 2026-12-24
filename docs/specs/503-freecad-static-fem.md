@@ -86,9 +86,9 @@ In scope:
    with its typed code; a new
    value whose unit dimension differs from the one it replaces is refused (`FREECAD_ALIAS_UNIT_MISMATCH`; a plain number is
    accepted). The live GUI document is not touched. A solid inside
-   an `App::Part` is inspected and analysed where FreeCAD places it: the analysis refers to a global copy of it
-   (`JarvisFemSolid`), so the run's analysis container does not follow later edits of the original in that one case. A FEM
-   mesh already in the file is not a candidate solid.
+   an `App::Part` or behind an `App::Link` is inspected and analysed where FreeCAD places it: the analysis refers to a
+   global copy of it (`JarvisFemSolid`), so the run's analysis container does not follow later edits of the original in
+   those two cases. Folders, link-array elements and a FEM mesh already in the file are not candidate solids.
 4. **Settings contract** (`freecad_fem/settings.py`, versioned like Spec 491): one typed object for UI, chat and worker;
    each field has native bounds, a unit, its FreeCAD target (object type and property), a default and a per-field source
    in `default | local_model | chat | user`. A value outside bounds or a deferred setting is refused with a reason for

@@ -159,16 +159,21 @@ def _open_copy(job):
         after = _dimension(sheet.get(cell))
         # FreeCAD would read "300 kg" as 300 mm; a plain number takes the unit of whatever uses the parameter.
         if after is not None and after != before:
+            hint = ("it is a plain number, so type a number or a formula without a unit: 120, not 120 mm "
+                    "(divide a length in a formula by 1 mm)" if before is None
+                    else "type a value with the same kind of unit as the current one, or a plain number")
             raise WorkerError("FREECAD_ALIAS_UNIT_MISMATCH",
-                              f"the unit of the new value of {alias} does not match the one it replaces")
+                              f"the unit of the new value of {alias} does not match the one it replaces: {hint}")
     return doc
 
 
 def _shape_of(obj):
-    """The object's own geometry; None for a container (an App::Part only shows its children) and for a FEM mesh
-    object, whose ``Shape`` is a link to another object."""
+    """The object's own geometry; None for a container (an App::Part or a folder only shows its children), for a
+    link-array element (its ``Shape`` lacks the array's placement) and for a FEM mesh object, whose ``Shape`` is a
+    link to another object."""
     shape = getattr(obj, "Shape", None)
-    if not hasattr(shape, "isNull") or shape.isNull() or obj.isDerivedFrom("App::Part"):
+    if not hasattr(shape, "isNull") or shape.isNull() or any(
+            obj.isDerivedFrom(kind) for kind in ("App::Part", "App::DocumentObjectGroup", "App::LinkElement")):
         return None
     return shape
 
@@ -176,7 +181,13 @@ def _shape_of(obj):
 def _global_shape(obj):
     """The solid where FreeCAD places it, containers included: the frame Gmsh meshes it in."""
     shape = obj.Shape.copy()
-    shape.Placement = obj.getGlobalPlacement()
+    if hasattr(obj, "getGlobalPlacement"):
+        shape.Placement = obj.getGlobalPlacement()
+        return shape
+    # An App::Link has no such method: its shape is already where it sits inside its container.
+    container = obj.getParentGeoFeatureGroup()
+    if container is not None:
+        shape.Placement = container.getGlobalPlacement().multiply(shape.Placement)
     return shape
 
 
@@ -383,7 +394,7 @@ def _run(job):
 
     doc = _open_copy(job)
     source = part = _solid(doc, job.get("object_name"))
-    if source.getParentGeoFeatureGroup() is not None:
+    if source.getParentGeoFeatureGroup() is not None or not hasattr(source, "getGlobalPlacement"):
         # FreeCAD's mesher and constraint writers read the object's local shape, not where its container puts it.
         part = doc.addObject("Part::Feature", FEM_SOLID)
         part.Shape = _global_shape(source)
