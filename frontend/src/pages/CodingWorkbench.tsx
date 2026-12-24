@@ -35,6 +35,7 @@ import {
   type RepositoryTruthResult,
   type RuntimeTruth
 } from "../api/coding";
+import NowPanel from "../components/coding/NowPanel";
 import LocalModelPanel from "../components/coding/LocalModelPanel";
 import RelayMonitorPanel from "../components/coding/RelayMonitorPanel";
 import ProviderQuotaPanel from "../components/coding/ProviderQuotaPanel";
@@ -778,6 +779,7 @@ function RuntimeSurface({ jarvis }: Readonly<{ jarvis?: ReactNode }>) {
         {semanticDelta.files.length ? <details className="coding-changed-files"><summary>Show changed file names ({semanticDelta.files.length})</summary><ul>{semanticDelta.files.map((file) => <li key={file.name}><code>{file.name}</code> · {humanize(file.status, "Changed")}</li>)}</ul></details> : null}
         {runtimeError ? <div className="final-fusion__source-empty" role="status"><strong>Control room unavailable</strong><span>{readableReason(runtimeError)}</span></div> : null}
       </section>
+      <NowPanel />
       <LocalModelPanel />
       <CommitmentsPanel />
       <div className="coding-relay-row"><RelayMonitorPanel /><ProviderQuotaPanel /></div>

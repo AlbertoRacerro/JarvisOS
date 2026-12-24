@@ -216,9 +216,10 @@ def render_activity_contracts() -> str:
         ActivityQuotaPool,
         ActivityRead,
         ActivityRow,
+        ActivityWait,
     )
     models = [ActivityProgress, ActivityLink, ActivityRow, ActivityGroup, ActivityQuotaPool, ActivityQuota,
-              ActivityRead, ActivityDetailRead]
+              ActivityWait, ActivityRead, ActivityDetailRead]
     return "\n".join(
         render_model(model, model.__name__, header=ACTIVITY_HEADER if index == 0 else "")
         for index, model in enumerate(models)
