@@ -642,6 +642,39 @@ try {
     await view("design-parameters-stale-without-reload", note("non aggiornato"));
   });
 
+  // A followed link is used once: the version chosen next in the selector stays active.
+  await step("the_next_version_choice_wins_over_the_followed_link", "none", async () => {
+    const selector = page.getByLabel("Project version", { exact: true });
+    const versionSet = () => get(`/workspaces/${ids.project}/design-versions`);
+    const activeIs = async (id) => {
+      for (let i = 0; i < 40 && (await versionSet()).active_version_id !== id; i++) await delay(250);
+      assert((await versionSet()).active_version_id === id, `version ${id} is not the active one`);
+    };
+    await page.locator("summary", { hasText: /^Versions$/ }).click();
+    await page.getByLabel("New version (forks the current version)").fill("Walk 505 B");
+    await page.getByRole("button", { name: "Fork version", exact: true }).click();
+    let fork;
+    for (let i = 0; i < 40 && !fork; i++) {
+      fork = (await versionSet()).versions.find((item) => item.label === "Walk 505 B");
+      if (!fork) await delay(250);
+    }
+    assert(fork, "the forked version is not listed");
+    await activeIs(fork.id);
+    await selector.selectOption(`version:${ids.version}`);
+    await activeIs(ids.version);
+    await openProcess();
+    await selectValve();
+    await linked.getByRole("link", { name: "Apri la simulazione in Design → CFD → Physics", exact: true }).click();
+    await page.waitForURL((url) => url.searchParams.get("node") === "physics" && !url.searchParams.has("version"));
+    await selector.selectOption(`version:${fork.id}`);
+    await activeIs(fork.id);
+    await delay(3000);
+    assert((await versionSet()).active_version_id === fork.id, "the followed link took the version back");
+    assert((await selector.inputValue()) === `version:${fork.id}`, "the selector left the chosen version");
+    assert(!new URL(page.url()).searchParams.has("version"), `the address names a version again: ${page.url()}`);
+    await view("chosen-version-stays-after-the-link", selector);
+  });
+
   assert(
     summary.page_errors.length === 0 && summary.foreign_requests.length === 0,
     `page errors or external requests: ${JSON.stringify({ page: summary.page_errors, foreign: summary.foreign_requests })}`,
