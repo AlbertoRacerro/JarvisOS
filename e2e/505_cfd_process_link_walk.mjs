@@ -2,7 +2,8 @@
 // Spec 505 criterion 12: clean-profile Chromium walk from `/`, visible controls only. A one-cylinder body is meshed and
 // solved with the real OpenFOAM toolchain (laminar simpleFoam), then: Process -> Valve in pressure_drop mode ->
 // "Collega a risultato CFD" -> provenance -> link to Design -> CFD -> Physics -> change a flow setting -> the parameter
-// is "non aggiornato" and Run is blocked -> rerun (real) -> newer-run notice -> rebind.
+// is "non aggiornato" and Run is blocked -> rerun (real) -> newer-run notice -> rebind -> link a run of the Valve's own
+// component (real) -> its Design Parameters turn "non aggiornato" after a change in Physics, without a page reload.
 //
 // Seeded outside the page: only the agent's sketch (a model proposal), as in e2e/506_single_body_cfd_walk.mjs. DWSIM is
 // never run. The walk only GETs public routes to cross-check what the page shows.
@@ -284,6 +285,71 @@ try {
       `flow run not usable: ${JSON.stringify({ state: record.state, converged: record.residual_converged, reasons: record.reasons })}`);
     return record;
   };
+  // On the Geometry node of the selected component (`ids.component`): attach the body saved from the sketch.
+  const attachCandidate = async () => {
+    const attach = page.getByLabel("Attach BlueCad candidate");
+    await attach.waitFor();
+    await attach.locator("option", { hasText: /Agent-derived BLUECAD child of/ }).first().waitFor({ state: "attached", timeout: 60_000 });
+    const options = await attach.locator("option").evaluateAll((all) =>
+      all.map((o) => ({ value: o.value, text: o.textContent ?? "" })).filter((o) => o.value),
+    );
+    const ordinary = options.filter((o) => /Agent-derived BLUECAD child of/.test(o.text));
+    assert(ordinary.length === 1, `expected one ordinary candidate from the draft, found ${JSON.stringify(options)}`);
+    await attach.selectOption(ordinary[0].value);
+    await page.getByRole("button", { name: "Attach geometry", exact: true }).click();
+    let faces = null;
+    for (let i = 0; i < 60 && !faces; i++) {
+      faces = await get(`${compPath()}/cfd-mesh/faces`).catch(() => null);
+      if (!faces) await delay(500);
+    }
+    assert(faces, "the attached candidate never exposed its faces");
+    assert(faces.solids.length === 1, `expected one solid, found ${faces.solids.length}`);
+    return faces;
+  };
+  // On the Mesh node: inlet and outlet on the two end faces, then a real mesh.
+  const meshBody = async () => {
+    await meshSetup.getByRole("table", { name: "Face roles" }).waitFor({ timeout: 60_000 });
+    const planes = (await get(`${compPath()}/cfd-mesh/faces`)).solids[0].faces
+      .filter((f) => /PLANE/i.test(f.type)).sort((a, b) => a.center[0] - b.center[0]);
+    await meshSetup.getByLabel(`Role of face ${planes[0].id}`, { exact: true }).selectOption({ label: "Inlet" });
+    await meshSetup.getByLabel(`Role of face ${planes[1].id}`, { exact: true }).selectOption({ label: "Outlet" });
+    await meshSetup.getByLabel("Mesh settings: blocks", { exact: true }).fill(BLOCKS);
+    await meshSetup.getByLabel("Run limits: memory_bytes", { exact: true }).fill(String(MEMORY_MB * 1024 * 1024));
+    await meshSetup.getByRole("button", { name: "Save mesh setup", exact: true }).click();
+    await meshSetup.getByText(/^Saved .* by user\.$/).waitFor({ timeout: 120_000 });
+    const known = new Set((await get(`${compPath()}/cfd-mesh-runs`)).map((item) => item.run_id));
+    await meshRunsRegion.getByRole("button", { name: "Run mesh", exact: true }).click();
+    let meshRunId;
+    for (let i = 0; i < 40 && !meshRunId; i++) {
+      meshRunId = (await get(`${compPath()}/cfd-mesh-runs`)).find((item) => !known.has(item.run_id))?.run_id;
+      if (!meshRunId) await delay(250);
+    }
+    assert(meshRunId, "mesh run was not listed");
+    await page.waitForFunction(
+      ([id]) => /Finished|Failed/i.test(document.querySelector(`table[aria-label='Mesh runs of the saved setup'] tr[title='${id}'] td:nth-child(2)`)?.textContent ?? ""),
+      [meshRunId], { timeout: RUN_TIMEOUT_MS, polling: 500 },
+    );
+    const record = (await get(`${compPath()}/cfd-mesh-runs`)).find((item) => item.run_id === meshRunId);
+    assert(record.state === "finished" && record.mesh?.status === "meshed", `mesh run did not finish meshed: ${JSON.stringify(record)}`);
+    return { mesh_run_id: meshRunId, cells: record.mesh.cells };
+  };
+  // On the Physics node: a first laminar setup and a real run.
+  const solveLaminar = async () => {
+    await settingControl("Turbulence", "simulationType").selectOption("laminar");
+    await settingControl("Inlet boundary", "inlet_velocity_m_s").fill(FIRST_VELOCITY);
+    await settingControl("Numerics", "endTime").fill(END_TIME);
+    await settingControl("Numerics", "writeInterval").fill(END_TIME);
+    await settingControl("Run limits & resources", "memory_mb").fill(String(MEMORY_MB));
+    await savePhysics();
+    return runFlow();
+  };
+  // Design -> Plant -> the Valve on the flowsheet -> its component.
+  const deepenValve = async () => {
+    await openDesign();
+    await stages.getByRole("button", { name: "Plant", exact: true }).click();
+    await page.getByRole("button", { name: "Valve V-1", exact: true }).click();
+    await page.getByRole("button", { name: "Deepen in Design", exact: true }).click();
+  };
   // Every edit saves a new revision, which resets the inspector forms: wait for it before typing again.
   const edit = async (action) => {
     const revision = () => toolbar.locator(".draft-revision").innerText();
@@ -376,72 +442,27 @@ try {
     await openComponent();
     const geometry = tree.getByRole("treeitem", { name: /^Geometry\b/ });
     if (await geometry.count()) await geometry.first().click();
-    const attach = page.getByLabel("Attach BlueCad candidate");
-    await attach.waitFor();
-    await attach.locator("option", { hasText: /Agent-derived BLUECAD child of/ }).first().waitFor({ state: "attached", timeout: 60_000 });
-    const options = await attach.locator("option").evaluateAll((all) =>
-      all.map((o) => ({ value: o.value, text: o.textContent ?? "" })).filter((o) => o.value),
-    );
-    const ordinary = options.filter((o) => /Agent-derived BLUECAD child of/.test(o.text));
-    assert(ordinary.length === 1, `expected one ordinary candidate from the draft, found ${JSON.stringify(options)}`);
-    await attach.selectOption(ordinary[0].value);
-    await page.getByRole("button", { name: "Attach geometry", exact: true }).click();
     const component = (await get(`/workspaces/${ids.project}/design-versions/${ids.version}/components`)).find(
       (item) => item.name === COMPONENT,
     );
     assert(component, "component not listed");
     ids.component = component.id;
-    let faces = null;
-    for (let i = 0; i < 60 && !faces; i++) {
-      faces = await get(`${compPath()}/cfd-mesh/faces`).catch(() => null);
-      if (!faces) await delay(500);
-    }
-    assert(faces, "the attached candidate never exposed its faces");
-    assert(faces.solids.length === 1, `expected one solid, found ${faces.solids.length}`);
+    const faces = await attachCandidate();
     await shot("candidate-attached");
     return { component_id: component.id, candidate_part: faces.solids[0].part_id };
   });
 
   // 4. Mesh and a first laminar flow run, both with the real toolchain.
-  let meshRunId;
   await step("mesh_the_body", "real", async () => {
     await stages.getByRole("button", { name: "CFD", exact: true }).click();
     await tree.getByRole("treeitem", { name: /^Mesh\b/ }).click();
-    await meshSetup.getByRole("table", { name: "Face roles" }).waitFor({ timeout: 60_000 });
-    const planes = (await get(`${compPath()}/cfd-mesh/faces`)).solids[0].faces
-      .filter((f) => /PLANE/i.test(f.type)).sort((a, b) => a.center[0] - b.center[0]);
-    await meshSetup.getByLabel(`Role of face ${planes[0].id}`, { exact: true }).selectOption({ label: "Inlet" });
-    await meshSetup.getByLabel(`Role of face ${planes[1].id}`, { exact: true }).selectOption({ label: "Outlet" });
-    await meshSetup.getByLabel("Mesh settings: blocks", { exact: true }).fill(BLOCKS);
-    await meshSetup.getByLabel("Run limits: memory_bytes", { exact: true }).fill(String(MEMORY_MB * 1024 * 1024));
-    await meshSetup.getByRole("button", { name: "Save mesh setup", exact: true }).click();
-    await meshSetup.getByText(/^Saved .* by user\.$/).waitFor({ timeout: 120_000 });
-    const known = new Set((await get(`${compPath()}/cfd-mesh-runs`)).map((item) => item.run_id));
-    await meshRunsRegion.getByRole("button", { name: "Run mesh", exact: true }).click();
-    for (let i = 0; i < 40 && !meshRunId; i++) {
-      meshRunId = (await get(`${compPath()}/cfd-mesh-runs`)).find((item) => !known.has(item.run_id))?.run_id;
-      if (!meshRunId) await delay(250);
-    }
-    assert(meshRunId, "mesh run was not listed");
-    await page.waitForFunction(
-      ([id]) => /Finished|Failed/i.test(document.querySelector(`table[aria-label='Mesh runs of the saved setup'] tr[title='${id}'] td:nth-child(2)`)?.textContent ?? ""),
-      [meshRunId], { timeout: RUN_TIMEOUT_MS, polling: 500 },
-    );
-    const record = (await get(`${compPath()}/cfd-mesh-runs`)).find((item) => item.run_id === meshRunId);
-    assert(record.state === "finished" && record.mesh?.status === "meshed", `mesh run did not finish meshed: ${JSON.stringify(record)}`);
-    return { mesh_run_id: meshRunId, cells: record.mesh.cells };
+    return meshBody();
   });
 
   let first;
   await step("first_flow_run", "real", async () => {
     await tree.getByRole("treeitem", { name: /^Physics\b/ }).click();
-    await settingControl("Turbulence", "simulationType").selectOption("laminar");
-    await settingControl("Inlet boundary", "inlet_velocity_m_s").fill(FIRST_VELOCITY);
-    await settingControl("Numerics", "endTime").fill(END_TIME);
-    await settingControl("Numerics", "writeInterval").fill(END_TIME);
-    await settingControl("Run limits & resources", "memory_mb").fill(String(MEMORY_MB));
-    await savePhysics();
-    first = await runFlow();
+    first = await solveLaminar();
     return { run_id: first.run_id, pressure_drop_pa: first.observables.pressure_drop_pa };
   });
 
@@ -577,14 +598,48 @@ try {
 
   // The Design component of the Valve repeats the parameter: it says where the number comes from.
   await step("design_parameters_name_the_source", "none", async () => {
-    await openDesign();
-    await stages.getByRole("button", { name: "Plant", exact: true }).click();
-    await page.getByRole("button", { name: "Valve V-1", exact: true }).click();
-    await page.getByRole("button", { name: "Deepen in Design", exact: true }).click();
+    await deepenValve();
     await tree.getByRole("treeitem", { name: /^Parameters\b/ }).click();
     const note = page.getByText(`Risultato CFD, simulazione ${second.run_id.slice(0, 8)} · unvalidated · aggiornato`);
     await note.waitFor();
     await view("design-parameters-source", note);
+  });
+
+  // The currency shown on Parameters follows a CFD change made on the same page. The linked run must belong to the
+  // unit-linked component itself: switching between two components would read again for another reason.
+  let own;
+  await step("link_a_run_of_the_valve_component", "real", async () => {
+    const valve = (await get(`/workspaces/${ids.project}/design-versions/${ids.version}/components`)).find((item) => item.source_unit_id);
+    assert(valve, "Deepen in Design left no unit-linked component");
+    ids.component = valve.id;
+    await tree.getByRole("treeitem", { name: /^Geometry\b/ }).click();
+    await attachCandidate();
+    await tree.getByRole("treeitem", { name: /^Mesh\b/ }).click();
+    await meshBody();
+    await tree.getByRole("treeitem", { name: /^Physics\b/ }).click();
+    own = await solveLaminar();
+    await openProcess();
+    await selectValve();
+    await linked.getByRole("button", { name: "Ricollega a un'altra simulazione", exact: true }).click();
+    await linked.getByRole("button", { name: `Collega la simulazione ${own.run_id.slice(0, 8)}`, exact: true }).click();
+    await linked.getByText(`${own.observables.pressure_drop_pa} Pa`, { exact: true }).waitFor();
+    return { component_id: valve.id, run_id: own.run_id };
+  });
+
+  await step("design_parameters_follow_a_change_in_physics", "none", async () => {
+    const note = (status) => page.getByText(`Risultato CFD, simulazione ${own.run_id.slice(0, 8)} · unvalidated · ${status}`);
+    await deepenValve();
+    await tree.getByRole("treeitem", { name: /^Parameters\b/ }).click();
+    await note("aggiornato").waitFor();
+    await page.evaluate(() => { window.walkNotReloaded = true; });
+    await tree.getByRole("treeitem", { name: /^Physics\b/ }).click();
+    await settingControl("Inlet boundary", "inlet_velocity_m_s").fill(SECOND_VELOCITY);
+    await savePhysics();
+    await tree.getByRole("treeitem", { name: /^Parameters\b/ }).click();
+    await note("non aggiornato").waitFor();
+    assert(!(await note("aggiornato").count()), "Parameters still claim the stale link is current");
+    assert(await page.evaluate(() => window.walkNotReloaded === true), "the page was reloaded during the check");
+    await view("design-parameters-stale-without-reload", note("non aggiornato"));
   });
 
   assert(
