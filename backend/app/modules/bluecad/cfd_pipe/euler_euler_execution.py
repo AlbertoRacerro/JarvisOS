@@ -349,6 +349,7 @@ def _set_fields(v: Mapping[str, Any], mesh: Mapping[str, Any]) -> str:
 
 
 _TIME = re.compile(r"^Time = ([0-9.eE+-]+)$", re.MULTILINE)
+_DELTA_T = re.compile(r"^deltaT = ([0-9.eE+-]+)$", re.MULTILINE)
 _COURANT = re.compile(r"Courant Number mean: [^\s]+ max: ([0-9.eE+-]+)")
 _ALPHA = re.compile(r"(?:Phase-1|alpha\.air) volume fraction.*?Min\(alpha.air\) = ([^\s]+)\s+Max\(alpha.air\) = ([^\s]+)")
 _RESIDUAL = re.compile(r"Solving for ([\w.]+), Initial residual = ([^,\s]+), Final residual = ([^,\s]+)")
@@ -365,6 +366,17 @@ MAX_GAS_MASS_IMBALANCE = 0.10
 # Cells with a liquid fraction below this are headspace, where water is a vanishing phase and U.water is not a
 # liquid velocity.
 MIN_LIQUID_ALPHA_FOR_VELOCITY = 0.5
+
+
+def _reached_end(text: str, final_time: float, end: float, delta_t: float) -> bool:
+    """OpenFOAM stops once less than half of the current step is left (Time::running), so an adaptive run
+    ends up to half of its last step, not of its first one, short of endTime."""
+    steps = _DELTA_T.findall(text)
+    try:
+        last = float(steps[-1]) if steps else delta_t
+    except ValueError:
+        return False
+    return math.isfinite(last) and final_time >= end - max(1e-8, 0.5 * last * (1 + 1e-6))
 
 
 def parse_euler_log(text: str, on_progress: Callable[[dict[str, Any]], None] | None = None,
@@ -896,7 +908,8 @@ def execute_euler_euler(
         if reason := failure(res, tool):
             return refused(reason, **{**common, "tool_runs": tuple(tool_runs), "limit": res.limit,
                                       "iterations": rows, "observable_errors": (reason,)})
-        if not complete or final_time is None or final_time < float(v["end_time_s"]) - max(1e-8, float(v["delta_t_s"])):
+        if not complete or final_time is None or not _reached_end(
+                log_text, final_time, float(v["end_time_s"]), float(v["delta_t_s"])):
             return refused("solver did not report completed end_time_s", **{**common, "tool_runs": tuple(tool_runs),
                            "iterations": rows})
         if alpha_min is not None and (alpha_min < ALPHA_MIN or alpha_max is not None and alpha_max > ALPHA_MAX):

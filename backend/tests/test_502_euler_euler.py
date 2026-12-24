@@ -766,3 +766,19 @@ def test_new_defaults_leave_stored_setups_at_their_recorded_closures(monkeypatch
         assert chosen.status_code == 200, chosen.text
         assert chosen.json()["settings"]["values"]["drag_model"] == "IshiiZuber"
         assert chosen.json()["settings"]["values"]["lift_model"] == "none"
+
+
+@pytest.mark.parametrize("final_time, last_step, end, reached", [
+    (39.999410186730479, 0.00182115, 40.0, True),     # recorded adaptive runs, first step 1e-4 s
+    (149.99876304546649, 0.00544436, 150.0, True),
+    (39.99758903695222, 0.00182115, 40.0, False),     # one more step was due
+    (39.9, 0.00182115, 40.0, False),
+])
+def test_an_adaptive_run_ends_within_half_of_its_last_step(final_time, last_step, end, reached) -> None:
+    log = f"deltaT = 0.0001\nTime = 0.0001\ndeltaT = {last_step}\nTime = {final_time}\nEnd\n"
+    assert euler_euler_execution._reached_end(log, final_time, end, 1e-4) is reached
+
+
+def test_a_fixed_step_run_without_step_lines_uses_the_requested_step() -> None:
+    assert euler_euler_execution._reached_end("Time = 9.9996\nEnd\n", 9.9996, 10.0, 1e-3)
+    assert not euler_euler_execution._reached_end("Time = 9.9994\nEnd\n", 9.9994, 10.0, 1e-3)
