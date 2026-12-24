@@ -162,9 +162,11 @@ Per `req-f75e488b`, offline fake-tool tests never close a CFD stage. Before clos
 | --- | --- | --- |
 | D1 | `laminar` | Swings, irregularly; mean crossing period between 5 and 20 s. |
 | D2 | `mixtureKEpsilon` with its bubble source off (`Cp 0`; diagnostic only, never a setting) | Mean eddy viscosity of the region below 1e-4 m²/s (from 2.9e-4) and the plume swings. |
-| D3 | `kEpsilon` (no bubble source) | As D2, eddy viscosity and probe rms within 30 % of D2. |
-| D4 | `kOmegaSSTSato` (shear turbulence plus a bubble viscosity bounded by the bubble size) | Swings; period between 8 and 14 s. |
+| D3 | liquid k-epsilon without bubble terms (`LaheyKEpsilon` with `Cp 0`, `Cmub 0`; air `continuousGasKEpsilon`) | As D2, eddy viscosity and probe rms within 30 % of D2. |
+| D4 | liquid k-epsilon plus the Sato bubble viscosity (the same pair with `Cp 0`) | Swings; period between 8 and 14 s; rms within 30 % of D3. |
 | D5 | turbulent dispersion `none`, `mixtureKEpsilon` unchanged | Does not swing (rms below 0.01 m/s). |
+
+D3 and D4 were first written as `kEpsilon` and `kOmegaSSTSato`. Neither can start in a column with a gas headspace, seen in start-up checks of a few time steps before any diagnostic run: their water equations are weighted by the water fraction, which is exactly zero there, and `twoPhaseEulerFoam` stops with a floating-point error in the first step. The only native pair built for a vanishing liquid is `LaheyKEpsilon` (water) with `continuousGasKEpsilon` (air). With its bubble source (`Cp 0.25`) that pair diverges here at 0.05 s; in v2412 that source enters the k equation only (the log reads `C3 0`). D3 and D4 therefore take it with `Cp 0`.
 
 ## Native settings: editable and not yet editable
 
