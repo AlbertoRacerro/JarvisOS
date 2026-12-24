@@ -1987,6 +1987,7 @@ class HermesSupervisor:
         self.active_turn_images: list[str] = []
         self.active_turn_files: list[ThreadAttachment] = []
         self.active_turn_effort: str | None = None
+        self.answer_now_turn: str | None = None  # the turn the user asked to conclude
         self.stop_requested = False
         self.waiting_notes: list[str] = []  # written by the user during this turn, not yet seen by the model
         self.turn_notes: list[tuple[int, str]] = []  # already seen, with their place in the conversation
@@ -2189,9 +2190,10 @@ class HermesSupervisor:
                 self.turn_runaway_ceiling_hit = True
             frame_meta = frame.get("metadata")
             is_stall_final = isinstance(frame_meta, dict) and frame_meta.get("reasoning_phase") == "final"
-            is_capped = is_runaway_capped or is_stall_final
+            is_answer_now = answering and turn is not None and turn == self.answer_now_turn
+            is_capped = is_runaway_capped or is_stall_final or is_answer_now
             reasoning_phase = "final" if is_capped else None
-            if is_runaway_capped:
+            if is_runaway_capped or is_answer_now:
                 frame["tools"] = []
                 frame["allowed_tools"] = []
                 if isinstance(frame.get("messages"), list):

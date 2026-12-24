@@ -15,6 +15,7 @@ import pytest
 
 from app.modules.agents.hermes import supervisor as sup_mod
 from app.modules.agents.hermes import worker_shim as shim_mod
+from app.modules.agents.hermes.session_pool import HermesSessionPool
 from app.modules.agents.hermes.supervisor import (
     DEFAULT_RESEARCH_BUDGET,
     DEFAULT_TURN_CAP,
@@ -331,3 +332,38 @@ def test_non_local_infer_envelope_preserves_tool_results() -> None:
     assert decoded == messages
     assert decoded[3]["content"] == long_content
     assert decoded[5]["content"] == long_content
+
+
+def test_answer_now_makes_the_next_step_the_answer_of_that_turn_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = _memory_db()
+    monkeypatch.setattr(sup_mod, "open_sqlite_connection", lambda: _existing_conn(conn))
+    worker = HermesSupervisor("unused", runner=MagicMock())
+    worker.session = SESSION
+    worker.active_role_route = "local:llamacpp"
+    worker.route_for_role = lambda _role: "local:llamacpp"
+    steps: list[tuple[str | None, bool, bool]] = []
+
+    def inference(envelope: Any, **kwargs: Any) -> dict[str, Any]:
+        steps.append((kwargs["reasoning_phase"], kwargs["structured_output_schema"] is not None,
+                      sup_mod.STEP_CAP_MESSAGE in envelope.prompt))
+        return {"status": "success", "text": "Answer: done"}
+
+    monkeypatch.setattr(sup_mod, "run_governed_inference", inference)
+    sent: list[dict[str, Any]] = []
+    worker._send = sent.append  # type: ignore[method-assign, assignment]
+    tool = {"type": "function", "function": {"name": "mcp__jarvis__jarvis_python", "parameters": {"type": "object"}}}
+
+    def step() -> None:
+        worker._handle_relay({"type": "relay_request", "id": "r", "session_ref": SESSION.model_dump(mode="json"),
+                              "task_kind": "general", "messages": [{"role": "user", "content": "q"}], "tools": [tool]})
+
+    pool = HermesSessionPool(lambda: worker)
+    pool.for_thread("t")
+    worker.active_interaction_id = "first"
+    step()
+    pool.answer_now("t")
+    step()
+    worker.active_interaction_id = "second"
+    step()
+    assert steps == [(None, True, False), ("final", False, True), (None, True, False)]
+    assert sent[1]["admitted_tools"] == []
