@@ -6,14 +6,18 @@ export function useLinkedVersion({ requested, projectId, versions, activate, ope
   requested: string | null | undefined; projectId: string | null; versions: DesignVersionSet | null;
   activate(versionId: string, expected: string): void; opened(): void; missing(): void;
 }>): void {
-  const asked = useRef<string | null>(null);
+  const asked = useRef<{ version: string; from: string } | null>(null);
   useEffect(() => {
     if (!requested) { asked.current = null; return; }
     if (!versions || versions.project_id !== projectId) return;
-    if (versions.active_version_id === requested) { asked.current = null; opened(); return; }
+    if (versions.active_version_id === requested) { opened(); return; }
     if (!versions.versions.some((item) => item.id === requested)) { missing(); return; }
-    if (asked.current === requested) return;
-    asked.current = requested;
+    if (asked.current?.version === requested) {
+      // Refused, and another version was chosen since: that choice ends the link.
+      if (asked.current.from !== versions.active_version_id) opened();
+      return;
+    }
+    asked.current = { version: requested, from: versions.active_version_id };
     activate(requested, versions.active_version_id);
   }, [requested, projectId, versions]); // eslint-disable-line react-hooks/exhaustive-deps
 }

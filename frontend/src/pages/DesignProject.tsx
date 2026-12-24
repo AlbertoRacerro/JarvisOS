@@ -271,8 +271,9 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     },
   });
   useEffect(() => {
-    // A component of a version still being activated is not unknown.
-    const known = !selectedId || view.versionId || versions === null || components.some((item) => item.id === selectedId);
+    // While a link's version is pending only useLinkedVersion writes the URL: this render's view still names it.
+    if (view.versionId) return;
+    const known = !selectedId || versions === null || components.some((item) => item.id === selectedId);
     showView(known ? view : { ...view, componentId: null }, true);
   }, [search, versions, components]);
   // A view reached by Back/Forward or a link starts as a fresh selection would: inspector forms follow the component.

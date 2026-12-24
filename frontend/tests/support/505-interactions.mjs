@@ -442,9 +442,25 @@ async function designPage({ binding, stored }) {
   let status = "current";
   const component = { id: "c", project_id: "p", version_id: "v", parent_id: null, name: "Valve body", revision: 1, models: [],
     source_draft_id: "d", source_unit_id: "u1", geometry_candidate_id: null };
+  let gone = [];
+  let forked = [];
+  let refuseActivation = false;
+  const listed = () => {
+    const set = versionSet(active);
+    return { ...set, versions: [...set.versions, ...forked].filter((item) => !gone.includes(item.id)) };
+  };
   const calls = fakeFetch((method, path, body) => {
-    if (method === "POST" && path.endsWith("/activate")) { active = body.version_id; return versionSet(active); }
-    if (path.endsWith("/design-versions")) return versionSet(active);
+    if (method === "POST" && path.endsWith("/activate")) {
+      if (refuseActivation) return [409, { detail: { code: "x", message: "attivazione rifiutata" } }];
+      active = body.version_id;
+      return listed();
+    }
+    if (method === "POST" && path.endsWith("/design-versions")) {
+      forked = [{ id: "v3", label: body.label, data_workspace_id: "w3" }];
+      active = "v3";
+      return listed();
+    }
+    if (path.endsWith("/design-versions")) return listed();
     if (path.endsWith("/components")) return path.includes("/design-versions/v/") ? [component] : [];
     if (path === "/workspaces") return [{ id: "p", name: "Project" }];
     if (path.endsWith("/drafts/d")) return {
@@ -461,9 +477,11 @@ async function designPage({ binding, stored }) {
     return ui.React.createElement(Page, { projectId: "p", onProjectChange: () => {}, search, navigate, engineeringProperties: { set: () => {}, clear: () => {} } });
   };
   let pending = null;
+  // Like the router's: the address changes at once, the page renders afterwards.
   function navigate(href) {
     visited.push(href);
     search = new URL(href, "http://x").search;
+    window.location.search = search;
     pending = href;
   }
   const go = async (next) => {
@@ -494,17 +512,62 @@ async function designPage({ binding, stored }) {
   Object.assign(ui, { render: next.render });
   visited.length = 0;
   delete panels.physics;
-  await go(`?stage=cfd&component=c&node=physics&run=r1&version=v`);
-  const activation = calls.find((call) => call.path.endsWith("/activate"));
-  assert.deepEqual(activation.body, { version_id: "v", expected_active_version_id: "v2" });
-  assert.equal(visited.at(-1), "/design/project?stage=cfd&component=c&node=physics&run=r1");
+  const linkedTo = "?stage=cfd&component=c&node=physics&run=r1&version=v";
+  const opened = "?stage=cfd&component=c&node=physics&run=r1";
+  const activations = () => calls.filter((call) => call.path.endsWith("/activate")).map((call) => call.body.version_id);
+  await go(linkedTo);
+  assert.deepEqual(calls.find((call) => call.path.endsWith("/activate")).body, { version_id: "v", expected_active_version_id: "v2" });
+  assert.equal(window.location.search, opened);
   assert.ok(visited.every((href) => href.includes("component=c")), visited.join());
   assert.equal(panels.physics.component.id, "c");
   assert.equal(panels.physics.initialRunId, "r1");
 
-  // A version that no longer exists is named, not silently ignored.
-  await go("?stage=cfd&component=c&node=physics&run=r1&version=v-gone");
-  assert.match(next.container.textContent, /La versione di Design indicata dal collegamento non esiste più/);
-  assert.equal(visited.at(-1), "/design/project?stage=cfd");
+  // The link is used once: the version chosen next in the selector stays.
+  const selector = () => all(next.container, "select").find((node) => node.getAttribute("id") === "design-version");
+  const choose = async (value) => {
+    await next.type(selector(), value);
+    while (pending) { pending = null; await ui.render(element()); }
+  };
+  await choose("version:v2");
+  assert.deepEqual(activations(), ["v", "v2"]);
+  assert.doesNotMatch(window.location.search, /version=/);
+
+  // Back or Forward to the linked address opens that version again, and one already active is consumed too.
+  await go(linkedTo);
+  assert.deepEqual(activations(), ["v", "v2", "v"]);
+  assert.equal(window.location.search, opened);
+  await go(linkedTo);
+  assert.equal(window.location.search, opened);
+  await choose("version:v2");
+  assert.deepEqual(activations(), ["v", "v2", "v", "v2"]);
+
+  // So does a version forked after following a link.
+  await go(linkedTo);
+  await next.type(all(next.container, "input").find((node) => node.getAttribute("id") === "design-new-version"), "Fork");
+  const form = all(next.container, "form").find((node) => /New version/.test(node.textContent));
+  await next.act(() => props(form).onSubmit({ preventDefault() {} }));
+  while (pending) { pending = null; await ui.render(element()); }
+  assert.equal(active, "v3");
+  assert.equal(activations().at(-1), "v", "the fork is not switched away from");
+  assert.doesNotMatch(window.location.search, /version=/);
+
+  // A link whose activation was refused is given up as soon as another version is chosen.
+  refuseActivation = true;
+  await go(linkedTo);
+  assert.match(next.container.textContent, /attivazione rifiutata/);
+  refuseActivation = false;
+  const asked = activations().length;
+  await choose("version:v2");
+  assert.deepEqual(activations().slice(asked), ["v2"]);
+  assert.doesNotMatch(window.location.search, /version=/);
+
+  // A version that no longer exists is named, not silently ignored, and leaves the address.
+  gone = ["v"];
   await next.unmount();
+  const last = mount(load);
+  Object.assign(ui, { render: last.render });
+  await go(linkedTo);
+  assert.match(last.container.textContent, /La versione di Design indicata dal collegamento non esiste più/);
+  assert.equal(window.location.search, "?stage=cfd");
+  await last.unmount();
 }
