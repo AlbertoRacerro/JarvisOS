@@ -32,30 +32,37 @@ _BARE_KEY = re.compile(r'([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:')
 
 
 def _close_open_brackets(text: str) -> str:
-    """Append at most three closers still open outside strings; never removes text."""
+    """Add the closers a truncated proposal lacks and drop the ones that close nothing; at most three of each."""
     stack: list[str] = []
+    kept: list[str] = []
     in_string = escaped = False
+    dropped = 0
     for char in text:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                in_string = False
+        if escaped:
+            escaped = False
+        elif in_string and char == "\\":
+            escaped = True
         elif char == '"':
-            in_string = True
+            in_string = not in_string
+        elif in_string:
+            pass
         elif char in "{[":
             stack.append("}" if char == "{" else "]")
-        elif char in "}]" and stack and stack[-1] == char:
+        elif char in "}]":
+            if not stack or stack[-1] != char:
+                dropped += 1
+                continue
             stack.pop()
-    return text + "".join(reversed(stack)) if not in_string and len(stack) <= 3 else text
+        kept.append(char)
+    if in_string or len(stack) > 3 or dropped > 3:
+        return text
+    return "".join(kept) + "".join(reversed(stack))
 
 
 def repair_proposal(text: str) -> Any:
     """Recover a tool proposal from recognised malformed forms; None when there is none.
 
-    Handles a code fence, missing closers, string-encoded JSON arguments and Gemma's native
+    Handles a code fence, missing or surplus closers, string-encoded JSON arguments and Gemma's native
     ``<|tool_call>call:name{...}<tool_call|>`` form. It only reshapes what the model wrote;
     completion_message still applies every admission rule to the result.
     """

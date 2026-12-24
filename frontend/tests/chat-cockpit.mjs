@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { compactTokens, contextFill, splitAnswer } from "../src/components/ai/chatPresentation.ts";
+import { compactTokens, contextFill, firstWords, seenInputs, sentByDefault, splitAnswer } from "../src/components/ai/chatPresentation.ts";
 import { modelDisplayName } from "../src/components/ai/modelDisplayName.ts";
 
 const answer = splitAnswer("Answer: 171 Pa.\nIt is turbulent.\n\n**Numbers:**\n- Re = 23,900\n- λ = 0.0254\n\nSources: Haaland (1983)\n\n## Caveats\nSmooth pipe.\n");
@@ -30,4 +30,16 @@ assert.deepEqual([10_000, 50_000, 62_000].map((used) => contextFill(used, 65_536
 
 assert.equal(modelDisplayName("Qwen4-35B-A3B-STQ-2.750bpw-12GB"), "Qwen 4 35B");
 assert.equal(modelDisplayName("qwen4-35b-a3b-stq"), "Qwen 4 35B");
+// Kept answers: the newest six go with a message, unless the user chose.
+const kept = Array.from({ length: 9 }, (_, index) => ({ id: `k${index}` }));
+const carried = { page: null, files: [], kept: [], records: false, images: 0 };
+assert.equal(seenInputs(carried), "");
+assert.equal(seenInputs({ ...carried, page: "Process draft", files: ["a.csv"], kept: ["Pump"], records: true, images: 2 }), "Process draft · a.csv · 2 images · project records · kept: Pump");
+const sent = (chosen) => sentByDefault(kept, chosen).map(({ id }) => id).join(" ");
+assert.equal(sent({}), "k0 k1 k2 k3 k4 k5");
+assert.equal(sent({ k1: false, k8: true }), "k0 k2 k3 k4 k5 k8");
+assert.equal(sent(Object.fromEntries(kept.map(({ id }) => [id, false]))), "");
+assert.equal(firstWords("Use pump P2. It has the highest head of the three.", 30), "Use pump P2. It has the…");
+assert.equal(firstWords("Use pump P2, it is best. It has the highest head.", 40), "Use pump P2, it is best.");
+assert.equal(firstWords("  short ", 40), "short");
 console.log("Chat cockpit presentation: PASS");

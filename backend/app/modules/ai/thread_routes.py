@@ -17,6 +17,7 @@ from app.modules.ai.cloud_escalation import (
     list_cloud_escalations,
 )
 from app.modules.ai.egress_persistence import EgressStateError
+from app.modules.ai.kept_answers import KeepAnswer, KeptAnswerError, KeptAnswerRead, drop_kept, keep_answer, list_kept
 from app.modules.ai.live_usage import LiveUsageRead, answer_now, engine_usage, turn_usage
 from app.modules.ai.thread_attachments import MAX_FILE_BYTES, AttachmentError, ExtractedFile, extract_file
 from app.modules.ai.thread_models import (
@@ -203,6 +204,28 @@ def read_live_usage(interaction_id: str | None = Query(default=None, max_length=
         with open_sqlite_connection(read_only=True) as connection:
             turn = turn_usage(connection, interaction_id)
     return LiveUsageRead(engine=engine_usage(), turn=turn)
+
+
+@router.get("/kept", response_model=list[KeptAnswerRead])
+def read_kept_answers(workspace_id: str = Query(min_length=1, max_length=128)) -> list[KeptAnswerRead]:
+    return list_kept(workspace_id)
+
+
+@router.delete("/kept/{kept_id}", status_code=204)
+def drop_kept_answer(kept_id: str, workspace_id: str = Query(min_length=1, max_length=128)) -> None:
+    try:
+        drop_kept(workspace_id, kept_id)
+    except KeptAnswerError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@router.post("/{thread_id}/interactions/{interaction_id}/keep", response_model=KeptAnswerRead, status_code=201)
+def keep_thread_answer(thread_id: str, interaction_id: str, payload: KeepAnswer,
+                       workspace_id: str = Query(min_length=1, max_length=128)) -> KeptAnswerRead:
+    try:
+        return keep_answer(workspace_id, thread_id, interaction_id, payload)
+    except KeptAnswerError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
 
 @router.post("/files", response_model=ExtractedFile)

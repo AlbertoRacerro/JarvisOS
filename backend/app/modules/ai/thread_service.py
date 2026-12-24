@@ -5,7 +5,9 @@ import logging
 import math
 import re
 import sqlite3
+from collections.abc import Callable
 from datetime import datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
@@ -19,6 +21,14 @@ from app.modules.ai.execution import resolve_binding, resolve_effective_route_cl
 from app.modules.ai.jarvis_context import (
     JarvisContextConflictError,
     require_dispatchable_preview,
+)
+from app.modules.ai.kept_answers import (
+    KEPT_SOURCE,
+    TurnInputsRead,
+    kept_block,
+    kept_for_turn,
+    record_turn_inputs,
+    turn_inputs,
 )
 from app.modules.ai.live_usage import turn_usage
 from app.modules.ai.settings import ensure_ai_settings
@@ -243,6 +253,8 @@ def submit_interaction(
         if payload.route_class != "hermes:agent":
             raise AIThreadError("Files need the Jarvis agent")
         digest_payload["files"] = [item.model_dump() for item in payload.files]
+    if payload.kept:
+        digest_payload["kept"] = sorted(payload.kept)
     request_digest = canonical_digest(digest_payload)
 
     duplicate_id = _find_existing_interaction(
@@ -291,9 +303,14 @@ def submit_interaction(
         from app.modules.ai.execution import resolve_effective_route_class
 
         effective_route_class = resolve_effective_route_class(task_kind=payload.task_kind, route_class=None)
+    # Kept answers are the project's own words: they never go to a route outside this computer.
+    kept = kept_for_turn(workspace_id, payload.kept) if _is_local_route_class(
+        effective_route_class, role_id=payload.role_id) else []
+    record_sources = {str(block.get("source")) for block in context_blocks or []}
     # Append only after expected selection digests have been checked: those digests
     # continue to bind the user-inspected context, while this envelope stays transient.
     context_blocks = [
+        *([kept_block(kept)] if kept else []),
         *(context_blocks or []),
         {"source": "jarvis:surface-brief", "content": surface_brief.text},
         {"source": "jarvis:system-envelope", "content": _jarvis_system_envelope(
@@ -346,6 +363,10 @@ def submit_interaction(
         workspace_id=workspace_id, interaction_id=interaction_id, payload=payload,
         route_accepts_images=_route_accepts_images(payload),
     )
+    planned = TurnInputsRead(
+        page=None if surface_brief.surface == "none" else surface_brief.summary,
+        files=[item.name for item in payload.files], kept=[item.title for item in kept],
+        records=bool(record_sources), images=len(model_images or []))
 
     if payload.route_class == "hermes:agent":
         from app.modules.agents.hermes.roles import get_role
@@ -355,6 +376,7 @@ def submit_interaction(
             request_id=request_id, request_digest=request_digest, interaction_id=interaction_id,
             reservation_flow_id=flow_id, context_blocks=context_blocks, app_state=app_state,
             route_availability=route_availability or [], surface_brief=surface_brief, images=model_images,
+            record_sent=partial(_record_sent, workspace_id, interaction_id, planned, record_sources),
         )
 
     direct_workspace_turn = (
@@ -370,6 +392,7 @@ def submit_interaction(
 
     # Old requests keep an identical call: no images keyword unless screenshots reach this route.
     image_kwargs: dict[str, Any] = {"images": model_images} if model_images else {}
+    _record_sent(workspace_id, interaction_id, planned, record_sources, context_blocks)
     outcome = run_ai_task(
         user_prompt=prompt,
         task_kind=payload.task_kind,
@@ -526,7 +549,7 @@ def _submit_hermes_interaction(
     request_id: str, request_digest: str, interaction_id: str, reservation_flow_id: str,
     context_blocks: list[dict] | None, app_state: object | None,
     route_availability: list[dict[str, object]],
-    surface_brief: Any, images: list[str],
+    surface_brief: Any, images: list[str], record_sent: Callable[..., None] | None = None,
 ) -> AIThreadSubmitRead:
     route = next((item for item in route_availability if item.get("route_class") == "hermes:agent"), None)
     availability = route.get("availability") if isinstance(route, dict) else None
@@ -561,15 +584,18 @@ def _submit_hermes_interaction(
             if (not images and not payload.files and turn_weight(prompt, has_ui_context=payload.ui_context is not None) == "light"
                     and _is_local_turn(worker)):
                 # Spec 375: one tool-less low-effort step with the page description; no grants are installed.
+                page_blocks = [b for b in blocks if b.get("source") == VISIBLE_PAGE_SOURCE]
+                if record_sent is not None:
+                    record_sent(page_blocks, prompt)
                 result = worker.turn(
                     prompt, interaction_id=interaction_id, sheldon_mode=payload.sheldon_mode, light=True,
-                    context_blocks=[b for b in blocks if b.get("source") == VISIBLE_PAGE_SOURCE],
+                    context_blocks=page_blocks,
                     allowed_tools=[])
             if not _has_final_answer(result):
                 result = _run_work_turn(
                     worker, prompt=prompt, payload=payload, interaction_id=interaction_id, blocks=blocks,
                     workspace_id=workspace_id, thread_id=thread_id, app_state=app_state,
-                    route_availability=route_availability, surface_brief=surface_brief, **image_kwargs)
+                    route_availability=route_availability, surface_brief=surface_brief, record_sent=record_sent, **image_kwargs)
     except Exception as exc:
         _LOGGER.warning("Hermes turn %s raised %s: %.300s", interaction_id, type(exc).__name__, exc)
         _mark_hermes_failed(interaction_id, reservation_flow_id,
@@ -679,6 +705,7 @@ def _run_work_turn(
     worker: HermesSupervisor, *, prompt: str, payload: AIThreadSubmit, interaction_id: str,
     blocks: list[dict], workspace_id: str, thread_id: str, app_state: object | None,
     route_availability: list[dict[str, object]], surface_brief: Any, images: list[str] | None = None,
+    record_sent: Callable[..., None] | None = None,
 ) -> dict[str, Any]:
     workspace = get_workspace(workspace_id)
     refreshed_envelope = _jarvis_system_envelope(
@@ -715,9 +742,27 @@ def _run_work_turn(
         attached["files"] = payload.files
     if payload.effort is not None:
         attached["effort"] = payload.effort
+    if record_sent is not None:
+        record_sent(agent_blocks, prompt)
     return worker.turn(prompt, interaction_id=interaction_id, context_blocks=agent_blocks,
                        allowed_tools=_turn_tools(surface_brief.surface, prompt),
                        sheldon_mode=payload.sheldon_mode, **attached)
+
+
+def _record_sent(workspace_id: str, interaction_id: str, planned: TurnInputsRead, record_sources: set[str],
+                 blocks: list[dict[str, Any]], agent_prompt: str | None = None) -> None:
+    """Remember what really goes to the model: a light turn or a very long message leaves blocks behind."""
+    sent = {str(block.get("source")) for block in blocks}
+    if agent_prompt is not None:
+        from app.modules.agents.hermes.supervisor import _assemble_turn_prompt
+
+        text = _assemble_turn_prompt(agent_prompt, blocks, include_rules=False)
+        sent = {str(block.get("source")) for block in blocks if str(block.get("content")) in text}
+    record_turn_inputs(workspace_id, interaction_id, planned.model_copy(update={
+        "page": (planned.page if "jarvis:surface-brief" in sent
+                 else "buttons of the open page" if VISIBLE_PAGE_SOURCE in sent else None),
+        "kept": planned.kept if KEPT_SOURCE in sent else [],
+        "records": bool(sent & record_sources)}))
 
 
 def _is_local_turn(worker: Any) -> bool:
@@ -2342,6 +2387,7 @@ def _interaction_from_row(
         completed_at=completed_at,
         elapsed_ms=_elapsed_ms(str(row["created_at"]), completed_at),
         turn_usage=turn_usage(connection, str(row["id"])) if connection is not None else None,
+        inputs=turn_inputs(connection, str(row["id"])) if connection is not None else None,
         activity=activity,
         turn_plan=turn_plan,
         live_steps=live_steps,

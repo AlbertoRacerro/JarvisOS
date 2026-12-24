@@ -3,7 +3,7 @@ import type { NumberProvenance } from "./generated/numberProvenance";
 export type { NumberProvenance, NumberProvenanceEntry } from "./generated/numberProvenance";
 import type { KnowledgeContextPreview } from "./knowledgeActions";
 import type { ActionOutcome, SurfaceRef } from "./workspaceActions";
-import type { ActiveModel, Effort, TurnUsage } from "./chatTools";
+import type { ActiveModel, Effort, TurnInputs, TurnUsage } from "./chatTools";
 
 export type HermesRoleOption = {
   role_id: string;
@@ -120,6 +120,7 @@ export type ThreadInteraction = {
   completed_at?: string | null;
   elapsed_ms?: number | null;
   turn_usage?: TurnUsage | null;
+  inputs?: TurnInputs | null;
   activity?: string | null;
   turn_plan?: TurnPlan | null;
   live_steps?: LiveStep[];
@@ -288,7 +289,8 @@ export async function submitThreadInteraction(
     roleId?: string | null;
     sheldonMode?: boolean;
     knowledgeContext?: KnowledgeContextPreview | null;
-    surfaceContext?: SurfaceRef;
+    surfaceContext?: SurfaceRef | null;
+    kept?: string[];
     ui_context?: ThreadUiContext; images?: string[];
     files?: { name: string; text: string }[];
     effort?: Effort | null;
@@ -308,6 +310,7 @@ export async function submitThreadInteraction(
         ...(options?.ui_context ? { ui_context: options.ui_context } : {}),
         ...(options?.images?.length ? { images: options.images } : {}),
         ...(options?.files?.length ? { files: options.files } : {}),
+        ...(options?.kept?.length ? { kept: options.kept } : {}),
         ...(options?.effort ? { effort: options.effort } : {}),
         ...(options?.knowledgeContext ? {
           jarvis_context: {

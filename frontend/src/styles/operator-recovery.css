@@ -62,7 +62,6 @@
 .jarvis-sidecar summary { cursor: pointer; }
 .jarvis-selection-actions { padding: 8px 0; border-block: 1px solid var(--fusion-line); max-height: 200px; overflow: auto; flex: 0 1 auto; }
 .jarvis-selection-actions[open] { max-height: 55vh; overflow: auto; }
-.jarvis-sidecar__context { font-size: var(--font-size-caption); }
 .jarvis-sidecar__toggle { display: flex; }
 .jarvis-sidecar__toggle input { width: auto; }
 

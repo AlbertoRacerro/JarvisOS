@@ -47,7 +47,9 @@ import AnswerText from "./AnswerText";
 import { AttachmentChips, useChatAttachments, type ChatAttachment } from "./chatAttachments";
 import { AttachButton, DictateButton, EffortControl, StopButton, storedEffort, storeEffort } from "./chatComposer";
 import { ChatHud, LiveTokens, useLiveUsage } from "./ChatHud";
-import { compactTokens } from "./chatPresentation";
+import { compactTokens, estimateTokens, MAX_KEPT_SENT, seenInputs } from "./chatPresentation";
+import { JarvisSees, type SeenItem } from "./JarvisSees";
+import { KeepAnswer, useKeptAnswers } from "./keptAnswers";
 import ConsultCard from "./ConsultCard";
 import { publishBubuConversation, publishBubuFailedPrompt, publishBubuRelayEnabled, registerBubuHandlers, type BubuExtras, type BubuTurn } from "../bubu/conversationStore";
 import { useGuidedTourActive } from "../bubu/guidedTourActivity";
@@ -125,12 +127,13 @@ type PendingSubmit = Readonly<{
   expectedDigest: string | null;
   routeClass: string;
   knowledgeContext: KnowledgeContextPreview | null;
-  surfaceContext: SurfaceRef;
+  surfaceContext: SurfaceRef | null;
   extras?: BubuExtras;
   roleId?: string | null;
   sheldonMode?: boolean;
   effort: Effort | null;
   files: { name: string; text: string }[];
+  kept: string[];
   attachmentKey: string;
 }>;
 
@@ -293,8 +296,9 @@ function failureMessage(caught: unknown): string {
 }
 
 /** A message written while Jarvis was busy, with everything it needs to leave by itself. */
-type QueuedMessage = Readonly<{ id: number; workspaceId: string; threadId: string | null; text: string; ready: readonly ChatAttachment[]; effort: Effort | null }>;
+type QueuedMessage = Readonly<{ id: number; workspaceId: string; threadId: string | null; text: string; ready: readonly ChatAttachment[]; effort: Effort | null; page: SurfaceRef | null; kept: string[] }>;
 const MAX_PROMPT_CHARS = 12_000;
+const ATTACHED_NOTE = /\n\n\[Attached: [^\]]*\]$/;
 const FILE_CHARS_PER_WINDOW_TOKEN = 1.5; // files get half of the window, about three characters per token
 
 export function useJarvisSidecar(
@@ -333,6 +337,9 @@ export function useJarvisSidecar(
   const [historyQuery, setHistoryQuery] = useState("");
   const [dropping, setDropping] = useState(false);
   const attachments = useChatAttachments();
+  const kept = useKeptAnswers(workspaceId);
+  const [pageShared, setPageShared] = useState(true);
+  useEffect(() => setPageShared(true), [workspaceId]);
   const activeKnowledge = knowledgeContext?.workspace_id === workspaceId && knowledgeContext.route_id === routeId ? knowledgeContext : null;
   const contextEnabled = projectPackEnabled && !activeKnowledge;
   const activeRoute = routes.find(route => route.route_class === routeClass);
@@ -421,6 +428,9 @@ export function useJarvisSidecar(
   const surfaceContext: SurfaceRef = useMemo(() => buildSurfaceRef(routeId, selection, processSurface, studioModelId), [routeId, selection, processSurface, studioModelId]);
   const surfaceContextKey = JSON.stringify(surfaceContext);
   selectedThreadRef.current = selectedThreadId;
+  // Kept answers stay on this computer: a role that answers from the cloud does not get them.
+  const localResponder = isAgent ? currentRoleOption?.route.startsWith("local:") ?? false : activeRoute?.execution_class === "local_compute";
+  const keptIds = localResponder ? kept.sent.map((item) => item.id) : [];
 
   const publishActionRefresh = (action: ActionOutcome, state: "applied" | "undone") => {
     emittedActionIds.current.add(action.action_id);
@@ -661,7 +671,7 @@ export function useJarvisSidecar(
     setRelayEscalating(true);
     setError(null);
     try {
-      const draft = await draftRelayEscalation(workspaceId, selectedThreadId, sourceInteraction, editedText, surfaceContext);
+      const draft = await draftRelayEscalation(workspaceId, selectedThreadId, sourceInteraction, editedText, pageShared ? surfaceContext : undefined);
       setRelayDraft(draft);
       setRelayEditText(draft.text);
     } catch (caught) {
@@ -786,6 +796,7 @@ export function useJarvisSidecar(
     setDetail(null);
     setPending(null);
     setError(null);
+    setPageShared(true);
     followTranscript.current = true;
   };
 
@@ -805,7 +816,7 @@ export function useJarvisSidecar(
     if (submitting && inFlight?.threadId === null && inFlight.requestId === null && inFlight.prompt.startsWith(text)) return;
     if ((submitting || detailRunning) && workspaceId) {
       const ready = attachments.items.filter((item) => item.state === "ready");
-      setQueue((list) => [...list, { id: ++queueIds.current, workspaceId, threadId: selectedThreadId, text, ready, effort }]);
+      setQueue((list) => [...list, { id: ++queueIds.current, workspaceId, threadId: selectedThreadId, text, ready, effort, page: pageShared ? surfaceContext : null, kept: keptIds }]);
       setPrompt("");
       attachments.sent();
       return;
@@ -843,7 +854,10 @@ export function useJarvisSidecar(
     if (added.length && !text.includes("[Attached: ") && text.length + named.length <= MAX_PROMPT_CHARS) text += named;
     const extras = bubble ?? (sentImages.length ? { images: sentImages.map((item) => item.dataUrl!) } : undefined);
     const chosenEffort = isAgent ? (queued ? queued.effort : effort) : null;
-    const attachmentKey = `${chosenEffort ?? ""}|${ready.map((item) => item.id).sort().join(",")}`;
+    // A waiting message keeps the page it was written on.
+    const sharedPage = queued ? queued.page : pageShared ? surfaceContext : null;
+    const sentKept = queued?.kept ?? keptIds;
+    const attachmentKey = `${chosenEffort ?? ""}|${sentKept.join(",")}|${ready.map((item) => item.id).sort().join(",")}`;
     const creationToken = ++submitOwner.current;
     setError(null);
     followTranscript.current = true;
@@ -878,7 +892,7 @@ export function useJarvisSidecar(
       && pending.roleId === (isAgent ? selectedRoleId : undefined)
       && pending.sheldonMode === (isAgent && selectedRoleId === "isaac" ? sheldonMode : false)
       && pending.attachmentKey === attachmentKey
-      && JSON.stringify(pending.surfaceContext) === surfaceContextKey
+      && JSON.stringify(pending.surfaceContext) === JSON.stringify(sharedPage)
       && pending.knowledgeContext?.context_digest === activeKnowledge?.context_digest;
     const currentDigest = contextEnabled
       ? reusable
@@ -903,10 +917,11 @@ export function useJarvisSidecar(
           expectedDigest: currentDigest,
           routeClass,
           knowledgeContext: activeKnowledge,
-          surfaceContext,
-          extras,
+          surfaceContext: sharedPage,
+          extras: sharedPage ? extras : extras && { ...extras, ui_context: undefined },
           effort: chosenEffort,
           files,
+          kept: sentKept,
           attachmentKey,
           roleId: isAgent ? selectedRoleId : undefined,
           sheldonMode: isAgent && selectedRoleId === "isaac" ? sheldonMode : false
@@ -931,7 +946,7 @@ export function useJarvisSidecar(
           knowledgeContext: captured.knowledgeContext,
           surfaceContext: captured.surfaceContext,
           ui_context: captured.extras?.ui_context, images: captured.extras?.images,
-          files: captured.files, effort: captured.effort,
+          files: captured.files, effort: captured.effort, kept: captured.kept,
           roleId: captured.roleId ?? undefined,
           sheldonMode: captured.sheldonMode ?? false
         }
@@ -953,7 +968,7 @@ export function useJarvisSidecar(
         const typed = promptRef.current?.value.trim();
         if (typed && typed !== captured.prompt) {
           // Something new is being written already: the message that did not go waits beside it.
-          setQueue((list) => [{ id: ++queueIds.current, workspaceId, threadId, text: captured.prompt, ready, effort: chosenEffort }, ...list]);
+          setQueue((list) => [{ id: ++queueIds.current, workspaceId, threadId, text: captured.prompt, ready, effort: chosenEffort, page: sharedPage, kept: sentKept }, ...list]);
           setQueuePaused(true);
         } else { setPrompt(captured.prompt); attachments.restore(sentImages); }
       }
@@ -1021,7 +1036,7 @@ export function useJarvisSidecar(
 
   useEffect(() => { attachments.follow(selectedThreadId); }, [selectedThreadId, attachments.follow]);
 
-  const editQuestion = (text: string) => { setPrompt(text.replace(/\n\n\[Attached: [^\]]*\]$/, "")); promptRef.current?.focus(); };
+  const editQuestion = (text: string) => { setPrompt(text.replace(ATTACHED_NOTE, "")); promptRef.current?.focus(); };
   const toggleWide = () => setWide((current) => {
     try { window.localStorage.setItem(WIDE_STORAGE_KEY, current ? "0" : "1"); } catch { /* preference only */ }
     return !current;
@@ -1036,7 +1051,7 @@ export function useJarvisSidecar(
       && pending.routeClass === routeClass
       && pending.roleId === (isAgent ? selectedRoleId : undefined)
       && pending.sheldonMode === (isAgent && selectedRoleId === "isaac" ? sheldonMode : false)
-      && JSON.stringify(pending.surfaceContext) === surfaceContextKey
+      && JSON.stringify(pending.surfaceContext) === (pageShared ? surfaceContextKey : "null")
       && pending.knowledgeContext?.context_digest === activeKnowledge?.context_digest
       && (!contextEnabled || pending.expectedDigest)
   );
@@ -1089,8 +1104,6 @@ export function useJarvisSidecar(
     : !activeRouteAvailable ? state.detail
     : basisDiscussionBlocked ? null
     : null;
-  const contextSummary = activeKnowledge ? `${activeKnowledge.included_count} selected record${activeKnowledge.included_count === 1 ? "" : "s"} attached`
-    : contextEnabled ? "Project context attached" : "No project context";
   const workingLabel = (startedAt: number, route: string) => {
     const seconds = Math.max(0, Math.round((now - startedAt) / 1000));
     const agent = routes.find((item) => item.route_class === route)?.execution_class === "agent";
@@ -1432,9 +1445,10 @@ export function useJarvisSidecar(
           {interaction.assistant_text ? <CopyButton text={interaction.assistant_text} /> : null}
           {interaction.flow_state === "partial_terminal" ? <button type="button" className="jarvis-link-button" disabled={submitting} onClick={() => setPrompt(`Continue the previous answer from where it stopped. Do not repeat the completed part. Original request: ${interaction.user_text.slice(0, 1500)}\n\nPrevious partial answer:\n${(interaction.assistant_text ?? "").slice(-8500)}`)}>Continue answer</button> : null}
           {interaction.flow_state === "failed_terminal" || (interaction.flow_state === "cancelled_terminal" && !interaction.assistant_text) ? <button type="button" className="jarvis-link-button" disabled={submitting} onClick={() => editQuestion(interaction.user_text)}>Try again</button> : null}
+          {interaction.assistant_text && !unsafeAssistantText && !synthetic && selectedThreadId ? <KeepAnswer kept={kept} threadId={selectedThreadId} interactionId={interaction.id} question={interaction.user_text.replace(ATTACHED_NOTE, "")} answer={interaction.assistant_text} /> : null}
           {escalatable ? <EscalateControl disabled={submitting || cloudWorking || relayEscalating} onRelay={() => void prepareRelayEscalation(interaction.id)} onApi={() => startApiEscalation(interaction.id)} /> : null}
           {interaction.assistant_text ? <p className="jarvis-bubble__metadata">{metadata}{interaction.assistant_text && !synthetic ? " · advisory" : ""}</p> : null}
-          <details className="jarvis-bubble__details"><summary aria-label="Show answer information"><Info size={13} aria-hidden="true" /> Info</summary><dl><div><dt>Responder</dt><dd>{viaAgent ? "Jarvis agent (Hermes)" : interaction.route_class ?? "Unknown"}</dd></div><div><dt>Model</dt><dd>{interaction.model_id ?? "Unknown"}</dd></div><div><dt>Provider</dt><dd>{interaction.provider_id ?? "Unknown"}</dd></div><div><dt>Run state</dt><dd>{interaction.flow_state}</dd></div><div><dt>Persistence</dt><dd>{interaction.persistence_state}</dd></div><div><dt>Attempts</dt><dd>{interaction.attempt_count}</dd></div><div><dt>Tokens</dt><dd>{interaction.input_tokens ?? "unknown"} in · {interaction.output_tokens ?? "unknown"} out</dd></div>{interaction.turn_usage ? <div><dt>Whole turn</dt><dd>{interaction.turn_usage.input_tokens} in · {interaction.turn_usage.output_tokens} out ({interaction.turn_usage.reasoning_tokens} thinking) · {interaction.turn_usage.steps} step{interaction.turn_usage.steps === 1 ? "" : "s"}</dd></div> : null}<div><dt>Cost</dt><dd>{interaction.cost_estimate_usd == null ? "unknown" : `$${interaction.cost_estimate_usd}`}</dd></div><div><dt>Latency</dt><dd>{interaction.latency_ms == null ? "unknown" : `${interaction.latency_ms} ms`}</dd></div><div><dt>Flow</dt><dd><code>{interaction.flow_id}</code></dd></div></dl>{interaction.persistence_error ? <p>Persistence diagnostic: {interaction.persistence_error}</p> : null}{interaction.proposal_ids.length ? <p>Proposal refs: {interaction.proposal_ids.join(", ")}</p> : null}<p>Answers are advice: nothing in the project changes until you accept a proposal.</p></details>
+          <details className="jarvis-bubble__details"><summary aria-label="Show answer information"><Info size={13} aria-hidden="true" /> Info</summary><dl><div><dt>Responder</dt><dd>{viaAgent ? "Jarvis agent (Hermes)" : interaction.route_class ?? "Unknown"}</dd></div><div><dt>Model</dt><dd>{interaction.model_id ?? "Unknown"}</dd></div><div><dt>Provider</dt><dd>{interaction.provider_id ?? "Unknown"}</dd></div>{interaction.inputs ? <div><dt>Saw</dt><dd>{seenInputs(interaction.inputs) || (viaAgent ? "only the conversation" : "only your message")}</dd></div> : null}<div><dt>Run state</dt><dd>{interaction.flow_state}</dd></div><div><dt>Persistence</dt><dd>{interaction.persistence_state}</dd></div><div><dt>Attempts</dt><dd>{interaction.attempt_count}</dd></div><div><dt>Tokens</dt><dd>{interaction.input_tokens ?? "unknown"} in · {interaction.output_tokens ?? "unknown"} out</dd></div>{interaction.turn_usage ? <div><dt>Whole turn</dt><dd>{interaction.turn_usage.input_tokens} in · {interaction.turn_usage.output_tokens} out ({interaction.turn_usage.reasoning_tokens} thinking) · {interaction.turn_usage.steps} step{interaction.turn_usage.steps === 1 ? "" : "s"}</dd></div> : null}<div><dt>Cost</dt><dd>{interaction.cost_estimate_usd == null ? "unknown" : `$${interaction.cost_estimate_usd}`}</dd></div><div><dt>Latency</dt><dd>{interaction.latency_ms == null ? "unknown" : `${interaction.latency_ms} ms`}</dd></div><div><dt>Flow</dt><dd><code>{interaction.flow_id}</code></dd></div></dl>{interaction.persistence_error ? <p>Persistence diagnostic: {interaction.persistence_error}</p> : null}{interaction.proposal_ids.length ? <p>Proposal refs: {interaction.proposal_ids.join(", ")}</p> : null}<p>Answers are advice: nothing in the project changes until you accept a proposal.</p></details>
         </div> : null}
       </li>,
       ...followups,
@@ -1461,6 +1475,18 @@ export function useJarvisSidecar(
   const attachmentWarning = attachments.items.some((item) => item.kind === "image") && isAgent && activeModel && !activeModel.reads_images ? "This model cannot see images."
     : attachments.items.some((item) => item.kind === "file") && !isAgent ? "Files need the Jarvis agent."
       : activeModel?.context_window && attachments.items.reduce((sum, item) => sum + (item.text?.length ?? 0), 0) > activeModel.context_window * FILE_CHARS_PER_WINDOW_TOKEN ? "Too long to read in full: the last part of the files is left out." : null;
+
+  const messages = detail?.interactions.length ?? 0;
+  const page = surfaceBrief?.text && surfaceBrief.surface !== "none" ? surfaceBrief : null;
+  const sentKeptIds = new Set(keptIds);
+  const seen: SeenItem[] = [
+    ...(page ? [{ id: "page", label: productDisplayText(page.summary), text: productDisplayText(page.text), detail: pageShared ? null : "Jarvis cannot read or change this page", off: !pageShared, onRemove: () => setPageShared(false), onAdd: () => setPageShared(true) }] : []),
+    ...(messages && isAgent ? [{ id: "conversation", label: `${messages} earlier message${messages === 1 ? "" : "s"}`, detail: "Start a new conversation to leave them out" }] : []),
+    ...attachments.items.filter((item) => item.state === "ready").map((item) => ({ id: item.id, label: item.name, tokens: item.text ? estimateTokens(item.text) : null, onRemove: () => attachments.remove(item.id) })),
+    ...(activeKnowledge ? [{ id: "knowledge", label: `${activeKnowledge.included_count} selected record${activeKnowledge.included_count === 1 ? "" : "s"}` }] : []),
+    ...(contextEnabled ? [{ id: "records", label: "Project records", tokens: preview?.estimated_token_count, onRemove: () => setContextEnabled(false) }] : []),
+    ...(localResponder ? kept.items.map((item) => ({ id: item.id, label: item.title, text: item.text, detail: `Kept · ${item.source.split(" Question: ")[0]}`, off: !sentKeptIds.has(item.id), onRemove: () => kept.choose(item.id, false), onAdd: sentKeptIds.size < MAX_KEPT_SENT ? () => kept.choose(item.id, true) : undefined })) : [])
+  ];
 
   return <div className={`jarvis-sidecar${wide ? " jarvis-sidecar--wide" : ""}${dropping ? " is-dropping" : ""}`} data-testid="jarvis-sidecar"
     onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDropping(true); } }}
@@ -1510,10 +1536,16 @@ export function useJarvisSidecar(
     {basisDiscussionBlocked && <p className="jarvis-sidecar__error" role="status">Project Basis discussion is unavailable under the current sensitivity controls. Prepare a written proposal above, or clear selected context to ask a general question.</p>}
 
     <form onSubmit={(event) => void submit(event)} className="jarvis-sidecar__composer">
-      <div className="jarvis-surface-chip" aria-live="polite">
-        <span>{surfaceBrief?.summary ? productDisplayText(surfaceBrief.summary) : (routeId === "design-process" || routeId === "design-bluecad" || routeId === "design-studio" || routeId === "design-project" || routeId === "design-versions" ? "Reading workspace context…" : "No workspace context on this page")}</span>
-        {surfaceBrief?.text ? <details><summary>Workspace context</summary><p>{productDisplayText(surfaceBrief.text)}</p></details> : null}
-      </div>
+      {composerTarget === "jarvis" ? <JarvisSees items={seen}>
+        <div className="jarvis-sidecar__context-body">
+          {contextualContent ? <section className={stageContextClassName} aria-label="Current stage context">{contextualContent}</section> : null}
+          <label className="jarvis-sidecar__toggle"><input type="checkbox" checked={contextEnabled} disabled={submitting || Boolean(activeKnowledge)} onChange={(event) => { setContextEnabled(event.target.checked); setError(null); }} />Project records</label>
+          {contextEnabled && previewLoading ? <p className="jarvis-sidecar__hint">Building context preview…</p> : null}
+          {contextEnabled && preview ? <details><summary>Context pack · {preview.included_count} records · ~{preview.estimated_token_count} tokens</summary><p>Digest <code>{preview.context_digest ?? "empty"}</code></p><p>{preview.char_count} characters · {preview.dropped_count} dropped</p><ul>{preview.context_sources_manifest.map((source) => <li key={`${source.type}:${source.id}:${source.source}`}>{source.type ?? "record"}: {source.id ?? source.source}</li>)}</ul></details> : null}
+          {contextEnabled ? <button type="button" className="jarvis-link-button" onClick={() => setPreviewNonce((current) => current + 1)} disabled={!workspaceId || previewLoading || submitting}>Refresh context preview</button> : null}
+          {pendingRetryReady && contextEnabled ? <p className="jarvis-sidecar__hint">A retry keeps the originally inspected context digest.</p> : null}
+        </div>
+      </JarvisSees> : null}
       {composerTarget === "relay" && relayStatus?.enabled ? <div className="jarvis-sidecar__relay-target">
         <p className="jarvis-sidecar__hint">Task for {modelDisplayName(null, relayAgent)} via Relay · {accessModeLabel(relayStatus.access_mode)} access at level {relayStatus.repository_level}. {relayStatus.blocked_reason ?? "Only submit a task that contains no strategic or domain IP."}</p>
         <label className="jarvis-sidecar__toggle"><input type="checkbox" checked={relayAttested} disabled={relayWorking} onChange={event => setRelayAttested(event.target.checked)} />This task contains no strategic/domain IP (cloud-safe)</label>
@@ -1565,16 +1597,6 @@ export function useJarvisSidecar(
       </div>
       <div className="jarvis-sidecar__composer-bar">
         <ResponderMenu items={optionItems} disabled={submitting || relayWorking}>{activeResponderName} ▾</ResponderMenu>
-        <details className="jarvis-sidecar__context" aria-label="Project context controls"><summary className="jarvis-chip">{contextSummary}</summary>
-          <div className="jarvis-sidecar__context-body">
-            {contextualContent ? <section className={stageContextClassName} aria-label="Current stage context">{contextualContent}</section> : null}
-            <label className="jarvis-sidecar__toggle"><input type="checkbox" checked={contextEnabled} disabled={submitting || Boolean(activeKnowledge)} onChange={(event) => { setContextEnabled(event.target.checked); setError(null); }} />Use inspected project context</label>
-            {contextEnabled && previewLoading ? <p className="jarvis-sidecar__hint">Building context preview…</p> : null}
-            {contextEnabled && preview ? <details><summary>Context pack · {preview.included_count} records · ~{preview.estimated_token_count} tokens</summary><p>Digest <code>{preview.context_digest ?? "empty"}</code></p><p>{preview.char_count} characters · {preview.dropped_count} dropped</p><ul>{preview.context_sources_manifest.map((source) => <li key={`${source.type}:${source.id}:${source.source}`}>{source.type ?? "record"}: {source.id ?? source.source}</li>)}</ul></details> : null}
-            {contextEnabled ? <button type="button" className="jarvis-link-button" onClick={() => setPreviewNonce((current) => current + 1)} disabled={!workspaceId || previewLoading || submitting}>Refresh context preview</button> : <p className="jarvis-sidecar__hint">{activeKnowledge ? `${activeKnowledge.included_count} exact selected records will be sent with your message.` : "Project context is off. Only your message is sent."}</p>}
-            {pendingRetryReady && contextEnabled ? <p className="jarvis-sidecar__hint">A retry keeps the originally inspected context digest.</p> : null}
-          </div>
-        </details>
         {sendDisabledReason && !effectiveRouteAvailable && composerTarget === "jarvis" ? <small className="jarvis-sidecar__hint">{roleUnavailableReason ?? sendDisabledReason}</small> : null}
       </div>
     </form>
