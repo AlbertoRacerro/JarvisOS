@@ -99,6 +99,9 @@ def repair_proposal(text: str) -> Any:
     return {"tool_calls": calls}
 
 
+MAX_CALLS_PER_STEP = 32  # a fault stop: a model that calls tools in its own format may ask for many at once
+
+
 def completion_message(text: str, tools: Any) -> dict[str, Any]:
     """Promote a bounded text proposal into the one broker tool OpenAI shape."""
     if not isinstance(tools, list) or not tools:
@@ -116,7 +119,7 @@ def completion_message(text: str, tools: Any) -> dict[str, Any]:
     if not isinstance(proposal, dict) or set(proposal) != {"tool_calls"}:
         return {"role": "assistant", "content": text}
     calls = proposal["tool_calls"]
-    if not isinstance(calls, list) or not 1 <= len(calls) <= 4:
+    if not isinstance(calls, list) or not 1 <= len(calls) <= MAX_CALLS_PER_STEP:
         return {"role": "assistant", "content": text}
     permitted = {tool.get("function", {}).get("name") for tool in tools if isinstance(tool, dict)}
     promoted = []

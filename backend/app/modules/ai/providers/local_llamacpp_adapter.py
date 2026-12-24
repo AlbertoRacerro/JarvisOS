@@ -21,7 +21,7 @@ from app.modules.ai.contracts import (
     AIUsageSource,
     ModelRegistryEntry,
 )
-from app.modules.ai.conversation_turns import conversation_turns
+from app.modules.ai.conversation_turns import conversation_turns, native_tools, with_native_calls
 from app.modules.ai.live_usage import RunningRequest
 from app.modules.local_ai.runtime.llama_cpp import get_llama_cpp_runtime_owner, llama_cpp_runtime_config
 
@@ -147,6 +147,7 @@ class LocalLlamaCppAdapter:
             )
             headers = get_llama_cpp_runtime_owner().auth_headers()
         # Same precedence as the Ollama route: the assembled prompt carries the Jarvis envelope.
+        own_tools: list[dict[str, Any]] = []
         if request.prompt is not None:
             content: Any = request.prompt
             reads_images = (active_entry.vision if active_entry and active_entry.vision is not None
@@ -159,7 +160,9 @@ class LocalLlamaCppAdapter:
             if (active_entry and active_entry.runtime == "strata" and request.metadata
                     and request.metadata.get("agent_step")):
                 parts = content[1:] if isinstance(content, list) else []
-                messages = conversation_turns(request.prompt, parts) or messages
+                if active_entry.native_tools:
+                    own_tools = native_tools(request.prompt, request.structured_output_schema)
+                messages = conversation_turns(request.prompt, parts, bool(own_tools)) or messages
         else:
             messages = [message.model_dump() for message in request.messages]
         if request.temperature is not None:
@@ -185,7 +188,11 @@ class LocalLlamaCppAdapter:
                 payload["min_p"] = active_entry.min_p
 
         schema_enabled = os.getenv("JARVIS_LLAMA_JSON_SCHEMA", "true").lower() not in {"0", "false", "no", "off"}
-        if request.structured_output_schema is not None and schema_enabled:
+        if own_tools:
+            payload["tools"] = own_tools
+            if request.structured_output_schema is None:
+                payload["tool_choice"] = "none"  # the step that asks for the final answer
+        elif request.structured_output_schema is not None and schema_enabled:
             payload["response_format"] = {"type": "json_schema", "json_schema": {
                 "name": "jarvis_agent_response", "strict": True,
                 "schema": request.structured_output_schema,
@@ -300,7 +307,10 @@ class LocalLlamaCppAdapter:
         content = content_raw if isinstance(content_raw, str) else ""
         reasoning = reasoning_raw if isinstance(reasoning_raw, str) else ""
         think = "".join(_THINK_RE.findall(content))
-        visible = _THINK_RE.sub("", content).strip()
+        said = _THINK_RE.sub("", content).strip()
+        visible = with_native_calls(said, message.get("tool_calls"))
+        if said and visible != said:
+            reasoning = f"{reasoning}\n{said}".strip()  # what it said beside a call stays with its reasoning
         usage_value = body.get("usage")
         usage_raw: dict[str, Any] = usage_value if isinstance(usage_value, dict) else {}
         reasoning_tokens = _positive_int(usage_raw.get("reasoning_tokens"))

@@ -330,6 +330,19 @@ def test_a_server_with_its_own_effort_words_gets_them_as_a_field(monkeypatch: py
     assert not any("reasoning_effort" in p.get("chat_template_kwargs", {}) for p in payloads)
 
 
+def test_the_final_step_offers_no_tools_to_a_model_with_its_own_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(model_registry, "get_active_model_entry", lambda: _entry(native_tools=True))
+    payloads: list[dict[str, Any]] = []
+    adapter = _adapter(payloads)
+    prompt = json.dumps({"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}],
+                         "tools": [{"name": "calc", "description": "d", "parameters": {}, "required": []}]})
+    for schema in ({"type": "object", "oneOf": []}, None):
+        adapter.complete(AIRequest(task_type=AITaskType.synthesis, prompt=prompt, metadata={"agent_step": "true"},
+                                   structured_output_schema=schema))
+    assert [(p["tools"][0]["function"]["name"], p.get("tool_choice"), "response_format" in p) for p in payloads] == [
+        ("calc", None, False), ("calc", "none", False)]
+
+
 def _ui() -> dict:
     return {"route": "/design/project?stage=plant", "title": "Design",
             "targets": [{"id": "design.stage.plant", "role": "button", "name": "Plant"},
