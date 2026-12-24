@@ -71,7 +71,7 @@ export function useBubuIntegration(navigate: Navigate): { integration: BubuInteg
 
   const status = mediaError ? <span className="bubu-status bubu-status--error">{mediaError}</span>
     : dictation.error ? <span className="bubu-status bubu-status--error">{dictation.error}</span>
-    : dictation.listening ? <span className="bubu-status">{dictation.interim || "Listening…"}</span>
+    : dictation.interim ? <span className="bubu-status">{dictation.interim}</span>
     : pointer.active ? <span className="bubu-status">Click what you mean · Esc cancels</span>
     : shot || vision ? <span className="bubu-status">{[shot ? "Screenshot attached" : null, vision ? "Vision on" : null].filter(Boolean).join(" · ")}</span>
     : null;
@@ -79,7 +79,7 @@ export function useBubuIntegration(navigate: Navigate): { integration: BubuInteg
   const tool = (label: string, title: string, active: boolean, onClick: () => void, icon: ReactNode, disabled = false) =>
     <button type="button" className={`bubu-bubble__btn${active ? " is-active" : ""}`} aria-label={label} aria-pressed={active} title={title} disabled={disabled} onClick={onClick}>{icon}</button>;
   const extraTools = <>
-    {tool("Dictate", dictation.supported ? (dictation.listening ? "Stop dictation" : "Dictate") : "Dictation isn't available in this browser", dictation.listening, dictation.toggle, <Microphone size={16} aria-hidden="true" />, !dictation.supported)}
+    {tool("Dictate", dictation.supported ? (dictation.listening ? "Stop dictation" : "Dictate") : "Dictation is not available", dictation.listening, dictation.toggle, <Microphone size={16} aria-hidden="true" />, !dictation.supported || dictation.writing)}
     {tool("Point at something", pointer.active ? "Cancel (Esc)" : "Point at something on the page", pointer.active, () => (pointer.active ? pointer.cancel() : pointer.start()), <HandPointing size={16} aria-hidden="true" />)}
     {tool("Screenshot", shot ? "Remove the screenshot" : "Attach a screenshot of this tab", !!shot, () => (shot ? setShot(null) : void takeShot()), <Camera size={16} aria-hidden="true" />)}
     {tool("Vision", vision ? "Vision on: each message carries what you see · click to stop" : "Let Jarvis see this tab until Sleep", vision, () => void toggleVision(), <Eye size={16} aria-hidden="true" />)}

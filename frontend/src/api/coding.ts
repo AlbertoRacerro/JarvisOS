@@ -365,7 +365,7 @@ export function answerRelayQuestion(questionId: string, payload: { option_index?
   return requestJson("/api/coding/relay-monitor/questions/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repository, question_id: questionId, ...payload }) });
 }
 
-export type { ActivityRead, ActivityRow, ActivityDetailRead } from "./generated/activity";
+export type { ActivityRead, ActivityRow, ActivityWait, ActivityDetailRead } from "./generated/activity";
 
 export function readActivity(): Promise<import("./generated/activity").ActivityRead> {
   return requestJson("/api/coding/activity");

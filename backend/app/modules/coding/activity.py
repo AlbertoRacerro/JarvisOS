@@ -6,6 +6,7 @@ fails the panel. Nothing here starts, stops or writes anything.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from collections.abc import Callable
@@ -19,9 +20,11 @@ from app.core.database import open_sqlite_connection
 from app.modules.coding import control_room, provider_quota, relay_monitor
 from app.modules.coding.control_room import RegistryRow, parse_registry, short_title
 from app.modules.coding.runtime_truth import CANONICAL_RUNTIME_REPOSITORY
+from app.modules.coding.waits import ActivityWait, read_waits
 from app.modules.process_stack import dynamic_jobs
 
 MAX_ROWS = 50
+SERVER_STARTED = datetime.now(UTC).isoformat()
 WINDOW = timedelta(hours=24)
 LOG_LINES = 40
 LOG_LINE_CHARS = 400
@@ -30,7 +33,7 @@ WORKER_CLIS = frozenset({"claude", "codex", "gemini", "copilot", "agy"})
 ACTIVE_MISSION = frozenset({"running", "checkpointed", "queued", "waiting"})
 SCAN_FILES = 150
 
-Runner = Literal["supervisione", "modello di lavoro", "motore locale", "lavoro notturno"]
+Runner = Literal["supervisione", "modello di lavoro", "motore locale", "lavoro notturno", "Claude"]
 State = Literal["running", "done", "failed", "unknown"]
 ActivityKind = Literal[
     "supervisor",
@@ -49,6 +52,7 @@ class ActivityProgress(BaseModel):
     done: float
     total: float
     unit: str
+    per_second: float | None = None
 
 
 class ActivityLink(BaseModel):
@@ -97,6 +101,7 @@ class ActivityRead(BaseModel):
     quota: ActivityQuota
     downloads: list[ActivityRow]
     downloads_empty: str
+    waits: list[ActivityWait]
 
 
 class ActivityDetailRead(BaseModel):
@@ -210,11 +215,12 @@ def _spec_links(spec: RegistryRow | None) -> list[ActivityLink]:
             for n in spec.implementation_prs[:2]]
 
 
-def _supervisor_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[ActivityRow]:
+def _supervisor_rows(now: datetime, registry: dict[str, RegistryRow],
+                     snapshot: Callable[[], dict[str, Any]] | None = None) -> list[ActivityRow]:
     root = relay_monitor.control_root()
     if not root.is_dir():
         raise OSError("owner_state_missing")
-    snap = relay_monitor.snapshot(now)
+    snap = snapshot() if snapshot else relay_monitor.snapshot(now)
     if snap.get("state") == "refused":
         raise OSError("snapshot_refused")
     mission = snap.get("mission")
@@ -226,7 +232,7 @@ def _supervisor_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[Ac
     word = MISSION_WORDS.get(state, NOT_VERIFIABLE)
     since = snap.get("waiting_since") or (snap.get("turn") or {}).get("at") or snap.get("at")
     rows = [ActivityRow(
-        key="mission", kind="supervisor", title="Il supervisore sta portando avanti il lavoro",
+        key="mission", kind="supervisor", title="Il supervisore sta portando avanti il lavoro" if state in ACTIVE_MISSION else "Supervisore",
         runner="supervisione", started_at=since, ended_at=None,
         state="running" if state in ACTIVE_MISSION else "unknown", state_word=word, progress=None,
         step=word, outcome=None, links=[])]
@@ -313,13 +319,20 @@ def _script_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[Activi
 
 
 def _flow_rows(now: datetime, registry: dict[str, RegistryRow]) -> list[ActivityRow]:
-    cutoff = _iso(now - WINDOW)
+    # Answers live in this server: one begun before it started ended with the previous server.
+    cutoff = max(_iso(now - WINDOW), SERVER_STARTED)
     with open_sqlite_connection(read_only=True) as connection:
         found = connection.execute(
-            "SELECT created_at FROM ai_flows WHERE state = 'running' AND created_at >= ? "
-            "ORDER BY created_at DESC LIMIT ?", (cutoff, MAX_ROWS)).fetchall()
+            "SELECT f.created_at, f.requested_route_class AS route, i.id IS NOT NULL AS in_chat FROM ai_flows f "
+            "LEFT JOIN ai_thread_interactions i ON i.flow_id = f.id WHERE f.state = 'running' AND f.created_at >= ? "
+            "ORDER BY f.created_at DESC LIMIT ?", (cutoff, MAX_ROWS)).fetchall()
+    # The agent answers a chat one step at a time, and the running step has a flow of its own: not another answer.
+    steps = sum(1 for record in found if record["in_chat"] and record["route"] == "hermes:agent")
+    others = [record for record in found if not record["in_chat"]]
+    found = [record for record in found if record["in_chat"]] + others[steps:]
     return [ActivityRow(
-        key=f"flow:{index}:{record['created_at']}", kind="generation", title="Una risposta in generazione",
+        key=f"flow:{index}:{record['created_at']}", kind="generation",
+        title="Jarvis risponde in chat" if record["in_chat"] else "Una risposta in generazione",
         runner="motore locale", started_at=record["created_at"], ended_at=None, state="running",
         state_word="in corso", progress=None, step="sto generando il testo", outcome=None, links=[])
         for index, record in enumerate(found)]
@@ -394,7 +407,7 @@ SOURCES: list[tuple[str, str, Callable[[datetime, dict[str, RegistryRow]], list[
 
 def _quota() -> ActivityQuota:
     try:
-        providers = provider_quota.quotas().get("providers") or []
+        providers = provider_quota.quotas_soon().get("providers") or []
         pools = []
         for provider in providers:
             free = [w["remaining_percent"] for w in provider.get("windows") or []
@@ -444,6 +457,8 @@ def _download_rows(now: datetime) -> list[ActivityRow]:
             except OSError:
                 is_stale = True
             if is_stale:
+                if not _recent(_iso(datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)), now):
+                    continue  # its writer ended without saying so, long ago
                 row_state: State = "unknown"
                 state_word = "da verificare"
                 step = None
@@ -484,6 +499,8 @@ def _download_rows(now: datetime) -> list[ActivityRow]:
                 done=round(done_val / (1024 * 1024), 1),
                 total=round(float(bytes_total) / (1024 * 1024), 1),
                 unit="MB",
+                per_second=round(float(speed) / (1024 * 1024), 2)
+                if row_state == "running" and isinstance(speed := data.get("bytes_per_second"), (int, float)) else None,
             )
 
         row_id = str(data.get("id") or path.stem)
@@ -492,7 +509,7 @@ def _download_rows(now: datetime) -> list[ActivityRow]:
                 key=f"download:{row_id}",
                 kind="download",
                 title=title,
-                runner="motore locale",
+                runner="Claude" if data.get("by") == "Claude" else "motore locale",
                 started_at=data.get("started_at"),
                 ended_at=ended,
                 state=row_state,
@@ -512,9 +529,10 @@ def read(now: datetime | None = None) -> ActivityRead:
     registry = _registry()
     rows: list[ActivityRow] = []
     groups: list[ActivityGroup] = []
+    snapshot = functools.cache(lambda: relay_monitor.snapshot(now))  # read once for the rows and for the waits
     for source_id, title, reader in SOURCES:
         try:
-            rows.extend(reader(now, registry))
+            rows.extend(_supervisor_rows(now, registry, snapshot) if source_id == "supervisor" else reader(now, registry))
             groups.append(ActivityGroup(id=source_id, title=title, state="ok", reason=None))
         except Exception:  # noqa: BLE001 - one unreadable source never fails the whole panel
             reason = "stato del supervisore non leggibile" if source_id == "supervisor" else "lettura non riuscita"
@@ -536,6 +554,7 @@ def read(now: datetime | None = None) -> ActivityRead:
         quota=_quota(),
         downloads=downloads,
         downloads_empty="nessun download registrato",
+        waits=read_waits(now, snapshot),
     )
 
 
