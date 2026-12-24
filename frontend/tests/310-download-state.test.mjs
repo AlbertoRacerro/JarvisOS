@@ -82,4 +82,20 @@ assert.ok(filledHtml.includes("sto scaricando"), "shows step sto scaricando");
 assert.ok(filledHtml.includes('<progress value="500" max="1000"'), "renders megabyte progress bar");
 assert.ok(filledHtml.includes('<progress value="200" max="200"'), "renders completed progress bar");
 
+// 3. Amount, speed, time left, and the clocks of what is being waited for
+const { downloadProgress, waitClock, WaitView } = module.exports;
+const big = { ...runningDownload, progress: { done: 1024, total: 4096, unit: "MB", per_second: 3 } };
+assert.equal(downloadProgress(big), "1 di 4 GB · 3 MB/s · ancora 17 min");
+assert.equal(downloadProgress({ ...big, progress: { ...big.progress, per_second: 0 } }), "1 di 4 GB · fermo");
+assert.equal(downloadProgress(finishedDownload), "200 di 200 MB");
+assert.equal(downloadProgress({ ...big, kind: "job" }), null);
+const wait = { key: "w", title: "Torna la quota", who: "Quota", needs: "time", since: "2026-11-18T11:00:00Z", until: "2026-11-18T14:05:00Z", note: "finita" };
+assert.match(waitClock(wait, now), /^tra 2 h 05 min · \d\d:\d\d$/);
+assert.equal(waitClock({ ...wait, until: null }, now), "da 1 h 00 min");
+assert.equal(waitClock(wait, now + 86_400_000), "scaduto");
+const waitHtml = renderToStaticMarkup(React.createElement(WaitView, { wait, now }));
+assert.ok(waitHtml.includes("Quota · finita · tra 2 h 05 min") && waitHtml.includes("<progress"));
+assert.ok(renderToStaticMarkup(React.createElement(ActivityView, { data: { ...baseData([]), waits: [wait] }, now })).includes("Torna la quota"));
+assert.ok(read("src/pages/CodingWorkbench.tsx").includes("<NowPanel />"), "the Runtime screen shows it");
+
 console.log("download state tests: OK");

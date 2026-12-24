@@ -1,0 +1,8 @@
+purpose = "Speech to text for the chat, on this computer: started when the microphone is used and unloaded when idle."
+status = "live"
+owner = "maintainer"
+
+[audit]
+public_case = "n/a"
+alpha_target = "meets"
+note = "Local dictation; audio never leaves this computer and is deleted after transcription."

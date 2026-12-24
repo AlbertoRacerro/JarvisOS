@@ -161,6 +161,7 @@ def _relay(monkeypatch: pytest.MonkeyPatch, messages: list[dict[str, Any]], rout
 
 def test_relay_local_route_forwards_whole_results_and_counts_only_event(monkeypatch: pytest.MonkeyPatch) -> None:
     messages = _transcript(6, 1500)
+    monkeypatch.setattr(supervisor_module, "bench_input_capacity", lambda *_a: (None, None, None))
     prompts, sent, connection = _relay(monkeypatch, messages, "local:llamacpp")
     assert sent[-1]["status"] == "success"
     sent_messages = json.loads(prompts[0].split(RELAY_TOOL_PROTOCOL)[0])["messages"]
@@ -173,6 +174,7 @@ def test_relay_local_route_forwards_whole_results_and_counts_only_event(monkeypa
 
 
 def test_relay_local_route_shortens_when_over_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(supervisor_module, "bench_input_capacity", lambda *_a: (None, None, None))
     prompts, sent, connection = _relay(monkeypatch, _transcript(12, 2000), "local:llamacpp")
     assert sent[-1]["status"] == "success"
     payload = json.loads(connection.execute("SELECT payload FROM events").fetchone()["payload"])

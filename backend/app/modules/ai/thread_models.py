@@ -3,7 +3,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.modules.ai.jarvis_context_models import JarvisContextRequest
+from app.modules.ai.kept_answers import MAX_KEPT_PER_TURN, TurnInputsRead
+from app.modules.ai.live_usage import TurnUsageRead
 from app.modules.ai.models import ContextPackSelectionRequest
+from app.modules.ai.thread_attachments import MAX_FILES, ThreadAttachment
 from app.modules.ai.thread_ui_context import MAX_IMAGES, UiContext, validate_images
 from app.modules.consult.render import ConsultBlockRead
 from app.modules.workspace_actions.models import ActionOutcome, SurfaceRef
@@ -47,7 +50,18 @@ class AIConversationRoute(BaseModel):
     roles: list[HermesRoleOption] | None = None
 
 
+class ActiveModelRead(BaseModel):
+    """The local model that really answers now."""
+
+    id: str
+    label: str
+    context_window: int | None = None
+    reads_images: bool = False
+    default_effort: str | None = None
+
+
 class AIConversationOptions(BaseModel):
+    active_model: ActiveModelRead | None = None
     routes: list[AIConversationRoute]
     availability: Literal["configured", "unavailable"]
     roles: list[HermesRoleOption] = Field(default_factory=list)
@@ -71,6 +85,11 @@ class AIThreadSubmit(BaseModel):
     # Bubu: DOM-first page description and optional screenshots (see thread_ui_context).
     ui_context: UiContext | None = None
     images: list[str] | None = Field(default=None, max_length=MAX_IMAGES)
+    # Reasoning effort chosen in the chat; none = the model's own setting.
+    effort: Literal["low", "medium", "high"] | None = None
+    files: list[ThreadAttachment] = Field(default_factory=list, max_length=MAX_FILES)
+    # Answers kept from earlier conversations that go with this message.
+    kept: list[str] = Field(default_factory=list, max_length=MAX_KEPT_PER_TURN)
 
     @field_validator("role_id")
     @classmethod
@@ -183,6 +202,10 @@ class AIThreadInteractionRead(BaseModel):
     latency_ms: int | None = None
     completed_at: str | None = None
     elapsed_ms: int | None = None
+    # Tokens of the whole turn, every step included.
+    turn_usage: TurnUsageRead | None = None
+    # What the message carried besides its own text.
+    inputs: TurnInputsRead | None = None
     # Concise status of a running turn, derived from recorded tool events.
     activity: str | None = None
     turn_plan: TurnPlanRead | None = None
