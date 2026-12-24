@@ -84,11 +84,11 @@ def test_a_checked_answer_is_corrected_from_its_own_reasoning(monkeypatch: pytes
     assert result["reasoning"] == "Re is 20000\n\nthe source is my script"
 
 
-def test_without_room_the_request_is_the_plain_one(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_without_room_the_request_keeps_only_the_draft(monkeypatch: pytest.MonkeyPatch) -> None:
     runner, prompts = _model(monkeypatch, [("a thought", "Answer: 1", "stop"), ("", "Answer: 2", "stop")])
     run_governed_inference(_envelope(), runner=runner, structured_output_schema={"type": "object"}, session="s",
                            pre_answer_check=lambda text: "Check it.")
-    assert prompts[1] == f"{prompts[0]}\n\nCheck it."
+    assert prompts[1] == f"{prompts[0]}\n\nYour draft answer:\nAnswer: 1\n\nCheck it."
 
 
 def _choice(text: str, seen: list[dict[str, Any]]) -> Any:
