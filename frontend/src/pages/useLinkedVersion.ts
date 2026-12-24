@@ -8,7 +8,8 @@ export function useLinkedVersion({ requested, projectId, versions, activate, ope
 }>): void {
   const asked = useRef<string | null>(null);
   useEffect(() => {
-    if (!requested || !versions || versions.project_id !== projectId) return;
+    if (!requested) { asked.current = null; return; }
+    if (!versions || versions.project_id !== projectId) return;
     if (versions.active_version_id === requested) { asked.current = null; opened(); return; }
     if (!versions.versions.some((item) => item.id === requested)) { missing(); return; }
     if (asked.current === requested) return;

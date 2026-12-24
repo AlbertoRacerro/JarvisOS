@@ -50,7 +50,7 @@ async function panelControls({ load, panel, binding, stored, eligible }) {
   await ui.click(one(container, "button", `Collega la simulazione ${"a".repeat(8)}`));
   assert.deepEqual(bound, [["c", "a".repeat(32)]]);
   assert.equal(all(container, "div", "Simulazioni di flusso").length, 0);
-  assert.equal(document.activeElement, toggle);
+  assert.ok(document.activeElement === toggle, "focus stays on the picker");
 
   // A list that cannot be read says so.
   server.runs = refuse("elenco non letto");
@@ -212,6 +212,12 @@ async function processSource({ load, logic, binding }) {
   await answer(projection("stale"));
   assert.match(note(), /· non aggiornato$/);
 
+  await render({ changes: 9 });
+  await render({ changes: 10 });
+  await ui.act(() => held.pop()(projection("stale")));
+  await answer(projection("current"));
+  assert.match(note(), /· non aggiornato$/);
+
   // A change made on the page reads again.
   await render({ changes: 1 });
   assert.match(note(), /stato in lettura$/);
@@ -263,6 +269,9 @@ async function linkedVersion({ load }) {
   assert.deepEqual(await render({ requested: "v", versions: versionSet("v2"), projectId: "other" }), []);
   assert.deepEqual(await render({ requested: "v", versions: versionSet("v2") }), [["activate", "v", "v2"]]);
   assert.deepEqual(await render({ requested: "v", versions: versionSet("v2") }), [], "asked once");
+  // An activation that failed is asked again when the link is followed again.
+  assert.deepEqual(await render({ requested: null, versions: versionSet("v2") }), []);
+  assert.deepEqual(await render({ requested: "v", versions: versionSet("v2") }), [["activate", "v", "v2"]]);
   assert.deepEqual(await render({ requested: "v", versions: versionSet("v") }), [["opened"]]);
   assert.deepEqual(await render({ requested: "gone", versions: versionSet("v") }), [["missing"]]);
   await ui.unmount();
@@ -317,7 +326,7 @@ async function processEditor({ binding, stored, eligible }) {
       return draft();
     }
     if (method === "DELETE") {
-      links = [other];
+      links = links.filter((item) => !path.includes(`/cfd-bindings/${item.unit_id}/`));
       revision += 1;
       return draft();
     }
@@ -347,7 +356,7 @@ async function processEditor({ binding, stored, eligible }) {
   refuseBind = true;
   await ui.click(link());
   await ui.click(one(container, "button", `Collega la simulazione ${"a".repeat(8)}`));
-  assert.equal(document.activeElement, link());
+  assert.ok(document.activeElement === link(), "focus after a refusal");
   assert.match(container.textContent, /rifiutato/);
   refuseBind = false;
 
@@ -357,26 +366,34 @@ async function processEditor({ binding, stored, eligible }) {
   assert.equal(sent.path, "/workspaces/w/process/drafts/d/cfd-bindings");
   assert.deepEqual(sent.body, { expected_revision: "1:x", unit_id: "u1", param_key: "pressure_drop", component_id: "c", run_id: "a".repeat(32) });
   assert.equal(linked().length, 1);
-  assert.equal(document.activeElement, one(container, "summary", "Impostazioni del run e loro fonte"));
+  assert.ok(document.activeElement === one(container, "summary", "Impostazioni del run e loro fonte"), "focus after Collega");
+
+  // Linking the bound parameter again sends the chosen run for the same parameter.
+  const posts = () => calls.filter((call) => call.method === "POST");
+  const count = posts().length;
+  await ui.click(one(container, "button", "Ricollega a un'altra simulazione"));
+  await ui.click(one(container, "button", `Collega la simulazione ${"a".repeat(8)}`));
+  assert.equal(posts().length, count + 1);
+  assert.deepEqual(posts().at(-1).body, { expected_revision: "2:x", unit_id: "u1", param_key: "pressure_drop", component_id: "c", run_id: "a".repeat(32) });
 
   await ui.click(one(container, "button", "Scollega (rimuove il valore)"));
   const removed = calls.filter((call) => call.method === "DELETE").at(-1);
-  assert.equal(removed.path, "/workspaces/w/process/drafts/d/cfd-bindings/u1/pressure_drop?expected_revision=2%3Ax");
+  assert.equal(removed.path, "/workspaces/w/process/drafts/d/cfd-bindings/u1/pressure_drop?expected_revision=3%3Ax");
   assert.equal(linked().length, 0);
-  assert.equal(document.activeElement, link());
+  assert.ok(document.activeElement === link(), "focus after Scollega");
 
   // An inactive valve cannot be linked again; unlinking it puts the focus on the mode that hides the button.
   await pick("V-9");
   assert.equal(linked().length, 1);
   assert.ok(disabled(one(container, "button", "Ricollega a un'altra simulazione")));
   assert.match(container.textContent, /imposta Unit mode su pressure_drop/);
-  links = [other];
   await ui.click(one(container, "button", "Scollega (rimuove il valore)"));
   assert.match(calls.filter((call) => call.method === "DELETE").at(-1).path, /\/cfd-bindings\/u9\/pressure_drop\?/);
-  links = [];
-  revision += 1;
-  await ui.act(() => intervals.forEach((callback) => callback()));
-
+  assert.ok(document.activeElement === mode(), "focus goes to the mode that hides the link button");
+  // A mode chosen but not applied offers the link button, disabled.
+  await ui.type(mode(), "pressure_drop");
+  assert.ok(disabled(link()));
+  assert.match(container.textContent, /Applica prima la nuova modalità/);
   // Unsaved input survives a CFD status that changes on another unit, without a new revision.
   for (const tag of ["R-1", "S-1"]) {
     links = [{ ...other }];
