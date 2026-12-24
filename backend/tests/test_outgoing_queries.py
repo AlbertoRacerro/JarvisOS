@@ -49,6 +49,35 @@ def test_a_word_of_the_private_sheet_never_enters_the_query():
     assert prepared.text == "cleaning element for pipes"
 
 
+def test_a_number_of_the_private_sheet_never_enters_the_query(monkeypatch):
+    monkeypatch.setattr(outgoing_query, "project_sheet", lambda _workspace: "flow = 3.7 L/min")
+    assert prepare_outgoing_query("small flow pump", "w", runner=_model(("small flow", "3.7 L/min"))).text == "pump"
+
+
+@pytest.mark.parametrize(("query", "cut", "sent"), [
+    ("ring driven by water-jets", "driven by water jets", "ring"),
+    ("pump 4.2 L/min head, 4.2 L/min flow", "4,2 l/min", "pump head, flow"),
+    ("ring with powered jets of water", "water jets powered", "ring with of"),
+])
+def test_a_cut_told_in_other_words_still_cuts(query, cut, sent):
+    assert prepare_outgoing_query(query, "w", runner=_model((cut, ""))).text == sent
+
+
+def test_every_project_is_protected_when_the_caller_names_none(monkeypatch):
+    seen: list = []
+    with outgoing_query.open_sqlite_connection() as connection:
+        connection.execute("INSERT INTO workspaces (id, slug, name, status, created_at, updated_at) "
+                           "VALUES ('w9', 'w9', 'W', 'active', '2026-01-01', '2026-01-01')")
+        connection.commit()
+    prepare_outgoing_query("pump", None, runner=_model(seen=seen))
+    assert SHEET in seen[0]["user_prompt"]
+
+
+@pytest.mark.parametrize("query", ["WG600S", "505L", "30%CaCO3 filler"])
+def test_short_codes_and_percentages_leave_as_written(query):
+    assert prepare_outgoing_query(query, "w", runner=_model()).text == query
+
+
 def test_a_change_that_takes_nothing_away_is_ignored():
     assert prepare_outgoing_query("pump 620", "w", runner=_model(("620", "620R"), ("absent", "x"))).text == "pump 620"
 
@@ -72,7 +101,12 @@ def test_nothing_leaves_when_the_local_model_does_not_answer(monkeypatch, answer
     ("pump 1-10 L/min 0.527 bar", "pump 1-10 L/min 0.53 bar"),
     ("tubo da 100-150 mm", "tubo da 100-150 mm"),
     ("Watson-Marlow 505L, Arduino Mega 2560 rev3, 12.8 V", "Watson-Marlow 505L, Arduino Mega 2560 rev3, 12.8 V"),
-    ("serbatoio 63,5 L pompa 4,25 L/min", "serbatoio 64 L pompa 4.2 L/min"),
+    ("serbatoio 63,5 L pompa 4,25 L/min", "serbatoio 64 L pompa 4,3 L/min"),
+    ("Ø127.4 mm tube Ø5.2 mm", "Ø130 mm tube"),
+    ("pump 10.25-12.75 L/min", "pump 10-13 L/min"),
+    ("tubo 127,4 millimetri lungo 2,15 metri", "tubo 130 millimetri lungo"),
+    ("ISO 10993 in seawater 50 mm tube", "ISO 10993 in seawater 50 mm tube"),
+    ("tank 12,500 L", "tank 13,000 L"),
     ("AISI 316 L in seawater, ISO 10993, WG600S", "AISI 316 L in seawater, ISO 10993, WG600S"),
     ("pipe flow at 0.3 m/s and 25 °C", "pipe flow at 0.3 m/s and 25 °C"),
 ])
@@ -82,6 +116,8 @@ def test_one_size_at_most_and_two_figures(query, sent):
 
 def test_a_search_box_reached_through_an_address_counts_as_a_search():
     assert search_words_in("https://shop.example/s?k=pump+for+zephyr&page=2") == "pump for zephyr"
+    assert search_words_in("https://v.example/results?search_query=pump+head") == "pump head"
+    assert search_words_in("https://shop.example/search/pump+head?page=2") == "pump head"
     assert search_words_in("https://shop.example/pump-5-l-min?variant=12") == ""
 
 

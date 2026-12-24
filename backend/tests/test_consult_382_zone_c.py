@@ -173,7 +173,7 @@ def test_door4_consult_mcp_server(zone_c_env: sqlite3.Connection, tmp_path: Path
     }
     resp_ps = server.handle_request(req_ps)
     assert resp_ps is not None
-    assert "search_guard_blocked:zone_c_inference_judge" in resp_ps["result"]["content"][0]["text"]
+    assert "zone_c_inference_judge" in resp_ps["result"]["content"][0]["text"]
 
     # 3. MCP read_page blocks on Stage 1
     req_rp = {

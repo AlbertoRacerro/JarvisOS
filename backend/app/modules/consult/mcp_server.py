@@ -250,14 +250,6 @@ class ConsultMcpServer:
                     "error": {"code": -32602, "message": "Invalid params: limit must be an integer"},
                 }
             source = str(args.get("source", "all"))
-            allowed, reason = evaluate_search_guard(query, kind="paper_search")
-            if not allowed:
-                res = {"error": f"search_guard_blocked:{reason}", "papers": [], "count": 0}
-                return {
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "result": {"content": [{"type": "text", "text": json.dumps(res, indent=2)}], "isError": True},
-                }
             res = execute_paper_search(query, limit=limit, source=source, opener=self.paper_opener)
             is_error = bool(res.get("error"))
             return {
