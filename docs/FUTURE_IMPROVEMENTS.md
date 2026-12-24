@@ -320,7 +320,23 @@ Each entry must contain:
 - **Expected benefit:** flow through bends can be meshed and run like a straight empty pipe.
 - **Likely surface:** a filled-bend part kind in `backend/app/modules/bluecad/spec.py` and `builders.py`.
 
-### F45 — Euler-Euler circulation measure and progress-event volume — PARK
+### F45 — Separate deliberate filled bodies from placeholders — PARK
+
+- **Origin:** spec 508 (direct creation of filled bodies) non-goals.
+- **Observation:** a filled body made on purpose in Design is the same `draft_body` part as a sketch placeholder, so Gmsh meshing, promote, the slicer hand-off and the tube-bore fluid domain refuse it with "placeholders" wording. A spec-level marker would let these paths tell the two apart.
+- **Disposition:** PARK / non-blocking: the generic CFD path accepts these bodies; the refusals are explicit.
+- **Expected benefit:** clearer refusal wording and, if decided, use of deliberate bodies on those paths.
+- **Likely surface:** `backend/app/modules/bluecad/spec.py`, `routes.py`, `mesh_adapter.py`, `cfd_pipe/domain.py`.
+
+### F46 — Viewport drag handle for filled bodies — PARK
+
+- **Origin:** spec 508 non-goals.
+- **Observation:** the viewport placement marker handles position and plan heading only, so a filled body is placed with its numeric position and direction fields.
+- **Disposition:** PARK / non-blocking: every value is editable in the inspector.
+- **Expected benefit:** drag placement and full 3D rotation of filled bodies.
+- **Likely surface:** `frontend/src/components/BluecadGlbViewer.tsx`, `frontend/src/pages/DesignFeatureInspector.tsx`.
+
+### F47 — Euler-Euler circulation measure and progress-event volume — PARK
 
 - **Origin:** spec 502 (Euler-Euler bubbly flow) independent review, 2026-12-22.
 - **Observation:** the mean upward liquid velocity averages only cells with positive vertical velocity, so a stagnant but noisy column can still pass a minimum-circulation band; one progress event is written per solver time step, so a long transient run writes tens of thousands of events; the mean liquid speed is a whole-domain volume average that includes the headspace (a liquid-weighted mean must be computed from the written fields, because v2412 aborts postProcess on a missing weightField).
@@ -328,7 +344,7 @@ Each entry must contain:
 - **Expected benefit:** a circulation measure that needs net upflow in the riser and downflow elsewhere; bounded event storage for long runs.
 - **Likely surface:** `backend/app/modules/bluecad/cfd_pipe/euler_euler_execution.py` (`mean_upward_liquid_velocity_m_s`), `backend/app/modules/bluecad/cfd_pipe/case_runs.py` (progress emission).
 
-### F46 — Run memory limit does not cover MPI ranks — PARK
+### F48 — Run memory limit does not cover MPI ranks — PARK
 
 - **Origin:** spec 502 validation runs, 2026-12-24.
 - **Observation:** the run monitor sums resident memory over the tool's process session; MPI ranks leave that session, so a parallel solver run records a few MiB (the launcher) and `memory_mb` never applies to the ranks. A 16-rank `twoPhaseEulerFoam` probe held about 3 GiB resident in total.
@@ -336,7 +352,7 @@ Each entry must contain:
 - **Expected benefit:** the memory limit and recorded peak describe parallel runs.
 - **Likely surface:** `backend/app/modules/bluecad/registry.py` (`_session_processes`, the run monitor).
 
-### F47 — Default surface refinement makes cells smaller than the bubbles — PARK
+### F49 — Default surface refinement makes cells smaller than the bubbles — PARK
 
 - **Origin:** spec 502 temperature-clamp analysis, 2026-12-24.
 - **Observation:** the mesh default `surfaceLevel [2,2]` refines every wall twice; on the Case 1 column the wall cells are about 2.5 mm for 4 mm bubbles, below what an Euler-Euler model allows. In that run all written gas velocities above 1 m/s were in such wall cells holding no gas, and every temperature clamp followed a relative-velocity spike (location of the spikes themselves not observed).
