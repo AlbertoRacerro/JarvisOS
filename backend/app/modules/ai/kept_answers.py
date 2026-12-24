@@ -19,7 +19,9 @@ KEPT_SOURCE = "jarvis:kept-answers"
 MAX_KEPT_PER_TURN = 6
 MAX_KEPT_CHARS = 600
 _NOTE = "chat-answer:"
-_ACTIVE = "workspace_id = ? AND notes LIKE 'chat-answer:%' AND COALESCE(basis_lifecycle_state, 'active') = 'active'"
+# Discarding, parking or superseding a decision changes its ledger state only: it stops travelling all the same.
+_ACTIVE = ("workspace_id = ? AND notes LIKE 'chat-answer:%' AND COALESCE(basis_lifecycle_state, 'active') = 'active' "
+           "AND COALESCE(ledger_state, '') NOT IN ('discarded', 'parked', 'superseded')")
 
 
 class KeepAnswer(BaseModel):
@@ -55,6 +57,8 @@ class TurnInputsRead(BaseModel):
     page: str | None = None
     files: list[str] = Field(default_factory=list)
     kept: list[str] = Field(default_factory=list)
+    records: bool = False
+    images: int = 0
 
 
 def _read(row: sqlite3.Row) -> KeptAnswerRead:
@@ -114,9 +118,7 @@ def kept_block(kept: list[KeptAnswerRead]) -> dict[str, str]:
         "say so if the new answer contradicts one):", *lines])}
 
 
-def record_turn_inputs(workspace_id: str, interaction_id: str, *, page: str | None, files: list[str],
-                       kept: list[KeptAnswerRead]) -> None:
-    inputs = TurnInputsRead(page=page, files=files, kept=[item.title for item in kept])
+def record_turn_inputs(workspace_id: str, interaction_id: str, inputs: TurnInputsRead) -> None:
     with open_sqlite_connection() as connection:
         log_event(connection, event_type="chat.turn_inputs", actor="user", target_type="ai_thread_interaction",
                   target_id=interaction_id, workspace_id=workspace_id, payload=inputs.model_dump())
@@ -125,8 +127,8 @@ def record_turn_inputs(workspace_id: str, interaction_id: str, *, page: str | No
 
 def turn_inputs(connection: sqlite3.Connection, interaction_id: str) -> TurnInputsRead | None:
     try:
-        row = connection.execute("SELECT payload FROM events WHERE event_type = 'chat.turn_inputs' AND target_id = ?",
-                                 (interaction_id,)).fetchone()
+        row = connection.execute("SELECT payload FROM events WHERE event_type = 'chat.turn_inputs' AND target_id = ? "
+                                 "ORDER BY rowid DESC LIMIT 1", (interaction_id,)).fetchone()
         return TurnInputsRead.model_validate(json.loads(row["payload"])) if row else None
     except (sqlite3.OperationalError, ValueError):
         return None

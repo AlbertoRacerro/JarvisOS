@@ -24,7 +24,7 @@ export function useKeptAnswers(workspaceId: string | null) {
     keep: async (threadId: string, interactionId: string, title: string, text: string) => {
       if (!workspaceId) return;
       const kept = await keepAnswer(workspaceId, threadId, interactionId, title, text);
-      setItems((list) => [kept, ...list.filter((item) => item.id !== kept.id)]);
+      if (owner.current === workspaceId) setItems((list) => [kept, ...list.filter((item) => item.id !== kept.id)]);
     },
     drop: async (id: string) => {
       if (!workspaceId) return;

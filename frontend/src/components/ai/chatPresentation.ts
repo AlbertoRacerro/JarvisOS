@@ -84,3 +84,8 @@ export function sentByDefault<T extends { id: string }>(items: readonly T[], cho
 export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 3);
 }
+
+/** What a message really carried, as one line; empty when it was only text. */
+export const seenInputs = (inputs: { page: string | null; files: string[]; kept: string[]; records: boolean; images: number }): string =>
+  [inputs.page, ...inputs.files, inputs.images ? `${inputs.images} image${inputs.images === 1 ? "" : "s"}` : null, inputs.records ? "project records" : null,
+    ...inputs.kept.map((title) => `kept: ${title}`)].filter(Boolean).join(" · ");

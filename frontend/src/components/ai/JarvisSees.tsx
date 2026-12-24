@@ -13,8 +13,9 @@ export type SeenItem = Readonly<{
 /** Everything that goes with the next message, each part removable. */
 export function JarvisSees({ items, children }: Readonly<{ items: SeenItem[]; children?: ReactNode }>) {
   const on = items.filter((item) => !item.off);
+  const pageOut = items.some((item) => item.id === "page" && item.off);
   return <details className="jarvis-sees">
-    <summary title="Everything that goes with your next message"><Eye size={14} aria-hidden="true" /><strong>Jarvis sees</strong><span>{on.length ? on.map((item) => item.label).join(" · ") : "only your message"}</span></summary>
+    <summary title="Everything that goes with your next message"><Eye size={14} aria-hidden="true" /><strong>Jarvis sees</strong><span>{on.length ? on.map((item) => item.label).join(" · ") : "only your message"}{pageOut ? " · page left out" : ""}</span></summary>
     <div className="jarvis-sees__body">
       <ul>{items.map((item) => <li key={item.id} className={item.off ? "is-off" : undefined}>
         <div className="jarvis-sees__item">

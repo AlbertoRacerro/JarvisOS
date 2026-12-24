@@ -1165,3 +1165,13 @@ def test_worker_relay_forwards_length_and_default_budget() -> None:
         worker.server.shutdown()
 
 
+
+
+@pytest.mark.parametrize("text", [
+    '{"tool_calls":[{"name":"jarvis_python","arguments":{"code":"print({1: \'}\'})"}}}]}',  # one closer too many
+    '{"tool_calls":[{"name":"jarvis_python","arguments":{"code":"print({1: \'}\'})"}]}',  # one missing in the middle
+    '{"tool_calls":[{"name":"jarvis_python","arguments":{"code":"print({1: \'}\'})"}}',  # cut at the end
+])
+def test_a_tool_proposal_with_wrong_brackets_is_recovered(text: str) -> None:
+    message = completion_message(text, [{"function": {"name": "mcp__jarvis__jarvis_python"}}])
+    assert json.loads(message["tool_calls"][0]["function"]["arguments"]) == {"code": "print({1: '}'})"}

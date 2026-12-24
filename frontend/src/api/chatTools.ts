@@ -38,7 +38,7 @@ export const transcribeVoice = (audio: Blob) => read<{ text: string }>("/voice/t
 /** An answer the user kept: a decision of the project, with the conversation it came from. */
 export type KeptAnswer = { id: string; interaction_id: string; title: string; text: string; source: string; created_at: string };
 /** What a message carried besides its own text. */
-export type TurnInputs = { page: string | null; files: string[]; kept: string[] };
+export type TurnInputs = { page: string | null; files: string[]; kept: string[]; records: boolean; images: number };
 export const listKept = (workspaceId: string) => read<KeptAnswer[]>(`/ai/threads/kept?workspace_id=${encodeURIComponent(workspaceId)}`);
 export const keepAnswer = (workspaceId: string, threadId: string, interactionId: string, title: string, text: string) =>
   read<KeptAnswer>(`/ai/threads/${encodeURIComponent(threadId)}/interactions/${encodeURIComponent(interactionId)}/keep?workspace_id=${encodeURIComponent(workspaceId)}`,

@@ -9,14 +9,17 @@ from app.modules.ai import thread_service
 from app.modules.ai.kept_answers import (
     KeepAnswer,
     KeptAnswerError,
+    TurnInputsRead,
     drop_kept,
     keep_answer,
     kept_block,
     kept_for_turn,
     list_kept,
+    turn_inputs,
 )
 from app.modules.ai.settings import ensure_ai_settings
 from app.modules.ai.thread_models import AIThreadCreate, AIThreadSubmit
+from app.modules.ai.thread_ui_context import VISIBLE_PAGE_SOURCE
 from app.modules.modeling.service import list_decisions
 
 NOW = "2026-12-24T01:00:00Z"
@@ -92,3 +95,53 @@ def test_kept_answers_of_another_project_are_ignored() -> None:
     assert "Use pump P2." in kept_block(kept_for_turn("loop", [pump.id]))["content"]
     with pytest.raises(ValueError):
         KeepAnswer(title=" ", text="x")
+
+
+@pytest.mark.parametrize("state", ["discarded", "parked", "superseded"])
+def test_a_kept_answer_the_project_set_aside_stops_travelling(state: str) -> None:
+    thread = _thread("Pump choice")
+    pump = keep_answer("loop", thread, _ask("which pump", thread).id, KeepAnswer(title="Pump", text="Use pump P2."))
+    with open_sqlite_connection() as connection:
+        connection.execute("UPDATE decisions SET ledger_state = ? WHERE id = ?", (state, pump.id))
+        connection.commit()
+    assert list_kept("loop") == [] and kept_for_turn("loop", [pump.id]) == []
+
+
+def test_the_message_remembers_only_what_reached_the_model() -> None:
+    planned = TurnInputsRead(page="Process draft", kept=["Pump"], records=True)
+    brief, kept, records = ({"source": source, "content": source * 4}
+                            for source in ("jarvis:surface-brief", "jarvis:kept-answers", "workspace_context"))
+    page = {"source": VISIBLE_PAGE_SOURCE, "content": "button: Run"}
+
+    def sent(blocks: list[dict], prompt: str | None) -> tuple[str | None, list[str], bool]:
+        thread_service._record_sent("loop", "turn", planned, {"workspace_context"}, blocks, prompt)
+        with open_sqlite_connection() as connection:
+            found = turn_inputs(connection, "turn")
+        assert found is not None
+        return found.page, found.kept, found.records
+
+    assert sent([kept, records, brief], None) == ("Process draft", ["Pump"], True)
+    assert sent([kept, records, brief], "size the loop") == ("Process draft", ["Pump"], True)
+    assert sent([kept, records, brief], "x" * 12_000) == (None, [], False)  # no room left beside the message
+    assert sent([page], "open the runtime page") == ("buttons of the open page", [], False)  # a light turn
+
+
+def test_a_repeated_request_with_kept_answers_is_the_same_message() -> None:
+    thread = _thread("Pump choice")
+    pump = keep_answer("loop", thread, _ask("which pump", thread).id, KeepAnswer(title="Pump", text="Use pump P2."))
+    assert _ask("size the loop", thread, kept=[pump.id]).id == _ask("size the loop", thread, kept=[pump.id]).id
+
+
+def test_a_page_left_out_is_neither_sent_nor_remembered(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[list[dict]] = []
+    real = thread_service.run_ai_task
+    monkeypatch.setattr(thread_service, "run_ai_task", lambda **call: (seen.append(call["context_blocks"]), real(**call))[1])
+    derive = thread_service._derive_surface_brief
+    monkeypatch.setattr(thread_service, "_derive_surface_brief", lambda workspace, ref: derive(workspace, None).model_copy(
+        update={"surface": "process", "summary": "Process draft", "text": "Process draft: pump P2"} if ref else {}))
+    thread = _thread("Pump choice")
+    shared = _ask("with the page", thread, surface_context={"route_id": "design-process"})
+    left_out = _ask("without the page", thread)
+    brief = [next(block["content"] for block in blocks if block["source"] == "jarvis:surface-brief") for blocks in seen]
+    assert shared.inputs.page == "Process draft" and "pump P2" in brief[0] and "pump P2" not in brief[1]
+    assert left_out.inputs.page is None
