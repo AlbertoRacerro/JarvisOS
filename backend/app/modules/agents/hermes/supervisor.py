@@ -50,6 +50,7 @@ from app.modules.agents.hermes.tool_disclosure import (
 )
 from app.modules.agents.hermes.ways import (
     CONVERSATION_FINAL,
+    CONVERSATION_LANGUAGE,
     CONVERSATION_RULES,
     ESTIMATE_RULE,
     WAYS_EVENT,
@@ -755,6 +756,8 @@ def is_unlabelled_answer(text: str, *, conversation: bool = False) -> bool:
     if (len(text) < ANNOUNCEMENT_CHARS and not conversation) or '"tool_calls"' in text or "<tool_call>" in text:
         return False
     last = re.split(r"(?<=[.!?:])\s+|\n+", text.strip())[-1].lstrip("*_#>- ").lower()
+    if last.startswith("let me know"):  # a closing courtesy, not something Jarvis is about to do
+        return True
     return not last.endswith((":", "…", "...")) and not last.startswith((*_ANNOUNCE_STARTS, *_ANNOUNCE_STARTS_IT))
 
 
@@ -3040,6 +3043,8 @@ class HermesSupervisor:
             self.turn_evidence_ledger = []
             self.turn_tool_outcomes = []
         prompt = _assemble_turn_prompt(prompt, context_blocks or [], include_rules=False)
+        if self.turn_conversation:
+            prompt = f"{prompt}\n\n{CONVERSATION_LANGUAGE}"
         with self.evidence_lock:
             self.turn_evidence_ledger = extract_prompt_numeric_evidence(prompt)
             for item in self.active_turn_files:

@@ -15,7 +15,15 @@ from app.modules.agents.hermes import number_check as checks
 from app.modules.agents.hermes import supervisor as hermes
 from app.modules.agents.hermes.calc_run_tool import run_script
 from app.modules.agents.hermes.supervisor import HERMES_TOOL_ALLOWLIST, run_governed_inference
-from app.modules.agents.hermes.ways import WAYS, WAYS_EVENT, criticism, interaction_ways, previous_ways, recognise_ways
+from app.modules.agents.hermes.ways import (
+    CONVERSATION_LANGUAGE,
+    WAYS,
+    WAYS_EVENT,
+    criticism,
+    interaction_ways,
+    previous_ways,
+    recognise_ways,
+)
 from app.modules.ai import thread_service
 from app.modules.ai.kept_answers import NOTE_PREFIX
 from app.modules.ai.project_sheet import MAX_SHEET_CHARS, project_sheet
@@ -93,10 +101,32 @@ def test_each_way_brings_its_tools_whatever_words_were_used() -> None:
     assert {"web_search", "browser_page_read", "paper_search", "paper_pdf_read", "patent_read"} <= names
     assert {"records_read", "records_act"} <= {
         tool.removeprefix("mcp__jarvis__jarvis_") for tool in _turn_tools("process", "scegliamo", ["decide"])}
+    names = {tool.removeprefix("mcp__jarvis__jarvis_") for tool in _turn_tools("none", "che pompa serve?", ["source"])}
+    assert {"web_search", "browser_page_read", "records_read"} <= names
     assert "mcp__jarvis__jarvis_process_act" in _turn_tools("process", "scegliamo", ["decide"])
     for way in WAYS:
         tools = _turn_tools("none", "", [way])
         assert set(tools) <= HERMES_TOOL_ALLOWLIST and len(tools) == len(set(tools))
+
+
+def test_a_conversation_is_asked_in_english_after_everything_else(monkeypatch: pytest.MonkeyPatch) -> None:
+    for ways in ([], None):  # None: not a conversation, so the fixed format keeps its own language
+        worker, sent = hermes.HermesSupervisor("python"), []
+        monkeypatch.setattr(worker, "session", SimpleNamespace(
+            jarvis_thread_id="t", hermes_session_id="h", profile_id="isaac", workspace_id="loop"))
+        monkeypatch.setattr(worker, "_alive", lambda: True)
+        monkeypatch.setattr(worker, "_send", sent.append)
+        monkeypatch.setattr(worker, "_await", lambda *_, **__: (_ for _ in ()).throw(ValueError("sent")))
+        with pytest.raises(ValueError, match="sent"):
+            worker.turn("Che pompa serve?", ways=ways, context_blocks=[{"source": "jarvis:method-sheets", "content": "SHEET"}])
+        prompt = next(item["prompt"] for item in sent if item.get("type") == "turn")
+        assert "Che pompa serve?" in prompt and "SHEET" in prompt
+        assert prompt.endswith(CONVERSATION_LANGUAGE) is (ways is not None)
+
+
+def test_asking_to_be_told_is_not_the_announcement_of_an_action() -> None:
+    assert hermes.is_unlabelled_answer("It loses 3 kPa. Let me know which diameter you prefer.", conversation=True)
+    assert not hermes.is_unlabelled_answer("It loses 3 kPa. Let me open the maker's page.", conversation=True)
 
 
 def test_a_critic_sees_the_users_words_and_a_silent_one_changes_nothing() -> None:
