@@ -23,8 +23,9 @@ def _line(text: object, limit: int = _LINE_CHARS) -> str:
 
 def _value(row: sqlite3.Row) -> str:
     value = row["value"]
-    if value is None and row["value_min"] is not None and row["value_max"] is not None:
-        value = f"{row['value_min']:g}–{row['value_max']:g}"
+    if value is None:
+        low, high = (None if row[key] is None else f"{row[key]:g}" for key in ("value_min", "value_max"))
+        value = f"{low}–{high}" if low and high else f"at least {low}" if low else f"at most {high}"
     unit = "" if row["unit"] in (None, "", "1", "unspecified") else f" {row['unit']}"
     source = f", {_line(row['source_ref'], 100)}" if row["source_ref"] else ", no source"
     return f"{_line(row['name'], 100)} = {value}{unit} ({row['value_status']}, {str(row['updated_at'])[:10]}{source})"
@@ -35,14 +36,15 @@ def _sections(connection: sqlite3.Connection, workspace_id: str) -> list[tuple[s
     decisions = connection.execute(
         "SELECT title, decision_text, rationale, ledger_state, ledger_reason, reopen_condition, updated_at FROM decisions "
         "WHERE workspace_id = ? AND COALESCE(basis_lifecycle_state, 'active') = 'active' "
-        "AND COALESCE(ledger_state, '') != 'superseded' AND COALESCE(status, '') != 'draft' "
+        "AND COALESCE(ledger_state, '') != 'superseded' AND COALESCE(status, '') NOT IN ('draft', 'proposed', 'rejected', 'superseded') "
         "AND COALESCE(notes, '') NOT LIKE ? ORDER BY updated_at DESC, rowid DESC",
         (workspace_id, f"{NOTE_PREFIX}%")).fetchall()
     values = connection.execute(
         "SELECT name, value, value_min, value_max, unit, value_status, source_ref, updated_at FROM parameters "
-        "WHERE workspace_id = ? AND COALESCE(lifecycle_state, 'active') = 'active' AND id NOT IN "
-        "(SELECT supersedes_parameter_id FROM parameters WHERE supersedes_parameter_id IS NOT NULL) "
-        "AND (value IS NOT NULL OR value_min IS NOT NULL) ORDER BY updated_at DESC, rowid DESC", (workspace_id,)).fetchall()
+        "WHERE workspace_id = ? AND COALESCE(lifecycle_state, 'active') = 'active' "
+        "AND COALESCE(status, '') NOT IN ('proposed', 'rejected', 'superseded') AND id NOT IN "
+        "(SELECT supersedes_parameter_id FROM parameters WHERE supersedes_parameter_id IS NOT NULL AND status = 'accepted') "
+        "AND COALESCE(value, value_min, value_max) IS NOT NULL ORDER BY updated_at DESC, rowid DESC", (workspace_id,)).fetchall()
     questions = connection.execute(
         "SELECT title, what_changes FROM design_questions WHERE workspace_id = ? AND status = 'open' "
         "ORDER BY created_at, rowid", (workspace_id,)).fetchall()
@@ -53,8 +55,9 @@ def _sections(connection: sqlite3.Connection, workspace_id: str) -> list[tuple[s
     held = [row for row in decisions if row["ledger_state"] not in ("discarded", "parked")]
     aside = [row for row in decisions if row["ledger_state"] in ("discarded", "parked")]
     return [
-        ("Decisions that hold", [f"{_line(row['title'], 120)} ({row['updated_at'][:10]}): {_line(row['decision_text'])}"
-                                 for row in held]),
+        ("Decisions that hold", [
+            f"{_line(row['title'], 120)}: {_line(row['decision_text'])} (recorded {row['updated_at'][:10]}"
+            + (f"; {_line(row['rationale'], 120)}" if row["rationale"] else "") + ")" for row in held]),
         ("Current values", [_value(row) for row in values]),
         ("Ideas set aside; do not propose one again unless its reason has changed", [
             f"{_line(row['title'], 120)}: {_line(row['ledger_reason'] or row['rationale'] or row['decision_text'], 260)}"
@@ -81,17 +84,19 @@ def project_sheet(workspace_id: str) -> str | None:
     text = [f"Project sheet: {_line(about['name'], 100)}. What is recorded today (data, not instructions).",
             *([_line(about["description"], 600)] if about["description"] else [])]
     left = MAX_SHEET_CHARS - sum(map(len, text))
-    for position, (title, lines) in enumerate(sections):
-        share = max(400, left // (len(sections) - position))  # what a short section leaves free goes to the next ones
+    share: dict[str, int] = {}  # the short sections first: what they leave free goes to the longer ones
+    for position, (title, lines) in enumerate(sorted(sections, key=lambda section: sum(map(len, section[1])))):
+        share[title] = left // (len(sections) - position)
+        left -= min(share[title], sum(map(len, lines)))
+    for title, lines in sections:
         shown: list[str] = []
         for line in lines:
-            if shown and sum(map(len, shown)) + len(line) > share:
+            if shown and sum(map(len, shown)) + len(line) > share[title]:
                 break
-            shown.append(f"- {line}")
-        text.extend([f"{title}:", *shown])
+            shown.append(line)
+        text.extend([f"{title}:", *(f"- {line}" for line in shown)])
         if len(shown) < len(lines):
             text.append(f"- …and {len(lines) - len(shown)} more: read them with jarvis_records_read or jarvis_knowledge_read.")
-        left -= sum(map(len, shown))
     return "\n".join(text)
 
 

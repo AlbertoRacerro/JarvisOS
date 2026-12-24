@@ -6,12 +6,13 @@ import type { NumberCheck } from "../../api/threads";
 /** The ways of working Jarvis understood from the message. While it works, a click takes one back. */
 export function WayLabels({ ways, onDrop }: Readonly<{ ways: string[] | undefined; onDrop?: (way: string) => Promise<boolean> }>) {
   const [dropped, setDropped] = useState<string[]>([]);
+  const [late, setLate] = useState(false);
   const shown = (ways ?? []).filter((way) => !dropped.includes(way));
   if (!shown.length) return null;
-  const drop = (way: string) => void onDrop?.(way).then((heard) => { if (heard) setDropped((list) => [...list, way]); }).catch(() => {});
-  return <span className="jarvis-ways" data-testid="jarvis-ways">{shown.map((way) => onDrop
+  const drop = (way: string) => void onDrop?.(way).then((heard) => { if (heard) setDropped((list) => [...list, way]); else setLate(true); }).catch(() => setLate(true));
+  return <span className="jarvis-ways" data-testid="jarvis-ways">{shown.map((way) => onDrop && !late
     ? <button key={way} type="button" className="jarvis-way" title={`Jarvis understood “${way}”. Click if you did not mean it.`} aria-label={`Not ${way}`} onClick={() => drop(way)}>{way}<X size={10} aria-hidden="true" /></button>
-    : <span key={way} className="jarvis-way">{way}</span>)}</span>;
+    : <span key={way} className="jarvis-way">{way}</span>)}{late && onDrop ? <span className="jarvis-check">too late for this answer</span> : null}</span>;
 }
 
 /** What the check with Python found after the answer. */

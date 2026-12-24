@@ -138,20 +138,24 @@ def test_the_sheet_holds_what_is_true_now_and_nothing_replaced() -> None:
     _decide("Cooling by fan", ledger_state="discarded", ledger_reason="Air is warmer than the water.")
     _decide("Second pump", ledger_state="parked", ledger_reason="Too early.", reopen_condition="the flow doubles")
     _decide("Kept from the chat", notes=f"{NOTE_PREFIX}i1")
-    _decide("Not accepted yet", status="draft")
+    for status in ("draft", "proposed", "rejected"):
+        _decide("Not accepted", status=status)
     with open_sqlite_connection() as connection:
-        for key, value, replaces in (("p1", "0.3", None), ("p2", "0.5", "p1")):
+        for key, value, replaces, status in (("p1", "0.3", None, "accepted"), ("p2", "0.5", "p1", "accepted"),
+                                             ("p3", "9.9", "p2", "proposed"), ("p4", "8.8", "p2", "rejected")):
             connection.execute("INSERT INTO parameters (id, workspace_id, name, value, unit, supersedes_parameter_id, source_ref, "
-                               "created_at, updated_at) VALUES (?, 'loop', 'velocity', ?, 'm/s', ?, 'test 3', ?, ?)",
-                               (key, value, replaces, NOW, NOW))
+                               "status, created_at, updated_at) VALUES (?, 'loop', 'velocity', ?, 'm/s', ?, 'test 3', ?, ?, ?)",
+                               (key, value, replaces, status, NOW, NOW))
+        connection.execute("INSERT INTO parameters (id, workspace_id, name, value_min, unit, created_at, updated_at) "
+                           "VALUES ('p5', 'loop', 'gap', 2, 'mm', ?, ?)", (NOW, NOW))
         connection.execute("INSERT INTO design_questions (id, workspace_id, title, what_changes, created_at, updated_at) "
                            "VALUES ('q1', 'loop', 'Where does the sensor go?', 'the node', ?, ?)", (NOW, NOW))
         connection.commit()
     sheet = project_sheet("loop") or ""
-    for present in ("Water loop", "A closed loop", "Tubes in PVC", "velocity = 0.5 m/s", "test 3", "Air is warmer",
+    for present in ("Water loop", "A closed loop", "Tubes in PVC", "velocity = 0.5 m/s", "gap = at least 2 mm", "test 3", "Air is warmer",
                     "Reopen if: the flow doubles", "Where does the sensor go? — the node"):
         assert present in sheet
-    for absent in ("glass", "0.3 m/s", "Kept from the chat", "Not accepted yet"):
+    for absent in ("glass", "0.3 m/s", "9.9", "8.8", "Kept from the chat", "Not accepted"):
         assert absent not in sheet
     assert sheet.index("Tubes in PVC") < sheet.index("Ideas set aside") < sheet.index("Cooling by fan")
 
@@ -214,7 +218,34 @@ def test_the_check_corrects_and_the_next_question_knows(monkeypatch: pytest.Monk
 
 
 def test_an_answer_without_numbers_is_not_checked() -> None:
-    assert not _schedule("none", _model([], []), "Use a pump. It is quieter.")
+    for answer in ("Use a pump. It is quieter.", "1. Usa un tubo\n2. Chiedi al fornitore\n3) Prova\n\nHai 3 opzioni, 2 prove e 4 tubi."):
+        assert not _schedule("none", _model([], []), answer)
+    assert checks.has_numbers_to_check("Circa 3,5 m³/h, 2–3 kPa e $20\\,\\text{W}$.")
+
+
+def test_the_check_sees_what_the_answer_had() -> None:
+    thread = _thread()
+    worker = SimpleNamespace(turn_tool_outputs=[{"price": 42}])
+    data = checks.data_of_answer(worker, thread, [{"source": "x", "content": "SHEET"}], [SimpleNamespace(name="a.csv", text="flow 7")], 1)
+    for part in ("flow 7", "1 image(s) that you cannot see", '{"price": 42}', "SHEET"):
+        assert part in data
+    assert len(checks.data_of_answer(worker, thread, [{"source": "x", "content": "y" * 90_000}], None, 0)) < 24_100
+
+
+def test_stop_before_the_first_step_ends_the_question() -> None:
+    worker = SimpleNamespace(stopped_turns={"stopped"})
+    thread_service._end_if_stopped(worker, "running")
+    with pytest.raises(RuntimeError):
+        thread_service._end_if_stopped(worker, "stopped")
+
+
+def test_a_word_from_the_user_is_heard_while_the_ways_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = hermes.HermesSupervisor("python")
+    worker.session = SimpleNamespace(jarvis_thread_id=_thread(), workspace_id="loop")  # type: ignore[assignment]
+    worker.selected_turn_route = lambda: "local:x"  # type: ignore[method-assign]
+    heard = []
+    monkeypatch.setattr(hermes, "recognise_ways", lambda *_, **__: heard.append(worker.add_note("not so")) or ["explore"])
+    assert worker.read_ways("ideas?", "i1") == ["explore"] and heard == [True] and worker.waiting_notes == ["not so"]
 
 
 def test_the_users_question_interrupts_the_check_which_then_starts_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -260,3 +291,23 @@ def test_only_a_conversation_estimates_and_leaves_the_fixed_format() -> None:
     assert thread_service._is_conversation(chat)
     chat.bench_preserve_context = True
     assert not thread_service._is_conversation(chat)
+
+
+def test_a_cloud_route_never_reads_the_decisions_of_the_project() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.agents.hermes.records_tool import dispatch_records_read_tool
+    from app.modules.ai.agent_contracts import CapabilityGrantRef, CapabilityScope
+
+    _decide("Tubes in PVC")
+    now = datetime.now(UTC)
+    read = {}
+    for route in ("local:qwen", "openrouter:some-model"):
+        grant = CapabilityGrantRef(
+            grant_id="g", capability_id="jarvis.records_read", issuer="jarvis_policy", scope=CapabilityScope(workspace_id="loop"),
+            constraints=thread_service._turn_route(SimpleNamespace(selected_turn_route=lambda route=route: route)),
+            issued_at=now, expires_at=now + timedelta(minutes=1))
+        read[route], _ = dispatch_records_read_tool(SimpleNamespace(arguments={}, session_ref=None), "loop", "error", grant=grant)
+    assert [row["title"] for row in read["local:qwen"]["decisions"]["items"]] == ["Tubes in PVC"]
+    assert read["openrouter:some-model"]["decisions"]["items"] == []
+    assert "1 decisions exist but" in read["openrouter:some-model"]["notice"]

@@ -2922,6 +2922,8 @@ class HermesSupervisor:
         assert self.session is not None
         session = chat_session(self.session.jarvis_thread_id)
         self.active_interaction_id = interaction_id  # Stop works from here on
+        with self.notes_lock:  # and so does a word from the user, kept for the first step
+            self.waiting_notes, self.turn_notes, self.hears_notes = [], [], True
         begin_turn(session, interaction_id or "")
         try:
             with open_sqlite_connection() as connection:
@@ -3144,8 +3146,9 @@ class HermesSupervisor:
         self.turn_conversation = ways is not None and not light
         self.turn_estimates = self.turn_conversation and "calculate" not in self.turn_ways
         session = chat_session(self.session.jarvis_thread_id)
-        with self.notes_lock:
-            self.waiting_notes, self.turn_notes, self.hears_notes = [], [], False
+        if ways is None:  # else the notes are heard since `read_ways`
+            with self.notes_lock:
+                self.waiting_notes, self.turn_notes, self.hears_notes = [], [], False
         begin_turn(session, interaction_id or "")
         try:
             return self._run_attempts(

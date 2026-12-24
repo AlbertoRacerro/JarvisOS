@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 from app.core.database import open_sqlite_connection
-from app.modules.agents.hermes.number_check import checked_block, number_check, user_turn
+from app.modules.agents.hermes.number_check import checked_block, data_of_answer, number_check, user_turn
 from app.modules.agents.hermes.number_check import schedule as schedule_number_check
 from app.modules.agents.hermes.ways import WAYS, interaction_ways
 from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS
@@ -606,6 +606,8 @@ def _submit_hermes_interaction(
                     route_availability=route_availability, surface_brief=surface_brief, record_sent=record_sent, **image_kwargs)
             estimates = getattr(worker, "turn_estimates", False) is True
             check_route = worker.selected_turn_route() if estimates else None
+            check_question = "\n\n".join([prompt, *(text for _, text in worker.turn_notes)]) if estimates else prompt
+            check_data = data_of_answer(worker, thread_id, blocks, payload.files, len(images or [])) if estimates else ""
     except Exception as exc:
         _LOGGER.warning("Hermes turn %s raised %s: %.300s", interaction_id, type(exc).__name__, exc)
         _mark_hermes_failed(interaction_id, reservation_flow_id,
@@ -707,9 +709,9 @@ def _submit_hermes_interaction(
     except Exception as exc:
         _mark_hermes_failed(interaction_id, reservation_flow_id, exc)
     else:
-        if estimates:
+        if estimates and bounded:
             schedule_number_check(interaction_id=interaction_id, workspace_id=workspace_id, route_class=check_route,
-                                  question=prompt, answer=bounded, runner=worker.runner)
+                                  question=check_question, answer=bounded, data=check_data, runner=worker.runner)
     pool.schedule_idle_stop(thread_id)
     return AIThreadSubmitRead(interaction=_read_interaction(
         workspace_id=workspace_id, thread_id=thread_id, interaction_id=interaction_id))
@@ -725,6 +727,7 @@ def _run_work_turn(
     ways: list[str] | None = None
     if _is_conversation(worker):
         ways = worker.read_ways(prompt, interaction_id)
+        _end_if_stopped(worker, interaction_id)
         blocks = [*blocks, *checked_block(thread_id)]
         sheets = method_sheets_text(prompt)
         if sheets:
@@ -732,6 +735,7 @@ def _run_work_turn(
         if "challenge" in ways:
             sheet = next((str(item["content"]) for item in blocks if item.get("source") == PROJECT_SHEET_SOURCE), None)
             objections = worker.independent_criticism(prompt, sheet)
+            _end_if_stopped(worker, interaction_id)
             if objections:
                 blocks.append({"source": "jarvis:independent-criticism", "content": (
                     "Objections by a reader who saw the user's words but none of your answers. Weigh each one: use what "
@@ -811,6 +815,17 @@ def _is_local_turn(worker: Any) -> bool:
         return is_local_route(worker.selected_turn_route())
     except Exception:
         return False
+
+
+def _end_if_stopped(worker: Any, interaction_id: str) -> None:
+    """A question stopped before its first step must not start a new worker."""
+    if interaction_id in getattr(worker, "stopped_turns", ()):
+        raise RuntimeError("stopped before the first step")
+
+
+def _turn_route(worker: Any) -> dict[str, str | int | float | bool]:
+    """Where this turn runs, as a read grant records it."""
+    return {"route_class": str(worker.selected_turn_route()), "is_local": True} if _is_local_turn(worker) else {"is_local": False}
 
 
 def _has_final_answer(result: dict[str, Any]) -> bool:
@@ -1207,7 +1222,7 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
     records_read_grant_id = str(uuid4())
     worker.live_grants[records_read_grant_id] = CapabilityGrantRef(
         grant_id=records_read_grant_id, capability_id="jarvis.records_read", issuer="jarvis_policy",
-        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id), constraints=_turn_route(worker),
         issued_at=now, expires_at=now + lifetime,
     )
     records_act_grant_id = str(uuid4())

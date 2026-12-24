@@ -11,6 +11,7 @@ import logging
 import re
 import sqlite3
 import threading
+import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -30,14 +31,20 @@ NUMBER_CHECK_EVENT = "chat.number_check"
 NUMBER_CHECK_SOURCE = "jarvis:number-check"
 SESSION = "jarvis-number-check"
 MAX_INTERRUPTIONS = 8
-_QUANTITY = re.compile(r"\d[\d.,–-]*\s*(?:%|°?[A-Za-zµ€$]+(?:[/·^²³]?[A-Za-z0-9²³]+)*)")
+_QUANTITY = re.compile(
+    r"[€]\s?\d|\d[\d.,]*\s*(?:%|‰|€|°\s?[CF]|(?:[kMGTcdmµμn]?(?:Wh|W|J|Pa|V|A|N|g|m|L|l|mol|Hz|s|bar)|K|t|h|min|rpm|cP|psi|ppm"
+    r"|or[ae]|giorn[oi]|minut[oi]|second[oi]|metr[oi]|litr[oi]|grad[oi]|watt|euro|hours?|days?|minutes?|seconds?)"
+    r"(?:[²³]|\^?-?[1-9])?(?![A-Za-zÀ-ÿ]))")
+_MARKUP = re.compile(r"^\s*(?:[-*]\s*)?\d+[.)]\s+|\\(?:text|mathrm|,|;|!| )|[{}$~]", re.M)
+_DATA_CHARS = 24_000
 _CODE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.S | re.I)
 _RECALCULATE = (
     "An engineer asked a question and got an answer whose numbers were estimated in the head. Find out whether its "
     "conclusion holds. Do not calculate anything yourself: the script does it. Do not write a better answer.\n"
     "1. Pick the quantities the conclusion rests on, at most five, and the assumptions that would overturn it if wrong. The "
     "serious mistakes hide there: a phenomenon left out, a deciding quantity without a size, a value unusual for this "
-    "case. Use the method sheets if there are any.\n"
+    "case. Use the method sheets if there are any. A datum of the answer that you do not find in what follows is not an "
+    "error: take it as given.\n"
     "2. Write one short Python script, standard library only, that calculates those quantities from the data of the "
     "question, with a low and a high value where an input is uncertain, and prints name, value and unit. Put it in a "
     "```python block. Outside it write only the doubtful or wrong assumptions, one line each, with a better value and why."
@@ -46,8 +53,8 @@ _VERDICT = (
     "Compare the ANSWER with the results of the script. The notes were written before the script ran: where its results "
     "contradict them the notes are wrong, and you do not mention them. A point is `wrong` only if a number of the answer is "
     "outside the recalculated range by more than about a quarter, if an assumption of the answer changes its conclusion, or "
-    "if it leaves without a size a quantity that decides; everything else is `right`. If the script itself is wrong, trust "
-    "neither. `summary`: one sentence, for someone who read only the answer, on whether its conclusion holds. `points`: "
+    "if it leaves without a size a quantity that decides; everything else is `right`, and so is a datum of the answer that "
+    "you only fail to find in the data. If the script itself is wrong, trust neither. `summary`: one sentence, for someone who read only the answer, on whether its conclusion holds. `points`: "
     "`said` quotes the answer in a few words, `found` is the corrected value or assumption in a few words, `why` one short "
     "sentence. Write in the language of the question, in plain words; never mention notes, script or verdict."
 )
@@ -88,6 +95,7 @@ class _Job:
     question: str
     answer: str
     runner: Callable[..., Any]
+    data: str = ""
     interruptions: int = 0
 
 
@@ -111,7 +119,8 @@ def user_turn() -> Iterator[None]:
     with _state:
         _users += 1
         _interrupted = _current is not None
-    abort_request(SESSION)
+    if _interrupted and not abort_request(SESSION):  # its request may be about to start
+        threading.Thread(target=_abort_current, daemon=True).start()
     try:
         yield
     finally:
@@ -120,12 +129,37 @@ def user_turn() -> Iterator[None]:
             _state.notify_all()
 
 
+def _abort_current() -> None:
+    while _interrupted and _current is not None and _users and not abort_request(SESSION):
+        time.sleep(0.05)
+
+
 def has_numbers_to_check(answer: str) -> bool:
-    return len(_QUANTITY.findall(answer)) >= 3
+    return len(_QUANTITY.findall(_MARKUP.sub(" ", answer))) >= 3
+
+
+def data_of_answer(worker: Any, thread_id: str, blocks: list[dict[str, Any]], files: list[Any] | None, images: int) -> str:
+    """What the answer could rest on besides the question: a check without it would invent the missing data."""
+    from app.modules.agents.hermes.supervisor import durable_history
+
+    try:
+        with open_sqlite_connection(read_only=True) as connection:
+            earlier = durable_history(connection, thread_id)[-4:]
+    except sqlite3.OperationalError:
+        earlier = []
+    parts = [
+        *(f"File {item.name}:\n{item.text}" for item in files or []),
+        *([f"The answer also used {images} image(s) that you cannot see."] if images else []),
+        *(f"Earlier, {item['role']}:\n{item['content'][:4_000]}" for item in earlier if item["content"]),
+        *(f"Tool result:\n{json.dumps(item, ensure_ascii=False, default=str)[:3_000]}" for item in worker.turn_tool_outputs[-8:]),
+        *(str(item["content"]) for item in blocks if item.get("source") != NUMBER_CHECK_SOURCE),
+    ]
+    text = "\n\n".join(parts)
+    return text if len(text) <= _DATA_CHARS else f"{text[:_DATA_CHARS]}\n[cut here: more data existed]"
 
 
 def schedule(*, interaction_id: str, workspace_id: str, route_class: str | None, question: str, answer: str,
-             runner: Callable[..., Any]) -> bool:
+             runner: Callable[..., Any], data: str = "") -> bool:
     global _thread
     if not has_numbers_to_check(answer):
         return False
@@ -133,7 +167,7 @@ def schedule(*, interaction_id: str, workspace_id: str, route_class: str | None,
         _open.add(interaction_id)
     _record(interaction_id, workspace_id, NumberCheckRead(state="running"))  # before the work can end
     with _state:
-        _waiting.append(_Job(interaction_id, workspace_id, route_class, question, answer, runner))
+        _waiting.append(_Job(interaction_id, workspace_id, route_class, question, answer, runner, data))
         if _thread is None or not _thread.is_alive():
             _thread = threading.Thread(target=_work, name="number-check", daemon=True)
             _thread.start()
@@ -183,7 +217,7 @@ def _check(job: _Job) -> NumberCheckRead:
     from app.modules.agents.hermes.calc_run_tool import run_script
 
     sheets = method_sheets_text(f"{job.question}\n{job.answer}")
-    case = "\n\n".join([*([sheets] if sheets else []), f"Question:\n{job.question}", f"Answer to check:\n{job.answer}"])
+    case = "\n\n".join([*([sheets] if sheets else []), *([f"Data the answer had:\n{job.data}"] if job.data else []), f"Question:\n{job.question}", f"Answer to check:\n{job.answer}"])
     work = _ask(job, f"{_RECALCULATE}\n\n{case}")
     script, output, failed = _run(work, run_script)
     if failed:
