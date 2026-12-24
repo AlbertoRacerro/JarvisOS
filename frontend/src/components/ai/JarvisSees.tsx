@@ -15,7 +15,7 @@ export function JarvisSees({ items, children }: Readonly<{ items: SeenItem[]; ch
   const on = items.filter((item) => !item.off);
   const pageOut = items.some((item) => item.id === "page" && item.off);
   return <details className="jarvis-sees">
-    <summary title="Everything that goes with your next message"><Eye size={14} aria-hidden="true" /><strong>Jarvis sees</strong><span>{on.length ? on.map((item) => item.label).join(" · ") : "only your message"}{pageOut ? " · page left out" : ""}</span></summary>
+    <summary title="Everything that goes with your next message"><Eye size={14} aria-hidden="true" /><strong>Jarvis sees</strong><span>{pageOut ? "page left out · " : ""}{on.length ? on.map((item) => item.label).join(" · ") : "only your message"}</span></summary>
     <div className="jarvis-sees__body">
       <ul>{items.map((item) => <li key={item.id} className={item.off ? "is-off" : undefined}>
         <div className="jarvis-sees__item">
