@@ -11,11 +11,21 @@ from typing import Any
 import pytest
 
 from app.core.database import initialize_database, open_sqlite_connection
+from app.modules.agents.hermes import browser_page_tool as pages
 from app.modules.agents.hermes import number_check as checks
+from app.modules.agents.hermes import paper_pdf_tool
 from app.modules.agents.hermes import supervisor as hermes
 from app.modules.agents.hermes.calc_run_tool import run_script
 from app.modules.agents.hermes.supervisor import HERMES_TOOL_ALLOWLIST, run_governed_inference
-from app.modules.agents.hermes.ways import WAYS, WAYS_EVENT, criticism, interaction_ways, previous_ways, recognise_ways
+from app.modules.agents.hermes.ways import (
+    CONVERSATION_LANGUAGE,
+    WAYS,
+    WAYS_EVENT,
+    criticism,
+    interaction_ways,
+    previous_ways,
+    recognise_ways,
+)
 from app.modules.ai import thread_service
 from app.modules.ai.kept_answers import NOTE_PREFIX
 from app.modules.ai.project_sheet import MAX_SHEET_CHARS, project_sheet
@@ -93,10 +103,45 @@ def test_each_way_brings_its_tools_whatever_words_were_used() -> None:
     assert {"web_search", "browser_page_read", "paper_search", "paper_pdf_read", "patent_read"} <= names
     assert {"records_read", "records_act"} <= {
         tool.removeprefix("mcp__jarvis__jarvis_") for tool in _turn_tools("process", "scegliamo", ["decide"])}
+    names = {tool.removeprefix("mcp__jarvis__jarvis_") for tool in _turn_tools("none", "che pompa serve?", ["source"])}
+    assert {"web_search", "browser_page_read", "records_read"} <= names
     assert "mcp__jarvis__jarvis_process_act" in _turn_tools("process", "scegliamo", ["decide"])
     for way in WAYS:
         tools = _turn_tools("none", "", [way])
         assert set(tools) <= HERMES_TOOL_ALLOWLIST and len(tools) == len(set(tools))
+
+
+def test_a_conversation_ends_with_the_language_of_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    for ways in ([], None):  # None: not a conversation, so the fixed format keeps its own language
+        worker, sent = hermes.HermesSupervisor("python"), []
+        monkeypatch.setattr(worker, "session", SimpleNamespace(
+            jarvis_thread_id="t", hermes_session_id="h", profile_id="isaac", workspace_id="loop"))
+        monkeypatch.setattr(worker, "_alive", lambda: True)
+        monkeypatch.setattr(worker, "_send", sent.append)
+        monkeypatch.setattr(worker, "_await", lambda *_, **__: (_ for _ in ()).throw(ValueError("sent")))
+        with pytest.raises(ValueError, match="sent"):
+            worker.turn("Che pompa serve?", ways=ways, context_blocks=[{"source": "jarvis:method-sheets", "content": "SHEET"}])
+        prompt = next(item["prompt"] for item in sent if item.get("type") == "turn")
+        assert "Che pompa serve?" in prompt and "SHEET" in prompt
+        assert prompt.endswith(CONVERSATION_LANGUAGE) is (ways is not None)
+
+
+def test_asking_to_be_told_is_not_the_announcement_of_an_action() -> None:
+    assert hermes.is_unlabelled_answer("It loses 3 kPa. Let me know which diameter you prefer.", conversation=True)
+    assert hermes.is_unlabelled_answer("It loses 3 kPa. I will record it as a decision once you confirm.", conversation=True)
+    for action in ("Let me open the maker's page.", "Let me check if this pump covers your flow.", "I will search when you see this."):
+        assert not hermes.is_unlabelled_answer(f"It loses 3 kPa. {action}", conversation=True)
+
+
+def test_looking_for_something_to_buy_is_work_and_opening_a_screen_is_not() -> None:
+    for text, weight in (("trovami una pompa peristaltica", "work"), ("dove compro la valvola?", "work"),
+                         ("dove trovo le impostazioni?", "light"), ("open settings", "light"), ("grazie", "light")):
+        assert thread_service.turn_weight(text, has_ui_context=True) == weight
+
+
+def test_quantities_are_seen_with_their_english_names() -> None:
+    for text in ("3 metres", "200 litres", "40 watts", "250 euros", "$270", "12 percent", "28 degrees"):
+        assert checks._QUANTITY.search(checks._MARKUP.sub("", text)), text
 
 
 def test_a_critic_sees_the_users_words_and_a_silent_one_changes_nothing() -> None:
@@ -119,7 +164,34 @@ def test_in_a_conversation_a_short_reply_is_the_answer_and_an_announcement_is_no
 
     assert replies(["Sì, basta un tubo da 40."], True) == ("Sì, basta un tubo da 40.", 1)
     assert replies(["Ora cerco i dati:", "Basta un tubo da 40."], True) == ("Basta un tubo da 40.", 2)
+    long_answer = "The peristaltic pump wins because nothing touches the water. " * 8 + "I will compare the prices."
+    text, asked = replies([long_answer, "Nothing else to add."], True)  # seemed unfinished: it must not be lost
+    assert asked == 2 and text == f"{long_answer}\n\nNothing else to add."
+    assert replies([long_answer, '{"answer": "Buy the first."}'], True)[0] == f"{long_answer}\n\nBuy the first."
+    again = "The peristaltic pump wins, and the first model is cheaper. " * 8
+    assert replies([long_answer, again], True)[0].strip() == again.strip()  # written again: shown once
     assert replies(["Yes, 40 is enough.", "Answer: 40."], False) == ("Answer: 40.", 2)  # the fixed format still wants its label
+
+
+_PDF = b"""%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 100]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj
+4 0 obj<</Length 53>>stream
+BT /F1 12 Tf 10 50 Td (Max pressure 2 bar at 4 L/min) Tj ET
+endstream endobj
+5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj
+trailer<</Root 1 0 R>>
+%%EOF"""
+
+
+def test_a_datasheet_in_pdf_is_read_as_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pages, "find_chromium_binary", lambda: "/no/browser")
+    monkeypatch.setattr(paper_pdf_tool, "download_pdf",
+                        lambda url, target, **_: (bool(target.write_bytes(_PDF)), None, url))
+    read = pages.execute_browser_page_read("https://maker.example/pump%20curve.pdf", dns_resolver=lambda _: ["93.184.216.34"])
+    assert read["status"] == "succeeded" and read["title"] == "pump curve.pdf"
+    assert "[page 1]" in read["text"] and "Max pressure 2 bar" in read["text"]
 
 
 # --- the state of the project ----------------------------------------------------------------------------------------

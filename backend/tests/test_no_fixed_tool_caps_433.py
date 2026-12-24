@@ -367,3 +367,32 @@ def test_answer_now_makes_the_next_step_the_answer_of_that_turn_only(monkeypatch
     step()
     assert steps == [(None, True, False), ("final", False, True), (None, True, False)]
     assert sent[1]["admitted_tools"] == []
+
+
+def test_a_search_for_a_component_hears_that_it_searched_enough_and_keeps_its_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.agents.hermes.ways import ENOUGH_SEARCHING_STEPS
+
+    conn = _memory_db()
+    monkeypatch.setattr(sup_mod, "open_sqlite_connection", lambda: _existing_conn(conn))
+    tool = {"type": "function", "function": {"name": "mcp__jarvis__jarvis_web_search", "parameters": {"type": "object"}}}
+    heard: dict[str, list[bool]] = {}
+    for way in ("source", "state_of_art"):
+        worker = HermesSupervisor("unused", runner=MagicMock())
+        worker.session, worker.active_role_route = SESSION, "local:llamacpp"
+        worker.route_for_role = lambda _role: "local:llamacpp"
+        worker.turn_conversation, worker.turn_ways, worker.active_interaction_id = True, [way], "first"
+        steps: list[bool] = []
+
+        def inference(envelope: Any, steps: list[bool] = steps, **kwargs: Any) -> dict[str, Any]:
+            assert kwargs["reasoning_phase"] is None and kwargs["structured_output_schema"] is not None
+            steps.append("you have searched for a while" in envelope.prompt)
+            return {"status": "success", "text": "Answer: done"}
+
+        monkeypatch.setattr(sup_mod, "run_governed_inference", inference)
+        monkeypatch.setattr(worker, "_send", lambda _frame: None)
+        for _ in range(ENOUGH_SEARCHING_STEPS + 2):
+            worker._handle_relay({"type": "relay_request", "id": "r", "session_ref": SESSION.model_dump(mode="json"),
+                                  "task_kind": "general", "messages": [{"role": "user", "content": "q"}], "tools": [tool]})
+        heard[way] = steps
+    assert heard["source"] == [False] * ENOUGH_SEARCHING_STEPS + [True, True]
+    assert heard["state_of_art"] == [False] * (ENOUGH_SEARCHING_STEPS + 2)

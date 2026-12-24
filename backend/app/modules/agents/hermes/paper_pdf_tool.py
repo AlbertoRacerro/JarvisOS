@@ -18,6 +18,7 @@ import socket
 import ssl
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -40,6 +41,7 @@ UNPAYWALL_EMAIL = "hermes@jarvis.local"
 
 MAX_RESPONSE_BYTES = 512 * 1024  # 512 KB
 MAX_PDF_BYTES = 12 * 1024 * 1024  # 12 MB
+MAX_DOWNLOAD_SECONDS = 60.0  # the whole file, however slowly it comes
 MAX_EXTRACTED_CHARS = 40_000  # nine full pages; the rest is read on from next_pages
 MAX_DOI_CHARS = 160
 MAX_SEARCH_TERM_CHARS = 200
@@ -411,6 +413,7 @@ def download_pdf(
     """Download HTTPS PDF to target_path with safe DNS validation, IP connection pinning, max 3 redirects, magic header check, and byte cap."""
     current_url = url
     redirects = 0
+    deadline = time.monotonic() + MAX_DOWNLOAD_SECONDS
 
     while True:
         try:
@@ -508,6 +511,9 @@ def download_pdf(
                         if not chunk:
                             break
                         total_bytes += len(chunk)
+                        if time.monotonic() > deadline:
+                            target_path.unlink(missing_ok=True)
+                            return False, "timeout", current_url
                         if total_bytes > MAX_PDF_BYTES:
                             target_path.unlink(missing_ok=True)
                             return False, "payload_too_large", current_url

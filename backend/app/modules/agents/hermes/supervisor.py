@@ -50,7 +50,10 @@ from app.modules.agents.hermes.tool_disclosure import (
 )
 from app.modules.agents.hermes.ways import (
     CONVERSATION_FINAL,
+    CONVERSATION_LANGUAGE,
     CONVERSATION_RULES,
+    ENOUGH_SEARCHING,
+    ENOUGH_SEARCHING_STEPS,
     ESTIMATE_RULE,
     WAYS_EVENT,
     criticism,
@@ -667,6 +670,8 @@ ANNOUNCEMENT_CHARS = 400
 _ANNOUNCE_STARTS_IT = ("ora ", "adesso ", "procedo", "passo a", "calcolo ", "eseguo", "lancio", "verifico", "cerco ",
                        "controllo ora", "devo ora", "then i", "next i")
 _CONTINUATION_REPLY_CHARS = 2000  # echo of the unfinished reply, kept short for the step budget
+_WAITS_FOR_THE_USER = re.compile(
+    r"\b(?:if|once|when|unless|as soon as)\s+you\s+(?:\w+\s+)?(?:agree|approve|choose|confirm|decide|like|pick|prefer|say|settle|tell|want|wish)")
 _ANSWER_LINE = re.compile(r"(?im)^[\s*#>_-]*answer[\s*_]*:")
 _ANNOUNCE_STARTS = ("let me", "i'll", "i will", "now i", "next, i", "i am going to", "i'm going to")
 
@@ -755,6 +760,8 @@ def is_unlabelled_answer(text: str, *, conversation: bool = False) -> bool:
     if (len(text) < ANNOUNCEMENT_CHARS and not conversation) or '"tool_calls"' in text or "<tool_call>" in text:
         return False
     last = re.split(r"(?<=[.!?:])\s+|\n+", text.strip())[-1].lstrip("*_#>- ").lower()
+    if last.startswith("let me know") or _WAITS_FOR_THE_USER.search(last):  # an offer, not something about to be done
+        return True
     return not last.endswith((":", "…", "...")) and not last.startswith((*_ANNOUNCE_STARTS, *_ANNOUNCE_STARTS_IT))
 
 
@@ -1084,6 +1091,7 @@ def run_governed_inference(
     finalization_used = False
     pre_answer_repair_requested = False
     checked_draft = ""
+    said_before = ""
     first_request = requests_made(session) if session else 0
     thought = ""
     asked = envelope.prompt  # with every note written meanwhile
@@ -1203,6 +1211,8 @@ def run_governed_inference(
                 if on_guard:
                     on_guard("continue", None)
                 previous = unfinished[:_CONTINUATION_REPLY_CHARS]
+                if conversation and len(unfinished) >= ANNOUNCEMENT_CHARS:
+                    said_before = unfinished  # if nothing better follows, the user still gets it
                 current = envelope.model_copy(update=going_on(
                     f"Your previous reply only said what comes next:\n{previous}\n\n{CONVERSATION_CONTINUATION}"
                     if conversation else
@@ -1248,6 +1258,11 @@ def run_governed_inference(
     final_text = str(outcome.response.text) if answered and outcome.response is not None else ""
     if local and isinstance(final_text, str):
         final_text = strip_template_from_reply(final_text)
+        # A short closing line follows the long answer it closes; a longer reply is that answer written again.
+        if said_before and not _tool_call_syntax(final_text, admitted=set(HERMES_TOOL_ALLOWLIST)):
+            closing = _answer_words(final_text)
+            if len(closing) < min(ANNOUNCEMENT_CHARS, len(said_before) // 2):
+                final_text = f"{strip_template_from_reply(said_before)}\n\n{closing}".strip()
     kept_draft = False
     if checked_draft and not _tool_call_syntax(final_text, admitted=set(HERMES_TOOL_ALLOWLIST)):
         from app.modules.agents.hermes.provenance import corrected_answer
@@ -2223,6 +2238,9 @@ class HermesSupervisor:
                 frame["allowed_tools"] = []
             elif self._apply_sage_overlap_restriction(frame):
                 pass
+            elif (answering and self.turn_conversation and "source" in self.turn_ways
+                    and self.turn_step_count > ENOUGH_SEARCHING_STEPS and isinstance(frame.get("messages"), list)):
+                frame["messages"] = [*frame["messages"], {"role": "user", "content": ENOUGH_SEARCHING}]
 
             def record_event(event_type: str, payload: dict[str, object]) -> None:
                 try:
@@ -3040,6 +3058,8 @@ class HermesSupervisor:
             self.turn_evidence_ledger = []
             self.turn_tool_outcomes = []
         prompt = _assemble_turn_prompt(prompt, context_blocks or [], include_rules=False)
+        if self.turn_conversation:
+            prompt = f"{prompt}\n\n{CONVERSATION_LANGUAGE}"
         with self.evidence_lock:
             self.turn_evidence_ledger = extract_prompt_numeric_evidence(prompt)
             for item in self.active_turn_files:
