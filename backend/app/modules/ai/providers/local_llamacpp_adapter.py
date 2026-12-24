@@ -208,7 +208,9 @@ class LocalLlamaCppAdapter:
             chosen = request.metadata.get("reasoning_effort") if request.metadata else None
             if effort is not None and (chosen == "low" or (chosen in {"medium", "high"} and not is_final_or_routing)):
                 effort = str(chosen)  # The user's choice, or low for a light turn (spec 375); composing stays quick.
-            if effort is not None:
+            if effort is not None and active_entry.effort_words:
+                payload["reasoning_effort"] = active_entry.effort_words[effort]
+            elif effort is not None:
                 payload.setdefault("chat_template_kwargs", {})["reasoning_effort"] = effort
         client = self._client_factory()
         schema_fallback = False

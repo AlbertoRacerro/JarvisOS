@@ -319,6 +319,17 @@ def test_adapter_honours_low_effort_override_and_never_raises(monkeypatch: pytes
     assert [p["chat_template_kwargs"]["reasoning_effort"] for p in payloads] == ["high", "low", "high"]
 
 
+def test_a_server_with_its_own_effort_words_gets_them_as_a_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(model_registry, "get_active_model_entry",
+                        lambda: _entry(effort_words={"low": "low", "medium": "high", "high": "max"}))
+    payloads: list[dict[str, Any]] = []
+    adapter = _adapter(payloads)
+    for effort in ("low", "medium", "high"):
+        adapter.complete(AIRequest(task_type=AITaskType.synthesis, prompt="p", metadata={"reasoning_effort": effort}))
+    assert [p["reasoning_effort"] for p in payloads] == ["low", "high", "max"]
+    assert not any("reasoning_effort" in p.get("chat_template_kwargs", {}) for p in payloads)
+
+
 def _ui() -> dict:
     return {"route": "/design/project?stage=plant", "title": "Design",
             "targets": [{"id": "design.stage.plant", "role": "button", "name": "Plant"},
