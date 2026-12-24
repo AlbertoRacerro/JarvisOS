@@ -343,6 +343,7 @@ export const startComponentMeshRun = (projectId: string, versionId: string, comp
 
 /** Spec 491: Generic turbulent flow and Boussinesq heat transfer on checked Spec 478 meshes. */
 export type GenericCfdFieldSchema = {
+  current_default?: unknown;
   section: string;
   dictionary: string;
   default: unknown;
@@ -363,7 +364,17 @@ export type GenericCfdSchema = {
   sources: string[];
   host_ceilings: Record<string, number | string> | null;
 };
+export type GenericCfdClosureAdvice = { model: string; status: string; range: string; reason: string };
+export type GenericCfdBubbleRegime = {
+  available: boolean;
+  summary: string;
+  velocity_method?: string;
+  regime_limits?: string;
+  fit?: { text: string };
+  closures?: Record<string, GenericCfdClosureAdvice>;
+};
 export type GenericCfdSetup = {
+  bubble_regime?: GenericCfdBubbleRegime;
   component_id: string;
   mesh_run_id: string;
   settings: Sourced;

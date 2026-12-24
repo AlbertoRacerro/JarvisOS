@@ -17,7 +17,7 @@ function load(rel, imports = {}) {
   return mod.exports;
 }
 const mesh = load("src/pages/cfdMeshSetup.ts");
-const { visibleForSolver, sectionsForSolver, appliesWhenMet, effectiveValues, observableRows, setupPayload, GENERIC_FLOW_SECTIONS } =
+const { schemaForSetup, draftFrom, draftFromRun, editSetting, visibleForSolver, sectionsForSolver, appliesWhenMet, effectiveValues, observableRows, setupPayload, GENERIC_FLOW_SECTIONS } =
   load("src/pages/cfdGenericFlowSetup.ts", { "./cfdMeshSetup": mesh });
 const sections = GENERIC_FLOW_SECTIONS.map((section) => section.id);
 for (const name of ["phases", "interphase", "two_phase_bc", "transient_numerics"]) assert(sections.includes(name));
@@ -60,4 +60,25 @@ const progressed = applyEvents(emptyConsole("run"), { run_id: "run", state: "run
 assert.equal(progressed.progress?.time_s, .005);
 assert.equal(progressed.progress?.alpha_max, .6);
 assert.match(panel, /item\.state === "finished" && item\.solver_mode !== "twoPhaseEulerFoam" && item\.residual_converged !== undefined/);
+// A setup saved under an older default keeps its recorded closure, and choosing today's default is an explicit edit.
+const closures = { settings: { drag_model: { section: "interphase", default: "IshiiZuber", kind: "enum" },
+  outlet_pressure_pa: { section: "outlet", default: 0, kind: "real" } } };
+const stored = { mesh_run_id: "mesh", settings: {
+  values: { drag_model: "SchillerNaumann", outlet_pressure_pa: 101325 },
+  sources: { drag_model: "default", outlet_pressure_pa: "default" } } };
+const kept = schemaForSetup(closures, stored);
+assert.equal(kept.settings.drag_model.default, "SchillerNaumann");
+assert.equal(kept.settings.drag_model.current_default, "IshiiZuber");
+assert.equal(kept.settings.outlet_pressure_pa.default, 0);
+assert.equal(schemaForSetup(closures, null), closures);
+const storedDraft = draftFrom(kept, stored, []);
+assert(!("drag_model" in setupPayload(storedDraft, kept).settings.values));
+assert.equal(editSetting(kept, storedDraft, "drag_model", "IshiiZuber").settings.drag_model.source, "user");
+const oldRun = { run_id: "r", mesh_run_id: "mesh", settings: stored.settings };
+assert.deepEqual(draftFromRun(closures, oldRun, []).settings.drag_model, { text: "SchillerNaumann", source: "user" });
+assert.equal(draftFromRun(closures, oldRun, []).settings.outlet_pressure_pa.source, "default");
+assert.equal(draftFromRun(kept, oldRun, []).settings.drag_model.source, "default");
+assert.match(panel, /<ClosureNote regime=\{regime\} name=\{name\} value=\{enumValue\} \/>/);
+assert(panel.includes("saved?.bubble_regime") && panel.includes("Save to check this choice."));
+assert(panel.includes("advice.reason") && panel.includes("advice.range"));
 console.log("502 Euler-Euler UI checks: ok");

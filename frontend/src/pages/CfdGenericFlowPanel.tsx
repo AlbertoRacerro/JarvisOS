@@ -12,6 +12,7 @@ import {
   stopComponentGenericCfdRun,
   undoComponentGenericCfdSetup,
   type DesignComponent,
+  type GenericCfdBubbleRegime,
   type GenericCfdCoverage,
   type GenericCfdFieldSchema,
   type GenericCfdRun,
@@ -42,6 +43,7 @@ import {
   observableRows,
   resetSetting,
   runBlocked,
+  schemaForSetup,
   setupPayload,
   sectionsForSolver,
   SOLID_WALL_SECTION,
@@ -122,6 +124,26 @@ function Fields({ label, value }: { label: string; value: unknown }) {
   );
 }
 
+/** Spec 502: the bubble regime text is computed by the backend; chat reads the same object. */
+function BubbleRegimeNote({ regime }: { regime: GenericCfdBubbleRegime }) {
+  return (
+    <p className="draft-hint" aria-label="Bubble regime" title={`${regime.velocity_method ?? ""}. ${regime.regime_limits ?? ""}`}>
+      {regime.summary} {regime.fit?.text}
+    </p>
+  );
+}
+
+function ClosureNote({ regime, name, value }: { regime?: GenericCfdBubbleRegime; name: string; value: string }) {
+  const advice = regime?.closures?.[name];
+  if (!advice) return null;
+  if (advice.model !== value) return <small className="draft-hint">Save to check this choice.</small>;
+  return (
+    <small className="draft-hint" aria-label={`Range check: ${name}`} style={{ display: "block" }}>
+      <strong>{advice.status}</strong>: {advice.reason} Range: {advice.range}.
+    </small>
+  );
+}
+
 function SettingSectionTable({
   title,
   fields,
@@ -131,6 +153,7 @@ function SettingSectionTable({
   refusedField,
   notApplicable,
   unknownReason,
+  regime,
   onEdit,
   onReset,
 }: {
@@ -142,6 +165,7 @@ function SettingSectionTable({
   refusedField?: string;
   notApplicable?: string;
   unknownReason?: string;
+  regime?: GenericCfdBubbleRegime;
   onEdit: (name: string, text: string) => void;
   onReset: (name: string) => void;
 }) {
@@ -149,6 +173,7 @@ function SettingSectionTable({
     <div className="design-project__fold">
       <h4>{title}</h4>
       {unknownReason ? <p className="draft-hint" role="status">Not editable: {unknownReason}.</p> : null}
+      {regime ? <BubbleRegimeNote regime={regime} /> : null}
       <div style={TABLE_SCROLL}>
         <table className="design-project__table" aria-label={`${title} settings`}>
           <thead>
@@ -204,8 +229,14 @@ function SettingSectionTable({
                         onChange={(event) => onEdit(name, event.target.value)}
                       />
                     )}
+                    <ClosureNote regime={regime} name={name} value={enumValue} />
                   </td>
-                  <td>{valueText(displayDefault) || <Empty />}</td>
+                  <td>
+                    {valueText(displayDefault) || <Empty />}
+                    {field.current_default !== undefined ? (
+                      <small className="draft-hint"> (kept from the saved setup; new setups: {valueText(field.current_default)})</small>
+                    ) : null}
+                  </td>
                   <td>{field.unit}</td>
                   <td>
                     {field.domain}
@@ -428,8 +459,9 @@ function GenericCfdRunEvidence({
 export default function CfdGenericFlowPanel({ projectId, versionId, component, onChanged }: Props) {
   const componentId = component.id;
   const setupSectionRef = useRef<HTMLElement | null>(null);
-  const [schema, setSchema] = useState<GenericCfdSchema | null>(null);
+  const [loadedSchema, setSchema] = useState<GenericCfdSchema | null>(null);
   const [saved, setSaved] = useState<GenericCfdSetup | null>(null);
+  const schema = useMemo(() => (loadedSchema ? schemaForSetup(loadedSchema, saved) : null), [loadedSchema, saved]);
   const [meshRuns, setMeshRuns] = useState<MeshRun[]>([]);
   const [domain, setDomain] = useState<MeshDomain>("unknown");
   const [draft, setDraft] = useState<GenericFlowDraft | null>(null);
@@ -818,6 +850,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
                 refusedField={saveError?.field}
                 notApplicable={domain === "no_body" && section.id === SOLID_WALL_SECTION ? NO_INTERNAL_BODY_REASON : undefined}
                 unknownReason={domain === "unknown" && section.id === SOLID_WALL_SECTION ? DOMAIN_UNKNOWN_REASON : undefined}
+                regime={section.id === "interphase" ? saved?.bubble_regime : undefined}
                 onEdit={(name, text) => setDraft((current) => (current ? editSetting(schema, current, name, text) : current))}
                 onReset={(name) => setDraft((current) => (current ? resetSetting(current, name) : current))}
               />

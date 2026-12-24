@@ -12,11 +12,13 @@ from pydantic import BaseModel, Field
 from app.core.config import get_settings
 from app.core.database import open_sqlite_connection
 from app.modules.bluecad.cfd_pipe import case_runs
+from app.modules.bluecad.cfd_pipe.bubble_regime import bubble_regime
 from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
     GenericFlowSettingError,
     GenericFlowSettingsAdmission,
     admit_generic_flow_settings,
     generic_flow_schema,
+    recorded_defaults,
     solid_wall_settings_without_body,
 )
 from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitError, read_host
@@ -171,10 +173,15 @@ def _setup_view(
             "ORDER BY rowid DESC LIMIT 1",
             (component_id, int(component_revision), row["setup_digest"]),
         ).fetchone()
+    settings = json.loads(row["settings_json"])
+    values = settings.get("values") or {}
+    advice = ({"bubble_regime": bubble_regime(values)}
+              if values.get("solver_mode") == "twoPhaseEulerFoam" else {})
     return {
+        **advice,
         "component_id": row["component_id"],
         "mesh_run_id": row["mesh_run_id"],
-        "settings": json.loads(row["settings_json"]),
+        "settings": settings,
         "setup_digest": row["setup_digest"],
         "candidate_digest": row["candidate_digest"],
         "mesh_setup_digest": row["mesh_setup_digest"],
@@ -289,6 +296,13 @@ def record_generic_cfd_setup(
             )
         mesh_setup_digest = str(mesh_setup_row["setup_digest"])
         internal_body = _has_internal_body(mesh_setup_row["mapping_json"])
+        saved_row = connection.execute(
+            "SELECT settings_json FROM design_component_generic_cfd_setups WHERE component_id = ?",
+            (component_id,),
+        ).fetchone()
+    recorded = (recorded_defaults(json.loads(saved_row["settings_json"]),
+                                  payload.settings.values.get("solver_mode", "simpleFoam"))
+                if saved_row is not None else {})
 
     _verify_mesh_run_for_save(
         workspace_id,
@@ -309,6 +323,7 @@ def record_generic_cfd_setup(
             payload.settings.sources,
             host_readings=readings,
             internal_body=internal_body,
+            recorded=recorded,
         )
     except GenericFlowSettingError as error:
         raise _setting_refusal(422, error) from error
@@ -614,11 +629,14 @@ def start_component_generic_cfd_run(project_id: str, version_id: str, component_
     except (MeshLimitError, OSError) as error:
         raise HTTPException(409, detail={"code": "HOST_READING_UNAVAILABLE", "message": str(error)}) from error
 
-    values, sources = _explicit_values_and_sources(json.loads(saved_settings_json))
+    saved_settings = json.loads(saved_settings_json)
+    values, sources = _explicit_values_and_sources(saved_settings)
     try:
         run_mapping = mesh_setup["mapping"]
         no_body = "solid_id" in run_mapping and run_mapping["solid_id"] is None  # the mesh run maps no internal body
-        admission = admit_generic_flow_settings(values, sources, host_readings=readings, internal_body=not no_body)
+        admission = admit_generic_flow_settings(
+            values, sources, host_readings=readings, internal_body=not no_body,
+            recorded=recorded_defaults(saved_settings, values.get("solver_mode", "simpleFoam")))
     except GenericFlowSettingError as error:
         raise _setting_refusal(422, error) from error
 

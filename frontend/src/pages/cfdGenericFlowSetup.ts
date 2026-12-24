@@ -58,6 +58,18 @@ export function eligibleMeshRuns(meshRuns: readonly MeshRun[]): MeshRun[] {
   );
 }
 
+/** A saved setup keeps the value it recorded for a setting left at default, so that value is its default here. */
+export function schemaForSetup(schema: GenericCfdSchema, saved: { settings: Sourced } | null): GenericCfdSchema {
+  if (!saved) return schema;
+  const settings = Object.fromEntries(Object.entries(schema.settings).map(([name, field]) => {
+    const value = saved.settings.values[name];
+    const moved = name !== "outlet_pressure_pa" && saved.settings.sources[name] === "default"
+      && value !== undefined && valueText(value) !== valueText(field.default);
+    return [name, moved ? { ...field, default: value, current_default: field.default } : field];
+  }));
+  return { ...schema, settings };
+}
+
 /** Build a draft from a saved setup (or schema defaults) while preserving explicit non-default sources. */
 export function draftFrom(
   schema: GenericCfdSchema,
@@ -97,10 +109,16 @@ export function draftFromRun(
   const eligible = eligibleMeshRuns(meshRuns);
   const runMeshEligible = eligible.some((item) => item.run_id === run.mesh_run_id);
   const meshRunId = runMeshEligible ? run.mesh_run_id : eligible[0]?.run_id ?? run.mesh_run_id;
-  return {
-    meshRunId,
-    settings: sourcedDraft(schema.settings, run.settings),
-  };
+  const settings = sourcedDraft(schema.settings, run.settings);
+  // A run made under an older default is reproduced by setting its value; leaving "default" would change it.
+  for (const [name, field] of Object.entries(schema.settings)) {
+    const value = run.settings?.values[name];
+    if (name !== "outlet_pressure_pa" && settings[name].source === "default" && value !== undefined
+      && valueText(value) !== valueText(field.default)) {
+      settings[name] = { text: valueText(value), source: "user" };
+    }
+  }
+  return { meshRunId, settings };
 }
 
 /** Parse one field value without misinterpreting enum strings. */

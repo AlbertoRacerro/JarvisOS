@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
+from app.core.database import initialize_database
+from app.main import app
 from app.modules.agents.hermes import generic_cfd_tool
 from app.modules.agents.hermes.generic_cfd_tool import (
     dispatch_generic_cfd_act_tool,
     dispatch_generic_cfd_read_tool,
 )
-from app.modules.bluecad.cfd_pipe import euler_euler_execution
+from app.modules.bluecad.cfd_pipe import case_runs, euler_euler_execution
+from app.modules.bluecad.cfd_pipe.bubble_regime import bubble_regime, tomiyama_lift_coefficient
 from app.modules.bluecad.cfd_pipe.euler_euler_execution import (
     _window_mean,
     euler_coverage,
@@ -26,12 +31,19 @@ from app.modules.bluecad.cfd_pipe.euler_euler_execution import (
 from app.modules.bluecad.cfd_pipe.generic_flow_execution import execute_generic_flow
 from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
     DEFERRED_SETTINGS,
+    SETTING_FIELDS,
     GenericFlowSettingError,
     admit_generic_flow_settings,
     generic_flow_run_limits,
 )
 from app.modules.bluecad.cfd_pipe.mesh_reading import face_geometry, read_polymesh
 from app.modules.bluecad.registry import ToolRunResult
+from app.modules.workspaces import design_generic_cfd
+from tests.test_491_design_generic_cfd import (
+    HOST,
+    _put_generic_setup,
+    _setup_component_with_mesh,
+)
 from tests.test_491_generic_flow_execution import (
     CANDIDATE_DIGEST,
     CUSTOM_PATCHES,
@@ -631,3 +643,126 @@ def test_temperature_clamps_and_missing_telemetry_are_observable_errors(tmp_path
     assert len(clamp) == 1 and "max 4 limited cells" in str(clamp)
     _, _, errors = parse_euler_observables(case, _admit(temperature_limiter="none"), CUSTOM_PATCHES, None, {}, base)
     assert not any("limitTemperature" in e for e in errors)
+
+
+def test_bubble_regime_judges_the_selected_closures_without_changing_them() -> None:
+    advice = bubble_regime(_admit().values)
+    assert advice["regime"] == "distorted"
+    assert advice["eotvos"] == pytest.approx(2.17, abs=.01)
+    assert advice["morton"] == pytest.approx(2.65e-11, rel=.02)
+    assert advice["terminal_velocity_m_s"] == pytest.approx(.246, abs=.003)
+    assert advice["reynolds"] == pytest.approx(980, rel=.02)
+    chosen = advice["closures"]
+    assert [chosen[key]["model"] for key in chosen] == ["IshiiZuber", "Tomiyama", "Burns"]
+    assert [chosen[key]["status"] for key in chosen] == ["inside", "extrapolated", "inside"]
+    assert "log10 Mo outside the measured range" in chosen["lift_model"]["reason"]
+    assert advice["fit"]["drag_model"] == "IshiiZuber" and advice["fit"]["turbulent_dispersion_model"] == "Burns"
+    assert advice["summary"].startswith("4 mm bubbles: distorted (Eo 2.17")
+
+    sphere = _admit(drag_model="SchillerNaumann", turbulent_dispersion_model="Burns", two_phase_turbulence="laminar")
+    judged = bubble_regime(sphere.values)["closures"]
+    assert judged["drag_model"]["status"] == "outside" and "0.345 m/s" in judged["drag_model"]["reason"]
+    assert judged["turbulent_dispersion_model"]["status"] == "outside"
+    assert sphere.values["drag_model"] == "SchillerNaumann"
+    assert bubble_regime(_admit(drag_model="SchillerNaumann", bubble_diameter_m=.001).values)[
+        "closures"]["drag_model"]["status"] == "inside"
+    assert bubble_regime(_admit(bubble_diameter_m=.001).values)["regime"] == "spherical"
+    large = bubble_regime(_admit(bubble_diameter_m=.02).values)
+    assert large["regime"] == "cap" and "toward the column core" in large["closures"]["lift_model"]["reason"]
+    assert "outside the Grace correlation" in large["velocity_method"]
+    # The case writes aspect ratio 1; where the deformed width would flip the lift sign, the advice says so.
+    assert "case keeps aspect ratio 1" in bubble_regime(_admit(bubble_diameter_m=.0064).values)[
+        "closures"]["lift_model"]["reason"]
+    assert tomiyama_lift_coefficient(11, 1000) == -.288
+    off = bubble_regime(_admit(lift_model="none", turbulent_dispersion_model="none").values)["closures"]
+    assert off["lift_model"]["status"] == off["turbulent_dispersion_model"]["status"] == "off"
+    assert bubble_regime(_admit(liquid_mu_pa_s=1e-300).values)["available"] is False
+
+
+def test_coverage_states_regime_closure_ranges_and_single_bubble_size() -> None:
+    def validity(admission):
+        entries = euler_coverage(admission, "mesh", {}, {}, CUSTOM_PATCHES)["entries"]
+        return next(entry for entry in entries if entry["id"] == "validity_range")
+    entry = validity(_admit())
+    assert entry["status"] == "covered"
+    for text in ("one fixed bubble size", "break-up and coalescence are not modelled (Spec 507)", "distorted",
+                 "drag IshiiZuber: inside", "lift Tomiyama: extrapolated", "-5.5 <= log10 Mo <= -2.8",
+                 "turbulent dispersion Burns: inside"):
+        assert text in entry["detail"], text
+    assert validity(_admit(drag_model="SchillerNaumann"))["status"] == "out_of_range"
+
+
+def test_tomiyama_correlated_drag_writes_its_required_coefficient(tmp_path: Path) -> None:
+    poly = tmp_path / "polyMesh"
+    _write_unit_cube_polymesh(poly)
+    mesh = read_polymesh(poly)
+    _centres, areas = face_geometry(mesh["points"], mesh["faces"])
+    def text(model: str) -> str:
+        return euler_euler_dictionaries(_admit(drag_model=model, gravity_m_s2=[-9.81, 0, 0]), CUSTOM_PATCHES,
+                                        mesh, areas)["constant/phaseProperties"]
+    assert text("TomiyamaCorrelated").count("type TomiyamaCorrelated; A 24;") == 2
+    assert " A 24;" not in text("IshiiZuber")
+
+
+def test_new_defaults_leave_stored_setups_at_their_recorded_closures(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert [_admit().values[key] for key in ("drag_model", "lift_model", "turbulent_dispersion_model")] == [
+        "IshiiZuber", "Tomiyama", "Burns"]
+    initialize_database()
+    monkeypatch.setattr(design_generic_cfd, "read_host", lambda _root: HOST)
+    from app.modules.workspaces import design_mesh
+    monkeypatch.setattr(design_mesh, "read_host", lambda _root: HOST)
+    monkeypatch.setattr(case_runs, "read_host", lambda _root: HOST)
+    old = {"drag_model": "SchillerNaumann", "lift_model": "none", "turbulent_dispersion_model": "none"}
+    started: list = []
+    monkeypatch.setattr(case_runs, "start_generic_flow_run",
+                        lambda _ws, _component, admission, **_kw: started.append(admission) or {"run_id": "r"})
+
+    with TestClient(app) as client:
+        project_id, base, component_id, mesh_run_id = _setup_component_with_mesh(client, monkeypatch, "euler-old")
+        euler = {"values": {"solver_mode": "twoPhaseEulerFoam"}, "sources": {"solver_mode": "user"}}
+        with monkeypatch.context() as previous_build:
+            for name, value in old.items():
+                previous_build.setitem(SETTING_FIELDS, name, replace(SETTING_FIELDS[name], default=value))
+            first = _put_generic_setup(client, base, project_id, component_id, mesh_run_id, **euler)
+            assert first.status_code == 200, first.text
+
+        def saved() -> dict:
+            return client.get(f"{base}/{component_id}/generic-cfd-setup").json()
+
+        def recorded_closures(setup: dict) -> dict:
+            assert all(setup["settings"]["sources"][name] == "default" for name in old)
+            return {name: setup["settings"]["values"][name] for name in old}
+
+        def assert_run_uses(expected: dict) -> None:
+            response = client.post(f"{base}/{component_id}/generic-cfd-runs")
+            assert response.status_code == 202, response.text
+            assert {name: started[-1].values[name] for name in old} == expected
+            assert started[-1].setup_digest == saved()["setup_digest"]
+
+        assert recorded_closures(saved()) == old
+        assert saved()["setup_digest"] == first.json()["setup_digest"]
+        assert saved()["bubble_regime"]["closures"]["drag_model"]["status"] == "outside"
+        assert_run_uses(old)
+
+        again = _put_generic_setup(client, base, project_id, component_id, mesh_run_id, **euler)
+        assert again.status_code == 200, again.text
+        assert recorded_closures(again.json()) == old
+        assert again.json()["setup_digest"] == first.json()["setup_digest"]
+
+        chat, error = dispatch_generic_cfd_act_tool(SimpleNamespace(arguments={
+            "op": "set_setup", "component_id": component_id, "settings": {"bubble_diameter_m": .005}}),
+            project_id, "")
+        assert not error and chat is not None
+        assert recorded_closures(chat) == old
+        read, error = dispatch_generic_cfd_read_tool(
+            SimpleNamespace(arguments={"op": "get_setup", "component_id": component_id}), project_id, "")
+        assert not error and read is not None
+        assert read["setup"]["bubble_regime"] == saved()["bubble_regime"]
+        assert_run_uses(old)
+
+        chosen = _put_generic_setup(client, base, project_id, component_id, mesh_run_id,
+                                    values={"solver_mode": "twoPhaseEulerFoam", "drag_model": "IshiiZuber"},
+                                    sources={"solver_mode": "user", "drag_model": "user"})
+        assert chosen.status_code == 200, chosen.text
+        assert chosen.json()["settings"]["values"]["drag_model"] == "IshiiZuber"
+        assert chosen.json()["settings"]["values"]["lift_model"] == "none"

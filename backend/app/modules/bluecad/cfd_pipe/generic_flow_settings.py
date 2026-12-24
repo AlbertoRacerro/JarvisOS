@@ -281,11 +281,11 @@ SETTING_FIELDS.update({
     "bubble_diameter_m": _euler_field("phases", "constant/phaseProperties", 0.004, "m", "real", "0.0001 to 0.05", _closed(1e-4, .05), minimum=1e-4, maximum=.05),
     "gas_residual_alpha": _euler_field("phases", "constant/phaseProperties", 0.01, "dimensionless", "real", "1e-6 to 0.1", _closed(1e-6, .1), minimum=1e-6, maximum=.1),
     "liquid_residual_alpha": _euler_field("phases", "constant/phaseProperties", 0.01, "dimensionless", "real", "1e-6 to 0.1", _closed(1e-6, .1), minimum=1e-6, maximum=.1),
-    "drag_model": _euler_field("interphase", "constant/phaseProperties", "SchillerNaumann", "model", "enum", "SchillerNaumann, IshiiZuber, or TomiyamaCorrelated", lambda v: v in ("SchillerNaumann", "IshiiZuber", "TomiyamaCorrelated"), choices=("SchillerNaumann", "IshiiZuber", "TomiyamaCorrelated")),
-    "lift_model": _euler_field("interphase", "constant/phaseProperties", "none", "model", "enum", "none, constantCoefficient, or Tomiyama", lambda v: v in ("none", "constantCoefficient", "Tomiyama"), choices=("none", "constantCoefficient", "Tomiyama")),
+    "drag_model": _euler_field("interphase", "constant/phaseProperties", "IshiiZuber", "model", "enum", "SchillerNaumann, IshiiZuber, or TomiyamaCorrelated", lambda v: v in ("SchillerNaumann", "IshiiZuber", "TomiyamaCorrelated"), choices=("SchillerNaumann", "IshiiZuber", "TomiyamaCorrelated")),
+    "lift_model": _euler_field("interphase", "constant/phaseProperties", "Tomiyama", "model", "enum", "none, constantCoefficient, or Tomiyama", lambda v: v in ("none", "constantCoefficient", "Tomiyama"), choices=("none", "constantCoefficient", "Tomiyama")),
     "lift_coeff": _euler_field("interphase", "constant/phaseProperties", 0.5, "dimensionless", "real", "-0.5 to 0.5", _closed(-.5, .5), minimum=-.5, maximum=.5, applies_when={**_EULER, "lift_model": "constantCoefficient"}),
     "virtual_mass_coeff": _euler_field("interphase", "constant/phaseProperties", 0.5, "dimensionless", "real", "0 to 1", _closed(0, 1), minimum=0, maximum=1),
-    "turbulent_dispersion_model": _euler_field("interphase", "constant/phaseProperties", "none", "model", "enum", "none or Burns", lambda v: v in ("none", "Burns"), choices=("none", "Burns")),
+    "turbulent_dispersion_model": _euler_field("interphase", "constant/phaseProperties", "Burns", "model", "enum", "none or Burns", lambda v: v in ("none", "Burns"), choices=("none", "Burns")),
     "p_min_pa": _euler_field("interphase", "constant/phaseProperties", 10000.0, "Pa", "real", "1000 to 90000", _closed(1000, 90000), minimum=1000, maximum=90000),
     "two_phase_turbulence": _euler_field("phases", "constant/turbulenceProperties.air,water", "mixtureKEpsilon", "model", "enum", "laminar or mixtureKEpsilon", lambda v: v in ("laminar", "mixtureKEpsilon"), choices=("laminar", "mixtureKEpsilon")),
     "inlet_alpha_gas": _euler_field("two_phase_bc", "0/alpha.air", .5, "dimensionless", "real", "> 0 and <= 1", _half_open_hi(0, 1), minimum=0, maximum=1),
@@ -469,8 +469,12 @@ def admit_generic_flow_settings(
     host_readings: HostReadings | None = None,
     admitted_memory_bytes: int = 0,
     internal_body: bool = True,
+    recorded: Mapping[str, Any] | None = None,
 ) -> GenericFlowSettingsAdmission:
-    """Validate every native setting and run limit against bounds, cross-rules, and optional host ceilings."""
+    """Validate every native setting and run limit against bounds, cross-rules, and optional host ceilings.
+
+    ``recorded`` (from ``recorded_defaults``) stands in for today's default of a setting that is not set.
+    """
     values = dict(values or {})
     sources = dict(sources or {})
     keys = sorted(set(values) | set(sources))
@@ -498,6 +502,8 @@ def admit_generic_flow_settings(
                 "a set value needs its source: user, chat or local_model", {"source": source},
             )
         default = 101325.0 if name == "outlet_pressure_pa" and mode == "twoPhaseEulerFoam" else spec.default
+        if recorded and name in recorded:
+            default = recorded[name]
         admitted[name] = _checked_field(name, values.get(name, default), spec)
         origin[name] = source
 
@@ -552,6 +558,17 @@ def admit_generic_flow_settings(
         setup_digest=generic_flow_setup_digest(admitted),
         ceilings=ceilings,
     )
+
+
+def recorded_defaults(settings: Mapping[str, Any], solver_mode: Any) -> dict[str, Any]:
+    """The values a stored setup recorded for settings left at default; a later default change must not move them.
+
+    Empty for another solver mode, whose settings the stored setup never held.
+    """
+    values, sources = settings.get("values") or {}, settings.get("sources") or {}
+    if values.get("solver_mode") != solver_mode:
+        return {}
+    return {name: value for name, value in values.items() if sources.get(name) == "default"}
 
 
 SOLID_WALL_FIELDS = tuple(name for name, spec in SETTING_FIELDS.items() if spec.section == "solid_wall")

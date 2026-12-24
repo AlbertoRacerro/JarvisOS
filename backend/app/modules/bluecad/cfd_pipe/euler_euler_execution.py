@@ -13,6 +13,7 @@ from typing import Any, overload
 
 import numpy as np
 
+from app.modules.bluecad.cfd_pipe.bubble_regime import bubble_regime
 from app.modules.bluecad.cfd_pipe.foam_dict import fmt_scalar, render
 from app.modules.bluecad.cfd_pipe.generic_flow_execution import (
     GenericFlowExecution,
@@ -160,6 +161,8 @@ def _phase_properties(v: Mapping[str, Any]) -> str:
                 v["diameter_model"] == "constant" else
                 f"diameterModel isothermal; isothermalCoeffs {{ d0 {fmt_scalar(v['bubble_diameter_m'])}; p0 1e5; }}")
     drag = v["drag_model"]
+    # v2412 TomiyamaCorrelated requires A; 24 is the slightly-contaminated-water form.
+    drag_coeffs = f"type {drag};" + (" A 24;" if drag == "TomiyamaCorrelated" else "")
     lift = ""
     if v["lift_model"] != "none":
         coeff = f"Cl {fmt_scalar(v['lift_coeff'])};" if v["lift_model"] == "constantCoefficient" else ""
@@ -175,8 +178,8 @@ blending {{ default {{ type linear; maxFullyDispersedAlpha.air 0.3; maxPartlyDis
  maxFullyDispersedAlpha.water 0.3; maxPartlyDispersedAlpha.water 0.5; }} }}
 sigma ((air and water) {fmt_scalar(v['surface_tension_n_m'])});
 aspectRatio ((air in water) {{ type constant; E0 1; }} (water in air) {{ type constant; E0 1; }});
-drag ((air in water) {{ type {drag}; residualRe 1e-3; swarmCorrection {{ type none; }} }}
- (water in air) {{ type {drag}; residualRe 1e-3; swarmCorrection {{ type none; }} }}
+drag ((air in water) {{ {drag_coeffs} residualRe 1e-3; swarmCorrection {{ type none; }} }}
+ (water in air) {{ {drag_coeffs} residualRe 1e-3; swarmCorrection {{ type none; }} }}
  (air and water) {{ type segregated; m 0.5; n 8; swarmCorrection {{ type none; }} }});
 virtualMass ({vm});
 heatTransfer ((air in water) {{ type RanzMarshall; residualAlpha 1e-4; }}
@@ -721,6 +724,13 @@ def euler_coverage(admission: GenericFlowSettingsAdmission, mesh_run_id: str,
                 + (f"phase temperatures bounded by limitTemperature to [{temperature_limits(v)[0]:g}, "
                    f"{temperature_limits(v)[1]:g}] K" if v["temperature_limiter"] == "limitTemperature"
                    else "phase temperatures unbounded"))
+    regime = bubble_regime(v)
+    closures = regime.get("closures", {})
+    outside = any(item["status"] == "outside" for item in closures.values())
+    ranges = " ".join(f"{name.removesuffix('_model').replace('_', ' ')} {item['model']}: {item['status']} "
+                      f"(range: {item['range']})." for name, item in closures.items())
+    validity = ("two Newtonian phases; one fixed bubble size; bubble break-up and coalescence are not modelled "
+                f"(Spec 507); no validated interphase heat or mass transfer. {regime['summary']} {ranges}").strip()
     entries = [
         {"id": "solved_domain", "category": "solved_domain", "label": "solved domain", "state": "known",
          "status": "covered", "detail": f"checked Spec 478 mesh {mesh_run_id}{body}; patches {dict(patches)}",
@@ -743,7 +753,7 @@ def euler_coverage(admission: GenericFlowSettingsAdmission, mesh_run_id: str,
          "status": "none", "detail": "supported native settings and run limits were validated before execution",
          "source": admission.setup_digest, "affected_outputs": []},
         {"id": "validity_range", "category": "validity_range", "label": "solver assumptions", "state": "known",
-         "status": "covered", "detail": "two Newtonian phases, prescribed bubble diameter, no validated interphase heat or mass transfer",
+         "status": "out_of_range" if outside else "covered", "detail": validity,
          "source": admission.setup_digest, "affected_outputs": []},
     ))
     return {"state": "known", "reason": None, "basis": "verified", "scope": {
