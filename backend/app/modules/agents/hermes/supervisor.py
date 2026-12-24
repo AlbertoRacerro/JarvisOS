@@ -648,6 +648,9 @@ CONTINUATION_REQUEST = (
     f"otherwise give the final answer: {ANSWER_FORMAT_TEXT}."
 )
 MAX_CONTINUATIONS = 2  # per turn, on local routes (spec 372 item 3)
+ANNOUNCEMENT_CHARS = 400
+_ANNOUNCE_STARTS_IT = ("ora ", "adesso ", "procedo", "passo a", "calcolo ", "eseguo", "lancio", "verifico", "cerco ",
+                       "controllo ora", "devo ora", "then i", "next i")
 _CONTINUATION_REPLY_CHARS = 2000  # echo of the unfinished reply, kept short for the step budget
 _ANSWER_LINE = re.compile(r"(?im)^[\s*#>_-]*answer[\s*_]*:")
 _ANNOUNCE_STARTS = ("let me", "i'll", "i will", "now i", "next, i", "i am going to", "i'm going to")
@@ -719,6 +722,15 @@ def missing_final_answer(text: str | None) -> str | None:
     if not isinstance(value, str):
         return None
     return None if _ANSWER_LINE.search(strip_empty_template(value)) else value
+
+
+def is_unlabelled_answer(text: str) -> bool:
+    """A long reply that only lacks its `Answer:` label: writing it all again would add nothing. A call written as text,
+    or words that end by saying what comes next, are not an answer."""
+    if len(text) < ANNOUNCEMENT_CHARS or '"tool_calls"' in text or "<tool_call>" in text:
+        return False
+    last = re.split(r"(?<=[.!?:])\s+|\n+", text.strip())[-1].lstrip("*_#>- ").lower()
+    return not last.endswith((":", "…", "...")) and not last.startswith((*_ANNOUNCE_STARTS, *_ANNOUNCE_STARTS_IT))
 
 
 def _tool_call_proposal(text: str) -> dict[str, Any] | None:
@@ -1067,6 +1079,8 @@ def run_governed_inference(
             metadata["reasoning_effort"] = reasoning_effort
         if session is not None:
             metadata["session"] = session
+        if local:
+            metadata["agent_step"] = "true"
         runner_kwargs["metadata"] = metadata
         outcome = runner(**runner_kwargs)
         if session is not None:
@@ -1150,10 +1164,10 @@ def run_governed_inference(
                 break
         capped = reasoning_phase == "final" or finish == "length"
         if local:
-            # Spec 372 item 3: no announcement detector; a step without a tool call or `Answer:` is asked to continue.
+            # Spec 372 item 3: a short step without a tool call or `Answer:` is asked to continue.
             kind = "empty" if is_dead_turn(response_text) else None
             unfinished = missing_final_answer(response_text) if kind is None and offered and not capped else None
-            if unfinished is not None and continuations_left > 0:
+            if unfinished is not None and continuations_left > 0 and not is_unlabelled_answer(unfinished):
                 continuations_left -= 1
                 if on_guard:
                     on_guard("continue", None)
@@ -1962,6 +1976,7 @@ class HermesSupervisor:
         self.turn_runaway_ceiling_hit: bool = False
         self.turn_light: bool = False
         self.step_overhead: int = DEFAULT_STEP_OVERHEAD
+        self.tokens_seen: tuple[object, tuple[int, int]] = (None, (0, 0))  # of which conversation and model, and what
         self.turn_cap: int = DEFAULT_TURN_CAP
         self.step_deadline_seconds: int = 240
         self.compact_system_prompt: str = (
@@ -2129,6 +2144,10 @@ class HermesSupervisor:
             require_local_role_route(selected_route)
 
             conversation_length = len(frame["messages"]) if isinstance(frame.get("messages"), list) else 0
+            if self.active_turn_files and is_local_route(selected_route):
+                frame["messages"] = with_files(
+                    frame.get("messages", []), self.active_turn_files,
+                    bench_input_capacity(selected_route, frame.get("max_output_tokens"))[0])
             if frame.get("task_kind", "general") == "general":
                 self._take_notes(conversation_length)
                 frame["messages"] = with_user_notes(frame.get("messages"), self.turn_notes)
@@ -2162,11 +2181,6 @@ class HermesSupervisor:
                 except (sqlite3.OperationalError, sqlite3.IntegrityError) as exc:
                     if "no such table: events" not in str(exc) and "foreign key constraint failed" not in str(exc).lower():
                         raise
-
-            if self.active_turn_files and is_local_route(selected_route):
-                frame["messages"] = with_files(
-                    frame.get("messages", []), self.active_turn_files,
-                    bench_input_capacity(selected_route, frame.get("max_output_tokens"))[0])
 
             if not self.turn_light and selected_route.startswith("local:"):
                 from app.modules.consult.config import load_consult_config
@@ -2235,6 +2249,10 @@ class HermesSupervisor:
                 frame["tools"] = tools
             step_size: dict[str, Any] | None = None
             room_tokens = 0
+            from app.modules.local_ai.runtime.model_registry import get_active_model_entry
+
+            reader = (self.session.hermes_session_id if self.session else None, selected_route,
+                      getattr(get_active_model_entry(), "id", None))
             frame["messages"] = carry_reasoning(frame.get("messages"), local=is_local_route(selected_route))
             if selected_route.startswith("local:"):
                 frame["tools"] = compact_tool_schemas(tools)
@@ -2248,7 +2266,8 @@ class HermesSupervisor:
                         frame.get("messages", []), tool_prompts, protocol, self.step_overhead, budget=capacity)
                 else:
                     frame["messages"], step_size = fit_local_messages(
-                        frame.get("messages", []), tool_prompts, protocol, self.step_overhead, capacity)
+                        frame.get("messages", []), tool_prompts, protocol, self.step_overhead, capacity,
+                        self.tokens_seen[1] if self.tokens_seen[0] == reader else (0, 0))
                 if self.bench_preserve_context and step_size is not None and (capacity is None or step_size["over_budget"]):
                     record_event("hermes.context_over_budget", {
                         "step": self.turn_step_count, "estimated_tokens": step_size["estimated_tokens"],
@@ -2279,7 +2298,10 @@ class HermesSupervisor:
                     usage = getattr(outcome.response, "usage", None)
                     if (step_size is not None and usage is not None and usage.usage_source == AIUsageSource.actual
                             and usage.input_tokens > 0):
-                        self.step_overhead = measured_overhead(usage.input_tokens, step_size["estimated_tokens"])
+                        rough = step_size.get("rough_tokens", step_size["estimated_tokens"])
+                        self.step_overhead = measured_overhead(usage.input_tokens, rough)
+                        if "rough_tokens" in step_size and len(step_outcomes) == 1:
+                            self.tokens_seen = (reader, (rough, usage.input_tokens))
                     if outcome.flow_id and envelope.agent_session is not None:
                         self.turn_flow_ids.setdefault(envelope.agent_session.hermes_session_id, []).append(outcome.flow_id)
                         if envelope.task_kind == "general":

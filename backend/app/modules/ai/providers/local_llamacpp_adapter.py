@@ -21,6 +21,7 @@ from app.modules.ai.contracts import (
     AIUsageSource,
     ModelRegistryEntry,
 )
+from app.modules.ai.conversation_turns import conversation_turns
 from app.modules.ai.live_usage import RunningRequest
 from app.modules.local_ai.runtime.llama_cpp import get_llama_cpp_runtime_owner, llama_cpp_runtime_config
 
@@ -155,6 +156,10 @@ class LocalLlamaCppAdapter:
                 content = [{"type": "text", "text": request.prompt},
                            *({"type": "image_url", "image_url": {"url": image}} for image in request.images)]
             messages = [{"role": "user", "content": content}]
+            if (active_entry and active_entry.runtime == "strata" and request.metadata
+                    and request.metadata.get("agent_step")):
+                parts = content[1:] if isinstance(content, list) else []
+                messages = conversation_turns(request.prompt, parts) or messages
         else:
             messages = [message.model_dump() for message in request.messages]
         if request.temperature is not None:
