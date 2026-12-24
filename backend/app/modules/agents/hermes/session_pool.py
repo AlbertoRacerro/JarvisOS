@@ -65,6 +65,12 @@ class HermesSessionPool:
         abort_request(chat_session(thread_id))
         return True
 
+    def add_note(self, thread_id: str, text: str) -> bool:
+        """Hand the user's words to the answer being written; False when there is none to hear them."""
+        with self._guard:
+            worker = self._items.get(thread_id)
+        return worker is not None and worker.add_note(text)
+
     def answer_now(self, thread_id: str) -> None:
         """The rest of this turn thinks as little as possible."""
         with self._guard:

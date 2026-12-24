@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 from app.core.database import open_sqlite_connection
+from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS
 from app.modules.ai.context_builder import (
     ContextSelectionSpec,
     build_workspace_context_bundle,
@@ -66,7 +67,6 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _MAX_TITLE = 120
-_MAX_PROMPT = 12_000
 _MAX_ASSISTANT = 131_072
 _MAX_DIAGNOSTIC = 500
 _DEFAULT_THREAD_LIMIT = 25
@@ -224,7 +224,7 @@ def submit_interaction(
     workspace_id = _safe_id(workspace_id, "workspace_id")
     thread_id = _safe_id(thread_id, "thread_id")
     request_id = _safe_id(payload.request_id, "request_id")
-    prompt = _bounded_required_text(payload.prompt, _MAX_PROMPT, "prompt")
+    prompt = _bounded_required_text(payload.prompt, MAX_USER_PROMPT_CHARS, "prompt")
     digest_payload: dict[str, object] = {
         "prompt": prompt,
         "task_kind": payload.task_kind,

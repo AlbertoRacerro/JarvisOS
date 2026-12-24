@@ -169,6 +169,8 @@ def size_breakdown(messages: list[dict[str, Any]], tools: list[dict[str, Any]], 
                 sizes["tool_args"] += _length(function.get("arguments") if isinstance(function, dict) else None)
         elif role == "tool":
             sizes["tool_results"] += _length(content)
+    if thought := sum(_length(message.get("reasoning_content")) for message in messages):
+        sizes["reasoning"] = thought
     sizes["tools"] = len(json.dumps(tools, ensure_ascii=False, separators=(",", ":"))) if tools else 0
     sizes["protocol"] = len(protocol) if tools else 0
     return sizes
@@ -325,6 +327,31 @@ def _prompt_text(messages: list[dict[str, Any]], tools: list[dict[str, Any]], pr
     return json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False, separators=(",", ":")) + protocol
 
 
+def carry_reasoning(messages: Any, *, local: bool) -> Any:
+    """Each earlier step goes back with its reasoning, once, and only to a model on this computer."""
+    if not isinstance(messages, list):
+        return messages
+    carried = []
+    for message in messages:
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            thought = message.get("reasoning_content")
+            message = {key: value for key, value in message.items()
+                       if key not in {"reasoning", "reasoning_details", "reasoning_content"}}
+            if local and isinstance(thought, str) and thought.strip():
+                message["reasoning_content"] = thought
+        carried.append(message)
+    return carried
+
+
+def newest_part(text: str, tokens: int) -> str:
+    """The end of a text that fits in this many tokens."""
+    if tokens <= 0:
+        return ""
+    while (needed := dense_tokens(text)) > tokens:
+        text = text[-int(len(text) * tokens / needed * 0.98):]
+    return text
+
+
 def _cut_results(messages: list[dict[str, Any]], indexes: list[int], room: int) -> list[dict[str, Any]]:
     """Cut the longest of these results until together they take at most `room` characters."""
     lengths = sorted(_length(messages[i].get("content")) for i in indexes)
@@ -372,6 +399,19 @@ def fit_local_messages(
     sent, payload = measured(messages, whole)
     if capacity is not None and not payload["over_budget"]:
         return sent, payload
+
+    # Reasoning gives way before results: the oldest first, and the latest step keeps the end of its own.
+    thinking = [i for i, m in enumerate(messages) if m.get("role") == "assistant" and m.get("reasoning_content")]
+    if thinking:
+        latest_step = max(i for i, m in enumerate(messages) if m.get("role") == "assistant")
+        for i in thinking:
+            message = {key: value for key, value in messages[i].items() if key != "reasoning_content"}
+            if i == latest_step and (kept := newest_part(messages[i]["reasoning_content"], (budget - overhead) // 3)):
+                message["reasoning_content"] = kept
+            messages = [*messages[:i], message, *messages[i + 1:]]
+            sent, payload = measured(messages, whole)
+            if capacity is not None and not payload["over_budget"]:
+                return sent, payload
 
     def room_chars(current: list[dict[str, Any]]) -> int:
         """Characters this mix of text and numbers may take within the budget."""

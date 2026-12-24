@@ -22,6 +22,7 @@ from app.modules.ai.live_usage import (
     LiveUsageRead,
     answer_now,
     chat_session,
+    chosen_effort,
     engine_usage,
     turn_thinking,
     turn_usage,
@@ -35,6 +36,7 @@ from app.modules.ai.thread_models import (
     AIThreadCreate,
     AIThreadDetail,
     AIThreadList,
+    AIThreadNote,
     AIThreadSubmit,
     AIThreadSubmitRead,
     AIThreadSummary,
@@ -215,7 +217,8 @@ def read_live_usage(interaction_id: str | None = Query(default=None, max_length=
                                      (interaction_id,)).fetchone()
             session = chat_session(row["thread_id"]) if row else None
     return LiveUsageRead(engine=engine_usage(session), turn=turn,
-                         thinking=turn_thinking(session, interaction_id, thinking_from) if session and interaction_id else None)
+                         thinking=turn_thinking(session, interaction_id, thinking_from) if session and interaction_id else None,
+                         effort=chosen_effort(session, interaction_id) if session and interaction_id else None)
 
 
 @router.get("/kept", response_model=list[KeptAnswerRead])
@@ -258,6 +261,13 @@ def answer_thread_now(thread_id: str, request: Request) -> dict[str, bool]:
     if pool is not None and hasattr(pool, "answer_now"):
         pool.answer_now(thread_id)
     return {"accepted": answer_now(thread_id)}
+
+
+@router.post("/{thread_id}/note")
+def add_note_to_running_turn(thread_id: str, payload: AIThreadNote, request: Request) -> dict[str, bool]:
+    """What the user writes while an answer is being written; not accepted means nothing is running to hear it."""
+    pool = request.app.state._state.get("hermes_supervisor")
+    return {"accepted": bool(pool is not None and hasattr(pool, "add_note") and pool.add_note(thread_id, payload.text))}
 
 
 @router.post("/{thread_id}/stop")

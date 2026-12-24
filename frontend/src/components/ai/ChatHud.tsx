@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { getLiveUsage, type ActiveModel, type LiveUsage, type Thinking, type TurnUsage } from "../../api/chatTools";
+import { getLiveUsage, type ActiveModel, type Effort, type LiveUsage, type Thinking, type TurnUsage } from "../../api/chatTools";
 import { compactTokens, contextFill } from "./chatPresentation";
 import { modelDisplayName } from "./modelDisplayName";
 
@@ -42,7 +42,7 @@ export function LiveTokens({ live }: Readonly<{ live: LiveUsage | null }>) {
 }
 
 /** The model's own reasoning, in a box that opens and closes; while it grows it follows the last line. */
-export function ThinkingBox({ thinking, running }: Readonly<{ thinking: Thinking | null | undefined; running: boolean }>) {
+export function ThinkingBox({ thinking, running, effort }: Readonly<{ thinking: Thinking | null | undefined; running: boolean; effort?: Effort | null }>) {
   const body = useRef<HTMLDivElement | null>(null);
   const following = useRef(true);
   useEffect(() => {
@@ -50,7 +50,7 @@ export function ThinkingBox({ thinking, running }: Readonly<{ thinking: Thinking
   }, [thinking?.text, running]);
   if (!thinking?.text) return null;
   return <details className="jarvis-thinking" open={running}>
-    <summary>{running ? "Reasoning" : "How it reasoned"}{running && thinking.repeating ? <span className="jarvis-thinking__warning" role="status">It may be repeating itself</span> : null}</summary>
+    <summary>{running ? `Reasoning${effort ? ` · ${effort}` : ""}` : "How it reasoned"}{running && thinking.repeating ? <span className="jarvis-thinking__warning" role="status">It may be repeating itself</span> : null}</summary>
     <div ref={body} className="jarvis-thinking__text" tabIndex={0} aria-live="off" aria-label="Reasoning"
       onScroll={(event) => { const box = event.currentTarget; following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 24; }}>{thinking.text}</div>
   </details>;

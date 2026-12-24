@@ -10,7 +10,7 @@ export type EngineUsage = {
 };
 /** The model's reasoning in this turn. The server sends the part from `start` on; `end` is where to ask from next. */
 export type Thinking = { start: number; end: number; text: string; repeating: boolean };
-export type LiveUsage = { engine: EngineUsage | null; turn: TurnUsage | null; thinking: Thinking | null };
+export type LiveUsage = { engine: EngineUsage | null; turn: TurnUsage | null; thinking: Thinking | null; effort: Effort | null };
 export type ExtractedFile = { name: string; text: string; pages: number | null; truncated: boolean };
 export type VoiceStatus = { state: "unavailable" | "idle" | "loading" | "ready" };
 
@@ -27,6 +27,9 @@ export const getLiveUsage = (interactionId: string | null, thinkingFrom = 0) =>
   read<LiveUsage>(`/ai/threads/live-usage${interactionId ? `?interaction_id=${encodeURIComponent(interactionId)}&thinking_from=${thinkingFrom}` : ""}`);
 export const stopThread = (threadId: string) =>
   read<{ accepted: boolean }>(`/ai/threads/${encodeURIComponent(threadId)}/stop`, { method: "POST" });
+/** Words for the answer being written; `accepted` is false when none is running to hear them. */
+export const sendNote = (threadId: string, text: string) =>
+  read<{ accepted: boolean }>(`/ai/threads/${encodeURIComponent(threadId)}/note`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
 export const answerNow = (threadId: string) =>
   read<{ accepted: boolean }>(`/ai/threads/${encodeURIComponent(threadId)}/answer-now`, { method: "POST" });
 /** Text of a PDF, Word, Excel or text file, read on this computer. */

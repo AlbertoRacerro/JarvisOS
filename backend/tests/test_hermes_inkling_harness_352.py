@@ -207,22 +207,20 @@ def test_assemble_turn_prompt_preserves_methodology_rules_under_long_context() -
     assembled = _assemble_turn_prompt("Short prompt", blocks)
     assert "Never invent a DOI" in assembled
     assert "Engineering methodology rules:" in assembled
-    assert len(assembled) <= 12_000
+    assert len(assembled) <= 12_000 + len("Short prompt")
 
 
 def test_assemble_turn_prompt_guarantees_rules_present_under_long_prompt_ending_with_rules() -> None:
-    """Requirement Finding 2: prompt ending with rules retains rules exactly once within limit."""
-    # 20,000-char prompt ending with the rules yields assembled prompt <= limit containing rules exactly once
+    """A long prompt is never cut, and holds the rules exactly once."""
     suffix = f"\n\n{ENGINEERING_METHODOLOGY_RULES}"
     long_prompt = ("A" * (20_000 - len(suffix))) + suffix
     assert len(long_prompt) == 20_000
 
     # 1. Without context blocks
     assembled_no_ctx = _assemble_turn_prompt(long_prompt)
-    assert len(assembled_no_ctx) <= 12_000
+    assert len(assembled_no_ctx) == 20_000
     assert assembled_no_ctx.count("Engineering methodology rules:") == 1
     assert assembled_no_ctx.count(ENGINEERING_METHODOLOGY_RULES) == 1
-    assert "[prompt truncated to fit the turn limit]" in assembled_no_ctx
     assert assembled_no_ctx.endswith(ENGINEERING_METHODOLOGY_RULES)
 
     # 2. With context blocks
@@ -231,10 +229,9 @@ def test_assemble_turn_prompt_guarantees_rules_present_under_long_prompt_ending_
         {"source": "jarvis:system-envelope", "content": "envelope-data-456"},
     ]
     assembled_with_ctx = _assemble_turn_prompt(long_prompt, blocks)
-    assert len(assembled_with_ctx) <= 12_000
+    assert "A" * (20_000 - len(suffix)) in assembled_with_ctx
     assert assembled_with_ctx.count("Engineering methodology rules:") == 1
     assert assembled_with_ctx.count(ENGINEERING_METHODOLOGY_RULES) == 1
-    assert "[prompt truncated to fit the turn limit]" in assembled_with_ctx
     assert "grant-data-123" in assembled_with_ctx
     assert assembled_with_ctx.endswith(ENGINEERING_METHODOLOGY_RULES)
 
@@ -245,7 +242,6 @@ def test_assemble_turn_prompt_guarantees_rules_present_under_long_prompt_ending_
     assert assembled_short_no_ctx.count("Engineering methodology rules:") == 1
     assert assembled_short_no_ctx.count(ENGINEERING_METHODOLOGY_RULES) == 1
     assert assembled_short_no_ctx.endswith(ENGINEERING_METHODOLOGY_RULES)
-    assert "[prompt truncated to fit the turn limit]" not in assembled_short_no_ctx
 
     # 4. Short prompt containing the rules also contains them exactly once (with context blocks)
     assembled_short_with_ctx = _assemble_turn_prompt(short_prompt, blocks)
@@ -254,7 +250,6 @@ def test_assemble_turn_prompt_guarantees_rules_present_under_long_prompt_ending_
     assert assembled_short_with_ctx.count(ENGINEERING_METHODOLOGY_RULES) == 1
     assert assembled_short_with_ctx.endswith(ENGINEERING_METHODOLOGY_RULES)
     assert "grant-data-123" in assembled_short_with_ctx
-    assert "[prompt truncated to fit the turn limit]" not in assembled_short_with_ctx
 
 
 # ===========================================================================

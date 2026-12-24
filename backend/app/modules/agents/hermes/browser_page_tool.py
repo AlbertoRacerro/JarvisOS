@@ -38,7 +38,7 @@ from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCal
 
 MAX_URL_LENGTH = 1024
 MAX_SEARCH_TERM_LENGTH = 160
-MAX_TEXT_CHARS = 8000
+MAX_TEXT_CHARS = 40_000  # one reading; the page goes on from next_start
 MAX_STDOUT_BYTES = 2 * 1024 * 1024  # 2 MB cap
 CHROMIUM_TIMEOUT_SECONDS = 20.0
 
@@ -700,6 +700,7 @@ def execute_browser_page_read(
     url: str,
     *,
     search_term: str | None = None,
+    start: int = 0,
     runner: Callable[[list[str], float], tuple[int, str, str]] | None = None,
     dns_resolver: Callable[[str], list[str]] | None = None,
     blocked_tokens: Iterable[str] | None = None,
@@ -930,13 +931,15 @@ def execute_browser_page_read(
                 "observed_at": now_iso,
             }
 
-        final_text, is_truncated = _process_text_and_search_term(clean_text, clean_search_term)
+        final_text, is_truncated = _process_text_and_search_term(clean_text[start:], clean_search_term)
+        read_to = start + len(final_text)
         return {
             "status": "succeeded",
             "url": clean_url,
             "title": title,
             "text": final_text,
             "truncated": is_truncated,
+            **({"next_start": read_to} if is_truncated and not clean_search_term else {}),
             "observed_at": now_iso,
         }
     finally:
@@ -964,6 +967,9 @@ def dispatch_browser_page_tool(
     if not isinstance(url, str) or not url.strip() or len(url.strip()) > MAX_URL_LENGTH:
         return None, "invalid_arguments"
 
+    start = raw_args.get("start", 0)
+    if not isinstance(start, int) or isinstance(start, bool) or start < 0:
+        return None, "invalid_arguments"
     search_term = raw_args.get("search_term")
     if search_term is not None and (
         not isinstance(search_term, str) or len(search_term.strip()) > MAX_SEARCH_TERM_LENGTH
@@ -995,6 +1001,7 @@ def dispatch_browser_page_tool(
     result = execute_browser_page_read(
         url,
         search_term=search_term,
+        start=start,
         runner=runner,
         dns_resolver=dns_resolver,
         blocked_tokens=blocked_tokens,

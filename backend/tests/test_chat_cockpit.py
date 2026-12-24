@@ -110,7 +110,7 @@ def test_two_pdfs_are_never_read_at_the_same_time(monkeypatch: pytest.MonkeyPatc
 def test_one_request_also_has_a_limit_in_characters() -> None:
     from app.modules.agents.hermes.message_budget import MAX_STEP_CHARS
 
-    block = files_block([ThreadAttachment(name="a", text="word " * 39_000)], 1_000_000)
+    block = files_block([ThreadAttachment(name=name, text="word " * 39_000) for name in "ab"], 1_000_000)
     assert len(block) < MAX_STEP_CHARS * 0.51 and "[file cut here" in block
 
 

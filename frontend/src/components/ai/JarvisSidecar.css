@@ -933,6 +933,7 @@
 .jarvis-effort button i { width: 12px; height: 8px; border: 1px solid var(--color-text-muted); border-radius: 2px; }
 .jarvis-effort button.is-filled i { border-color: var(--color-accent-primary); background: var(--color-accent-primary); }
 .jarvis-effort button:focus-visible { outline: 2px solid var(--color-focus-ring); }
+.jarvis-effort .jarvis-effort__auto.is-chosen { color: var(--color-text-primary); font-weight: 600; }
 .jarvis-effort__name { min-width: 3.6em; margin-left: 4px; color: var(--color-text-primary); }
 
 .jarvis-role-menu { position: relative; }
@@ -970,6 +971,8 @@
 .application-shell .jarvis-sidecar .jarvis-sidecar__header button.jarvis-icon-button { height: 28px; padding: 0 6px; }
 .application-shell .jarvis-sidecar .jarvis-attachment button { width: 20px; height: 20px; }
 .application-shell .jarvis-sidecar .jarvis-effort button { width: 18px; height: 26px; }
+.application-shell .jarvis-sidecar .jarvis-effort button.jarvis-effort__auto { width: auto; padding: 0 6px; font-size: 12px; }
+.application-shell .jarvis-sidecar .jarvis-effort button.jarvis-effort__auto.is-chosen { background: var(--color-bg-subtle); color: var(--color-text-primary); }
 .application-shell .jarvis-sidecar :is(.jarvis-tool-button, .jarvis-icon-button, .jarvis-attachment button):is(:hover, [aria-pressed="true"]):not(:disabled) { background: var(--color-bg-subtle); color: var(--color-text-primary); }
 .application-shell .jarvis-sidecar .jarvis-sidecar__tools button.jarvis-tool-button.is-recording { border-color: var(--color-status-danger-text); color: var(--color-status-danger-text); }
 .application-shell .jarvis-sidecar button.jarvis-send { width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 0; }
