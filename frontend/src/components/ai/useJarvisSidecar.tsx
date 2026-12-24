@@ -3,7 +3,7 @@ import { ArrowsInLineHorizontal, ArrowsOutLineHorizontal, ArrowUp, ChatCircleDot
 
 import type { KnowledgeContextPreview } from "../../api/knowledgeActions";
 import { applyWorkspaceAction, dismissWorkspaceAction, getSurfaceBrief, getWorkspaceAction, undoWorkspaceAction, WorkspaceActionRequestError, type ActionOutcome, type SurfaceRef } from "../../api/workspaceActions";
-import { currentProcessSurface, listenForProcessSurface, publishWorkspaceAction } from "../../app/workspaceActionSurface";
+import { currentProcessSurface, listenForProcessSurface, publishJarvisWorking, publishWorkspaceAction } from "../../app/workspaceActionSurface";
 import { pushHistoryEntry } from "../../app/navHistory";
 import type { StageSelection } from "../../app/selection";
 import {
@@ -997,6 +997,7 @@ export function useJarvisSidecar(
   const runningInteraction = detail?.interactions.find((interaction) => !TERMINAL_FLOW_STATES.has(interaction.flow_state)) ?? null;
   const runningAgent = runningHere && (inFlightHere ? inFlight?.routeClass : runningInteraction?.route_class) === "hermes:agent";
   const runningTurn = runningAgent ? inFlight ? String(inFlight.startedAt) : runningInteraction?.id ?? null : null;
+  useEffect(() => { publishJarvisWorking(Boolean(runningAgent)); return () => publishJarvisWorking(false); }, [runningAgent]);
   const runningTurnRef = useRef<string | null>(null);
   runningTurnRef.current = runningTurn;
   const live = useLiveUsage(runningHere && isAgent, runningInteraction?.id ?? null);

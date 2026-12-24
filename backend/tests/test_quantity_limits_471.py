@@ -28,7 +28,6 @@ from app.modules.process_stack.quantity_limits import (
     validate_quantity_limit,
 )
 from app.modules.workspace_actions.models import ActionOrigin, ActionRequest, SetQuantityLimitsAction, SurfaceRef
-from app.modules.workspace_actions.service import apply as apply_workspace_action
 from app.modules.workspace_actions.service import submit as submit_workspace_action
 from app.modules.workspace_actions.service import surface_brief
 from app.modules.workspace_actions.service import undo as undo_workspace_action
@@ -589,8 +588,8 @@ def test_ai_tools_set_quantity_limits_undo_and_bio_models_view(env) -> None:
         ),
         ActionOrigin(kind="local", thread_id="t1", interaction_id="i1"),
     )
-    assert outcome.state == "proposed", f"{outcome.reason_code}: {outcome.reason}"
-    applied = apply_workspace_action(env.id, outcome.action_id)
+    assert outcome.state == "applied" and outcome.undo_available, f"{outcome.reason_code}: {outcome.reason}"
+    applied = outcome
     assert applied.state == "applied"
     doc_after = draft_service.load_revision(draft_service.draft_dir(env.id, draft_id), applied.result_revision)["document"]
     assert "temperature" in doc_after["objects"][feed["id"]]["limits"]

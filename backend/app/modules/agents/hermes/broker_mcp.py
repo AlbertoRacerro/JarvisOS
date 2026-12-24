@@ -222,11 +222,11 @@ _PROCESS_READ_TOOL = {
 }
 _PROCESS_ACT_TOOL = {
     "name": "jarvis_process_act",
-    "description": "Propose typed Process edits. Use exact tags and base_revision from jarvis_process_read; reactor reactions need confirmation.",
+    "description": "Edit the Process flowsheet with actions ([] for none); run=true then solves it and returns the results. Use exact tags and base_revision from jarvis_process_read, then result_revision.",
     "inputSchema": {"type": "object", "properties": {
         "grant_id": {"type": "string", "maxLength": 128},
         "base_revision": {"type": "string", "maxLength": 64},
-        "actions": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"oneOf": [
+        "actions": {"type": "array", "maxItems": 8, "items": {"oneOf": [
             {"type": "object", "properties": {"op": {"const": "set_value"}, "target": {"type": "string"},
              "property": {"type": "string"}, "value": {"oneOf": [_QUANTITY, {"type": "string"},
              {"type": "object", "additionalProperties": {"type": "number"}}]}},
@@ -288,6 +288,7 @@ _PROCESS_ACT_TOOL = {
              "target": {"type": "string"}, "limits": {"type": "object"}},
              "required": ["op", "target", "limits"], "additionalProperties": False},
         ]}},
+        "run": {"type": "boolean"},
         "rationale": {"type": "string", "maxLength": 600}},
         "required": ["grant_id", "base_revision", "actions"], "additionalProperties": False},
 }
@@ -1197,7 +1198,8 @@ def _reply(message: dict[str, Any]) -> dict[str, Any] | None:
                                    "Content-Type": "application/json"})
         try:
             opener = build_opener(ProxyHandler({}), _DenyRedirects())
-            with opener.open(request, timeout=120) as response:
+            # A flowsheet may take long to solve; Stop ends the worker, and this wait with it.
+            with opener.open(request, timeout=86_400 if body.get("run") is True else 600) as response:
                 result = json.load(response)
             content = json.dumps(result, separators=(",", ":"))
             return {"jsonrpc": "2.0", "id": request_id, "result": {

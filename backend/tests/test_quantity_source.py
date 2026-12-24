@@ -172,7 +172,7 @@ def test_workspace_action_culture_keeps_source_of_untouched_fields() -> None:
         }
 
         # Operator/agent sets biomass to 2.5 g/L via workspace action
-        origin = ActionOrigin(kind="local", thread_id="culture-test", interaction_id="309")
+        origin = ActionOrigin(kind="relay", thread_id="culture-test", relay_run_id="309")
         request = ActionRequest.model_validate({
             "surface": "process",
             "base_revision": state["revision"],

@@ -221,6 +221,17 @@
   stroke: var(--color-status-info-text);
   stroke-width: 2.5;
 }
+.draft-node.is-jarvis-change rect,
+.draft-node.is-jarvis-change circle {
+  stroke: var(--color-status-success-text);
+  stroke-width: 4;
+  animation: draft-jarvis-change 1s ease-in-out 3 alternate;
+}
+@keyframes draft-jarvis-change { from { stroke-opacity: 0.25; } to { stroke-opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .draft-node.is-jarvis-change rect,
+  .draft-node.is-jarvis-change circle { animation: none; }
+}
 .draft-node.has-findings rect,
 .draft-node.has-findings circle {
   stroke-dasharray: 4 3;

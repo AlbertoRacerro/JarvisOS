@@ -1295,8 +1295,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
     act_name = f"mcp__jarvis__jarvis_{prefix}_act"
     if brief.surface == "process":
         from app.modules.bio_models.forms import kinetics_explanation
-        unsupported = (f"{kinetics_explanation()} A typed DWSIM reactor reaction can be proposed with set_reaction "
-                       "at confirm tier. Thermo stays in the editor. Never invent literature provenance or "
+        unsupported = (f"{kinetics_explanation()} A typed DWSIM reactor reaction can be set with set_reaction. "
+                       "Thermo stays in the editor. Never invent literature provenance or "
                        "substitute an unsupported rate law. ")
     elif brief.surface == "bluecad":
         unsupported = "State unsupported geometry requests plainly. "

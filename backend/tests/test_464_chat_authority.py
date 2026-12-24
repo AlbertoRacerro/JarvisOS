@@ -728,7 +728,7 @@ def test_a2_enumeration_no_applied_owner_mutation_has_undo_available_false(
                 "surface": "process", "base_revision": rev, "draft_id": draft_id,
                 "actions": [{"op": "add_unit", "type": "Pump", "tag": "P_enum"}],
             }),
-            ActionOrigin(kind="local", thread_id="t", interaction_id="i-add"),
+            ActionOrigin(kind="relay", thread_id="t", relay_run_id="i-add"),
         )
         recorded.append(("process_add_unit", apply(project, prop_add.action_id)))
 

@@ -4,7 +4,7 @@ import { SolverSection } from "../components/process/SolverSection";
 import { diagnosticRows, methodLabel, stopReasonText } from "../components/process/solverSettings";
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import ProcessProposals from "../components/process/ProcessProposals";
-import { publishProcessSurface } from "../app/workspaceActionSurface";
+import { listenForJarvisWorking, publishProcessSurface } from "../app/workspaceActionSurface";
 import BiologyModelLibrary from "../components/process/BiologyModelLibrary";
 import PbrInspector from "../components/process/PbrInspector";
 import ShearExposureInspector from "../components/process/ShearExposureInspector";
@@ -304,6 +304,8 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   const unitMenu = useContextMenu();
   const [rename, setRename] = useState("");
   const revisionRef = useRef<string>("");
+  // The revision the user's own last edit made: every other new one came from Jarvis or from elsewhere.
+  const ownRevision = useRef<string>("");
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -433,7 +435,9 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
       let failureMessage: string | null = null;
       const next = queue.current.then(async () => {
         try {
-          accept(await patchDraft(workspaceId, draftId, revisionRef.current, ops));
+          const saved = await patchDraft(workspaceId, draftId, revisionRef.current, ops);
+          ownRevision.current = saved.revision;
+          accept(saved);
           setNotice(null);
           return true;
         } catch (cause) {
@@ -508,11 +512,39 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   }, [draft?.draft_id, draft?.revision, selected?.id, selected?.kind, selected?.tag]);
   useEffect(() => () => publishProcessSurface({ draft_id: null, revision: null, process_selection: [] }), []);
 
+  // What Jarvis changed lights up, and the first changed object opens so its new values can be read.
+  const [changedIds, setChangedIds] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (!changedIds.size) return;
+    const timer = window.setTimeout(() => setChangedIds(new Set()), 6000);
+    return () => window.clearTimeout(timer);
+  }, [changedIds]);
+  const showChanges = (before: DraftProjection, after: DraftProjection) => {
+    const known = new Map(before.objects.map((item) => [item.id, JSON.stringify(item)]));
+    const changed = after.objects.filter((item) => known.get(item.id) !== JSON.stringify(item));
+    if (!changed.length) return;
+    setChangedIds(new Set(changed.map((item) => item.id)));
+    // An object the user has open stays open: it may hold values still being typed.
+    setSelectedId((current) => current ?? (changed.find((item) => item.kind === "unit") ?? changed[0]).id);
+  };
+  const [jarvisWorking, setJarvisWorking] = useState(false);
+  useEffect(() => listenForJarvisWorking(setJarvisWorking), []);
+  const jarvisEdits = useRef(false);
+  const drawnDraft = useRef<DraftProjection | null>(null);
+  useEffect(() => {
+    const before = drawnDraft.current;
+    drawnDraft.current = draft;
+    if (!before || !draft || before.draft_id !== draft.draft_id || before.revision === draft.revision) return;
+    if (draft.revision !== ownRevision.current && (jarvisWorking || jarvisEdits.current)) showChanges(before, draft);
+    jarvisEdits.current = false;
+  }, [draft, jarvisWorking]);
+
   useEffect(() => {
     const refresh = (event: Event) => {
       const detail = (event as CustomEvent<{ workspaceId?: string; surface?: string; draftId?: string | null }>).detail;
       if (detail?.workspaceId !== workspaceId || detail.surface !== "process" || !draft || (detail.draftId && detail.draftId !== draft.draft_id)) return;
-      void loadDraft(draft.draft_id).then((next) => setNotice({ tone: "success", text: `Workspace action refreshed draft revision ${next.revision.split(":", 1)[0]}. Results are stale until rerun.` }))
+      jarvisEdits.current = true;
+      void loadDraft(draft.draft_id).then((next) => setNotice({ tone: "success", text: `Workspace action refreshed draft revision ${next.revision.split(":", 1)[0]}.` }))
         .catch(() => setNotice({ tone: "danger", text: "The workspace action completed, but the Process draft could not be refreshed." }));
     };
     window.addEventListener("jarvis:workspace-action", refresh);
@@ -537,7 +569,13 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
 
   // Inspector drafts reset whenever the selection or its revision changes. Layout effect: the reset lands
   // before the new revision is painted, so input typed after it appears is never wiped.
+  // A revision made by Jarvis or elsewhere that leaves this object as it was keeps what is being typed.
+  const formObject = useRef("");
   useLayoutEffect(() => {
+    const object = JSON.stringify([draft?.draft_id, selected, draft?.compounds]);
+    const untouched = object === formObject.current && draft?.revision !== ownRevision.current;
+    formObject.current = object;
+    if (untouched) return;
     setForm({});
     setCultureForm({});
     setOptionForm({});
@@ -717,37 +755,55 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     void apply([{ op: "add_stream", id, tag, stream_type: streamType, ...spot }]).then(() => setSelectedId(id));
   };
 
-  // Reattach to the latest solve of this draft after a page reload, including recorded histories.
+  // Attach to the latest solve of this draft: after a page reload, recorded histories included, and when Jarvis starts one.
   const draftIdForSolve = draft?.draft_id;
+  const attachLatestSolve = useCallback(async (isLive: () => boolean, onlyNewerThan?: string | null): Promise<string | null> => {
+    if (!draftIdForSolve) return null;
+    const latest = (await listSolves(workspaceId, draftIdForSolve))[0];
+    if (!isLive() || !latest || latest.run_id === onlyNewerThan) return latest?.run_id ?? null;
+    let cursor = 0;
+    const history: SolveEvent[] = [];
+    let snapshot: SolveStatus;
+    do {
+      snapshot = await getSolve(workspaceId, draftIdForSolve, latest.run_id, cursor);
+      history.push(...snapshot.events);
+      cursor = snapshot.cursor;
+    } while (isLive() && !snapshot.live && snapshot.events.length === 500);
+    if (!isLive()) return null;
+    setSolveEvents(history);
+    setSolve({ ...snapshot, events: [], cursor });
+    if (snapshot.live) setBusy("run");
+    else if (snapshot.state === "finished" || snapshot.state === "failed") {
+      const run = await getDraftRun(workspaceId, draftIdForSolve, latest.run_id).catch(() => null);
+      if (!isLive() || !run) return latest.run_id;
+      setLastRun(run);
+      if (run.outcome?.state === "converged") setSolvedRun(run);
+      if (onlyNewerThan !== undefined) await loadDraft(draftIdForSolve).catch(() => undefined);
+    }
+    return latest.run_id;
+  }, [draftIdForSolve, loadDraft, workspaceId]);
   useEffect(() => {
-    if (!draftIdForSolve) return;
     let live = true;
-    void listSolves(workspaceId, draftIdForSolve).then(async (rows) => {
-      const latest = rows[0];
-      if (!live || !latest) return;
-      let cursor = 0;
-      const history: SolveEvent[] = [];
-      let snapshot: SolveStatus;
-      do {
-        snapshot = await getSolve(workspaceId, draftIdForSolve, latest.run_id, cursor);
-        history.push(...snapshot.events);
-        cursor = snapshot.cursor;
-      } while (live && !snapshot.live && snapshot.events.length === 500);
-      if (!live) return;
-      setSolveEvents(history);
-      setSolve({ ...snapshot, events: [], cursor });
-      if (snapshot.live) setBusy("run");
-      else if (snapshot.state === "finished" || snapshot.state === "failed") {
-        const run = await getDraftRun(workspaceId, draftIdForSolve, latest.run_id).catch(() => null);
-        if (!live || !run) return;
-        setLastRun(run);
-        if (run.outcome?.state === "converged") setSolvedRun(run);
-      }
-    }).catch(() => undefined);
-    return () => {
-      live = false;
+    void attachLatestSolve(() => live).catch(() => undefined);
+    return () => { live = false; };
+  }, [attachLatestSolve]);
+  const shownSolveId = useRef<string | null>(null);
+  shownSolveId.current = solve?.run_id ?? null;
+  useEffect(() => {
+    if (!jarvisWorking || !draftIdForSolve) return;
+    let live = true;
+    let timer = 0;
+    const follow = async () => {
+      await queue.current;  // the user's own edit on its way is not Jarvis'
+      const listed = await listDrafts(workspaceId).catch(() => []);
+      const head = listed.find((row) => row.draft_id === draftIdForSolve);
+      if (live && head && head.revision !== revisionRef.current) await loadDraft(draftIdForSolve).catch(() => undefined);
+      await attachLatestSolve(() => live, shownSolveId.current).catch(() => undefined);
+      if (live) timer = window.setTimeout(() => void follow(), 1000);
     };
-  }, [draftIdForSolve, workspaceId]);
+    void follow();
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [attachLatestSolve, draftIdForSolve, jarvisWorking, loadDraft, workspaceId]);
 
   const solveId = solve?.run_id;
   const solveLive = solve?.live ?? false;
@@ -860,7 +916,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   if (!draft)
     return (
       <div className="draft-editor draft-editor--empty">
-        <p>This project has no flowsheet yet. Create one to start drawing the plant; DWSIM computes it only when you press Run.</p>
+        <p>This project has no flowsheet yet. Create one to start drawing the plant; DWSIM computes it when you press Run or ask Jarvis to.</p>
         <button
           type="button"
           className="primary-button"
@@ -956,6 +1012,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     const findings = draft.findings.filter((finding) => finding.object === item.tag && finding.severity === "blocker");
     const classes = [
       "draft-node",
+      changedIds.has(item.id) ? "is-jarvis-change" : "",
       `draft-node--${item.kind}`,
       isEnergy(item) ? "draft-node--energy" : "",
       item.kind === "stream" && (item.spec?.culture || solvedRun?.culture?.[item.tag]) ? "is-culture-stream" : "",

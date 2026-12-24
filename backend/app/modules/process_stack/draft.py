@@ -1498,8 +1498,11 @@ def results_state(head: dict[str, Any], runs: list[dict[str, Any]], document: di
                 current = fingerprint(process, dwsim_version=solved["dwsim_version"],
                                       mcp_sha256=solved["mcp_sha256"]) == solved["process_fingerprint"]
         else:  # runs recorded before spec 162 carry only the full materialization fingerprint
-            current = fingerprint(expected(document), dwsim_version=solved["dwsim_version"],
-                                  mcp_sha256=solved["mcp_sha256"]) == solved["materialization_fingerprint"]
+            try:
+                current = fingerprint(expected(document), dwsim_version=solved["dwsim_version"],
+                                      mcp_sha256=solved["mcp_sha256"]) == solved["materialization_fingerprint"]
+            except (DraftError, KeyError, TypeError, ValueError):
+                current = False
     if (last is not solved and last is not None and last.get("action") == "run"
             and _outcome(last)["state"] in {"non_converged", "failed"} and _same_process(last, solved, head)):
         # A later non-converged or failed Run of the same process never leaves an older converged
