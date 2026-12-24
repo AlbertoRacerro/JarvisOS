@@ -378,8 +378,9 @@ try {
     assert(saved.settings.values.drag_model === "TomiyamaCorrelated", "drag choice was not saved");
     assert(saved.settings.values.lift_model === "Tomiyama" && saved.settings.values.turbulent_dispersion_model === "Burns",
       "lift and dispersion defaults are not Tomiyama and Burns");
+    assert(saved.settings.values.two_phase_turbulence === "kEpsilonSato", "turbulence default is not kEpsilonSato");
     await physicsSetup.getByLabel("Bubble regime").getByText(saved.bubble_regime.summary, { exact: false }).waitFor();
-    for (const name of ["drag_model", "lift_model", "turbulent_dispersion_model"]) {
+    for (const name of ["drag_model", "lift_model", "turbulent_dispersion_model", "two_phase_turbulence"]) {
       await physicsSetup.getByLabel(`Range check: ${name}`)
         .getByText(saved.bubble_regime.closures[name].reason, { exact: false }).waitFor();
     }
