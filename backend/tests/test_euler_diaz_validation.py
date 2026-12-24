@@ -19,11 +19,27 @@ def test_bands_and_mesh_pair_are_the_declared_ones() -> None:
         nx, ny, nz = map(int, blocks.split())
         cells = (diaz.COLUMN_WIDTH_MM / nx, diaz.COLUMN_DEPTH_MM / ny, diaz.COLUMN_HEIGHT_MM / nz)
         assert min(cells) >= diaz.BUBBLE_DIAMETER_M * 1000
-    assert diaz.DiazCase.geometry([20, 4, 62]) == diaz.DiazCase.geometry([35, 7, 108])
+    assert diaz.DiazCase.geometry([18, 3, 54]) == diaz.DiazCase.geometry([36, 6, 108])
+
+
+def test_sparger_box_faces_lie_on_grid_planes_of_both_meshes() -> None:
+    column, sparger = (part["params"] for part in diaz.DiazCase.geometry([])["parts"])
+    centre_z = diaz.DiazCase.geometry([])["parts"][1]["frame"]["origin"][2]
+    faces = {0: (-sparger["size_x"] / 2, sparger["size_x"] / 2),
+             1: (-sparger["size_y"] / 2, sparger["size_y"] / 2),
+             2: (centre_z - sparger["size_z"] / 2, centre_z + sparger["size_z"] / 2)}
+    sizes = (column["size_x"], column["size_y"], column["size_z"])
+    lows = (-sizes[0] / 2, -sizes[1] / 2, 0.0)
+    for blocks in diaz.MESHES.values():
+        for axis, count in enumerate(map(int, blocks.split())):
+            cell = (sizes[axis] + 2 * diaz.PADDING_MM) / count
+            for face in faces[axis]:
+                index = (face - (lows[axis] - diaz.PADDING_MM)) / cell
+                assert math.isclose(index, round(index), abs_tol=1e-6), (blocks, axis, face)
 
 
 def test_case_takes_the_case_1_closures_unchanged_and_the_published_gas_flow() -> None:
-    values = diaz.DiazCase.settings(None, [20, 4, 62])
+    values = diaz.DiazCase.settings(None, [18, 3, 54])
     assert not set(values) & set(deen.CLOSURES)
     assert values["bubble_diameter_m"] == 0.00505
     area = diaz.SPARGER_X_MM * diaz.SPARGER_Y_MM / 1e6

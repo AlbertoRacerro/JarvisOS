@@ -22,13 +22,18 @@ Holdup definition. The measurement is the total holdup of the dispersion. The mo
 between the inlet and 0.40 m above it: a fixed region below the free surface, because an average that includes the
 surface cells counts their smearing as gas, and on 10 mm cells that alone is comparable with the measured 0.0069.
 
-Mesh pair, same geometry: coarse 20 x 4 x 62 cells (about 10 mm), fine 35 x 7 x 108 (about 5.75 mm). The finer mesh
-is limited by the bubble diameter: Euler-Euler needs cells no smaller than the 5.05 mm bubble. Declared agreement:
-holdup and period of the two meshes within 10 % of the fine value, less than either experimental half-width.
+Mesh pair, same geometry: coarse 18 x 3 x 54 cells (11.2 x 13.8 x 11.5 mm), fine 36 x 6 x 108 (5.59 x 6.88 x 5.75 mm),
+nested with ratio 2. The finer mesh is limited by the bubble diameter: Euler-Euler needs cells no smaller than the
+5.05 mm bubble (only the cells against the side walls are narrower, 4.94 mm, by the background padding). Declared
+agreement: holdup and period of the two meshes within 10 % of the fine value, less than either band half-width.
+
+The sparger box is cut on the coarse grid, hence on both: 22.4 x 13.8 mm for the published 24 x 12 mm. An unaligned
+box was refused by the independent mesh reading (side-wall area off by 35 %) in a meshing-only probe, before any
+solver run; the check was kept and the geometry changed.
 
     PYTHONPATH=backend backend/.venv/bin/python e2e/euler_diaz_validation.py <evidence-dir> \
         --registry <operator registry yaml> --end-time 150 --averaging-start 30 --processors 4 \
-        --timeout-s 43200 --log-mb 256 --disk-mb 8192 [--blocks "35 7 108"]
+        --timeout-s 43200 --log-mb 256 --disk-mb 8192 [--blocks "36 6 108"]
     ... e2e/euler_diaz_validation.py --compare <coarse-evidence-dir> <fine-evidence-dir>
 """
 
@@ -44,20 +49,25 @@ from euler_deen_validation import ALPHA_MIN_ROUNDOFF_TOL, main, temperature_tele
 
 COLUMN_WIDTH_MM, COLUMN_DEPTH_MM = 200.0, 40.0
 LIQUID_ABOVE_INLET_M = 0.45
-# Headspace: the measured level rise is about 3 mm; 0.15 m keeps the open top well away from the surface.
-HEADSPACE_M = 0.15
-# 4 x 2 holes at 6 mm pitch with half a pitch around them, as Fleck & Rzehak (2019) model such a perforated plate.
-SPARGER_X_MM, SPARGER_Y_MM = 24.0, 12.0
-# The inlet is the top face of a box floating one coarse cell above the floor (Spec 478 containment).
-SPARGER_HEIGHT_MM, FLOOR_GAP_MM = 10.0, 10.0
+# Headspace: the measured level rise is about 3 mm; the 0.15 m left above the water keeps the open top well away.
+COLUMN_HEIGHT_MM = 620.0
+MESHES = {"coarse": "18 3 54", "fine": "36 6 108"}
+PADDING_FRACTION = 0.001
+# The background block is the column grown by this much on every side (snappy_settings.background_vertices).
+PADDING_MM = PADDING_FRACTION * math.hypot(COLUMN_WIDTH_MM, COLUMN_DEPTH_MM, COLUMN_HEIGHT_MM)
+CELL_MM = tuple((size + 2 * PADDING_MM) / int(count) for size, count in
+                zip((COLUMN_WIDTH_MM, COLUMN_DEPTH_MM, COLUMN_HEIGHT_MM), MESHES["coarse"].split(), strict=True))
+# 4 x 2 holes at 6 mm pitch with half a pitch around them occupy 24 x 12 mm (as Fleck & Rzehak 2019 model such a
+# plate); the box takes the nearest coarse cells. Its top face is the inlet and it floats one cell above the floor
+# (Spec 478 containment).
+SPARGER_X_MM, SPARGER_Y_MM = 2 * CELL_MM[0], CELL_MM[1]
+SPARGER_HEIGHT_MM, FLOOR_GAP_MM = CELL_MM[2], CELL_MM[2] - PADDING_MM
 INLET_Z_M = (FLOOR_GAP_MM + SPARGER_HEIGHT_MM) / 1000.0
-COLUMN_HEIGHT_MM = (INLET_Z_M + LIQUID_ABOVE_INLET_M + HEADSPACE_M) * 1000.0
 SUPERFICIAL_GAS_M_S = 0.0024
 BUBBLE_DIAMETER_M = 0.00505
 INLET_ALPHA = 0.5
 GAS_FLOW_M3_S = SUPERFICIAL_GAS_M_S * COLUMN_WIDTH_MM * COLUMN_DEPTH_MM / 1e6
 INLET_GAS_VELOCITY_M_S = GAS_FLOW_M3_S / (INLET_ALPHA * SPARGER_X_MM * SPARGER_Y_MM / 1e6)
-MESHES = {"coarse": "20 4 62", "fine": "35 7 108"}
 
 MEASURED_HOLDUP, MEASURED_PERIOD_S = 0.0069, 11.38
 HOLDUP_REL, PERIOD_REL = 0.11, 0.22
@@ -126,7 +136,7 @@ class DiazCase:
     slug, workspace_name, component_name = "diaz", "Spec 502 Diaz", "Diaz column"
     blocks = MESHES["coarse"]
     # Unrefined, unpadded background hexahedra, so that the block counts are the cell sizes.
-    mesh_values = {"surfaceLevel": [0, 0], "padding_fraction": 0.001}
+    mesh_values = {"surfaceLevel": [0, 0], "padding_fraction": PADDING_FRACTION}
 
     @staticmethod
     def geometry(blocks: list[int]) -> dict:
@@ -164,9 +174,9 @@ class DiazCase:
     def notes(blocks: list[int]) -> list[str]:
         return [
             (f"Domain: {COLUMN_HEIGHT_MM:.0f} mm of the 1.8 m column. The inlet is the top face of a "
-             f"{SPARGER_X_MM:.0f} x {SPARGER_Y_MM:.0f} mm box {INLET_Z_M * 1000:.0f} mm above the model floor; water "
+             f"{SPARGER_X_MM:.1f} x {SPARGER_Y_MM:.1f} mm box {INLET_Z_M * 1000:.1f} mm above the model floor; water "
              f"stands {LIQUID_ABOVE_INLET_M * 1000:.0f} mm above the inlet, so there is extra liquid below it, and "
-             f"{HEADSPACE_M * 1000:.0f} mm of headspace."),
+             f"{COLUMN_HEIGHT_MM - (INLET_Z_M + LIQUID_ABOVE_INLET_M) * 1000:.0f} mm of headspace."),
             (f"U_g,in = {SUPERFICIAL_GAS_M_S} m/s x column section / (alpha {INLET_ALPHA} x inlet area) = "
              f"{INLET_GAS_VELOCITY_M_S:.6g} m/s; bubble diameter {BUBBLE_DIAMETER_M * 1000} mm as published."),
             f"Background blocks {' '.join(map(str, blocks))}, no refinement; declared pair {MESHES}.",
