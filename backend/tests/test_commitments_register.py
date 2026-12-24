@@ -500,6 +500,8 @@ def test_a_long_ledger_does_not_slow_the_recovery(reg_env, monkeypatch) -> None:
     env = reg_env["env"]
     first = devctx.append_entry(env, devctx.make_entry(env, "decision", "Handoff written by the coordinator", author="coordinator"))
     for n in range(60):
+        # One second apart: ids carry the second and 16 random bits, so 60 in the same second sometimes repeat one.
+        env.now += timedelta(seconds=1)
         devctx.append_entry(env, devctx.make_entry(env, "finding", f"Job {n} ended", author="relay-jobs pid 1"))
     calls = []
     real = devctx.freshness
