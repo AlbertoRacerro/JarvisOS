@@ -9,7 +9,14 @@ import pytest
 
 from app.modules.agents.hermes import supervisor, worker_shim
 from app.modules.agents.hermes.message_budget import corrected, fit_local_messages
-from app.modules.ai.conversation_turns import PLAN_HEADER, PROTOCOL_END, conversation_turns
+from app.modules.ai.conversation_turns import (
+    PLAN_HEADER,
+    PROTOCOL_END,
+    conversation_turns,
+    native_tools,
+    with_native_calls,
+)
+from app.modules.ai.live_usage import RunningRequest
 
 TOOLS = [{"name": "jarvis_python", "parameters": {"code": "string"}}]
 START: list[dict[str, Any]] = [
@@ -101,3 +108,32 @@ def test_new_text_is_counted_in_full() -> None:
 def test_a_long_reply_without_its_label_is_an_answer_unless_it_announces_more(ending: str, is_answer: bool) -> None:
     assert supervisor.is_unlabelled_answer("The flow is turbulent and the losses are small. " * 12 + ending) is is_answer
     assert not supervisor.is_unlabelled_answer("The pump needs 0.43 kW.")
+
+
+def test_a_tool_called_in_the_models_own_format_is_understood() -> None:
+    parts = [{"reasoning_content": "I need the density."},
+             {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "jarvis_python", "arguments": ""}}]},
+             {"tool_calls": [{"index": 0, "function": {"arguments": '{"code":'}}]},
+             {"tool_calls": [{"index": 0, "function": {"arguments": '"print(1)"}'}}]}]
+    lines = [f'data: {json.dumps({"choices": [{"delta": part}]})}\n\n'.encode() for part in parts]
+    body = RunningRequest("s").read([*lines, b"data: [DONE]\n\n"])
+    message = body["choices"][0]["message"]
+    written = with_native_calls(message["content"], message["tool_calls"])
+    assert json.loads(written) == {"tool_calls": [{"name": "jarvis_python", "arguments": {"code": "print(1)"}}]}
+    assert with_native_calls("Answer: 3", []) == with_native_calls("Answer: 3", None) == "Answer: 3"
+
+
+def test_a_model_with_its_own_tool_format_gets_tools_and_calls_in_their_fields() -> None:
+    prompt = _prompt([*START, *_step(1)])
+    arguments = {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}
+    first = json.loads(prompt[: json.JSONDecoder().raw_decode(prompt)[1]])["tools"][0]["name"]
+    schema = {"oneOf": [{}, {"properties": {"tool_calls": {"items": {"anyOf": [
+        {"properties": {"name": {"const": first}, "arguments": arguments}}]}}}}]}
+    assert native_tools(prompt, schema)[0]["function"]["parameters"] == arguments
+    assert native_tools(prompt, None)[0]["function"]["name"] == first
+    turns = conversation_turns(prompt, native=True)
+    assert turns is not None
+    call = next(turn for turn in turns if turn.get("tool_calls"))
+    assert call["tool_calls"][0]["type"] == "function" and call["tool_calls"][0]["function"]["name"]
+    assert "tool_calls" not in call["content"] and call["reasoning_content"]
+    assert "Reply only with JSON" not in str(turns) and "Tools:" not in turns[0]["content"]

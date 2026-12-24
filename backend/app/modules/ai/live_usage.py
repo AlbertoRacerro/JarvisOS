@@ -70,7 +70,9 @@ class RunningRequest:
     def read(self, received: Iterable[bytes]) -> dict[str, Any]:
         """Collect a streamed answer into the shape of a whole one, keeping the reasoning readable meanwhile."""
         body: dict[str, Any] = {}
+        message: dict[str, Any]
         content: list[str] = []
+        calls: dict[int, dict[str, str]] = {}
         finish: str | None = None
         for line in _lines(received):
             if not line.startswith("data:"):
@@ -78,6 +80,8 @@ class RunningRequest:
             data = line[5:].strip()
             if data == "[DONE]":
                 message = {"role": "assistant", "content": "".join(content), "reasoning_content": "".join(self.thinking)}
+                if calls:
+                    message["tool_calls"] = [{"function": call} for _, call in sorted(calls.items())]
                 return {**body, "choices": [{"index": 0, "message": message, "finish_reason": finish}]}
             chunk = json.loads(data)
             if not isinstance(chunk, dict) or chunk.get("error"):
@@ -89,7 +93,12 @@ class RunningRequest:
                     self.thinking.append(delta["reasoning_content"])
                 if delta.get("content"):
                     content.append(delta["content"])
-                if delta.get("reasoning_content") or delta.get("content"):
+                for part in delta.get("tool_calls") or []:
+                    call = calls.setdefault(int(part.get("index") or 0), {"name": "", "arguments": ""})
+                    for key, value in (part.get("function") or {}).items():
+                        if key in call and isinstance(value, str):
+                            call[key] += value
+                if delta.get("reasoning_content") or delta.get("content") or delta.get("tool_calls"):
                     self.pieces += 1
                     self.first_piece_at = self.first_piece_at or time.monotonic()
                 finish = choice.get("finish_reason") or finish

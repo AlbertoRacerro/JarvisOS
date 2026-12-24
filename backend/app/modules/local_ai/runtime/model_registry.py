@@ -51,6 +51,8 @@ class ModelEntry:
     # Set for a server that takes the effort as its own request field, in its own words: low/medium/high -> word.
     effort_words: dict[str, str] | None = None
     vision: bool | None = None
+    # The server reads the request's `tools` and reports the calls the model makes in the format it was trained on.
+    native_tools: bool | None = None
     binary_path: str | None = None
     library_dirs: tuple[str, ...] | None = None
     pinned_build_id: str | None = None
@@ -343,6 +345,9 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
             vision = row.get("vision")
             if vision is not None and type(vision) is not bool:
                 raise ValueError("invalid vision")
+            native_tools = row.get("native_tools")
+            if native_tools is not None and type(native_tools) is not bool:
+                raise ValueError("invalid native_tools")
 
             ctx_size_raw = row.get("ctx_size")
             if ctx_size_raw is not None and (
@@ -409,6 +414,7 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
                 reasoning_effort_final=reasoning_effort_final,
                 effort_words=effort_words,
                 vision=vision,
+                native_tools=native_tools,
                 binary_path=binary_path,
                 library_dirs=library_dirs,
                 pinned_build_id=pinned_build_id,
