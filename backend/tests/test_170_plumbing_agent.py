@@ -18,11 +18,11 @@ from app.modules.workspace_actions.models import ActionOrigin, ActionRequest, Pr
 from app.modules.workspace_actions.service import apply, submit, surface_brief, undo
 from tests.plumbing_170_support import make_card, new_workspace, pbr_ops, pin_of
 
-ORIGIN = ActionOrigin(kind="local", thread_id="t-170", interaction_id="i-170")
+ORIGIN = ActionOrigin(kind="relay", thread_id="t-170", relay_run_id="i-170")
 
 
 def _origin() -> ActionOrigin:
-    return ActionOrigin(kind="local", thread_id="t-170", interaction_id=f"i-{uuid4().hex[:8]}")
+    return ActionOrigin(kind="relay", thread_id="t-170", relay_run_id=f"i-{uuid4().hex[:8]}")
 
 
 def _state(workspace_id: str, ops: list[Any] | None = None) -> dict[str, Any]:
@@ -237,10 +237,10 @@ def test_brief_stays_within_the_6000_character_cap_with_35_objects_and_keeps_its
     brief = surface_brief(workspace_id, SurfaceRef(route_id="design-process", draft_id=state["draft_id"],
                                                    process_selection=[{"kind": "unit", "tag": "PBR"}]))
     assert len(brief.text) <= 6000
-    assert brief.text.endswith("DWSIM Run stays operator-only; Thermo is edited in the operator editor.")
+    assert brief.text.endswith("run=true in jarvis_process_act solves the flowsheet; Thermo is edited in the operator editor.")
     assert "Objects (" in brief.text and "set_unit_model" in brief.text and "(Photobioreactor)" in brief.text
     assert "Selected unit owner: jarvis_bio; culture rule: pbr." in brief.text
-    assert "set_unit_model" in brief.actions and "Run is operator-only" in " ".join(brief.limits)
+    assert "set_unit_model" in brief.actions
     assert build_paths() is not None
 
 

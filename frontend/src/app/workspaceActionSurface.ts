@@ -74,6 +74,21 @@ export function listenForDesignSurface(listener: (next: DesignSurface | null) =>
   return () => window.removeEventListener(DESIGN_SURFACE_EVENT, receive);
 }
 
+// While Jarvis works on an answer the open page follows what it does: its edits, and the calculations it starts.
+let jarvisWorking = false;
+const WORKING_EVENT = "jarvis:working";
+export function publishJarvisWorking(next: boolean): void {
+  if (next === jarvisWorking) return;
+  jarvisWorking = next;
+  window.dispatchEvent(new CustomEvent(WORKING_EVENT, { detail: next }));
+}
+export function listenForJarvisWorking(listener: (working: boolean) => void): () => void {
+  const receive = (event: Event) => listener((event as CustomEvent<boolean>).detail);
+  listener(jarvisWorking);
+  window.addEventListener(WORKING_EVENT, receive);
+  return () => window.removeEventListener(WORKING_EVENT, receive);
+}
+
 export type WorkspaceActionEvent = {
   workspaceId: string; surface: "process" | "bluecad" | "studio" | "versions" | "environment" | "development" | "decisions"; state: "applied" | "undone";
   draftId?: string | null; resultRevision?: string | null; candidateId?: string | null; childCandidateId?: string | null;

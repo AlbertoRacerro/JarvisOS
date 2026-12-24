@@ -1230,6 +1230,7 @@ def dispatch_tool(
     turn_tool_outputs: list[dict[str, Any]] | None = None,
     turn_files: tuple[str, ...] = (),
     trigger_codes: list[str] | None = None,
+    stopped: Callable[[], bool] = lambda: False,
 ) -> StructuredToolResult:
     now = datetime.now(UTC)
     grant = live_grants.get(call.grant_id)
@@ -1376,7 +1377,16 @@ def dispatch_tool(
                                             "jarvis.studio_read", "jarvis.studio_act",
                                             "jarvis.versions_read", "jarvis.versions_act"}:
                     result, error = _workspace_action_tool(call, scope.workspace_id, error, interaction_id,
-                                                           grant.constraints)
+                                                           grant.constraints, stopped)
+                    revision = (result or {}).get("result_revision" if call.capability_id == "jarvis.process_act"
+                                                  else "base_revision")
+                    if call.capability_id in {"jarvis.process_act", "jarvis.process_read"} and revision:
+                        # The next change of this turn starts from the draft this one produced, or just read.
+                        for other in list(live_grants.values()):
+                            if ("base_revision" in other.constraints and other.constraints.get("surface") == "process"
+                                    and other.constraints.get("draft_id") == grant.constraints.get("draft_id")):
+                                live_grants[other.grant_id] = other.model_copy(
+                                    update={"constraints": {**other.constraints, "base_revision": revision}})
                 elif call.capability_id == "jarvis.bluecad_draft":
                     result, error = _cad_draft_tool(call, scope.workspace_id, error, interaction_id, grant.constraints)
                 elif call.capability_id == "jarvis.freecad_params_read":
@@ -1521,6 +1531,8 @@ def refusal_message(
         return "grant expired: answer with what you have"
     if error_code == "capability_denied":
         return "unknown grant_id or grant of another capability: use the grant_id given in the system message"
+    if error_code == "surface_revision_denied":
+        return "the flowsheet changed meanwhile: read it again and use its new base_revision"
     if error_code == "invalid_arguments" and call.capability_id == "jarvis.calc_run":
         from app.modules.agents.hermes.calc_run_tool import argument_problem
 
@@ -1654,7 +1666,9 @@ def _environment_fetch_tool(
 
 def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: str,
                            interaction_id: str | None = None,
-                           constraints: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str]:
+                           constraints: dict[str, Any] | None = None,
+                           stopped: Callable[[], bool] = lambda: False) -> tuple[dict[str, Any] | None, str]:
+    from app.modules.agents.hermes.process_run import solve_and_read
     from app.modules.workspace_actions import service
     from app.modules.workspace_actions.models import ActionOrigin, ActionRequest
 
@@ -1679,6 +1693,9 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
             scoped["draft_id"] = draft_id
         if surface == "studio" and not draft_id:
             scoped.pop("draft_id", None)
+        run = surface == "process" and scoped.pop("run", False) is True and bool(draft_id)
+        if run and not scoped.get("actions"):
+            return {"run": solve_and_read(workspace_id, str(draft_id), str(scoped["base_revision"]), stopped=stopped)}, error
         request = ActionRequest.model_validate(scoped)
         expected_revision = (constraints or {}).get("base_revision")
         if expected_revision is not None and request.base_revision != expected_revision:
@@ -1686,6 +1703,12 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
         ref = call.session_ref
         if interaction_id:
             previous = service.find_local_duplicate(workspace_id, interaction_id, request)
+            if previous is not None and run and previous.state == "applied":
+                return {"state": "applied", "applied": True, "duplicate": True,
+                        "summary": "Already applied in this answer; only run again.",
+                        "result_revision": previous.result_revision,
+                        "run": solve_and_read(workspace_id, str(draft_id), str(previous.result_revision),
+                                              stopped=stopped)}, error
             if previous is not None:
                 return {"state": previous.state, "applied": previous.state == "applied", "duplicate": True,
                         "summary": f"Already submitted in this turn ({previous.state}): {previous.summary}. "
@@ -1703,7 +1726,10 @@ def _workspace_action_tool(call: StructuredToolCall, workspace_id: str, error: s
             summary = f"Applied: {outcome.summary}."
         else:
             summary = f"Not applied: {outcome.summary}"
+        solved = (solve_and_read(workspace_id, str(draft_id), str(outcome.result_revision), stopped=stopped)
+                  if run and applied else {"state": "not_run", "reason": "the change was not applied"} if run else None)
         return {"state": outcome.state, "applied": applied, "summary": summary, "reason": outcome.reason,
+                **({"run": solved} if solved else {}),
                 "changes": [item.model_dump(mode="json") for item in outcome.changes],
                 "result_revision": outcome.result_revision,
                 "child_candidate_id": outcome.child_candidate_id,
@@ -2443,7 +2469,8 @@ class HermesSupervisor:
                                        active_plan=self.active_turn_plan,
                                        turn_tool_outputs=self.turn_tool_outputs,
                                        turn_files=tuple(item.text for item in self.active_turn_files),
-                                       trigger_codes=self.turn_fired_triggers)
+                                       trigger_codes=self.turn_fired_triggers,
+                                       stopped=lambda: turn is not None and turn in self.stopped_turns)
                 if turn is not None and turn in self.stopped_turns:
                     return  # its answer was stopped meanwhile: the result belongs to no running turn
             if result.error_code is not None:
@@ -2522,6 +2549,13 @@ class HermesSupervisor:
                 status="refused", error_code="capability_denied", completed_at=now,
             )
             refusal_note = "the call could not be processed: check the tool arguments and grant_id"
+        except Exception as exc:  # noqa: BLE001 - the model always gets an answer: a lost one would hold the turn
+            logger.exception("Jarvis tool failed")
+            result = StructuredToolResult(
+                call_id=call_id, capability_id=capability_id,
+                status="failed", error_code="tool_failed", completed_at=now,
+            )
+            refusal_note = f"the tool failed ({type(exc).__name__}): go on without it or try another way"
         self._record_turn_tool_outcome(tool_name, result)
         try:
             with open_sqlite_connection() as connection:

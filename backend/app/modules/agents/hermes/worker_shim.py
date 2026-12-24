@@ -236,7 +236,7 @@ DEAD_TURN_NUDGE = (
 TURN_CAP_REACHED_MESSAGE = "Turn cap reached."
 ANSWER_FORMAT_TEXT = (
     "a final answer without tool calls: `Answer:` first (1-3 sentences), "
-    "then `Numbers:`, `Sources:` and `Caveats:`"
+    "then `Numbers:`, `Sources:` and `Caveats:`; a length or form the user asks for wins"
 )
 COMPACT_METHODOLOGY = (
     "Do not calculate numbers mentally. Get every number and check from jarvis_python; print results. "
@@ -751,6 +751,7 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
             "command": python or sys.executable,
             # Script path, not ``-m``: Hermes gives MCP children a filtered env without PYTHONPATH.
             "args": [str(Path(__file__).with_name("broker_mcp.py"))],
+            "timeout": LOCAL_STEP_SECONDS,
             "env": mcp_env,
             "tools": {"include": ["jarvis_context_preview", "jarvis_retrieval_query", "jarvis_decide",
                                   "jarvis_dev_read", "jarvis_repo_read", "jarvis_knowledge_read",
@@ -866,6 +867,19 @@ class Worker:
             claim: dict[str, Any] = {"done": threading.Event(), "text": ""}
             self.tool_results[call_key] = claim
             return "run", claim
+
+    def flowsheet_touched(self, tool_name: str, call_key: str, tool_res: Any) -> None:
+        """After an edit or a run the flowsheet may be read again, and a run that found it busy may be asked again."""
+        if tool_name.removeprefix("mcp__jarvis__") != "jarvis_process_act":
+            return
+        result = tool_res.get("result") if isinstance(tool_res, dict) else None
+        result = result if isinstance(result, dict) else {}
+        run = result.get("run")
+        with self.tool_results_lock:
+            for key in [key for key in self.tool_results if "jarvis_process_read" in key.partition("{")[0]]:
+                del self.tool_results[key]
+            if isinstance(run, dict) and run.get("state") == "not_run" and result.get("applied") is not False:
+                self.tool_results.pop(call_key, None)
 
     def record_tool_outcome(self, tool_name: str, tool_res: Any, *, is_read_plan: bool = False) -> None:
         if is_read_plan:
@@ -985,6 +999,7 @@ class Worker:
                             if claim is not None:
                                 claim["text"] = stored
                                 claim["done"].set()
+                                worker.flowsheet_touched(tool_name, call_key, claim.get("result"))
                         self._send_json(tool_res)
                         return
                     if not isinstance(body, dict) or "base_url" in body or "provider" in body:

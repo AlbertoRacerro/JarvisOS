@@ -413,17 +413,17 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             '{"op":"duplicate_group","target":"Train","mode":"parallel","copies":2}. '
             f'Example: {{"op":"set_value","target":"{unit_tag}","property":"concentration_factor",'
             '"value":{"value":20,"unit":"dimensionless"}}. '
-            "A Photobioreactor (T1) needs a pinned model card (set_unit_model, confirm tier); the agent never edits or "
-            "verifies parameter sets. set_unit_hydraulics (confirm tier) pins a current CFD reduced model attached to the unit's "
+            "A Photobioreactor (T1) needs a pinned model card (set_unit_model); the agent never edits or "
+            "verifies parameter sets. set_unit_hydraulics pins a current CFD reduced model attached to the unit's "
             "Design component, or returns the unit to the literature correlation with reduced_model null. "
-            "set_cfd_study_template (confirm tier, must be the only action) records the CFD study inputs of the unit's linked "
+            "set_cfd_study_template (waits for Apply, must be the only action) records the CFD study inputs of the unit's linked "
             "Design component; the tube domain comes from its geometry, never from you, and nothing is recorded until Apply. "
             "Culture is feed-only and cannot pass through Flash, DistillationColumn or PFR. "
             "Mixed Recycles may be Jarvis tears; native Recycles inside mixed loops are refused. "
             "SpecifiedSeparator requires culture. For a non-convergence question, explain the recorded reason, "
             "iteration count, worst field and residual without proposing a change unless requested. "
             f"Kinetics: one typed reaction per PFR/CSTR; use a citation for literature provenance. {kinetics_explanation()} "
-            "DWSIM Run stays operator-only; Thermo is edited in the operator editor."
+            "run=true in jarvis_process_act solves the flowsheet; Thermo is edited in the operator editor."
         )
         text = _fit_process_brief(
             header=(f"Process workspace {workspace_id}; draft {draft_id}; head revision {record['revision']}\n"
@@ -433,7 +433,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             selected_context=selected_context, limit_summary=limit_summary, tail=tail)
         bounded_text = text
         actions = ["set_value", "set_unit_model", "set_unit_options", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete", "group_units", "ungroup_units", "duplicate_group", "set_quantity_limits"]
-        limits = [f"One typed reaction per reactor; {kinetics_explanation()}", "DWSIM Run is operator-only"]
+        limits = [f"One typed reaction per reactor; {kinetics_explanation()}"]
         payload = {
             "surface": "process",
             "route_id": ref.route_id,
@@ -1718,7 +1718,8 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
         return _store(_study_template_proposal(workspace_id, request, origin, draft_id, record["document"]),
                       request, origin)
     try:
-        ops, changes = _process_ops(record["document"], request, workspace_id, draft_id)
+        pins: list[tuple[str, UnitHydraulicsPin, dict]] = []
+        ops, changes = _process_ops(record["document"], request, workspace_id, draft_id, pins)
         after = draft.apply_ops(record["document"], ops)
         before_culture_blockers = {
             (item["code"], item["object"], item["field"])
@@ -1766,11 +1767,8 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
             request,
             origin,
         )
-    tier: Literal["immediate", "confirm"] = (
-        "confirm"
-        if origin.kind == "relay" or any(op.op not in {"move", "set_orientation"} for op in ops)
-        else "immediate"
-    )
+    # Every flowsheet edit is a draft revision with undo: only a cloud model's edits wait for a click.
+    tier: Literal["immediate", "confirm"] = "confirm" if origin.kind == "relay" else "immediate"
     result = _outcome(
         workspace_id,
         request,
@@ -1793,6 +1791,7 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
             )
             result.result_revision = updated["revision"]
             result.undo_available = True
+            _record_pins(pins, draft_id, updated["revision"], origin)
         except draft.DraftError as exc:
             result.state, result.reason_code, result.reason = "stale", exc.code, str(exc)
     return _store(result, request, origin)
@@ -2575,6 +2574,19 @@ def _actor(origin: ActionOrigin) -> str:
     return f"agent:local:{origin.thread_id}/{origin.interaction_id}"
 
 
+def _record_pins(pins: list[tuple[str, UnitHydraulicsPin, dict]], draft_id: str, revision: str,
+                 origin: ActionOrigin) -> None:
+    """Design component history; no sqlite write transaction was held across the draft patch."""
+    from app.modules.workspaces.design_components import record_process_hydraulics_pin
+
+    for unit_id, pin, provenance in pins:
+        try:
+            record_process_hydraulics_pin(provenance, draft_id=draft_id, unit_id=unit_id, pin=pin,
+                                          draft_revision=revision, actor=_actor(origin))
+        except Exception:  # noqa: BLE001 - the draft change is already durable; history is best-effort
+            logging.getLogger(__name__).exception("Design hydraulics pin history event failed")
+
+
 def apply(workspace_id: str, action_id: str) -> ActionOutcome:
     row = _row(workspace_id, action_id)
     outcome = ActionOutcome.model_validate_json(row["outcome_json"])
@@ -2710,15 +2722,7 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
             )
             outcome.state, outcome.result_revision, outcome.draft_id = "applied", updated["revision"], draft_id
             outcome.undo_available = True
-            if pins:  # Design component history; no sqlite write transaction was held across the draft patch
-                from app.modules.workspaces.design_components import record_process_hydraulics_pin
-
-                for unit_id, pin, provenance in pins:
-                    try:
-                        record_process_hydraulics_pin(provenance, draft_id=draft_id, unit_id=unit_id, pin=pin,
-                                                      draft_revision=updated["revision"], actor=_actor(origin))
-                    except Exception:  # noqa: BLE001 - the draft change is already durable; history is best-effort
-                        logging.getLogger(__name__).exception("Design hydraulics pin history event failed")
+            _record_pins(pins, draft_id, updated["revision"], origin)
         except draft.DraftError as exc:
             outcome.state, outcome.reason_code, outcome.reason = "stale", exc.code, str(exc)
         except Exception as exc:
@@ -2986,9 +2990,11 @@ def undo(workspace_id: str, action_id: str) -> ActionOutcome:
             raise ActionError("undo_unavailable", "Action revision details are unavailable.", 409)
         try:
             head = draft.projection(workspace_id, outcome.draft_id)["revision"]
-            if head != outcome.result_revision:
+            # A revision is its number and its content: after undoing a later change the content is back to this one's.
+            if head.partition(":")[2] != outcome.result_revision.partition(":")[2]:
                 _save_outcome(outcome)
-                raise ActionError("stale", "Draft head moved after this action; undo is no longer safe.", 409)
+                raise ActionError("stale", "The flowsheet changed after this action. Undo the later changes first, or "
+                                           "restore an earlier revision from the page.", 409)
             draft.restore(workspace_id, outcome.draft_id, head, outcome.base_revision)
         except ActionError:
             raise
