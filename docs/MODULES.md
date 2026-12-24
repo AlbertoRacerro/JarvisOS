@@ -24,7 +24,7 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/agents` | live | Hermes agent responder: isolated local agent process, session pool, governed broker and MCP bridge. Agent output is advisory. | 0 / 1 | `blocker_coverage_act`, `browser_page_read`, `calc_run`, `consult`, `consult_read`, `dev_read`, `economics_act`, `economics_read`, `freecad_params_act`, `freecad_params_read`, `generic_cfd_act`, `generic_cfd_read`, `knowledge_read`, `materials_act`, `materials_read`, `paper_pdf_read`, `paper_search`, `patent_read`, `records_act`, `records_read`, `repo_read`, `structural_screening_read`, `turn_plan`, `web_search` (+14 through imports) | 29 / 2 / 2 | yes (87) | yes (3) | n/a | meets | 17400 |
 | `backend/app/modules/ai` | live | The AI execution spine: task runner, provider routing and gateway, budget and token guard, sensitivity labels and egress control, context packs, retrieval index, thread records and the ai_jobs ledger. | 37 / 46 | `retrieval_query` (+37 through imports) | 92 / 0 / 0 | yes (222) | yes (11) | n/a | meets | 34800 |
 | `backend/app/modules/bio_models` | live | Revisioned biological parameter sets, version-pinned growth model forms with their presentation cards, and the cylindrical Beer-Lambert light kernel. | 15 / 15 | — (+38 through imports) | 6 / 0 / 0 | yes (25) | yes (1) | validated | meets | 1700 |
-| `backend/app/modules/bluecad` | live | Physical design: typed GeometrySpec to build123d CAD with STEP/STL/GLB export, Gmsh meshing, OpenFOAM pipe CFD, validation and evidence. Static FEM with CalculiX (fem_*) is in development. | 36 / 41 | `bluecad_draft` (+37 through imports) | 69 / 0 / 8 | yes (100) | yes (6) | partial | partial | 26600 |
+| `backend/app/modules/bluecad` | live | Physical design: typed GeometrySpec to build123d CAD with STEP/STL/GLB export, Gmsh meshing, OpenFOAM pipe CFD, validation and evidence. Static FEM with CalculiX (fem_*) is in development. | 36 / 41 | `bluecad_draft` (+37 through imports) | 69 / 0 / 15 | yes (101) | yes (6) | partial | partial | 27800 |
 | `backend/app/modules/coding` | live | Coding workspace backend: repository and CI truth read from GitHub, the development pipeline state, relay monitor, provider quota, commitment register view, benchmark failure register and governed coding actions. | 26 / 26 | — (+38 through imports) | 14 / 0 / 0 | yes (39) | yes (2) | n/a | meets | 9100 |
 | `backend/app/modules/consult` | in-development | Expert consult (spec 380): maintainer-owned zone and mode config, the digest-approved pack brief, the deterministic zone-A gate over the text the local executor writes, and the append-only attempt ledger with ask/auto approval. | 9 / 9 | — (+10 through imports) | 14 / 0 / 0 | yes (15) | yes (1) | n/a | partial | 4600 |
 | `backend/app/modules/development` | live | Roadmap items and calendar allocations for the Development workspace. | 10 / 16 | — (+21 through imports) | 6 / 0 / 0 | yes (8) | no (0) | n/a | meets | 1200 |
@@ -107,7 +107,14 @@ Each item is declared in its module's `[backend_only]` table; the reason is the 
 | `backend/app/modules/agents/hermes/desktop_mcp.py` | orphan | stdio connector started by the desktop Hermes, outside the app; read-only | — |
 | `backend/app/modules/agents/hermes/routes.py` | backend-only | pending maintainer decision (480) | `route:GET /agents/hermes/status` → `backend/app/modules/agents/hermes/routes.py` |
 | `backend/app/modules/agents/hermes/session_pool.py` | backend-only | service started by backend/app/main.py at startup | `startup:backend/app/main.py` → `backend/app/main.py` → `backend/app/modules/agents/hermes/session_pool.py` |
+| `backend/app/modules/bluecad/cfd_pipe/boundary_faces.py` | orphan | Spec 504 slice 1, calculation core; its consumer is slice 2 (track, light and exposure runs in Design → CFD and chat) | — |
+| `backend/app/modules/bluecad/cfd_pipe/light_execution.py` | orphan | Spec 504 slice 1, calculation core; its consumer is slice 2 (track, light and exposure runs in Design → CFD and chat) | — |
+| `backend/app/modules/bluecad/cfd_pipe/light_exposure.py` | orphan | Spec 504 slice 1, calculation core; its consumer is slice 2 (track, light and exposure runs in Design → CFD and chat) | — |
+| `backend/app/modules/bluecad/cfd_pipe/light_rays.py` | orphan | Spec 504 slice 1, calculation core; its consumer is slice 2 (track, light and exposure runs in Design → CFD and chat) | — |
+| `backend/app/modules/bluecad/cfd_pipe/light_settings.py` | orphan | Spec 504 slice 1, calculation core; its consumer is slice 2 (track, light and exposure runs in Design → CFD and chat) | — |
 | `backend/app/modules/bluecad/cfd_pipe/solver_controls.py` | orphan | pending maintainer decision (480) | — |
+| `backend/app/modules/bluecad/cfd_pipe/streamline_case.py` | orphan | Spec 504 slice 1, calculation core; its consumer is slice 2 (track, light and exposure runs in Design → CFD and chat) | — |
+| `backend/app/modules/bluecad/cfd_pipe/streamline_reading.py` | orphan | Spec 504 slice 1, calculation core; its consumer is slice 2 (track, light and exposure runs in Design → CFD and chat) | — |
 | `backend/app/modules/bluecad/fem_verification_analytics.py` | orphan | pending maintainer decision (480) | — |
 | `backend/app/modules/bluecad/fem_verification_battery.py` | orphan | pending maintainer decision (480) | — |
 | `backend/app/modules/bluecad/fem_verification_common.py` | orphan | pending maintainer decision (480) | — |
@@ -141,7 +148,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 
 - `backend/app/modules/agents`: 1 non-UI route(s), 2 backend-only file(s), 2 orphan file(s)
 - `backend/app/modules/ai`: 9 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
-- `backend/app/modules/bluecad`: 5 non-UI route(s), 0 backend-only file(s), 8 orphan file(s)
+- `backend/app/modules/bluecad`: 5 non-UI route(s), 0 backend-only file(s), 15 orphan file(s)
 - `backend/app/modules/development`: 6 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
 - `backend/app/modules/engineering`: 0 non-UI route(s), 0 backend-only file(s), 1 orphan file(s)
 - `backend/app/modules/flowsheet`: 5 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
@@ -202,9 +209,9 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `backend/app/api` | live | System routes: health check, system info and storage initialization. | `/health`, `/system/info`, `/system/initialize` | 400 |
 | `backend/app/core` | live | Configuration, data-root paths, the SQLite database with additive schema (one `*_schema.py` per owner), the project-pack loader, the optional private vault overlay, bootstrap, errors and static serving of the built frontend. | `database.py`, `schema.py`, `packs.py`, `paths.py`, `config.py`, `theme_loader.py`, `appearance_profiles.py` | 6000 |
 | `backend/app/schemas` | backlog-candidate | One shared dataclass (ServiceStatus) with no consumer in the app; delete it or give it a purpose. | `common.py` | <100 |
-| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 212900 |
+| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 213300 |
 | `configs` | live | Declarative configuration: AI provider catalog, cloud escalation and egress policy, architecture-enforcement rules, BLUECAD tool registry, relay gateway. | `ai_providers.yaml`, `ai_egress_policy.json`, `architecture_enforcement.json` | <100 |
-| `e2e` | in-development | End-to-end browser walks (Playwright) over the built frontend; the required check for UI-changing PRs. Seed suite, to be developed (shared runner, CI, generated app path map). | `README.md`, `design_discovery_walk.mjs`, `case_walk.mjs` | 22900 |
+| `e2e` | in-development | End-to-end browser walks (Playwright) over the built frontend; the required check for UI-changing PRs. Seed suite, to be developed (shared runner, CI, generated app path map). | `README.md`, `design_discovery_walk.mjs`, `case_walk.mjs` | 23500 |
 | `eval` | in-development | Local-model re-evaluation: classification and intake quality, latency, llama.cpp qualification and the second-brain retrieval benchmark. Everything here is marked to improve. | `local/README.md`, `local/llamacpp_qualification.py` | 1000 |
 | `frontend/src/api` | live | Typed API client wrappers per backend area, plus the generated contract types (generated/). | `client.ts`, `generated/` | 8900 |
 | `frontend/src/app` | live | Routing table and router hook, navigation history, selection, and the owner and target registries Bubu uses to find controls. | `routes.ts`, `useAppRouter.ts`, `designTargets.ts` | 700 |
