@@ -3,6 +3,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.modules.ai.jarvis_context_models import JarvisContextRequest
+from app.modules.ai.kept_answers import MAX_KEPT_PER_TURN, TurnInputsRead
 from app.modules.ai.live_usage import TurnUsageRead
 from app.modules.ai.models import ContextPackSelectionRequest
 from app.modules.ai.thread_attachments import MAX_FILES, ThreadAttachment
@@ -87,6 +88,8 @@ class AIThreadSubmit(BaseModel):
     # Reasoning effort chosen in the chat; none = the model's own setting.
     effort: Literal["low", "medium", "high"] | None = None
     files: list[ThreadAttachment] = Field(default_factory=list, max_length=MAX_FILES)
+    # Answers kept from earlier conversations that go with this message.
+    kept: list[str] = Field(default_factory=list, max_length=MAX_KEPT_PER_TURN)
 
     @field_validator("role_id")
     @classmethod
@@ -201,6 +204,8 @@ class AIThreadInteractionRead(BaseModel):
     elapsed_ms: int | None = None
     # Tokens of the whole turn, every step included.
     turn_usage: TurnUsageRead | None = None
+    # What the message carried besides its own text.
+    inputs: TurnInputsRead | None = None
     # Concise status of a running turn, derived from recorded tool events.
     activity: str | None = None
     turn_plan: TurnPlanRead | None = None

@@ -59,3 +59,28 @@ export function contextFill(used: number | null | undefined, window: number | nu
   const percent = Math.min(100, Math.round((used / window) * 100));
   return { percent, tone: percent >= 90 ? "full" : percent >= 70 ? "high" : "ok" };
 }
+
+export const MAX_KEPT_CHARS = 600;
+export const MAX_KEPT_SENT = 6;
+
+/** The start of a text, cut at the end of a sentence where one is near, else at a word. */
+export function firstWords(text: string, limit: number): string {
+  const clean = text.trim();
+  if (clean.length <= limit) return clean;
+  const cut = clean.slice(0, limit);
+  const sentence = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf(".\n"), cut.lastIndexOf("\n\n"));
+  if (sentence > limit / 2) return cut.slice(0, sentence + 1).trim();
+  return `${cut.slice(0, limit - 1).replace(/\s+\S*$/, "")}…`;
+}
+
+/** The newest kept answers go with a message, unless the user chose otherwise. */
+export function sentByDefault<T extends { id: string }>(items: readonly T[], chosen: Readonly<Record<string, boolean>>): T[] {
+  const asked = items.filter((item) => chosen[item.id] === true).slice(0, MAX_KEPT_SENT);
+  const rest = items.filter((item) => chosen[item.id] === undefined).slice(0, MAX_KEPT_SENT - asked.length);
+  return items.filter((item) => asked.includes(item) || rest.includes(item));
+}
+
+/** About three characters per token in Italian technical text. */
+export function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 3);
+}

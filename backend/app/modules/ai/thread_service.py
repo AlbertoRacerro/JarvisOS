@@ -20,6 +20,7 @@ from app.modules.ai.jarvis_context import (
     JarvisContextConflictError,
     require_dispatchable_preview,
 )
+from app.modules.ai.kept_answers import kept_block, kept_for_turn, record_turn_inputs, turn_inputs
 from app.modules.ai.live_usage import turn_usage
 from app.modules.ai.settings import ensure_ai_settings
 from app.modules.ai.thread_models import (
@@ -243,6 +244,8 @@ def submit_interaction(
         if payload.route_class != "hermes:agent":
             raise AIThreadError("Files need the Jarvis agent")
         digest_payload["files"] = [item.model_dump() for item in payload.files]
+    if payload.kept:
+        digest_payload["kept"] = sorted(payload.kept)
     request_digest = canonical_digest(digest_payload)
 
     duplicate_id = _find_existing_interaction(
@@ -291,9 +294,13 @@ def submit_interaction(
         from app.modules.ai.execution import resolve_effective_route_class
 
         effective_route_class = resolve_effective_route_class(task_kind=payload.task_kind, route_class=None)
+    # Kept answers are the project's own words: they never go to a route outside this computer.
+    kept = kept_for_turn(workspace_id, payload.kept) if _is_local_route_class(
+        effective_route_class, role_id=payload.role_id) else []
     # Append only after expected selection digests have been checked: those digests
     # continue to bind the user-inspected context, while this envelope stays transient.
     context_blocks = [
+        *([kept_block(kept)] if kept else []),
         *(context_blocks or []),
         {"source": "jarvis:surface-brief", "content": surface_brief.text},
         {"source": "jarvis:system-envelope", "content": _jarvis_system_envelope(
@@ -342,6 +349,8 @@ def submit_interaction(
         request_digest=request_digest,
     )
     _save_surface_brief(interaction_id, surface_brief)
+    record_turn_inputs(workspace_id, interaction_id, files=[item.name for item in payload.files], kept=kept,
+                       page=None if surface_brief.surface == "none" else surface_brief.summary)
     model_images = _record_turn_extras(
         workspace_id=workspace_id, interaction_id=interaction_id, payload=payload,
         route_accepts_images=_route_accepts_images(payload),
@@ -2342,6 +2351,7 @@ def _interaction_from_row(
         completed_at=completed_at,
         elapsed_ms=_elapsed_ms(str(row["created_at"]), completed_at),
         turn_usage=turn_usage(connection, str(row["id"])) if connection is not None else None,
+        inputs=turn_inputs(connection, str(row["id"])) if connection is not None else None,
         activity=activity,
         turn_plan=turn_plan,
         live_steps=live_steps,
