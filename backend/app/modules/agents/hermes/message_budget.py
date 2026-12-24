@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from app.modules.agents.hermes.worker_shim import _PLAN_HEADER, shrink_tool_history
@@ -386,7 +386,8 @@ def _giving_up_reasoning(messages: list[dict[str, Any]], room: int) -> Iterator[
         yield messages
 
 
-def _cut_results(messages: list[dict[str, Any]], indexes: list[int], room: int) -> list[dict[str, Any]]:
+def _cut_results(messages: list[dict[str, Any]], indexes: list[int], room: int,
+                 cut: Callable[[str, int], str] = lambda text, limit: text[:limit] + TRIMMED_MARKER) -> list[dict[str, Any]]:
     """Cut the longest of these results until together they take at most `room` characters."""
     lengths = sorted(_length(messages[i].get("content")) for i in indexes)
     limit, left = 0, room
@@ -396,9 +397,14 @@ def _cut_results(messages: list[dict[str, Any]], indexes: list[int], room: int) 
             break
         left -= length
     limit = max(TOOL_RESULT_LIMIT, limit - len(TRIMMED_MARKER))
-    return [{**m, "content": m["content"][:limit] + TRIMMED_MARKER}
+    return [{**m, "content": cut(m["content"], limit)}
             if i in indexes and _length(m.get("content")) > limit + len(TRIMMED_MARKER) else m
             for i, m in enumerate(messages)]
+
+
+def _without_middle(text: str, limit: int) -> str:
+    """A long pasted text keeps its beginning and its end, where the question usually is."""
+    return f"{text[:limit * 2 // 3]}{TRIMMED_MARKER}\n{text[-(limit // 3):]}"
 
 
 def fit_local_messages(
@@ -450,16 +456,19 @@ def fit_local_messages(
         text = _prompt_text(current, tools, protocol)
         return min(MAX_STEP_CHARS, int(max(0, budget - overhead) * len(text) / max(1, count(text))))
 
-    def settle(current: list[dict[str, Any]], sizes: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        for _ in range(4):  # what remains can be denser than the whole was
-            long_results = [i for i, m in enumerate(current)
-                            if m.get("role") == "tool" and _length(m.get("content")) > TOOL_RESULT_LIMIT]
+    def settle(current: list[dict[str, Any]], sizes: dict[str, Any], role: str = "tool",
+               cut: Callable[[str, int], str] = lambda text, limit: text[:limit] + TRIMMED_MARKER,
+               ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        question = max((i for i, m in enumerate(current) if m.get("role") == "user"), default=-1)
+        for _ in range(16):  # a little at a time: what remains can be denser than the whole was
+            long_results = [i for i, m in enumerate(current) if m.get("role") == role and i != question
+                            and _length(m.get("content")) > TOOL_RESULT_LIMIT]
             if not sizes["over_budget"] or not long_results:
                 break
             kept = sum(_length(current[i]["content"]) for i in long_results)
             excess = max(len(_prompt_text(current, tools, protocol)) - MAX_STEP_CHARS,
                          sizes["estimated_tokens"] + overhead - budget, 0)
-            current, sizes = measured(_cut_results(current, long_results, max(0, kept - excess - 200)), sizes)
+            current, sizes = measured(_cut_results(current, long_results, max(0, kept - excess - 200), cut), sizes)
         return current, sizes
 
     # Long results are cut first, so none pushes out what the turn already found. With a real window every result
@@ -481,4 +490,7 @@ def fit_local_messages(
     compacted, reduced = compact_local_messages(working, tools, protocol, overhead,
                                                 estimate_tokens(room_chars(working)) + overhead)
     assert reduced is not None
-    return settle(*measured(compacted, reduced))
+    sent, payload = settle(*measured(compacted, reduced))
+    if capacity is None:
+        return sent, payload
+    return settle(sent, payload, "user", _without_middle)  # last, the long texts of earlier questions

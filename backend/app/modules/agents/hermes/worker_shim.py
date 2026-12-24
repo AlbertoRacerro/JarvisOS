@@ -707,7 +707,9 @@ def compact_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         content = message.get("content")
         if not isinstance(content, str) or not content.strip():
             continue
-        if message.get("role") == "user":
+        if message.get("_compressed_summary"):  # what Hermes kept of the oldest part, on whatever message it stands
+            compact.append({key: message[key] for key in message if key not in {"tool_calls", "reasoning_content"}})
+        elif message.get("role") == "user":
             compact.append({"role": "user", "content": content.split(_CONTEXT_MARKER, 1)[0]})
         elif message.get("role") == "assistant" and not message.get("tool_calls"):
             compact.append({"role": "assistant", "content": content})
@@ -731,6 +733,11 @@ def carried_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif message.get("role") == "tool" or (message.get("role") == "assistant" and content):
             carried.append(message)
     return carried
+
+
+def _asks_for_a_summary(messages: Any) -> bool:
+    first = messages[0] if isinstance(messages, list) and messages and isinstance(messages[0], dict) else {}
+    return str(first.get("content") or "").startswith("You are a summarization agent")
 
 
 def _without_grant(call: dict[str, Any]) -> dict[str, Any]:
@@ -777,7 +784,8 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
                               **({"timeout": LOCAL_STEP_SECONDS, "no_progress_timeout": LOCAL_STEP_SECONDS}
                                  if name == "compression" else {})}
                       for name in AUXILIARY_TASKS},
-        "compression": {"context_timeout_seconds": 0},
+        # A summary that fails must not cost the oldest part of the conversation: Jarvis then shortens the request.
+        "compression": {"context_timeout_seconds": 0, "abort_on_summary_failure": True},
         "delegation": {**route, "base_url": base_url + "/delegation", "fallback_providers": [],
                        "max_spawn_depth": 1, "orchestrator_enabled": False, "max_concurrent_children": 2,
                        "subagent_auto_approve": False, "inherit_mcp_toolsets": True},
@@ -1049,20 +1057,23 @@ class Worker:
                     if worker.session is None:
                         raise ValueError("no active session")
                     messages = body.get("messages")
-                    if isinstance(messages, list):
+                    if task_kind == "general" and _asks_for_a_summary(messages):
+                        task_kind = "compression"  # Hermes repeats a failed summary on the main route
+                    aside = task_kind in AUXILIARY_TASKS  # not a step of the answer
+                    if isinstance(messages, list) and not aside:
                         if worker.active_turn_plan and (
                             worker.active_turn_plan.get("steps") or worker.active_turn_plan.get("findings")
                         ):
                             messages = inject_saved_plan(messages, worker.active_turn_plan,
                                                          preserve=bench_preserve_context_enabled())
-                    worker.turn_step_count += 1
+                    worker.turn_step_count += not aside
                     tools = body.get("tools")
                     metadata = dict(body.get("metadata") or {})
                     allowed_tools: list[str] | None
                     is_repeat_stalled = getattr(worker, "consecutive_repeat_calls", 0) >= NO_PROGRESS_STALL_THRESHOLD
                     is_empty_tool_stalled = getattr(worker, "consecutive_empty_tool_calls", 0) >= NO_PROGRESS_STALL_THRESHOLD
-                    is_stalled = is_repeat_stalled or is_empty_tool_stalled
-                    is_runaway_capped = worker.turn_step_count >= worker.turn_cap
+                    is_stalled = not aside and (is_repeat_stalled or is_empty_tool_stalled)
+                    is_runaway_capped = not aside and worker.turn_step_count >= worker.turn_cap
                     if is_runaway_capped or is_stalled:
                         tools = []
                         allowed_tools = []

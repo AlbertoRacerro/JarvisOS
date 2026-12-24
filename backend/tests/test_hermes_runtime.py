@@ -358,6 +358,19 @@ def test_a_conversation_hermes_cannot_summarise_goes_on() -> None:
     assert summarising == [True, False] and shim.agent.compression_enabled
 
 
+def test_a_smaller_model_keeps_what_hermes_summarised() -> None:
+    from app.modules.agents.hermes.worker_shim import _asks_for_a_summary, compact_history
+
+    call = {"id": "1", "function": {"name": "jarvis_python", "arguments": "{}"}}
+    kept = compact_history([
+        {"role": "assistant", "content": "The tank holds 137 litres.", "_compressed_summary": True, "tool_calls": [call]},
+        {"role": "tool", "content": "42", "tool_call_id": "1"}, {"role": "user", "content": "and now?"}])
+    assert kept == [{"role": "assistant", "content": "The tank holds 137 litres.", "_compressed_summary": True},
+                    {"role": "user", "content": "and now?"}]
+    assert _asks_for_a_summary([{"role": "system", "content": "You are a summarization agent creating a context checkpoint."}])
+    assert not _asks_for_a_summary([{"role": "user", "content": "You are late"}]) and not _asks_for_a_summary(None)
+
+
 def test_governed_inference_maps_result_and_cancellation() -> None:
     envelope = infer_envelope(_frame())
     calls: list[dict[str, object]] = []

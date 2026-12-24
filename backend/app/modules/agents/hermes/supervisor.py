@@ -51,6 +51,7 @@ from app.modules.agents.hermes.tool_disclosure import (
 from app.modules.agents.hermes.worker_shim import (
     _PLAN_HEADER,
     ANSWER_FORMAT_TEXT,
+    AUXILIARY_TASKS,
     CHAT_WRITE_AUTHORITY,
     COMPACT_METHODOLOGY,
     DEFAULT_LOCAL_OUTPUT_CAP,
@@ -96,6 +97,7 @@ from app.modules.ai.live_usage import (
     chat_session,
     note_effort,
     requests_made,
+    side_session,
     thinking_since,
 )
 from app.modules.ai.thread_attachments import ThreadAttachment, with_files
@@ -2171,6 +2173,7 @@ class HermesSupervisor:
 
             conversation_length = len(frame["messages"]) if isinstance(frame.get("messages"), list) else 0
             answering = frame.get("task_kind", "general") == "general"
+            aside = frame.get("task_kind") in AUXILIARY_TASKS
             if self.active_turn_files and is_local_route(selected_route) and answering:
                 frame["messages"] = with_files(
                     frame.get("messages", []), self.active_turn_files,
@@ -2180,8 +2183,8 @@ class HermesSupervisor:
                 frame["messages"] = with_user_notes(frame.get("messages"), self.turn_notes)
                 if self.turn_step_count == 0:
                     self._remember_earlier_numbers(frame.get("messages"))
-            self.turn_step_count += 1
-            is_runaway_capped = self.turn_step_count >= self.turn_cap
+            self.turn_step_count += not aside
+            is_runaway_capped = not aside and self.turn_step_count >= self.turn_cap
             if is_runaway_capped:
                 self.turn_runaway_ceiling_hit = True
             frame_meta = frame.get("metadata")
@@ -2329,7 +2332,8 @@ class HermesSupervisor:
                     if (step_size is not None and usage is not None and usage.usage_source == AIUsageSource.actual
                             and usage.input_tokens > 0):
                         rough = step_size.get("rough_tokens", step_size["estimated_tokens"])
-                        self.step_overhead = measured_overhead(usage.input_tokens, rough)
+                        if not aside:
+                            self.step_overhead = measured_overhead(usage.input_tokens, rough)
                         if "rough_tokens" in step_size and len(step_outcomes) == 1 and answering:
                             self.tokens_seen = (reader, (rough, usage.input_tokens))
                     if outcome.flow_id and envelope.agent_session is not None:
@@ -2401,6 +2405,10 @@ class HermesSupervisor:
                                and envelope.task_kind == "general")
                 runner = (functools.partial(self.runner, images=list(self.active_turn_images))
                           if sees_images else self.runner)
+                session = chat_session(self.session.jarvis_thread_id) if self.session and (answering or aside) else None
+                if session and aside:  # read as it is written, so it has no length limit and Stop reaches it
+                    session = side_session(session)
+                    begin_turn(session, uuid4().hex)
                 result = run_governed_inference(
                     envelope, runner=self._listening(runner) if envelope.task_kind == "general" else runner,
                     structured_output_schema=tool_response_schema(tools) if tools else None,
@@ -2412,8 +2420,7 @@ class HermesSupervisor:
                     reasoning_effort="low" if self.turn_light else self.active_turn_effort,
                     allow_tool_call_finalization=not self.turn_tool_call_finalization_used,
                     pre_answer_check=pre_answer_check if not self.turn_light and tools else None,
-                    session=(chat_session(self.session.jarvis_thread_id)
-                             if self.session and envelope.task_kind == "general" else None),
+                    session=session,
                     room_tokens=room_tokens,
                     new_notes=(functools.partial(self._take_notes, conversation_length)
                                if envelope.task_kind == "general" else None),
@@ -2458,7 +2465,8 @@ class HermesSupervisor:
             return
         last = max((i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"), default=0)
         texts = [m["content"] for m in messages[:last] if isinstance(m, dict)
-                 and m.get("role") in {"user", "assistant", "tool"} and isinstance(m.get("content"), str)]
+                 and isinstance(m.get("content"), str) and (  # an answer is no source, a summary of results is
+                     m.get("role") in {"user", "tool"} or "CONTEXT COMPACTION" in m["content"][:300])]
         with self.evidence_lock:
             for text in texts:
                 self.turn_evidence_ledger.extend(
