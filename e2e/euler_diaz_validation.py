@@ -20,20 +20,22 @@ crossings, so over whole periods, after the start-up before --averaging-start (3
 
 Holdup definition. The measurement is the total holdup of the dispersion. The model value is the mean gas fraction
 between the inlet and 0.40 m above it: a fixed region below the free surface, because an average that includes the
-surface cells counts their smearing as gas, and on 10 mm cells that alone is comparable with the measured 0.0069.
+surface cells counts their smearing as gas, and on cells of 8 to 10 mm that alone is comparable with the measured 0.0069.
 
-Mesh pair, same geometry: coarse 18 x 3 x 54 cells (11.2 x 13.8 x 11.5 mm), fine 36 x 6 x 108 (5.59 x 6.88 x 5.75 mm),
-nested with ratio 2. The finer mesh is limited by the bubble diameter: Euler-Euler needs cells no smaller than the
-5.05 mm bubble (only the cells against the side walls are narrower, 4.94 mm, by the background padding). Declared
-agreement: holdup and period of the two meshes within 10 % of the fine value, less than either band half-width.
+Mesh pair, same geometry: coarse 25 x 5 x 75 cells (about 8.2 mm), fine 35 x 7 x 106 (about 5.8 mm), ratio 1.4. The
+finer mesh is limited by the bubble diameter: Euler-Euler needs cells no smaller than the 5.05 mm bubble. The coarse
+one is limited by the 40 mm depth: the mesher drops cells with every point on a boundary, so two cells are needed
+between the sparger box and each wall. Declared agreement: holdup and period of the two meshes within 10 % of the fine
+value, less than either band half-width.
 
-The sparger box is cut on the coarse grid, hence on both: 22.4 x 13.8 mm for the published 24 x 12 mm. An unaligned
-box was refused by the independent mesh reading (side-wall area off by 35 %) in a meshing-only probe, before any
-solver run; the check was kept and the geometry changed.
+Two earlier declarations failed at meshing in probes, before any registered run: with one cell between the box and a
+wall the independent mesh reading refused the box wall area (25 to 35 % off). The check was kept and the geometry
+changed; the bands and the window did not change. The only solver runs before registration were 1 s probes, too short
+to give a holdup or a period.
 
     PYTHONPATH=backend backend/.venv/bin/python e2e/euler_diaz_validation.py <evidence-dir> \
         --registry <operator registry yaml> --end-time 150 --averaging-start 30 --processors 4 \
-        --timeout-s 43200 --log-mb 256 --disk-mb 8192 [--blocks "36 6 108"]
+        --timeout-s 43200 --log-mb 256 --disk-mb 8192 [--blocks "35 7 106"]
     ... e2e/euler_diaz_validation.py --compare <coarse-evidence-dir> <fine-evidence-dir>
 """
 
@@ -51,17 +53,15 @@ COLUMN_WIDTH_MM, COLUMN_DEPTH_MM = 200.0, 40.0
 LIQUID_ABOVE_INLET_M = 0.45
 # Headspace: the measured level rise is about 3 mm; the 0.15 m left above the water keeps the open top well away.
 COLUMN_HEIGHT_MM = 620.0
-MESHES = {"coarse": "18 3 54", "fine": "36 6 108"}
+MESHES = {"coarse": "25 5 75", "fine": "35 7 106"}
 PADDING_FRACTION = 0.001
 # The background block is the column grown by this much on every side (snappy_settings.background_vertices).
 PADDING_MM = PADDING_FRACTION * math.hypot(COLUMN_WIDTH_MM, COLUMN_DEPTH_MM, COLUMN_HEIGHT_MM)
-CELL_MM = tuple((size + 2 * PADDING_MM) / int(count) for size, count in
-                zip((COLUMN_WIDTH_MM, COLUMN_DEPTH_MM, COLUMN_HEIGHT_MM), MESHES["coarse"].split(), strict=True))
-# 4 x 2 holes at 6 mm pitch with half a pitch around them occupy 24 x 12 mm (as Fleck & Rzehak 2019 model such a
-# plate); the box takes the nearest coarse cells. Its top face is the inlet and it floats one cell above the floor
-# (Spec 478 containment).
-SPARGER_X_MM, SPARGER_Y_MM = 2 * CELL_MM[0], CELL_MM[1]
-SPARGER_HEIGHT_MM, FLOOR_GAP_MM = CELL_MM[2], CELL_MM[2] - PADDING_MM
+# 4 x 2 holes at 6 mm pitch with half a pitch around them, as Fleck & Rzehak (2019) model such a perforated plate.
+SPARGER_X_MM, SPARGER_Y_MM = 24.0, 12.0
+# The inlet is the top face of a box floating above the floor (Spec 478 containment). The mesher drops cells that have
+# every point on a boundary, so the gap below the box and beside it must hold at least two cells of the coarse mesh.
+SPARGER_HEIGHT_MM, FLOOR_GAP_MM = 10.0, 20.0
 INLET_Z_M = (FLOOR_GAP_MM + SPARGER_HEIGHT_MM) / 1000.0
 SUPERFICIAL_GAS_M_S = 0.0024
 BUBBLE_DIAMETER_M = 0.00505
