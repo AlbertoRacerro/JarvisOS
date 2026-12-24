@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import glob
 import html
+import http.client
 import ipaddress
 import os
 import re
@@ -703,11 +704,11 @@ def _pdf_text(url: str, folder: str, dns_resolver: Callable[[str], list[str]]) -
     from app.modules.memory.pdf_text import PdfTextError, read_pdf_pages
 
     target = Path(folder) / "document.pdf"
-    if not download_pdf(url, target, dns_resolver=dns_resolver)[0]:
-        return None
     try:
+        if not download_pdf(urllib.parse.quote(url, safe="%/:?#[]@!$&'()*+,;=-._~"), target, dns_resolver=dns_resolver)[0]:
+            return None
         pages = read_pdf_pages(target)
-    except PdfTextError:
+    except (PdfTextError, ValueError, http.client.HTTPException):
         return None
     return "\n\n".join(f"[page {number}]\n{text.strip()}" for number, text in enumerate(pages, 1) if text.strip()) or None
 
@@ -960,6 +961,14 @@ def execute_browser_page_read(
                 "observed_at": now_iso,
             }
 
+        if not clean_text.strip() and parsed.path.lower().endswith(".pdf"):
+            return {
+                "status": "error",
+                "error": "pdf_not_readable",
+                "message": "This PDF could not be read here: too large, scanned or refused. Give its link to the user.",
+                "url": clean_url,
+                "observed_at": now_iso,
+            }
         final_text, is_truncated = _process_text_and_search_term(clean_text[start:], clean_search_term)
         read_to = start + len(final_text)
         return {

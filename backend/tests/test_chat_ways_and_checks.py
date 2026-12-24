@@ -129,7 +129,8 @@ def test_a_conversation_is_asked_in_english_after_everything_else(monkeypatch: p
 def test_asking_to_be_told_is_not_the_announcement_of_an_action() -> None:
     assert hermes.is_unlabelled_answer("It loses 3 kPa. Let me know which diameter you prefer.", conversation=True)
     assert hermes.is_unlabelled_answer("It loses 3 kPa. I will record it as a decision once you confirm.", conversation=True)
-    assert not hermes.is_unlabelled_answer("It loses 3 kPa. Let me open the maker's page.", conversation=True)
+    for action in ("Let me open the maker's page.", "Let me check if this pump covers your flow.", "I will search when you see this."):
+        assert not hermes.is_unlabelled_answer(f"It loses 3 kPa. {action}", conversation=True)
 
 
 def test_looking_for_something_to_buy_is_work_and_opening_a_screen_is_not() -> None:
@@ -140,7 +141,7 @@ def test_looking_for_something_to_buy_is_work_and_opening_a_screen_is_not() -> N
 
 def test_quantities_are_seen_with_their_english_names() -> None:
     for text in ("3 metres", "200 litres", "40 watts", "250 euros", "$270", "12 percent", "28 degrees"):
-        assert checks._QUANTITY.search(text), text
+        assert checks._QUANTITY.search(checks._MARKUP.sub("", text)), text
 
 
 def test_a_critic_sees_the_users_words_and_a_silent_one_changes_nothing() -> None:
@@ -166,6 +167,9 @@ def test_in_a_conversation_a_short_reply_is_the_answer_and_an_announcement_is_no
     long_answer = "The peristaltic pump wins because nothing touches the water. " * 8 + "I will compare the prices."
     text, asked = replies([long_answer, "Nothing else to add."], True)  # seemed unfinished: it must not be lost
     assert asked == 2 and text == f"{long_answer}\n\nNothing else to add."
+    assert replies([long_answer, '{"answer": "Buy the first."}'], True)[0] == f"{long_answer}\n\nBuy the first."
+    again = "The peristaltic pump wins, and the first model is cheaper. " * 8
+    assert replies([long_answer, again], True)[0].strip() == again.strip()  # written again: shown once
     assert replies(["Yes, 40 is enough.", "Answer: 40."], False) == ("Answer: 40.", 2)  # the fixed format still wants its label
 
 

@@ -668,7 +668,8 @@ ANNOUNCEMENT_CHARS = 400
 _ANNOUNCE_STARTS_IT = ("ora ", "adesso ", "procedo", "passo a", "calcolo ", "eseguo", "lancio", "verifico", "cerco ",
                        "controllo ora", "devo ora", "then i", "next i")
 _CONTINUATION_REPLY_CHARS = 2000  # echo of the unfinished reply, kept short for the step budget
-_WAITS_FOR_THE_USER = re.compile(r"\b(?:if|once|when|unless|as soon as)\b.*\byou")
+_WAITS_FOR_THE_USER = re.compile(
+    r"\b(?:if|once|when|unless|as soon as)\s+you\s+(?:\w+\s+)?(?:agree|approve|choose|confirm|decide|like|pick|prefer|say|settle|tell|want|wish)")
 _ANSWER_LINE = re.compile(r"(?im)^[\s*#>_-]*answer[\s*_]*:")
 _ANNOUNCE_STARTS = ("let me", "i'll", "i will", "now i", "next, i", "i am going to", "i'm going to")
 
@@ -1255,9 +1256,11 @@ def run_governed_inference(
     final_text = str(outcome.response.text) if answered and outcome.response is not None else ""
     if local and isinstance(final_text, str):
         final_text = strip_template_from_reply(final_text)
-        if said_before and len(final_text) < len(said_before) and not _tool_call_syntax(
-                final_text, admitted=set(HERMES_TOOL_ALLOWLIST)):
-            final_text = f"{strip_template_from_reply(said_before)}\n\n{final_text}".strip()
+        # A short closing line follows the long answer it closes; a longer reply is that answer written again.
+        if said_before and not _tool_call_syntax(final_text, admitted=set(HERMES_TOOL_ALLOWLIST)):
+            closing = _answer_words(final_text)
+            if len(closing) < min(ANNOUNCEMENT_CHARS, len(said_before) // 2):
+                final_text = f"{strip_template_from_reply(said_before)}\n\n{closing}".strip()
     kept_draft = False
     if checked_draft and not _tool_call_syntax(final_text, admitted=set(HERMES_TOOL_ALLOWLIST)):
         from app.modules.agents.hermes.provenance import corrected_answer

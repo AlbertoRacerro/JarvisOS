@@ -35,7 +35,7 @@ _QUANTITY = re.compile(
     r"[€$]\s?\d|\d[\d.,]*\s*(?:%|‰|€|°\s?[CF]|(?:[kMGTcdmµμn]?(?:Wh|W|J|Pa|V|A|N|g|m|L|l|mol|Hz|s|bar)|K|t|h|min|rpm|cP|psi|ppm"
     r"|or[ae]|giorn[oi]|minut[oi]|second[oi]|metr[oi]|litr[oi]|grad[oi]|watts?|euros?|dollars?|percent|(?:milli|centi|kilo)?met(?:er|re)s?|lit(?:er|re)s?|degrees?|hours?|days?|minutes?|seconds?)"
     r"(?:[²³]|\^?-?[1-9])?(?![A-Za-zÀ-ÿ]))")
-_MARKUP = re.compile(r"^\s*(?:[-*]\s*)?\d+[.)]\s+|\\(?:text|mathrm|,|;|!| )|[{}$~]", re.M)
+_MARKUP = re.compile(r"^\s*(?:[-*]\s*)?\d+[.)]\s+|\\(?:text|mathrm|,|;|!| )|[{}~]|\$(?!\s?\d)", re.M)
 _DATA_CHARS = 24_000
 _CODE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.S | re.I)
 _RECALCULATE = (
