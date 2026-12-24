@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
+import pytest
 
 from app.modules.agents.hermes.supervisor import UPSTREAM_REVISION, dispatch_tool
 from app.modules.ai.agent_contracts import (
@@ -174,6 +175,24 @@ def test_guard_hides_workspace_action_json_but_preserves_ordinary_json_prose() -
     assert _guard_tool_shaped_output('The word op appears in ordinary prose.') == (
         'The word op appears in ordinary prose.', None
     )
+
+
+@pytest.mark.parametrize("answer", [
+    "Four reactors. Sources: jarvis_process_read (grant b9ce49c8, Process surface, revision 201).",
+    "I read it with `mcp__jarvis__jarvis_process_read` (one call) and jarvis_bluecad_read (none found).",
+    "Source: jarvis_process_read(). Then jarvis_process_read (revision = 201) and jarvis_bench_read (grant: b9ce).",
+])
+def test_guard_keeps_an_answer_that_cites_its_tool_as_a_source(answer: str) -> None:
+    assert _guard_tool_shaped_output(answer) == (answer, None)
+
+
+@pytest.mark.parametrize("call", [
+    'jarvis_process_act({"op":"x"})', "jarvis_process_read(surface='process')", 'mcp__jarvis__jarvis_studio_act {"a":1}',
+    'jarvis_process_act (op="x")', 'jarvis_process_act(op: "set_value")', "jarvis_process_read(process)",
+    'jarvis_process_act([{"a": 1}])', "jarvis_process_act()",
+])
+def test_guard_still_hides_a_written_out_call(call: str) -> None:
+    assert _guard_tool_shaped_output(f"Now {call}")[1] is not None
 
 
 def test_direct_workspace_mode_is_truthful_for_change_requests() -> None:

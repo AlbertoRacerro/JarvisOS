@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 from importlib.metadata import version
 from pathlib import Path
 
@@ -11,8 +12,17 @@ class PdfTextError(ValueError):
     pass
 
 
+# PDFium is not safe on two threads at once: two readings together can end the whole server.
+_PDFIUM = threading.Lock()
+
+
 def read_pdf_pages(path: Path) -> list[str]:
     """Read bounded PDF text layers without OCR."""
+    with _PDFIUM:
+        return _read_pdf_pages(path)
+
+
+def _read_pdf_pages(path: Path) -> list[str]:
     try:
         import pypdfium2 as pdfium
 

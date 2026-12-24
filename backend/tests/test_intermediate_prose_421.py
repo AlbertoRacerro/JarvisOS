@@ -154,7 +154,7 @@ def test_preserved_context_and_explicit_failure(monkeypatch: pytest.MonkeyPatch)
     assert preserved == messages and size["lost_text_chars"] == 0
     assert compact_history(messages) != messages
     assert compact_tool_payload({"result": exact}, max_chars=10) != {"result": exact}
-    oversized_payload = {"result": exact * 100}
+    oversized_payload = {"result": exact * 1000}
     monkeypatch.delenv("JARVISOS_BENCH_PRESERVE_CONTEXT", raising=False)
     assert tool_payload_for_context(oversized_payload) != oversized_payload
     monkeypatch.setenv("JARVISOS_BENCH_PRESERVE_CONTEXT", "1")
@@ -190,6 +190,9 @@ def test_selected_window_and_full_repeated_result(monkeypatch: pytest.MonkeyPatc
         SimpleNamespace(context_window_tokens=8192, max_output_tokens=4096), None))
     assert module.bench_input_capacity("local:agent", 2048) == (30720, 32768, 2048)
     assert module.bench_input_capacity("local:agent", 8192) == (28672, 32768, 4096)
+    monkeypatch.setattr(execution, "resolve_binding", lambda _route: (
+        SimpleNamespace(provider_id="local_ollama", context_window_tokens=8192, max_output_tokens=4096), None))
+    assert module.bench_input_capacity("local:coder", 8192) == (4096, 8192, 4096)
     evidence = {"code": "x = 2", "mass": "12.5 kg", "path": "/tmp/a.py", "cite": "[1]",
                 "long": "a" * 1000}
     original = {"status": "succeeded", "result": evidence}

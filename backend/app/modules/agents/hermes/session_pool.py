@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from app.modules.agents.hermes.supervisor import HermesSupervisor
+from app.modules.ai.live_usage import abort_request, chat_session
 
 
 class HermesSessionPool:
@@ -50,6 +51,26 @@ class HermesSessionPool:
     def lock_for(self, thread_id: str) -> threading.RLock:
         self.for_thread(thread_id)
         return self._locks[thread_id]
+
+    def stop_turn(self, thread_id: str) -> bool:
+        """End the running turn of one conversation; its next message starts a fresh worker with the saved history."""
+        with self._guard:
+            worker = self._items.get(thread_id)
+            process = worker.process if worker is not None else None
+            if worker is None or process is None or process.poll() is not None or worker.active_interaction_id is None:
+                return False
+            worker.stop_requested = True
+            worker.stopped_turns.add(worker.active_interaction_id)
+            process.kill()
+        abort_request(chat_session(thread_id))
+        return True
+
+    def answer_now(self, thread_id: str) -> None:
+        """The rest of this turn thinks as little as possible."""
+        with self._guard:
+            worker = self._items.get(thread_id)
+            if worker is not None and worker.active_interaction_id is not None:
+                worker.active_turn_effort = "low"
 
     def schedule_idle_stop(self, thread_id: str) -> None:
         with self._guard:

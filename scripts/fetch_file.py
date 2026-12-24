@@ -22,6 +22,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,22 @@ def control_root() -> Path:
 
 def downloads_dir(root: Path | None = None) -> Path:
     return (root or control_root()) / "downloads"
+
+
+class Rate:
+    """Bytes per second over the last ``window`` seconds."""
+
+    def __init__(self, window: float = 10.0) -> None:
+        self.window = window
+        self.points: deque[tuple[float, int]] = deque()
+
+    def add(self, moment: float, done: int) -> int | None:
+        self.points.append((moment, done))
+        while len(self.points) > 2 and moment - self.points[1][0] >= self.window:
+            self.points.popleft()
+        first_moment, first_done = self.points[0]
+        elapsed = moment - first_moment
+        return max(0, round((done - first_done) / elapsed)) if elapsed > 0 else None
 
 
 def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
@@ -163,6 +180,7 @@ def main() -> int:
         "file_name": file_name,
         "bytes_done": 0,
         "bytes_total": None,
+        "bytes_per_second": None,
         "state": "running",
         "reason": None,
         "started_at": started_at,
@@ -209,6 +227,7 @@ def main() -> int:
             write_json_atomic(rec_path, record)
 
             bytes_done = 0
+            rate = Rate()
             hasher = hashlib.sha256()
             last_record_write = time.monotonic()
 
@@ -224,6 +243,7 @@ def main() -> int:
                     now_m = time.monotonic()
                     if now_m - last_record_write >= 1.0:
                         record["bytes_done"] = bytes_done
+                        record["bytes_per_second"] = rate.add(now_m, bytes_done)
                         write_json_atomic(rec_path, record)
                         last_record_write = now_m
 

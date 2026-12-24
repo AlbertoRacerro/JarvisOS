@@ -201,6 +201,19 @@
 .final-fusion__workbench .coding-relay-timeline details { padding: 0; }
 .coding-relay-timeline summary { cursor: pointer; }
 .coding-relay-timeline pre { margin: 4px 0 6px 2ch; padding: 6px 8px; max-height: 220px; overflow: auto; white-space: pre-wrap; border-left: 2px solid var(--fusion-line); font: inherit; }
+/* Reading view: the model's own words, in the interface font. */
+.final-fusion__workbench .coding-relay-timeline[data-readable] :is(li, details, summary, pre) { font-family: inherit; font-size: 13px; }
+.coding-relay-timeline[data-readable] { max-height: 460px; font-family: inherit; font-size: 13px; line-height: 1.5; }
+.coding-relay-timeline[data-readable] li + li { margin-top: 8px; }
+.coding-relay-timeline[data-readable] li[data-kind="thinking"] { color: var(--fusion-muted); font-style: italic; }
+.coding-relay-commands { display: inline-flex; align-items: center; gap: 6px; color: var(--fusion-muted); font-size: 12px; }
+.coding-relay-doing { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.coding-relay-workers { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.coding-relay-workers > li { min-width: 0; padding: 8px 10px; border: 1px solid var(--fusion-line); border-left: 3px solid var(--fusion-green); border-radius: 5px; font-size: 13px; overflow-wrap: anywhere; }
+.coding-relay-workers > li[data-quiet] { border-left-color: var(--fusion-muted); }
+.coding-relay-workers :is(strong, span) { display: block; }
+.coding-relay-workers :is(span, details) { color: var(--fusion-muted); font-size: 12px; }
+.coding-relay-workers p { margin: 4px 0 0; }
 /* Spec 217: provider usage rings beside the Relay owner panel; stacked when narrow. */
 .coding-relay-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 460px); gap: 14px; align-items: start; }
 .coding-relay-row > * { min-width: 0; }
