@@ -341,7 +341,8 @@ export async function singleBodyCfdSteps({ page, get, shot, view, step }, { ids,
     await meshSetup.getByLabel(`Role of face ${planes[0].id}`, { exact: true }).selectOption({ label: "Inlet" });
     await meshSetup.getByLabel(`Role of face ${planes[1].id}`, { exact: true }).selectOption({ label: "Outlet" });
     for (const side of sides) {
-      await meshSetup.getByLabel(`Role of face ${side.id}`, { exact: true }).selectOption({ label: "Enclosure wall" });
+      const role = await meshSetup.getByLabel(`Role of face ${side.id}`, { exact: true }).locator("option:checked").innerText();
+      assert(role.trim() === "Enclosure wall", `side face ${side.id} is proposed as ${role}`);
     }
     await meshSetup.getByLabel("Mesh settings: blocks", { exact: true }).fill(blocks);
     // A small case: a cap below the default keeps the walk admissible while the host is busy with other runs.
