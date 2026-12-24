@@ -284,11 +284,11 @@ _TOOLS = [{"type": "function", "function": {"name": _TOOL, "description": "Run p
 
 def test_light_relay_has_no_tools_and_asks_for_low_effort(monkeypatch: pytest.MonkeyPatch) -> None:
     light = _relay_metadata(monkeypatch, light=True, tools=_TOOLS, allowed=[])
-    assert light["kwargs"]["metadata"] == {"reasoning_effort": "low", "session": "jarvis-thread-375"}
+    assert light["kwargs"]["metadata"] == {"reasoning_effort": "low", "session": "jarvis-thread-375", "agent_step": "true"}
     assert "tools" not in light["kwargs"]["user_prompt"] and _TOOL not in light["kwargs"]["user_prompt"]
     assert light["sent"].get("admitted_tools") is None
     work = _relay_metadata(monkeypatch, light=False, tools=_TOOLS, allowed=[_TOOL])
-    assert work["kwargs"]["metadata"] == {"session": "jarvis-thread-375"}  # a work turn's request is unchanged
+    assert work["kwargs"]["metadata"] == {"session": "jarvis-thread-375", "agent_step": "true"}
     assert _TOOL in work["kwargs"]["user_prompt"]
 
 

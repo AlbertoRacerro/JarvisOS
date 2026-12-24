@@ -39,6 +39,18 @@ def measured_overhead(actual_input_tokens: int, estimated_tokens: int) -> int:
     return min(MAX_STEP_OVERHEAD, max(0, actual_input_tokens - estimated_tokens))
 
 
+def corrected(estimate: int, seen: tuple[int, int]) -> int:
+    """The estimate, less what it was too high by for the part the model has already read.
+
+    `seen` is an earlier request as (estimated, really read). New text keeps the full estimate: a table of numbers after
+    pages of prose takes far more than the prose did. An estimate that runs high for the whole conversation would give
+    up earlier reasoning while a third of the memory is still free."""
+    estimated, read = seen
+    if estimated <= read or estimated <= 0:
+        return estimate
+    return estimate - math.floor((estimated - read) * min(estimate, estimated) / estimated)
+
+
 def _call_name(call: Any) -> str:
     function = call.get("function") if isinstance(call, dict) else None
     name = function.get("name") if isinstance(function, dict) else None
@@ -391,12 +403,13 @@ def _cut_results(messages: list[dict[str, Any]], indexes: list[int], room: int) 
 
 def fit_local_messages(
     messages: Any, tools: list[dict[str, Any]], protocol: str, overhead: int = DEFAULT_STEP_OVERHEAD,
-    capacity: int | None = None,
+    capacity: int | None = None, seen: tuple[int, int] = (0, 0),
 ) -> tuple[Any, dict[str, Any] | None]:
     """Chat path: send everything while it fits the selected model, shorten only when it does not.
 
     `capacity` is the model's window minus the reserved answer; unknown keeps the fixed local budget. An unchanged
-    beginning also lets the model server reuse what it already read at the previous step.
+    beginning also lets the model server reuse what it already read at the previous step. `seen`
+    corrects the estimate with what the previous step really took.
     """
     if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) for m in messages):
         return messages, None
@@ -404,14 +417,18 @@ def fit_local_messages(
         capacity = None  # too small to plan with: the fixed budget keeps its behaviour
     budget = capacity or LOCAL_STEP_TOKEN_BUDGET
 
+    def rough(text: str) -> int:
+        return math.ceil(dense_tokens(text) * 1.05)
+
     def count(text: str) -> int:
         # The fixed budget was set in plain characters; only a real window needs the closer count.
-        return math.ceil(dense_tokens(text) * 1.05) if capacity is not None else estimate_tokens(len(text))
+        return corrected(rough(text), seen) if capacity is not None else estimate_tokens(len(text))
 
     def measured(sent: list[dict[str, Any]], payload: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         text = _prompt_text(sent, tools, protocol)
         tokens = count(text)
         return sent, {**payload, **size_breakdown(sent, tools, protocol), "estimated_tokens": tokens,
+                      **({"rough_tokens": rough(text)} if capacity is not None else {}),
                       "over_budget": tokens + overhead > budget or len(text) > MAX_STEP_CHARS,
                       "trimmed_tool_results": _trimmed_count(sent),
                       "lost_text_chars": _lost_text_chars(messages, sent, tools, protocol)}
