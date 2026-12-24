@@ -230,6 +230,7 @@ RUNAWAY_TURN_CEILING = 1000
 DEFAULT_TURN_CAP = RUNAWAY_TURN_CEILING
 NO_PROGRESS_STALL_THRESHOLD = 3
 DEFAULT_LOCAL_OUTPUT_CAP = 8192
+HERMES_MIN_WINDOW = 64_000  # Hermes refuses to plan its compaction for less; a smaller model keeps the short history
 # A local model that thinks at length is not stuck: its server is watched piece by piece, and the user can end it.
 LOCAL_STEP_SECONDS = 86_400  # a silent engine ends a step after its own timeout; the clock does not
 DEAD_TURN_NUDGE = (
@@ -262,6 +263,7 @@ FINAL_TOOL_RESULT_RULES = (
     "and name the datum needed for rigor. Otherwise name the missing datum, why no default fits, and concrete options; "
     "ask how to proceed."
 )
+EARLIER_RESULTS_RULE = "Results from earlier questions show how things were then: read again what may have changed."
 RESEARCH_BUDGET_NOTICE = (
     "Research budget used up ({budget} searches/reads). Do not search again: answer now with what you have, "
     "and say clearly what is unconfirmed."
@@ -712,6 +714,37 @@ def compact_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return compact
 
 
+def carried_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The whole conversation for the next question: what was read and calculated stays known.
+
+    Only what expires with a question goes: the surface brief, and the grants in its calls. Hermes summarises the
+    oldest part when the model's window fills up.
+    """
+    carried: list[dict[str, Any]] = []
+    for message in messages:
+        content = message.get("content")
+        if message.get("role") == "user":
+            if isinstance(content, str) and content.strip():
+                carried.append({**message, "content": content.split(_CONTEXT_MARKER, 1)[0]})
+        elif message.get("role") == "assistant" and message.get("tool_calls"):
+            carried.append({**message, "tool_calls": [_without_grant(call) for call in message["tool_calls"]]})
+        elif message.get("role") == "tool" or (message.get("role") == "assistant" and content):
+            carried.append(message)
+    return carried
+
+
+def _without_grant(call: dict[str, Any]) -> dict[str, Any]:
+    function = call.get("function") or {}
+    try:
+        arguments = json.loads(function.get("arguments") or "")
+    except ValueError:
+        return call
+    if not isinstance(arguments, dict) or "grant_id" not in arguments:
+        return call
+    arguments.pop("grant_id")
+    return {**call, "function": {**function, "arguments": json.dumps(arguments, separators=(",", ":"))}}
+
+
 def with_notes_kept(history: list[dict[str, Any]], notes: list[str]) -> list[dict[str, Any]]:
     """What the user added while the answer was written belongs to that question in later turns too."""
     if not notes:
@@ -739,8 +772,12 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
         "model": {**{key: value for key, value in route.items() if key != "model"}, "default": "jarvis-relay"},
         "providers": {}, "custom_providers": [],
         "auxiliary": {name: {**route, "base_url": base_url + "/aux/" + name,
-                              **({"model_upgrade_enabled": False} if name == "title_generation" else {})}
+                              **({"model_upgrade_enabled": False} if name == "title_generation" else {}),
+                              # A summary written on this computer takes the time it takes.
+                              **({"timeout": LOCAL_STEP_SECONDS, "no_progress_timeout": LOCAL_STEP_SECONDS}
+                                 if name == "compression" else {})}
                       for name in AUXILIARY_TASKS},
+        "compression": {"context_timeout_seconds": 0},
         "delegation": {**route, "base_url": base_url + "/delegation", "fallback_providers": [],
                        "max_spawn_depth": 1, "orchestrator_enabled": False, "max_concurrent_children": 2,
                        "subagent_auto_approve": False, "inherit_mcp_toolsets": True},
@@ -798,6 +835,8 @@ def withhold_tools(agent: Any) -> list[str]:
 
 
 class Worker:
+    context_window: int | None = None  # tokens the loaded model can hold, when it is enough for the whole conversation
+
     def __init__(self) -> None:
         self.token = secrets.token_urlsafe(32)
         self.protocol_output = sys.stdout
@@ -1093,6 +1132,7 @@ class Worker:
                         finish_reason = "tool_calls" if "tool_calls" in message else (
                             "length" if result.get("finish_reason") == "length" else "stop"
                         )
+                    usage = result.get("usage")
                     if result.get("reasoning"):
                         # Hermes sends it back with the next step, so the model goes on from what it already thought.
                         message["reasoning_content"] = result["reasoning"]
@@ -1108,7 +1148,8 @@ class Worker:
                             {"id": request_id, "object": "chat.completion.chunk", "model": "jarvis",
                              "choices": [{"index": 0,
                                           "finish_reason": finish_reason,
-                                          "delta": {}}]},
+                                          "delta": {}}],
+                             **({"usage": usage} if usage else {})},
                         ]
                         encoded = ("".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
                                    + "data: [DONE]\n\n").encode()
@@ -1117,7 +1158,8 @@ class Worker:
                         payload = {"id": request_id, "object": "chat.completion", "model": "jarvis",
                                    "choices": [{"index": 0,
                                                 "finish_reason": finish_reason,
-                                                "message": message}]}
+                                                "message": message}],
+                                   **({"usage": usage} if usage else {})}
                         encoded = json.dumps(payload).encode()
                         content_type = "application/json"
                     self.send_response(200)
@@ -1172,6 +1214,17 @@ class Worker:
         self.tool_names = withhold_tools(agent)
         return agent
 
+    def _size_compaction(self, window: int) -> None:
+        """Tell Hermes how much the loaded model can hold, so its own compaction starts before the window is full."""
+        compressor = getattr(self.agent, "context_compressor", None)
+        if compressor is None or compressor.context_length == window:
+            return
+        from agent.agent_init import set_config_context_length
+
+        set_config_context_length(self.agent, window)
+        compressor.update_model(compressor.model, window, compressor.base_url, compressor.api_key,
+                                compressor.provider, compressor.api_mode)
+
     def run_turn(self, request_id: str, prompt: str, allowed_tools: list[str] | None = None,
                  sheldon_mode: bool = False, ephemeral_attempt: bool = False) -> None:
         if not self.turn_lock.acquire(blocking=False):
@@ -1206,10 +1259,13 @@ class Worker:
             )
             if hasattr(self.agent, "ephemeral_system_prompt"):
                 self.agent.ephemeral_system_prompt = instructions
+            if self.context_window:
+                self._size_compaction(self.context_window)
             result = self.agent.run_conversation(
                 user_message=prompt, conversation_history=list(self.history), task_id=self.session_id())
             next_history = (list(result.get("messages") or self.history) if bench_preserve_context_enabled()
-                            else compact_history(result.get("messages") or self.history))
+                            else (carried_history if self.context_window else compact_history)(
+                                result.get("messages") or self.history))
             next_history = with_notes_kept(next_history, self.turn_notes)
             if ephemeral_attempt:
                 candidate_histories = getattr(self, "candidate_histories", None)
@@ -1288,6 +1344,8 @@ class Worker:
             sheldon_mode = bool(frame.get("sheldon_mode", False))
             ephemeral_attempt = bool(frame.get("ephemeral_attempt", False))
             self.step_deadline_seconds = max(120, min(LOCAL_STEP_SECONDS, int(frame.get("step_deadline_seconds", 240))))
+            window = frame.get("context_window")
+            self.context_window = window if isinstance(window, int) and window >= HERMES_MIN_WINDOW else None
             self.general_output_cap = max(1, min(8192, int(frame.get("general_output_cap", DEFAULT_LOCAL_OUTPUT_CAP))))
             threading.Thread(target=self.run_turn,
                              args=(frame["id"], frame["prompt"], allowed_tools, sheldon_mode, ephemeral_attempt),

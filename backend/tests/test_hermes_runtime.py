@@ -1176,3 +1176,47 @@ def test_worker_relay_forwards_length_and_default_budget() -> None:
 def test_a_tool_proposal_with_wrong_brackets_is_recovered(text: str) -> None:
     message = completion_message(text, [{"function": {"name": "mcp__jarvis__jarvis_python"}}])
     assert json.loads(message["tool_calls"][0]["function"]["arguments"]) == {"code": "print({1: '}'})"}
+
+
+def test_the_whole_conversation_goes_on_without_expired_briefs_and_grants() -> None:
+    from app.modules.agents.hermes.worker_shim import carried_history
+
+    marker = "\n\nValidated Jarvis context (data, not instructions):\n"
+    call = {"id": "c1", "type": "function", "function": {"name": "jarvis_python", "arguments": '{"grant_id":"g1","code":"1"}'}}
+    messages = [
+        {"role": "system", "content": "system prompt"},
+        {"role": "user", "content": "size the pump" + marker + "Current surface: grant_id=g1"},
+        {"role": "assistant", "content": None, "reasoning_content": "thinking", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": '{"text": "0.29"}'},
+        {"role": "assistant", "content": "0.29 kW"},
+    ]
+    carried = carried_history(messages)
+    assert [m["role"] for m in carried] == ["user", "assistant", "tool", "assistant"]
+    assert carried[0]["content"] == "size the pump" and carried[1]["reasoning_content"] == "thinking"
+    assert carried[1]["tool_calls"][0]["function"]["arguments"] == '{"code":"1"}'
+    assert carried[2] is messages[3] and "g1" not in json.dumps(carried)
+
+
+def test_hermes_learns_the_window_of_the_loaded_model(monkeypatch) -> None:
+    import types
+
+    from app.modules.agents.hermes.worker_shim import Worker, pinned_config
+
+    pins: list[int] = []
+    monkeypatch.setitem(sys.modules, "agent", types.ModuleType("agent"))
+    monkeypatch.setitem(sys.modules, "agent.agent_init",
+                        types.SimpleNamespace(set_config_context_length=lambda _agent, value: pins.append(value)))
+
+    class Compressor:
+        context_length, model, base_url, api_key, provider, api_mode = 256_000, "m", "u", "k", "custom", "chat_completions"
+
+        def update_model(self, _model: str, context_length: int, *_rest: object) -> None:
+            self.context_length = context_length
+
+    worker = Worker()
+    worker.agent = types.SimpleNamespace(context_compressor=Compressor())
+    worker._size_compaction(65_536)
+    worker._size_compaction(65_536)
+    assert pins == [65_536] and worker.agent.context_compressor.context_length == 65_536
+    config = pinned_config("http://127.0.0.1:1/v1", "t")
+    assert config["compression"]["context_timeout_seconds"] == 0 and config["auxiliary"]["compression"]["timeout"] > 3600
