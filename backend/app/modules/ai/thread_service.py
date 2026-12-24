@@ -848,6 +848,12 @@ _NAVIGATION_FILLER = frozenset({
     "alla", "al", "la", "il", "lo", "di", "in", "su", "pagina", "schermata", "sezione", "scheda", "vista", "trovo",
     "per", "favore", "dov", "e", "è",
 })
+# "Find me a pump" and "where do I buy it" look for something in the world, not for a screen.
+_SHOPPING_WORDS = frozenset({
+    "un", "una", "uno", "dei", "degli", "delle", "an", "some", "compro", "compra", "comprare", "comprarla", "comprarlo",
+    "acquisto", "acquistare", "ordinare", "vendono", "prezzo", "prezzi", "costa", "costano", "costo", "fornitore",
+    "fornitori", "catalogo", "buy", "purchase", "price", "prices", "cost", "costs", "supplier", "suppliers", "catalogue",
+})
 _GREETING_WORDS = frozenset({
     "ciao", "salve", "buongiorno", "buonasera", "buonanotte", "grazie", "hello", "hi", "hey", "thanks", "thank",
     "you", "good", "morning", "evening", "afternoon", "mille", "molte", "tante", "a", "tutti", "bubu", "inkling", "there",
@@ -869,7 +875,7 @@ def turn_weight(question: str, *, has_ui_context: bool) -> str:
         calculation = set()
     if calculation:
         return "work"
-    if has_ui_context and _NAVIGATION_WORDS & set(words):
+    if has_ui_context and _NAVIGATION_WORDS & set(words) and not _SHOPPING_WORDS & set(words):
         return "light"
     if len(words) <= 6 and set(words) <= _GREETING_WORDS:
         return "light"

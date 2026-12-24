@@ -71,7 +71,7 @@ WAYS: dict[str, Way] = {
         "Cerchiamo il pezzo",
         'wants to choose or buy a real component, instrument or material: which type, which model, where, at what price '
         '("che pompa serve?", "cerchiamo il pezzo", "quanto costa una valvola")',
-        "The user needs a real component, down to what to buy. First the duty: the numbers it must meet, calculated from "
+        "The user needs a real component, down to what to buy. First the duty: the numbers it must meet, worked out from "
         "the project sheet or their data, with the margin you add and why. Then the type: if the project has already "
         "chosen one, keep it and say so; if not, explain what decides between the families, what each is good and bad at "
         "here, and which you take. Then search for real products of that type, open the pages of makers and "
@@ -80,7 +80,8 @@ WAYS: dict[str, Way] = {
         "supplier, not another search. If nothing sold fits, say what comes closest and what is missing. Compare about three that can be bought, in a table: maker and model with its link, what it gives "
         "at the duty point according to its curve or data, power or efficiency, materials in contact, price for one, and "
         "price for as many as the project needs, saying where that number comes from and whether quantity lowers it. End "
-        "with the one you would buy, why, and what to ask the supplier. What a page does not say is \"not published\"; a "
+        "with the one you would buy, why, and what to ask the supplier. What a page does not say is \"not published\", and a file you could not open is "
+        "\"not readable here\", with its link; a "
         "price that you only remember is a rough guess and is called so. Never invent a model, a link or a price.",
         ("web_search", "browser_page_read", "records_read", "knowledge_read")),
     "status": Way(

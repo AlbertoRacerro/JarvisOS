@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from app.core.database import initialize_database, open_sqlite_connection
+from app.modules.agents.hermes import browser_page_tool as pages
 from app.modules.agents.hermes import number_check as checks
 from app.modules.agents.hermes import supervisor as hermes
 from app.modules.agents.hermes.calc_run_tool import run_script
@@ -126,7 +127,19 @@ def test_a_conversation_is_asked_in_english_after_everything_else(monkeypatch: p
 
 def test_asking_to_be_told_is_not_the_announcement_of_an_action() -> None:
     assert hermes.is_unlabelled_answer("It loses 3 kPa. Let me know which diameter you prefer.", conversation=True)
+    assert hermes.is_unlabelled_answer("It loses 3 kPa. I will record it as a decision once you confirm.", conversation=True)
     assert not hermes.is_unlabelled_answer("It loses 3 kPa. Let me open the maker's page.", conversation=True)
+
+
+def test_looking_for_something_to_buy_is_work_and_opening_a_screen_is_not() -> None:
+    for text, weight in (("trovami una pompa peristaltica", "work"), ("dove compro la valvola?", "work"),
+                         ("dove trovo le impostazioni?", "light"), ("open settings", "light"), ("grazie", "light")):
+        assert thread_service.turn_weight(text, has_ui_context=True) == weight
+
+
+def test_quantities_are_seen_with_their_english_names() -> None:
+    for text in ("3 metres", "200 litres", "40 watts", "250 euros", "$270", "12 percent", "28 degrees"):
+        assert checks._QUANTITY.search(text), text
 
 
 def test_a_critic_sees_the_users_words_and_a_silent_one_changes_nothing() -> None:
@@ -149,7 +162,41 @@ def test_in_a_conversation_a_short_reply_is_the_answer_and_an_announcement_is_no
 
     assert replies(["Sì, basta un tubo da 40."], True) == ("Sì, basta un tubo da 40.", 1)
     assert replies(["Ora cerco i dati:", "Basta un tubo da 40."], True) == ("Basta un tubo da 40.", 2)
+    long_answer = "The peristaltic pump wins because nothing touches the water. " * 8 + "I will compare the prices."
+    text, asked = replies([long_answer, "Nothing else to add."], True)  # seemed unfinished: it must not be lost
+    assert asked == 2 and text == f"{long_answer}\n\nNothing else to add."
     assert replies(["Yes, 40 is enough.", "Answer: 40."], False) == ("Answer: 40.", 2)  # the fixed format still wants its label
+
+
+_PDF = b"""%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 100]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj
+4 0 obj<</Length 53>>stream
+BT /F1 12 Tf 10 50 Td (Max pressure 2 bar at 4 L/min) Tj ET
+endstream endobj
+5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj
+trailer<</Root 1 0 R>>
+%%EOF"""
+
+
+def test_a_datasheet_in_pdf_is_read_as_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pages, "find_chromium_binary", lambda: "/no/browser")
+    monkeypatch.setattr(pages, "_download_pdf", lambda url, port, target: bool(target.write_bytes(_PDF)))
+    read = pages.execute_browser_page_read("https://maker.example/pump%20curve.pdf", dns_resolver=lambda _: ["93.184.216.34"])
+    assert read["status"] == "succeeded" and read["title"] == "pump curve.pdf"
+    assert "[page 1]" in read["text"] and "Max pressure 2 bar" in read["text"]
+
+
+def test_a_datasheet_never_comes_from_a_private_address_or_without_encryption(tmp_path) -> None:
+    proxy = pages._ValidatingProxyServer(dns_resolver=lambda _: ["127.0.0.1"])
+    proxy.start()
+    try:
+        for url in ("https://inside.example/a.pdf", "http://maker.example/a.pdf", "https://maker.example:8443/a.pdf"):
+            assert not pages._download_pdf(url, proxy.port, tmp_path / "a.pdf")
+    finally:
+        proxy.stop()
+    assert proxy.ssrf_blocked and not (tmp_path / "a.pdf").exists()
 
 
 # --- the state of the project ----------------------------------------------------------------------------------------
