@@ -2757,7 +2757,7 @@ class HermesSupervisor:
             self.turn_notes.extend((position, text) for text in taken)
         return taken
 
-    def _choose_effort(self, prompt: str, interaction_id: str | None, route: str) -> str:
+    def _choose_effort(self, prompt: str, interaction_id: str | None, route: str | None) -> str:
         assert self.session is not None
         try:
             with open_sqlite_connection() as connection:
