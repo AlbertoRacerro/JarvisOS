@@ -135,7 +135,7 @@ MODELS: tuple[Model, ...] = (
     Model("hydrogen-medium", "agy", "gemini-4-hydrogen-medium", "gemini", 2),
     Model("argon-medium", "agy", "gemini-4-argon-medium", "argon", 2),
     Model("terra", "codex", "gpt-6.1-terra", "codex", 2),
-    Model("sonnet", "claude", "claude-sonnet-5-5", "claude", 2),
+    Model("sonnet", "claude", "claude-sonnet-5-6", "claude", 3),  # maintainer, 2026-12-22: on par with Opus 5.5
     Model("hydrogen-high", "agy", "gemini-4-hydrogen-high", "gemini", 3),
     Model("argon-high", "agy", "gemini-4-argon-high", "argon", 3),
     Model("agy-sonnet", "agy", "claude-sonnet-5-5-high", "agy3p", 3),
@@ -2236,7 +2236,15 @@ def rank(required: int, pools: dict[str, Pool], models: tuple[Model, ...] | None
     return result_list, skipped
 
 
-def bare_command(model: Model, exact: str | None = None) -> str:
+CLAUDE_WORKER_EFFORT = {"haiku": "medium", "sonnet": "high"}  # Sonnet takes the hard tasks
+
+
+RESUME_PROMPT = ("The usage limit stopped you in the middle of this task and has now reset. Look at what you already changed "
+                 "(git status, git log), then finish the original task from there. Commit each finished piece as you go.")
+_RESUME_RE = re.compile(r" --resume ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}) ")
+
+
+def bare_command(model: Model, exact: str | None = None, resume: str | None = None) -> str:
     if model.kind == "codex":
         if exact:
             binary = os.environ.get("JARVISOS_CODEX_BIN") or shutil.which("codex")
@@ -2250,8 +2258,11 @@ def bare_command(model: Model, exact: str | None = None) -> str:
     if model.kind == "claude":
         # Headless, edits only: acceptEdits plus no permission prompts (anything that would prompt is denied).
         # Never bypassPermissions or --dangerously-skip-permissions for a worker.
-        return (f'cd "$WORKTREE" && claude -p --model {shlex.quote(exact or model.model)} --permission-mode acceptEdits '
-                '--permission-prompts none --output-format json < "$TASK_FILE"')
+        effort = CLAUDE_WORKER_EFFORT.get(model.key, "medium")  # stated: a worker would inherit the coordinator's
+        again = f"--resume {resume} " if resume else ""  # same session: nothing already read or decided is lost
+        source = f"<<< {shlex.quote(RESUME_PROMPT)}" if resume else '< "$TASK_FILE"'
+        return (f'cd "$WORKTREE" && CLAUDE_CODE_EFFORT_LEVEL={effort} claude -p {again}--model {shlex.quote(exact or model.model)} --permission-mode acceptEdits '
+                f'--permission-prompts none --output-format json {source}')
     if model.kind == "copilot":
         return (f'python3 scripts/copilot_worker.py run --task-file "$TASK_FILE" '
                 f'--worktree "$WORKTREE" --model {model.key}')
@@ -2316,7 +2327,10 @@ def admitted_worker_command(worker: str, resolved_model: str | None, argv: list[
 def is_worker_command(worker: str, resolved_model: str | None, argv: list[str],
                       model: Model | None = None) -> bool:
     model = model or next((item for item in all_models() if item.key == worker), None)
-    return model is not None and model.key == worker and argv == ["bash", "-c", bare_command(model, resolved_model)]
+    if model is None or model.key != worker or len(argv) != 3:
+        return False
+    resumed = _RESUME_RE.search(argv[2]) if model.kind == "claude" else None
+    return argv == ["bash", "-c", bare_command(model, resolved_model, resumed[1] if resumed else None)]
 
 
 def resolve_worker_catalog(model: Model) -> str:

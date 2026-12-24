@@ -21,13 +21,13 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 
 | Path | Status | Purpose | Routes (UI / all) | AI capabilities | Files wired / backend-only / orphan | Tested | E2E flow | Public case | Alpha target | LOC |
 | --- | --- | --- | ---: | --- | ---: | --- | --- | --- | --- | ---: |
-| `backend/app/modules/agents` | live | Hermes agent responder: isolated local agent process, session pool, governed broker and MCP bridge. Agent output is advisory. | 0 / 1 | `blocker_coverage_act`, `browser_page_read`, `calc_run`, `consult`, `consult_read`, `dev_read`, `economics_act`, `economics_read`, `freecad_fem_act`, `freecad_fem_read`, `freecad_params_act`, `freecad_params_read`, `generic_cfd_act`, `generic_cfd_read`, `knowledge_read`, `materials_act`, `materials_read`, `paper_pdf_read`, `paper_search`, `patent_read`, `records_act`, `records_read`, `repo_read`, `structural_screening_read`, `turn_plan`, `web_search` (+14 through imports) | 30 / 2 / 1 | yes (84) | yes (4) | n/a | meets | 17200 |
-| `backend/app/modules/ai` | live | The AI execution spine: task runner, provider routing and gateway, budget and token guard, sensitivity labels and egress control, context packs, retrieval index, thread records and the ai_jobs ledger. | 30 / 39 | `retrieval_query` (+39 through imports) | 89 / 0 / 0 | yes (218) | yes (11) | n/a | meets | 34100 |
+| `backend/app/modules/agents` | live | Hermes agent responder: isolated local agent process, session pool, governed broker and MCP bridge. Agent output is advisory. | 0 / 1 | `blocker_coverage_act`, `browser_page_read`, `calc_run`, `consult`, `consult_read`, `dev_read`, `economics_act`, `economics_read`, `freecad_fem_act`, `freecad_fem_read`, `freecad_params_act`, `freecad_params_read`, `generic_cfd_act`, `generic_cfd_read`, `knowledge_read`, `materials_act`, `materials_read`, `paper_pdf_read`, `paper_search`, `patent_read`, `records_act`, `records_read`, `repo_read`, `structural_screening_read`, `turn_plan`, `web_search` (+14 through imports) | 30 / 2 / 2 | yes (88) | yes (4) | n/a | meets | 17600 |
+| `backend/app/modules/ai` | live | The AI execution spine: task runner, provider routing and gateway, budget and token guard, sensitivity labels and egress control, context packs, retrieval index, thread records and the ai_jobs ledger. | 37 / 46 | `retrieval_query` (+39 through imports) | 92 / 0 / 0 | yes (223) | yes (12) | n/a | meets | 34800 |
 | `backend/app/modules/bio_models` | live | Revisioned biological parameter sets, version-pinned growth model forms with their presentation cards, and the cylindrical Beer-Lambert light kernel. | 15 / 15 | — (+40 through imports) | 6 / 0 / 0 | yes (25) | yes (1) | validated | meets | 1700 |
-| `backend/app/modules/bluecad` | live | Physical design: typed GeometrySpec to build123d CAD with STEP/STL/GLB export, Gmsh meshing, OpenFOAM pipe CFD, validation and evidence. Static FEM with CalculiX (fem_*) is in development. | 36 / 41 | `bluecad_draft` (+39 through imports) | 69 / 0 / 8 | yes (100) | yes (6) | partial | partial | 26400 |
-| `backend/app/modules/bluecad/freecad_fem` | in-development | Static structural FEM through a separately installed FreeCAD (Gmsh + CalculiX) driven by one fixed headless worker: typed settings contract with per-field source, run record, results and equilibrium check (spec 503). Wired to the Design section (FreecadStaticFemPanel) and the Hermes tools jarvis_freecad_fem_read and jarvis_freecad_fem_act. | 14 / 14 | — (+7 through imports) | 5 / 0 / 0 | yes (4) | yes (1) | unvalidated | missing | 1500 |
-| `backend/app/modules/coding` | live | Coding workspace backend: repository and CI truth read from GitHub, the development pipeline state, relay monitor, provider quota, commitment register view, benchmark failure register and governed coding actions. | 26 / 26 | — (+40 through imports) | 13 / 0 / 0 | yes (37) | yes (2) | n/a | meets | 8900 |
-| `backend/app/modules/consult` | in-development | Expert consult (spec 380): maintainer-owned zone and mode config, the digest-approved pack brief, the deterministic zone-A gate over the text the local executor writes, and the append-only attempt ledger with ask/auto approval. | 9 / 9 | — (+10 through imports) | 14 / 0 / 0 | yes (13) | yes (2) | n/a | partial | 4600 |
+| `backend/app/modules/bluecad` | live | Physical design: typed GeometrySpec to build123d CAD with STEP/STL/GLB export, Gmsh meshing, OpenFOAM pipe CFD, validation and evidence. Static FEM with CalculiX (fem_*) is in development. | 36 / 41 | `bluecad_draft` (+39 through imports) | 69 / 0 / 8 | yes (104) | yes (7) | partial | partial | 26600 |
+| `backend/app/modules/bluecad/freecad_fem` | in-development | Static structural FEM through a separately installed FreeCAD (Gmsh + CalculiX) driven by one fixed headless worker: typed settings contract with per-field source, run record, results and equilibrium check (spec 503). Wired to the Design section (FreecadStaticFemPanel) and the Hermes tools jarvis_freecad_fem_read and jarvis_freecad_fem_act. | 14 / 14 | — (+7 through imports) | 6 / 0 / 0 | yes (4) | yes (1) | unvalidated | missing | 1800 |
+| `backend/app/modules/coding` | live | Coding workspace backend: repository and CI truth read from GitHub, the development pipeline state, relay monitor, provider quota, commitment register view, benchmark failure register and governed coding actions. | 26 / 26 | — (+40 through imports) | 14 / 0 / 0 | yes (39) | yes (2) | n/a | meets | 9100 |
+| `backend/app/modules/consult` | in-development | Expert consult (spec 380): maintainer-owned zone and mode config, the digest-approved pack brief, the deterministic zone-A gate over the text the local executor writes, and the append-only attempt ledger with ask/auto approval. | 9 / 9 | — (+10 through imports) | 14 / 0 / 0 | yes (15) | yes (2) | n/a | partial | 4600 |
 | `backend/app/modules/development` | live | Roadmap items and calendar allocations for the Development workspace. | 10 / 16 | — (+21 through imports) | 6 / 0 / 0 | yes (8) | no (0) | n/a | meets | 1200 |
 | `backend/app/modules/economics` | live | Deterministic techno-economic analysis (TEA): equipment CAPEX, subcategory OPEX, annualized depreciation/allowances, completeness tracking, and ranked cost hotspots. | 4 / 4 | — (+23 through imports) | 4 / 0 / 0 | yes (7) | yes (1) | n/a | meets | 1100 |
 | `backend/app/modules/engineering` | live | Shared engineering contracts: evaluator and evidence contracts, multi-fidelity selection, deterministic inner-loop studies, process-to-CAD handoff and operator projections. | 24 / 24 | `bench_read`, `bench_run` (+38 through imports) | 21 / 0 / 1 | yes (44) | yes (3) | n/a | meets | 8600 |
@@ -35,11 +35,11 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/events` | live | Audit event log with redaction of secret-bearing keys. | 0 / 0 | — (+40 through imports) | 2 / 0 / 0 | yes (55) | yes (8) | n/a | meets | 100 |
 | `backend/app/modules/files` | live | Artifact records and a small artifact registry. | 0 / 0 | — (+40 through imports) | 4 / 0 / 0 | no (0) | no (0) | n/a | meets | <100 |
 | `backend/app/modules/flowsheet` | live | Record lineage graph: dependency, provenance and freshness between model specs, runs, artifacts, parameters, decisions, AI jobs and evidence. Not a process flowsheet; to be rethought. | 1 / 6 | — (+40 through imports) | 4 / 0 / 0 | yes (5) | no (0) | n/a | built_badly | 2100 |
-| `backend/app/modules/local_ai` | live | Local model runtime (llama.cpp, Ollama), advisory classification and the local-model selection and resource arbiter. | 4 / 5 | `decide` (+39 through imports) | 23 / 1 / 0 | yes (30) | no (0) | n/a | meets | 5400 |
+| `backend/app/modules/local_ai` | live | Local model runtime (llama.cpp, Ollama), advisory classification and the local-model selection and resource arbiter. | 4 / 5 | `decide` (+39 through imports) | 24 / 1 / 0 | yes (32) | no (0) | n/a | meets | 5500 |
 | `backend/app/modules/local_ai_eval` | in-development | Re-evaluation harnesses for local models (classification budget, fast intake, routing). Written for earlier model generations and to be improved; not reachable from the app. | 0 / 0 | — | 0 / 0 / 6 | yes (4) | no (0) | n/a | built_badly | 5500 |
-| `backend/app/modules/materials` | live | Extensible workspace-scoped engineering materials library with provenanced properties, missing-data tracking, and shared CAD/FEM/optics/economics adapters. | 7 / 7 | — (+10 through imports) | 5 / 0 / 0 | yes (3) | no (0) | n/a | meets | 1500 |
-| `backend/app/modules/memory` | live | Proposal and promotion lifecycle for engineering records, literature records and search, and the Jarvis knowledge actions. | 22 / 24 | — (+40 through imports) | 18 / 0 / 0 | yes (32) | yes (9) | n/a | meets | 5500 |
-| `backend/app/modules/modeling` | live | Model specs, dossiers, assumptions, parameters (with lifecycle), requirements and decisions: the project's modeling records. | 16 / 19 | — (+40 through imports) | 10 / 0 / 0 | yes (45) | yes (4) | n/a | meets | 2700 |
+| `backend/app/modules/materials` | live | Extensible workspace-scoped engineering materials library with provenanced properties, missing-data tracking, and shared CAD/FEM/optics/economics adapters. | 7 / 7 | — (+10 through imports) | 5 / 0 / 0 | yes (4) | no (0) | n/a | meets | 1500 |
+| `backend/app/modules/memory` | live | Proposal and promotion lifecycle for engineering records, literature records and search, and the Jarvis knowledge actions. | 22 / 24 | — (+40 through imports) | 18 / 0 / 0 | yes (33) | yes (9) | n/a | meets | 5500 |
+| `backend/app/modules/modeling` | live | Model specs, dossiers, assumptions, parameters (with lifecycle), requirements and decisions: the project's modeling records. | 16 / 19 | — (+40 through imports) | 10 / 0 / 0 | yes (46) | yes (4) | n/a | meets | 2700 |
 | `backend/app/modules/photobioreactor` | live | Generic photobioreactor engineering models: culture kinetics, light, axial oxygen, airlift and centrifugal-pump shear, and the evaluator over them. | 0 / 0 | — (+40 through imports) | 5 / 0 / 1 | yes (10) | no (0) | validated | meets | 1500 |
 | `backend/app/modules/process_kernel` | live | Semantic unit registry (Pint) and the error type shared by the calculation stack. | 0 / 0 | — (+40 through imports) | 4 / 0 / 0 | yes (2) | no (0) | n/a | meets | 300 |
 | `backend/app/modules/process_stack` | live | Process engineering on selected upstream owners (CoolProp, fluids/ht, SUNDIALS, DWSIM): process drafts and editor, steady-state and dynamic engines, deterministic mass/species/elemental/energy balance closure checks, residual analysis of run channels against measured values, ranking of the measurement that best separates competing runs, limiting-factor map over dynamic PBR runs, dimensionless groups and scale similarity of tubular units, culture and PBR units, results views. | 42 / 44 | — (+40 through imports) | 53 / 0 / 1 | yes (94) | yes (19) | partial | partial | 26200 |
@@ -50,8 +50,9 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/secrets` | live | Runtime-only local secret store for provider credentials; values are never returned by the API. | 3 / 3 | — (+40 through imports) | 6 / 0 / 0 | yes (6) | yes (1) | n/a | meets | 1000 |
 | `backend/app/modules/studio` | live | Studio: engineer-authored models (source, units, equations, geometry, procedures), derived documentation and example workspaces. | 24 / 24 | — (+40 through imports) | 13 / 0 / 0 | yes (13) | yes (2) | n/a | meets | 3500 |
 | `backend/app/modules/studio_runtime` | live | Isolated execution of explicitly submitted engineering Python (bubblewrap sandbox). | 1 / 2 | — (+40 through imports) | 4 / 0 / 0 | yes (15) | yes (1) | n/a | meets | 600 |
-| `backend/app/modules/workspace_actions` | live | Typed, governed assistant actions over Process and BLUECAD owners, with apply and undo. | 4 / 4 | `bluecad_act`, `bluecad_draft`, `bluecad_read`, `environment_fetch`, `process_act`, `process_read`, `studio_act`, `studio_read`, `versions_act`, `versions_read` (+11 through imports) | 6 / 0 / 0 | yes (30) | yes (4) | n/a | meets | 5300 |
-| `backend/app/modules/workspaces` | live | Workspaces (create, archive, restore, rename), design versions (diff, Pareto ranking, scale similarity, evidence distance) and design components; seeds the default workspace. | 62 / 63 | — (+40 through imports) | 15 / 0 / 0 | yes (117) | yes (57) | n/a | meets | 6300 |
+| `backend/app/modules/voice` | live | Speech to text for the chat, on this computer: started when the microphone is used and unloaded when idle. | 3 / 3 | — | 3 / 0 / 0 | yes (1) | yes (1) | n/a | meets | 300 |
+| `backend/app/modules/workspace_actions` | live | Typed, governed assistant actions over Process and BLUECAD owners, with apply and undo. | 4 / 4 | `bluecad_act`, `bluecad_draft`, `bluecad_read`, `environment_fetch`, `process_act`, `process_read`, `studio_act`, `studio_read`, `versions_act`, `versions_read` (+11 through imports) | 6 / 0 / 0 | yes (32) | yes (5) | n/a | meets | 5300 |
+| `backend/app/modules/workspaces` | live | Workspaces (create, archive, restore, rename), design versions (diff, Pareto ranking, scale similarity, evidence distance) and design components; seeds the default workspace. | 62 / 63 | — (+40 through imports) | 15 / 0 / 0 | yes (121) | yes (60) | n/a | meets | 6400 |
 
 ### Not wired: backend-only and orphan items
 
@@ -104,6 +105,7 @@ Each item is declared in its module's `[backend_only]` table; the reason is the 
 | `GET /workspaces/{workspace_id}/process/drafts/{draft_id}/dynamic/runs/{job_id}/balance-closure` | none | pending maintainer decision (480) | — |
 | `GET /workspaces/{workspace_id}/process/drafts/{draft_id}/runs/{run_id}/balance-closure` | none | pending maintainer decision (480) | — |
 | `backend/app/modules/agents/hermes/checker_qualification.py` | orphan | offline CLI and grading qualification harness for Hermes deterministic answer checkers (Spec 499) | — |
+| `backend/app/modules/agents/hermes/desktop_mcp.py` | orphan | stdio connector started by the desktop Hermes, outside the app; read-only | — |
 | `backend/app/modules/agents/hermes/routes.py` | backend-only | pending maintainer decision (480) | `route:GET /agents/hermes/status` → `backend/app/modules/agents/hermes/routes.py` |
 | `backend/app/modules/agents/hermes/session_pool.py` | backend-only | service started by backend/app/main.py at startup | `startup:backend/app/main.py` → `backend/app/main.py` → `backend/app/modules/agents/hermes/session_pool.py` |
 | `backend/app/modules/bluecad/cfd_pipe/solver_controls.py` | orphan | pending maintainer decision (480) | — |
@@ -130,7 +132,7 @@ Each item is declared in its module's `[backend_only]` table; the reason is the 
 ### Built badly
 
 - `backend/app/modules/bluecad` (`alpha_target=partial`, `public_case=partial`): Spec 491 Nu=0.47x Whitaker caveat on 42k-cell mesh, night convergence ladder owed; static FEM (fem_*) in development.
-- `backend/app/modules/bluecad/freecad_fem` (`alpha_target=missing`, `public_case=unvalidated`): Spec 503 Case A and Case B real runs on an installed Linux FreeCAD are not done; everything is tested against a fake worker only.
+- `backend/app/modules/bluecad/freecad_fem` (`alpha_target=missing`, `public_case=unvalidated`): Spec 503 Case A and Case B met their bands on FreeCAD 1.1.4 at f4249a19; later changes to reactions and meshing need them rerun on the exact head. The real tests are skipped in CI, which runs against a fake worker.
 - `backend/app/modules/flowsheet` (`alpha_target=built_badly`, `public_case=n/a`): Record lineage graph rather than a process flowsheet; marked to be rethought.
 - `backend/app/modules/local_ai_eval` (`alpha_target=built_badly`, `public_case=n/a`): Written for earlier model generations; all 6 files are orphans and not reachable from the app.
 - `backend/app/modules/process_stack` (`alpha_target=partial`, `public_case=partial`): C1-C9 generic unit reproduction and upstream solver integration still in progress; pbr_adapter.py is orphan.
@@ -139,7 +141,7 @@ Each item is declared in its module's `[backend_only]` table; the reason is the 
 
 See `### Not wired: backend-only and orphan items` above for item-level details.
 
-- `backend/app/modules/agents`: 1 non-UI route(s), 2 backend-only file(s), 1 orphan file(s)
+- `backend/app/modules/agents`: 1 non-UI route(s), 2 backend-only file(s), 2 orphan file(s)
 - `backend/app/modules/ai`: 9 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
 - `backend/app/modules/bluecad`: 5 non-UI route(s), 0 backend-only file(s), 8 orphan file(s)
 - `backend/app/modules/development`: 6 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
@@ -167,24 +169,24 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 - `gap:measurement_model_fitting_loop` (`calibration`): Closed-loop measurement-to-model parameter fitting and uncertainty reduction across experimental campaigns.
 - `gap:semantic_night_resource_allocation` (`scheduling`): Semantic night resource allocation for prioritizing heavy solver convergence ladders and batch sweeps.
 - `backend/app/modules/bluecad` (`alpha_target=partial`): Spec 491 Nu=0.47x Whitaker caveat on 42k-cell mesh, night convergence ladder owed; static FEM (fem_*) in development.
-- `backend/app/modules/bluecad/freecad_fem` (`alpha_target=missing`): Spec 503 Case A and Case B real runs on an installed Linux FreeCAD are not done; everything is tested against a fake worker only.
+- `backend/app/modules/bluecad/freecad_fem` (`alpha_target=missing`): Spec 503 Case A and Case B met their bands on FreeCAD 1.1.4 at f4249a19; later changes to reactions and meshing need them rerun on the exact head. The real tests are skipped in CI, which runs against a fake worker.
 - `backend/app/modules/consult` (`alpha_target=partial`): In-development (Spec 380): zone/mode config, pack brief, zone-A gate, and attempt ledger.
 - `backend/app/modules/process_stack` (`alpha_target=partial`): C1-C9 generic unit reproduction and upstream solver integration still in progress; pbr_adapter.py is orphan.
 - `backend/app/modules/project_knowledge` (`alpha_target=partial`): Live project basis module marked to be rethought; 5 routes remain non-UI.
 
 ### Fine
 
-- `backend/app/modules/ai` (`tested=yes (218)`, `e2e=yes (11)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/ai` (`tested=yes (223)`, `e2e=yes (12)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/bio_models` (`tested=yes (25)`, `e2e=yes (1)`, `public_case=validated`, `alpha_target=meets`)
-- `backend/app/modules/coding` (`tested=yes (37)`, `e2e=yes (2)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/coding` (`tested=yes (39)`, `e2e=yes (2)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/development` (`tested=yes (8)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/economics` (`tested=yes (7)`, `e2e=yes (1)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/environment` (`tested=yes (9)`, `e2e=yes (3)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/events` (`tested=yes (55)`, `e2e=yes (8)`, `public_case=n/a`, `alpha_target=meets`)
-- `backend/app/modules/local_ai` (`tested=yes (30)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
-- `backend/app/modules/materials` (`tested=yes (3)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
-- `backend/app/modules/memory` (`tested=yes (32)`, `e2e=yes (9)`, `public_case=n/a`, `alpha_target=meets`)
-- `backend/app/modules/modeling` (`tested=yes (45)`, `e2e=yes (4)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/local_ai` (`tested=yes (32)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/materials` (`tested=yes (4)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/memory` (`tested=yes (33)`, `e2e=yes (9)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/modeling` (`tested=yes (46)`, `e2e=yes (4)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/process_kernel` (`tested=yes (2)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/project_search` (`tested=yes (3)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/relay_gateway` (`tested=yes (6)`, `e2e=yes (1)`, `public_case=n/a`, `alpha_target=meets`)
@@ -192,8 +194,9 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 - `backend/app/modules/secrets` (`tested=yes (6)`, `e2e=yes (1)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/studio` (`tested=yes (13)`, `e2e=yes (2)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/studio_runtime` (`tested=yes (15)`, `e2e=yes (1)`, `public_case=n/a`, `alpha_target=meets`)
-- `backend/app/modules/workspace_actions` (`tested=yes (30)`, `e2e=yes (4)`, `public_case=n/a`, `alpha_target=meets`)
-- `backend/app/modules/workspaces` (`tested=yes (117)`, `e2e=yes (57)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/voice` (`tested=yes (1)`, `e2e=yes (1)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/workspace_actions` (`tested=yes (32)`, `e2e=yes (5)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/workspaces` (`tested=yes (121)`, `e2e=yes (60)`, `public_case=n/a`, `alpha_target=meets`)
 
 ## Other areas
 
@@ -202,18 +205,18 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `backend/app/api` | live | System routes: health check, system info and storage initialization. | `/health`, `/system/info`, `/system/initialize` | 400 |
 | `backend/app/core` | live | Configuration, data-root paths, the SQLite database with additive schema (one `*_schema.py` per owner), the project-pack loader, the optional private vault overlay, bootstrap, errors and static serving of the built frontend. | `database.py`, `schema.py`, `packs.py`, `paths.py`, `config.py`, `theme_loader.py`, `appearance_profiles.py` | 6000 |
 | `backend/app/schemas` | backlog-candidate | One shared dataclass (ServiceStatus) with no consumer in the app; delete it or give it a purpose. | `common.py` | <100 |
-| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 210400 |
+| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 215300 |
 | `configs` | live | Declarative configuration: AI provider catalog, cloud escalation and egress policy, architecture-enforcement rules, BLUECAD tool registry, relay gateway. | `ai_providers.yaml`, `ai_egress_policy.json`, `architecture_enforcement.json` | <100 |
-| `e2e` | in-development | End-to-end browser walks (Playwright) over the built frontend; the required check for UI-changing PRs. Seed suite, to be developed (shared runner, CI, generated app path map). | `README.md`, `design_discovery_walk.mjs`, `case_walk.mjs` | 21300 |
+| `e2e` | in-development | End-to-end browser walks (Playwright) over the built frontend; the required check for UI-changing PRs. Seed suite, to be developed (shared runner, CI, generated app path map). | `README.md`, `design_discovery_walk.mjs`, `case_walk.mjs` | 23200 |
 | `eval` | in-development | Local-model re-evaluation: classification and intake quality, latency, llama.cpp qualification and the second-brain retrieval benchmark. Everything here is marked to improve. | `local/README.md`, `local/llamacpp_qualification.py` | 1000 |
 | `frontend/src/api` | live | Typed API client wrappers per backend area, plus the generated contract types (generated/). | `client.ts`, `generated/` | 8900 |
 | `frontend/src/app` | live | Routing table and router hook, navigation history, selection, and the owner and target registries Bubu uses to find controls. | `routes.ts`, `useAppRouter.ts`, `designTargets.ts` | 700 |
-| `frontend/src/components` | live | Shared and top-level components (layout, workspace bootstrap, 3D viewer, error boundary); feature components live in the subdirectories. | `Layout.tsx`, `WorkspaceBootstrap.tsx` | 2800 |
-| `frontend/src/components/ai` | live | Jarvis chat sidecar: message rendering, workspace action cards, math text and proposal presentation. | `useJarvisSidecar.tsx`, `JarvisSidecar.css` | 3900 |
+| `frontend/src/components` | live | Shared and top-level components (layout, workspace bootstrap, 3D viewer, error boundary); feature components live in the subdirectories. | `Layout.tsx`, `WorkspaceBootstrap.tsx` | 2900 |
+| `frontend/src/components/ai` | live | Jarvis chat sidecar: message rendering, workspace action cards, math text and proposal presentation. | `useJarvisSidecar.tsx`, `JarvisSidecar.css` | 4600 |
 | `frontend/src/components/analytics` | live | Analytics dock content and its state logic. | `AnalyticsDockContent.tsx`, `analyticsState.ts` | 700 |
 | `frontend/src/components/bluecad` | live | BLUECAD workbench: project tree, 3D scene binding and selection. | `BluecadWorkbench.tsx`, `sceneBinding.ts` | 2400 |
 | `frontend/src/components/bubu` | live | Bubu, the assistant that points: chat bubble, guided tour, pointer overlay, dictation, page-context capture and conversation store. | `BubuBubble.tsx`, `useBubuIntegration.tsx`, `pointerDirectives.ts`, `guidedTour.ts` | 1900 |
-| `frontend/src/components/coding` | live | Coding workspace panels: provider quota rings and the relay monitor. | `ProviderQuotaPanel.tsx`, `RelayMonitorPanel.tsx` | 900 |
+| `frontend/src/components/coding` | live | Coding workspace panels: provider quota rings and the relay monitor. | `ProviderQuotaPanel.tsx`, `RelayMonitorPanel.tsx` | 1000 |
 | `frontend/src/components/design` | live | Design workspace pieces: component tree, splitter, node status and labels. | `DesignComponentTree.tsx` | 4600 |
 | `frontend/src/components/dynamic` | live | Dynamic plant simulation UI: scenario, schedule and controller editors, plant view, run results and synchronized charts. | `DynamicPanel.tsx`, `dynamicApi.ts` | 2300 |
 | `frontend/src/components/engineering` | live | Engineering properties panel, Jarvis engineering actions and previous-run loading. | `EngineeringProperties.tsx` | 1100 |
@@ -227,14 +230,14 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `frontend/src/components/studio` | live | Studio authoring editors: Python editor, unit, geometry and procedure authoring, derived documentation and workshop drafts. | `PythonEditor.tsx`, `UnitAuthoring.tsx`, `WorkshopDraftPanel.tsx` | 800 |
 | `frontend/src/components/threads` | live | State logic for AI threads. | `threadState.ts` | 100 |
 | `frontend/src/components/ui` | live | Shared UI primitives: button, field, surface, status badge, numeric input, context menu. | `Button.tsx`, `Field.tsx`, `Surface.tsx` | 500 |
-| `frontend/src/pages` | live | Page-level screens: Design project, Studio, Runs, Coding, Settings, Literature, Model dossier, Engineering Data, Development roadmap, AI threads, and the CFD panels. | `DesignProject.tsx`, `Studio.tsx`, `CodingWorkbench.tsx` | 12600 |
+| `frontend/src/pages` | live | Page-level screens: Design project, Studio, Runs, Coding, Settings, Literature, Model dossier, Engineering Data, Development roadmap, AI threads, and the CFD panels. | `DesignProject.tsx`, `Studio.tsx`, `CodingWorkbench.tsx` | 12800 |
 | `frontend/src/stages` | live | Stage containers for the Design workspace (process, studies, model, review), the environment panel and the process draft editor. | `registry.ts`, `ProcessStage.tsx`, `ModelStage.tsx` | 6800 |
-| `frontend/src/styles` | live | Design tokens and style sheets for the shell and each surface. | `tokens.css`, `global.css`, `lumen.css` | 6000 |
-| `frontend/tests` | live | Static frontend tests (node .mjs) run by `npm run build`; they assert literal strings and source patterns. | `package.json (scripts.build)` | 11000 |
+| `frontend/src/styles` | live | Design tokens and style sheets for the shell and each surface. | `tokens.css`, `global.css`, `lumen.css` | 6100 |
+| `frontend/tests` | live | Static frontend tests (node .mjs) run by `npm run build`; they assert literal strings and source patterns. | `package.json (scripts.build)` | 11400 |
 | `schemas` | live | JSON schemas for BLUECAD specs, results and tool registry, and Jarvis records. | `bluecad_geometry_spec_v0_1.schema.json` | <100 |
-| `scripts` | live | Repository tooling: CI gates, spec-status check, frontend contract codegen, module-table generator, code index and code-facts check, launcher, supervisor (Relay continuity, jobs, observer, host ops), worker routing, Copilot CLI delegation and control-room recovery (devctx). | `relay_continuity.py`, `devctx.py`, `worker_routing.py`, `copilot_worker.py`, `jarvisos_launcher.py`, `check_spec_status.py`, `check_never8_guard.py`, `search_guard.py` | 36100 |
+| `scripts` | live | Repository tooling: CI gates, spec-status check, frontend contract codegen, module-table generator, code index and code-facts check, launcher, supervisor (Relay continuity, jobs, observer, host ops), worker routing, Copilot CLI delegation and control-room recovery (devctx). | `relay_continuity.py`, `devctx.py`, `worker_routing.py`, `copilot_worker.py`, `jarvisos_launcher.py`, `check_spec_status.py`, `check_never8_guard.py`, `search_guard.py` | 36900 |
 | `scripts/benchmarks` | in-development | Solver benchmarks against real OpenFOAM, DWSIM and process libraries; today scripts that record evidence, to be turned into pinned regression tests. | `README.md`, `pageindex_bench.py` | 4000 |
 | `scripts/benchmarks/agent_eval` | in-development | Repeatable agent regression eval for the local default and the Hermes harness, driving chat interactions and scoring deterministic answers and Jarvis tool artifacts, with repeated, resumable, split and paired runs (pass^1, pass^k, standard errors); standard.py adds the bench-standard-v1 case sheet, outcome-only score, general two-stage (deterministic then recorded reviewer) grading with an invention rule, and the Italian per-cell report; reference_snapshot.py exports a deterministic public view snapshot that a sandboxed, read-only cloud reference arm may inspect. | `runner.py`, `standard.py`, `bench_standard_sample.json`, `bench_cases_v1.json`, `general_web_430.json`, `bench_cases_refs.py`, `long_chain_cases_v1.json`, `long_chain_refs.py`, `reference_shim.py`, `explorer.py`, `miner.py`, `example_tasks.json`, `new_functions_seed.py`, `new_functions_tasks.json`, `new_functions_report.py`, `reference_snapshot.py` | 7700 |
 | `tests` | live | Tests for the Relay supervisor's output parser and diagnostics (outside the backend suite). | `relay_reliability/` | 700 |
 
-Totals: 60 live, 7 in-development, 1 backlog-candidate.
+Totals: 61 live, 7 in-development, 1 backlog-candidate.

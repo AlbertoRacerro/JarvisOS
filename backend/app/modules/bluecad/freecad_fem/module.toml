@@ -5,4 +5,4 @@ owner = "maintainer"
 [audit]
 public_case = "unvalidated"
 alpha_target = "missing"
-note = "Spec 503 Case A and Case B real runs on an installed Linux FreeCAD are not done; everything is tested against a fake worker only."
+note = "Spec 503 Case A and Case B met their bands on FreeCAD 1.1.4 at f4249a19; later changes to reactions and meshing need them rerun on the exact head. The real tests are skipped in CI, which runs against a fake worker."

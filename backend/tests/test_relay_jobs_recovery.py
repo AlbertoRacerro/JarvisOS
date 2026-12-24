@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -75,6 +76,14 @@ def test_translation_rejects_reuse_spoofing_wrong_namespace_and_boot(tmp_path: P
         job["boot_id"] = "previous-boot"
     assert jobs.observed_pid(job, proc) is None
     assert not jobs.is_wrapper(job, proc)
+
+
+@pytest.mark.parametrize("recorded,expected", [("previous-boot", "lost"), ("boot-one", "unknown"), (None, "unknown")])
+def test_a_restarted_machine_proves_a_hidden_job_is_gone(tmp_path: Path, recorded: str | None, expected: str) -> None:
+    proc, job = table(tmp_path)
+    job.update(pid_namespace="pid:[77]", boot_id=recorded)  # another sandbox: absence alone proves nothing
+    jobs._VISIBLE_NAMESPACES.clear()
+    assert jobs.effective_status(job, proc) == expected
 
 
 def test_zombie_wrapper_is_lost_without_persistent_outcome(tmp_path: Path) -> None:
@@ -426,6 +435,7 @@ def test_worker_binds_validated_input_and_cwd_at_execution(tmp_path: Path, monke
 
 
 def test_workers_share_live_pool_admission_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(jobs, "MAX_WORKERS", 99)  # this test is about quota, not about the overall cap
     root = tmp_path / "control"
     task = tmp_path / "task.txt"
     task.write_text("task", encoding="utf-8")
@@ -578,3 +588,101 @@ def test_unqualified_default_reserves_full_host(tmp_path: Path, monkeypatch: pyt
     with pytest.raises(ValueError, match="resources exhausted"):
         jobs.start(["explicit"], job_type="compute", cores=1, **common)
 
+
+SESSION = "7f92f791-1c0a-4bba-8c0c-a083abfd7d28"
+
+
+def cut_off_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: dict[str, Any]) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    task = tmp_path / "task.txt"
+    task.write_text("task", encoding="utf-8")
+    monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
+    monkeypatch.setattr(jobs, "ledger", lambda *args: None)
+    routing = jobs._sibling("worker_routing")
+    monkeypatch.setattr(routing, "read_pools", lambda: {"claude": routing.Pool("claude", {"5h": 0.9}, 0.9)})
+    model = next(m for m in routing.MODELS if m.key == "sonnet")
+    common = {"root": tmp_path / "control", "spawn": lambda cmd: None, "wait": 0}
+    job = jobs.start(["bash", "-c", routing.bare_command(model)], worker="sonnet", inputs=[task], label="case",
+                     authority="spec 951", cwd=tmp_path, wall_hours=1, **common)
+    Path(job["log"]).write_text(json.dumps({"type": "result", "session_id": SESSION, **result}) +
+                                "\n[relay-jobs] failed (exit 1)\n", encoding="utf-8")
+    job.update(status="failed", exit_code=1, ended_at=jobs.iso(jobs.now_utc()))
+    jobs.write_json_atomic(jobs.job_path(job["id"], common["root"]), job)
+    return routing, job, common
+
+
+def test_a_worker_cut_off_by_the_usage_limit_goes_on_in_its_own_session_once(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, job, common = cut_off_worker(tmp_path, monkeypatch, {"api_error": "usage_limit_reached"})
+    lines = jobs.resume_cut_off(**common)
+    assert len(lines) == 1 and "resumed as" in lines[0]
+    again = next(j for j in jobs.all_jobs(common["root"]) if j["id"] != job["id"])
+    assert f"--resume {SESSION} " in again["argv"][2] and "TASK_FILE" not in again["argv"][2]
+    assert (again["cwd"], again["inputs"], again["authority"]) == (job["cwd"], job["inputs"], job["authority"])
+    assert jobs._validated_worker_pool(again) == "claude"
+    assert jobs.resume_cut_off(**common) == []  # the resumed worker owns the worktree now
+
+
+def test_work_a_later_worker_took_over_elsewhere_is_not_resumed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, job, common = cut_off_worker(tmp_path, monkeypatch, {"api_error": "usage_limit_reached"})
+    job["spec"] = "503"
+    jobs.write_json_atomic(jobs.job_path(job["id"], common["root"]), job)
+    later = {**job, "id": "j-20991231T000000Z-abcdef", "cwd": "/elsewhere", "created_at": "2099-12-31T00:00:00Z", "status": "succeeded"}
+    jobs.write_json_atomic(jobs.job_path(later["id"], common["root"]), later)
+    assert jobs.resume_cut_off(**common) == []
+
+
+def test_a_worker_cannot_enter_a_session_no_cut_off_worker_left(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    routing, job, common = cut_off_worker(tmp_path, monkeypatch, {"api_error": "usage_limit_reached"})
+    model = next(m for m in routing.MODELS if m.key == "sonnet")
+    line = routing.bare_command(model, None, "00000000-0000-0000-0000-000000000000")
+    with pytest.raises(ValueError, match="resume refused"):
+        jobs.start(["bash", "-c", line], worker="sonnet", inputs=[tmp_path / "task.txt"], label="case", authority="spec 951",
+                   cwd=tmp_path, wall_hours=1, **common)
+
+
+def test_a_damaged_record_does_not_stop_the_others(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, job, common = cut_off_worker(tmp_path, monkeypatch, {"api_error": "usage_limit_reached"})
+    broken = {k: v for k, v in job.items() if k not in ("cwd", "spec")} | {"id": "j-20260101T000000Z-abcdef"}
+    jobs.write_json_atomic(jobs.job_path(broken["id"], common["root"]), broken)
+    assert "resumed as" in jobs.resume_cut_off(**common)[0]
+
+
+def test_a_cut_off_worker_waits_when_quota_is_not_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    routing, _, common = cut_off_worker(tmp_path, monkeypatch, {"api_error": "usage_limit_reached"})
+    monkeypatch.setattr(routing, "read_pools", lambda: {"claude": routing.Pool("claude", {"5h": 0.0}, 0.0)})
+    assert "not resumed" in jobs.resume_cut_off(**common)[0]
+    assert len(jobs.all_jobs(common["root"])) == 1
+
+
+@pytest.mark.parametrize("result", [{"api_error": "overloaded"}, {"api_error": "usage_limit_reached", "session_id": "x; rm"}])
+def test_only_a_usage_limit_with_a_real_session_is_resumed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                           result: dict[str, Any]) -> None:
+    _, _, common = cut_off_worker(tmp_path, monkeypatch, result)
+    assert jobs.resume_cut_off(**common) == []
+
+
+def test_a_resume_line_is_the_only_other_command_a_worker_may_run() -> None:
+    routing = jobs._sibling("worker_routing")
+    model = next(m for m in routing.MODELS if m.key == "sonnet")
+    line = routing.bare_command(model, None, SESSION)
+    assert routing.is_worker_command("sonnet", None, ["bash", "-c", line])
+    assert not routing.is_worker_command("sonnet", None, ["bash", "-c", line + " && true"])
+
+
+def test_a_fifth_worker_waits_while_calculations_still_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    task = tmp_path / "task.txt"
+    task.write_text("task", encoding="utf-8")
+    monkeypatch.setattr(jobs, "allowed_roots", lambda: (tmp_path,))
+    monkeypatch.setattr(jobs, "ledger", lambda *args: None)
+    routing = jobs._sibling("worker_routing")
+    monkeypatch.setattr(routing, "read_pools", lambda: {"claude": routing.Pool("claude", {"5h": 1.0}, 1.0)})
+    model = next(m for m in routing.MODELS if m.key == "sonnet")
+    common = {"authority": "cap", "wall_hours": 1, "root": tmp_path / "control", "spawn": lambda cmd: None, "wait": 0}
+    argv = ["bash", "-c", routing.bare_command(model)]
+    for i in range(5):
+        (tmp_path / str(i)).mkdir()
+    for i in range(4):
+        jobs.start(argv, worker="sonnet", inputs=[task], label=str(i), cwd=tmp_path / str(i), **common)
+    with pytest.raises(ValueError, match="4 workers already running"):
+        jobs.start(argv, worker="sonnet", inputs=[task], label="4", cwd=tmp_path / "4", **common)
+    assert jobs.start(["solve"], job_type="compute", cores=1, label="cfd", cwd=tmp_path, **common)["status"] == "starting"

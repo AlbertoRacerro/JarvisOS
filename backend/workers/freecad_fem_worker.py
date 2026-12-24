@@ -14,8 +14,10 @@ import json
 import math
 import os
 import re
+import signal
 import sys
 import traceback
+import unicodedata
 
 OPERATIONS = ("probe", "inspect", "run")
 JOB_FIELDS = ("operation", "part", "object_name", "parameter_overrides", "settings", "material", "tools",
@@ -30,6 +32,8 @@ ALIAS = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 PART_NAME = "part.FCStd"
 ANALYSIS_NAME = "analysis.FCStd"
 WORKDIR = "solver"
+MESHDIR = "mesh"  # geometry, Gmsh script and mesh of the run, kept with it
+FEM_SOLID = "JarvisFemSolid"  # copy of a contained solid, placed globally, that the analysis refers to
 
 
 class WorkerError(Exception):
@@ -39,11 +43,22 @@ class WorkerError(Exception):
         self.message = message
 
 
+def _has_control_characters(value):
+    """A newline in any job string could become a live card in the CalculiX deck or a line of the Gmsh script."""
+    if isinstance(value, str):
+        return any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in value)
+    if isinstance(value, dict):
+        return any(_has_control_characters(item) for pair in value.items() for item in pair)
+    return isinstance(value, list) and any(_has_control_characters(item) for item in value)
+
+
 def _load_job(path):
     with open(path, encoding="utf-8") as handle:
         job = json.load(handle)
     if not isinstance(job, dict) or set(job) - set(JOB_FIELDS):
         raise WorkerError("FREECAD_FEM_JOB_INVALID", "job holds unknown fields")
+    if _has_control_characters(job):
+        raise WorkerError("FREECAD_FEM_JOB_INVALID", "job strings must not hold control characters")
     if job.get("operation") not in OPERATIONS:
         raise WorkerError("FREECAD_FEM_JOB_INVALID", "unknown operation")
     if job.get("part", PART_NAME) != PART_NAME:
@@ -84,27 +99,33 @@ def _probe(job):
         "Fem::SolverCcxTools": ObjectsFem.makeSolverCalculiXCcxTools,
     }
     missing = {}
-    present = {}
+    made = {}
     for type_name, properties in (job.get("contract_properties") or {}).items():
         maker = makers.get(type_name)
         if maker is None:
             missing[type_name] = ["<object type unknown to the worker>"]
             continue
-        obj = maker(doc)
-        names = list(obj.PropertiesList)
-        present[type_name] = names
-        gone = [prop for prop in properties if prop not in names]
+        obj = made[type_name] = maker(doc)
+        gone = [prop for prop in properties if prop not in obj.PropertiesList]
         if gone:
             missing[type_name] = gone
     enums = {}
     for type_name, prop in (("Fem::FemMeshGmsh", "Algorithm2D"), ("Fem::FemMeshGmsh", "Algorithm3D"),
                             ("Fem::FemMeshGmsh", "ElementOrder"), ("Fem::SolverCcxTools", "MatrixSolverType")):
-        for obj in doc.Objects:
-            if obj.TypeId == type_name and prop in obj.PropertiesList:
-                enums[type_name + "." + prop] = list(obj.getEnumerationsOfProperty(prop))
+        # keyed by the maker: FreeCAD's TypeId (e.g. a Python feature type) need not match the contract's name
+        obj = made.get(type_name)
+        if obj is not None and prop in obj.PropertiesList:
+            enums[type_name + "." + prop] = list(obj.getEnumerationsOfProperty(prop))
     freecad.closeDocument(doc.Name)
     return {"freecad_version": ".".join(str(part) for part in freecad.Version()[:4]),
             "property_drift": missing, "enumerations": enums, "contract_ok": not missing}
+
+
+def _dimension(value):
+    """Unit signature of a spreadsheet value; None for a plain number or text."""
+    unit = getattr(value, "Unit", None)
+    signature = None if unit is None else tuple(unit.Signature)
+    return signature if signature and any(signature) else None
 
 
 def _open_copy(job):
@@ -116,38 +137,74 @@ def _open_copy(job):
     except Exception as exc:  # FreeCAD raises generic exceptions
         raise WorkerError("FREECAD_FEM_PART_UNREADABLE", f"FreeCAD could not open the part: {exc}") from exc
     overrides = job.get("parameter_overrides") or []
+    changed = []
     if overrides:
+        doc.recompute()  # the values being replaced
         sheets = [obj for obj in doc.Objects if obj.TypeId == "Spreadsheet::Sheet"]
         for item in overrides:
             cell = None
             for sheet in sheets:
                 cell = sheet.getCellFromAlias(item["alias"])
                 if cell:
+                    changed.append((item["alias"], sheet, cell, _dimension(sheet.get(cell))))
                     sheet.set(cell, item["expression"])
                     break
             if not cell:
                 raise WorkerError("FREECAD_ALIAS_NOT_FOUND", "alias not found in any spreadsheet: {}".format(item["alias"]))
-        doc.recompute()
-    else:
-        doc.recompute()
+    doc.recompute()
     bad = [obj.Name for obj in doc.Objects if "Invalid" in obj.State or "Error" in obj.State]
     if bad:
         raise WorkerError("FREECAD_RECOMPUTE_FAILED", "recompute failed for: {}".format(", ".join(bad[:10])))
+    for alias, sheet, cell, before in changed:
+        after = _dimension(sheet.get(cell))
+        # FreeCAD would read "300 kg" as 300 mm; a plain number takes the unit of whatever uses the parameter.
+        if after is not None and after != before:
+            hint = ("it is a plain number, so type a number or a formula without a unit: 120, not 120 mm "
+                    "(divide a length in a formula by 1 mm)" if before is None
+                    else "type a value with the same kind of unit as the current one, or a plain number")
+            raise WorkerError("FREECAD_ALIAS_UNIT_MISMATCH",
+                              f"the unit of the new value of {alias} does not match the one it replaces: {hint}")
     return doc
+
+
+def _shape_of(obj):
+    """The object's own geometry; None for a container (an App::Part or a folder only shows its children), for a
+    link-array element (its ``Shape`` lacks the array's placement) and for a FEM mesh object, whose ``Shape`` is a
+    link to another object."""
+    shape = getattr(obj, "Shape", None)
+    if not hasattr(shape, "isNull") or shape.isNull() or any(
+            obj.isDerivedFrom(kind) for kind in ("App::Part", "App::DocumentObjectGroup", "App::LinkElement")):
+        return None
+    return shape
+
+
+def _global_shape(obj):
+    """The solid where FreeCAD places it, containers included: the frame Gmsh meshes it in."""
+    shape = obj.Shape.copy()
+    if hasattr(obj, "getGlobalPlacement"):
+        shape.Placement = obj.getGlobalPlacement()
+        return shape
+    # An App::Link has no such method: its shape is already where it sits inside its container.
+    container = obj.getParentGeoFeatureGroup()
+    if container is not None:
+        shape.Placement = container.getGlobalPlacement().multiply(shape.Placement)
+    return shape
 
 
 def _solid(doc, name):
     candidates = []
     for obj in doc.Objects:
-        shape = getattr(obj, "Shape", None)
-        if shape is None or shape.isNull() or not shape.Solids:
+        shape = _shape_of(obj)
+        if shape is None or not shape.Solids:
             continue
         if name is not None and obj.Name != name:
             continue
         candidates.append(obj)
     if name is None:
+        # an earlier run's analysis.FCStd also holds our copy of the solid: the original is the part
+        candidates = [obj for obj in candidates if not obj.Name.startswith(FEM_SOLID)] or candidates
         # prefer solids no other object consumes (the visible result of the model tree)
-        top = [obj for obj in candidates if not [o for o in obj.InList if getattr(o, "Shape", None) is not None]]
+        top = [obj for obj in candidates if not [o for o in obj.InList if _shape_of(o) is not None]]
         candidates = top or candidates
     if len(candidates) != 1:
         raise WorkerError("FREECAD_FEM_SOLID_AMBIGUOUS" if candidates else "FREECAD_FEM_SOLID_MISSING",
@@ -162,9 +219,9 @@ def _vec(vector):
     return [float(vector.x), float(vector.y), float(vector.z)]
 
 
-def _faces(obj):
+def _faces(shape):
     out = []
-    for index, face in enumerate(obj.Shape.Faces, start=1):
+    for index, face in enumerate(shape.Faces, start=1):
         entry = {"face": index, "surface": type(face.Surface).__name__, "area_mm2": float(face.Area),
                  "centroid_mm": _vec(face.CenterOfMass), "normal": None}
         if entry["surface"] == "Plane":
@@ -194,18 +251,23 @@ def _inspect(job):
     doc = _open_copy(job)
     solids = []
     for obj in doc.Objects:
-        shape = getattr(obj, "Shape", None)
-        if shape is not None and not shape.isNull() and shape.Solids:
+        shape = _shape_of(obj)
+        if shape is not None and shape.Solids:
             solids.append({"object": obj.Name, "label": obj.Label, "solids": len(shape.Solids),
                            "volume_mm3": float(shape.Volume)})
     target = _solid(doc, job.get("object_name"))
-    result = {"solids": solids, "object": target.Name, "faces": _faces(target), "aliases": _aliases(doc),
-              "volume_mm3": float(target.Shape.Volume)}
+    shape = _global_shape(target)
+    result = {"solids": solids, "object": target.Name, "faces": _faces(shape), "aliases": _aliases(doc),
+              "volume_mm3": float(shape.Volume)}
     freecad.closeDocument(doc.Name)
     return result
 
 
 def _set_prefs(freecad, tools, cpus):
+    # With 1 CPU set, FreeCAD starts ccx with OMP_NUM_THREADS = every host CPU; ccx's own cap keeps the setting true.
+    os.environ["NUMBER_OF_CPUS"] = str(int(cpus))
+    # Multithreaded SPOOLES in ccx 2.21 now and then returns wrong displacements with exit code 0; one thread does not.
+    os.environ["CCX_NPROC_EQUATION_SOLVER"] = "1"
     ccx = freecad.ParamGet("User parameter:BaseApp/Preferences/Mod/Fem/Ccx")
     ccx.SetBool("UseStandardCcxLocation", False)
     ccx.SetString("ccxBinaryPath", tools["ccx"]["path"])
@@ -213,6 +275,8 @@ def _set_prefs(freecad, tools, cpus):
     gmsh = freecad.ParamGet("User parameter:BaseApp/Preferences/Mod/Fem/Gmsh")
     gmsh.SetBool("UseStandardGmshLocation", False)
     gmsh.SetString("gmshBinaryPath", tools["gmsh"]["path"])
+    gmsh.SetInt("NumOfThreads", int(cpus))  # FreeCAD's default is every host CPU
+    gmsh.SetString("LogVerbosity", "4")
 
 
 def _refs(obj, faces):
@@ -242,11 +306,64 @@ def _mesh_quality(fem_mesh):
         return None
 
 
+def _request_nodal_reactions(inp_path, fixed_names):
+    """FreeCAD asks only for reaction totals; per-support force and moment need the nodal values as well."""
+    with open(inp_path, encoding="utf-8") as handle:
+        deck = handle.read()
+    for name in fixed_names:
+        deck = re.sub(r"(?mi)^(\*NODE PRINT, NSET={}), TOTALS=ONLY[ \t]*$".format(re.escape(name)), r"\1", deck)
+    with open(inp_path, "w", encoding="utf-8") as handle:
+        handle.write(deck)
+
+
+def _set_self_weight(obj, gravity_mm_s2, vector):
+    magnitude = math.sqrt(sum(c * c for c in gravity_mm_s2))
+    obj.GravityAcceleration = "{!r} mm/s^2".format(magnitude)
+    if magnitude:
+        obj.GravityDirection = vector(*(c / magnitude for c in gravity_mm_s2))
+
+
+def _set_mesh(mesh, part, settings):
+    mesh.Shape = part
+    mesh.CharacteristicLengthMax = "{!r} mm".format(float(settings.get("mesh_max_length_mm", 10.0)))
+    mesh.CharacteristicLengthMin = "{!r} mm".format(float(settings.get("mesh_min_length_mm", 0.0)))
+    second_order = int(settings.get("mesh_element_order", 2)) == 2
+    mesh.ElementOrder = "2nd" if second_order else "1st"
+    # Without it curved second-order elements on a thin wall come out inverted and CalculiX refuses the mesh.
+    mesh.HighOrderOptimize = "Optimization" if second_order else "None"
+    mesh.Algorithm2D = settings.get("mesh_algorithm_2d", "Automatic")
+    mesh.Algorithm3D = settings.get("mesh_algorithm_3d", "Automatic")
+    mesh.ElementDimension = "3D"
+    mesh.OptimizeStd = True
+    mesh.OptimizeNetgen = False
+
+
+def _make_mesh(tool):
+    """FreeCAD's ``create_mesh`` works in the system temp directory, discards Gmsh's output and ignores its errors."""
+    tool.update_mesh_data()
+    tool.get_tmp_file_paths(os.path.abspath(MESHDIR), True)
+    tool.get_gmsh_command()
+    tool.write_gmsh_input_files()
+    process = tool.compute()
+    finished = process.waitForFinished(-1)
+    output = "".join(bytes(channel.data()).decode("utf-8", "replace")
+                     for channel in (process.readAllStandardOutput(), process.readAllStandardError()))
+    print(output, flush=True)
+    errors = [line.strip() for line in output.splitlines() if line.startswith("Error")]
+    crashed = not finished or process.exitStatus() != type(process).ExitStatus.NormalExit
+    if crashed or process.exitCode() != 0 or errors:
+        reason = errors[0] if errors else "it did not finish" if crashed else f"exit code {process.exitCode()}"
+        raise WorkerError("FREECAD_FEM_MESH_FAILED", f"Gmsh failed: {reason}")
+
+
 def _solve_and_load(fea):
     try:
         status = fea.ccx_run()
     except Exception as exc:
         raise WorkerError("FREECAD_FEM_SOLVER_FAILED", "CalculiX execution failed") from exc
+    finally:
+        # FreeCAD keeps the solver's output to itself; the run log must hold it.
+        print(getattr(fea, "ccx_stdout", ""), getattr(fea, "ccx_stderr", ""), sep="\n", flush=True)
     if status != 0:
         raise WorkerError("FREECAD_FEM_SOLVER_FAILED", f"CalculiX returned {status}")
     try:
@@ -276,8 +393,12 @@ def _run(job):
     _set_prefs(freecad, tools, settings.get("solver_cpus", 1))
 
     doc = _open_copy(job)
-    part = _solid(doc, job.get("object_name"))
-    faces_now = {item["face"] for item in _faces(part)}
+    source = part = _solid(doc, job.get("object_name"))
+    if source.getParentGeoFeatureGroup() is not None or not hasattr(source, "getGlobalPlacement"):
+        # FreeCAD's mesher and constraint writers read the object's local shape, not where its container puts it.
+        part = doc.addObject("Part::Feature", FEM_SOLID)
+        part.Shape = _global_shape(source)
+    faces_now = {item["face"] for item in _faces(part.Shape)}
     for group in ("fixed", "forces", "pressures"):
         for constraint in settings.get(group) or []:
             for ref in constraint["faces"]:
@@ -326,27 +447,23 @@ def _run(job):
         analysis.addObject(obj)
     if settings.get("self_weight_enabled"):
         obj = ObjectsFem.makeConstraintSelfWeight(doc, "SelfWeight")
-        obj.Gravity_x, obj.Gravity_y, obj.Gravity_z = (float(c) for c in settings["gravity_m_s2"])
+        _set_self_weight(obj, [float(c) for c in settings["gravity_m_s2"]], freecad.Vector)
         analysis.addObject(obj)
     mesh = ObjectsFem.makeMeshGmsh(doc, "Mesh")
-    mesh.Part = part
-    mesh.CharacteristicLengthMax = "{!r} mm".format(float(settings.get("mesh_max_length_mm", 10.0)))
-    mesh.CharacteristicLengthMin = "{!r} mm".format(float(settings.get("mesh_min_length_mm", 0.0)))
-    mesh.ElementOrder = "2nd" if int(settings.get("mesh_element_order", 2)) == 2 else "1st"
-    mesh.Algorithm2D = settings.get("mesh_algorithm_2d", "Automatic")
-    mesh.Algorithm3D = settings.get("mesh_algorithm_3d", "Automatic")
-    mesh.ElementDimension = "3D"
+    _set_mesh(mesh, part, settings)
     analysis.addObject(mesh)
     doc.recompute()
     os.makedirs(WORKDIR, exist_ok=True)
 
-    gmsh = GmshTools(mesh)
-    gmsh.create_mesh()
+    mesh.WorkingDirectory = os.path.abspath(MESHDIR)
+    os.makedirs(MESHDIR, exist_ok=True)
+    _make_mesh(GmshTools(mesh))
     fem_mesh = mesh.FemMesh
     if not fem_mesh.VolumeCount:
         raise WorkerError("FREECAD_FEM_MESH_FAILED", "Gmsh produced no volume elements")
     mesh_info = {"nodes": int(fem_mesh.NodeCount), "volumes": int(fem_mesh.VolumeCount),
-                 "min_quality": _mesh_quality(fem_mesh), "element_order": int(settings.get("mesh_element_order", 2))}
+                 "min_quality": _mesh_quality(fem_mesh), "element_order": int(settings.get("mesh_element_order", 2)),
+                 "high_order_optimize": str(mesh.HighOrderOptimize)}
 
     fea = ccxtools.FemToolsCcx(analysis, solver)
     fea.update_objects()
@@ -357,17 +474,39 @@ def _run(job):
         raise WorkerError("FREECAD_FEM_PREREQUISITES", f"FreeCAD prerequisites failed: {problem}")
     fea.purge_results()
     fea.write_inp_file()
+    _request_nodal_reactions(fea.inp_file_name, fixed_set_names)
     _solve_and_load(fea)
     frd = sorted(glob.glob(os.path.join(WORKDIR, "*.frd")))
     dat = sorted(glob.glob(os.path.join(WORKDIR, "*.dat")))
     if not frd:
         raise WorkerError("FREECAD_FEM_SOLVER_FAILED", "the solver wrote no .frd result file")
     doc.saveAs(os.path.abspath(ANALYSIS_NAME))
-    result = {"object": part.Name, "mesh": mesh_info, "fixed_set_names": fixed_set_names, "volume_mm3": float(part.Shape.Volume),
-              "frd": frd[0], "dat": dat[0] if dat else None, "analysis_file": ANALYSIS_NAME,
+    result = {"object": source.Name, "mesh": mesh_info, "fixed_set_names": fixed_set_names, "volume_mm3": float(part.Shape.Volume),
+              "frd": frd[0], "dat": dat[0] if dat else None, "inp": os.path.relpath(fea.inp_file_name),
+              "analysis_file": ANALYSIS_NAME,
               "freecad_version": ".".join(str(p) for p in freecad.Version()[:4])}
     freecad.closeDocument(doc.Name)
     return result
+
+
+def _watch_lifeline():
+    """Kill the whole run when Jarvis dies: its limits die with it, and Gmsh and ccx would go on.
+
+    Jarvis holds the write end of our stdin and never writes. The watcher is a process, not a thread,
+    because FreeCAD may keep the interpreter lock while it waits for a tool.
+    """
+    if os.environ.pop("JARVIS_FEM_LIFELINE", None) != "stdin":
+        return
+    if os.fork() == 0:
+        try:
+            while os.read(0, 4096):
+                pass
+        finally:
+            os.killpg(0, signal.SIGKILL)  # the group Jarvis started for this run, this process included
+            os._exit(1)
+    devnull = os.open(os.devnull, os.O_RDONLY)  # Gmsh and ccx need not see the pipe
+    os.dup2(devnull, 0)
+    os.close(devnull)
 
 
 def main(argv):
@@ -375,6 +514,7 @@ def main(argv):
         sys.stderr.write("usage: freecad_fem_worker.py <probe|inspect|run> job.json result.json\n")
         return 2
     operation, job_path, result_path = argv[1:4]
+    _watch_lifeline()  # before FreeCAD is imported: forking is safe only while there is one thread
     result = {"operation": operation, "ok": False, "error": None}
     try:
         job = _load_job(job_path)

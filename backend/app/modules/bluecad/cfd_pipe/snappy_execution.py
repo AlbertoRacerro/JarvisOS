@@ -27,7 +27,6 @@ from app.modules.bluecad.cfd_pipe.mesh_location import Point, enclosure_bounds_m
 from app.modules.bluecad.cfd_pipe.mesh_reading import read_mesh_against_cad
 from app.modules.bluecad.cfd_pipe.region_mapping import CheckedRegion, RegionMappingError
 from app.modules.bluecad.cfd_pipe.snappy_settings import (
-    PATCH_ROLES,
     MeshSettingError,
     MeshSettingsAdmission,
     background_cells,
@@ -155,7 +154,7 @@ def run_snappy_mesh(
         return refused(str(exc))
     record["location"] = {"point": list(location.point), "origin": location.origin, "candidate": location.candidate,
                           "clearance_m": location.clearance_m, "required_clearance_m": location.required_clearance_m}
-    patches = {role: getattr(region.mapping, role).name for role in PATCH_ROLES}
+    patches = {role: getattr(region.mapping, role).name for role in region.mapping.roles}
     surfaces = case_dir / "constant" / "triSurface"
     try:
         export_cfd_region(region.mapping, region.enclosure, region.solid, surfaces)

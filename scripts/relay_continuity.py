@@ -252,7 +252,7 @@ def command_missions(args: argparse.Namespace) -> int:
 
 def command_roadmap(args: argparse.Namespace) -> int:
     """Roadmap mode (spec 203): `start` under a recorded directive, `stop` pauses it, `status` shows it. A running
-    cycle is never interrupted; use `stop` (the owner's) for that."""
+    turn is never interrupted; a paused cycle starts no further turn until `start`."""
     root = control_root()
     if args.action == "status":
         print(json.dumps(load_roadmap(root), indent=1))
@@ -601,9 +601,17 @@ def command_watch(args: argparse.Namespace) -> int:
                                      doing=lambda t=now: observe.doing_lines(repo, t),
                                      control_dir=Path(os.environ.get("JARVIS_CONTROL_DIR", str(root.parent))), repo=repo,
                                      failures=int(state["notify"].get("failures") or 0),
-                                     question_send=send_question if bot or webhook else None)
+                                     question_send=send_question if bot or webhook else None,
+                                     rewrite=(lambda facts: load_sibling("slack_talk", "slack_talk.py").digest(repo, facts))
+                                     if bot else None)
                 if bot:
-                    poll_slack_questions(obs, bot, root, repo, observe, now)
+                    slack = load_sibling("slack_talk", "slack_talk.py")
+                    poll_slack_questions(
+                        obs, bot, root, repo, observe, now,
+                        talk=lambda *, history, questions, slack=slack, observe=observe, now=now: slack.converse(
+                            repo, root, history=history, questions=questions,
+                            state=observe.digest_text(observe.snapshot(root, repo, now), since=None, merges=[],
+                                                      doing=observe.doing_lines(repo, now))))
             except Exception as exc:  # noqa: BLE001 - observation never stops the watcher
                 log(f"observe: internal error {type(exc).__name__}")
             store.save(state, now)

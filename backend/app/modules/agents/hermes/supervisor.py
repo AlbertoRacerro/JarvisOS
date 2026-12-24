@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import logging
 import math
@@ -12,6 +13,7 @@ import sqlite3
 import subprocess
 import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,7 +25,7 @@ from app.core.paths import build_paths
 from app.modules.agents.hermes.broker_mcp import _TOOL_DISCOVER_TOOL
 from app.modules.agents.hermes.message_budget import (
     DEFAULT_STEP_OVERHEAD,
-    compact_local_messages,
+    fit_local_messages,
     measured_overhead,
     preserve_local_messages,
 )
@@ -78,6 +80,8 @@ from app.modules.ai.contracts import AIUsageSource
 from app.modules.ai.execution import AiTaskOutcome, run_ai_task
 from app.modules.ai.jarvis_context import PRODUCTION_CAPABILITY_REGISTRY, build_jarvis_context_preview
 from app.modules.ai.jarvis_context_models import JarvisCapabilityDescriptor, JarvisContextRequest
+from app.modules.ai.live_usage import chat_session
+from app.modules.ai.thread_attachments import ThreadAttachment, with_files
 from app.modules.events.service import log_event
 
 # Rule clauses from JuliusBrussee/caveman, skills/caveman/SKILL.md (Apache-2.0),
@@ -96,7 +100,7 @@ INTERMEDIATE_PROSE_INSTRUCTIONS = (
 
 logger = logging.getLogger(__name__)
 
-UPSTREAM_REVISION = "2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19"
+UPSTREAM_REVISION = "a6a705983d77be85fa50121eb5f7768f4f6c321d"
 _MAPPING_EVENT = "hermes.session_bound"
 _AGENT_EVENT = "hermes.agent_event"
 _CONTROL_EVENT = "hermes.control"
@@ -144,6 +148,9 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "jarvis_consult", "jarvis_consult_read",
                                   "mcp__jarvis__jarvis_tool_discover", "jarvis_tool_discover",
                                   "memory", "session_search"})
+# "--die-with-parent" follows the thread that starts the worker, not the whole server: started from a request's
+# short-lived thread, the worker was killed in the middle of a later answer. This thread lasts as long as the server.
+_SPAWNER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hermes-spawner")
 _BWRAP_PREFIX = ("bwrap", "--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", "--")
 
 _HERMES_CONTEXT_CAPABILITY = JarvisCapabilityDescriptor(
@@ -506,7 +513,10 @@ def bench_input_capacity(route: str, requested_output: Any) -> tuple[int | None,
 
     binding, _ = resolve_binding(route)
     entry = get_active_model_entry()
-    window = getattr(entry, "ctx_size", None) or (binding.context_window_tokens if binding else None)
+    # The active model serves only the llama route; another local runtime keeps its own window.
+    serves_route = binding is None or getattr(binding, "provider_id", "local_llamacpp") == "local_llamacpp"
+    window = (getattr(entry, "ctx_size", None) if serves_route else None) or (
+        binding.context_window_tokens if binding else None)
     output = requested_output if isinstance(requested_output, int) and not isinstance(requested_output, bool) \
         and requested_output > 0 else DEFAULT_LOCAL_OUTPUT_CAP
     if binding is not None:
@@ -989,6 +999,7 @@ def run_governed_inference(
     reasoning_effort: str | None = None,
     allow_tool_call_finalization: bool = True,
     pre_answer_check: Callable[[str], str | None] | None = None,
+    session: str | None = None,
 ) -> dict[str, Any]:
     if envelope.agent_session is None:
         return {"status": "refused"}
@@ -1019,8 +1030,10 @@ def run_governed_inference(
         runner_kwargs = run_ai_task_kwargs(current, structured_output_schema=structured_output_schema,
                                            temperature=temperature)
         metadata: dict[str, str] = {"reasoning_phase": reasoning_phase} if reasoning_phase else {}
-        if reasoning_effort == "low":
-            metadata["reasoning_effort"] = "low"
+        if reasoning_effort is not None:
+            metadata["reasoning_effort"] = reasoning_effort
+        if session is not None:
+            metadata["session"] = session
         runner_kwargs["metadata"] = metadata
         outcome = runner(**runner_kwargs)
         if on_outcome is not None:
@@ -1172,6 +1185,7 @@ def dispatch_tool(
     browser_page_runner: Any = None,
     active_plan: dict[str, Any] | None = None,
     turn_tool_outputs: list[dict[str, Any]] | None = None,
+    turn_files: tuple[str, ...] = (),
     trigger_codes: list[str] | None = None,
 ) -> StructuredToolResult:
     now = datetime.now(UTC)
@@ -1212,6 +1226,7 @@ def dispatch_tool(
                 call,
                 turn_id=interaction_id,
                 turn_tool_outputs=turn_tool_outputs,
+                turn_files=turn_files,
                 trigger_codes=trigger_codes,
             )
         else:
@@ -1847,6 +1862,7 @@ class HermesSupervisor:
         self.session: AgentSessionRef | None = None
         self.last_error: str | None = None
         self.cancelled: set[str] = set()
+        self.stopped_turns: set[str] = set()
         self.live_grants: dict[str, CapabilityGrantRef] = {}
         self.last_flow: dict[str, str] = {}
         self.last_ledger_id: dict[str, str] = {}
@@ -1858,6 +1874,10 @@ class HermesSupervisor:
         self.turn_tool_outputs: list[dict[str, Any]] = []
         self.active_turn_plan: dict[str, Any] = {"steps": [], "findings": []}
         self.active_turn_prompt: str = ""
+        self.active_turn_images: list[str] = []
+        self.active_turn_files: list[ThreadAttachment] = []
+        self.active_turn_effort: str | None = None
+        self.stop_requested = False
         self.active_knowledge_views: list[str] | None = None
         self.turn_unlocked_tools: set[str] = set()
         self.turn_all_admitted_tools: list[dict[str, Any]] = []
@@ -1980,8 +2000,9 @@ class HermesSupervisor:
                        self.python, "-m", "app.modules.agents.hermes.worker_shim"]
             process_env = env
         with open(self.home / "worker.stderr.log", "w", encoding="utf-8") as stderr_log:
-            process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                       stderr=stderr_log, text=True, bufsize=1, env=process_env)
+            process = _SPAWNER.submit(
+                subprocess.Popen, command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=stderr_log, text=True, bufsize=1, env=process_env).result()
         with self.response_ready:
             self.process = process
             self.worker_lost = False
@@ -2018,6 +2039,11 @@ class HermesSupervisor:
 
     def _handle_relay(self, frame: dict[str, Any]) -> None:
         result: dict[str, Any]
+        turn = self.active_interaction_id  # a stopped turn's last step may end after the next one has begun
+
+        def stopped(_value: str = "") -> bool:
+            return turn is not None and turn in self.stopped_turns
+
         try:
             selected_route: str | None
             if self.route_for_role is not None:
@@ -2052,13 +2078,18 @@ class HermesSupervisor:
                 try:
                     with open_sqlite_connection() as connection:
                         log_event(connection, event_type=event_type, actor="jarvis",
-                                  target_type="ai_thread_interaction", target_id=self.active_interaction_id,
+                                  target_type="ai_thread_interaction", target_id=turn,
                                   workspace_id=self.session.workspace_id if self.session else None,
                                   payload=payload)
                         connection.commit()
                 except (sqlite3.OperationalError, sqlite3.IntegrityError) as exc:
                     if "no such table: events" not in str(exc) and "foreign key constraint failed" not in str(exc).lower():
                         raise
+
+            if self.active_turn_files and is_local_route(selected_route):
+                frame["messages"] = with_files(
+                    frame.get("messages", []), self.active_turn_files,
+                    bench_input_capacity(selected_route, frame.get("max_output_tokens"))[0])
 
             if not self.turn_light and selected_route.startswith("local:"):
                 from app.modules.consult.config import load_consult_config
@@ -2127,16 +2158,16 @@ class HermesSupervisor:
             if selected_route.startswith("local:"):
                 frame["tools"] = compact_tool_schemas(tools)
                 tools = frame["tools"]
-                capacity, context_window, output_reserve = (bench_input_capacity(selected_route, frame.get("max_output_tokens"))
-                                                             if self.bench_preserve_context else (None, None, None))
+                capacity, context_window, output_reserve = bench_input_capacity(
+                    selected_route, frame.get("max_output_tokens"))
                 tool_prompts = [_local_tool_prompt(tool) for tool in tools]
                 protocol = (RELAY_TOOL_PROTOCOL + tool_protocol_suffix) if tools else ""
                 if self.bench_preserve_context:
                     frame["messages"], step_size = preserve_local_messages(
                         frame.get("messages", []), tool_prompts, protocol, self.step_overhead, budget=capacity)
                 else:
-                    frame["messages"], step_size = compact_local_messages(
-                        frame.get("messages", []), tool_prompts, protocol, self.step_overhead)
+                    frame["messages"], step_size = fit_local_messages(
+                        frame.get("messages", []), tool_prompts, protocol, self.step_overhead, capacity)
                 if self.bench_preserve_context and step_size is not None and (capacity is None or step_size["over_budget"]):
                     record_event("hermes.context_over_budget", {
                         "step": self.turn_step_count, "estimated_tokens": step_size["estimated_tokens"],
@@ -2158,6 +2189,8 @@ class HermesSupervisor:
                 step_outcomes: list[AiTaskOutcome] = []
 
                 def record_flow(outcome: AiTaskOutcome) -> None:
+                    if stopped():
+                        return
                     step_outcomes.append(outcome)
                     usage = getattr(outcome.response, "usage", None)
                     if (step_size is not None and usage is not None and usage.usage_source == AIUsageSource.actual
@@ -2227,18 +2260,25 @@ class HermesSupervisor:
                                                         if self.bench_preserve_context or self.bench_intermediate_prose
                                                         else {})})
 
+                # The step is one text for the model, so the turn's images go with each of its steps. Never to a cloud route.
+                sees_images = (self.active_turn_images and is_local_route(selected_route)
+                               and envelope.task_kind == "general")
                 result = run_governed_inference(
-                    envelope, runner=self.runner,
+                    envelope, runner=(functools.partial(self.runner, images=list(self.active_turn_images))
+                                      if sees_images else self.runner),
                     structured_output_schema=tool_response_schema(tools) if tools else None,
-                    cancelled=lambda value: value in self.cancelled,
+                    cancelled=lambda value: value in self.cancelled or stopped(),
                     on_outcome=record_flow,
                     reasoning_phase=reasoning_phase,
                     on_guard=record_guard,
                     max_continuations=max(0, MAX_CONTINUATIONS - self.turn_continuations),
-                    reasoning_effort="low" if self.turn_light else None,
+                    reasoning_effort="low" if self.turn_light else self.active_turn_effort,
                     allow_tool_call_finalization=not self.turn_tool_call_finalization_used,
                     pre_answer_check=pre_answer_check if not self.turn_light and tools else None,
+                    session=chat_session(self.session.jarvis_thread_id) if self.session else None,
                 )
+                if stopped():
+                    return
                 if result.pop("_tool_call_finalization_used", False):
                     self.turn_tool_call_finalization_used = True
                 for index, outcome in enumerate(step_outcomes):
@@ -2260,6 +2300,7 @@ class HermesSupervisor:
 
     def _handle_tool(self, frame: dict[str, Any]) -> None:
         now = datetime.now(UTC)
+        turn = self.active_interaction_id
         ref: AgentSessionRef | None = None
         arguments: dict[str, Any] = {}
         tool_name = "unknown"
@@ -2336,7 +2377,10 @@ class HermesSupervisor:
                                        browser_page_runner=self.browser_page_runner,
                                        active_plan=self.active_turn_plan,
                                        turn_tool_outputs=self.turn_tool_outputs,
+                                       turn_files=tuple(item.text for item in self.active_turn_files),
                                        trigger_codes=self.turn_fired_triggers)
+                if turn is not None and turn in self.stopped_turns:
+                    return  # its answer was stopped meanwhile: the result belongs to no running turn
             if result.error_code is not None:
                 refusal_note = refusal_message(
                     call, result.error_code, turn_views=self.active_knowledge_views
@@ -2671,6 +2715,9 @@ class HermesSupervisor:
         prompt = _assemble_turn_prompt(prompt, context_blocks or [], include_rules=False)
         with self.evidence_lock:
             self.turn_evidence_ledger = extract_prompt_numeric_evidence(prompt)
+            for item in self.active_turn_files:
+                self.turn_evidence_ledger.extend(
+                    replace(found, source_ref=item.name) for found in extract_prompt_numeric_evidence(item.text))
         from app.modules.agents.hermes.roles import get_role_instructions
 
         role_instructions = get_role_instructions(self.session.profile_id, sheldon_mode=sheldon_mode)
@@ -2742,11 +2789,34 @@ class HermesSupervisor:
              sheldon_mode: bool = False,
              light: bool = False,
              turn_timeout: float = 600,
-             test_time_attempts: int | None = None) -> dict[str, Any]:
+             test_time_attempts: int | None = None,
+             images: list[str] | None = None,
+             files: list[ThreadAttachment] | None = None,
+             effort: str | None = None) -> dict[str, Any]:
         if self.session is None:
             raise RuntimeError("no bound Hermes session")
         if not prompt or len(prompt) > 12_000:
             raise ValueError("Hermes turn prompt must be 1..12000 characters")
+        if images:
+            note = {"source": "jarvis:attached-images", "content": (
+                f"{len(images)} image(s) from the user are attached to this message and you can see them. "
+                "Read what they show directly; say when a detail is not legible.")}
+            context_blocks = [*(context_blocks or [])[:2], note, *(context_blocks or [])[2:]]
+        self.active_turn_images = list(images or [])
+        self.active_turn_files = list(files or [])
+        self.active_turn_effort = effort
+        try:
+            return self._run_attempts(
+                prompt, interaction_id=interaction_id, context_blocks=context_blocks, allowed_tools=allowed_tools,
+                sheldon_mode=sheldon_mode, light=light, turn_timeout=turn_timeout, test_time_attempts=test_time_attempts)
+        finally:
+            self.active_turn_images = []
+            self.active_turn_files = []
+            self.active_turn_effort = None
+
+    def _run_attempts(self, prompt: str, *, interaction_id: str | None, context_blocks: list[dict[str, str]] | None,
+                      allowed_tools: list[str] | None, sheldon_mode: bool, light: bool, turn_timeout: float,
+                      test_time_attempts: int | None) -> dict[str, Any]:
         effective_attempts = 1 if light else resolve_test_time_attempts(test_time_attempts)
         if effective_attempts == 1:
             try:

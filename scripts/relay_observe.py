@@ -431,9 +431,11 @@ def snapshot(root: Path, repo: Path, now: datetime, *, alive: Callable[[Path], b
         snap["waiting_since"] = rc.iso(since) if since else None
         if state.get("network_outage"):
             snap["wait_kind"] = "network"
-        elif any(isinstance(c, dict) and (until := rc.parse_ts(c.get("until"))) and until > now
-                 for c in (state.get("cooldowns") or {}).values()):
-            snap["wait_kind"] = "quota"
+        else:
+            ends = [until for c in (state.get("cooldowns") or {}).values()
+                    if isinstance(c, dict) and (until := rc.parse_ts(c.get("until"))) and until > now]
+            if ends:
+                snap["wait_kind"], snap["wait_until"] = "quota", rc.iso(min(ends))
     elif snap["owner"] is False:
         snap["state"], snap["reason"] = "stopped", None
         snap["problems"].append("owner_down")
@@ -577,6 +579,12 @@ def commitments_digest_lines(control_dir: Path, repo: Path, now: datetime, state
                          if not d.get("new_id") or reg["requirements"].get(d["new_id"], {}).get("status") in ("open", "unverified")]
         if disagreements:
             lines.append(f"{len(disagreements)} punti della revisione richiedono ancora attenzione")
+        moves = [m["reason"] for m in reg["moves"] if m["ts"] > (since or rc.iso(now - timedelta(days=1)))]
+        reasons = [text for reason in dict.fromkeys(moves) if (text := clean(reason, 180))
+                   and not machine_marker(text) and not _ISSUE_REF_RE.search(text)]
+        lines += [f"Ordine dei lavori cambiato: {text}" for text in reasons[-3:]]
+        if len(reasons) > 3:
+            lines.append(f"Ordine dei lavori cambiato anche per altri {len(reasons) - 3} motivi")
         untraced = module.trace_check(control_dir, repo, since=since or None)
         if untraced:
             lines.append(f"{len(untraced)} lavori conclusi senza collegamento a una richiesta")
@@ -627,8 +635,7 @@ SUPERVISOR_LINE_MAX = 300
 
 def merges_since(repo: Path, since: str | None, run: Callable[..., tuple[int, str]] = devctx.run) -> list[Merge]:
     """PRs merged to origin/master since `since`, from the local remote-tracking ref (the watcher fetches it). Only
-    first-parent merge commits are read: this repository merges with merge commits, and a squash-merged PR would be
-    missing here."""
+    first-parent commits are read: merge commits and squash commits (`type(NNN): title (#PR)`)."""
     if not since:
         return []
     code, out = run(["git", "log", "--first-parent", f"--since={since}", "--format=%H%x1f%s%x1f%b%x1e",
@@ -639,6 +646,10 @@ def merges_since(repo: Path, since: str | None, run: Callable[..., tuple[int, st
         subject, _, body = rest.partition("\x1f")
         if m := re.match(r"Merge pull request #(\d+) from [^/\s]+/(\S+)", subject):
             found.append(Merge(m.group(1), m.group(2), clean(body.strip().split("\n", 1)[0], 120) or "", sha))
+        elif m := re.match(r"([a-z]+)(?:\((\d{3}[a-z]?)\))?.*\(#(\d+)\)$", subject):
+            kind = "spec" if m.group(1) == "docs" else "impl"
+            branch = f"{kind}/{m.group(2)}-squash" if m.group(2) else f"{kind}/squash"
+            found.append(Merge(m.group(3), branch, clean(subject, 160) or "", sha))
     return list(reversed(found))
 
 
@@ -745,11 +756,29 @@ def done_lines(repo: Path, since: str | None, run: Callable[..., tuple[int, str]
 # Watch-loop integration: one observation step
 
 
+def readable_update(rewrite: Callable[[str], str | None], text: str, repo: Path | None, since: str | None) -> str | None:
+    """The fixed digest rewritten in the maintainer's words. None keeps the fixed text: no answer, or one that carries a
+    machine reference or a secret. The line on what needs him always stays the fixed one."""
+    titles = [m.title for m in merges_since(repo, since)] if repo else []
+    try:
+        body = rewrite(text + "\n\nTitles of the changes delivered (English, internal):\n" + "\n".join(titles))
+    except Exception:  # noqa: BLE001 - the fixed text is always there
+        return None
+    lines = [clean(raw, 400) for raw in (body or "").splitlines() if raw.strip()]
+    if not lines or any(line is None or machine_marker(line) or _ISSUE_REF_RE.search(line) for line in lines):
+        return None
+    head = text.split("\n", 1)[0]
+    at = text.find("*Serve il tuo intervento:*")
+    tail = text[at:] if at >= 0 else ""  # what needs the maintainer and the register lines stay word for word
+    return "\n".join([head, "\n".join(lines)[: max(0, MAX_MESSAGE - len(head) - len(tail) - 2)], tail])
+
+
 def observe_step(obs: dict[str, Any], snap: dict[str, Any], now: datetime, *, send: Callable[[str, str], bool],
                  digest_every: timedelta, merges: Callable[[str | None], list[str]],
                  failures: int = 0, question_send: Callable[[str, str], str | None] | None = None,
                  doing: Callable[[], list[str]] | None = None,
-                 control_dir: Path | None = None, repo: Path | None = None) -> None:
+                 control_dir: Path | None = None, repo: Path | None = None,
+                 rewrite: Callable[[str], str | None] | None = None) -> None:
     """Send alerts for incidents that appeared since the last step, and the digest when due. `obs` is the
     watcher's durable record (`active` incidents, `last_digest`, `failures_reported`); an incident is announced
     once until it clears, also across watcher restarts. `send(kind, text)` must never raise."""
@@ -795,6 +824,8 @@ def observe_step(obs: dict[str, Any], snap: dict[str, Any], now: datetime, *, se
         if snap["state"] in DIGEST_ACTIVE_STATES or done or delivered or new_asks or failed or register_lines:
             text = digest_text(snap, since=since, merges=done, delivery_failures=failed,
                                doing=doing() if doing is not None else None, register_lines=register_lines)
+            if rewrite is not None and (update := readable_update(rewrite, text, repo, since)):
+                text = update
             if send(f"digest|{rc.iso(now)}", text):
                 obs["last_digest"] = rc.iso(now)
                 obs["failures_reported"] = failures
@@ -901,8 +932,9 @@ def _redact(text: Any, limit: int, *, paths: bool = False, lines: bool = False) 
 
 
 def event_items(event: dict[str, Any], *, paths: bool = False) -> list[dict[str, Any]]:
-    """One Claude, Codex or native Argon event as timeline items: what the stream states, never reasoning.
-    Each item has a kind, a terminal mark, a bounded one-line text and, when that line was shortened, a bounded
+    """One Claude, Codex or native Argon event as timeline items: what the stream states, including the reasoning
+    the provider writes out (most of it arrives empty). `says` is the model's own words for a command, and `agent`
+    marks an item of a subagent. Each item has a kind, a terminal mark, a bounded one-line text and, when that line was shortened, a bounded
     multi-line detail. `paths` scrubs host paths (browser)."""
     def item(kind: str, mark: str, raw: Any, limit: int, *, wrap: str = "{}", failed: bool = False) -> dict[str, Any]:
         text = wrap.format(_redact(raw, limit, paths=paths))
@@ -946,15 +978,24 @@ def event_items(event: dict[str, Any], *, paths: bool = False) -> list[dict[str,
         return entries
     kind = event.get("type")
     out: list[dict[str, Any]] = []
-    if kind == "assistant" and not event.get("parent_tool_use_id"):
+    if kind == "assistant":
+        nested = {"agent": True} if event.get("parent_tool_use_id") else {}
         for block in (event.get("message") or {}).get("content") or []:
-            if block.get("type") == "text":
-                out.append(item("message", "●", block.get("text"), 600))
+            thought = block.get("type") == "thinking"
+            words = block.get("thinking" if thought else "text")
+            if thought or nested:
+                if isinstance(words, str) and words.strip():
+                    out.append(item("thinking" if thought else "message", "◦" if thought else "●", words, 600) | nested)
+            elif block.get("type") == "text":
+                out.append(item("message", "●", words, 600))
             elif block.get("type") == "tool_use":
                 args = block.get("input") or {}
                 detail = args.get("command") or args.get("file_path") or args.get("pattern") or args.get("description") or ""
                 name = _redact(block.get("name"), 60, paths=paths)
-                out.append(item("tool", "⏺", detail, 200, wrap=name.replace("{", "{{").replace("}", "}}") + "({})"))
+                says = {"says": _redact(args["description"], 200, paths=paths)} if args.get("description") else {}
+                out.append(item("tool", "⏺", detail, 200, wrap=name.replace("{", "{{").replace("}", "}}") + "({})") | says)
+    elif kind == "system" and event.get("subtype") == "task_started" and event.get("task_type") == "local_agent":
+        out.append(item("agent", "◆", event.get("description") or "subagent", 200))
     elif kind == "user":
         for block in (event.get("message") or {}).get("content") or []:
             if isinstance(block, dict) and block.get("type") == "tool_result":
@@ -976,6 +1017,8 @@ def event_items(event: dict[str, Any], *, paths: bool = False) -> list[dict[str,
                 out.append(item("output", "✗" if failed else "⎿", entry.get("aggregated_output"), 240, failed=failed))
         elif entry.get("type") == "agent_message" and kind == "item.completed":
             out.append(item("message", "●", entry.get("text"), 600))
+        elif entry.get("type") == "reasoning" and kind == "item.completed" and entry.get("text"):
+            out.append(item("thinking", "◦", entry["text"], 600))
         elif entry.get("type") == "file_change" and kind == "item.completed":
             changed = ", ".join(_redact(c.get("path"), 80, paths=paths) for c in entry.get("changes") or []
                                 if isinstance(c, dict))
@@ -986,9 +1029,11 @@ def event_items(event: dict[str, Any], *, paths: bool = False) -> list[dict[str,
 
 
 def render_event(event: dict[str, Any]) -> list[str]:
-    """Terminal lines for one provider event. Only what the stream states; no reasoning."""
+    """Terminal lines for one provider event: the coordinator's words and commands, without reasoning or subagents."""
     lines = []
     for entry in event_items(event):
+        if entry["kind"] in ("thinking", "agent") or entry.get("agent"):
+            continue
         if entry["kind"] == "done":
             lines.append(f"✓ turno terminato: {entry['text']}" + (" (errore)" if entry.get("failed") else ""))
         elif entry["kind"] == "error":
@@ -996,6 +1041,59 @@ def render_event(event: dict[str, Any]) -> list[str]:
         else:
             lines.append(("  " if entry["kind"] == "output" else "") + f"{entry['mark']} {entry['text']}")
     return lines
+
+
+TRANSCRIPT_TAIL = 1 << 19
+WORKER_NOTES = 4
+
+
+def _claude_transcript(job: dict[str, Any], home: Path) -> Path | None:
+    """The session file Claude writes while a worker runs; the job log holds only the final result."""
+    config = Path(rc.sandbox_provider_env(home)["CLAUDE_CONFIG_DIR"])
+    started = rc.parse_ts(job.get("started_at") or job.get("created_at"))
+    found = []
+    for path in (config / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(job.get("cwd")))).glob("*.jsonl"):
+        try:
+            found.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+    mtime, path = max(found, default=(0.0, None))
+    return path if path and started and mtime >= started.timestamp() else None
+
+
+def workers(root: Path, now: datetime, home: Path | None = None) -> list[dict[str, Any]]:
+    """Every job running now: what it was asked, for how long, and the last things its model wrote. Read-only."""
+    out = []
+    for job in rc.relay_jobs.all_jobs(root):
+        if rc.relay_jobs.effective_status(job) not in rc.relay_jobs.ACTIVE:
+            continue
+        is_worker = job.get("job_type") == "worker"
+        label = re.sub(r"^\d+\s+", "", str(job.get("label") or ""))  # the cycle number says nothing to a reader
+        entry: dict[str, Any] = {"id": job["id"], "label": _redact(label, 100, paths=True), "spec": job.get("spec"),
+                                 "worker": job.get("worker") if is_worker else None, "calculation": not is_worker,
+                                 "started_at": job.get("started_at") or job.get("created_at"),
+                                 "last_at": None, "notes": []}
+        path = _claude_transcript(job, home or Path.home()) if is_worker else None
+        try:
+            if path:
+                with path.open("rb") as handle:
+                    size = os.fstat(handle.fileno()).st_size
+                    handle.seek(max(0, size - TRANSCRIPT_TAIL))
+                    lines = handle.read().splitlines()[1 if size > TRANSCRIPT_TAIL else 0:]
+                    entry["last_at"] = rc.iso(datetime.fromtimestamp(os.fstat(handle.fileno()).st_mtime, UTC))
+                for raw in lines:
+                    try:
+                        event = json.loads(raw)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if isinstance(event, dict) and event.get("type") == "assistant":
+                        entry["notes"] += [i["text"] for i in event_items(event, paths=True)
+                                           if i["kind"] in ("message", "thinking")]
+                entry["notes"] = entry["notes"][-WORKER_NOTES:]
+        except OSError:
+            pass
+        out.append(entry)
+    return sorted(out, key=lambda e: str(e["started_at"]))
 
 
 def _current_mission(root: Path) -> tuple[str | None, dict[str, Any] | None]:

@@ -1,7 +1,8 @@
 """Static FEM through FreeCAD: setup, inspect, run and run record (spec 503).
 
 Runs are synchronous and one at a time. The run record is JSON beside the artifacts under the data root (no SQLite
-migration). It is the truth; a worker result is a proposal until the equilibrium and mesh-quality checks pass.
+migration), written as ``running`` before the worker starts; a record that claims to run but is not owned by this
+process is reported ``interrupted``. It is the truth; a worker result is a proposal until the equilibrium and mesh-quality checks pass.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import hashlib
 import json
 import re
 import shutil
+import sys
 import threading
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -34,6 +36,8 @@ RUN_ID_RE = re.compile(r"^femrun_[0-9a-f]{12}$")
 LOG_KEEP_CHARS = 200_000
 MAX_OVERRIDES = 50
 _RUN_LOCK = threading.Lock()
+_ACTIVE: set[str] = set()  # run ids this process is running
+_INTERRUPTED = "Il backend si è fermato durante l'analisi: nessun risultato è stato registrato."
 _SETUP_LOCKS: dict[str, threading.Lock] = defaultdict(threading.Lock)
 _SETUP_LOCKS_GUARD = threading.Lock()
 
@@ -81,9 +85,12 @@ def _source_file(workspace_id: str, file_sha256: str) -> Path:
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-    temporary.replace(path)
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -138,9 +145,31 @@ def _known_faces(workspace_id: str, file_sha256: str) -> dict[int, dict[str, Any
     return {int(face["face"]): face for face in cached["faces"] if isinstance(face, dict) and "face" in face}
 
 
+def _stored_setup(workspace_id: str, file_sha256: str) -> tuple[dict[str, Any] | None, bool]:
+    """The saved setup, and whether a file is there that cannot be read as one."""
+    path = _setup_path(workspace_id, file_sha256)
+    stored = _read_json(path)
+    if stored is not None and stored.get("version") == fem.FREECAD_FEM_SETTINGS_VERSION and all(
+            isinstance(stored.get(part), dict) and set(stored[part]) == set(fem.FIELDS) for part in ("values", "sources")):
+        try:  # this host's CPU count is no reason to call a saved setup unreadable
+            fem.admit_setup(stored["values"], stored["sources"], host_cpus=sys.maxsize)
+        except fem.FemSettingError:
+            pass
+        else:
+            return stored, False
+    return None, path.exists()
+
+
+def _corrupt_setup() -> FemExecutionError:
+    return FemExecutionError("FREECAD_FEM_SETUP_CORRUPT",
+                             "Le impostazioni salvate non sono leggibili: invia tutte le impostazioni per sostituirle.", 409)
+
+
 def get_setup(workspace_id: str, file_sha256: str) -> dict[str, Any]:
     _source_file(workspace_id, file_sha256)
-    stored = _read_json(_setup_path(workspace_id, file_sha256))
+    stored, corrupt = _stored_setup(workspace_id, file_sha256)
+    if corrupt:
+        raise _corrupt_setup()
     if stored is None:
         return {**fem.default_setup(), "file_sha256": file_sha256, "updated_at": None, "undo_token": None}
     saved = _read_json(_undo_path(workspace_id, file_sha256))
@@ -188,12 +217,15 @@ def put_setup(workspace_id: str, file_sha256: str, patch: dict[str, Any], source
 
 
 def _put_setup_locked(workspace_id: str, file_sha256: str, patch: dict[str, Any], source: str, undo: bool) -> dict[str, Any]:
-    current = _read_json(_setup_path(workspace_id, file_sha256))
+    current, corrupt = _stored_setup(workspace_id, file_sha256)
+    if corrupt and set(patch) != set(fem.FIELDS):  # only a whole setup may replace an unreadable one
+        raise _corrupt_setup()
     known = _known_faces(workspace_id, file_sha256)
     try:
         admitted = fem.apply_patch(current, _fill_faces(patch, known), source, known_faces=known)
     except fem.FemSettingError as exc:
-        raise FemExecutionError(exc.code, f"{exc.field} {exc.message}", 400, {"field": exc.field, **exc.detail}) from exc
+        status = 422 if exc.code == "SETTING_NOT_FINITE" else 400
+        raise FemExecutionError(exc.code, f"{exc.field} {exc.message}", status, {"field": exc.field, **exc.detail}) from exc
     record = {**admitted, "file_sha256": file_sha256, "updated_at": _now()}
     if undo:
         token = uuid4().hex
@@ -462,6 +494,7 @@ def start_run(workspace_id: str, file_sha256: str, object_name: str | None, over
     try:
         return _execute(workspace_id, file_sha256, source_file, name, cleaned, setup, material, runtime, runtime_digest, tools)
     finally:
+        _ACTIVE.clear()  # the run is over, or died: a record still "running" now reads as interrupted
         _RUN_LOCK.release()
 
 
@@ -470,11 +503,11 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
              tools: dict[str, dict[str, Any]]) -> dict[str, Any]:
     run_id = f"femrun_{uuid4().hex[:12]}"
     run_dir = _run_dir(workspace_id, run_id)
-    part_sha256 = _stage(run_dir, source_file)
     record: dict[str, Any] = {
         "version": RUN_RECORD_VERSION, "run_id": run_id, "workspace_id": workspace_id, "file_sha256": file_sha256,
-        "part_sha256": part_sha256, "object_name": name, "created_at": _now(), "finished_at": None, "status": "running",
+        "part_sha256": None, "object_name": name, "created_at": _now(), "finished_at": None, "status": "running",
         "settings": {"version": setup["version"], "values": setup["values"], "sources": setup["sources"]},
+        "fixed_native_settings": fem.fixed_native_settings(setup["values"]),
         "parameter_overrides": overrides,
         "material": {k: v for k, v in material.items()},
         "tools": {"freecad": {"runtime_sha256": runtime_digest}, **{n: dict(t) for n, t in tools.items()}},
@@ -482,9 +515,12 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
         "results": None, "verdict": None, "errors": [], "log": "",
     }
     values = setup["values"]
+    _ACTIVE.add(run_id)
     try:
+        record["part_sha256"] = _stage(run_dir, source_file)
         limits = execution.make_limits(run_dir, int(values["solver_timeout_s"]))
         record["limits"] = {"wall_seconds": limits.wall_seconds, "memory_bytes": limits.memory_bytes, "disk_bytes": limits.disk_bytes}
+        _write_json(run_dir / "run.json", record)
         inspected = execution.run_worker("inspect", run_dir, execution.build_job("inspect", object_name=name, overrides=overrides), limits, runtime)
         record["log"] += str(inspected.pop("_log", ""))
         if not inspected["ok"]:
@@ -500,9 +536,7 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
                 ref["area_mm2"] = actual["area_mm2"]
                 ref["normal"] = actual.get("normal") if actual.get("surface") == "Plane" else None
         job = execution.build_job("run", object_name=inspected.get("object") or name, overrides=overrides, setup_values=values,
-                                  material={"name": material["name"], "youngs_modulus_mpa": material["youngs_modulus_mpa"],
-                                            "poisson_ratio": material["poisson_ratio"], "density_tonne_mm3": material["density_tonne_mm3"]},
-                                  tools=tools)
+                                  material=material, tools=tools)
         result = execution.run_worker("run", run_dir, job, limits, runtime)
         record["log"] += str(result.pop("_log", ""))
         result.pop("_usage", None)
@@ -511,12 +545,16 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
         record["freecad_version"] = result.get("freecad_version")
         frd = _inside(run_dir, result.get("frd"))
         dat = _inside(run_dir, result.get("dat")) if result.get("dat") else None
+        inp = _inside(run_dir, result.get("inp")) if result.get("inp") else None
         try:
             record["results"] = results.evaluate(
-                frd_path=frd, dat_path=dat, setup_values=values, mesh=dict(result.get("mesh") or {}),
+                frd_path=frd, dat_path=dat, inp_path=inp, setup_values=values, mesh=dict(result.get("mesh") or {}),
                 density_tonne_mm3=material["density_tonne_mm3"], volume_mm3=result.get("volume_mm3"),
                 yield_mpa=material["yield_strength_mpa"], fixed_count=len(values["fixed"]),
                 fixed_set_names=result.get("fixed_set_names"))
+        except results.ResultUnbalancedError as exc:
+            raise FemExecutionError("FREECAD_FEM_RESULT_UNBALANCED",
+                                    f"Le reazioni non equilibrano il carico, risultati scartati: {exc}", 422) from exc
         except results.ResultParseError as exc:
             raise FemExecutionError("FREECAD_FEM_RESULT_UNREADABLE", f"Risultati non leggibili: {exc}", 422) from exc
         record["verdict"] = record["results"]["verdict"]
@@ -526,9 +564,16 @@ def _execute(workspace_id: str, file_sha256: str, source_file: Path, name: str |
     except FemExecutionError as exc:
         record["status"] = "failed"
         record["errors"].append({"code": exc.code, "message": exc.message, **({"detail": exc.detail} if exc.detail else {})})
+    except OSError as exc:
+        record["status"] = "failed"
+        record["errors"].append({"code": "FREECAD_FEM_RUN_IO_ERROR",
+                                 "message": f"Errore di lettura o scrittura durante l'analisi: {exc.strerror or type(exc).__name__}."})
     record["finished_at"] = _now()
     record["log"] = _mask(record["log"], run_dir)[-LOG_KEEP_CHARS:]
-    _write_json(run_dir / "run.json", record)
+    try:
+        _write_json(run_dir / "run.json", record)
+    except OSError as exc:
+        raise FemExecutionError("FREECAD_FEM_RUN_IO_ERROR", "Il record dell'analisi non si può scrivere (disco pieno?).", 507) from exc
     return public_run(record)
 
 
@@ -548,6 +593,22 @@ def _mask(text: str, run_dir: Path) -> str:
     return re.sub(r"""(?<![\w>])/(?:[^/\s"']+/)+[^\s"']+""", "<path>", text)
 
 
+def _settled(run_dir: Path, record: dict[str, Any]) -> dict[str, Any]:
+    """A record claiming to run that this process does not run was cut off: say so, invent nothing."""
+    if record.get("status") != "running" or record.get("run_id") in _ACTIVE:
+        return record
+    record = _read_json(run_dir / "run.json") or record  # the run may have finished since the caller's read
+    if record.get("status") != "running":
+        return record
+    record = {**record, "status": "interrupted", "finished_at": _now(),
+              "errors": [*record.get("errors", []), {"code": "FREECAD_FEM_RUN_INTERRUPTED", "message": _INTERRUPTED}]}
+    try:
+        _write_json(run_dir / "run.json", record)
+    except OSError:
+        pass  # still reported as interrupted; the next read tries again
+    return record
+
+
 def list_runs(workspace_id: str, limit: int = 50) -> list[dict[str, Any]]:
     base = _root(workspace_id) / "runs"
     records = []
@@ -555,14 +616,15 @@ def list_runs(workspace_id: str, limit: int = 50) -> list[dict[str, Any]]:
         for entry in base.iterdir():
             record = _read_json(entry / "run.json") if RUN_ID_RE.fullmatch(entry.name) else None
             if record is not None:
-                records.append(record)
+                records.append(_settled(entry, record))
     records.sort(key=lambda r: str(r.get("created_at")), reverse=True)
     return [{k: r.get(k) for k in ("run_id", "file_sha256", "status", "verdict", "created_at", "finished_at", "errors")}
             for r in records[: max(1, min(limit, 200))]]
 
 
 def get_run(workspace_id: str, run_id: str) -> dict[str, Any]:
-    record = _read_json(_run_dir(workspace_id, run_id) / "run.json")
+    run_dir = _run_dir(workspace_id, run_id)
+    record = _read_json(run_dir / "run.json")
     if record is None:
         raise FemExecutionError("FREECAD_FEM_RUN_NOT_FOUND", "Analisi non trovata.", 404)
-    return public_run(record)
+    return public_run(_settled(run_dir, record))

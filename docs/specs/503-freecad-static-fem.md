@@ -83,7 +83,12 @@ In scope:
 3. **Input model.** The part is an `.FCStd` file the user already registered (Spec 327 references); the worker always works on a copy in the run directory and never writes the source. Spec 492 named
    parameters enter the job as `parameter_overrides` (`{alias, expression, source}`), validated with
    `validate_spreadsheet_edits`, applied to the copy and followed by `doc.recompute()`; a failed recompute fails the run
-   with its typed code. The live GUI document is not touched.
+   with its typed code; a new
+   value whose unit dimension differs from the one it replaces is refused (`FREECAD_ALIAS_UNIT_MISMATCH`; a plain number is
+   accepted). The live GUI document is not touched. A solid inside
+   an `App::Part` or behind an `App::Link` is inspected and analysed where FreeCAD places it: the analysis refers to a
+   global copy of it (`JarvisFemSolid`), so the run's analysis container does not follow later edits of the original in
+   those two cases. Folders, link-array elements and a FEM mesh already in the file are not candidate solids.
 4. **Settings contract** (`freecad_fem/settings.py`, versioned like Spec 491): one typed object for UI, chat and worker;
    each field has native bounds, a unit, its FreeCAD target (object type and property), a default and a per-field source
    in `default | local_model | chat | user`. A value outside bounds or a deferred setting is refused with a reason for
@@ -108,17 +113,31 @@ In scope:
    - beam, shell and fluid-section element geometries: solid parts only;
    - arbitrary extra CalculiX keyword cards and Gmsh script text: free text would reopen arbitrary execution;
    - Netgen mesher, per-face refinement and other Gmsh options (optimisation passes, recombination, curvature sizing): no verified effect on the validation cases yet;
-   - multiple materials per part and assemblies: one solid, one material.
+   - multiple materials per part and assemblies: one solid, one material;
+   - matrix solvers `pastix` and `pardiso`: the verified CalculiX 2.21 build is not linked with either;
+   - Gmsh `HighOrderOptimize` (`Optimization` for second-order meshes), `Mesh.Optimize` (on), `Mesh.OptimizeNetgen` (off)
+     and thread count (follows `solver_cpus`): fixed, and listed in every run record also when the run fails. Gmsh works
+     in the run directory and its output is part of the run log; a Gmsh error fails the run (`FREECAD_FEM_MESH_FAILED`);
+   - equation-solver threads, fixed at 1: with 8 SPOOLES threads the distribution's CalculiX 2.21 returned wrong displacements with exit code 0 in 2 of 12 identical runs (one of them 25 % off, one 0.1 %), with one thread in none of 24. `solver_cpus` drives meshing, matrix assembly and stresses only.
 6. **Results** (`results.py`): parse the solver's `.frd`/`.dat` with the existing parsers; return maximum displacement and its
    location, maximum von Mises and its location, reaction force and moment per fixed constraint, applied-versus-reaction
-   equilibrium residual (relative; run flagged `warning` above 0.1 %), mesh counts and minimum element quality, element
+   equilibrium residual (relative to the sum of the magnitudes of the individual applied loads, so that opposed loads
+   which cancel do not refuse a correct run; forces only, moments are reported and not checked; run flagged `warning`
+   above 0.1 % and refused above 10 %, `FREECAD_FEM_RESULT_UNBALANCED`).
+   CalculiX's `RF` is the internal nodal force, so the reaction (force and moment) is `RF` minus the external load on the
+   same node, rebuilt from the mesh and load cards of the written deck (`*CLOAD`, self-weight and pressure lumped with the
+   solver's own quadrature), never from the applied total. A node held by two fixed constraints is counted once, in the
+   first. A deck holding anything the rebuild does not know gives no reactions and equilibrium `not_evaluated` with the
+   reason, mesh counts and minimum element quality, element
    type, solver version and the full log. Nothing is a "pass" when the equilibrium check or mesh-quality check is `not_evaluated`.
 7. **Run record.** The run directory keeps the analysed `.FCStd` copy with its FreeCAD Analysis container (material,
    constraints, mesh, solver object and result), so the engineer can open the same analysis in FreeCAD and inspect or
    change it there; the UI offers it for download. Reading edits made in the FreeCAD GUI back into the Jarvis setup is a
    follow-up (PARK item). Each run stores the full settings with sources, the part file hash, the parameter overrides with
    sources, tool versions and binary hashes, results, log and typed errors, as JSON beside the
-   artifacts under the data root, with no SQLite migration.
+   artifacts under the data root, with no SQLite migration. A saved setup that cannot be read is reported (`FREECAD_FEM_SETUP_CORRUPT`), never
+   replaced by defaults. The record is written as `running` before the worker starts; a
+   run the backend no longer owns reads as `interrupted`, and a read or write error ends as `failed`.
 8. **Spec 501.** The 501 screening section stays where it is, above the new section; this slice does not link the two.
    Letting `fem_x10_check` read a FreeCAD run is a PARK item in `docs/FUTURE_IMPROVEMENTS.md` (it needs the 501 geometry,
    support and load matching rewritten, not a run lookup).

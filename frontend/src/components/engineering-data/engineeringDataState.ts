@@ -11,7 +11,7 @@ export type ParameterRecord = Readonly<{
   value_status: string; value_min?: number | null; value_max?: number | null; source_ref?: string | null; confidence?: number | null;
   status: string; notes?: string | null; supersedes_parameter_id?: string | null; lifecycle_state: string; created_at: string; updated_at: string;
 }>;
-export type DecisionRecord = Readonly<{ id: string; workspace_id: string; title: string; decision_text: string; status: string }>;
+export type DecisionRecord = Readonly<{ id: string; workspace_id: string; title: string; decision_text: string; rationale?: string | null; status: string }>;
 
 export type EngineeringRecordProjection =
   | Readonly<{ kind: "model-spec"; id: string; workspaceId: string; primary: string; secondary: string; status: string; searchText: string; record: ModelSpecRecord }>
@@ -88,7 +88,7 @@ export function projectEngineeringData(input: EngineeringDataInput): Engineering
       primary: record.title,
       secondary: record.decision_text,
       status: record.status,
-      searchText: searchable([record.title, record.decision_text, record.status, record.id]),
+      searchText: searchable([record.title, record.decision_text, record.rationale, record.status, record.id]),
       record,
     })),
   ];

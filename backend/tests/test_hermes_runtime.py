@@ -895,6 +895,8 @@ def test_decision_grant_requires_exact_thread_scope_and_active_grant() -> None:
 @pytest.mark.skipif(not os.environ.get("JARVIS_HERMES_VENV"), reason="requires installed Hermes venv")
 def test_real_worker_turn_interrupt_relay(tmp_path: Path) -> None:
     """Opt-in integration: real Hermes, fake Jarvis inference, no provider/network dependency."""
+    from app.modules.agents.hermes.worker_shim import ADMITTED_TOOLS
+
     venv = Path(os.environ["JARVIS_HERMES_VENV"])
     python = venv / "bin" / "python"
     assert python.exists()
@@ -915,22 +917,14 @@ def test_real_worker_turn_interrupt_relay(tmp_path: Path) -> None:
     try:
         ready = json.loads(process.stdout.readline())
         assert ready["type"] == "ready"
-        process.stdin.write(json.dumps({"type": "bind", "id": "bind-1", "session_ref": SESSION.model_dump(mode="json")}) + "\n")
+        session = SESSION.model_dump(mode="json") | {"profile_id": "isaac"}
+        process.stdin.write(json.dumps({"type": "bind", "id": "bind-1", "session_ref": session}) + "\n")
         process.stdin.flush()
         bound = json.loads(process.stdout.readline())
         assert bound["type"] == "ack"
         assert bound["tools"]
         assert not {"delegate_task", "skills_list", "skill_view"} & set(bound["tools"])
-        assert set(bound["tools"]) <= {
-            "mcp__jarvis__jarvis_context_preview", "mcp__jarvis__jarvis_retrieval_query",
-            "mcp__jarvis__jarvis_decide", "mcp__jarvis__jarvis_dev_read", "mcp__jarvis__jarvis_process_read",
-            "mcp__jarvis__jarvis_process_act", "mcp__jarvis__jarvis_bluecad_read",
-            "mcp__jarvis__jarvis_bluecad_act", "mcp__jarvis__jarvis_studio_read",
-            "mcp__jarvis__jarvis_studio_act", "mcp__jarvis__jarvis_versions_read",
-            "mcp__jarvis__jarvis_versions_act", "mcp__jarvis__jarvis_economics_read",
-            "mcp__jarvis__jarvis_economics_act", "mcp__jarvis__jarvis_records_read",
-            "mcp__jarvis__jarvis_records_act", "memory", "session_search",
-        }
+        assert set(bound["tools"]) <= ADMITTED_TOOLS
         process.stdin.write(json.dumps({"type": "turn", "id": "turn-1", "prompt": "Say hello"}) + "\n")
         process.stdin.flush()
         for _ in range(20):
@@ -945,7 +939,7 @@ def test_real_worker_turn_interrupt_relay(tmp_path: Path) -> None:
                 break
         else:
             pytest.fail("turn did not finish")
-        assert seen and all(item["session_ref"] == SESSION.model_dump(mode="json") for item in seen)
+        assert seen and all(item["session_ref"] == session for item in seen)
         process.stdin.write(json.dumps({"type": "interrupt", "id": "stop-1"}) + "\n")
         process.stdin.flush()
         assert json.loads(process.stdout.readline()) == {"type": "ack", "id": "stop-1"}
@@ -1172,3 +1166,13 @@ def test_worker_relay_forwards_length_and_default_budget() -> None:
         worker.server.shutdown()
 
 
+
+
+@pytest.mark.parametrize("text", [
+    '{"tool_calls":[{"name":"jarvis_python","arguments":{"code":"print({1: \'}\'})"}}}]}',  # one closer too many
+    '{"tool_calls":[{"name":"jarvis_python","arguments":{"code":"print({1: \'}\'})"}]}',  # one missing in the middle
+    '{"tool_calls":[{"name":"jarvis_python","arguments":{"code":"print({1: \'}\'})"}}',  # cut at the end
+])
+def test_a_tool_proposal_with_wrong_brackets_is_recovered(text: str) -> None:
+    message = completion_message(text, [{"function": {"name": "mcp__jarvis__jarvis_python"}}])
+    assert json.loads(message["tool_calls"][0]["function"]["arguments"]) == {"code": "print({1: '}'})"}

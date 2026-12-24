@@ -1,7 +1,8 @@
 """Fail-closed execution of the FreeCAD FEM worker (spec 503).
 
 The worker runs under the one hash-pinned FreeCAD runtime of Spec 327/492 (`_configured_runtime`), in its own
-Linux process session under `RunLimits`, so a timeout kills the worker and the solver and mesher it started.
+Linux process session under `RunLimits`, so a timeout kills the worker and the solver and mesher it started;
+the worker does the same itself when the backend dies (its stdin pipe closes).
 `ccx` and `gmsh` come from the existing hash-pinned registry entries. Nothing here accepts free text for
 the worker: the job is data built from validated settings.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -26,11 +28,15 @@ ANALYSIS_NAME = "analysis.FCStd"
 JOB_FILE = "job.json"
 RESULT_FILE = "result.json"
 LOG_FILE = "worker.log"
+TMP_DIR = "tmp"
 MAX_RESULT_BYTES = 16 * MIB
 MAX_MEMORY_BYTES = 16 * 1024 * MIB
 MAX_DISK_BYTES = 8 * 1024 * MIB
 OUTPUT_BYTES = 8 * MIB
 TOOLS = {"ccx": "calculix", "gmsh": "gmsh"}
+# FreeCAD copies the material name into the CalculiX deck, so the user's text never reaches the job.
+JOB_MATERIAL_NAME = "JarvisMaterial"
+JOB_MATERIAL_VALUES = ("youngs_modulus_mpa", "poisson_ratio", "density_tonne_mm3")
 
 _RUNTIME_CODES = {
     "FREECAD_BRIDGE_UNAVAILABLE": "FREECAD_FEM_RUNTIME_UNAVAILABLE",
@@ -102,7 +108,7 @@ def build_job(
         settings = {name: values[name] for name in values if name not in ("material_id", "solver_timeout_s")}
         settings["gravity_m_s2"] = [fem.m_s2_to_mm_s2(c) for c in values["gravity_m_s2"]]
         job["settings"] = settings
-        job["material"] = material
+        job["material"] = None if material is None else {"name": JOB_MATERIAL_NAME, **{k: material[k] for k in JOB_MATERIAL_VALUES}}
         job["tools"] = {name: {"path": tool["path"]} for name, tool in (tools or {}).items()}
     return job
 
@@ -119,12 +125,18 @@ def make_limits(run_dir: Path, timeout_s: int) -> RunLimits:
     return RunLimits(wall_seconds=float(timeout_s), memory_bytes=memory, disk_bytes=disk, output_bytes=OUTPUT_BYTES, disk_path=run_dir)
 
 
-def _env(run_dir: Path) -> dict[str, str]:
+def _env(run_dir: Path, runtime: Path) -> dict[str, str]:
     profile = run_dir / "profile"
     for name in ("home", "config", "data", "cache"):
         (profile / name).mkdir(parents=True, exist_ok=True)
+    # FreeCAD and its tools put scratch files in TMPDIR: inside the run they count against its disk limit.
+    (run_dir / TMP_DIR).mkdir(exist_ok=True)
+    # The official Linux bundle's Python does not find FreeCAD by itself: its modules sit in ../lib.
+    lib = runtime.resolve().parent.parent / "lib"
     return {
+        **({"PYTHONPATH": str(lib)} if (lib / "FreeCAD.so").is_file() else {}),
         "PATH": os.environ.get("PATH", ""),
+        "TMPDIR": str(run_dir / TMP_DIR),
         "HOME": str(profile / "home"),
         "XDG_CONFIG_HOME": str(profile / "config"),
         "XDG_DATA_HOME": str(profile / "data"),
@@ -134,6 +146,7 @@ def _env(run_dir: Path) -> dict[str, str]:
         "LC_ALL": "C.UTF-8",
         "PYTHONIOENCODING": "utf-8",
         "OMP_NUM_THREADS": "1",
+        "JARVIS_FEM_LIFELINE": "stdin",
     }
 
 
@@ -144,9 +157,11 @@ def run_worker(operation: str, run_dir: Path, job: dict[str, Any], limits: RunLi
     result_path.unlink(missing_ok=True)
     command = [str(runtime), str(WORKER_SCRIPT), operation, JOB_FILE, RESULT_FILE]
     try:
-        done = _run_limited(command, run_dir, _env(run_dir), limits, None, None)
+        done = _run_limited(command, run_dir, _env(run_dir, runtime), limits, None, None, lifeline=True)
     except (OSError, ToolRegistryError) as exc:
         raise FemExecutionError("FREECAD_FEM_RUNTIME_UNAVAILABLE", "FreeCAD non è partito.", 502) from exc
+    finally:
+        shutil.rmtree(run_dir / TMP_DIR, ignore_errors=True)
     log = (done.stdout or "") + (("\n" + done.stderr) if done.stderr else "")
     with (run_dir / LOG_FILE).open("a", encoding="utf-8") as handle:
         handle.write(f"--- {operation} ---\n{log}\n")

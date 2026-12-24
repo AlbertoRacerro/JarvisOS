@@ -127,3 +127,22 @@ assert.ok(withLaunchErr.includes("coding-relay-launch-error"));
 assert.equal(withLaunchErr.split(launchErrMsg).length - 1, 1, "launch_error.message must render exactly once");
 const withoutLaunchErr = render({ snapshot: { state: "running", owner: true, launch_error: null } });
 assert.ok(!withoutLaunchErr.includes("coding-relay-launch-error") && !withoutLaunchErr.includes("Errore avvio Relay"));
+
+// Reading view: the model's words, its subagents and parallel workers; commands and their output only on request.
+const readable = render({ showCommands: false, onShowCommands: () => {}, snapshot: { state: "running", owner: true, at: "2026-12-23T05:00:00Z",
+  mission: { id: "m-20261223T040000Z-aaaaaa", task: "1/1" }, workers: [
+    { id: "j-1", label: "508 review fixes", worker: "sonnet", calculation: false, started_at: "2026-12-23T04:40:00Z", last_at: "2026-12-23T04:59:00Z", notes: ["Reading the spec", "The new tests pass"] },
+    { id: "j-2", label: "505 frontend", worker: "opus", calculation: false, started_at: "2026-12-23T04:30:00Z", last_at: "2026-12-23T04:35:00Z", notes: [] },
+  ] }, items: [
+  { kind: "turn", mark: "──", text: "20261022-125822-1260f3/turn-001", ...at, offset: 0 },
+  { kind: "thinking", mark: "◦", text: "I should check the mesh first", ...at, offset: 5 },
+  { kind: "message", mark: "●", text: "Reading the spec", ...at, offset: 10 },
+  { kind: "agent", mark: "◆", text: "Review 506", ...at, offset: 15 },
+  { kind: "tool", mark: "⏺", text: "Bash(cd /x; ls)", says: "List the running jobs", ...at, offset: 20 },
+  { kind: "output", mark: "✗", text: "j-2026 exit 1", failed: true, ...at, offset: 30 },
+] });
+for (const fragment of ["I should check the mesh first", "Reading the spec", "Avvia un sottoagente: Review 506", "Nuovo turno", "Adesso:</strong> List the running jobs",
+  "508 review fixes", "sonnet · da 20 min", "The new tests pass", "non scrive da 25 min", "Mostra i comandi"]) {
+  assert.ok(readable.includes(fragment), `reading view is missing ${fragment}`);
+}
+for (const noise of ["Bash(", "exit 1", "1260f3", "m-20261223"]) assert.ok(!readable.includes(noise), `reading view shows ${noise}`);

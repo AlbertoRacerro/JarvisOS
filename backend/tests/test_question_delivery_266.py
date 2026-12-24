@@ -45,8 +45,16 @@ def space(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 # ---------------------------------------------------------------------------
 
 
+def test_an_open_question_without_options_is_recorded(space):
+    """The maintainer answers in free words (2026-12-22); a question with options keeps the strict format below."""
+    _root, repo = space
+    env = devctx.default_env(repo)
+    assert devctx.main(["--repo", str(repo), "note", "question", "Che cosa intendi per percorso completo?"]) == 0
+    [entry] = [e for e in devctx.read_ledger(env) if e.get("kind") == "question"]
+    assert entry["text"] == "Che cosa intendi per percorso completo?"
+
+
 @pytest.mark.parametrize("bad_text,reason", [
-    ("Solo una domanda senza alcuna opzione", "no options"),
     ("Domanda con una sola opzione?\n1. Solo questa", "single option"),
     ("Quale approccio preferisci? 1. opzione A 2. opzione B", "inline options on single line"),
     ("Quale approccio preferisci? 1) opzione A 2) opzione B", "inline paren options on single line"),

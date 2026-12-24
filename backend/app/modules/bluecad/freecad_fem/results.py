@@ -13,8 +13,10 @@ from typing import Any
 
 from app.modules.bluecad.fem_adapter_base import _parse_frd_primary_record, _parse_native_frd, _von_mises
 from app.modules.bluecad.fem_reactions import _reaction_float
+from app.modules.bluecad.freecad_fem.deck_loads import UncorrectableLoad, external_loads
 
 EQUILIBRIUM_WARN_RELATIVE = 1.0e-3  # 0.1 %
+EQUILIBRIUM_FAIL_RELATIVE = 0.1  # more than a coarse mesh can lose: the solution itself is wrong
 MIN_QUALITY_WARN = 0.05
 MISSING = "manca il dato"
 _SET_HEADER = re.compile(r"^\s*forces\s*\(fx,\s*fy,\s*fz\)\s+for\s+set\s+(\S+)", re.IGNORECASE)
@@ -22,6 +24,10 @@ _SET_HEADER = re.compile(r"^\s*forces\s*\(fx,\s*fy,\s*fz\)\s+for\s+set\s+(\S+)",
 
 class ResultParseError(ValueError):
     pass
+
+
+class ResultUnbalancedError(ValueError):
+    """The reactions do not carry the applied load, so no displacement or stress of the run can be shown."""
 
 
 def _norm(vector: list[float]) -> float:
@@ -82,32 +88,41 @@ def parse_reaction_sets(dat_path: Path) -> dict[str, list[dict[str, Any]]]:
 
 
 def applied_load(values: dict[str, Any], density_tonne_mm3: float | None, volume_mm3: float | None) -> dict[str, Any]:
-    """Resultant of the applied loads, or ``evaluable: false`` with the reason. Pressure on a non-planar face is not evaluable."""
+    """Resultant of the applied loads, or ``evaluable: false`` with the reason. Pressure on a non-planar face is not evaluable.
+
+    ``scale_n`` adds the magnitude of every load on its own: opposed loads cancel in the resultant, not in the scale.
+    """
     total = [0.0, 0.0, 0.0]
+    scale_n = 0.0
     for force in values.get("forces") or []:
         direction = force["direction"]
         scale = force["magnitude_n"] / _norm(direction) * (-1.0 if force.get("reversed") else 1.0)
         total = [t + scale * d for t, d in zip(total, direction, strict=True)]
+        scale_n += force["magnitude_n"]
     for pressure in values.get("pressures") or []:
         for ref in pressure["faces"]:
             if not ref.get("normal") or not ref.get("area_mm2"):
-                return {"evaluable": False, "reason": "pressione su una faccia non piana: risultante non calcolabile", "force_n": None}
+                return {"evaluable": False, "reason": "pressione su una faccia non piana: risultante non calcolabile",
+                        "force_n": None, "scale_n": None}
             # A positive pressure presses onto the face, against its outward normal; reversed flips it.
             sign = 1.0 if pressure.get("reversed") else -1.0
             total = [t + sign * pressure["magnitude_mpa"] * ref["area_mm2"] * n for t, n in zip(total, ref["normal"], strict=True)]
+            scale_n += pressure["magnitude_mpa"] * ref["area_mm2"]
     if values.get("self_weight_enabled"):
         if density_tonne_mm3 is None or volume_mm3 is None:
-            return {"evaluable": False, "reason": "peso proprio senza densità o volume", "force_n": None}
+            return {"evaluable": False, "reason": "peso proprio senza densità o volume", "force_n": None, "scale_n": None}
         mass_tonne = density_tonne_mm3 * volume_mm3
         gravity_mm_s2 = [c * 1000.0 for c in values["gravity_m_s2"]]
         total = [t + mass_tonne * g for t, g in zip(total, gravity_mm_s2, strict=True)]
-    return {"evaluable": True, "reason": None, "force_n": total}
+        scale_n += mass_tonne * _norm(gravity_mm_s2)
+    return {"evaluable": True, "reason": None, "force_n": total, "scale_n": scale_n}
 
 
 def evaluate(
     *,
     frd_path: Path,
     dat_path: Path | None,
+    inp_path: Path | None,
     setup_values: dict[str, Any],
     mesh: dict[str, Any],
     density_tonne_mm3: float | None,
@@ -141,16 +156,20 @@ def evaluate(
     if not (math.isfinite(max_u) and math.isfinite(max_vm)):
         raise ResultParseError("non-finite result values")
 
-    reactions = _reactions(dat_path, nodes, fixed_count, fixed_set_names)
+    reactions = _reactions(dat_path, inp_path, nodes, fixed_count, fixed_set_names)
     applied = applied_load(setup_values, density_tonne_mm3, volume_mm3)
-    equilibrium: dict[str, Any] = {"status": "not_evaluated", "reason": applied.get("reason") or "reazioni non disponibili",
+    equilibrium: dict[str, Any] = {"status": "not_evaluated", "reason": applied.get("reason") or reactions["reason"],
                                    "residual_relative": None, "applied_force_n": applied.get("force_n"),
-                                   "reaction_force_n": reactions["total_force_n"]}
+                                   "reaction_force_n": reactions["total_force_n"], "load_scale_n": applied.get("scale_n")}
     if applied["evaluable"] and reactions["total_force_n"] is not None:
         applied_n = applied["force_n"]
-        magnitude = _norm(applied_n)
-        if magnitude > 0.0:
-            residual = _norm([a + r for a, r in zip(applied_n, reactions["total_force_n"], strict=True)]) / magnitude
+        # Never add the reactions to the scale: a wrong one would shrink its own error.
+        scale_n = applied["scale_n"]
+        if scale_n > 0.0:
+            residual = _norm([a + r for a, r in zip(applied_n, reactions["total_force_n"], strict=True)]) / scale_n
+            if residual > EQUILIBRIUM_FAIL_RELATIVE:
+                raise ResultUnbalancedError(f"reactions {reactions['total_force_n']} N, applied {applied_n} N, "
+                                            f"relative residual {residual:.3g} of {scale_n:.6g} N of loads")
             equilibrium.update({"status": "ok" if residual <= EQUILIBRIUM_WARN_RELATIVE else "warning",
                                 "residual_relative": residual, "reason": None})
         else:
@@ -185,34 +204,52 @@ def evaluate(
     }
 
 
-def _reactions(dat_path: Path | None, nodes: dict[int, list[float]], fixed_count: int,
+def _reactions(dat_path: Path | None, inp_path: Path | None, nodes: dict[int, list[float]], fixed_count: int,
                names: list[str] | None) -> dict[str, Any]:
-    empty: dict[str, Any] = {"per_constraint": [], "total_force_n": None, "total_moment_n_mm": None}
+    """Reaction per fixed constraint: CalculiX's RF minus the external load the deck applies to the same node.
+
+    A node held by two constraints is counted once, in the first of them.
+    """
+    def unavailable(reason: str) -> dict[str, Any]:
+        return {"per_constraint": [], "total_force_n": None, "total_moment_n_mm": None, "reason": reason}
+
+    missing = "reazioni non disponibili"
     if dat_path is None or not dat_path.is_file():
-        return empty
+        return unavailable(missing)
     by_set = parse_reaction_sets(dat_path)
     # Only the worker knows the actual FreeCAD object names and their setup order.
     if (not isinstance(names, list) or not names or len(names) != fixed_count
             or not all(isinstance(name, str) and by_set.get(name) for name in names)
             or len(set(names)) != fixed_count):
-        return empty
-    everything = [record for name in names for record in by_set[name]]
-    ids = {record["node_id"] for record in everything}
-    if len(ids) != len(everything) or not ids.issubset(nodes):
-        return empty
+        return unavailable(missing)
+    owned: list[list[dict[str, Any]]] = []
+    seen: set[int] = set()
+    for name in names:
+        ids = [record["node_id"] for record in by_set[name]]
+        if len(set(ids)) != len(ids) or not set(ids).issubset(nodes):
+            return unavailable(missing)
+        owned.append([record for record in by_set[name] if record["node_id"] not in seen])
+        seen.update(ids)
+    if not all(owned):
+        return unavailable("due vincoli fissi sugli stessi nodi: le reazioni non si possono attribuire")
+    if inp_path is None:
+        return unavailable("file di input di CalculiX assente: carico sui nodi vincolati sconosciuto")
+    try:
+        loads = external_loads(inp_path, seen)
+    except UncorrectableLoad as exc:
+        return unavailable(str(exc))
 
     def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
-        force = [sum(r["force"][i] for r in records) for i in range(3)]
-        moment: list[float] | None = [0.0, 0.0, 0.0]
+        force, moment = [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
         for record in records:
-            point = nodes.get(record["node_id"])
-            if point is None or moment is None:
-                moment = None
-                break
-            moment = [m + c for m, c in zip(moment, _cross(point, record["force"]), strict=True)]
+            node = record["node_id"]
+            reaction = [rf - load for rf, load in zip(record["force"], loads[node], strict=True)]
+            force = [f + r for f, r in zip(force, reaction, strict=True)]
+            moment = [m + c for m, c in zip(moment, _cross(nodes[node], reaction), strict=True)]
         return {"force_n": force, "moment_n_mm": moment}
 
-    per = [{"set": name, "constraint_index": index, **summarise(by_set[name])}
-           for index, name in enumerate(names)]
-    total = summarise(everything)
-    return {"per_constraint": per, "total_force_n": total["force_n"], "total_moment_n_mm": total["moment_n_mm"]}
+    per = [{"set": name, "constraint_index": index, "shared_nodes_counted_earlier": len(by_set[name]) - len(records),
+            **summarise(records)}
+           for index, (name, records) in enumerate(zip(names, owned, strict=True))]
+    total = summarise([record for records in owned for record in records])
+    return {"per_constraint": per, "total_force_n": total["force_n"], "total_moment_n_mm": total["moment_n_mm"], "reason": None}

@@ -188,7 +188,7 @@ def describe_check(check: dict[str, Any] | None) -> str:
 
 WORKER_ROUTING_BLOCK = """Worker routing
 {summary}
-Classify each delegable task by difficulty and risk, run `python3 scripts/worker_routing.py pick --difficulty D --risk R`, and delegate implementation to the returned worker. The launch line runs the worker as a durable registered job that outlives the coordinator turn, and a later turn collects it with `relay_jobs.py list`. Coordinators plan, review and integrate; do not implement delegable work yourself unless pick returns no_worker.
+Classify each delegable task by difficulty and risk, run `python3 scripts/worker_routing.py pick --difficulty D --risk R`, and delegate implementation to the returned worker. The launch line runs the worker as a durable registered job that outlives the coordinator turn, and a later turn collects it with `relay_jobs.py list`. A Claude worker that the usage limit stops goes on by itself, from the same session and worktree, when the quota is back: do not start it over. Coordinators plan, review and integrate; do not implement delegable work yourself unless pick returns no_worker.
 Risk is the harm if the worker is wrong: low docs/tests/UI copy; medium feature code covered by tests; high security, auth, egress, migrations/data loss, supervisor/relay/sandbox code, irreversible operations. Review the returned worker's diff as `pick` requires. An independent review needs a fresh context, not another provider: when no other family has quota now, launch a fresh-context sub-agent of your own family at once, and never wait for a provider to come back."""
 
 
@@ -1830,6 +1830,22 @@ class Supervisor:
         index = rec["next"] if index is None else index
         return index < rec["total"] and (self._task_check(index) or {}).get("kind") == "coordinator_cycle"
 
+    def _maintainer_paused(self) -> bool:
+        try:
+            road = json.loads((self.store.stop_path.parent / "roadmap.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        return isinstance(road, dict) and road.get("paused") == "maintainer_stop"
+
+    def _resume_cut_off_workers(self) -> None:
+        """Workers the usage limit stopped go on from their own session, without spending a coordinator turn on it."""
+        try:
+            lines = relay_jobs.resume_cut_off(self.store.stop_path.parent)
+        except Exception as exc:  # noqa: BLE001 - a broken job record must not stop the coordinator
+            lines = [f"cut-off workers not checked: {type(exc).__name__}"]
+        for line in lines:
+            self.host.log(line)
+
     def _found_nothing(self, report: TurnReport) -> str | None:
         """A turn that was told work remains and came back at once, or changed nothing, answered the question: it
         pauses instead of being asked again in a loop."""
@@ -2016,7 +2032,7 @@ class Supervisor:
             elif st == "success" or reason == "satisfied":
                 lines.append(f"- CI PR #{item['pr']}@{item['sha']}: success")
             elif reason in CYCLE_WAKES:
-                lines.append(f"- CI PR #{item['pr']}@{item['sha']}: {st or 'not finished when last read'}")
+                lines.append(f"- CI PR #{item['pr']}@{item['sha']}: {st or 'not read yet'}")
             elif reason in ("wait_timeout", "remote_unreadable"):
                 lines.append(f"- CI PR #{item['pr']}@{item['sha']}: {reason} (uncertain)")
             else:
@@ -2240,9 +2256,15 @@ class Supervisor:
     def _launch(self, agent: str, prompt: str, previous: TurnReport) -> TurnReport | str:
         if self.mission is not None and self._mission_task() is None:
             return self._mission_complete()  # every task is recorded: never launch past the last one
+        if self._is_cycle():
+            while self._maintainer_paused():  # Pause holds the next turn too, not only the next cycle
+                if self._sleep(30.0):
+                    return "signal" if self.signalled else "stopped"
         # Only this process is excluded: a Relay REPL that is our ancestor is still a live coordinator.
         if (probe_res := self._pre_launch_probe()) is not None:
             return probe_res
+        if self._is_cycle():
+            self._resume_cut_off_workers()
         digest = self.host.permissions_digest()
         if digest != self.state.get("permissions_digest"):
             return self.hold("permissions_changed")
@@ -2361,7 +2383,9 @@ class Supervisor:
                 except Exception as exc:  # noqa: BLE001 - session context is optional; the turn still launches
                     self.host.log(f"session context skipped: {type(exc).__name__}")
         if not fresh and self._is_cycle():
-            block, new_ids = new_directives_block(self._read_ledger(), self._directives_since())
+            since = self._directives_since()
+            self.state["directives_seen_at"] = since  # kept if this launch fails: its journal line must not become the mark
+            block, new_ids = new_directives_block(self._read_ledger(), since)
             if block:
                 text += "\n\n" + block
                 session_journal["directives"] = new_ids
@@ -2623,12 +2647,12 @@ class Supervisor:
         nothing_else = parse_nothing_else(reply) if cycle else None
         is_external_wait = status == "continue" and bool(jobs or ci_waits or nothing_else)
 
-        if cycle and is_external_wait and nothing_else is None:
-            # Resumed at once, so counted: after enough turns the cycle settles, and the roadmap checks that commits,
-            # PRs, jobs or requirements really moved before it starts another one.
+        if cycle and is_external_wait:
+            # Counted, paused or not: after enough turns the cycle settles, so a queued mission gets its place and the
+            # roadmap checks that commits, PRs, jobs or requirements really moved before it starts another one.
             counts = rec.setdefault("checkpoints", {})
             counts[str(index)] = counts.get(str(index), 0) + 1
-            self.store.journal({"event": "task_wait_continued", **event, "jobs": jobs,
+            self.store.journal({"event": "task_wait_suspended" if nothing_else else "task_wait_continued", **event, "jobs": jobs,
                                 "ci": [f"{pr}@{sha}" for pr, sha in ci_waits], "checkpoints": counts[str(index)]})
             if counts[str(index)] >= MAX_TASK_CHECKPOINTS and not self._verify(index):
                 self._record_done(index, session_id, report.agent, status)

@@ -1225,6 +1225,30 @@ def test_serve_decides_a_legacy_mission_hold_again_once(tmp_path: Path) -> None:
     assert [launch["agent"] for launch in env.relay.launches] == ["codex"]
 
 
+def test_pause_holds_the_next_turn_of_a_cycle_until_it_is_lifted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = Env(tmp_path, [("codex", CODEX_SUCCESS)])
+    root = tmp_path / "control"
+    mission = mission_def("cycle", checks={0: {"kind": "coordinator_cycle"}})
+    _write_mission(root, mission)
+    road = root / "roadmap.json"
+    road.write_text(json.dumps({"enabled": True, "paused": "maintainer_stop"}), encoding="utf-8")
+    slept, launched_paused, resumed = [], [], []
+    sleep = env.host.sleep
+
+    def lift_after_two(seconds: float) -> None:
+        slept.append(seconds)
+        launched_paused.append(len(env.relay.launches))
+        if len(slept) == 12:
+            road.write_text(json.dumps({"enabled": True, "paused": None}), encoding="utf-8")
+        sleep(seconds)
+
+    monkeypatch.setattr(env.host, "sleep", lift_after_two)
+    monkeypatch.setattr(rc.relay_jobs, "resume_cut_off", lambda r: resumed.append(r) or [])
+    rc.serve_step(root, lambda s, m: rc.Supervisor(s, env.host, env.limits), conflicts=lambda: [], now=env.clock.now)
+    assert len(slept) >= 12 and set(launched_paused[:12]) == {0} and env.relay.launches
+    assert resumed and resumed[0] == root
+
+
 def test_a_hold_that_stands_when_decided_again_is_not_decided_on_every_poll(tmp_path: Path) -> None:
     env = Env(tmp_path)
     root = tmp_path / "control"
@@ -3360,6 +3384,8 @@ def test_relay_start_opens_a_new_session_with_closed_stdin_and_profile_env(tmp_p
     monkeypatch.setattr(rc.subprocess, "Popen", lambda args, **kw: seen.update(args=args, **kw))
     rc.RelayAdapter(tmp_path, env={"AGENT_RELAY_CLAUDE_PERMISSION_MODE": "bypassPermissions"}).start("claude", None, "t", 1)
     assert "--continue" not in seen["args"] and seen["stdin"] is subprocess.DEVNULL
+    # model and effort are stated at launch, never left to a CLI alias or default
+    assert seen["args"][-2:] == ["--model", "claude-opus-5-6"] and seen["env"]["CLAUDE_CODE_EFFORT_LEVEL"] == "high"
     assert seen["env"]["AGENT_RELAY_CLAUDE_PERMISSION_MODE"] == "bypassPermissions" and "PATH" in seen["env"]
     rc.RelayAdapter(tmp_path).start("codex", HEAD, "t", 1)
     assert seen["args"][4:6] == ["--continue", HEAD] and seen["env"] is None

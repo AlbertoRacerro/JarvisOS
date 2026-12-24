@@ -17,12 +17,12 @@ from importlib import util
 from pathlib import Path
 from typing import Any
 
-UPSTREAM_REVISION = "2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19"
+UPSTREAM_REVISION = "a6a705983d77be85fa50121eb5f7768f4f6c321d"
 AUXILIARY_TASKS = (
     "vision", "compression", "skills_hub", "approval", "review", "mcp",
     "title_generation", "memory_query_rewrite", "tts_audio_tags", "triage_specifier",
     "kanban_decomposer", "profile_describer", "goal_judge", "curator", "monitor",
-    "background_review", "moa_reference", "moa_aggregator",
+    "background_review", "moa_reference", "moa_aggregator", "cache_warm", "plugin_fork",
 )
 
 
@@ -32,30 +32,37 @@ _BARE_KEY = re.compile(r'([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:')
 
 
 def _close_open_brackets(text: str) -> str:
-    """Append at most three closers still open outside strings; never removes text."""
+    """Add the closers a truncated proposal lacks and drop the ones that close nothing; at most three of each."""
     stack: list[str] = []
+    kept: list[str] = []
     in_string = escaped = False
+    dropped = 0
     for char in text:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                in_string = False
+        if escaped:
+            escaped = False
+        elif in_string and char == "\\":
+            escaped = True
         elif char == '"':
-            in_string = True
+            in_string = not in_string
+        elif in_string:
+            pass
         elif char in "{[":
             stack.append("}" if char == "{" else "]")
-        elif char in "}]" and stack and stack[-1] == char:
+        elif char in "}]":
+            if not stack or stack[-1] != char:
+                dropped += 1
+                continue
             stack.pop()
-    return text + "".join(reversed(stack)) if not in_string and len(stack) <= 3 else text
+        kept.append(char)
+    if in_string or len(stack) > 3 or dropped > 3:
+        return text
+    return "".join(kept) + "".join(reversed(stack))
 
 
 def repair_proposal(text: str) -> Any:
     """Recover a tool proposal from recognised malformed forms; None when there is none.
 
-    Handles a code fence, missing closers, string-encoded JSON arguments and Gemma's native
+    Handles a code fence, missing or surplus closers, string-encoded JSON arguments and Gemma's native
     ``<|tool_call>call:name{...}<tool_call|>`` form. It only reshapes what the model wrote;
     completion_message still applies every admission rule to the result.
     """
@@ -369,8 +376,14 @@ def bench_preserve_context_enabled() -> bool:
     return os.environ.get("JARVISOS_BENCH_PRESERVE_CONTEXT") == "1"
 
 
+# One tool result as the model first sees it. Fitting the whole step to the chosen model is the supervisor's job.
+TOOL_RESULT_CONTEXT_BYTES = 24_000
+
+
 def tool_payload_for_context(payload: Any) -> Any:
-    return payload if bench_preserve_context_enabled() else compact_tool_payload(payload)
+    if bench_preserve_context_enabled():
+        return payload
+    return compact_tool_payload(payload, max_bytes=TOOL_RESULT_CONTEXT_BYTES)
 
 
 def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,

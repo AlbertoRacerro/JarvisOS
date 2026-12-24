@@ -311,3 +311,35 @@ Each entry must contain:
 - **Disposition:** PARK / non-blocking: the check fails closed with its reason; nothing is misreported.
 - **Expected benefit:** the back-of-envelope screening is checked against real CalculiX runs of ordinary (not neutrally buoyant) tubes.
 - **Likely surface:** a bore-surface port in `backend/app/modules/bluecad/builders.py` and `mesh_adapter.py`; a pressure-only screening stress and axial-restraint matching in `backend/app/modules/bluecad/structural_screening.py`; gravity load in the FEM deck.
+
+### F44 — Fluid-filled bend solid for generic CFD — PARK
+
+- **Origin:** spec 506 (single-body generic CFD) non-goals.
+- **Observation:** a one-part `draft_body` covers box, cylinder and sphere. There is no CAD source solid for a fluid-filled bend, and `tube_run` is a hollow tube, so a bend cannot be studied on the generic path. Whether the `bend` part kind yields a fluid-filled solid is not checked.
+- **Disposition:** PARK / non-blocking: straight pipes, columns and boxes are covered; nothing is misreported.
+- **Expected benefit:** flow through bends can be meshed and run like a straight empty pipe.
+- **Likely surface:** a filled-bend part kind in `backend/app/modules/bluecad/spec.py` and `builders.py`.
+
+### F45 — Separate deliberate filled bodies from placeholders — PARK
+
+- **Origin:** spec 508 (direct creation of filled bodies) non-goals.
+- **Observation:** a filled body made on purpose in Design is the same `draft_body` part as a sketch placeholder, so Gmsh meshing, promote, the slicer hand-off and the tube-bore fluid domain refuse it with "placeholders" wording. A spec-level marker would let these paths tell the two apart.
+- **Disposition:** PARK / non-blocking: the generic CFD path accepts these bodies; the refusals are explicit.
+- **Expected benefit:** clearer refusal wording and, if decided, use of deliberate bodies on those paths.
+- **Likely surface:** `backend/app/modules/bluecad/spec.py`, `routes.py`, `mesh_adapter.py`, `cfd_pipe/domain.py`.
+
+### F46 — Viewport drag handle for filled bodies — PARK
+
+- **Origin:** spec 508 non-goals.
+- **Observation:** the viewport placement marker handles position and plan heading only, so a filled body is placed with its numeric position and direction fields.
+- **Disposition:** PARK / non-blocking: every value is editable in the inspector.
+- **Expected benefit:** drag placement and full 3D rotation of filled bodies.
+- **Likely surface:** `frontend/src/components/BluecadGlbViewer.tsx`, `frontend/src/pages/DesignFeatureInspector.tsx`.
+
+### F47 — Editable Gmsh high-order and other mesh defaults for FreeCAD static FEM — PARK
+
+- **Origin:** spec 503 real validation on FreeCAD 1.1.4 (Case B).
+- **Observation:** with FreeCAD's defaults the 10 mm mesh of a 3 mm tube wall has inverted second-order elements and CalculiX refuses it. The worker now fixes `HighOrderOptimize` to `Optimization` for second-order meshes, `OptimizeStd` on, `OptimizeNetgen` off and the Gmsh threads to `solver_cpus`, and records them with each run, but neither user nor AI can change them. `MeshSizeFromCurvature` keeps FreeCAD's default and is not selectable.
+- **Disposition:** PARK: spec 503 section 5 keeps other Gmsh options out of the editable list; promoting one is a contract change.
+- **Expected benefit:** every native mesh setting visible and editable, as `AGENTS.md` requires for external tools.
+- **Likely surface:** `backend/app/modules/bluecad/freecad_fem/settings.py`, `backend/workers/freecad_fem_worker.py`, the Design FEM section.

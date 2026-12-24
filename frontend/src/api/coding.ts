@@ -230,7 +230,9 @@ export function suggestCodingModification(payload: ExactCodingTarget & {
 }
 
 export type RelayMonitorItem = Readonly<{
-  kind: "message" | "tool" | "output" | "edit" | "error" | "done" | "turn" | "mission" | "gap";
+  kind: "message" | "thinking" | "agent" | "tool" | "output" | "edit" | "error" | "done" | "turn" | "mission" | "gap";
+  says?: string;
+  agent?: boolean;
   mark: string;
   text: string;
   detail?: string;
@@ -260,7 +262,13 @@ export type RelayLaunchError = Readonly<{
   ts?: string | null;
 }>;
 
+export type RelayWorker = Readonly<{
+  id: string; label: string; spec?: string | null; worker?: string | null; calculation: boolean;
+  started_at?: string | null; last_at?: string | null; notes: readonly string[];
+}>;
+
 export type RelayMonitorSnapshot = Readonly<{
+  workers?: readonly RelayWorker[];
   state: string;
   reason?: string | null;
   at?: string;
@@ -357,7 +365,7 @@ export function answerRelayQuestion(questionId: string, payload: { option_index?
   return requestJson("/api/coding/relay-monitor/questions/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repository, question_id: questionId, ...payload }) });
 }
 
-export type { ActivityRead, ActivityRow, ActivityDetailRead } from "./generated/activity";
+export type { ActivityRead, ActivityRow, ActivityWait, ActivityDetailRead } from "./generated/activity";
 
 export function readActivity(): Promise<import("./generated/activity").ActivityRead> {
   return requestJson("/api/coding/activity");
