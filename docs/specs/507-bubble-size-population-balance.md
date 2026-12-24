@@ -1,6 +1,6 @@
 # 507 — Bubble size: IATE on the Euler–Euler path
 
-Status: draft
+Status: ready
 Depends on: 502
 Per il maintainer: fa cambiare dimensione alle bolle nel gas-liquido e mostra il diametro medio calcolato, con parametri modificabili e confronto con misure pubbliche.
 
