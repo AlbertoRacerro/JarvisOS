@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { createPortal } from "react-dom";
 import { ArrowUp, ArrowsOutSimple, Compass, DotsSix, Moon, PushPin, X } from "@phosphor-icons/react";
 
+import { NumberCheckNote, WayLabels } from "../ai/AnswerChecks";
 import { clampBubblePosition, denormalizeBubblePosition, exceedsDragThreshold, loadStoredPosition, normalizeBubblePosition, nudgeBubblePosition, saveStoredPosition, type BubblePoint, type NormalizedPosition } from "./bubbleDrag";
 import { placeBubble } from "./bubblePlacement";
 import { useBubuRect } from "./bubuAnchor";
@@ -199,8 +200,8 @@ export default function BubuBubble({ open, onClose, onExpand, onSleep, returnFoc
     {turns.length ? <ol className="bubu-bubble__turns" ref={listRef} aria-label="Conversation" aria-live="polite">
       {turns.map((turn) => <li key={turn.id} className={`bubu-turn bubu-turn--${turn.role}${turn.failed ? " is-failed" : ""}`}>
         {turn.pending
-          ? <span className="bubu-dots" role="status" aria-label="Jarvis is working"><i /><i /><i /></span>
-          : turn.role === "jarvis" ? <>{renderReply(turn.text)}{turn.note ? <small className="bubu-turn__note">{turn.note}</small> : null}{turn.note && relayEnabled ? <button type="button" className="bubu-turn__ask" onClick={() => { askClaudeAboutTurn(turn.id); onExpand(); }} title="Send this question and your screenshot to Claude through your subscription. You review it first.">Ask Claude</button> : null}</> : <p>{turn.text}</p>}
+          ? <><WayLabels ways={turn.ways} onDrop={turn.dropWay} /><span className="bubu-dots" role="status" aria-label="Jarvis is working"><i /><i /><i /></span></>
+          : turn.role === "jarvis" ? <><WayLabels ways={turn.ways} />{renderReply(turn.text)}<NumberCheckNote check={turn.check} />{turn.note ? <small className="bubu-turn__note">{turn.note}</small> : null}{turn.note && relayEnabled ? <button type="button" className="bubu-turn__ask" onClick={() => { askClaudeAboutTurn(turn.id); onExpand(); }} title="Send this question and your screenshot to Claude through your subscription. You review it first.">Ask Claude</button> : null}</> : <p>{turn.text}</p>}
       </li>)}
     </ol> : null}
     {error ? <p className="bubu-bubble__error" role="alert" title={error}>{error}</p> : null}

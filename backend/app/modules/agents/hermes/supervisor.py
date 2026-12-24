@@ -3045,6 +3045,8 @@ class HermesSupervisor:
             for item in self.active_turn_files:
                 self.turn_evidence_ledger.extend(
                     replace(found, source_ref=item.name) for found in extract_prompt_numeric_evidence(item.text))
+            for early in self.waiting_notes:  # written while the ways were read
+                self.turn_evidence_ledger.extend(extract_prompt_numeric_evidence(early))
         from app.modules.agents.hermes.roles import get_role_instructions
 
         role_instructions = get_role_instructions(self.session.profile_id, sheldon_mode=sheldon_mode)

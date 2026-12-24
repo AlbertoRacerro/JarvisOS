@@ -1259,7 +1259,6 @@ class Worker:
         self.event("turn.started", request_id)
         try:
             self.turn_step_count = 0
-            self.turn_notes = []
             self.turn_research_count = 0
             self.consecutive_repeat_calls = 0
             self.last_no_progress_tool = None
@@ -1325,6 +1324,7 @@ class Worker:
                        "error": type(exc).__name__})
         finally:
             self.active_turn_tools = None
+            self.turn_notes = []  # here and not at the start: a note may arrive before its turn
             self.turn_lock.release()
 
     def handle_frame(self, frame: dict[str, Any]) -> bool:

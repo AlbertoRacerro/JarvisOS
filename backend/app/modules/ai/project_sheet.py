@@ -52,6 +52,12 @@ def _sections(connection: sqlite3.Connection, workspace_id: str) -> list[tuple[s
         "SELECT title, status, must_finish_before FROM roadmap_items WHERE workspace_id = ? "
         "AND status NOT IN ('Done', 'Cancelled') ORDER BY must_finish_before IS NULL, must_finish_before, created_at",
         (workspace_id,)).fetchall()
+    changes = connection.execute(
+        "SELECT new.name, old.value AS before, new.value AS after, new.unit, i.created_at, COUNT(*) AS results, "
+        "GROUP_CONCAT(DISTINCT m.record_kind) AS kinds FROM freshness_invalidations i "
+        "JOIN freshness_marks m ON m.invalidation_id = i.id JOIN parameters new ON new.id = i.replacement_parameter_id "
+        "JOIN parameters old ON old.id = i.superseded_parameter_id WHERE i.workspace_id = ? "
+        "GROUP BY i.id ORDER BY i.created_at DESC LIMIT 5", (workspace_id,)).fetchall()
     held = [row for row in decisions if row["ledger_state"] not in ("discarded", "parked")]
     aside = [row for row in decisions if row["ledger_state"] in ("discarded", "parked")]
     return [
@@ -59,6 +65,9 @@ def _sections(connection: sqlite3.Connection, workspace_id: str) -> list[tuple[s
             f"{_line(row['title'], 120)}: {_line(row['decision_text'])} (recorded {row['updated_at'][:10]}"
             + (f"; {_line(row['rationale'], 120)}" if row["rationale"] else "") + ")" for row in held]),
         ("Current values", [_value(row) for row in values]),
+        ("To be reviewed: results obtained with a value that has changed since", [
+            f"{_line(row['name'], 100)} went from {row['before']} to {row['after']} {row['unit']} on {row['created_at'][:10]}: "
+            f"{row['results']} earlier result(s) used the old value ({_line(row['kinds'], 120)})" for row in changes]),
         ("Ideas set aside; do not propose one again unless its reason has changed", [
             f"{_line(row['title'], 120)}: {_line(row['ledger_reason'] or row['rationale'] or row['decision_text'], 260)}"
             + (f" Reopen if: {_line(row['reopen_condition'], 160)}" if row["reopen_condition"] else "") for row in aside]),

@@ -140,6 +140,14 @@ def has_numbers_to_check(answer: str) -> bool:
 
 def data_of_answer(worker: Any, thread_id: str, blocks: list[dict[str, Any]], files: list[Any] | None, images: int) -> str:
     """What the answer could rest on besides the question: a check without it would invent the missing data."""
+    try:
+        return _data_of_answer(worker, thread_id, blocks, files, images)
+    except Exception as exc:  # noqa: BLE001 - the answer is already written and must not be lost
+        logger.warning("Data for a number check not collected: %s", type(exc).__name__)
+        return ""
+
+
+def _data_of_answer(worker: Any, thread_id: str, blocks: list[dict[str, Any]], files: list[Any] | None, images: int) -> str:
     from app.modules.agents.hermes.supervisor import durable_history
 
     try:

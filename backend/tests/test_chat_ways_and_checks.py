@@ -148,14 +148,17 @@ def test_the_sheet_holds_what_is_true_now_and_nothing_replaced() -> None:
                                (key, value, replaces, status, NOW, NOW))
         connection.execute("INSERT INTO parameters (id, workspace_id, name, value_min, unit, created_at, updated_at) "
                            "VALUES ('p5', 'loop', 'gap', 2, 'mm', ?, ?)", (NOW, NOW))
+        connection.execute("INSERT INTO freshness_invalidations VALUES ('i1', 'loop', 'p1', 'p2', 'd', 1, 0, 0, ?)", (NOW,))
+        connection.execute("INSERT INTO freshness_marks VALUES ('m1', 'loop', 'i1', 'calc_run:r1', 'calc_run', 'r1', 'c', '[]', 'd', ?)",
+                           (NOW,))
         connection.execute("INSERT INTO design_questions (id, workspace_id, title, what_changes, created_at, updated_at) "
                            "VALUES ('q1', 'loop', 'Where does the sensor go?', 'the node', ?, ?)", (NOW, NOW))
         connection.commit()
     sheet = project_sheet("loop") or ""
-    for present in ("Water loop", "A closed loop", "Tubes in PVC", "velocity = 0.5 m/s", "gap = at least 2 mm", "test 3", "Air is warmer",
+    for present in ("Water loop", "A closed loop", "Tubes in PVC", "velocity = 0.5 m/s", "gap = at least 2 mm", "velocity went from 0.3 to 0.5 m/s", "1 earlier result(s)", "test 3", "Air is warmer",
                     "Reopen if: the flow doubles", "Where does the sensor go? — the node"):
         assert present in sheet
-    for absent in ("glass", "0.3 m/s", "9.9", "8.8", "Kept from the chat", "Not accepted"):
+    for absent in ("glass", "= 0.3 m/s", "9.9", "8.8", "Kept from the chat", "Not accepted"):
         assert absent not in sheet
     assert sheet.index("Tubes in PVC") < sheet.index("Ideas set aside") < sheet.index("Cooling by fan")
 
@@ -230,6 +233,7 @@ def test_the_check_sees_what_the_answer_had() -> None:
     for part in ("flow 7", "1 image(s) that you cannot see", '{"price": 42}', "SHEET"):
         assert part in data
     assert len(checks.data_of_answer(worker, thread, [{"source": "x", "content": "y" * 90_000}], None, 0)) < 24_100
+    assert checks.data_of_answer(object(), thread, [], None, 0) == ""  # an answer is never lost for its check
 
 
 def test_stop_before_the_first_step_ends_the_question() -> None:
