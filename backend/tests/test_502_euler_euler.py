@@ -144,7 +144,10 @@ def test_mesh_normal_and_v2412_dictionary_targets(tmp_path: Path) -> None:
             text = " ".join(files[f"0/{field}.{phase}"].split())
             for role in ("enclosure_wall", "solid_wall"):
                 assert f"{CUSTOM_PATCHES[role]} {{ type {wall_type}; value uniform 0.0001; }}" in text, (field, phase, role)
-    assert "type zeroGradient" in files["0/km"] and "WallFunction" not in files["0/km"]
+    assert not {"0/km", "0/epsilonm", "0/Theta"} & set(files)
+    mixture = euler_euler_dictionaries(_admit(two_phase_turbulence="mixtureKEpsilon", gravity_m_s2=[-9.81, 0, 0]),
+                                       CUSTOM_PATCHES, mesh, areas)
+    assert "type zeroGradient" in mixture["0/km"] and "WallFunction" not in mixture["0/km"]
     assert "boxToCell" in files["system/setFieldsDict"]
     assert "fieldFunctionObjects" not in files["system/controlDict"]
     for entry in files["system/postProcessDict"].splitlines():  # v2412 requires writeFields on fieldValue objects
@@ -164,6 +167,28 @@ def test_mesh_normal_and_v2412_dictionary_targets(tmp_path: Path) -> None:
         _admit(gravity_m_s2=[-4, -3, 0], initial_liquid_fill_fraction=0.5), CUSTOM_PATCHES, mesh, areas)
     assert "clipPlaneToCell" in tilted["system/setFieldsDict"]
     assert tilted["system/setFieldsDict"].count("{") == tilted["system/setFieldsDict"].count("}")
+
+
+@pytest.mark.parametrize("choice, air, water", [
+    ("kEpsilonSato", "RASModel continuousGasKEpsilon;", "RASModel LaheyKEpsilon;"),
+    ("mixtureKEpsilon", "RASModel mixtureKEpsilon;", "RASModel mixtureKEpsilon;"),
+    ("laminar", "simulationType laminar;", "simulationType laminar;"),
+])
+def test_each_turbulence_choice_writes_its_native_models(tmp_path: Path, choice: str, air: str, water: str) -> None:
+    poly = tmp_path / "polyMesh"
+    _write_unit_cube_polymesh(poly)
+    mesh = read_polymesh(poly)
+    _centres, areas = face_geometry(mesh["points"], mesh["faces"])
+    admission = _admit(two_phase_turbulence=choice, gravity_m_s2=[-9.81, 0, 0])
+    files = euler_euler_dictionaries(admission, CUSTOM_PATCHES, mesh, areas)
+    written = {phase: " ".join(files[f"constant/turbulenceProperties.{phase}"].split()) for phase in ("air", "water")}
+    assert air in written["air"] and water in written["water"]
+    # Cp 0 switches the Lahey bubble source off (it diverges here); Cmub 0.6 is the Sato viscosity.
+    assert ("LaheyKEpsilonCoeffs { Cp 0; Cmub 0.6; }" in written["water"]) is (choice == "kEpsilonSato")
+    assert ("0/epsilon.water" in files) is (choice != "laminar")
+    detail = next(entry["detail"] for entry in euler_coverage(admission, "m", {}, {}, CUSTOM_PATCHES)["entries"]
+                  if entry["id"] == "modelled_physics")
+    assert ("water LaheyKEpsilon Cp 0 Cmub 0.6" in detail) is (choice == "kEpsilonSato")
 
 
 def test_a_mesh_without_internal_body_writes_no_solid_wall_and_says_so(tmp_path: Path) -> None:
@@ -653,8 +678,10 @@ def test_bubble_regime_judges_the_selected_closures_without_changing_them() -> N
     assert advice["terminal_velocity_m_s"] == pytest.approx(.246, abs=.003)
     assert advice["reynolds"] == pytest.approx(980, rel=.02)
     chosen = advice["closures"]
-    assert [chosen[key]["model"] for key in chosen] == ["IshiiZuber", "Tomiyama", "Burns"]
-    assert [chosen[key]["status"] for key in chosen] == ["inside", "extrapolated", "inside"]
+    assert [chosen[key]["model"] for key in chosen] == ["IshiiZuber", "Tomiyama", "Burns", "kEpsilonSato"]
+    assert [chosen[key]["status"] for key in chosen] == ["inside", "extrapolated", "inside", "inside"]
+    mixture = bubble_regime(_admit(two_phase_turbulence="mixtureKEpsilon").values)["closures"]["two_phase_turbulence"]
+    assert mixture["status"] == "caution" and "no wall function" in mixture["reason"]
     assert "log10 Mo outside the measured range" in chosen["lift_model"]["reason"]
     assert advice["fit"]["drag_model"] == "IshiiZuber" and advice["fit"]["turbulent_dispersion_model"] == "Burns"
     assert advice["summary"].startswith("4 mm bubbles: distorted (Eo 2.17")
@@ -663,6 +690,7 @@ def test_bubble_regime_judges_the_selected_closures_without_changing_them() -> N
     judged = bubble_regime(sphere.values)["closures"]
     assert judged["drag_model"]["status"] == "outside" and "0.345 m/s" in judged["drag_model"]["reason"]
     assert judged["turbulent_dispersion_model"]["status"] == "outside"
+    assert judged["two_phase_turbulence"]["status"] == "off"
     assert sphere.values["drag_model"] == "SchillerNaumann"
     assert bubble_regime(_admit(drag_model="SchillerNaumann", bubble_diameter_m=.001).values)[
         "closures"]["drag_model"]["status"] == "inside"
@@ -705,14 +733,16 @@ def test_tomiyama_correlated_drag_writes_its_required_coefficient(tmp_path: Path
 
 
 def test_new_defaults_leave_stored_setups_at_their_recorded_closures(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert [_admit().values[key] for key in ("drag_model", "lift_model", "turbulent_dispersion_model")] == [
-        "IshiiZuber", "Tomiyama", "Burns"]
+    assert [_admit().values[key] for key in ("drag_model", "lift_model", "turbulent_dispersion_model",
+                                             "two_phase_turbulence")] == ["IshiiZuber", "Tomiyama", "Burns",
+                                                                          "kEpsilonSato"]
     initialize_database()
     monkeypatch.setattr(design_generic_cfd, "read_host", lambda _root: HOST)
     from app.modules.workspaces import design_mesh
     monkeypatch.setattr(design_mesh, "read_host", lambda _root: HOST)
     monkeypatch.setattr(case_runs, "read_host", lambda _root: HOST)
-    old = {"drag_model": "SchillerNaumann", "lift_model": "none", "turbulent_dispersion_model": "none"}
+    old = {"drag_model": "SchillerNaumann", "lift_model": "none", "turbulent_dispersion_model": "none",
+           "two_phase_turbulence": "mixtureKEpsilon"}
     started: list = []
     monkeypatch.setattr(case_runs, "start_generic_flow_run",
                         lambda _ws, _component, admission, **_kw: started.append(admission) or {"run_id": "r"})

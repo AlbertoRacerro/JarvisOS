@@ -59,6 +59,25 @@ def _foam_field(name: str, dims: str, internal: str, patches: Mapping[str, str],
                   {"dimensions": dims, "internalField": internal, "boundaryField": boundary})
 
 
+# kEpsilonSato: liquid k-epsilon plus the Sato bubble viscosity (Cmub), with the Lahey bubble source off (Cp 0): that
+# source enters only the k equation in v2412 and diverges at start-up. The air model is the pair's counterpart, needed
+# where the liquid fraction goes to zero; plain kEpsilon and kOmegaSSTSato divide by zero in a gas headspace.
+_TURBULENCE_MODELS: dict[str, dict[str, tuple[str, dict[str, float]]]] = {
+    "kEpsilonSato": {"air": ("continuousGasKEpsilon", {}), "water": ("LaheyKEpsilon", {"Cp": 0, "Cmub": 0.6})},
+    "mixtureKEpsilon": {"air": ("mixtureKEpsilon", {}), "water": ("mixtureKEpsilon", {})},
+}
+
+
+def _turbulence_properties(choice: str, phase: str) -> dict[str, Any]:
+    if choice == "laminar":
+        return {"simulationType": "laminar"}
+    model, coefficients = _TURBULENCE_MODELS[choice][phase]
+    ras: dict[str, Any] = {"RASModel": model, "turbulence": "on", "printCoeffs": "on"}
+    if coefficients:
+        ras[f"{model}Coeffs"] = coefficients
+    return {"simulationType": "RAS", "RAS": ras}
+
+
 def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: Mapping[str, str],
                              mesh: Mapping[str, Any], face_areas: np.ndarray) -> dict[str, str]:
     """Render the supported v2412 native controls, including arbitrary inlet orientation."""
@@ -104,7 +123,7 @@ def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: M
     files["0/p"] = _foam_field("p", "[1 -1 -2 0 0 0 0]", f"uniform {p}", patches,
         {"type": "calculated", "value": f"uniform {p}"}, {"type": "calculated", "value": f"uniform {p}"},
         {"type": "calculated", "value": f"uniform {p}"})
-    if v["two_phase_turbulence"] == "mixtureKEpsilon":
+    if v["two_phase_turbulence"] != "laminar":
         # Phase k/epsilon walls use the wall functions of the v2412 RAS bubbleColumn, consistent with nutkWallFunction.
         for field, dims, value, wall_type in (("k", "[0 2 -2 0 0 0 0]", "0.0001", "kqRWallFunction"),
                                               ("epsilon", "[0 2 -3 0 0 0 0]", "0.0001", "epsilonWallFunction")):
@@ -113,6 +132,7 @@ def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: M
                     {"type": "fixedValue", "value": f"uniform {value}"},
                     {"type": "inletOutlet", "phi": f"phi.{phase}", "inletValue": f"uniform {value}", "value": f"uniform {value}"},
                     {"type": wall_type, "value": f"uniform {value}"})
+    if v["two_phase_turbulence"] == "mixtureKEpsilon":
         for field, dims in (("km", "[0 2 -2 0 0 0 0]"), ("epsilonm", "[0 2 -3 0 0 0 0]")):
             files[f"0/{field}"] = _foam_field(field, dims, "uniform 0.0001", patches,
                 {"type": "fixedValue", "value": "uniform 0.0001"},
@@ -137,10 +157,9 @@ def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: M
         "equationOfState": {"R": 3000, "rho0": v["liquid_rho0_kg_m3"]},
         "thermodynamics": {"Cv": v["liquid_cv_j_kg_k"], "Hf": 0},
         "transport": {"mu": v["liquid_mu_pa_s"], "Pr": v["liquid_pr"]}}})
-    turbulence = ({"simulationType": "laminar"} if v["two_phase_turbulence"] == "laminar" else
-                  {"simulationType": "RAS", "RAS": {"RASModel": "mixtureKEpsilon", "turbulence": "on", "printCoeffs": "on"}})
     for phase in ("air", "water"):
-        files[f"constant/turbulenceProperties.{phase}"] = render("dictionary", "constant", f"turbulenceProperties.{phase}", turbulence)
+        files[f"constant/turbulenceProperties.{phase}"] = render("dictionary", "constant", f"turbulenceProperties.{phase}",
+                                                                 _turbulence_properties(v["two_phase_turbulence"], phase))
     files["constant/phaseProperties"] = _phase_properties(v)
     if v["temperature_limiter"] == "limitTemperature":
         files["constant/fvOptions"] = _fv_options(v)
@@ -720,6 +739,14 @@ def _numeric_dir(path: Path) -> float | None:
     return value if math.isfinite(value) else None
 
 
+def _native_turbulence(choice: str) -> str:
+    if choice not in _TURBULENCE_MODELS:
+        return ""
+    return " (" + ", ".join(
+        f"{phase} {model}" + "".join(f" {key} {value:g}" for key, value in coefficients.items())
+        for phase, (model, coefficients) in _TURBULENCE_MODELS[choice].items()) + ")"
+
+
 def euler_coverage(admission: GenericFlowSettingsAdmission, mesh_run_id: str,
                    mesh_run_record: Mapping[str, Any], mesh_setup: Mapping[str, Any],
                    patches: Mapping[str, str]) -> dict[str, Any]:
@@ -732,7 +759,7 @@ def euler_coverage(admission: GenericFlowSettingsAdmission, mesh_run_id: str,
     modelled = ("transient Euler-Euler air-water flow with isothermal initial and boundary temperatures; "
                 f"drag={v['drag_model']}, virtual mass Cvm={v['virtual_mass_coeff']}, "
                 f"lift={v['lift_model']}, turbulent dispersion={v['turbulent_dispersion_model']}, "
-                f"turbulence={v['two_phase_turbulence']}; phase heat transfer is not validated; "
+                f"turbulence={v['two_phase_turbulence']}{_native_turbulence(v['two_phase_turbulence'])}; phase heat transfer is not validated; "
                 + (f"phase temperatures bounded by limitTemperature to [{temperature_limits(v)[0]:g}, "
                    f"{temperature_limits(v)[1]:g}] K" if v["temperature_limiter"] == "limitTemperature"
                    else "phase temperatures unbounded"))

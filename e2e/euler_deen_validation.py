@@ -37,9 +37,10 @@ INLET_ALPHA = 0.5
 # One closure set for every validation case, chosen from the bubble properties before any run used it. Air bubbles of a few
 # millimetres in water are distorted (Eo about 2 at 4 mm), so a rigid-sphere drag lets them rise too fast. IshiiZuber moves
 # between the viscous, distorted and cap regimes by itself; Tomiyama lift follows Eo; Burns is the dispersion that goes with
-# a Reynolds-averaged liquid.
+# a Reynolds-averaged liquid. kEpsilonSato is that liquid: k-epsilon with working wall functions plus the Sato bubble
+# viscosity (Spec 502 section 5 says why mixtureKEpsilon is no longer the choice).
 CLOSURES = {"drag_model": "IshiiZuber", "lift_model": "Tomiyama", "virtual_mass_coeff": 0.5,
-            "turbulent_dispersion_model": "Burns", "two_phase_turbulence": "mixtureKEpsilon"}
+            "turbulent_dispersion_model": "Burns", "two_phase_turbulence": "kEpsilonSato"}
 HOLDUP_BAND = (0.012, 0.035)
 MIN_UPWARD_LIQUID_M_S = 0.05
 MAX_LIQUID_DRIFT = 0.03

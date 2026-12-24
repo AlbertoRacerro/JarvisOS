@@ -1,6 +1,6 @@
 """Advisory bubble shape regime and closure validity for a twoPhaseEulerFoam setup (spec 502).
 
-Pure and deterministic. It states what the selected drag, lift and dispersion models were made for; it never changes
+Pure and deterministic. It states what the selected drag, lift, dispersion and turbulence models were made for; it never changes
 a setting and never blocks a run. The model formulas are those of the installed OpenFOAM v2412 sources
 (``phaseSystemModels/twoPhaseEuler/interfacialModels``), evaluated for one bubble (gas fraction zero).
 """
@@ -122,6 +122,26 @@ def _lift(model: str, coeff: float | None, shape: str, eo: float, log_mo: float,
                     reason + ".")
 
 
+def _turbulence(model: str, shape: str) -> dict[str, str]:
+    if model == "laminar":
+        return _closure(model, "off", "no turbulence model",
+                        "Only molecular viscosity: any eddy the mesh does not resolve is missing, and Burns "
+                        "dispersion adds nothing.")
+    if model == "kEpsilonSato":
+        return _closure(model, "extrapolated" if shape == "cap" else "inside",
+                        "dispersed bubbles at gas fraction up to about 0.2, turbulence driven by liquid shear or "
+                        "circulation; Sato viscosity 0.6 d alpha u_r (Sato & Sadatomi 1981, as the installed source cites it; limits not "
+                        "verified against the original)",
+                        "Liquid k-epsilon with wall functions plus a bubble viscosity of bubble-size length scale. "
+                        "Turbulent energy made by bubble wakes is not modelled, so k is low where the mean shear is "
+                        "weak.")
+    return _closure(model, "caution",
+                    "mixture k-epsilon with a bubble source, made to cover any gas fraction (Behzadi, Issa & Rusche "
+                    "2004; limits not verified against the original)",
+                    "In OpenFOAM v2412 the dissipation it solves gets no wall function, so wall dissipation is lost; "
+                    "in a narrow column the eddy viscosity then comes out high and can hold a plume still.")
+
+
 def _dispersion(model: str, turbulence: str) -> dict[str, str]:
     if model == "none":
         return _closure(model, "off", "no turbulent dispersion", "Liquid eddies do not spread the bubbles.")
@@ -177,12 +197,15 @@ def _assess(v: Mapping[str, Any]) -> dict[str, Any]:
         "eotvos": eo, "morton": mo, "terminal_velocity_m_s": u, "reynolds": re, "regime": shape,
         "velocity_method": method, "regime_limits": REGIME_LIMITS, "gas_density_kg_m3": rho_gas,
         "fit": {"drag_model": "IshiiZuber", "lift_model": "Tomiyama", "turbulent_dispersion_model": fit_dispersion,
+                "two_phase_turbulence": "kEpsilonSato",
                 "text": (f"Fits {shape} bubbles: IshiiZuber drag (changes regime by itself), Tomiyama lift (follows "
-                         f"Eo), {'no dispersion for a laminar liquid' if fit_dispersion == 'none' else 'Burns dispersion'}.")},
+                         f"Eo), {'no dispersion for a laminar liquid' if fit_dispersion == 'none' else 'Burns dispersion'}"
+                         ", kEpsilonSato turbulence at low gas fraction.")},
         "closures": {
             "drag_model": _drag(drag, shape, eo, mo, re, own, u),
             "lift_model": _lift(str(v["lift_model"]), v.get("lift_coeff"), shape, eo, log_mo, re, aspect),
             "turbulent_dispersion_model": _dispersion(str(v["turbulent_dispersion_model"]), turbulence),
+            "two_phase_turbulence": _turbulence(turbulence, shape),
         },
     }
 

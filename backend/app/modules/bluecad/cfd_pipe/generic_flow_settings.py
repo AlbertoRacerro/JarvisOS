@@ -287,7 +287,7 @@ SETTING_FIELDS.update({
     "virtual_mass_coeff": _euler_field("interphase", "constant/phaseProperties", 0.5, "dimensionless", "real", "0 to 1", _closed(0, 1), minimum=0, maximum=1),
     "turbulent_dispersion_model": _euler_field("interphase", "constant/phaseProperties", "Burns", "model", "enum", "none or Burns", lambda v: v in ("none", "Burns"), choices=("none", "Burns")),
     "p_min_pa": _euler_field("interphase", "constant/phaseProperties", 10000.0, "Pa", "real", "1000 to 90000", _closed(1000, 90000), minimum=1000, maximum=90000),
-    "two_phase_turbulence": _euler_field("phases", "constant/turbulenceProperties.air,water", "mixtureKEpsilon", "model", "enum", "laminar or mixtureKEpsilon", lambda v: v in ("laminar", "mixtureKEpsilon"), choices=("laminar", "mixtureKEpsilon")),
+    "two_phase_turbulence": _euler_field("phases", "constant/turbulenceProperties.air,water", "kEpsilonSato", "model", "enum", "laminar, kEpsilonSato, or mixtureKEpsilon", lambda v: v in ("laminar", "kEpsilonSato", "mixtureKEpsilon"), choices=("laminar", "kEpsilonSato", "mixtureKEpsilon")),
     "inlet_alpha_gas": _euler_field("two_phase_bc", "0/alpha.air", .5, "dimensionless", "real", "> 0 and <= 1", _half_open_hi(0, 1), minimum=0, maximum=1),
     "inlet_gas_velocity_m_s": _euler_field("two_phase_bc", "0/U.air", .02, "m/s", "real", "> 0", _gt(0), minimum=0),
     "inlet_liquid_velocity_m_s": _euler_field("two_phase_bc", "0/U.water", 0.0, "m/s", "real", ">= 0", _ge(0), minimum=0),
