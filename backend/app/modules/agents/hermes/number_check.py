@@ -56,7 +56,7 @@ _VERDICT = (
     "if it leaves without a size a quantity that decides; everything else is `right`, and so is a datum of the answer that "
     "you only fail to find in the data. If the script itself is wrong, trust neither. `summary`: one sentence, for someone who read only the answer, on whether its conclusion holds. `points`: "
     "`said` quotes the answer in a few words, `found` is the corrected value or assumption in a few words, `why` one short "
-    "sentence. Write in English, in plain words; never mention notes, script or verdict."
+    "sentence. Write in the language of the question, in plain words; never mention notes, script or verdict."
 )
 _SCHEMA: dict[str, object] = {
     "type": "object", "properties": {

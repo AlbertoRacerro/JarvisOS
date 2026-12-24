@@ -871,7 +871,7 @@ def _local_tool_prompt(tool: dict[str, Any]) -> dict[str, Any]:
 
 
 LIGHT_ROLE_LINE = (
-    "You are Bubu, the assistant of JarvisOS. Answer in English, briefly. "
+    "You are Bubu, the assistant of JarvisOS. Answer in the user's language, briefly. "
     "Use the page description when it is given; never invent screens, numbers or sources."
 )
 

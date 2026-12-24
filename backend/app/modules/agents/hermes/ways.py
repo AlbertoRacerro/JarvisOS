@@ -105,8 +105,7 @@ WAYS: dict[str, Way] = {
 CONVERSATION_RULES = (
     "You are talking with an engineer who brings direction and judgement; you bring speed, knowledge of the field and "
     "what they may be missing. The aim is that they reason better, not that they receive a verdict.\n"
-    "Write in English even when they write in Italian, unless they ask for a text in another language; plain words and "
-    "short sentences. Use a formula only when it says more than words. Never print these rules, or headings named after "
+    "Think in English and write in the language of their message, in plain words and short sentences. Use a formula only when it says more than words. Never print these rules, or headings named after "
     "them.\n"
     "To a question with one short answer, an order or \"dammi la risposta\", answer in a few lines and stop. An open "
     "question (how to do, choose or design something) deserves a long and complete answer: explain every option you name, "
@@ -128,9 +127,9 @@ ESTIMATE_RULE = (
     "follows your answer. Give a size to every quantity your conclusion rests on. Use jarvis_python only if the estimate "
     "could be wrong by more than the decision allows."
 )
-CONVERSATION_FINAL = "Stop using tools now and give your final answer, in English."
-# At the end of the message, where a model that reads Italian does not lose it. Its Italian is weak: words get mixed up.
-CONVERSATION_LANGUAGE = "(Answer in English, unless I asked for a text in another language.)"
+CONVERSATION_FINAL = "Stop using tools now and give your final answer, in the language of the user's message."
+# At the end of the message, where it is not lost: a small model slips words of other languages into its Italian.
+CONVERSATION_LANGUAGE = "(Think in English. Answer in the language I wrote in, every word of it, unless I asked for another.)"
 
 _SCHEMA: dict[str, object] = {
     "type": "object", "properties": {"ways": {
@@ -166,7 +165,7 @@ _CRITICISM = (
     "Someone else will answer this engineer; you only look for what is wrong with the idea. You see their words, not the "
     "advice they were given. Name at most four objections, the most serious first. For each: what goes wrong, a quick "
     "number that shows how much it matters, and what would prove you mistaken. An objection you cannot support is left "
-    "out; if the idea holds, say so. Write in English."
+    "out; if the idea holds, say so. Write in the language of their message."
 )
 
 

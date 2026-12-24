@@ -111,7 +111,7 @@ def test_each_way_brings_its_tools_whatever_words_were_used() -> None:
         assert set(tools) <= HERMES_TOOL_ALLOWLIST and len(tools) == len(set(tools))
 
 
-def test_a_conversation_is_asked_in_english_after_everything_else(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_conversation_ends_with_the_language_of_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     for ways in ([], None):  # None: not a conversation, so the fixed format keeps its own language
         worker, sent = hermes.HermesSupervisor("python"), []
         monkeypatch.setattr(worker, "session", SimpleNamespace(
