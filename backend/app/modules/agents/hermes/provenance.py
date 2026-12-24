@@ -23,10 +23,22 @@ MAX_ROUTE_HINT_LEN = 120
 MAX_LEDGER_ITEMS = 1000
 RELATIVE_ROUNDING_TOLERANCE = 0.01
 MAX_REPAIR_ITEMS = 10
+MAX_ITEM_LEN = 200
 PRE_ANSWER_REPAIR_REQUEST = (
-    "Check the flagged numbers against the available prompt and tool results. Correct unsupported numbers, "
-    "retry a refused read if useful, or clearly label an estimate."
+    "Your answer is kept as it is; check only the points below against the prompt and the tool results. Reply with "
+    "only the changes, one per line, copying the present words exactly:\n<present words> => <new words>\n"
+    "Correct a wrong number, or say in a few words that a value is an estimate or an assumption. If nothing needs to "
+    "change, reply only OK. If you need a tool first, call it."
 )
+# Values anyone can look up: stating one of these is not inventing it.
+_COMMON_KNOWLEDGE = (
+    9.80665, math.pi, math.e, 8.314462618, 6.02214076e23, 1.380649e-23, 5.670374419e-8, 96485.33212,  # physics
+    101325.0, 1.01325, 273.15, 293.15, 298.15, 22.414,  # reference conditions
+    998.2, 1.002e-3, 1.004e-6, 4184.0, 4186.0, 4.186, 1.204, 1.225, 287.05,  # water at 20 °C and air
+    735.49875, 745.699872, 3.6e6, 86400.0,  # units
+    0.3164, 2.51, 3.7, 5.74, 64.0, 2300.0, 4000.0,  # friction in pipes
+)
+_UNIT_SCALES = (1.0, 10.0, 100.0, 1e3, 1e4, 1e5, 1e6)
 MISSING_DATA_PHRASES_EN = (
     "data missing", "missing data", "data unavailable", "data is unavailable",
     "not available", "not found", "could not find", "cannot find", "unable to find",
@@ -72,6 +84,18 @@ _YEAR_CITATION_PATTERN = re.compile(
     r"(?:\((?:[A-Za-z\s.,]+)?(?:19|20)\d{2}\)|\b(?:in|year|since|dated|published)\s+(?:19|20)\d{2}\b)",
     re.IGNORECASE,
 )
+
+_CODE_PATTERN = re.compile(  # a revision or a hash, and the number of a standard
+    r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{8,}\b|\b(?:ISO|EN|UNI|DIN|ASTM|ASME|IEC|NFPA|API)(?:[ -]+[A-Z]{1,4})*[ -]*\d[\d.:-]*")
+_FORMULA_MARKS = (  # how formulas write a number, and how prose does
+    (re.compile(r"\{,\}"), ","),
+    (re.compile(r"\\[,;:!]|\\ |~"), "\u202f"),
+    (re.compile(r"\\(?:cdot|times)(?![A-Za-z])\s*"), "×"),
+    (re.compile(r"\^\{\s*([-+−]?\d+)\s*\}"), r"^\1"),
+    (re.compile(r"(?<![\d.,])(\d{1,3})((?:[ \u00a0\u2009\u202f]\d{3})+)(?![\d])"), lambda m: m[1] + re.sub(r"\s", "", m[2])),
+)
+_EXPONENT_PATTERN = re.compile(r"\^[-+−]?\d+")
+_THOUSANDS = re.compile(r"\d{1,3}(?:[.,]\d{3})+")
 
 _HEADING_LINE_PATTERN = re.compile(r"^\s*#{1,6}\s+.*$", re.MULTILINE)
 _LIST_INDEX_PATTERN = re.compile(r"^\s*(\d+(?:\.\d+)?)(?:[\.\)]\s+)", re.MULTILINE)
@@ -125,21 +149,25 @@ def _is_exempt_own_constant(value: float) -> bool:
     return math.isclose(absolute, 10.0**exponent, rel_tol=1e-12, abs_tol=0.0)
 
 
+def _is_plain_number(text: str) -> bool:
+    try:
+        return math.isfinite(float(text))
+    except ValueError:
+        return False
+
+
 def own_script_constants(
     code: str,
     evidence_ledger: Sequence[NumericEvidence],
 ) -> tuple[str, ...]:
-    """Return non-trivial script literals absent from prompt and non-calculation evidence."""
-    non_calculation = [
-        evidence for evidence in evidence_ledger
-        if normalize_tool_name(evidence.tool_name) != _OWN_CONSTANT_CALC_TOOL
-    ]
+    """Return non-trivial script literals the model chose by itself: not in the prompt nor in an earlier
+    result, in any unit."""
     constants: list[str] = []
     seen: set[float] = set()
     for raw, value in _number_literals(code):
         if _is_exempt_own_constant(value) or value in seen:
             continue
-        if match_number(raw, value, non_calculation)[0] == "verified":
+        if any(_states(raw, value, evidence.value, any_unit=True) for evidence in evidence_ledger):
             continue
         seen.add(value)
         constants.append(raw[:MAX_RAW_LEN])
@@ -168,39 +196,71 @@ def _has_missing_data_phrase(answer_text: str) -> bool:
     return any(phrase in text for phrase in (*MISSING_DATA_PHRASES_EN, *MISSING_DATA_PHRASES_IT))
 
 
+def _digits(raw: str) -> tuple[str, str]:
+    """The significant digits a number shows, and the same without the zeros that may only fill its places."""
+    digits = re.sub(r"\D", "", re.split(r"[×x·eE]", raw, maxsplit=1)[0]).lstrip("0")
+    return digits, digits if re.search(r"[.,]", raw) else digits.rstrip("0")
+
+
+def _states(raw: str, value: float, known: float, *, any_unit: bool = False) -> bool:
+    """Whether a number is a known one as shown: rounded to the digits written, or in a larger or smaller unit."""
+    if not value or not known or not math.isfinite(known):
+        return value == known
+    shown, sure = _digits(raw)
+    for size in {len(shown), len(sure)} - {0}:
+        rounded = float(f"{known:.{min(size, 17) - 1}e}")
+        ratio = abs(value / rounded)
+        for scale in _UNIT_SCALES if size > 1 or any_unit or re.search(r"[×x·]\s*10", raw) else (1.0,):
+            if math.isclose(ratio, scale, rel_tol=1e-9) or math.isclose(ratio, 1 / scale, rel_tol=1e-9):
+                return True
+    return False
+
+
+def _readings(raw: str, value: float) -> list[tuple[str, float]]:
+    """`1.450` is one and a half in one language and over a thousand in another."""
+    if _THOUSANDS.fullmatch(raw):
+        joined = re.sub(r"[.,]", "", raw)
+        return [(raw, value), (joined, float(joined))]
+    return [(raw, value)]
+
+
 def pre_answer_findings(
     answer_text: str,
     evidence_ledger: Sequence[NumericEvidence],
     tool_outcomes: Sequence[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Find untraced/assumption-derived numbers and missing-data claims after failed reads."""
+    """Numbers with no source, values a calculation assumed without the answer saying so, and reads that failed."""
     findings: list[dict[str, Any]] = []
-    seen_numbers: set[tuple[str, str]] = set()
-    for raw, value in extract_assistant_numbers(answer_text):
-        matches = [
-            evidence for evidence in evidence_ledger
-            if match_number(raw, value, [evidence])[0] == "verified"
-        ]
+    seen: set[str] = set()
+    stated = [reading for number in extract_assistant_numbers(answer_text) for reading in _readings(*number)]
+    assumed = {constant: float(constant) for evidence in evidence_ledger for constant in evidence.own_constants
+               if _is_plain_number(constant)}
+    supplied = [*_COMMON_KNOWLEDGE, *assumed.values()]
+
+    def told(constant: str) -> bool:
+        value = assumed[constant]
+        return any(_states(constant, value, known) for known in _COMMON_KNOWLEDGE) or any(
+            _states(raw, number, value) for raw, number in stated)
+
+    for number in extract_assistant_numbers(answer_text):
+        raw = number[0]
+        if raw in seen or _is_exempt_own_constant(number[1]):
+            continue
+        seen.add(raw)
+        readings = _readings(*number)
+        matches = [evidence for evidence in evidence_ledger
+                   if any(_states(shown, value, evidence.value) for shown, value in readings)]
         if not matches:
-            key = ("untraced", raw)
-            if key not in seen_numbers:
+            if not any(_states(shown, value, known) for shown, value in readings for known in supplied):
                 findings.append({"kind": "untraced_number", "raw": raw})
-                seen_numbers.add(key)
-        elif all(
-            normalize_tool_name(evidence.tool_name) == _OWN_CONSTANT_CALC_TOOL and evidence.own_constants
-            for evidence in matches
-        ):
-            own_constants = tuple(dict.fromkeys(
+        elif all(evidence.own_constants for evidence in matches):
+            silent = [constant for constant in dict.fromkeys(
                 constant for evidence in matches for constant in evidence.own_constants
-            ))
-            key = ("own_constant_calculation", raw)
-            if key not in seen_numbers:
-                findings.append({
-                    "kind": "own_constant_calculation",
-                    "raw": raw,
-                    "own_constants": list(own_constants[:MAX_REPAIR_ITEMS]),
-                })
-                seen_numbers.add(key)
+            ) if constant in assumed and constant not in seen and not told(constant)]
+            if silent:
+                seen.update(silent)
+                findings.append({"kind": "own_constant_calculation", "raw": raw,
+                                 "own_constants": silent[:MAX_REPAIR_ITEMS]})
         if len(findings) >= MAX_REPAIR_ITEMS:
             return findings[:MAX_REPAIR_ITEMS]
 
@@ -251,13 +311,39 @@ def pre_answer_repair_items(findings: Sequence[dict[str, Any]]) -> list[str]:
         else:
             raw = finding.get("raw")
             if isinstance(raw, str):
-                items.append(raw[:MAX_RAW_LEN])
+                assumed = finding.get("own_constants")
+                items.append(f"{raw[:MAX_RAW_LEN]}: calculated with values the answer does not mention "
+                             f"({', '.join(assumed)})"[:MAX_ITEM_LEN] if assumed else
+                             f"{raw[:MAX_RAW_LEN]}: not in the prompt nor in a tool result")
     return items[:MAX_REPAIR_ITEMS]
 
 
 def pre_answer_repair_message(items: Sequence[str]) -> str:
-    bounded = [item[:MAX_RAW_LEN + MAX_TOOL_NAME_LEN + 16] for item in items[:MAX_REPAIR_ITEMS]]
+    bounded = [item[:MAX_ITEM_LEN] for item in items[:MAX_REPAIR_ITEMS]]
     return f"{PRE_ANSWER_REPAIR_REQUEST}\n" + "\n".join(f"- {item}" for item in bounded)
+
+
+def corrected_answer(draft: str, reply: str) -> str | None:
+    """The draft with only the changes the model asked for, or None when the reply is a new answer or a tool call."""
+    text = re.sub(r"^\s*(?:Answer|Risposta)\s*:\s*", "", reply).strip()
+    if re.fullmatch(r"\W*(?:ok|okay|none|no changes?|nessuna modifica)\W*", text, re.IGNORECASE):
+        return draft
+    changes = []
+    for line in filter(None, (line.strip() for line in text.splitlines())):
+        old, arrow, new = line.removeprefix("- ").partition("=>")
+        if not arrow or not old.strip():
+            return None
+        changes.append((_unquoted(old), _unquoted(new)))
+    for old, new in changes:
+        if draft.count(old) == 1:
+            draft = draft.replace(old, new)
+    return draft if changes else None
+
+
+def _unquoted(words: str) -> str:
+    words = words.strip()
+    pairs = ('""', "``", "“”", "«»", "<>")
+    return words[1:-1] if len(words) > 1 and words[0] + words[-1] in pairs else words
 
 
 def normalize_tool_name(tool_name: str) -> str:
@@ -392,39 +478,7 @@ def extract_tool_numeric_evidence(
         return []
 
     norm_name = normalize_tool_name(tool_name)
-    admitted = {
-        "jarvis_python",
-        "jarvis_bench_run",
-        "bench_run",
-        "jarvis_bench_read",
-        "bench_read",
-        "jarvis_knowledge_read",
-        "knowledge_read",
-        "jarvis_paper_search",
-        "paper_search",
-        "jarvis_paper_pdf_read",
-        "paper_pdf_read",
-        "jarvis_patent_read",
-        "patent_read",
-        "jarvis_browser_page_read",
-        "browser_page_read",
-        "jarvis_context_preview",
-        "context_preview",
-        "jarvis_turn_plan",
-        "turn_plan",
-        "jarvis_economics_read",
-        "jarvis_economics_act",
-        "jarvis_materials_read",
-        "jarvis_materials_act",
-        "jarvis_generic_cfd_read",
-        "jarvis_generic_cfd_act",
-        "jarvis_structural_screening_read",
-        "jarvis_records_read",
-        "jarvis_records_act",
-        "jarvis_freecad_params_read",
-        "jarvis_freecad_params_act",
-    }
-    if norm_name not in admitted:
+    if not norm_name.startswith("jarvis_") and f"jarvis_{norm_name}" not in _READ_TOOL_NAMES | {"jarvis_bench_run", "jarvis_turn_plan"}:
         return []
 
     evidence: list[NumericEvidence] = []
@@ -527,6 +581,9 @@ def extract_assistant_numbers(text: str) -> list[tuple[str, float]]:
     if not text:
         return []
 
+    for pattern, written in _FORMULA_MARKS:
+        text = pattern.sub(written, text)
+
     # Identify spans to skip:
     skip_spans: list[tuple[int, int]] = []
 
@@ -547,7 +604,14 @@ def extract_assistant_numbers(text: str) -> list[tuple[str, float]]:
     for match in _YEAR_CITATION_PATTERN.finditer(text):
         skip_spans.append((match.start(), match.end()))
 
+    # 5. Codes, and the powers of a unit or of a variable
+    for match in _CODE_PATTERN.finditer(text):
+        skip_spans.append((match.start(), match.end()))
+    powers = [(match.start(), match.end()) for match in _EXPONENT_PATTERN.finditer(text)]
+
     def is_skipped(start: int, end: int) -> bool:
+        if any(p_start <= start and end <= p_end for p_start, p_end in powers):
+            return True
         for s_start, s_end in skip_spans:
             if not (end <= s_start or start >= s_end):
                 return True

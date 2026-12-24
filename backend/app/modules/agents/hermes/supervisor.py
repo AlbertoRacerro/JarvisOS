@@ -691,6 +691,15 @@ def strip_empty_template(text: str) -> str:
     return text[match.end():].lstrip() if match else text
 
 
+def _answer_words(text: str) -> str:
+    """The words of an answer, also when they come as `{"answer": ...}`."""
+    try:
+        reply = json.loads(text)
+    except ValueError:
+        return text
+    return reply["answer"] if isinstance(reply, dict) and isinstance(reply.get("answer"), str) else text
+
+
 def strip_template_from_reply(text: str) -> str:
     """Apply `strip_empty_template` to a reply that is plain text or a JSON `{"answer": ...}` object."""
     try:
@@ -1057,6 +1066,7 @@ def run_governed_inference(
     finalization_pass = False
     finalization_used = False
     pre_answer_repair_requested = False
+    checked_draft = ""
     first_request = requests_made(session) if session else 0
     thought = ""
     asked = envelope.prompt  # with every note written meanwhile
@@ -1202,6 +1212,7 @@ def run_governed_inference(
             repair_message = pre_answer_check(response_text)
             if repair_message:
                 pre_answer_repair_requested = True
+                checked_draft = response_text
                 if on_guard:
                     on_guard("number_repair", None)
                 current = envelope.model_copy(update=going_on(repair_message, draft=response_text))
@@ -1213,6 +1224,11 @@ def run_governed_inference(
     final_text = outcome.response.text
     if local and isinstance(final_text, str):
         final_text = strip_template_from_reply(final_text)
+    if checked_draft and isinstance(final_text, str):
+        from app.modules.agents.hermes.provenance import corrected_answer
+
+        checked_draft = strip_template_from_reply(checked_draft) if local else checked_draft
+        final_text = corrected_answer(_answer_words(checked_draft), _answer_words(final_text)) or final_text
     result: dict[str, Any] = {"status": "success", "text": final_text}
     if thought:
         result["reasoning"] = thought
