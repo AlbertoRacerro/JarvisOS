@@ -1468,7 +1468,8 @@ def _read_status_rows(repo: Path | None, *, ref: str | None = None) -> dict[str,
 
 
 def _has_exact_ref(text: str, ref: str) -> bool:
-    return bool(ref and re.search(rf"(?<![A-Za-z0-9_-]){re.escape(ref)}(?![A-Za-z0-9_-])", text))
+    # The plain search first: almost no text holds the reference, and the pattern is costly to build.
+    return bool(ref and ref in text and re.search(rf"(?<![A-Za-z0-9_-]){re.escape(ref)}(?![A-Za-z0-9_-])", text))
 
 
 def _has_unambiguous_spec_ref(pr_text: str, head_ref: str, spec: str) -> bool:

@@ -284,11 +284,11 @@ _TOOLS = [{"type": "function", "function": {"name": _TOOL, "description": "Run p
 
 def test_light_relay_has_no_tools_and_asks_for_low_effort(monkeypatch: pytest.MonkeyPatch) -> None:
     light = _relay_metadata(monkeypatch, light=True, tools=_TOOLS, allowed=[])
-    assert light["kwargs"]["metadata"] == {"reasoning_effort": "low"}
+    assert light["kwargs"]["metadata"] == {"reasoning_effort": "low", "session": "jarvis-thread-375"}
     assert "tools" not in light["kwargs"]["user_prompt"] and _TOOL not in light["kwargs"]["user_prompt"]
     assert light["sent"].get("admitted_tools") is None
     work = _relay_metadata(monkeypatch, light=False, tools=_TOOLS, allowed=[_TOOL])
-    assert work["kwargs"]["metadata"] == {}  # a work turn's request is unchanged
+    assert work["kwargs"]["metadata"] == {"session": "jarvis-thread-375"}  # a work turn's request is unchanged
     assert _TOOL in work["kwargs"]["user_prompt"]
 
 
@@ -317,6 +317,17 @@ def test_adapter_honours_low_effort_override_and_never_raises(monkeypatch: pytes
     adapter.complete(AIRequest(task_type=AITaskType.synthesis, prompt="p", metadata={"reasoning_effort": "low"}))
     adapter.complete(AIRequest(task_type=AITaskType.synthesis, prompt="p", metadata={"reasoning_effort": "high"}))
     assert [p["chat_template_kwargs"]["reasoning_effort"] for p in payloads] == ["high", "low", "high"]
+
+
+def test_a_server_with_its_own_effort_words_gets_them_as_a_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(model_registry, "get_active_model_entry",
+                        lambda: _entry(effort_words={"low": "low", "medium": "high", "high": "max"}))
+    payloads: list[dict[str, Any]] = []
+    adapter = _adapter(payloads)
+    for effort in ("low", "medium", "high"):
+        adapter.complete(AIRequest(task_type=AITaskType.synthesis, prompt="p", metadata={"reasoning_effort": effort}))
+    assert [p["reasoning_effort"] for p in payloads] == ["low", "high", "max"]
+    assert not any("reasoning_effort" in p.get("chat_template_kwargs", {}) for p in payloads)
 
 
 def _ui() -> dict:
@@ -451,7 +462,7 @@ def test_light_turn_without_an_answer_falls_back_once_to_the_work_path() -> None
 # --- criterion 5: DOM first ------------------------------------------------------------------------
 
 
-def test_images_on_a_hermes_turn_never_reach_the_model() -> None:
+def test_images_on_a_hermes_turn_never_reach_a_model_that_cannot_read_them() -> None:
     png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
     workspace_id = _workspace("workspace-375-images")
     for prompt in ("mostrami la schermata CFD", "calcola la perdita di carico"):
@@ -461,3 +472,21 @@ def test_images_on_a_hermes_turn_never_reach_the_model() -> None:
         for turn in worker.turns:
             assert "images" not in turn
             assert all(png not in b["content"] for b in turn["context_blocks"])
+
+
+_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+
+@pytest.mark.parametrize(("route", "seen"), [("local:llamacpp", True), ("external:cheap", False)])
+def test_images_reach_the_agent_only_when_its_own_model_is_local_and_reads_them(monkeypatch, route, seen) -> None:
+    from app.modules.ai import settings
+    from app.modules.local_ai.runtime import model_registry
+
+    monkeypatch.setattr(model_registry, "active_model_reads_images", lambda: True)
+    monkeypatch.setattr(settings, "resolve_role_route", lambda _role: route)
+    workspace_id = _workspace(f"workspace-images-{seen}")
+    worker = _Worker([{"status": "failed"}])
+    interaction = _submit(worker, workspace_id, f"agent-img-{seen}", "mostrami la schermata CFD", ui_context=_ui(),
+                          images=[_PNG])
+    assert interaction.images_unsupported is (not seen)
+    assert (worker.turns[0].get("images") == [_PNG]) is seen

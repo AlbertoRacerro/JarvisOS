@@ -21,6 +21,7 @@ from app.modules.ai.contracts import (
     AIUsageSource,
     ModelRegistryEntry,
 )
+from app.modules.ai.live_usage import RunningRequest
 from app.modules.local_ai.runtime.llama_cpp import get_llama_cpp_runtime_owner, llama_cpp_runtime_config
 
 logger = logging.getLogger(__name__)
@@ -132,9 +133,11 @@ class LocalLlamaCppAdapter:
             )
 
         base_url = self._base_url()
+        session = request.metadata.get("session") if request.metadata else None
         if active_entry and active_entry.runtime == "strata":
             model_id = active_entry.served_model or active_entry.id
-            headers: dict[str, str] = {}
+            # Lets "answer now" and "stop" reach this conversation's request while it runs.
+            headers: dict[str, str] = {"X-Session-Id": session} if session else {}
         else:
             model_id = request.model_preference or (
                 active_entry.id
@@ -145,8 +148,10 @@ class LocalLlamaCppAdapter:
         # Same precedence as the Ollama route: the assembled prompt carries the Jarvis envelope.
         if request.prompt is not None:
             content: Any = request.prompt
-            if request.images and getattr(llama_cpp_runtime_config(), "vision", False):
-                # OpenAI-compatible multimodal parts; needs a llama-server started with --mmproj.
+            reads_images = (active_entry.vision if active_entry and active_entry.vision is not None
+                            else getattr(llama_cpp_runtime_config(), "vision", False))
+            if request.images and reads_images:
+                # OpenAI-compatible multimodal parts; needs a server started with image input.
                 content = [{"type": "text", "text": request.prompt},
                            *({"type": "image_url", "image_url": {"url": image}} for image in request.images)]
             messages = [{"role": "user", "content": content}]
@@ -180,9 +185,10 @@ class LocalLlamaCppAdapter:
                 "name": "jarvis_agent_response", "strict": True,
                 "schema": request.structured_output_schema,
             }}
-        config = llama_cpp_runtime_config()
-        if config.thinking in {"on", "off"}:
-            payload["chat_template_kwargs"] = {"enable_thinking": config.thinking == "on"}
+        # The model's own entry decides; the shared setting is for models that do not state it.
+        thinking = active_entry.thinking if active_entry and active_entry.thinking else llama_cpp_runtime_config().thinking
+        if thinking in {"on", "off"}:
+            payload["chat_template_kwargs"] = {"enable_thinking": thinking == "on"}
         if active_entry:
             is_final_or_routing = False
             if request.metadata and request.metadata.get("reasoning_phase") == "final":
@@ -199,16 +205,28 @@ class LocalLlamaCppAdapter:
                 if is_final_or_routing
                 else active_entry.reasoning_effort_analysis
             )
-            if effort is not None and request.metadata and request.metadata.get("reasoning_effort") == "low":
-                effort = "low"  # Spec 375: a light turn can only lower the effort.
-            if effort is not None:
+            chosen = request.metadata.get("reasoning_effort") if request.metadata else None
+            if effort is not None and (chosen == "low" or (chosen in {"medium", "high"} and not is_final_or_routing)):
+                effort = str(chosen)  # The user's choice, or low for a light turn (spec 375); composing stays quick.
+            if effort is not None and active_entry.effort_words:
+                payload["reasoning_effort"] = active_entry.effort_words[effort]
+            elif effort is not None:
                 payload.setdefault("chat_template_kwargs", {})["reasoning_effort"] = effort
         client = self._client_factory()
         schema_fallback = False
+        running = RunningRequest(str(session)) if session else None
         try:
             request_url = f"{base_url}/chat/completions"
             timeout = llama_cpp_runtime_config().request_timeout_s
-            response = client.post(request_url, json=payload, headers=headers, timeout=timeout)
+
+            def post(content: dict[str, Any]) -> Any:
+                if running is None:
+                    return client.post(request_url, json=content, headers=headers, timeout=timeout)
+                with running:
+                    return client.post(request_url, json=content, headers=headers, timeout=timeout,
+                                       extensions={"trace": running.trace})
+
+            response = post(payload)
             try:
                 response.raise_for_status()
             except httpx.HTTPStatusError as exc:
@@ -217,7 +235,7 @@ class LocalLlamaCppAdapter:
                 logger.warning("llama-server rejected JSON schema; retrying once without response_format")
                 retry_payload = dict(payload)
                 retry_payload.pop("response_format", None)
-                response = client.post(request_url, json=retry_payload, headers=headers, timeout=timeout)
+                response = post(retry_payload)
                 response.raise_for_status()
                 schema_fallback = True
             body_raw = response.json()
@@ -225,6 +243,14 @@ class LocalLlamaCppAdapter:
                 raise ValueError("llama-server response must be an object")
             body: dict[str, Any] = body_raw
         except Exception as exc:
+            if running is not None and running.aborted:
+                return AIResponse(
+                    provider_id=self.provider_id, model_id=model_id, request_id=request.request_id,
+                    correlation_id=request.correlation_id, finish_reason="error", safety_status="allowed",
+                    usage=AIUsage(provider_id=self.provider_id, model_id=model_id),
+                    error=AIProviderError(code=AIProviderErrorCode.provider_unavailable,
+                                          message="Stopped by the user.", retryable=False),
+                )
             # Bounded cause only (HTTP status or exception class); never prompt or body text.
             cause = (f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError)
                      else type(exc).__name__)

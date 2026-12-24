@@ -431,9 +431,11 @@ def snapshot(root: Path, repo: Path, now: datetime, *, alive: Callable[[Path], b
         snap["waiting_since"] = rc.iso(since) if since else None
         if state.get("network_outage"):
             snap["wait_kind"] = "network"
-        elif any(isinstance(c, dict) and (until := rc.parse_ts(c.get("until"))) and until > now
-                 for c in (state.get("cooldowns") or {}).values()):
-            snap["wait_kind"] = "quota"
+        else:
+            ends = [until for c in (state.get("cooldowns") or {}).values()
+                    if isinstance(c, dict) and (until := rc.parse_ts(c.get("until"))) and until > now]
+            if ends:
+                snap["wait_kind"], snap["wait_until"] = "quota", rc.iso(min(ends))
     elif snap["owner"] is False:
         snap["state"], snap["reason"] = "stopped", None
         snap["problems"].append("owner_down")
