@@ -2466,7 +2466,7 @@ class HermesSupervisor:
         last = max((i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"), default=0)
         texts = [m["content"] for m in messages[:last] if isinstance(m, dict)
                  and isinstance(m.get("content"), str) and (  # an answer is no source, a summary of results is
-                     m.get("role") in {"user", "tool"} or "CONTEXT COMPACTION" in m["content"][:300])]
+                     m.get("role") in {"user", "tool"} or "CONTEXT COMPACTION" in m["content"])]
         with self.evidence_lock:
             for text in texts:
                 self.turn_evidence_ledger.extend(

@@ -1250,3 +1250,13 @@ def test_hermes_learns_the_window_of_the_loaded_model(monkeypatch) -> None:
     assert pins == [65_536] and worker.agent.context_compressor.context_length == 65_536
     config = pinned_config("http://127.0.0.1:1/v1", "t")
     assert config["compression"]["context_timeout_seconds"] == 0 and config["auxiliary"]["compression"]["timeout"] > 3600
+
+
+def test_earlier_results_are_sources_and_earlier_answers_are_not() -> None:
+    worker = HermesSupervisor.__new__(HermesSupervisor)
+    worker.evidence_lock, worker.turn_evidence_ledger = threading.Lock(), []
+    worker._remember_earlier_numbers([
+        {"role": "user", "content": "137 litres"}, {"role": "tool", "content": "7319.42"},
+        {"role": "assistant", "content": "It costs 417.03."},
+        {"role": "assistant", "content": "[CONTEXT COMPACTION] the head was 12.5"}, {"role": "user", "content": "and 88?"}])
+    assert [found.value for found in worker.turn_evidence_ledger] == [137, 7319.42, 12.5]
