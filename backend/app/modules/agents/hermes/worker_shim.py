@@ -1259,6 +1259,7 @@ class Worker:
         self.event("turn.started", request_id)
         try:
             self.turn_step_count = 0
+            self.turn_notes = getattr(self, "turn_notes", [])
             self.turn_research_count = 0
             self.consecutive_repeat_calls = 0
             self.last_no_progress_tool = None
