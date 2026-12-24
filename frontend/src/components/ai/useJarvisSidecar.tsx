@@ -918,7 +918,7 @@ export function useJarvisSidecar(
           routeClass,
           knowledgeContext: activeKnowledge,
           surfaceContext: sharedPage,
-          extras,
+          extras: sharedPage ? extras : extras && { ...extras, ui_context: undefined },
           effort: chosenEffort,
           files,
           kept: sentKept,
@@ -945,7 +945,7 @@ export function useJarvisSidecar(
           routeClass: captured.routeClass,
           knowledgeContext: captured.knowledgeContext,
           surfaceContext: captured.surfaceContext,
-          ui_context: captured.surfaceContext ? captured.extras?.ui_context : undefined, images: captured.extras?.images,
+          ui_context: captured.extras?.ui_context, images: captured.extras?.images,
           files: captured.files, effort: captured.effort, kept: captured.kept,
           roleId: captured.roleId ?? undefined,
           sheldonMode: captured.sheldonMode ?? false
