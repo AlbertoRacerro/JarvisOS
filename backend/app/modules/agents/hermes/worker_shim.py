@@ -227,6 +227,8 @@ RUNAWAY_TURN_CEILING = 64
 DEFAULT_TURN_CAP = RUNAWAY_TURN_CEILING
 NO_PROGRESS_STALL_THRESHOLD = 3
 DEFAULT_LOCAL_OUTPUT_CAP = 8192
+# A local model that thinks at length is not stuck: its server is watched piece by piece, and the user can end it.
+LOCAL_STEP_SECONDS = 1800
 DEAD_TURN_NUDGE = (
     "No tool call or final answer was received. Please provide your next tool call "
     "or conclude with your final answer."
@@ -1250,7 +1252,7 @@ class Worker:
                 raise ValueError("invalid per-turn tools")
             sheldon_mode = bool(frame.get("sheldon_mode", False))
             ephemeral_attempt = bool(frame.get("ephemeral_attempt", False))
-            self.step_deadline_seconds = max(120, min(900, int(frame.get("step_deadline_seconds", 240))))
+            self.step_deadline_seconds = max(120, min(LOCAL_STEP_SECONDS, int(frame.get("step_deadline_seconds", 240))))
             self.general_output_cap = max(1, min(8192, int(frame.get("general_output_cap", DEFAULT_LOCAL_OUTPUT_CAP))))
             threading.Thread(target=self.run_turn,
                              args=(frame["id"], frame["prompt"], allowed_tools, sheldon_mode, ephemeral_attempt),

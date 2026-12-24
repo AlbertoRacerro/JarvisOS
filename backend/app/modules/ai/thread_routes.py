@@ -18,7 +18,14 @@ from app.modules.ai.cloud_escalation import (
 )
 from app.modules.ai.egress_persistence import EgressStateError
 from app.modules.ai.kept_answers import KeepAnswer, KeptAnswerError, KeptAnswerRead, drop_kept, keep_answer, list_kept
-from app.modules.ai.live_usage import LiveUsageRead, answer_now, engine_usage, turn_usage
+from app.modules.ai.live_usage import (
+    LiveUsageRead,
+    answer_now,
+    chat_session,
+    engine_usage,
+    turn_thinking,
+    turn_usage,
+)
 from app.modules.ai.thread_attachments import MAX_FILE_BYTES, AttachmentError, ExtractedFile, extract_file
 from app.modules.ai.thread_models import (
     ActiveModelRead,
@@ -195,15 +202,20 @@ def _active_model() -> ActiveModelRead | None:
 
 
 @router.get("/live-usage", response_model=LiveUsageRead)
-def read_live_usage(interaction_id: str | None = Query(default=None, max_length=128)) -> LiveUsageRead:
-    """Tokens and speed of the answer being written, from the model server itself."""
+def read_live_usage(interaction_id: str | None = Query(default=None, max_length=128),
+                    thinking_from: int = Query(default=0, ge=0)) -> LiveUsageRead:
+    """Tokens, speed and reasoning of the answer being written."""
     from app.core.database import open_sqlite_connection
 
-    turn = None
+    turn = session = None
     if interaction_id:
         with open_sqlite_connection(read_only=True) as connection:
             turn = turn_usage(connection, interaction_id)
-    return LiveUsageRead(engine=engine_usage(), turn=turn)
+            row = connection.execute("SELECT thread_id FROM ai_thread_interactions WHERE id = ?",
+                                     (interaction_id,)).fetchone()
+            session = chat_session(row["thread_id"]) if row else None
+    return LiveUsageRead(engine=engine_usage(session), turn=turn,
+                         thinking=turn_thinking(session, thinking_from) if session else None)
 
 
 @router.get("/kept", response_model=list[KeptAnswerRead])

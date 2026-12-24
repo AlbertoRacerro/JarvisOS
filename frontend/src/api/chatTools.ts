@@ -8,7 +8,9 @@ export type EngineUsage = {
   state: string; reading_tokens: number; prompt_tokens: number; generated_tokens: number;
   tokens_per_second: number | null; context_window: number | null;
 };
-export type LiveUsage = { engine: EngineUsage | null; turn: TurnUsage | null };
+/** The model's reasoning in this turn: `text` starts at character `start` when it comes from the server. */
+export type Thinking = { start: number; text: string; repeating: boolean };
+export type LiveUsage = { engine: EngineUsage | null; turn: TurnUsage | null; thinking: Thinking | null };
 export type ExtractedFile = { name: string; text: string; pages: number | null; truncated: boolean };
 export type VoiceStatus = { state: "unavailable" | "idle" | "loading" | "ready" };
 
@@ -21,8 +23,8 @@ async function read<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export const getLiveUsage = (interactionId: string | null) =>
-  read<LiveUsage>(`/ai/threads/live-usage${interactionId ? `?interaction_id=${encodeURIComponent(interactionId)}` : ""}`);
+export const getLiveUsage = (interactionId: string | null, thinkingFrom = 0) =>
+  read<LiveUsage>(`/ai/threads/live-usage${interactionId ? `?interaction_id=${encodeURIComponent(interactionId)}&thinking_from=${thinkingFrom}` : ""}`);
 export const stopThread = (threadId: string) =>
   read<{ accepted: boolean }>(`/ai/threads/${encodeURIComponent(threadId)}/stop`, { method: "POST" });
 export const answerNow = (threadId: string) =>
