@@ -910,6 +910,24 @@ _CONSULT_READ_TOOL = {
         "additionalProperties": False,
     },
 }
+_FRONTIER_ASK_TOOL = {
+    "name": "jarvis_frontier_ask",
+    "description": ("Ask stronger outside models, which have not seen the project, for advice or research. Write one complete "
+                    "general question in the user's language: the phenomenon, what kind of thing it happens in, what was "
+                    "already considered, what is wanted. Several fields may stand together. Never the numbers of the design "
+                    "(use wide ranges), its arrangement, working conditions, names or results. Jarvis cuts what says too "
+                    "much; `sent` is what really left. It takes minutes: ask once, everything together."),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "question": {"type": "string", "maxLength": 6000},
+            "advisors": {"type": "array", "items": {"type": "string", "enum": ["claude", "gpt"]}, "maxItems": 2,
+                         "description": "One by default; both when the user wants several opinions or a full brainstorm"},
+        },
+        "required": ["question"],
+        "additionalProperties": False,
+    },
+}
 _TOOL_DISCOVER_TOOL = {
     "name": "jarvis_tool_discover",
     "description": "Discover and unlock specialized tools for the current turn by area, query, or exact names.",
@@ -1155,7 +1173,7 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
-          _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL]
+          _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL, _FRONTIER_ASK_TOOL]
 _NAMED = ({tool["name"] for tool in _TOOLS if tool is not _TOOL}
           | {"paper_search", "patent_read", "browser_page_read", "paper_pdf_read", "turn_plan", "jarvis_tool_discover"})
 

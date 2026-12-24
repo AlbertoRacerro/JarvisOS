@@ -206,6 +206,7 @@ ADMITTED_TOOLS = frozenset({"mcp__jarvis__jarvis_context_preview",
                             "mcp__jarvis__jarvis_turn_plan", "jarvis_turn_plan", "turn_plan",
                             "mcp__jarvis__jarvis_consult", "mcp__jarvis__jarvis_consult_read",
                             "jarvis_consult", "jarvis_consult_read",
+                            "mcp__jarvis__jarvis_frontier_ask", "jarvis_frontier_ask",
                             "mcp__jarvis__jarvis_tool_discover", "jarvis_tool_discover",
                             "memory", "session_search"})
 
@@ -818,7 +819,7 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
                                   "jarvis_bench_read", "jarvis_bench_run", "jarvis_python",
                                   "jarvis_paper_search", "jarvis_patent_read", "jarvis_web_search",
                                   "jarvis_browser_page_read", "jarvis_paper_pdf_read",
-                                  "jarvis_turn_plan", "jarvis_consult", "jarvis_consult_read",
+                                  "jarvis_turn_plan", "jarvis_consult", "jarvis_consult_read", "jarvis_frontier_ask",
                                   "jarvis_tool_discover"]},
         }},
         "model_catalog": {"enabled": False}, "updates": {"check": False},

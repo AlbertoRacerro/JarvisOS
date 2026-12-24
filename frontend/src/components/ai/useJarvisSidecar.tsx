@@ -1347,6 +1347,14 @@ export function useJarvisSidecar(
     if (!consultBlocks || consultBlocks.length === 0) {
       return <AnswerText text={text} />;
     }
+    if (!text.includes("{{consult:")) {
+      return (
+        <>
+          <AnswerText text={text} />
+          {consultBlocks.map(block => <ConsultCard key={block.consult_id} block={block} onAction={onAction} />)}
+        </>
+      );
+    }
 
     const blockMap = new Map<string, ConsultBlock>(consultBlocks.map(b => [b.consult_id, b]));
     const renderedIds = new Set<string>();

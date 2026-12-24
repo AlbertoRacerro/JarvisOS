@@ -18,9 +18,11 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -35,10 +37,12 @@ from app.modules.consult.service import ConsultTransport
 from app.modules.relay_gateway import sandbox
 from app.modules.relay_gateway.service import load_config
 
-MAX_CONSULT_OUTPUT_CHARS = 24_000
+MAX_CONSULT_OUTPUT_CHARS = 24_000  # tokens asked of a consult; its text is kept whole up to four times as many characters
 CONSULT_TIMEOUT_SECONDS = 300
 CONSULT_ROUTE_CLASS = "consult:zone_a"
 FAKE_TRANSPORT_ENV = "JARVISOS_CONSULT_FAKE_TRANSPORT"
+# Left alone by a restart, a session would go on spending the subscription for an answer nobody reads.
+_DIES_WITH_JARVIS = ("/usr/bin/setpriv", "--pdeathsig", "KILL", "--")
 
 
 def build_consult_manifest(
@@ -51,6 +55,8 @@ def build_consult_manifest(
     *,
     mcp_socket_path: str | None = None,
     mcp_config_path: Path | str | None = None,
+    session_args: list[str] | None = None,
+    timeout_seconds: int = CONSULT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Pure construction of the Relay consult sandbox manifest.
 
@@ -77,18 +83,20 @@ def build_consult_manifest(
             (home / relative).touch(mode=0o600, exist_ok=True)
             credentials.append({"source": str(resolved_source), "target": relative})
 
-    agent_sandbox_args = [
+    agent_sandbox_args = list(session_args) if session_args is not None else [
         "--restricted",
         "--tools", "",
         "--disallowedTools", "WebSearch,WebFetch",
         "--strict-mcp-config",
         "--effort", "max",
     ]
-    if mcp_config_path:
+    if mcp_config_path and agent == "claude":
         agent_sandbox_args.extend(["--mcp-config", f"{sandbox.SANDBOX_RUNTIME}/mcp-config.json"])
 
     raw_cmd = spec.get("command", agent)
-    resolved_bin = shutil.which(raw_cmd) or raw_cmd
+    resolved_bin = shutil.which(raw_cmd) or shutil.which(raw_cmd, path=str(Path.home() / ".local/bin")) or raw_cmd
+    if Path(resolved_bin).parent == Path.home() / ".local/bin":  # its neighbours are the user's files: only its own folder
+        resolved_bin = str(Path(resolved_bin).resolve())
     binary_path = Path(resolved_bin)
     tool_roots: list[str] = []
     path_prefix: list[str] = []
@@ -119,7 +127,7 @@ def build_consult_manifest(
         "dependency_mounts": [],
         "egress_allow": sorted(spec.get("egress", [])),
         "git_config": None,
-        "timeout_seconds": CONSULT_TIMEOUT_SECONDS,
+        "timeout_seconds": timeout_seconds,
         "output_max_chars": MAX_CONSULT_OUTPUT_CHARS,
     }
     if mcp_socket_path:
@@ -133,6 +141,116 @@ def build_consult_manifest(
         sandbox.refuse_vault_sources(manifest, agent_spec)
 
     return manifest
+
+
+def run_session(
+    agent: str, model: str | None, packet: str, *, mcp_server: ConsultMcpServer | None = None,
+    session_args: list[str] | None = None, prompt_args: tuple[str, ...] = ("--print",),
+    timeout_seconds: int = CONSULT_TIMEOUT_SECONDS, stopped: Callable[[], bool] = lambda: False,
+) -> str:
+    """One question to one agent, in an empty home and an empty folder, with only its own hosts reachable."""
+    gateway_config = load_config()
+    if not gateway_config.get("enabled") and os.getenv("JARVISOS_RELAY_GATEWAY_ENABLED") != "1":
+        raise RuntimeError("relay_gateway_disabled")
+
+    root = relay_root() / "consult-runs"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    session_dir = tempfile.mkdtemp(prefix="consult-", dir=root)
+    workspace = Path(session_dir) / "workspace"
+    home = Path(session_dir) / "home"
+    context_dir = Path(session_dir) / "context"
+    runtime_root = Path(tempfile.mkdtemp(prefix="jarvis-"))  # short: a socket path holds 107 characters
+
+    mcp_socket: str | None = None
+    ephemeral_mcp: ConsultMcpServer | None = None
+    if mcp_server is not None and mcp_server._running:
+        mcp_socket = mcp_server.socket_path
+    elif mcp_server is None:
+        try:
+            ephemeral_mcp = ConsultMcpServer(str(Path(session_dir) / "consult-mcp.sock"))
+            ephemeral_mcp.start()
+            mcp_socket = ephemeral_mcp.socket_path
+        except OSError:
+            ephemeral_mcp = None
+            mcp_socket = None
+
+    try:
+        mcp_config_path = Path(session_dir) / "mcp-config.json"
+        if mcp_socket and os.path.exists(mcp_socket):
+            mcp_config = {
+                "mcpServers": {
+                    "jarvis-consult": {
+                        "command": "/usr/bin/python3",
+                        "args": ["/run/jarvis/sandbox.py", "mcp-bridge", "/run/jarvis/consult-mcp.sock"],
+                    }
+                }
+            }
+        else:
+            mcp_config = {"mcpServers": {}}
+        mcp_config_path.write_text(json.dumps(mcp_config, indent=2), encoding="utf-8")
+        os.chmod(mcp_config_path, 0o600)
+
+        manifest = build_consult_manifest(
+            gateway_config,
+            agent,
+            workspace,
+            home,
+            context_dir,
+            runtime_root,
+            mcp_socket_path=mcp_socket,
+            mcp_config_path=mcp_config_path,
+            session_args=session_args,
+            timeout_seconds=timeout_seconds,
+        )
+
+        manifests_dir = Path(session_dir) / "manifests"
+        manifests_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        manifest_path = manifests_dir / sandbox.manifest_name(str(workspace))
+        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        os.chmod(manifest_path, 0o600)
+
+        # Run via sandbox.py shim
+        cmd = [
+            *_DIES_WITH_JARVIS,
+            sys.executable,
+            os.path.abspath(sandbox.__file__),
+            "shim",
+            agent,
+            str(manifests_dir),
+            "--",
+        ]
+        if model:
+            cmd.extend(["--model", model])
+        cmd.extend([*prompt_args, packet])
+        # Files, not pipes: a long answer never blocks the agent, and Stop is seen while it thinks.
+        with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+            proc = subprocess.Popen(cmd, cwd=workspace, stdin=subprocess.DEVNULL, stdout=out, stderr=err, text=True,
+                                    start_new_session=True)
+            deadline = time.monotonic() + timeout_seconds
+            try:
+                while proc.poll() is None:
+                    if stopped():
+                        raise RuntimeError("consult_stopped")
+                    if time.monotonic() > deadline:
+                        raise subprocess.TimeoutExpired(agent, timeout_seconds)
+                    time.sleep(0.2)
+            finally:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+            out.seek(0)
+            err.seek(0)
+            if proc.returncode != 0:
+                raise RuntimeError(f"consult_process_failed: exit {proc.returncode}: {(err.read() + out.read())[-900:]}")
+            answer = out.read().strip()
+        if not answer:
+            raise RuntimeError("consult_empty_answer")
+        return answer
+    finally:
+        if ephemeral_mcp is not None:
+            ephemeral_mcp.stop()
+        shutil.rmtree(session_dir, ignore_errors=True)
+        shutil.rmtree(runtime_root, ignore_errors=True)
 
 
 ConsultRunner = Callable[[dict[str, Any], str, float], str]
@@ -180,7 +298,7 @@ class RelayConsultAdapter:
         else:
             answer = self._run_sandbox_session(agent, model, packet)
 
-        bounded_answer = answer[:MAX_CONSULT_OUTPUT_CHARS]
+        bounded_answer = answer[: 4 * MAX_CONSULT_OUTPUT_CHARS]
         return AIResponse(
             request_id=request.request_id,
             text=bounded_answer,
@@ -197,91 +315,7 @@ class RelayConsultAdapter:
         )
 
     def _run_sandbox_session(self, agent: str, model: str, packet: str) -> str:
-        gateway_config = load_config()
-        if not gateway_config.get("enabled") and os.getenv("JARVISOS_RELAY_GATEWAY_ENABLED") != "1":
-            raise RuntimeError("relay_gateway_disabled")
-
-        root = relay_root() / "consult-runs"
-        root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        session_dir = tempfile.mkdtemp(prefix="consult-", dir=root)
-        workspace = Path(session_dir) / "workspace"
-        home = Path(session_dir) / "home"
-        context_dir = Path(session_dir) / "context"
-        runtime_root = Path(session_dir) / "sandbox-runs"
-
-        mcp_socket: str | None = None
-        ephemeral_mcp: ConsultMcpServer | None = None
-        if self.mcp_server is not None and self.mcp_server._running:
-            mcp_socket = self.mcp_server.socket_path
-        elif self.mcp_server is None:
-            try:
-                ephemeral_mcp = ConsultMcpServer(str(Path(session_dir) / "consult-mcp.sock"))
-                ephemeral_mcp.start()
-                mcp_socket = ephemeral_mcp.socket_path
-            except OSError:
-                ephemeral_mcp = None
-                mcp_socket = None
-
-        try:
-            mcp_config_path = Path(session_dir) / "mcp-config.json"
-            if mcp_socket and os.path.exists(mcp_socket):
-                mcp_config = {
-                    "mcpServers": {
-                        "jarvis-consult": {
-                            "command": "/usr/bin/python3",
-                            "args": ["/run/jarvis/sandbox.py", "mcp-bridge", "/run/jarvis/consult-mcp.sock"],
-                        }
-                    }
-                }
-            else:
-                mcp_config = {"mcpServers": {}}
-            mcp_config_path.write_text(json.dumps(mcp_config, indent=2), encoding="utf-8")
-            os.chmod(mcp_config_path, 0o600)
-
-            manifest = build_consult_manifest(
-                gateway_config,
-                agent,
-                workspace,
-                home,
-                context_dir,
-                runtime_root,
-                mcp_socket_path=mcp_socket,
-                mcp_config_path=mcp_config_path,
-            )
-
-            manifests_dir = Path(session_dir) / "manifests"
-            manifests_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            manifest_path = manifests_dir / sandbox.manifest_name(str(workspace))
-            manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-            os.chmod(manifest_path, 0o600)
-
-            # Run via sandbox.py shim
-            cmd = [
-                sys.executable,
-                os.path.abspath(sandbox.__file__),
-                "shim",
-                agent,
-                str(manifests_dir),
-                "--",
-            ]
-            if model:
-                cmd.extend(["--model", model])
-            cmd.extend(["--print", packet])
-            proc = subprocess.run(
-                cmd,
-                cwd=workspace,
-                capture_output=True,
-                text=True,
-                timeout=CONSULT_TIMEOUT_SECONDS,
-                check=False,
-            )
-            if proc.returncode != 0:
-                raise RuntimeError(f"consult_process_failed: exit {proc.returncode}: {proc.stderr[:500]}")
-            return proc.stdout.strip()
-        finally:
-            if ephemeral_mcp is not None:
-                ephemeral_mcp.stop()
-            shutil.rmtree(session_dir, ignore_errors=True)
+        return run_session(agent, model, packet, mcp_server=self.mcp_server)
 
 
 class RelayConsultTransport(ConsultTransport):

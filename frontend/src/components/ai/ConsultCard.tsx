@@ -8,6 +8,8 @@ import {
   submitConsultFeedback,
   fetchConsultFeedback,
 } from "../../api/consult";
+import JarvisMessageText from "./JarvisMessageText";
+import { modelDisplayName } from "./modelDisplayName";
 
 export type ConsultCardProps = {
   block: ConsultBlock;
@@ -244,7 +246,21 @@ export default function ConsultCard({ block, onAction }: ConsultCardProps) {
         timeStr = "";
       }
     }
-    const modelName = block.model_id || "Consulente";
+    const modelName = block.model_id ? modelDisplayName(block.model_id) : "Consulente";
+    if (block.kind === "advice" || block.kind === "research") {
+      return (
+        <details className="consult-card consult-card--answered" data-consult-card={block.consult_id} data-consult-state="sent">
+          <summary className="consult-card__author">
+            {block.kind === "research" ? "Ricerca" : "Parere"} di {modelName} · {timeStr}
+          </summary>
+          <JarvisMessageText text={verifiedAnswer || "Nessuna risposta disponibile."} />
+          <details className="consult-card__details">
+            <summary>Che cosa è stato inviato</summary>
+            <pre>{block.packet_text}</pre>
+          </details>
+        </details>
+      );
+    }
     const headerLabel = `${modelName} dice · ${timeStr}`;
     const swapTimeStr = block.swap_timing && block.swap_timing.total_swap_s != null
       ? `tempo di swap: ${block.swap_timing.total_swap_s.toFixed(2)}s`
@@ -308,6 +324,14 @@ export default function ConsultCard({ block, onAction }: ConsultCardProps) {
           </details>
         )}
       </div>
+    );
+  }
+
+  if (block.state === "failed" && (block.kind === "advice" || block.kind === "research")) {
+    return (
+      <p className="consult-card__meta" data-consult-card={block.consult_id} data-consult-state="failed">
+        {block.model_id ? modelDisplayName(block.model_id) : "Il consulente"} non ha risposto.
+      </p>
     );
   }
 
