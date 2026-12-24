@@ -118,6 +118,27 @@ async function panelControls({ load, panel, binding, stored, eligible }) {
   assert.equal(links().length, 0);
   assert.match(container.textContent, /la versione di Design del run non si legge\. versioni non lette/);
 
+  // The same link is checked again when the server's stale reasons change, and only the last check answers.
+  server.components = () => [{ id: "c" }];
+  server.versions = () => versionSet("v");
+  await show("again");
+  assert.equal(links().length, 1);
+  const held = [];
+  server.versions = () => new Promise((answer) => held.push(answer));
+  await show("again", { stale_reasons: ["geometry_changed"] });
+  assert.equal(links().length, 0, "the earlier answer is not kept while reading again");
+  assert.match(container.textContent, /Verifica della versione di Design/);
+  await show("again", { stale_reasons: ["setup_changed"] });
+  await show("again", { stale_reasons: ["mesh_changed"] });
+  assert.equal(held.length, 3);
+  await ui.act(() => held[2](versionSet("v")));
+  assert.equal(links().length, 1);
+  await ui.act(() => held[0]({ ...versionSet("v"), versions: [] }));
+  assert.equal(links().length, 1, "a late answer is dropped");
+  await ui.act(() => held[1]([500, { detail: { code: "x", message: "tardi" } }]));
+  assert.equal(links().length, 1, "a late failure is dropped");
+  assert.doesNotMatch(container.textContent, /tardi/);
+
   // Settings units: read, or refused with the reason.
   const settings = () => one(container, "ul", "Impostazioni del run collegato");
   const fold = (name) => one(container, "summary", name).parentNode;
@@ -252,6 +273,21 @@ async function processSource({ load, logic, binding }) {
   await answer(projection("current"));
   assert.equal(seen.unit, null);
   assert.match(seen.error, /no longer in this draft/);
+
+  // A read that fails after a later one answered is dropped.
+  await render({ changes: 3 });
+  await render({ changes: 4 });
+  await ui.act(() => held.pop()(projection("current")));
+  await answer([500, { detail: { code: "x", message: "tardi" } }]);
+  assert.match(note(), /· aggiornato$/);
+  assert.equal(seen.error, null);
+
+  // A failed read of another unit borrows nothing from the previous one.
+  await render({ unitId: "u2", changes: 5 });
+  await answer([500, { detail: { code: "x", message: "bozza non letta" } }]);
+  assert.equal(seen.unit, null);
+  assert.deepEqual(seen.links, []);
+  assert.equal(seen.error, "bozza non letta");
   await ui.unmount();
 }
 
@@ -315,12 +351,16 @@ async function processEditor({ binding, stored, eligible }) {
     objects: objects(), findings: [], results: { state: "none", last_attempt: null }, dwsim: null, proposals: [], cfd_bindings: links,
   }));
   let refuseBind = false;
+  // While set, a link request stays open until the test answers it.
+  let holdBind = false;
+  let release = null;
   const calls = fakeFetch((method, path, body) => {
     if (path.endsWith("/drafts/registry")) return registry;
     if (path.endsWith("/process/drafts")) return [{ draft_id: "d", name: "Draft", revision: `${revision}:x`, seq: revision }];
     if (path.endsWith("/drafts/d")) return draft();
     if (path.endsWith("/eligible-runs")) return [eligible()];
     if (method === "POST" && path.endsWith("/cfd-bindings")) {
+      if (holdBind) return new Promise((answer) => { release = answer; });
       if (refuseBind) return [409, { detail: { code: "CFD_BINDING_STALE", message: "rifiutato" } }];
       links = [{ ...binding }, other];
       revision += 1;
@@ -361,6 +401,38 @@ async function processEditor({ binding, stored, eligible }) {
   assert.match(container.textContent, /rifiutato/);
   refuseBind = false;
 
+  // The refused link's target takes no focus when it appears later, nor does a re-render take a free focus.
+  const poll = () => ui.act(() => intervals.forEach((callback) => callback()));
+  document.activeElement.blur();
+  links = [{ ...binding }, other];
+  revision += 1;
+  await poll();
+  assert.equal(linked().length, 1);
+  assert.ok(document.activeElement === document.body, "focus is left where it was");
+  links = [other];
+  revision -= 1;
+  await poll();
+  assert.equal(linked().length, 0);
+  assert.ok(document.activeElement === document.body, "focus is left where it was");
+
+  // A link answered after the operator moved on does not take the focus back.
+  const collega = async () => {
+    await ui.click(link());
+    await ui.click(one(container, "button", `Collega la simulazione ${"a".repeat(8)}`));
+  };
+  holdBind = true;
+  await collega();
+  mode().focus();
+  links = [{ ...binding }, other];
+  revision += 1;
+  await ui.act(() => release(draft()));
+  assert.equal(linked().length, 1);
+  assert.ok(document.activeElement === mode(), "the operator's focus stays");
+  holdBind = false;
+  links = [other];
+  revision -= 1;
+  await poll();
+
   await ui.click(link());
   await ui.click(one(container, "button", `Collega la simulazione ${"a".repeat(8)}`));
   const sent = calls.filter((call) => call.method === "POST").at(-1);
@@ -388,7 +460,18 @@ async function processEditor({ binding, stored, eligible }) {
   assert.equal(linked().length, 1);
   assert.ok(disabled(one(container, "button", "Ricollega a un'altra simulazione")));
   assert.match(container.textContent, /imposta Unit mode su pressure_drop/);
+  // The mode applied on the server decides, not the one only chosen in the selector.
+  await ui.type(mode(), "pressure_drop");
+  assert.ok(disabled(one(container, "button", "Ricollega a un'altra simulazione")));
+  await ui.type(mode(), "outlet_pressure");
+  // A link refused while an unlink waits behind it leaves the unlink its focus.
+  await pick("V-1");
+  holdBind = true;
+  await collega();
+  await pick("V-9");
   await ui.click(one(container, "button", "Scollega (rimuove il valore)"));
+  holdBind = false;
+  await ui.act(() => release([409, { detail: { code: "CFD_BINDING_STALE", message: "rifiutato" } }]));
   assert.match(calls.filter((call) => call.method === "DELETE").at(-1).path, /\/cfd-bindings\/u9\/pressure_drop\?/);
   assert.ok(document.activeElement === mode(), "focus goes to the mode that hides the link button");
   // A mode chosen but not applied offers the link button, disabled.
