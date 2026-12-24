@@ -173,8 +173,8 @@ def test_turn_plan_set_plan_validation_and_persistence(monkeypatch: pytest.Monke
     evt_data = json.loads(row["payload"])
     assert len(evt_data["steps"]) == 2
 
-    # Exceeding 10 steps must be refused
-    too_many_steps = [{"id": f"s-{i}", "title": f"Step {i}", "status": "pending"} for i in range(11)]
+    # Exceeding 100 steps must be refused
+    too_many_steps = [{"id": f"s-{i}", "title": f"Step {i}", "status": "pending"} for i in range(101)]
     call_overflow = StructuredToolCall(
         call_id="call-overflow", capability_id="jarvis.turn_plan", grant_id="grant-plan",
         correlation_id="call-overflow", session_ref=SESSION,

@@ -15,7 +15,7 @@ from app.modules.ai.agent_contracts import StructuredToolCall
 from app.modules.events.service import log_event
 
 MAX_CODE_CHARS = 16_384
-MAX_TEXT_CHARS = 4_000
+MAX_TEXT_CHARS = 16_000
 MAX_STDERR_CHARS = 1_500
 CALC_RUN_EVENT = "hermes.calc_run"
 _MAIN_SUFFIX = "\n\ndef main(inputs):\n    return None\n"

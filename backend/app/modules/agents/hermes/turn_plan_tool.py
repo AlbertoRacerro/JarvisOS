@@ -79,7 +79,7 @@ def dispatch_turn_plan_tool(
             active_plan["task_label"] = raw_task_label.strip().lower()
 
         raw_steps = arguments.get("steps")
-        if not isinstance(raw_steps, list) or len(raw_steps) > 10:
+        if not isinstance(raw_steps, list) or len(raw_steps) > 100:
             return None, "invalid_steps"
         new_steps: list[dict[str, Any]] = []
         for step in raw_steps:
@@ -231,7 +231,7 @@ def dispatch_turn_plan_tool(
             if existing_idx is not None:
                 active_plan["findings"][existing_idx] = clean_rec
             else:
-                if len(active_plan["findings"]) >= 24:
+                if len(active_plan["findings"]) >= 200:
                     return None, "findings_limit_exceeded"
                 active_plan["findings"].append(clean_rec)
 

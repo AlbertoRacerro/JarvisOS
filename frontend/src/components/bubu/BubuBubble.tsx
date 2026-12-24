@@ -211,7 +211,7 @@ export default function BubuBubble({ open, onClose, onExpand, onSleep, returnFoc
       aria-label="Message to Jarvis"
       value={draft}
       rows={Math.min(5, Math.max(2, draft.split("\n").length))}
-      maxLength={12000}
+      maxLength={200_000}
       disabled={!ready}
       placeholder={ready ? "Ask Jarvis…" : "Select a project"}
       onChange={(event) => setDraft(event.target.value)}

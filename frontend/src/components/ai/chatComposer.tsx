@@ -15,26 +15,28 @@ const EFFORT_STORAGE_KEY = "jarvisos.jarvis.effort";
 export function storedEffort(): Effort | null {
   try { return EFFORTS.find((item) => item.value === window.localStorage.getItem(EFFORT_STORAGE_KEY))?.value ?? null; } catch { return null; }
 }
-export function storeEffort(effort: Effort): void {
-  try { window.localStorage.setItem(EFFORT_STORAGE_KEY, effort); } catch { /* preference only */ }
+export function storeEffort(effort: Effort | null): void {
+  try { if (effort) window.localStorage.setItem(EFFORT_STORAGE_KEY, effort); else window.localStorage.removeItem(EFFORT_STORAGE_KEY); } catch { /* preference only */ }
 }
 
-/** How hard the model thinks: one glance, one click. */
-export function EffortControl({ value, onChange }: Readonly<{ value: string | null; onChange(effort: Effort): void }>) {
+/** How hard the model thinks: one glance, one click. No level chosen means the model decides for each question. */
+export function EffortControl({ value, onChange }: Readonly<{ value: Effort | null; onChange(effort: Effort | null): void }>) {
   const chosen = EFFORTS.findIndex((item) => item.value === value);
   const move = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[event.key];
-    const next = step === undefined ? undefined : EFFORTS[index + step];
+    const to = index + (step ?? 0);
     if (step !== undefined) event.preventDefault();
-    if (!next) return;
-    onChange(next.value);
-    (event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=radio]")[index + (step ?? 0)])?.focus();
+    if (step === undefined || to < -1 || to >= EFFORTS.length) return;
+    onChange(EFFORTS[to]?.value ?? null);
+    (event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=radio]")[to + 1])?.focus();
   };
   return <div className="jarvis-effort" role="radiogroup" aria-label="Thinking effort">
     <span aria-hidden="true">Effort</span>
-    {EFFORTS.map((item, index) => <button key={item.value} type="button" role="radio" aria-checked={index === chosen} tabIndex={index === Math.max(chosen, 0) ? 0 : -1} onKeyDown={(event) => move(event, index)}
+    <button type="button" role="radio" aria-checked={chosen < 0} tabIndex={chosen < 0 ? 0 : -1} onKeyDown={(event) => move(event, -1)}
+      className={`jarvis-effort__auto${chosen < 0 ? " is-chosen" : ""}`} title="Auto: the model decides how much each question needs" onClick={() => onChange(null)}>Auto</button>
+    {EFFORTS.map((item, index) => <button key={item.value} type="button" role="radio" aria-checked={index === chosen} tabIndex={index === chosen ? 0 : -1} onKeyDown={(event) => move(event, index)}
       className={index <= chosen ? "is-filled" : undefined} aria-label={item.label} title={`${item.label}: ${item.hint}`} onClick={() => onChange(item.value)}><i aria-hidden="true" /></button>)}
-    <span className="jarvis-effort__name">{EFFORTS[chosen]?.label ?? "Auto"}</span>
+    <span className="jarvis-effort__name">{EFFORTS[chosen]?.label}</span>
   </div>;
 }
 

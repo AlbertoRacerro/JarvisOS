@@ -13,7 +13,7 @@ from app.modules.local_ai.runtime.model_registry import ModelEntry
 IMAGE = "data:image/png;base64,AAAA"
 
 
-def _sent(monkeypatch: pytest.MonkeyPatch, **fields) -> dict:
+def _sent(monkeypatch: pytest.MonkeyPatch, metadata: dict | None = None, **fields) -> dict:
     shared = LlamaCppRuntimeConfig(binary_path="", model_path="", model_sha256="", model_id="m", thinking="off")
     monkeypatch.setattr(adapter_module, "llama_cpp_runtime_config", lambda: shared)
     monkeypatch.setattr(llama_cpp, "llama_cpp_runtime_config", lambda: shared)
@@ -27,7 +27,7 @@ def _sent(monkeypatch: pytest.MonkeyPatch, **fields) -> dict:
 
     adapter_module.LocalLlamaCppAdapter(
         client_factory=lambda: httpx.Client(transport=httpx.MockTransport(answer))
-    ).complete(AIRequest(task_type=AITaskType.synthesis, prompt="hello", images=[IMAGE]))
+    ).complete(AIRequest(task_type=AITaskType.synthesis, prompt="hello", images=[IMAGE], metadata=metadata or {}))
     return sent
 
 
@@ -46,3 +46,11 @@ def test_images_go_only_to_a_model_that_reads_them(monkeypatch, vision):
     content = _sent(monkeypatch, vision=vision)["messages"][0]["content"]
     assert (IMAGE in str(content)) is (vision is True)
     assert model_registry.active_model_reads_images() is (vision is True)
+
+
+def test_a_choice_is_made_without_reasoning(monkeypatch):
+    fields = {"thinking": "on", "reasoning_effort_analysis": "low", "reasoning_effort_final": "low"}
+    sent = _sent(monkeypatch, {"reasoning_effort": "none"}, **fields)
+    assert sent["chat_template_kwargs"] == {"enable_thinking": False} and "reasoning_effort" not in sent
+    words = {"low": "low", "medium": "high", "high": "max"}
+    assert _sent(monkeypatch, {"reasoning_effort": "none"}, **fields, effort_words=words)["reasoning_effort"] == "none"

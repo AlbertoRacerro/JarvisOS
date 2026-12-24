@@ -223,12 +223,12 @@ RESEARCH_TOOLS = frozenset({
     "session_search",
 })
 DEFAULT_RESEARCH_BUDGET: int | None = None
-RUNAWAY_TURN_CEILING = 64
+RUNAWAY_TURN_CEILING = 1000
 DEFAULT_TURN_CAP = RUNAWAY_TURN_CEILING
 NO_PROGRESS_STALL_THRESHOLD = 3
 DEFAULT_LOCAL_OUTPUT_CAP = 8192
 # A local model that thinks at length is not stuck: its server is watched piece by piece, and the user can end it.
-LOCAL_STEP_SECONDS = 1800
+LOCAL_STEP_SECONDS = 86_400  # a silent engine ends a step after its own timeout; the clock does not
 DEAD_TURN_NUDGE = (
     "No tool call or final answer was received. Please provide your next tool call "
     "or conclude with your final answer."
@@ -378,7 +378,7 @@ def bench_preserve_context_enabled() -> bool:
 
 
 # One tool result as the model first sees it. Fitting the whole step to the chosen model is the supervisor's job.
-TOOL_RESULT_CONTEXT_BYTES = 24_000
+TOOL_RESULT_CONTEXT_BYTES = 400_000
 
 
 def tool_payload_for_context(payload: Any) -> Any:
@@ -398,7 +398,7 @@ def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
     lines = [_PLAN_HEADER]
     if steps:
         lines.append("Steps:")
-        for step in steps if preserve else steps[:10]:
+        for step in steps:
             if not isinstance(step, dict):
                 continue
             s_id = str(step.get("id", "")) if preserve else str(step.get("id", ""))[:32]
@@ -409,7 +409,7 @@ def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
             lines.append(f"- [{status}] {s_id}: {title}{note_part}")
     if findings:
         lines.append("Findings:")
-        for f in findings if preserve else findings[:24]:
+        for f in findings:
             if not isinstance(f, dict):
                 continue
             k = str(f.get("key", "")) if preserve else str(f.get("key", ""))[:64]
@@ -709,6 +709,17 @@ def compact_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return compact
 
 
+def with_notes_kept(history: list[dict[str, Any]], notes: list[str]) -> list[dict[str, Any]]:
+    """What the user added while the answer was written belongs to that question in later turns too."""
+    if not notes:
+        return history
+    last = max((i for i, message in enumerate(history) if message.get("role") == "user"), default=None)
+    if last is None:
+        return history
+    question = {**history[last], "content": "\n\n".join([str(history[last].get("content") or ""), *notes])}
+    return [*history[:last], question, *history[last + 1:]]
+
+
 def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[str, Any]:
     from app.modules.agents.hermes.tool_disclosure import disclosure_mode
 
@@ -804,6 +815,7 @@ class Worker:
         self.consecutive_repeat_calls: int = 0
         self.last_no_progress_tool: str | None = None
         self.consecutive_empty_tool_calls: int = 0
+        self.turn_notes: list[str] = []
         # Per turn, call key -> {"done": Event, "text": stored result}; the one owner of the repeated-call rule.
         self.tool_results: dict[str, dict[str, Any]] = {}
         self.tool_results_lock = threading.Lock()
@@ -1063,6 +1075,9 @@ class Worker:
                         finish_reason = "tool_calls" if "tool_calls" in message else (
                             "length" if result.get("finish_reason") == "length" else "stop"
                         )
+                    if result.get("reasoning"):
+                        # Hermes sends it back with the next step, so the model goes on from what it already thought.
+                        message["reasoning_content"] = result["reasoning"]
                     if body.get("stream") is True:
                         delta: dict[str, Any] = dict(message)
                         if "tool_calls" in delta:
@@ -1147,6 +1162,7 @@ class Worker:
         self.event("turn.started", request_id)
         try:
             self.turn_step_count = 0
+            self.turn_notes = []
             self.turn_research_count = 0
             self.consecutive_repeat_calls = 0
             self.last_no_progress_tool = None
@@ -1176,6 +1192,7 @@ class Worker:
                 user_message=prompt, conversation_history=list(self.history), task_id=self.session_id())
             next_history = (list(result.get("messages") or self.history) if bench_preserve_context_enabled()
                             else compact_history(result.get("messages") or self.history))
+            next_history = with_notes_kept(next_history, self.turn_notes)
             if ephemeral_attempt:
                 candidate_histories = getattr(self, "candidate_histories", None)
                 if candidate_histories is None:
@@ -1268,6 +1285,8 @@ class Worker:
                 if isinstance(candidate_histories, dict):
                     candidate_histories.clear()
                 self.send({"type": "ack", "id": frame["id"], "history_messages": len(self.history)})
+        elif kind == "note":
+            self.turn_notes.append(str(frame["text"]))
         elif kind == "interrupt":
             if self.agent is not None:
                 self.agent.interrupt(hard_cancel=True)

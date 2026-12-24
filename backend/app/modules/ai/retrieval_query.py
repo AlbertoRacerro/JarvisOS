@@ -12,8 +12,12 @@ from app.modules.ai.retrieval_index import SQLiteIndexStore
 
 MAX_QUERY_CHARS = 2_000
 MAX_LIMIT = 32
-MAX_TOKEN_BUDGET = 8_192
-MAX_RETRIEVAL_RESULT_CHARS = 12_000
+MAX_TOKEN_BUDGET = 24_000
+MAX_RETRIEVAL_RESULT_CHARS = 120_000
+REFERENCE_CHARS = 12_000
+# What an agent gets unless it asks otherwise: nine whole pages held the answer to every question of the 488 bench.
+DEFAULT_PASSAGES = 9
+DEFAULT_PASSAGE_TOKENS = 12_000
 SCHEMA_VERSION = "retrieval-query.v1"
 # Canonical owners indexed with a workspace identity and reread from their owner.
 # Repository documents have no workspace identity and are intentionally excluded.
@@ -67,7 +71,7 @@ def query_context(
             truncated = True
             break
         content = resolution.content or ""
-        max_item_chars = min(2_000, remaining_chars)
+        max_item_chars = min(max(2_000, token_budget * 4 // limit), remaining_chars)
         excerpt = content[:max_item_chars]
         if len(content) > max_item_chars:
             truncated = True
@@ -185,20 +189,22 @@ def query_context(
         # Bundle refs and manifest entries can describe withheld sources.
         result["bundle"] = {"items": []}
         result["freshness"] = {}
-    while evidence and len(json.dumps(result, ensure_ascii=False)) > MAX_RETRIEVAL_RESULT_CHARS:
+    # The passages asked for, and their references beside them.
+    room = min(MAX_RETRIEVAL_RESULT_CHARS, token_budget * 4 + REFERENCE_CHARS)
+    while evidence and len(json.dumps(result, ensure_ascii=False)) > room:
         result["truncated"] = True
         last = evidence[-1]
-        overhead = len(json.dumps(result, ensure_ascii=False)) - MAX_RETRIEVAL_RESULT_CHARS
+        overhead = len(json.dumps(result, ensure_ascii=False)) - room
         last_excerpt = str(last.get("excerpt") or "")
         if len(last_excerpt) > overhead:
             last["excerpt"] = last_excerpt[:-overhead]
         else:
             evidence.pop()
-    if is_local and len(json.dumps(result, ensure_ascii=False)) > MAX_RETRIEVAL_RESULT_CHARS:
+    if is_local and len(json.dumps(result, ensure_ascii=False)) > room:
         items_list = list(bundle.items)
         manifest_list = list(bundle.evidence_manifest)
         bundle_modified = False
-        while len(json.dumps(result, ensure_ascii=False)) > MAX_RETRIEVAL_RESULT_CHARS:
+        while len(json.dumps(result, ensure_ascii=False)) > room:
             non_included_idx = next(
                 (idx for idx in range(len(manifest_list) - 1, -1, -1) if manifest_list[idx].outcome != "included"),
                 None,

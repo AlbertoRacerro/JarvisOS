@@ -71,12 +71,12 @@ def _make_grant(capability_id: str, grant_id: str) -> CapabilityGrantRef:
 def test_defaults_and_turn_deadline_bounds() -> None:
     assert DEFAULT_RESEARCH_BUDGET is None
     assert shim_mod.DEFAULT_RESEARCH_BUDGET is None
-    assert RUNAWAY_TURN_CEILING == 64
-    assert shim_mod.RUNAWAY_TURN_CEILING == 64
+    assert RUNAWAY_TURN_CEILING == 1000
+    assert shim_mod.RUNAWAY_TURN_CEILING == 1000
     assert DEFAULT_TURN_CAP == RUNAWAY_TURN_CEILING
     assert shim_mod.DEFAULT_TURN_CAP == RUNAWAY_TURN_CEILING
     assert NO_PROGRESS_STALL_THRESHOLD == 3
-    assert turn_deadline(240, DEFAULT_TURN_CAP) == 3600
+    assert turn_deadline(240, DEFAULT_TURN_CAP) == 86_400
     assert turn_deadline(1, 1) == 600
 
 

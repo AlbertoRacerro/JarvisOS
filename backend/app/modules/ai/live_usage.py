@@ -18,6 +18,7 @@ from app.modules.local_ai.runtime import live_requests
 _running: dict[str, RunningRequest] = {}
 _turns: dict[str, tuple[str, list[RunningRequest]]] = {}  # each conversation's latest turn and its steps
 _KEPT_TURNS = 8
+_efforts: dict[str, tuple[str, str]] = {}  # the level the model chose for that turn
 _guard = threading.Lock()
 
 
@@ -130,7 +131,33 @@ def begin_turn(session: str, turn_id: str) -> None:
         _turns.pop(session, None)
         _turns[session] = (turn_id, [])
         while len(_turns) > _KEPT_TURNS:
-            del _turns[next(iter(_turns))]
+            oldest = next(iter(_turns))
+            del _turns[oldest]
+            _efforts.pop(oldest, None)
+
+
+def note_effort(session: str, turn_id: str, effort: str) -> None:
+    with _guard:
+        _efforts[session] = (turn_id, effort)
+
+
+def chosen_effort(session: str, turn_id: str) -> str | None:
+    with _guard:
+        known, effort = _efforts.get(session, ("", ""))
+    return effort if effort and known == turn_id else None
+
+
+def requests_made(session: str) -> int:
+    """How many requests the running turn has made so far."""
+    with _guard:
+        return len(_turns.get(session, ("", []))[1])
+
+
+def thinking_since(session: str, first: int) -> str:
+    """The reasoning of the running turn from its request number `first` on."""
+    with _guard:
+        steps = list(_turns.get(session, ("", []))[1][first:])
+    return "\n\n".join(part for step in steps if (part := "".join(step.thinking).strip()))
 
 
 class ThinkingRead(BaseModel):
@@ -185,6 +212,8 @@ class LiveUsageRead(BaseModel):
     engine: EngineUsageRead | None = None
     turn: TurnUsageRead | None = None
     thinking: ThinkingRead | None = None
+    # The reasoning level the model chose for this turn; none when the user chose it.
+    effort: str | None = None
 
 
 def _count(value: object) -> int:

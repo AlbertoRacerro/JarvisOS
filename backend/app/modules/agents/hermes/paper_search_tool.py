@@ -32,7 +32,7 @@ SEMANTIC_SCHOLAR_SEARCH_URL = "https://api.semanticscholar.org/graph/v1/paper/se
 VALID_SOURCES = frozenset({"all", "europe_pmc", "crossref", "openalex", "semantic_scholar"})
 
 MAX_RESPONSE_BYTES = 512 * 1024  # 512 KB
-MAX_ABSTRACT_CHARS = 500
+MAX_ABSTRACT_CHARS = 4_000
 MAX_QUERY_CHARS = 300
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 20

@@ -41,7 +41,7 @@ import {
   type NumberProvenanceEntry,
   type ConsultBlock
 } from "../../api/threads";
-import { answerNow, stopThread, type ActiveModel, type Effort, type Thinking } from "../../api/chatTools";
+import { answerNow, sendNote, stopThread, type ActiveModel, type Effort, type Thinking } from "../../api/chatTools";
 import { useDictation } from "../bubu/useDictation";
 import AnswerText from "./AnswerText";
 import { AttachmentChips, useChatAttachments, type ChatAttachment } from "./chatAttachments";
@@ -297,7 +297,7 @@ function failureMessage(caught: unknown): string {
 
 /** A message written while Jarvis was busy, with everything it needs to leave by itself. */
 type QueuedMessage = Readonly<{ id: number; workspaceId: string; threadId: string | null; text: string; ready: readonly ChatAttachment[]; effort: Effort | null; page: SurfaceRef | null; kept: string[] }>;
-const MAX_PROMPT_CHARS = 12_000;
+const MAX_PROMPT_CHARS = 200_000;
 const ATTACHED_NOTE = /\n\n\[Attached: [^\]]*\]$/;
 const FILE_CHARS_PER_WINDOW_TOKEN = 1.5; // files get half of the window, about three characters per token
 
@@ -807,7 +807,7 @@ export function useJarvisSidecar(
     try { window.localStorage.setItem(RESPONDER_STORAGE_KEY, next); } catch { /* preference only */ }
   };
 
-  const submit = async (event?: FormEvent) => {
+  const submit = async (event?: FormEvent, afterThisAnswer = false) => {
     event?.preventDefault();
     if (composerTarget === "relay") { await sendRelay(); return; }
     const text = prompt.trim();
@@ -816,8 +816,14 @@ export function useJarvisSidecar(
     if (submitting && inFlight?.threadId === null && inFlight.requestId === null && inFlight.prompt.startsWith(text)) return;
     if ((submitting || detailRunning) && workspaceId) {
       const ready = attachments.items.filter((item) => item.state === "ready");
+      // Words alone reach the answer being written at once; files, and what is meant for later, wait their turn.
+      if (!afterThisAnswer && runningAgent && runningInteraction && selectedThreadId && !ready.some((item) => item.dataUrl || !item.announced)) {
+        const threadId = selectedThreadId;
+        setPrompt("");
+        const heard = await sendNote(threadId, text).then((answer) => answer.accepted, () => false);
+        if (heard) { if (selectedThreadRef.current === threadId) loadDetail(threadId, false); return; }
+      } else setPrompt("");
       setQueue((list) => [...list, { id: ++queueIds.current, workspaceId, threadId: selectedThreadId, text, ready, effort, page: pageShared ? surfaceContext : null, kept: keptIds }]);
-      setPrompt("");
       attachments.sent();
       return;
     }
@@ -1403,7 +1409,7 @@ export function useJarvisSidecar(
             ? (
               <>
                 <p className="jarvis-working"><span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span>{(interaction.activity === "Sage sta ragionando in locale" || interaction.consult_blocks?.some(b => b.state === "approved" && b.model_id === "sage")) ? "Sage sta ragionando in locale" : (interaction.activity ?? "Thinking…")} · {Math.max(0, Math.floor((now - Date.parse(interaction.created_at)) / 1000))}s</p>
-                {viaAgent ? <ThinkingBox thinking={live?.interactionId === interaction.id ? live.thinking : null} running /> : null}
+                {viaAgent ? <ThinkingBox thinking={live?.interactionId === interaction.id ? live.thinking : null} effort={live?.effort} running /> : null}
                 {viaAgent ? <p className="jarvis-working__live"><LiveTokens live={live} />{live?.engine ? <button type="button" className="jarvis-link-button" title="Stop thinking and answer with what it has" onClick={() => void answerWithWhatYouHave()}>Answer now</button> : null}</p> : null}
                 {hasProgress && (
                   <div className="jarvis-live-progress" data-testid="jarvis-live-progress">
@@ -1562,7 +1568,7 @@ export function useJarvisSidecar(
       {composerTarget === "jarvis" && roleUnavailableReason ? <p className="jarvis-sidecar__error jarvis-role-unavailable" role="alert">{roleUnavailableReason}</p> : null}
       <div className="jarvis-sidecar__input">
         <AttachmentChips attachments={attachments} warning={attachmentWarning} />
-        <textarea id="jarvis-prompt" aria-label={composerTarget === "relay" ? "Task for the Relay agent" : "Message"} value={prompt} ref={promptRef} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); attachments.add(event.clipboardData.files); } }} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={12000} rows={Math.min(8, Math.max(2, prompt.split("\n").length))} disabled={!workspaceId} placeholder={composerTarget === "relay" ? "Task for the Relay agent…" : dictation.interim || (runningHere ? "Write the next message…" : "Ask Jarvis…")} />
+        <textarea id="jarvis-prompt" aria-label={composerTarget === "relay" ? "Task for the Relay agent" : "Message"} value={prompt} ref={promptRef} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); attachments.add(event.clipboardData.files); } }} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} maxLength={MAX_PROMPT_CHARS} rows={Math.min(8, Math.max(2, prompt.split("\n").length))} disabled={!workspaceId} placeholder={composerTarget === "relay" ? "Task for the Relay agent…" : dictation.interim || (runningHere ? "Write the next message…" : "Ask Jarvis…")} />
         <div className="jarvis-sidecar__tools">
           {composerTarget === "jarvis" ? <AttachButton attachments={attachments} disabled={!workspaceId} /> : null}
           <DictateButton dictation={dictation} disabled={!workspaceId} />
@@ -1594,11 +1600,12 @@ export function useJarvisSidecar(
           Sheldon mode (devil&apos;s advocate / rigor review)
         </label> : null}
           </div></details> : null}
-          {composerTarget === "jarvis" && isAgent && activeModel?.default_effort ? <EffortControl value={effort ?? activeModel?.default_effort ?? null} onChange={(next) => { setEffort(next); storeEffort(next); }} /> : null}
+          {composerTarget === "jarvis" && isAgent && activeModel?.default_effort ? <EffortControl value={effort} onChange={(next) => { setEffort(next); storeEffort(next); }} /> : null}
           {dictation.interim || dictation.error ? <span className={`jarvis-sidecar__dictation${dictation.error ? " is-error" : ""}`} role={dictation.listening ? undefined : "status"}>{dictation.interim || dictation.error}</span> : null}
           <span className="jarvis-sidecar__tools-gap" />
+          {composerTarget === "jarvis" && runningAgent && prompt.trim() ? <button type="button" className="jarvis-link-button" title="Send this as a new question when this answer is done" onClick={() => void submit(undefined, true)}>After this answer</button> : null}
           {composerTarget === "jarvis" && runningAgent ? <StopButton stopping={stopping} onStop={() => void stopAnswer()} /> : null}
-        {composerTarget === "jarvis" && runningAgent && !prompt.trim() ? null : <button type="submit" disabled={!workspaceId || !prompt.trim() || loadingThreads || (composerTarget === "jarvis" ? (!activeRoute || !effectiveRouteAvailable || !contextReady || attachments.busy) : (!relayAgent || !relayAttested || relayWorking || Boolean(relayStatus?.blocked_reason)))} className="jarvis-send" aria-label={composerTarget === "relay" ? "Send to Relay agent" : composerLabel} title={composerTarget === "relay" ? "Send to Relay agent" : runningHere ? "Send when this answer is done" : composerLabel}>{relayWorking ? <span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span> : <ArrowUp size={16} weight="bold" aria-hidden="true" />}</button>}
+        {composerTarget === "jarvis" && runningAgent && !prompt.trim() ? null : <button type="submit" disabled={!workspaceId || !prompt.trim() || loadingThreads || (composerTarget === "jarvis" ? (!activeRoute || !effectiveRouteAvailable || !contextReady || attachments.busy) : (!relayAgent || !relayAttested || relayWorking || Boolean(relayStatus?.blocked_reason)))} className="jarvis-send" aria-label={composerTarget === "relay" ? "Send to Relay agent" : composerLabel} title={composerTarget === "relay" ? "Send to Relay agent" : runningAgent ? "Tell it now, while it works" : runningHere ? "Send when this answer is done" : composerLabel}>{relayWorking ? <span className="jarvis-working__dots" aria-hidden="true"><i /><i /><i /></span> : <ArrowUp size={16} weight="bold" aria-hidden="true" />}</button>}
         </div>
       </div>
       <div className="jarvis-sidecar__composer-bar">

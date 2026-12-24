@@ -27,8 +27,8 @@ _RETRIEVAL_TOOL = {
             "grant_id": {"type": "string"},
             "query": {"type": "string", "maxLength": 2000},
             "source_scope": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 32},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 8},
-            "token_budget": {"type": "integer", "minimum": 1, "maximum": 1024},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 32},
+            "token_budget": {"type": "integer", "minimum": 1, "maximum": 24000},
         }, "required": ["grant_id", "query", "source_scope"], "additionalProperties": False,
     },
 }
@@ -757,7 +757,7 @@ _PYTHON_TOOL = {
 }
 _JARVIS_PAPER_SEARCH_TOOL = {
     "name": "jarvis_paper_search",
-    "description": "Find public scientific papers by metadata. Prefer paper_pdf_read for identified open-access papers and bench_run for calculations.",
+    "description": "Find public scientific papers by metadata. Prefer paper_pdf_read for known open papers and bench_run for calculations.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -798,13 +798,14 @@ _JARVIS_WEB_SEARCH_TOOL = {
 }
 _JARVIS_BROWSER_PAGE_TOOL = {
     "name": "jarvis_browser_page_read",
-    "description": "Read a known public HTTPS page. Prefer paper_search to find literature or paper_pdf_read for open-access PDFs.",
+    "description": "Read a known public HTTPS page; continue from next_start. Prefer paper_search for literature or paper_pdf_read for open PDFs.",
     "inputSchema": {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
             "url": {"type": "string", "maxLength": 1024},
             "search_term": {"type": "string", "maxLength": 160},
+            "start": {"type": "integer", "minimum": 0},
         },
         "required": ["grant_id", "url"],
         "additionalProperties": False,
@@ -812,7 +813,7 @@ _JARVIS_BROWSER_PAGE_TOOL = {
 }
 _JARVIS_PAPER_PDF_READ_TOOL = {
     "name": "jarvis_paper_pdf_read",
-    "description": "Read an identified open-access paper by DOI. Prefer paper_search to find papers or browser_page_read for web pages.",
+    "description": "Read an identified open-access paper by DOI; continue with next_pages. Prefer paper_search to find papers or browser_page_read for web pages.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -858,12 +859,12 @@ _TURN_PLAN_TOOL = {
                 "type": "string",
                 "enum": ["set_plan", "update_step", "record_finding", "read_plan"],
             },
-            "steps": {"type": "array", "items": _TURN_PLAN_STEP, "maxItems": 10},
+            "steps": {"type": "array", "items": _TURN_PLAN_STEP, "maxItems": 100},
             "id": {"type": "string", "maxLength": 64},
             "status": {"type": "string", "enum": ["pending", "in_progress", "done", "blocked"]},
             "note": {"type": "string", "maxLength": 200},
             "finding": _TURN_PLAN_FINDING,
-            "findings": {"type": "array", "items": _TURN_PLAN_FINDING, "maxItems": 24},
+            "findings": {"type": "array", "items": _TURN_PLAN_FINDING, "maxItems": 200},
             "key": {"type": "string", "maxLength": 128},
             "value": {"oneOf": [{"type": "string"}, {"type": "number"}]},
             "unit": {"type": "string", "maxLength": 32},
