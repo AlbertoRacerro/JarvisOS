@@ -94,7 +94,7 @@ class RunningRequest:
                 if delta.get("content"):
                     content.append(delta["content"])
                 for part in delta.get("tool_calls") or []:
-                    call = calls.setdefault(int(part.get("index") or 0), {"name": "", "arguments": ""})
+                    call = calls.setdefault(_index(part, calls), {"name": "", "arguments": ""})
                     for key, value in (part.get("function") or {}).items():
                         if key in call and isinstance(value, str):
                             call[key] += value
@@ -108,6 +108,14 @@ class RunningRequest:
         if self.connection is not None:
             with suppress(OSError):
                 self.connection.shutdown(socket.SHUT_RDWR)
+
+
+def _index(part: dict[str, Any], calls: dict[int, dict[str, str]]) -> int:
+    """Which call a piece belongs to; without a number, a piece with a name begins the next one."""
+    if isinstance(part.get("index"), int):
+        return int(part["index"])
+    starts = bool((part.get("function") or {}).get("name"))
+    return len(calls) if starts or not calls else max(calls)
 
 
 def _lines(received: Iterable[bytes]) -> Iterator[str]:

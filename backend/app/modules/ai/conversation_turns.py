@@ -31,13 +31,46 @@ def _step(prompt: str) -> tuple[list[dict[str, Any]], list[Any], str] | None:
     return messages, tools, prompt[end:].strip()
 
 
+def _native_call(call: dict[str, Any]) -> dict[str, Any]:
+    """A server refuses the whole conversation for one call whose arguments are not an object, such as a shortened one."""
+    function = call.get("function") or {}
+    arguments = function.get("arguments")
+    try:
+        parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
+    except ValueError:
+        parsed = arguments
+    if not isinstance(parsed, dict):
+        parsed = {"shortened": str(parsed)} if parsed else {}
+    return {"type": "function", **call, "function": {**function, "arguments": _compact(parsed)}}
+
+
 def _native_assistant(message: dict[str, Any]) -> dict[str, Any]:
     turn = {"role": "assistant", "content": message.get("content") or ""}
     if message.get("tool_calls"):
-        turn["tool_calls"] = [{"type": "function", **call} for call in message["tool_calls"]]
+        turn["tool_calls"] = [_native_call(call) for call in message["tool_calls"]]
     if message.get("reasoning_content"):
         turn["reasoning_content"] = message["reasoning_content"]
     return turn
+
+
+def _one_schema(variants: list[dict[str, Any]]) -> dict[str, Any]:
+    """A tool with one schema per view, as the single one a `tools` field has room for: every view stays on offer."""
+    if len(variants) == 1:
+        return variants[0]
+    properties: dict[str, list[Any]] = {}
+    for variant in variants:
+        for name, value in (variant.get("properties") or {}).items():
+            if value not in properties.setdefault(name, []):
+                properties[name].append(value)
+    merged: dict[str, Any] = {}
+    for name, values in properties.items():
+        if all(isinstance(value, dict) and "const" in value for value in values):
+            merged[name] = {"enum": [value["const"] for value in values]}
+        else:
+            merged[name] = values[0] if len(values) == 1 else {"anyOf": values}
+    required = [name for name in variants[0].get("required") or []
+                if all(name in (variant.get("required") or []) for variant in variants)]
+    return {"type": "object", "properties": merged, "required": required}
 
 
 def native_tools(prompt: str, schema: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -45,7 +78,10 @@ def native_tools(prompt: str, schema: dict[str, Any] | None) -> list[dict[str, A
     parsed = _step(prompt)
     try:
         branches = (schema or {})["oneOf"][1]["properties"]["tool_calls"]["items"]["anyOf"]
-        arguments = {branch["properties"]["name"]["const"]: branch["properties"]["arguments"] for branch in branches}
+        found: dict[str, list[dict[str, Any]]] = {}
+        for branch in branches:
+            found.setdefault(branch["properties"]["name"]["const"], []).append(branch["properties"]["arguments"])
+        arguments = {name: _one_schema(variants) for name, variants in found.items()}
     except (KeyError, IndexError, TypeError):
         arguments = {}
     return [{"type": "function", "function": {
@@ -77,10 +113,11 @@ def _assistant(message: dict[str, Any]) -> dict[str, Any]:
 
 
 def with_native_calls(text: str, calls: Any) -> str:
-    """Tool calls a model made in its own format, written the way the agent reads them."""
+    """Tool calls a model made in its own format, written the way the agent reads them: the calls and nothing else, as
+    words beside them would hide them from it."""
     if not isinstance(calls, list) or not calls:
         return text
-    written = _assistant({"content": text, "tool_calls": [call for call in calls if isinstance(call, dict)]})
+    written = _assistant({"tool_calls": [call for call in calls if isinstance(call, dict)]})
     return str(written["content"])
 
 

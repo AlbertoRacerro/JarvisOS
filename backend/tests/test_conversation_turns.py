@@ -137,3 +137,32 @@ def test_a_model_with_its_own_tool_format_gets_tools_and_calls_in_their_fields()
     assert call["tool_calls"][0]["type"] == "function" and call["tool_calls"][0]["function"]["name"]
     assert "tool_calls" not in call["content"] and call["reasoning_content"]
     assert "Reply only with JSON" not in str(turns) and "Tools:" not in turns[0]["content"]
+
+
+def test_native_calls_survive_words_beside_them_and_shortened_arguments() -> None:
+    call = {"function": {"name": "jarvis_python", "arguments": '{"code":"1"}'}}
+    assert json.loads(with_native_calls("Answer: let me compute this.", [call]))["tool_calls"][0]["name"] == "jarvis_python"
+    step = _step(1)
+    step[0]["tool_calls"][0]["function"]["arguments"] = '{"code":"x [arguments shortened]'
+    turns = conversation_turns(_prompt([*START, *step]), native=True) or []
+    sent = next(turn for turn in turns if turn.get("tool_calls"))["tool_calls"][0]["function"]["arguments"]
+    assert "arguments shortened" in json.loads(sent)["shortened"]
+
+
+def test_a_tool_with_several_views_offers_them_all() -> None:
+    prompt = _prompt(START)
+    name = json.JSONDecoder().raw_decode(prompt)[0]["tools"][0]["name"]
+    views = [{"type": "object", "properties": {"view": {"const": view}, extra: {"type": "string"}},
+              "required": ["view", extra]} for view, extra in (("a", "x"), ("b", "y"))]
+    branches = [{"properties": {"name": {"const": name}, "arguments": view}} for view in views]
+    schema = {"oneOf": [{}, {"properties": {"tool_calls": {"items": {"anyOf": branches}}}}]}
+    offered = native_tools(prompt, schema)[0]["function"]["parameters"]
+    assert offered["properties"]["view"] == {"enum": ["a", "b"]} and offered["required"] == ["view"]
+    assert {"x", "y"} <= set(offered["properties"])
+
+
+def test_streamed_calls_without_a_number_stay_apart() -> None:
+    parts = [{"tool_calls": [{"function": {"name": name, "arguments": "{}"}}]} for name in ("a", "b")]
+    lines = [f'data: {json.dumps({"choices": [{"delta": part}]})}\n\n'.encode() for part in parts]
+    calls = RunningRequest("s").read([*lines, b"data: [DONE]\n\n"])["choices"][0]["message"]["tool_calls"]
+    assert [call["function"]["name"] for call in calls] == ["a", "b"]

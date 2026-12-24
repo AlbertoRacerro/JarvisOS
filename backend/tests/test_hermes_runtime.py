@@ -38,6 +38,7 @@ from app.modules.agents.hermes.worker_shim import (
     DISABLED_TOOLSETS,
     ENABLED_TOOLSETS,
     FINAL_TOOL_RESULT_RULES,
+    MAX_CALLS_PER_STEP,
     completion_message,
     pinned_config,
 )
@@ -298,7 +299,7 @@ def test_malformed_tool_proposals_are_repaired_under_the_same_admission(text: st
     'Sure. <|tool_call>call:mcp__jarvis__jarvis_retrieval_query{q:<|"|>x<|"|>}<tool_call|>',
     '{"tool_calls":[{"name":"mcp__jarvis__jarvis_retrieval_query","arguments":"not json"}]}',
     '{"tool_calls":[{"name":"mcp__jarvis__jarvis_retrieval_query","arguments":[1]}]}',
-    json.dumps({"tool_calls": [{"name": "mcp__jarvis__jarvis_retrieval_query", "arguments": {}}] * 5}),
+    json.dumps({"tool_calls": [{"name": "mcp__jarvis__jarvis_retrieval_query", "arguments": {}}] * (MAX_CALLS_PER_STEP + 1)}),
 ])
 def test_unrepairable_or_inadmissible_text_stays_an_answer(text: str) -> None:
     tools = [{"function": {"name": "mcp__jarvis__jarvis_retrieval_query"}}]

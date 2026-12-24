@@ -190,6 +190,8 @@ class LocalLlamaCppAdapter:
         schema_enabled = os.getenv("JARVIS_LLAMA_JSON_SCHEMA", "true").lower() not in {"0", "false", "no", "off"}
         if own_tools:
             payload["tools"] = own_tools
+            if request.structured_output_schema is None:
+                payload["tool_choice"] = "none"  # the step that asks for the final answer
         elif request.structured_output_schema is not None and schema_enabled:
             payload["response_format"] = {"type": "json_schema", "json_schema": {
                 "name": "jarvis_agent_response", "strict": True,
@@ -305,7 +307,10 @@ class LocalLlamaCppAdapter:
         content = content_raw if isinstance(content_raw, str) else ""
         reasoning = reasoning_raw if isinstance(reasoning_raw, str) else ""
         think = "".join(_THINK_RE.findall(content))
-        visible = with_native_calls(_THINK_RE.sub("", content).strip(), message.get("tool_calls"))
+        said = _THINK_RE.sub("", content).strip()
+        visible = with_native_calls(said, message.get("tool_calls"))
+        if said and visible != said:
+            reasoning = f"{reasoning}\n{said}".strip()  # what it said beside a call stays with its reasoning
         usage_value = body.get("usage")
         usage_raw: dict[str, Any] = usage_value if isinstance(usage_value, dict) else {}
         reasoning_tokens = _positive_int(usage_raw.get("reasoning_tokens"))
