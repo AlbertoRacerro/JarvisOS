@@ -166,3 +166,16 @@ def test_streamed_calls_without_a_number_stay_apart() -> None:
     lines = [f'data: {json.dumps({"choices": [{"delta": part}]})}\n\n'.encode() for part in parts]
     calls = RunningRequest("s").read([*lines, b"data: [DONE]\n\n"])["choices"][0]["message"]["tool_calls"]
     assert [call["function"]["name"] for call in calls] == ["a", "b"]
+
+
+def test_long_texts_of_earlier_questions_give_way_last() -> None:
+    pasted = "The tank holds 137 litres. " + "All about pumps and pipes. " * 3_000 + "What is this about?"
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "s"}]
+    for _ in range(3):
+        messages += [{"role": "user", "content": pasted}, {"role": "assistant", "content": "Pumps."}]
+    messages.append({"role": "user", "content": "How many litres? " + "x " * 2_000})
+    sent, size = fit_local_messages(messages, [], "", 0, 40_000)
+    assert size is not None and not size["over_budget"] and size["estimated_tokens"] > 36_000
+    assert sent[-1] == messages[-1]
+    first = next(m["content"] for m in sent if m["role"] == "user")
+    assert first.startswith("The tank holds 137 litres.") and first.endswith("What is this about?")

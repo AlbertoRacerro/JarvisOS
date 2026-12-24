@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from app.modules.agents.hermes.supervisor import HermesSupervisor
-from app.modules.ai.live_usage import abort_request, chat_session
+from app.modules.ai.live_usage import abort_request, chat_session, side_session
 
 
 class HermesSessionPool:
@@ -63,6 +63,7 @@ class HermesSessionPool:
             worker.stopped_turns.add(worker.active_interaction_id)
             process.kill()
         abort_request(chat_session(thread_id))
+        abort_request(side_session(chat_session(thread_id)))
         return True
 
     def add_note(self, thread_id: str, text: str) -> bool:

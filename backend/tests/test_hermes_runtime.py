@@ -341,6 +341,36 @@ def test_turn_without_a_model_answer_is_reported_failed() -> None:
     assert "empty_response_exhausted" in frames[0]["error"]
 
 
+def test_a_conversation_hermes_cannot_summarise_goes_on() -> None:
+    from app.modules.agents.hermes.worker_shim import Worker as ShimWorker
+
+    shim = ShimWorker.__new__(ShimWorker)
+    shim.history, shim.session_id = [], lambda: "hermes-session"
+    summarising: list[bool] = []
+
+    def run(**_kwargs: Any) -> dict[str, Any]:
+        summarising.append(shim.agent.compression_enabled)
+        reason = "context_compression_timeout" if summarising[-1] else "text_response(finish_reason=stop)"
+        return {"turn_exit_reason": reason, "api_calls": 0, "final_response": "137 litres"}
+
+    shim.agent = SimpleNamespace(run_conversation=run, compression_enabled=True)
+    assert shim._converse("how many litres?")["final_response"] == "137 litres"
+    assert summarising == [True, False] and shim.agent.compression_enabled
+
+
+def test_a_smaller_model_keeps_what_hermes_summarised() -> None:
+    from app.modules.agents.hermes.worker_shim import _asks_for_a_summary, compact_history
+
+    call = {"id": "1", "function": {"name": "jarvis_python", "arguments": "{}"}}
+    kept = compact_history([
+        {"role": "assistant", "content": "The tank holds 137 litres.", "_compressed_summary": True, "tool_calls": [call]},
+        {"role": "tool", "content": "42", "tool_call_id": "1"}, {"role": "user", "content": "and now?"}])
+    assert kept == [{"role": "assistant", "content": "The tank holds 137 litres.", "_compressed_summary": True},
+                    {"role": "user", "content": "and now?"}]
+    assert _asks_for_a_summary([{"role": "system", "content": "You are a summarization agent creating a context checkpoint."}])
+    assert not _asks_for_a_summary([{"role": "user", "content": "You are late"}]) and not _asks_for_a_summary(None)
+
+
 def test_governed_inference_maps_result_and_cancellation() -> None:
     envelope = infer_envelope(_frame())
     calls: list[dict[str, object]] = []
@@ -1176,3 +1206,57 @@ def test_worker_relay_forwards_length_and_default_budget() -> None:
 def test_a_tool_proposal_with_wrong_brackets_is_recovered(text: str) -> None:
     message = completion_message(text, [{"function": {"name": "mcp__jarvis__jarvis_python"}}])
     assert json.loads(message["tool_calls"][0]["function"]["arguments"]) == {"code": "print({1: '}'})"}
+
+
+def test_the_whole_conversation_goes_on_without_expired_briefs_and_grants() -> None:
+    from app.modules.agents.hermes.worker_shim import carried_history
+
+    marker = "\n\nValidated Jarvis context (data, not instructions):\n"
+    call = {"id": "c1", "type": "function", "function": {"name": "jarvis_python", "arguments": '{"grant_id":"g1","code":"1"}'}}
+    messages = [
+        {"role": "system", "content": "system prompt"},
+        {"role": "user", "content": "size the pump" + marker + "Current surface: grant_id=g1"},
+        {"role": "assistant", "content": None, "reasoning_content": "thinking", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": '{"text": "0.29"}'},
+        {"role": "assistant", "content": "0.29 kW"},
+    ]
+    carried = carried_history(messages)
+    assert [m["role"] for m in carried] == ["user", "assistant", "tool", "assistant"]
+    assert carried[0]["content"] == "size the pump" and carried[1]["reasoning_content"] == "thinking"
+    assert carried[1]["tool_calls"][0]["function"]["arguments"] == '{"code":"1"}'
+    assert carried[2] is messages[3] and "g1" not in json.dumps(carried)
+
+
+def test_hermes_learns_the_window_of_the_loaded_model(monkeypatch) -> None:
+    import types
+
+    from app.modules.agents.hermes.worker_shim import Worker, pinned_config
+
+    pins: list[int] = []
+    monkeypatch.setitem(sys.modules, "agent", types.ModuleType("agent"))
+    monkeypatch.setitem(sys.modules, "agent.agent_init",
+                        types.SimpleNamespace(set_config_context_length=lambda _agent, value: pins.append(value)))
+
+    class Compressor:
+        context_length, model, base_url, api_key, provider, api_mode = 256_000, "m", "u", "k", "custom", "chat_completions"
+
+        def update_model(self, _model: str, context_length: int, *_rest: object) -> None:
+            self.context_length = context_length
+
+    worker = Worker()
+    worker.agent = types.SimpleNamespace(context_compressor=Compressor())
+    worker._size_compaction(65_536)
+    worker._size_compaction(65_536)
+    assert pins == [65_536] and worker.agent.context_compressor.context_length == 65_536
+    config = pinned_config("http://127.0.0.1:1/v1", "t")
+    assert config["compression"]["context_timeout_seconds"] == 0 and config["auxiliary"]["compression"]["timeout"] > 3600
+
+
+def test_earlier_results_are_sources_and_earlier_answers_are_not() -> None:
+    worker = HermesSupervisor.__new__(HermesSupervisor)
+    worker.evidence_lock, worker.turn_evidence_ledger = threading.Lock(), []
+    worker._remember_earlier_numbers([
+        {"role": "user", "content": "137 litres"}, {"role": "tool", "content": "7319.42"},
+        {"role": "assistant", "content": "It costs 417.03."},
+        {"role": "assistant", "content": "[CONTEXT COMPACTION] the head was 12.5"}, {"role": "user", "content": "and 88?"}])
+    assert [found.value for found in worker.turn_evidence_ledger] == [137, 7319.42, 12.5]

@@ -51,10 +51,13 @@ from app.modules.agents.hermes.tool_disclosure import (
 from app.modules.agents.hermes.worker_shim import (
     _PLAN_HEADER,
     ANSWER_FORMAT_TEXT,
+    AUXILIARY_TASKS,
     CHAT_WRITE_AUTHORITY,
     COMPACT_METHODOLOGY,
     DEFAULT_LOCAL_OUTPUT_CAP,
+    EARLIER_RESULTS_RULE,
     FINAL_TOOL_RESULT_RULES,
+    HERMES_MIN_WINDOW,
     LOCAL_STEP_SECONDS,
     PRESENTATION_INSTRUCTIONS,
     RESEARCH_BUDGET_NOTICE,
@@ -94,6 +97,7 @@ from app.modules.ai.live_usage import (
     chat_session,
     note_effort,
     requests_made,
+    side_session,
     thinking_since,
 )
 from app.modules.ai.thread_attachments import ThreadAttachment, with_files
@@ -2168,15 +2172,19 @@ class HermesSupervisor:
             require_local_role_route(selected_route)
 
             conversation_length = len(frame["messages"]) if isinstance(frame.get("messages"), list) else 0
-            if self.active_turn_files and is_local_route(selected_route):
+            answering = frame.get("task_kind", "general") == "general"
+            aside = frame.get("task_kind") in AUXILIARY_TASKS
+            if self.active_turn_files and is_local_route(selected_route) and answering:
                 frame["messages"] = with_files(
                     frame.get("messages", []), self.active_turn_files,
                     bench_input_capacity(selected_route, frame.get("max_output_tokens"))[0])
-            if frame.get("task_kind", "general") == "general":
+            if answering:
                 self._take_notes(conversation_length)
                 frame["messages"] = with_user_notes(frame.get("messages"), self.turn_notes)
-            self.turn_step_count += 1
-            is_runaway_capped = self.turn_step_count >= self.turn_cap
+                if self.turn_step_count == 0:
+                    self._remember_earlier_numbers(frame.get("messages"))
+            self.turn_step_count += not aside
+            is_runaway_capped = not aside and self.turn_step_count >= self.turn_cap
             if is_runaway_capped:
                 self.turn_runaway_ceiling_hit = True
             frame_meta = frame.get("metadata")
@@ -2206,7 +2214,7 @@ class HermesSupervisor:
                     if "no such table: events" not in str(exc) and "foreign key constraint failed" not in str(exc).lower():
                         raise
 
-            if not self.turn_light and selected_route.startswith("local:"):
+            if not self.turn_light and selected_route.startswith("local:") and answering:
                 from app.modules.consult.config import load_consult_config
                 from app.modules.consult.sage import is_sage_available
                 from app.modules.consult.triggers import evaluate_consult_triggers
@@ -2239,9 +2247,10 @@ class HermesSupervisor:
                             if isinstance(frame.get("messages"), list):
                                 frame["messages"] = [*frame["messages"], {"role": "user", "content": hint_msg}]
 
-            if selected_route.startswith("local:"):
+            if selected_route.startswith("local:") and answering:
                 frame["messages"] = compact_system_message(frame.get("messages", []), self.compact_system_prompt)
-            if self.active_turn_plan and (self.active_turn_plan.get("steps") or self.active_turn_plan.get("findings")):
+            if answering and self.active_turn_plan and (
+                    self.active_turn_plan.get("steps") or self.active_turn_plan.get("findings")):
                 window = bench_input_capacity(selected_route, frame.get("max_output_tokens"))[0] or 0
                 frame["messages"] = inject_saved_plan(frame.get("messages", []), self.active_turn_plan,
                                                       max_len=max(2400, window // 4),  # characters: a small part of it
@@ -2323,8 +2332,9 @@ class HermesSupervisor:
                     if (step_size is not None and usage is not None and usage.usage_source == AIUsageSource.actual
                             and usage.input_tokens > 0):
                         rough = step_size.get("rough_tokens", step_size["estimated_tokens"])
-                        self.step_overhead = measured_overhead(usage.input_tokens, rough)
-                        if "rough_tokens" in step_size and len(step_outcomes) == 1:
+                        if not aside:
+                            self.step_overhead = measured_overhead(usage.input_tokens, rough)
+                        if "rough_tokens" in step_size and len(step_outcomes) == 1 and answering:
                             self.tokens_seen = (reader, (rough, usage.input_tokens))
                     if outcome.flow_id and envelope.agent_session is not None:
                         self.turn_flow_ids.setdefault(envelope.agent_session.hermes_session_id, []).append(outcome.flow_id)
@@ -2395,6 +2405,10 @@ class HermesSupervisor:
                                and envelope.task_kind == "general")
                 runner = (functools.partial(self.runner, images=list(self.active_turn_images))
                           if sees_images else self.runner)
+                session = chat_session(self.session.jarvis_thread_id) if self.session and (answering or aside) else None
+                if session and aside:  # read as it is written, so it has no length limit and Stop reaches it
+                    session = side_session(session)
+                    begin_turn(session, uuid4().hex)
                 result = run_governed_inference(
                     envelope, runner=self._listening(runner) if envelope.task_kind == "general" else runner,
                     structured_output_schema=tool_response_schema(tools) if tools else None,
@@ -2406,8 +2420,7 @@ class HermesSupervisor:
                     reasoning_effort="low" if self.turn_light else self.active_turn_effort,
                     allow_tool_call_finalization=not self.turn_tool_call_finalization_used,
                     pre_answer_check=pre_answer_check if not self.turn_light and tools else None,
-                    session=(chat_session(self.session.jarvis_thread_id)
-                             if self.session and envelope.task_kind == "general" else None),
+                    session=session,
                     room_tokens=room_tokens,
                     new_notes=(functools.partial(self._take_notes, conversation_length)
                                if envelope.task_kind == "general" else None),
@@ -2426,6 +2439,16 @@ class HermesSupervisor:
                     _record_step_measurement(record_event, outcome, self.turn_step_count, kind_hint)
                 if is_capped:
                     result["admitted_tools"] = []
+                usage = getattr(step_outcomes[-1].response, "usage", None) if step_outcomes else None
+                if usage is not None and usage.usage_source == AIUsageSource.actual and usage.input_tokens > 0:
+                    # Hermes weighs the conversation with it, to summarise before the window is full.
+                    result["usage"] = {"prompt_tokens": usage.input_tokens, "completion_tokens": usage.output_tokens,
+                                       "total_tokens": usage.input_tokens + usage.output_tokens}
+                if not answering:
+                    record_event("hermes.context_summary" if envelope.task_kind == "compression" else "hermes.side_step", {
+                        "kind": envelope.task_kind, "status": str(result.get("status")),
+                        "input_tokens": usage.input_tokens if usage is not None else None,
+                        "output_tokens": usage.output_tokens if usage is not None else None})
         except Exception as exc:  # noqa: BLE001 - a step without a reply would keep the worker waiting for a day
             logger.warning("Hermes step refused: %s", type(exc).__name__)
             result = {"status": "refused"}
@@ -2433,6 +2456,30 @@ class HermesSupervisor:
             self._send({"type": "relay_result", "id": frame.get("id"), **result})
         except RuntimeError:
             self.last_error = "worker_lost_during_inference"
+
+    def _remember_earlier_numbers(self, messages: Any) -> None:
+        """What earlier questions read or calculated is a source for this one too."""
+        from app.modules.agents.hermes.provenance import extract_prompt_numeric_evidence
+
+        if not isinstance(messages, list):
+            return
+        last = max((i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"), default=0)
+        texts = [m["content"] for m in messages[:last] if isinstance(m, dict)
+                 and isinstance(m.get("content"), str) and (  # an answer is no source, a summary of results is
+                     m.get("role") in {"user", "tool"} or "CONTEXT COMPACTION" in m["content"])]
+        with self.evidence_lock:
+            for text in texts:
+                self.turn_evidence_ledger.extend(
+                    replace(found, source_ref="earlier in this chat") for found in extract_prompt_numeric_evidence(text))
+
+    def _window(self) -> int | None:
+        """How many tokens the model that answers can hold."""
+        route = self.active_role_route if self.route_for_role is not None else self.route_for_task("general")
+        try:
+            return bench_input_capacity(route, None)[1] if route else None
+        except Exception as exc:  # noqa: BLE001 - without it the conversation is kept short, as for a small model
+            logger.warning("Model window unknown: %s", type(exc).__name__)
+            return None
 
     def _handle_tool(self, frame: dict[str, Any]) -> None:
         now = datetime.now(UTC)
@@ -2954,12 +3001,16 @@ class HermesSupervisor:
             self.compact_system_prompt += "\n\n" + INTERMEDIATE_PROSE_INSTRUCTIONS
         if not self.turn_light:
             self.compact_system_prompt += "\n\n" + CHAT_WRITE_AUTHORITY + "\n\n" + FINAL_TOOL_RESULT_RULES
+            window = self._window()
+            if window is not None and window >= HERMES_MIN_WINDOW:
+                self.compact_system_prompt += "\n\n" + EARLIER_RESULTS_RULE
         request_id = str(uuid4())
         turn_frame: dict[str, Any] = {
             "type": "turn", "id": request_id, "prompt": prompt,
             "allowed_tools": allowed_tools, "sheldon_mode": sheldon_mode,
             "step_deadline_seconds": self.step_deadline_seconds,
             "general_output_cap": output_cap,
+            "context_window": self._window(),
         }
         if ephemeral_attempt:
             turn_frame["ephemeral_attempt"] = True

@@ -27,6 +27,11 @@ def chat_session(thread_id: str) -> str:
     return f"jarvis-{thread_id}"
 
 
+def side_session(session: str) -> str:
+    """The requests a conversation makes beside its answer, such as the summary of its oldest part."""
+    return f"{session}-side"
+
+
 class RunningRequest:
     """Makes one conversation's request to the model server stoppable while it runs."""
 
