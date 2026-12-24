@@ -13,6 +13,7 @@ import pytest
 from app.core.database import initialize_database, open_sqlite_connection
 from app.modules.agents.hermes import browser_page_tool as pages
 from app.modules.agents.hermes import number_check as checks
+from app.modules.agents.hermes import paper_pdf_tool
 from app.modules.agents.hermes import supervisor as hermes
 from app.modules.agents.hermes.calc_run_tool import run_script
 from app.modules.agents.hermes.supervisor import HERMES_TOOL_ALLOWLIST, run_governed_inference
@@ -182,21 +183,11 @@ trailer<</Root 1 0 R>>
 
 def test_a_datasheet_in_pdf_is_read_as_text(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pages, "find_chromium_binary", lambda: "/no/browser")
-    monkeypatch.setattr(pages, "_download_pdf", lambda url, port, target: bool(target.write_bytes(_PDF)))
+    monkeypatch.setattr(paper_pdf_tool, "download_pdf",
+                        lambda url, target, **_: (bool(target.write_bytes(_PDF)), None, url))
     read = pages.execute_browser_page_read("https://maker.example/pump%20curve.pdf", dns_resolver=lambda _: ["93.184.216.34"])
     assert read["status"] == "succeeded" and read["title"] == "pump curve.pdf"
     assert "[page 1]" in read["text"] and "Max pressure 2 bar" in read["text"]
-
-
-def test_a_datasheet_never_comes_from_a_private_address_or_without_encryption(tmp_path) -> None:
-    proxy = pages._ValidatingProxyServer(dns_resolver=lambda _: ["127.0.0.1"])
-    proxy.start()
-    try:
-        for url in ("https://inside.example/a.pdf", "http://maker.example/a.pdf", "https://maker.example:8443/a.pdf"):
-            assert not pages._download_pdf(url, proxy.port, tmp_path / "a.pdf")
-    finally:
-        proxy.stop()
-    assert proxy.ssrf_blocked and not (tmp_path / "a.pdf").exists()
 
 
 # --- the state of the project ----------------------------------------------------------------------------------------

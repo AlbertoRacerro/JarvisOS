@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import glob
 import html
-import http.client
 import ipaddress
 import os
 import re
@@ -18,7 +17,6 @@ import select
 import shutil
 import signal
 import socket
-import ssl
 import subprocess
 import tempfile
 import threading
@@ -44,9 +42,6 @@ MAX_SEARCH_TERM_LENGTH = 160
 MAX_TEXT_CHARS = 40_000  # one reading; the page goes on from next_start
 MAX_STDOUT_BYTES = 2 * 1024 * 1024  # 2 MB cap
 CHROMIUM_TIMEOUT_SECONDS = 20.0
-MAX_PDF_BYTES = 25 * 1024 * 1024
-PDF_TIMEOUT_SECONDS = 40.0
-MAX_PDF_REDIRECTS = 5
 
 _CHALLENGE_TITLE_PATTERNS = (
     re.compile(r"just a moment\.\.\.", re.I),
@@ -702,48 +697,13 @@ def _process_text_and_search_term(
     return excerpt, is_truncated
 
 
-def _download_pdf(url: str, proxy_port: int, target: Path) -> bool:
-    """Save a public PDF, through the same proxy as the browser: it refuses private addresses at every redirect."""
-    deadline = time.monotonic() + PDF_TIMEOUT_SECONDS
-    for _ in range(MAX_PDF_REDIRECTS + 1):
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme.lower() != "https" or not parts.hostname or parts.username or parts.port not in (None, 443):
-            return False
-        connection = http.client.HTTPSConnection(
-            "127.0.0.1", proxy_port, timeout=10, context=ssl.create_default_context())
-        try:
-            connection.set_tunnel(parts.hostname, 443)
-            path = urllib.parse.quote(parts.path or "/", safe="/%:@!$&'()*+,;=~-._") + (f"?{parts.query}" if parts.query else "")
-            connection.request("GET", path, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/pdf,*/*"})
-            answer = connection.getresponse()
-            if answer.status in (301, 302, 303, 307, 308):
-                url = urllib.parse.urljoin(url, answer.headers.get("Location", ""))
-                continue
-            first = answer.read(1024)
-            if answer.status != 200 or b"%PDF-" not in first:
-                return False
-            size = len(first)
-            with target.open("wb") as saved:
-                saved.write(first)
-                while piece := answer.read(65536):
-                    size += len(piece)
-                    if size > MAX_PDF_BYTES or time.monotonic() > deadline:
-                        return False
-                    saved.write(piece)
-            return True
-        except (OSError, http.client.HTTPException, ValueError):
-            return False
-        finally:
-            connection.close()
-    return False
-
-
-def _pdf_text(url: str, proxy_port: int, folder: str) -> str | None:
+def _pdf_text(url: str, folder: str, dns_resolver: Callable[[str], list[str]]) -> str | None:
     """The words of a catalogue or datasheet, page by page; None when it is not a PDF that can be read."""
+    from app.modules.agents.hermes.paper_pdf_tool import download_pdf
     from app.modules.memory.pdf_text import PdfTextError, read_pdf_pages
 
     target = Path(folder) / "document.pdf"
-    if not _download_pdf(url, proxy_port, target):
+    if not download_pdf(url, target, dns_resolver=dns_resolver)[0]:
         return None
     try:
         pages = read_pdf_pages(target)
@@ -905,7 +865,7 @@ def execute_browser_page_read(
     temp_dir = tempfile.mkdtemp(prefix="jarvis_browser_")
     try:
         # Datasheets and catalogues are PDFs, which the browser only shows as a picture.
-        pdf = _pdf_text(clean_url, proxy_server.port, temp_dir) if parsed.path.lower().endswith(".pdf") else None
+        pdf = _pdf_text(clean_url, temp_dir, resolver) if parsed.path.lower().endswith(".pdf") else None
         if pdf is not None:
             final_text, is_truncated = _process_text_and_search_term(pdf[start:], clean_search_term)
             return {
