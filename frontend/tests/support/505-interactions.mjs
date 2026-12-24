@@ -1,0 +1,493 @@
+// Spec 505 mounted on a fake DOM: the controls are clicked and the reads they make are answered or refused.
+import assert from "node:assert/strict";
+import { all, disabled, fakeFetch, installDom, loader, mount, one, props } from "./fakeDom.mjs";
+
+const RUN_B = "b".repeat(32);
+const versionSet = (active) => ({
+  project_id: "p", active_version_id: active,
+  versions: [{ id: "v", label: "Base", data_workspace_id: "w" }, { id: "v2", label: "Second", data_workspace_id: "w2" }],
+});
+
+export async function run({ binding, stored, run: eligible }) {
+  installDom();
+  const load = loader();
+  const logic = load("components/process/cfdBindingLogic");
+  const panel = load("components/process/CfdBindingPanel");
+  await panelControls({ load, panel, binding, stored, eligible });
+  wording({ logic, binding });
+  await processSource({ load, logic, binding });
+  await linkedVersion({ load });
+  await processEditor({ binding, stored, eligible });
+  await designPage({ binding, stored });
+}
+
+async function panelControls({ load, panel, binding, stored, eligible }) {
+  const ui = mount(load);
+  const { React, container } = ui;
+  const h = React.createElement;
+  const server = {
+    versions: () => versionSet("v"), components: () => [{ id: "c" }], runs: () => [eligible()],
+    schema: () => ({ settings: { nu: { unit: "m2/s" }, solver_mode: { unit: "-" } } }),
+    events: () => ({ run_id: binding.run_id, events: [{ seq: 1, kind: "log", stream: "stdout", line: "Time = 1\n" }] }),
+  };
+  const calls = fakeFetch((method, path) => {
+    if (path.endsWith("/cfd-bindings/eligible-runs")) return server.runs();
+    if (path.endsWith("/design-versions")) return server.versions();
+    if (path.endsWith("/components")) return server.components();
+    if (path.endsWith("/generic-cfd-schema")) return server.schema();
+    if (path.includes("/events?")) return server.events();
+    return [404, {}];
+  });
+  const refuse = (message) => () => [500, { detail: { code: "x", message } }];
+
+  // The picker sends the run's own component and run ids, closes and keeps the focus.
+  const bound = [];
+  const onBind = (componentId, runId) => bound.push([componentId, runId]);
+  await ui.render(h(panel.CfdLinkPicker, { key: "a", workspaceId: "w", draftId: "d", buttonText: "Collega a risultato CFD", onBind }));
+  assert.equal(calls.length, 0, "the list is read only when it is opened");
+  const toggle = one(container, "button", "Collega a risultato CFD");
+  await ui.click(toggle);
+  await ui.click(one(container, "button", `Collega la simulazione ${"a".repeat(8)}`));
+  assert.deepEqual(bound, [["c", "a".repeat(32)]]);
+  assert.equal(all(container, "div", "Simulazioni di flusso").length, 0);
+  assert.equal(document.activeElement, toggle);
+
+  // A list that cannot be read says so.
+  server.runs = refuse("elenco non letto");
+  await ui.click(toggle);
+  assert.equal(one(container, "p", "elenco non letto").getAttribute("role"), "alert");
+
+  // A blocked picker is disabled, says why and reads nothing.
+  const before = calls.length;
+  await ui.render(h(panel.CfdLinkPicker, { key: "b", workspaceId: "w", draftId: "d", buttonText: "Collega", disabledReason: "non ora", onBind }));
+  assert.ok(disabled(one(container, "button", "Collega")));
+  assert.equal(one(container, "button", "Collega").hasAttribute("disabled"), true);
+  assert.match(container.textContent, /non ora/);
+  assert.equal(calls.length, before);
+
+  // The linked panel.
+  server.runs = () => [eligible({ component_id: "c2", run_id: RUN_B })];
+  let unbound = 0;
+  const show = (key, over = {}, extra = {}) => ui.render(h(panel.CfdBoundValue, {
+    key, workspaceId: "w", draftId: "d", label: "Pressure drop", stored, binding: { ...binding, ...over }, navigate: () => {},
+    onBind, onUnbind: () => { unbound += 1; }, ...extra,
+  }));
+  const links = () => all(container, "a");
+  const newer = { newer_run: { run_id: RUN_B, queued_at: "q2", value_si: 99, unit: "Pa" } };
+
+  bound.length = 0;
+  await show("current", newer);
+  assert.equal(links().length, 1);
+  assert.equal(links()[0].getAttribute("href"), `/design/project?stage=cfd&component=c&node=physics&run=${"a".repeat(32)}&version=v`);
+  assert.equal(links()[0].textContent, "Apri la simulazione in Design → CFD → Physics");
+  assert.equal(one(container, "section").getAttribute("class"), "draft-cfd-link");
+  await ui.click(one(container, "button", "Ricollega a questa simulazione"));
+  await ui.click(one(container, "button", "Ricollega a un'altra simulazione"));
+  await ui.click(one(container, "button", `Collega la simulazione ${"b".repeat(8)}`));
+  assert.deepEqual(bound, [["c", RUN_B], ["c2", RUN_B]]);
+  await ui.click(one(container, "button", "Scollega (rimuove il valore)"));
+  assert.equal(unbound, 1);
+
+  for (const status of ["stale", "inactive"]) {
+    await show(status, { status });
+    assert.equal(one(container, "section").getAttribute("class"), "draft-cfd-link is-stale", status);
+  }
+
+  // An inactive valve: neither rebind control can be used, and the reason is on screen.
+  await show("blocked", newer, { rebindBlock: "Per ricollegare imposta Unit mode" });
+  assert.ok(disabled(one(container, "button", "Ricollega a questa simulazione")));
+  assert.ok(disabled(one(container, "button", "Ricollega a un'altra simulazione")));
+  assert.match(container.textContent, /Per ricollegare imposta Unit mode/);
+  assert.ok(!disabled(one(container, "button", "Scollega (rimuove il valore)")));
+
+  // The link names the bound run's version and exists only while it does.
+  server.versions = () => versionSet("v2");
+  await show("other-version");
+  assert.equal(links()[0].textContent, "Apri la simulazione in Design → CFD → Physics (attiva la versione «Base»)");
+  assert.match(links()[0].getAttribute("href"), /&version=v$/);
+  await show("gone-version", { version_id: "v-gone" });
+  assert.equal(links().length, 0);
+  assert.match(container.textContent, /la versione di Design del run collegato non esiste più/);
+  server.components = () => [{ id: "another" }];
+  await show("gone-component");
+  assert.equal(links().length, 0);
+  assert.match(container.textContent, /il componente del run collegato non esiste più/);
+  server.versions = refuse("versioni non lette");
+  await show("unread-version");
+  assert.equal(links().length, 0);
+  assert.match(container.textContent, /la versione di Design del run non si legge\. versioni non lette/);
+
+  // Settings units: read, or refused with the reason.
+  const settings = () => one(container, "ul", "Impostazioni del run collegato");
+  const fold = (name) => one(container, "summary", name).parentNode;
+  await show("schema");
+  await ui.toggle(fold("Impostazioni del run e loro fonte"));
+  assert.match(settings().textContent, /nu: 0\.000001 m2\/s · fonte chat/);
+  server.schema = () => [500, { detail: "schema rifiutato" }];
+  await show("schema-refused");
+  await ui.toggle(fold("Impostazioni del run e loro fonte"));
+  assert.match(container.textContent, /Unità non lette: schema rifiutato/);
+  assert.match(settings().textContent, /non disponibile/);
+
+  // The log: its lines, or the error and nothing that claims to still be reading.
+  const log = () => one(container, "pre", "Log della simulazione collegata");
+  await show("log");
+  await ui.toggle(fold("Log della simulazione"));
+  assert.equal(log().textContent, "stdout: Time = 1");
+  server.events = () => [500, { detail: "log rifiutato" }];
+  await show("log-refused");
+  await ui.toggle(fold("Log della simulazione"));
+  assert.match(container.textContent, /log rifiutato/);
+  assert.doesNotMatch(log().textContent, /Lettura/);
+  assert.match(log().textContent, /Log non letto/);
+  await ui.unmount();
+}
+
+function wording({ logic, binding }) {
+  const unread = (code) => logic.cfdRunErrorsText({ ...binding, run: null, reasons: [{ code }] });
+  assert.match(unread("CFD_BINDING_VERSION_MISMATCH"), /^non letti: il collegamento è di un'altra versione di Design/);
+  assert.match(unread("CFD_BINDING_NO_DESIGN_VERSION"), /^non letti: questa bozza non appartiene/);
+  assert.match(unread("CFD_BINDING_DIGEST_INVALID"), /^non letti: il collegamento non supera/);
+  assert.equal(unread("CFD_BINDING_RUN_CHANGED"), "non disponibili, la simulazione non si legge");
+  assert.equal(logic.cfdRunErrorsText({ ...binding, run: { observable_errors: ["x: 1", "y: 2"] } }), "x: 1; y: 2");
+
+  assert.equal(logic.cfdRebindBlock("Valve", "pressure_drop", "pressure_drop"), undefined);
+  assert.match(logic.cfdRebindBlock("Valve", "pressure_drop", "outlet_pressure"), /imposta Unit mode su pressure_drop/);
+  assert.equal(logic.cfdNote({ ...binding, unread: "pending" }), "Risultato CFD, simulazione aaaaaaaa · unvalidated · stato in lettura");
+  assert.equal(logic.cfdNote({ ...binding, unread: "failed" }), "Risultato CFD, simulazione aaaaaaaa · unvalidated · stato non letto");
+  const other = { ...binding, unit_id: "u2" };
+  assert.deepEqual(logic.cfdLinksFor([binding, other], "u1", "pressure_drop"), [binding]);
+  assert.deepEqual(logic.cfdLinksFor([binding, other], "u2", "pressure_drop"), [other]);
+  assert.deepEqual(logic.cfdLinksFor([binding], "u1", "duty"), []);
+
+  const fields = Object.fromEntries(logic.cfdRecordRows(binding));
+  assert.equal(fields.Mesh, "m");
+  assert.equal(fields.Simulazione, "a".repeat(32));
+  assert.equal(fields.Componente, "c");
+
+  const current = { draft_id: "d", revision: "1:x", objects: [{ id: "u1" }] };
+  const same = logic.keepObjectsOnSameRevision(current, { ...current, objects: [{ id: "u1" }], cfd_bindings: [] });
+  assert.equal(same.objects, current.objects);
+  assert.deepEqual(same.cfd_bindings, []);
+  for (const next of [{ ...current, revision: "2:y", objects: [] }, { ...current, draft_id: "e", objects: [] }])
+    assert.equal(logic.keepObjectsOnSameRevision(current, next), next);
+}
+
+/** Reads of the draft that stay open until the test answers them. */
+function heldDrafts() {
+  const held = [];
+  const calls = fakeFetch((method) => method === "GET" ? new Promise((answer) => held.push(answer)) : {});
+  return { calls, held };
+}
+
+async function processSource({ load, logic, binding }) {
+  const { useProcessSource } = load("pages/useProcessSource");
+  const api = load("api/designProject");
+  const ui = mount(load);
+  const { calls, held } = heldDrafts();
+  const projection = (status) => ({
+    revision: "1:x", objects: [{ id: "u1", kind: "unit", tag: "V-1" }], cfd_bindings: [{ ...binding, status }],
+  });
+  let seen;
+  const Probe = (input) => { seen = useProcessSource(input); return null; };
+  const base = { workspaceId: "w", draftId: "d", unitId: "u1", shown: true, changes: 0 };
+  const render = (over = {}) => ui.render(ui.React.createElement(Probe, { ...base, ...over }));
+  const answer = (value) => ui.act(() => held.shift()(value));
+  const note = () => seen.links.map(logic.cfdNote).join();
+
+  await render();
+  assert.deepEqual(seen.links, []);
+  await answer(projection("current"));
+  assert.match(note(), /· aggiornato$/);
+  assert.equal(seen.revision, "1:x");
+
+  // Leaving the node and coming back reads again; nothing claims currency meanwhile.
+  await render({ shown: false });
+  await render();
+  assert.match(note(), /stato in lettura$/);
+  assert.equal(seen.unit.id, "u1");
+  assert.equal(held.length, 2);
+  await answer(projection("current")); // the read asked before the node was shown again: ignored
+  assert.match(note(), /stato in lettura$/);
+  await answer(projection("stale"));
+  assert.match(note(), /· non aggiornato$/);
+
+  // A change made on the page reads again.
+  await render({ changes: 1 });
+  assert.match(note(), /stato in lettura$/);
+  await answer(projection("current"));
+  assert.match(note(), /· aggiornato$/);
+
+  // So does each stored CFD or mesh setup, even one that finishes after its panel is gone.
+  const component = { id: "c", revision: 1 };
+  for (const write of [
+    () => api.setComponentGenericCfdSetup("p", "v", component, {}),
+    () => api.setComponentMeshSetup("p", "v", component, {}),
+    () => api.undoComponentGenericCfdSetup("p", "v", "c", "t"),
+  ]) {
+    const before = calls.filter((call) => call.method === "GET").length;
+    await ui.act(() => { void write(); });
+    assert.equal(calls.filter((call) => call.method === "GET").length, before + 1);
+    assert.match(note(), /stato in lettura$/);
+    await answer(projection("current"));
+  }
+
+  // A failed read claims nothing.
+  await render({ changes: 2 });
+  await answer([500, { detail: { code: "x", message: "bozza non letta" } }]);
+  assert.match(note(), /stato non letto$/);
+  assert.equal(seen.error, "bozza non letta");
+  assert.equal(seen.revision, null);
+
+  // Another unit never shows the previous one's links.
+  await render({ unitId: "u2" });
+  assert.deepEqual(seen.links, []);
+  await answer(projection("current"));
+  assert.equal(seen.unit, null);
+  assert.match(seen.error, /no longer in this draft/);
+  await ui.unmount();
+}
+
+async function linkedVersion({ load }) {
+  const { useLinkedVersion } = load("pages/useLinkedVersion");
+  const ui = mount(load);
+  const log = [];
+  const Probe = ({ requested, versions, projectId = "p" }) => {
+    useLinkedVersion({ requested, versions, projectId,
+      activate: (id, expected) => log.push(["activate", id, expected]), opened: () => log.push(["opened"]), missing: () => log.push(["missing"]) });
+    return null;
+  };
+  const render = async (input) => { log.length = 0; await ui.render(ui.React.createElement(Probe, input)); return [...log]; };
+  assert.deepEqual(await render({ requested: null, versions: versionSet("v2") }), []);
+  assert.deepEqual(await render({ requested: "v", versions: null }), []);
+  assert.deepEqual(await render({ requested: "v", versions: versionSet("v2"), projectId: "other" }), []);
+  assert.deepEqual(await render({ requested: "v", versions: versionSet("v2") }), [["activate", "v", "v2"]]);
+  assert.deepEqual(await render({ requested: "v", versions: versionSet("v2") }), [], "asked once");
+  assert.deepEqual(await render({ requested: "v", versions: versionSet("v") }), [["opened"]]);
+  assert.deepEqual(await render({ requested: "gone", versions: versionSet("v") }), [["missing"]]);
+  await ui.unmount();
+}
+
+const registry = {
+  compiler_version: "1", compounds: [], property_packages: [], stream_specs: [], unsupported: {},
+  quantity_units: { pressure_difference: { si: "Pa", display: ["Pa"] }, velocity: { si: "m/s", display: ["m/s"] }, temperature: { si: "K", display: ["K"] } },
+  units: [
+    { type: "Valve", label: "Valve", owner: "dwsim", culture_rule: "pass_through", inlets: ["inlet"], outlets: ["outlet"], required_inlets: 1,
+      modes: ["pressure_drop", "outlet_pressure"], params: [{ key: "pressure_drop", label: "Pressure drop", kind: "pressure_difference", modes: ["pressure_drop"], default: null }] },
+    { type: "PhotobioreactorT1", label: "PBR", owner: "jarvis", culture_rule: "refuse", inlets: ["inlet"], outlets: ["outlet"], required_inlets: 1,
+      modes: [], params: [{ key: "liquid_velocity", label: "Liquid velocity", kind: "velocity", modes: [], default: null, group: "Geometry" }] },
+    { type: "ShearExposure", label: "Shear", owner: "jarvis", culture_rule: "refuse", inlets: ["inlet"], outlets: ["outlet"], required_inlets: 1,
+      modes: [], params: [{ key: "liquid_velocity", label: "Liquid velocity", kind: "velocity", modes: [], default: null }] },
+  ],
+};
+const unit = (id, type, tag, over = {}) => ({ id, kind: "unit", type, tag, x: 100, y: 100, params: {}, options: {}, ...over });
+
+async function processEditor({ binding, stored, eligible }) {
+  const intervals = [];
+  window.setInterval = (callback) => intervals.push(callback);
+  window.clearInterval = (id) => { intervals[id - 1] = () => {}; };
+  const load = loader();
+  const ui = mount(load);
+  const { container } = ui;
+  const Editor = load("stages/ProcessDraftEditor").default;
+
+  const other = { ...binding, unit_id: "u9", unit_tag: "V-9", run_id: "9".repeat(32), value_si: 7, binding_id: "bid9" };
+  let links = [other];
+  let revision = 1;
+  const objects = () => [
+    unit("u1", "Valve", "V-1", { mode: "pressure_drop", params: links.some((item) => item.unit_id === "u1") ? { pressure_drop: stored } : {} }),
+    unit("u9", "Valve", "V-9", { mode: "outlet_pressure", params: { pressure_drop: stored } }),
+    unit("u2", "PhotobioreactorT1", "R-1"),
+    unit("u3", "ShearExposure", "S-1"),
+  ];
+  const draft = () => JSON.parse(JSON.stringify({
+    workspace_id: "w", draft_id: "d", name: "Draft", revision: `${revision}:x`, seq: revision, compounds: [], property_package: null,
+    objects: objects(), findings: [], results: { state: "none", last_attempt: null }, dwsim: null, proposals: [], cfd_bindings: links,
+  }));
+  let refuseBind = false;
+  const calls = fakeFetch((method, path, body) => {
+    if (path.endsWith("/drafts/registry")) return registry;
+    if (path.endsWith("/process/drafts")) return [{ draft_id: "d", name: "Draft", revision: `${revision}:x`, seq: revision }];
+    if (path.endsWith("/drafts/d")) return draft();
+    if (path.endsWith("/eligible-runs")) return [eligible()];
+    if (method === "POST" && path.endsWith("/cfd-bindings")) {
+      if (refuseBind) return [409, { detail: { code: "CFD_BINDING_STALE", message: "rifiutato" } }];
+      links = [{ ...binding }, other];
+      revision += 1;
+      return draft();
+    }
+    if (method === "DELETE") {
+      links = [other];
+      revision += 1;
+      return draft();
+    }
+    return [];
+  });
+  await ui.render(ui.React.createElement(Editor, { workspaceId: "w", initialDraftId: "d", navigate: () => {} }));
+  const nodeOf = (tag) => all(container, "g").find((node) => node.getAttribute("data-testid") === `node-${tag}`);
+  // A press and a release on the unit: a selection, not a drag (a drag holds the poll back).
+  const pointer = (target) => ({ button: 0, pointerId: 1, clientX: 0, clientY: 0, preventDefault() {}, stopPropagation() {}, currentTarget: target, target });
+  const pick = async (tag) => {
+    await ui.act(() => props(nodeOf(tag)).onPointerDown(pointer(nodeOf(tag))));
+    const canvas = all(container, "svg").find((node) => props(node).onPointerUp);
+    await ui.act(() => props(canvas).onPointerUp(pointer(canvas)));
+  };
+  const linked = () => all(container, "section", "Pressure drop da risultato CFD");
+  const link = () => one(container, "button", "Collega a risultato CFD");
+
+  await pick("V-1");
+  assert.equal(linked().length, 0, "another unit's link is not this one's");
+  assert.ok(!disabled(link()));
+  const mode = () => one(container, "select", "Unit mode");
+  await ui.type(mode(), "outlet_pressure");
+  assert.equal(all(container, "button", "Collega a risultato CFD").length, 0);
+  await ui.type(mode(), "pressure_drop");
+
+  // A refused link leaves the focus on the button that stays.
+  refuseBind = true;
+  await ui.click(link());
+  await ui.click(one(container, "button", `Collega la simulazione ${"a".repeat(8)}`));
+  assert.equal(document.activeElement, link());
+  assert.match(container.textContent, /rifiutato/);
+  refuseBind = false;
+
+  await ui.click(link());
+  await ui.click(one(container, "button", `Collega la simulazione ${"a".repeat(8)}`));
+  const sent = calls.filter((call) => call.method === "POST").at(-1);
+  assert.equal(sent.path, "/workspaces/w/process/drafts/d/cfd-bindings");
+  assert.deepEqual(sent.body, { expected_revision: "1:x", unit_id: "u1", param_key: "pressure_drop", component_id: "c", run_id: "a".repeat(32) });
+  assert.equal(linked().length, 1);
+  assert.equal(document.activeElement, one(container, "summary", "Impostazioni del run e loro fonte"));
+
+  await ui.click(one(container, "button", "Scollega (rimuove il valore)"));
+  const removed = calls.filter((call) => call.method === "DELETE").at(-1);
+  assert.equal(removed.path, "/workspaces/w/process/drafts/d/cfd-bindings/u1/pressure_drop?expected_revision=2%3Ax");
+  assert.equal(linked().length, 0);
+  assert.equal(document.activeElement, link());
+
+  // An inactive valve cannot be linked again; unlinking it puts the focus on the mode that hides the button.
+  await pick("V-9");
+  assert.equal(linked().length, 1);
+  assert.ok(disabled(one(container, "button", "Ricollega a un'altra simulazione")));
+  assert.match(container.textContent, /imposta Unit mode su pressure_drop/);
+  links = [other];
+  await ui.click(one(container, "button", "Scollega (rimuove il valore)"));
+  assert.match(calls.filter((call) => call.method === "DELETE").at(-1).path, /\/cfd-bindings\/u9\/pressure_drop\?/);
+  links = [];
+  revision += 1;
+  await ui.act(() => intervals.forEach((callback) => callback()));
+
+  // Unsaved input survives a CFD status that changes on another unit, without a new revision.
+  for (const tag of ["R-1", "S-1"]) {
+    links = [{ ...other }];
+    await ui.act(() => intervals.forEach((callback) => callback()));
+    await pick(tag);
+    if (tag === "R-1") await ui.click(one(container, "button", "Geometry"));
+    const input = () => all(container, "input", /^Liquid velocity$/)[0];
+    assert.ok(input(), `${tag} velocity input`);
+    await ui.type(input(), "0.42");
+    assert.equal(input().value, "0.42");
+    links = [{ ...other, status: "stale" }];
+    const reads = calls.length;
+    await ui.act(() => intervals.forEach((callback) => callback()));
+    assert.ok(calls.length > reads, "the draft was polled");
+    assert.equal(input().value, "0.42", `${tag} unsaved input`);
+    // A reload after a workspace action on the same revision keeps it too.
+    await ui.act(() => window.dispatchEvent(new CustomEvent("jarvis:workspace-action", { detail: { workspaceId: "w", surface: "process" } })));
+    assert.equal(input().value, "0.42", `${tag} unsaved input after a reload`);
+  }
+  await ui.unmount();
+}
+
+async function designPage({ binding, stored }) {
+  const nothing = () => null;
+  const panels = {};
+  const probe = (name) => ({ __esModule: true, default: (input) => { panels[name] = input; return null; } });
+  const load = loader({
+    "pages/CfdMeshPanel": probe("mesh"),
+    "pages/CfdGenericFlowPanel": probe("physics"),
+    "pages/CfdResultsCompare": { CfdResultBlocks: nothing, CfdRunPicker: nothing },
+    "pages/ReducedModelsPanel": probe("reduced"),
+    "pages/Studio": probe("studio"),
+    "pages/DesignFeatureInspector": probe("features"),
+    "stages/ProcessDraftEditor": probe("editor"),
+    "components/BluecadGlbViewer": { __esModule: true, default: nothing },
+    "components/design/GuidedFlowBar": { __esModule: true, default: nothing },
+    "components/design/VersionPareto": { VersionPareto: nothing },
+    "components/design/VersionRobustness": { VersionRobustness: nothing },
+    "components/design/VersionSimilarity": { __esModule: true, default: nothing },
+    "components/design/EvidenceDistance": { __esModule: true, default: nothing },
+  });
+  const ui = mount(load);
+  const { container } = ui;
+  const Page = load("pages/DesignProject").default;
+  let active = "v";
+  let status = "current";
+  const component = { id: "c", project_id: "p", version_id: "v", parent_id: null, name: "Valve body", revision: 1, models: [],
+    source_draft_id: "d", source_unit_id: "u1", geometry_candidate_id: null };
+  const calls = fakeFetch((method, path, body) => {
+    if (method === "POST" && path.endsWith("/activate")) { active = body.version_id; return versionSet(active); }
+    if (path.endsWith("/design-versions")) return versionSet(active);
+    if (path.endsWith("/components")) return path.includes("/design-versions/v/") ? [component] : [];
+    if (path === "/workspaces") return [{ id: "p", name: "Project" }];
+    if (path.endsWith("/drafts/d")) return {
+      revision: "1:x", objects: [unit("u1", "Valve", "V-1", { mode: "pressure_drop", params: { pressure_drop: stored } })],
+      cfd_bindings: [{ ...binding, status }, { ...binding, unit_id: "u9", run_id: "9".repeat(32), binding_id: "bid9" }],
+    };
+    return [];
+  });
+  const visited = [];
+  let search = "?stage=plant&component=c&node=parameters";
+  window.location.pathname = "/design/project";
+  const element = () => {
+    window.location.search = search;
+    return ui.React.createElement(Page, { projectId: "p", onProjectChange: () => {}, search, navigate, engineeringProperties: { set: () => {}, clear: () => {} } });
+  };
+  let pending = null;
+  function navigate(href) {
+    visited.push(href);
+    search = new URL(href, "http://x").search;
+    pending = href;
+  }
+  const go = async (next) => {
+    search = next;
+    await ui.render(element());
+    while (pending) { pending = null; await ui.render(element()); }
+  };
+  const notes = () => all(container, "small").map((node) => node.textContent);
+
+  await go(search);
+  assert.deepEqual(notes(), [" · Risultato CFD, simulazione aaaaaaaa · unvalidated · aggiornato"]);
+  // Physics, a change that stales the link, and back: the note is read again.
+  await go("?stage=cfd&component=c&node=physics");
+  status = "stale";
+  await go("?stage=plant&component=c&node=parameters");
+  assert.deepEqual(notes(), [" · Risultato CFD, simulazione aaaaaaaa · unvalidated · non aggiornato"]);
+  // A change reported by a panel of this page is read again too.
+  await go("?stage=cfd&component=c&node=mesh");
+  const reads = () => calls.filter((call) => call.path.endsWith("/drafts/d")).length;
+  const before = reads();
+  await ui.act(() => { void panels.mesh.onChanged(); });
+  assert.equal(reads(), before + 1);
+
+  // A link into another version activates it, keeps the component and the run, and drops the version from the URL.
+  active = "v2";
+  await ui.unmount();
+  const next = mount(load);
+  Object.assign(ui, { render: next.render });
+  visited.length = 0;
+  delete panels.physics;
+  await go(`?stage=cfd&component=c&node=physics&run=r1&version=v`);
+  const activation = calls.find((call) => call.path.endsWith("/activate"));
+  assert.deepEqual(activation.body, { version_id: "v", expected_active_version_id: "v2" });
+  assert.equal(visited.at(-1), "/design/project?stage=cfd&component=c&node=physics&run=r1");
+  assert.ok(visited.every((href) => href.includes("component=c")), visited.join());
+  assert.equal(panels.physics.component.id, "c");
+  assert.equal(panels.physics.initialRunId, "r1");
+
+  // A version that no longer exists is named, not silently ignored.
+  await go("?stage=cfd&component=c&node=physics&run=r1&version=v-gone");
+  assert.match(next.container.textContent, /La versione di Design indicata dal collegamento non esiste più/);
+  assert.equal(visited.at(-1), "/design/project?stage=cfd");
+  await next.unmount();
+}

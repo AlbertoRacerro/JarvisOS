@@ -79,7 +79,6 @@ assert.match(current, /Risultato · Non verificato/);
 assert.match(current, /Origine: simulazione CFD aaaaaaaa \(simpleFoam, finita f\)/);
 assert.match(current, /compressible flow: constant density/);
 assert.match(current, /Errori registrati: nessuno/);
-assert.match(current, /href="\/design\/project\?stage=cfd&amp;component=c&amp;node=physics&amp;run=a{32}"/);
 for (const fold of ["Impostazioni del run e loro fonte", "Controlli di idoneità registrati", "Log della simulazione", "Tutti i campi del collegamento"])
   assert.ok(current.includes(`<summary>${fold}</summary>`), fold);
 assert.match(current, /1234\.5 Pa · superato/);
@@ -124,5 +123,7 @@ assert.match(editor, /JSON\.stringify\(current\.cfd_bindings\) === JSON\.stringi
 assert.match(editor, /!cause\.code\.startsWith\("CFD_"\)/);
 assert.match(read("src/pages/DesignProject.tsx"), /initialRunId=\{view\.runId\}/);
 assert.match(read("src/pages/DesignProject.tsx"), /cfdNote\(link\)/);
+
+await import("./support/505-interactions.mjs").then((tests) => tests.run({ binding, stored, run }));
 
 console.log("505 CFD process link: ok");
