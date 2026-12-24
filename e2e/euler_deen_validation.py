@@ -47,6 +47,13 @@ ALPHA_MIN_ROUNDOFF_TOL = 1e-12  # Spec 502 criterion 1: alpha.air >= 0 within fl
 NEAR_FLOOR_CLASSIFICATION = "case_1_near_floor_sparger"  # inlet within two background cells of the floor
 NEAR_FLOOR_CAVEAT = ("the inlet is a near-floor mesh-resolution approximation of Deen's floor sparger "
                      "(Spec 502 criterion 5)")
+MIB = 1024 * 1024
+# Memory limit of the mesh run and of the solver run. The largest peak recorded by run 502-deen-Q-3bec9128 (188 620 cells)
+# is snappyHexMesh at 481 MiB (postProcess: 215 MiB); twice that, rounded up to 1 GiB. The product monitor does not see
+# MPI ranks, which leave the tool's process session, so their memory is in neither that record nor this limit: a 16-rank
+# probe of that mesh measured 196 MiB resident for the largest rank, so the host must also have this much free per rank.
+MEMORY_LIMIT_MB = 1024
+RANK_MEMORY_MB = 200
 
 
 def geometry_spec(sparger_height_mm: float, floor_gap_mm: float) -> dict:
@@ -75,6 +82,19 @@ def check_wall_time_domain(timeout_s: float, fail) -> None:
     field = SETTING_FIELDS["wall_seconds"]
     if not field.valid(float(int(timeout_s))):
         fail(f"--timeout-s {timeout_s:g} is outside the wall_seconds setting domain ({field.domain} s)")
+
+
+def check_host_memory(available_bytes: int, ceiling_bytes: int, processors: int) -> None:
+    """Refuse before any CAD or meshing work when the host cannot give this run the memory it needs."""
+    if ceiling_bytes < MEMORY_LIMIT_MB * MIB:
+        raise RuntimeError(
+            f"this run needs a {MEMORY_LIMIT_MB} MiB memory limit, but the host now allows only {ceiling_bytes // MIB} "
+            "MiB (half of the available memory); free memory and start again")
+    ranks_mb = processors * RANK_MEMORY_MB if processors > 1 else 0
+    if available_bytes < ranks_mb * MIB:
+        raise RuntimeError(
+            f"{processors} solver ranks need about {ranks_mb} MiB, but the host has only {available_bytes // MIB} MiB "
+            "available; free memory or use fewer processors")
 
 
 def temperature_telemetry_clean(obs: dict) -> bool:
@@ -179,6 +199,7 @@ def main(case=None) -> int:
 
     from app.core.database import initialize_database, open_sqlite_connection
     from app.modules.bluecad.cfd_pipe.euler_euler_execution import parse_euler_log
+    from app.modules.bluecad.cfd_pipe.mesh_limits import host_ceilings, read_host
     from app.modules.workspaces.design_components import (
         ComponentCreate,
         GeometryAttachment,
@@ -232,6 +253,8 @@ def main(case=None) -> int:
         (evidence / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True))
 
     try:
+        readings = read_host(data_root)
+        check_host_memory(readings.available_memory_bytes, int(host_ceilings(readings)["memory_bytes"]), args.processors)
         ws = create_workspace_endpoint(WorkspaceCreate(
             name="Spec 502 Airlift" if case else "Spec 502 Deen",
             slug=f"{'airlift' if case else 'deen'}-{uuid.uuid4().hex[:8]}")).model_dump()
@@ -263,6 +286,7 @@ def main(case=None) -> int:
         }
         setup = set_component_mesh_setup(ws["id"], version_id, component["id"], MeshSetupSet.model_validate({
             "mapping": mapping, "settings": {"values": {"blocks": blocks}, "sources": {"blocks": "user"}},
+            "limits": {"values": {"memory_bytes": MEMORY_LIMIT_MB * MIB}, "sources": {"memory_bytes": "user"}},
             "expected_revision": component["revision"], "expected_active_version_id": version_id}))
         record("mesh_setup", mapping=mapping, setup_digest=setup.get("setup_digest"))
         component = next(item.model_dump() for item in list_design_components(ws["id"], version_id)
@@ -295,6 +319,7 @@ def main(case=None) -> int:
             "end_time_s": args.end_time, "averaging_start_s": args.averaging_start,
             "write_interval_s": write_interval,
             "wall_seconds": int(args.timeout_s), "processors": args.processors, "log_mb": args.log_mb,
+            "memory_mb": MEMORY_LIMIT_MB,
         }
         if args.disk_mb is not None:
             values["disk_mb"] = args.disk_mb

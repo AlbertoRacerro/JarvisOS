@@ -1,6 +1,8 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[2] / "e2e" / "euler_deen_validation.py"
 SPEC = importlib.util.spec_from_file_location("euler_deen_validation", SCRIPT)
 deen = importlib.util.module_from_spec(SPEC)
@@ -61,3 +63,12 @@ def test_wall_time_beyond_the_setting_domain_is_refused_early():
     for bad in (5.0, 43201.0, 4 * 3600 * 4):
         deen.check_wall_time_domain(bad, refused.append)
     assert len(refused) == 3 and "wall_seconds" in refused[0]
+
+
+def test_host_memory_below_the_need_is_refused_clearly() -> None:
+    enough = 2 * deen.MEMORY_LIMIT_MB * deen.MIB
+    deen.check_host_memory(enough, deen.MEMORY_LIMIT_MB * deen.MIB, 4)
+    with pytest.raises(RuntimeError, match="needs a 1024 MiB memory limit, but the host now allows only 1023 MiB"):
+        deen.check_host_memory(enough, deen.MEMORY_LIMIT_MB * deen.MIB - 1, 1)
+    with pytest.raises(RuntimeError, match="16 solver ranks need about 3200 MiB, but the host has only 2048 MiB"):
+        deen.check_host_memory(enough, deen.MEMORY_LIMIT_MB * deen.MIB, 16)
