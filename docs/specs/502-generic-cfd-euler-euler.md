@@ -147,6 +147,25 @@ Per `req-f75e488b`, offline fake-tool tests never close a CFD stage. Before clos
    - **Mesh pair, fixed geometry:** 25 × 5 × 75 (about 8.2 mm) and 35 × 7 × 106 (about 5.8 mm) cells, no refinement, ratio 1.4; the bubble diameter limits the finer mesh and the 40 mm depth limits how coarse the other can be (two cells between the box and each wall). Two earlier declared geometries had one, and the independent mesh reading refused them in meshing-only probes; the check was kept, bands and window unchanged. The fine mesh must meet both bands, and holdup and period of the two meshes must agree within 10 %.
    - Also required: clean completion, $\alpha$ bounds, no clamp, liquid volume drift $\le 3\%$, and inlet gas mass flow within 5 % of the published one.
 
+### 5. Case 3: why the plume is damped (diagnosis, never acceptance)
+
+**Read from the written fields of the runs at `f204f021` and `471a9f51`** (fine mesh unless stated; measuring region from the inlet to 0.40 m above it, at 150 s):
+
+- The bubble source of `mixtureKEpsilon` supplies most of the turbulent kinetic energy: 8.5e-3 m²/s³ against 3.1e-3 from liquid shear (means over the region).
+- 68 % of the region has almost no gas (`alpha.air` ≤ 1e-4), and the eddy viscosity is highest there: 3.5e-4 m²/s with a turbulence length of 13 mm, against 1.2e-4 and 2.6 mm inside the plume. A bubble-size estimate (Sato, `0.6 d α u_r`) gives 1.7e-5 inside the plume and zero outside it.
+- The eddy viscosity builds from 6e-6 (2 s) to 2.9e-4 (35 s), about 300 times the molecular value of water; the plume starts to swing (gas centre 3 mm off the axis at 35 s) and then returns to the axis.
+- Coarse (8.2 mm) and fine (5.8 mm) meshes both stay still (coarse probe velocity rms 0.0008 m/s), so cell size does not explain it. `k.water/km` is 0.99 to 1.00, so the mixture averaging does not either. Tomiyama lift is +0.17 at 5.05 mm, the expected sign below about 5.8 mm.
+
+**Predictions, written before the diagnostic runs.** Coarse mesh, 80 s, the case of the `471a9f51` coarse run with one change each; "swings" means a probe velocity rms of at least 0.02 m/s over 20 to 80 s. New turbulence choices are applied to the water, with the air laminar.
+
+| Run | One change | Prediction |
+| --- | --- | --- |
+| D1 | `laminar` | Swings, irregularly; mean crossing period between 5 and 20 s. |
+| D2 | `mixtureKEpsilon` with its bubble source off (`Cp 0`; diagnostic only, never a setting) | Mean eddy viscosity of the region below 1e-4 m²/s (from 2.9e-4) and the plume swings. |
+| D3 | `kEpsilon` (no bubble source) | As D2, eddy viscosity and probe rms within 30 % of D2. |
+| D4 | `kOmegaSSTSato` (shear turbulence plus a bubble viscosity bounded by the bubble size) | Swings; period between 8 and 14 s. |
+| D5 | turbulent dispersion `none`, `mixtureKEpsilon` unchanged | Does not swing (rms below 0.01 m/s). |
+
 ## Native settings: editable and not yet editable
 
 Names are the keys of `SETTING_FIELDS` in `generic_flow_settings.py`; the fixed values are those written by `euler_euler_execution.py`. Users and the assistant edit the same editable settings. Any single-phase setting sent with `twoPhaseEulerFoam` is refused (`SETTING_INCONSISTENT`).
