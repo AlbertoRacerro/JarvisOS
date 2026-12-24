@@ -120,11 +120,10 @@ CONVERSATION_RULES = (
     "Never guess a fact of the project: start from the project sheet, read the details with the tools when the answer "
     "depends on them, and say when something is not recorded. For a generic question leave the project out. When the "
     "user settles something, offer in one line to record it.\n"
-    "Read sources before citing; never invent one. Search freely whenever a source helps, but one "
-    "idea at a time and in the general words of the field: a catalogue range, never a number of the design (1-10 L/min, not "
-    "4.2), never two of its dimensions together, never its layout, names or results. To look for a whole idea, search its "
-    "pieces one by one and join them here. Jarvis checks every search and cuts what says too much: `searched_as` is what was "
-    "really sent; do not ask again for what was cut."
+    "Read sources before citing; never invent one. Search freely whenever a source helps, in the general words of the "
+    "field; pumps, waves, materials and the rest may stand in one search. Never put in a number of the design (1-10 L/min, "
+    "not 4.2), its dimensions, its working conditions, how its parts are arranged, its names or its results. Jarvis checks "
+    "every search and cuts what says too much: `searched_as` is what was really sent; do not ask again for what was cut."
 )
 ESTIMATE_RULE = (
     "Estimate numbers in your head and mark them as estimates with the assumption that matters most: a check with Python "

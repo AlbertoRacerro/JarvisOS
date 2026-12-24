@@ -34,17 +34,19 @@ _SEARCH_PATH = re.compile(r"/(?:search|s|cerca|ricerca|suche|find|wholesale)/([^
 _INSTRUCTIONS = (
     "A private engineering project needs a web search. The query goes to outside companies, which keep it. Say which pieces "
     "of the query must be cut or widened so that it stays useful for the search and tells nothing about the project.\n"
-    "- An ordinary query needs no change: a product, a material, a species, a published method, a standard, a patent, brand or "
+    "- An ordinary query needs no change: a product, a material, a species, a medium such as seawater, a published method, a standard, a patent, brand or "
     "model number, the climate of a town. Neither does one idea with its field, species or material (\"magnetic brush for "
     "cleaning pipes\"), even if the project uses it too: thousands of people search for that. Most queries are like "
     "this: then `changes` is empty.\n"
-    "- One idea per query. Two or more solutions that together describe this project's design (its layout, how its parts are "
-    "arranged, joined or driven, what it combines) never travel together: keep the one the search needs and cut the others.\n"
+    "- Several fields, phenomena, materials and parts named together in general words are fine too (\"pump choice, wave loads "
+    "and fouling in floating pipes\"): that only shows which kind of work this is, and it may be known.\n"
+    "- What must not leave is the design itself: how the parts of this project are arranged, joined or driven, the solution it "
+    "chose or invented told in enough detail to draw it. Widen it to the general problem or the general kind of device.\n"
     "- Numbers of the design become a class or a wide range, as in a catalogue: 4.2 L/min becomes 1-10 L/min, 127 mm becomes "
-    "100-150 mm. One standard commercial size may stay when the search is for that very item. Cut a second dimension, a "
-    "number of parts, a result obtained.\n"
+    "100-150 mm. The same for the conditions it works in. One standard commercial size may stay when the search is for that "
+    "very item. Cut a second dimension, a number of parts, a result obtained.\n"
     "- Cut every name of the project, of its people, of where it is tested, or that it gave to its own parts, and who asks or why (\"for our prototype\").\n"
-    "- Look at the queries already sent: cut the piece that would complete the picture.\n"
+    "- Look at the queries already sent: cut only a detail of the design that would complete its picture, never a field.\n"
     "`cut`: the exact words of the query to take away. `put`: what goes in their place, usually empty; a wider range, or a "
     "more general word. Never add anything the query does not say."
 )
@@ -228,7 +230,8 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *,
             outcome = (runner or run_ai_task)(user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
                              max_output_tokens=300, temperature=0.0, structured_output_schema=_SCHEMA,
                              metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query"})
-            answer = json.loads(outcome.response.text)
+            response = outcome.response
+            answer = json.loads(response.text or "" if response is not None else "")
             text, done = _apply(query, answer["changes"], f"{sheet} {' '.join(private_words)}")
         except Exception as exc:  # noqa: BLE001 - asked once more, then nothing leaves
             logger.warning("Outgoing query not checked: %s", type(exc).__name__)

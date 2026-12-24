@@ -110,5 +110,5 @@ def dispatch_web_search_tool(
                 "engines_unavailable": engines,
                 "results": [],
             }, default_error
-    changed = {key: raw[key] for key in ("searched_as", "removed") if key in raw}
+    changed: dict[str, Any] = {key: raw[key] for key in ("searched_as", "removed") if key in raw}
     return {"status": "ok" if results else "empty", "results": results, "count": len(results), **changed}, default_error
