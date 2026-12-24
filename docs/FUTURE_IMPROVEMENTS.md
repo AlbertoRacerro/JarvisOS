@@ -319,3 +319,19 @@ Each entry must contain:
 - **Disposition:** PARK / non-blocking: straight pipes, columns and boxes are covered; nothing is misreported.
 - **Expected benefit:** flow through bends can be meshed and run like a straight empty pipe.
 - **Likely surface:** a filled-bend part kind in `backend/app/modules/bluecad/spec.py` and `builders.py`.
+
+### F45 — Separate deliberate filled bodies from placeholders — PARK
+
+- **Origin:** spec 508 (direct creation of filled bodies) non-goals.
+- **Observation:** a filled body made on purpose in Design is the same `draft_body` part as a sketch placeholder, so Gmsh meshing, promote, the slicer hand-off and the tube-bore fluid domain refuse it with "placeholders" wording. A spec-level marker would let these paths tell the two apart.
+- **Disposition:** PARK / non-blocking: the generic CFD path accepts these bodies; the refusals are explicit.
+- **Expected benefit:** clearer refusal wording and, if decided, use of deliberate bodies on those paths.
+- **Likely surface:** `backend/app/modules/bluecad/spec.py`, `routes.py`, `mesh_adapter.py`, `cfd_pipe/domain.py`.
+
+### F46 — Viewport drag handle for filled bodies — PARK
+
+- **Origin:** spec 508 non-goals.
+- **Observation:** the viewport placement marker handles position and plan heading only, so a filled body is placed with its numeric position and direction fields.
+- **Disposition:** PARK / non-blocking: every value is editable in the inspector.
+- **Expected benefit:** drag placement and full 3D rotation of filled bodies.
+- **Likely surface:** `frontend/src/components/BluecadGlbViewer.tsx`, `frontend/src/pages/DesignFeatureInspector.tsx`.
