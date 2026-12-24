@@ -711,6 +711,36 @@ def test_self_weight_resultant_and_reversed_force() -> None:
     assert load["force_n"] == pytest.approx([-10.0, 0.0, -7.85e-9 * 1.0e6 * 9810.0])
 
 
+def _loaded(**loads):
+    return _setup(material_id="pet", fixed=[{"faces": [_face(1)]}], **loads)["values"]
+
+
+def _z_force(magnitude: float, direction: int) -> dict:
+    return {"faces": [_face(2)], "magnitude_n": magnitude, "direction": [0, 0, direction]}
+
+
+def test_opposed_loads_that_cancel_do_not_refuse_a_correct_run(tmp_path: Path) -> None:
+    values = _loaded(forces=[_z_force(100.1, 1), _z_force(200.2, 1), _z_force(300.3, -1)])
+    out = _evaluate(tmp_path, dat=_dat(force_z=1.0e-5), values=values)
+    assert out["equilibrium"]["status"] == "ok" and out["verdict"] == "pass"
+    assert out["equilibrium"]["load_scale_n"] == pytest.approx(600.6)
+
+
+def test_a_large_squeeze_with_a_tiny_side_force_is_scaled_by_the_squeeze(tmp_path: Path) -> None:
+    ends = [{"faces": [{"face": face, "area_mm2": 400.0, "centroid_mm": [0, 0, 0], "normal": [sign, 0, 0]}],
+             "magnitude_mpa": 100.0} for face, sign in ((2, 1), (3, -1))]
+    values = _loaded(forces=[_z_force(0.01, -1)], pressures=ends)
+    out = _evaluate(tmp_path, dat=_dat(force_z=0.0109), values=values)
+    assert out["equilibrium"]["status"] == "ok" and out["equilibrium"]["load_scale_n"] == pytest.approx(80000.01)
+
+
+def test_a_wrong_reaction_under_nearly_cancelling_loads_is_still_refused(tmp_path: Path) -> None:
+    values = _loaded(forces=[_z_force(1000.0, -1), _z_force(999.0, 1)])
+    assert _evaluate(tmp_path, dat=_dat(force_z=1.0), values=values)["equilibrium"]["status"] == "ok"
+    with pytest.raises(results.ResultUnbalancedError):
+        _evaluate(tmp_path, dat=_dat(force_z=250.0), values=values)
+
+
 @pytest.mark.parametrize("bad", ["", "-4  DISP        4    1\n -3\n", "garbage"])
 def test_malformed_frd_is_a_parse_error(tmp_path: Path, bad: str) -> None:
     with pytest.raises(results.ResultParseError):

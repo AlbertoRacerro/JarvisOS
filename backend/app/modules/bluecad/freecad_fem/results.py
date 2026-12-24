@@ -88,26 +88,34 @@ def parse_reaction_sets(dat_path: Path) -> dict[str, list[dict[str, Any]]]:
 
 
 def applied_load(values: dict[str, Any], density_tonne_mm3: float | None, volume_mm3: float | None) -> dict[str, Any]:
-    """Resultant of the applied loads, or ``evaluable: false`` with the reason. Pressure on a non-planar face is not evaluable."""
+    """Resultant of the applied loads, or ``evaluable: false`` with the reason. Pressure on a non-planar face is not evaluable.
+
+    ``scale_n`` adds the magnitude of every load on its own: opposed loads cancel in the resultant, not in the scale.
+    """
     total = [0.0, 0.0, 0.0]
+    scale_n = 0.0
     for force in values.get("forces") or []:
         direction = force["direction"]
         scale = force["magnitude_n"] / _norm(direction) * (-1.0 if force.get("reversed") else 1.0)
         total = [t + scale * d for t, d in zip(total, direction, strict=True)]
+        scale_n += force["magnitude_n"]
     for pressure in values.get("pressures") or []:
         for ref in pressure["faces"]:
             if not ref.get("normal") or not ref.get("area_mm2"):
-                return {"evaluable": False, "reason": "pressione su una faccia non piana: risultante non calcolabile", "force_n": None}
+                return {"evaluable": False, "reason": "pressione su una faccia non piana: risultante non calcolabile",
+                        "force_n": None, "scale_n": None}
             # A positive pressure presses onto the face, against its outward normal; reversed flips it.
             sign = 1.0 if pressure.get("reversed") else -1.0
             total = [t + sign * pressure["magnitude_mpa"] * ref["area_mm2"] * n for t, n in zip(total, ref["normal"], strict=True)]
+            scale_n += pressure["magnitude_mpa"] * ref["area_mm2"]
     if values.get("self_weight_enabled"):
         if density_tonne_mm3 is None or volume_mm3 is None:
-            return {"evaluable": False, "reason": "peso proprio senza densità o volume", "force_n": None}
+            return {"evaluable": False, "reason": "peso proprio senza densità o volume", "force_n": None, "scale_n": None}
         mass_tonne = density_tonne_mm3 * volume_mm3
         gravity_mm_s2 = [c * 1000.0 for c in values["gravity_m_s2"]]
         total = [t + mass_tonne * g for t, g in zip(total, gravity_mm_s2, strict=True)]
-    return {"evaluable": True, "reason": None, "force_n": total}
+        scale_n += mass_tonne * _norm(gravity_mm_s2)
+    return {"evaluable": True, "reason": None, "force_n": total, "scale_n": scale_n}
 
 
 def evaluate(
@@ -152,15 +160,16 @@ def evaluate(
     applied = applied_load(setup_values, density_tonne_mm3, volume_mm3)
     equilibrium: dict[str, Any] = {"status": "not_evaluated", "reason": applied.get("reason") or reactions["reason"],
                                    "residual_relative": None, "applied_force_n": applied.get("force_n"),
-                                   "reaction_force_n": reactions["total_force_n"]}
+                                   "reaction_force_n": reactions["total_force_n"], "load_scale_n": applied.get("scale_n")}
     if applied["evaluable"] and reactions["total_force_n"] is not None:
         applied_n = applied["force_n"]
-        magnitude = _norm(applied_n)
-        if magnitude > 0.0:
-            residual = _norm([a + r for a, r in zip(applied_n, reactions["total_force_n"], strict=True)]) / magnitude
+        # Never add the reactions to the scale: a wrong one would shrink its own error.
+        scale_n = applied["scale_n"]
+        if scale_n > 0.0:
+            residual = _norm([a + r for a, r in zip(applied_n, reactions["total_force_n"], strict=True)]) / scale_n
             if residual > EQUILIBRIUM_FAIL_RELATIVE:
                 raise ResultUnbalancedError(f"reactions {reactions['total_force_n']} N, applied {applied_n} N, "
-                                            f"relative residual {residual:.3g}")
+                                            f"relative residual {residual:.3g} of {scale_n:.6g} N of loads")
             equilibrium.update({"status": "ok" if residual <= EQUILIBRIUM_WARN_RELATIVE else "warning",
                                 "residual_relative": residual, "reason": None})
         else:
