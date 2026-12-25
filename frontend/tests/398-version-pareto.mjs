@@ -11,7 +11,7 @@ const page = read("src/pages/DesignProject.tsx");
 const section = read("src/components/design/VersionPareto.tsx");
 const api = read("src/api/designProject.ts");
 
-assert.match(page, /<summary>Versions<\/summary>[\s\S]*<VersionPareto projectId=\{projectId\} \/>/, "mounted in the Versions fold");
+assert.match(page, /<summary>Versioni<\/summary>[\s\S]*<VersionPareto projectId=\{projectId\} \/>/, "mounted in the Versions fold");
 assert.match(section, /<details className="design-project__pareto"[\s\S]*?<summary>Confronta versioni<\/summary>/, "collapsed section title");
 assert.match(section, />Calcola fronte<\/button>/, "compute button");
 assert.match(section, /type="checkbox" aria-label=\{`Include \$\{kpi\.name\}`\}/, "include checkbox per KPI");

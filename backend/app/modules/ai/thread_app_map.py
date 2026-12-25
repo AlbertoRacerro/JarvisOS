@@ -27,54 +27,61 @@ _RAIL = (
 )
 
 _DESIGN = (
-    "Design (/design/project) is one screen. Top: the version picker (design.version-picker, it also lists case "
-    "studies) and the stage buttons Plant, Dynamic, CAD, Motion/Mechanics (placeholder), CFD, Optics, Reduced model "
-    "(ids design.stage.<plant|dynamic|cad|mechanics|cfd|optics|reduced-model>). "
-    "Left: the Components tree (design.tree). Click a component row (design.tree.component.<name>) to select it; only "
-    "then does it expand into its nodes Parameters, Geometry, Materials, Physics, Mesh, Results, Reduced model "
-    "(ids design.tree.node.<parameters|geometry|materials|physics|mesh|results|reduced-model>). "
-    "Centre: the viewport (3D geometry, or CFD results on Results); right: the Inspector of the selected node. "
-    "Below the tree: add a component; the Library fold lists published Studio models (Workshop) that can be attached "
-    "to a node - it is NOT where simulation results are; the Versions fold forks the project version."
+    "Design (/design/project) has three spaces at the top: Impianto (design.space.plant), Modello 3D "
+    "(design.space.model), Costi (design.stage.costs), and the version picker (design.version-picker, also case "
+    "studies). Impianto is the flowsheet: Regime (design.stage.plant) or Nel tempo (design.stage.dynamic). "
+    "Modello 3D is the selected part, one physics at a time: Geometria, Materiali, Fluido, Strutture e "
+    "moto, Luce, Modello ridotto (ids design.stage.<cad|materials|cfd|mechanics|optics|reduced-model>); its "
+    "buttons show only while it is open: point to the space first. "
+    "Left: the Components tree (design.tree). A component row (design.tree.component.<name>) shows its nodes only once "
+    "selected (ids design.tree.node.<parameters|geometry|materials|physics|mesh|results|reduced-model>). "
+    "Centre: the part and its result; right: the Inspector. Below the tree: add a component; the Library fold lists "
+    "Studio models, it is NOT where simulation results are; the Versioni fold forks the version."
 )
 
 _DESIGN_STAGES = {
     "cfd": (
-        "CFD results, laminar or turbulent: CFD stage (design.stage.cfd), then click the component in the Components "
-        "tree (a design.tree.component.<name> row), then the node Results (design.tree.node.results; it opens by itself in the CFD stage). The Inspector "
-        "lists every run under \"Compare runs\" (design.field.run) with checkboxes; each checked run is stacked in the "
-        "centre with its field slice, and below it a finished run has the 3D field (design.panel.cfd-field-3d): p or |U| "
-        "on the computed surfaces, and \"Show full pipe\" mirrors them across the symmetry planes (labelled mirrored, "
-        "not computed). Study templates fold (Inspector): record and start runs. Mesh settings: node Mesh "
-        "(design.tree.node.mesh). Physics models: node Physics."
+        "CFD results: Fluido (design.stage.cfd), then the component row in the tree, then "
+        "Risultati (design.tree.node.results; opens by itself in Fluido). The Inspector lists every run under "
+        "\"Compare runs\" (design.field.run). The first checked run is painted on the part "
+        "(design.panel.cfd-field-3d), the tube opened along its axis, by speed or pressure; click a point to read it. "
+        "A quarter is computed, the rest is its symmetry mirror image, not computed. \"Sezione e confronto\" stacks "
+        "the checked runs with their field slice. Fold \"Dati e avvio della simulazione\": record and start runs. "
+        "Mesh settings: node Mesh (design.tree.node.mesh). Physics models: node Fisica."
     ),
     "plant": (
-        "Plant (design.panel.plant) is the process flowsheet: click a unit to select it, double-click to open it as a "
-        "component, then choose CAD, CFD or Reduced model above. Its toolbar has Setup, Run and Solver console "
-        "(live solver output); Environment... is design.link.environment; \"Open full Process editor\" is "
-        "design.link.process-editor."
+        "Regime (design.panel.plant) is the process flowsheet at steady state: click a unit to select it, double-click "
+        "to open it in Modello 3D. Its toolbar has Setup, Run and Solver console (live solver output); Meteo e mare... "
+        "is design.link.environment; the full editor is design.link.process-editor."
     ),
     "dynamic": (
-        "Dynamic (design.panel.dynamic): pick the Process draft (design.dynamic.draft), then work through the four "
-        "steps in design.dynamic.steps: 1 Scenario, 2 Schedule & controllers (optional), 3 Run, 4 Results & compare."
+        "Nel tempo (design.panel.dynamic) is the same flowsheet run over time. The time line under it moves the instant "
+        "(or plays it) and every unit shows the chosen quantity there. \"Meteo, programmi e prove\" opens the draft "
+        "choice (design.dynamic.draft) and the four steps in design.dynamic.steps: 1 Scenario, 2 Schedule & "
+        "controllers (optional), 3 Run, 4 Results & compare."
+    ),
+    "mechanics": (
+        "Strutture e moto (design.panel.mechanics): waves and mooring. The Inspector holds the sea conditions, the float "
+        "data and the saved runs; the part shows the two extreme positions of the chosen motion, the numbers are below. "
+        "Resistenza e fatica fold: beam, pressure, wave load and fatigue checks. Finite element stress is not shown here yet."
     ),
     "cad": (
-        "CAD: select the component, node Geometry (design.tree.node.geometry); the viewport shows the geometry. The "
+        "Geometria: node Geometria (design.tree.node.geometry). The "
         "Inspector has the Feature inspector (design.panel.feature-inspector): Add tube, bend, manifold or serpentine; "
         "edit dimensions; Enabled checkbox and Remove per feature; Rebuild geometry makes a new revision; Undo "
         "restores the previous one. Add a serpentine as a later feature, choose Placed freely (instead of Connected to "
         "previous outlet), set Position X/Y/Z mm and Heading deg, then Rebuild geometry; it appears as a detached group "
-        "in the geometry viewport. Place in viewport shows a Move/Rotate handle; edits stay not applied until Rebuild "
-        "geometry. Attach a BlueCad candidate (design.node.attach-model) or generate geometry from Process."
+        "in the geometry viewport. Place in viewport shows a Move/Rotate handle. "
+        "Attach a BlueCad candidate (design.node.attach-model) or generate geometry from Process."
     ),
-    "reduced-model": "Reduced model: select the component, node Reduced model: published reduced models and their status.",
-    "optics": "Optics lists the optics inputs of every photobioreactor unit and the stored Dynamic Studio prediction (design.panel.optics).",
+    "reduced-model": "Modello ridotto: select the component, node Modello ridotto: published reduced models and their status.",
+    "optics": "Luce lists the optics inputs of every photobioreactor unit and opens the prediction over time on the flowsheet (design.panel.optics).",
 }
 
 _DESIGN_EXAMPLES = (
     "Examples: For C1 CFD results, point first to the visible C1-CFD component row, "
-    "then Results; C1-horizontal is different. If C1-CFD is absent, point to visible CFD "
-    "stage or version picker. To return from a case study, point to its visible 'Back to "
+    "then Risultati; C1-horizontal is different. If C1-CFD is absent, point to visible Modello 3D "
+    "or version picker. To return from a case study, point to its visible 'Back to "
     "<project>' button; otherwise use the project picker."
 )
 

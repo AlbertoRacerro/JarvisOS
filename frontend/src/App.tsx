@@ -22,6 +22,7 @@ import FinalSettingsSurface from "./components/fusion/FinalSettingsSurface";
 import FinalWorkspaceHeader from "./components/fusion/FinalWorkspaceHeader";
 import ProjectKnowledgePanel from "./components/fusion/ProjectKnowledgePanel";
 import ProjectSearchPanel from "./components/fusion/ProjectSearchPanel";
+import GuidedFlowBar from "./components/design/GuidedFlowBar";
 import WorkspaceBootstrap, { readStoredWorkspaceId, writeStoredWorkspaceId } from "./components/WorkspaceBootstrap";
 import { listWorkspaces, type Workspace } from "./api/client";
 import MigrationPendingSurface from "./components/shell/MigrationPendingSurface";
@@ -187,7 +188,7 @@ function App() {
         content = <Studio workspaceId={workspaceId} navigate={navigate} engineeringProperties={engineeringProperties} onModelSelectionChange={setStudioModelId} onWorkspaceChange={setWorkspaceId} />;
         break;
       case "memory-project-basis":
-        content = <><FinalWorkspaceHeader group="memory" active="project-basis" navigate={navigate} /><FinalOperatorReadSurface kind="project-basis" workspaceId={workspaceId} onWorkspaceChange={setWorkspaceId} requestedRecordRef={requestedRecordRef} onRecordSelect={selectKnowledge} jarvis={jarvisSidecar} projectSearch={<ProjectSearchPanel workspaceId={workspaceId} navigate={navigate} />} /></>;
+        content = <><FinalWorkspaceHeader group="memory" active="project-basis" navigate={navigate} /><GuidedFlowBar workspaceId={workspaceId} navigate={navigate} /><FinalOperatorReadSurface kind="project-basis" workspaceId={workspaceId} onWorkspaceChange={setWorkspaceId} requestedRecordRef={requestedRecordRef} onRecordSelect={selectKnowledge} jarvis={jarvisSidecar} projectSearch={<ProjectSearchPanel workspaceId={workspaceId} navigate={navigate} />} /></>;
         break;
       case "memory-models":
         content = <><FinalWorkspaceHeader group="memory" active="models" navigate={navigate} /><ModelDossier workspaceId={workspaceId} onWorkspaceChange={setWorkspaceId} requestedModelVersionId={requestedModelVersionId} onModelVersionSelectionChange={selectModelVersion} jarvis={jarvisSidecar} revisionPanel={<ProjectKnowledgePanel workspaceId={workspaceId} readOnly />} /></>;

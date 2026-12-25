@@ -6,7 +6,6 @@ import { DesignStatus } from "../components/design/DesignStatus";
 import type { NodeBadge } from "../components/design/designNodeStatus";
 import { regimeLabel, runLabel, shortWhen } from "../components/design/designText";
 import CfdFieldSlicePanel from "./CfdFieldSlicePanel";
-import CfdField3dPanel from "./CfdField3dPanel";
 import { comparedRuns, coverageLabel, newestFirst, notConverged, runBadge, toggleCompared } from "./cfdResultsCompare";
 
 /** `null` while the runs are read; `unavailable` when the read failed. */
@@ -62,7 +61,6 @@ export function CfdResultBlocks({ projectId, versionId, componentId, runs, chose
       {scope ? <p role="note" className="design-project__result-scope">{scope}</p> : null}
       {notConverged(run) ? <p>Not converged: values are a last iterate</p> : null}
       <CfdFieldSlicePanel projectId={projectId} versionId={versionId} componentId={componentId} run={run} primary={index === 0} onFieldState={index === 0 ? onFieldState : undefined} />
-      {run.state === "finished" ? <CfdField3dPanel projectId={projectId} versionId={versionId} componentId={componentId} run={run} scope={scope} /> : null}
     </article>; })}
   </div>;
 }

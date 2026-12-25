@@ -8,6 +8,22 @@ export type Stage = (typeof STAGES)[number];
 /** `draftId` is Dynamic's chosen Process draft (`&draft=<id>`); absent means the version's Plant draft. `axial` opens Axial O2 drawer. */
 export type DesignView = Readonly<{ stage: Stage; componentId: string | null; node: DesignNode; draftId?: string | null; axial?: boolean }>;
 
+/**
+ * Three spaces hold the stages. Impianto is always the flowsheet, at steady state or over time; Modello 3D is always the
+ * part, seen through one physics at a time; Costi is the money. The stages keep their names and links.
+ */
+export type Space = "plant" | "model" | "costs";
+export const SPACES: ReadonlyArray<Readonly<{ id: Space; label: string; stages: readonly Stage[] }>> = [
+  { id: "plant", label: "Impianto", stages: ["Plant", "Dynamic"] },
+  { id: "model", label: "Modello 3D", stages: ["CAD", "Materials", "CFD", "Motion/Mechanics", "Optics", "Reduced model"] },
+  { id: "costs", label: "Costi", stages: ["Costi"] }
+];
+export const STAGE_LABEL: Record<Stage, string> = { Plant: "Regime", Dynamic: "Nel tempo", CAD: "Geometria", Materials: "Materiali", CFD: "Fluido",
+  "Motion/Mechanics": "Strutture e moto", Optics: "Luce", "Reduced model": "Modello ridotto", Costi: "Costi" };
+/** A component opened without a physics (its parameters) belongs to the 3D model, not to the flowsheet. */
+export const spaceOf = (view: Pick<DesignView, "stage" | "componentId">): Space =>
+  view.stage === "Plant" && view.componentId ? "model" : SPACES.find((space) => space.stages.includes(view.stage))!.id;
+
 const STAGE_SLUG: Record<Stage, string> = { Plant: "plant", Dynamic: "dynamic", Materials: "materials", CAD: "cad", "Motion/Mechanics": "mechanics", CFD: "cfd", Optics: "optics", "Reduced model": "reduced-model", Costi: "costs" };
 /** The node each stage opens on; a link with a component but no node opens there too. */
 export const STAGE_NODE: Record<Stage, DesignNode> = { Plant: "Parameters", Dynamic: "Parameters", Materials: "Materials", CAD: "Geometry", "Motion/Mechanics": "Physics", CFD: "Results", Optics: "Physics", "Reduced model": "Reduced model", Costi: "Parameters" };

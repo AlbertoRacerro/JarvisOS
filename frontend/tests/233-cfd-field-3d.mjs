@@ -24,12 +24,10 @@ assert.equal(transforms(noPlanes, true).length, 1);
 const missing = structuredClone(payload);
 delete missing.reflection_operators["z=0"];
 assert.equal(validField3d(missing), false);
-const panel = fs.readFileSync(new URL("../src/pages/CfdField3dPanel.tsx", import.meta.url), "utf8");
-assert.match(panel, /Mirrored from the computed quarter, not computed/);
-assert.match(panel, /available\.symmetry\.mirror_planes\.length > 0/);
-assert.match(panel, /transforms\(available, full\)/);
-assert.match(panel, /Display only: the radial axes \(y, z\) are stretched/);
-assert.match(panel, /radialStretch\(available\.surfaces\)/);
-assert.match(panel, /computed source point/);
-assert.match(fs.readFileSync(new URL("../src/pages/CfdResultsCompare.tsx", import.meta.url), "utf8"), /run\.state === "finished" \? <CfdField3dPanel/);
+// The field is painted on the part (one 3D space), no longer in a viewer of its own.
+const canvas = fs.readFileSync(new URL("../src/components/space3d/SpaceCanvas.tsx", import.meta.url), "utf8");
+assert.match(canvas, /Calcolato un quarto del tubo; il resto è la sua immagine speculare/);
+assert.match(canvas, /painted\.symmetry\.mirror_planes\.length/);
+assert.match(canvas, /Valori e posizioni restano quelli calcolati/);
+assert.match(fs.readFileSync(new URL("../src/pages/DesignPartView.tsx", import.meta.url), "utf8"), /validField3d\(field\)/);
 console.log("233 cfd field 3d ok");

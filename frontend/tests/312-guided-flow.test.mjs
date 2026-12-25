@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 
 const [barCode, pageCode, apiCode] = await Promise.all([
   readFile(new URL("../src/components/design/GuidedFlowBar.tsx", import.meta.url), "utf8"),
-  readFile(new URL("../src/pages/DesignProject.tsx", import.meta.url), "utf8"),
+  readFile(new URL("../src/App.tsx", import.meta.url), "utf8"),
   readFile(new URL("../src/api/guidedFlow.ts", import.meta.url), "utf8"),
 ]);
 
@@ -62,11 +62,11 @@ assert.match(barCode, /guided-flow-bar__next-btn/);
 assert.match(barCode, /effectiveNextAction\.route/);
 assert.match(barCode, /effectiveNextAction\.action_label_it/);
 
-// 7. Rendered at top of DesignProject with active data_workspace_id or projectId
-assert.match(pageCode, /import GuidedFlowBar from "\.\.\/components\/design\/GuidedFlowBar"/);
+// 7. Rendered on Project basis, where its question and its decision are recorded
+assert.match(pageCode, /import GuidedFlowBar from "\.\/components\/design\/GuidedFlowBar"/);
 assert.match(
   pageCode,
-  /<GuidedFlowBar\s+workspaceId=\{active\?\.data_workspace_id\s+\?\?\s+projectId\}\s+navigate=\{navigate\}\s*\/>/,
+  /<GuidedFlowBar\s+workspaceId=\{workspaceId\}\s+navigate=\{navigate\}\s*\/>/,
 );
 
 console.log("312-guided-flow: PASS");

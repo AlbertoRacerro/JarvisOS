@@ -253,13 +253,17 @@ function boxesOf(item: DraftObject | null | undefined, compounds: readonly strin
     cultureForm: Object.fromEntries(Object.entries(item.spec?.culture ?? {}).map(([key, value]) => [key, { text: String(value.value), unit: value.unit }])) as FormState };
 }
 
-export default function ProcessDraftEditor({ workspaceId, initialDraftId, navigate, dynamicLink = true, onOpenUnit, onSelectUnit }: Readonly<{
+export default function ProcessDraftEditor({ workspaceId, initialDraftId, navigate, dynamicLink = true, onOpenUnit, onSelectUnit, onDraft, unitValues }: Readonly<{
   workspaceId: string; initialDraftId?: string; navigate?: Navigate;
   /** The line pointing to Design › Dynamic; Design's own Plant stage has the stage button instead. */
   dynamicLink?: boolean;
   onOpenUnit?: (draftId: string, revision: string, unit: DraftObject) => void;
   /** Reports the unit selected on the flowsheet (null when nothing, or a stream, is selected). */
   onSelectUnit?: (selection: { draftId: string; revision: string; unit: DraftObject } | null) => void;
+  /** Reports the flowsheet on screen, so what runs beside it (the time simulation) always works on the same one. */
+  onDraft?: (draft: DraftProjection) => void;
+  /** One value per unit tag drawn under the unit: what a time simulation gives at the chosen instant. */
+  unitValues?: ReadonlyMap<string, string> | null;
 }>) {
   const [biologyOpen, setBiologyOpen] = useState(false);
   const [dofOpen, setDofOpen] = useState(false);
@@ -339,6 +343,8 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     },
     [accept, workspaceId],
   );
+
+  useEffect(() => { if (saved) onDraft?.(saved); }, [saved, onDraft]);
 
   useEffect(() => {
     let live = true;
@@ -1079,6 +1085,14 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
         );
       });
 
+  const renderValue = (item: DraftObject, point: Point) => {
+    const value = unitValues?.get(item.tag);
+    if (!value) return null;
+    const width = value.length * 7.4 + 14, top = point.y + UNIT_H / 2 + 5;
+    return <g className="draft-unit-value" data-testid={`value-${item.tag}`}><rect x={point.x - width / 2} y={top} width={width} height={20} rx={5} />
+      <text x={point.x} y={top + 14} textAnchor="middle">{value}</text></g>;
+  };
+
   const renderBadge = (item: DraftObject, point: Point) => {
     const changes = proposalTargets.get(item.id);
     if (!changes) return null;
@@ -1147,6 +1161,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               <title>{name} (energy)</title>
             </rect>
           ))}
+          {renderValue(item, point)}
           {renderBadge(item, point)}
         </g>
       );

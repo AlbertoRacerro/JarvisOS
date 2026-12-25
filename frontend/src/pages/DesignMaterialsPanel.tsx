@@ -278,28 +278,28 @@ export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: str
       {...designTarget("design.panel.materials")}
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
-        <h2>Materials</h2>
+        <h2>Materiali</h2>
         <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
           {activeUndoToken ? (
             <button type="button" onClick={() => void handleUndo()} disabled={busy}>
-              Undo assistant edit
+              Annulla la modifica di Jarvis
             </button>
           ) : null}
           <button type="button" onClick={() => void handleSeedDefaults()} disabled={busy}>
-            Sync defaults
+            Ricarica le schede di base
           </button>
         </div>
       </div>
 
       {error ? <p role="alert">{error}</p> : null}
       {statusMessage ? <p role="status">{statusMessage}</p> : null}
-      {loading ? <p>Loading materials library…</p> : null}
+      {loading ? <p>Apro i materiali…</p> : null}
 
       {!loading && data ? (
-        <div style={{ display: "grid", gridTemplateColumns: "minmax(220px, 280px) 1fr", gap: "1rem", alignItems: "start" }}>
+        <div className="design-materials">
           <div>
-            <h3>Material cards ({data.materials.length})</h3>
-            <ul style={{ listStyle: "none", padding: 0, margin: "0 0 1rem 0", display: "grid", gap: "0.35rem" }}>
+            <h3>Schede ({data.materials.length})</h3>
+            <ul className="design-materials__list">
               {data.materials.map((card) => {
                 const active = card.material_id === selectedCard?.material_id;
                 return (
@@ -308,15 +308,9 @@ export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: str
                       type="button"
                       aria-pressed={active}
                       onClick={() => setSelectedId(card.material_id)}
-                      style={{
-                        width: "100%",
-                        textAlign: "left",
-                        padding: "0.45rem 0.6rem",
-                        fontWeight: active ? 700 : 400,
-                      }}
                     >
                       <span>{card.name}</span>
-                      <small style={{ display: "block", opacity: 0.75 }}>
+                      <small>
                         {card.family}
                         {card.provenance_badge ? ` · ${card.provenance_badge}` : ""}
                       </small>
@@ -326,20 +320,20 @@ export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: str
               })}
             </ul>
 
-            <form onSubmit={(e) => void handleCreateMaterial(e)} aria-label="Add material" style={{ display: "grid", gap: "0.4rem" }}>
-              <h4>Add material</h4>
+            <form onSubmit={(e) => void handleCreateMaterial(e)} aria-label="Nuovo materiale" style={{ display: "grid", gap: "0.4rem" }}>
+              <h4>Nuovo materiale</h4>
               <label>
-                <span>Name</span>
+                <span>Nome</span>
                 <input
                   type="text"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  placeholder="e.g. PMMA"
+                  placeholder="es. PMMA"
                   disabled={busy}
                 />
               </label>
               <label>
-                <span>Family</span>
+                <span>Famiglia</span>
                 <select value={newFamily} onChange={(e) => setNewFamily(e.target.value as MaterialFamily)} disabled={busy}>
                   {FAMILY_OPTIONS.map((fam) => (
                     <option key={fam} value={fam}>{fam}</option>
@@ -347,16 +341,16 @@ export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: str
                 </select>
               </label>
               <label>
-                <span>Notes</span>
+                <span>Note</span>
                 <input
                   type="text"
                   value={newNotes}
                   onChange={(e) => setNewNotes(e.target.value)}
-                  placeholder="Optional notes"
+                  placeholder="Facoltative"
                   disabled={busy}
                 />
               </label>
-              <button type="submit" disabled={busy}>Add material</button>
+              <button type="submit" disabled={busy}>Aggiungi</button>
             </form>
           </div>
 
@@ -367,7 +361,7 @@ export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: str
                   <div>
                     <h3>{selectedCard.name}</h3>
                     <p style={{ margin: "0.15rem 0", opacity: 0.85 }}>
-                      Family: <strong>{selectedCard.family}</strong>
+                      Famiglia: <strong>{selectedCard.family}</strong>
                       {selectedCard.provenance_badge ? (
                         <span style={{ marginLeft: "0.5rem", padding: "0.1rem 0.45rem", border: "1px solid currentColor", borderRadius: "4px" }}>
                           {selectedCard.provenance_badge}
@@ -377,7 +371,7 @@ export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: str
                     {selectedCard.notes ? <p style={{ margin: "0.25rem 0" }}>{selectedCard.notes}</p> : null}
                   </div>
                   <button type="button" onClick={() => void handleDeleteMaterial(selectedCard.material_id)} disabled={busy}>
-                    Delete card
+                    Elimina scheda
                   </button>
                 </div>
 
@@ -388,14 +382,14 @@ export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: str
                   return (
                     <div key={category} style={{ marginTop: "0.85rem" }}>
                       <h4>{CATEGORY_LABEL[category]}</h4>
-                      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                      <table className="design-materials__table">
                         <thead>
                           <tr>
-                            <th align="left">Property</th>
-                            <th align="left">Value</th>
-                            <th align="left">Unit</th>
-                            <th align="left">Source &amp; author</th>
-                            <th align="left">Action</th>
+                            <th align="left">Proprietà</th>
+                            <th align="left">Valore</th>
+                            <th align="left">Unità</th>
+                            <th align="left">Fonte</th>
+                            <th align="left">Azione</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -408,12 +402,12 @@ export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: str
                                 <td>{readable(entry?.value ?? null, entry?.unit ?? def.default_unit).unit}</td>
                                 <td>
                                   {entry
-                                    ? `${entry.source || "manual entry"} (${entry.filled_by})`
+                                    ? `${entry.source || "inserito a mano"} (${entry.filled_by})`
                                     : missingLabel}
                                 </td>
                                 <td>
                                   <button type="button" onClick={() => startEditCanonical(def, entry)} disabled={busy}>
-                                    {entry ? "Edit" : "Fill"}
+                                    {entry ? "Modifica" : "Compila"}
                                   </button>
                                 </td>
                               </tr>
@@ -424,10 +418,10 @@ export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: str
                               <td>{entry.label} <small>({entry.key})</small></td>
                               <td>{entry.value !== null ? String(entry.value) : missingLabel}</td>
                               <td>{entry.unit ?? "—"}</td>
-                              <td>{entry.source || "manual entry"} ({entry.filled_by})</td>
+                              <td>{entry.source || "inserito a mano"} ({entry.filled_by})</td>
                               <td>
                                 <button type="button" onClick={() => startEditEntry(entry)} disabled={busy}>
-                                  Edit
+                                  Modifica
                                 </button>
                               </td>
                             </tr>
