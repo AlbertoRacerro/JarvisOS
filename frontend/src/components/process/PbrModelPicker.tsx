@@ -73,7 +73,7 @@ export default function PbrModelPicker({ cards, sets, forms, pin, unitTag, findi
           <p className="pbr-card__meta">La scheda usa il set <strong>{set?.name ?? "non disponibile"}</strong> · {revisionLabel(set?.history, card.parameter_set_revision)}</p>
           {set && !setCurrent && <p className="pbr-note pbr-note--warning">Il set in libreria è ora {revisionLabel(set.history, set.revision)}. I suoi valori attuali e gli stati di verifica non descrivono la revisione fissata da questa scheda. Crea una nuova scheda sull&apos;ultimo set per adottare quei valori.</p>}
           <p className="pbr-card__meta">{nSourceLabel(card.n_source)}</p>
-          {refusal && <p id={reasonId} className="pbr-note pbr-note--danger">Non utilizzabile nel fotobioreattore: {refusal}.</p>}
+          {refusal && <p id={reasonId} className="pbr-note pbr-note--danger">Non utilizzabile nell&apos;unità PBR: {refusal}.</p>}
           {!refusal && missing.length > 0 && <p className="pbr-note pbr-note--warning">Questo set non ha ancora un valore per {missing.join(", ")}; il calcolo resta bloccato finché non vengono inseriti.</p>}
           <details open={isPinned}><summary>Fattori ed equazioni</summary>
             <ul className="pbr-factors">{factorIds(card).map((id) => <li key={id} className="pbr-factor"><strong>{formName(id)}</strong>

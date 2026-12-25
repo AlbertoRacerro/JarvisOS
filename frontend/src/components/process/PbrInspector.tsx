@@ -82,7 +82,7 @@ export default function PbrInspector({ workspaceId, draftId, revision, unit, spe
   const saveParams = (items: RegistryParam[]) => {
     const keys = items.map((param) => param.key).filter((key) => form[key]);
     if (!keys.length) return;
-    if (keys.some((key) => errors[key] || !form[key]!.text.trim())) return showError("Correggi i parametri evidenziati del fotobioreattore prima di applicarli.");
+    if (keys.some((key) => errors[key] || !form[key]!.text.trim())) return showError("Correggi i parametri evidenziati dell'unità PBR prima di applicarli.");
     void apply([{ op: "set_unit_params", unit: unit.id, values: Object.fromEntries(keys.map((key) => [key, { value: Number(form[key]!.text), unit: form[key]!.unit }])) }]);
   };
   const pin = (card: BioCard | null) => void apply([{ op: "set_unit_model", unit: unit.id, model: card ? { card_id: card.id, card_revision: card.revision, card_digest: card.digest } : null }]);
@@ -155,9 +155,9 @@ export default function PbrInspector({ workspaceId, draftId, revision, unit, spe
     </>;
   };
 
-  return <section className="pbr-inspector" aria-label="Ispettore fotobioreattore">
+  return <section className="pbr-inspector" aria-label="Ispettore PBR">
     <p className="draft-owner-line"><span className="draft-owner-badge-label">{ownerLabel(spec.owner)}</span> · {tierLabel}</p>
-    <div className="pbr-tabs" role="tablist" aria-label="Sezioni fotobioreattore">
+    <div className="pbr-tabs" role="tablist" aria-label="Sezioni PBR">
       {TABS.map((name, index) => <button key={name} ref={(node) => { tabRefs.current[index] = node; }} type="button" role="tab" id={`${base}-tab-${index}`}
         aria-selected={tab === name} aria-controls={`${base}-panel-${index}`} tabIndex={tab === name ? 0 : -1}
         onClick={() => setTab(name)} onKeyDown={(event) => onTabKey(event, index)}>{TAB_LABELS[name]}</button>)}
