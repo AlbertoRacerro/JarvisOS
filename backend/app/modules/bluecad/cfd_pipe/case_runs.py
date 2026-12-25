@@ -32,14 +32,18 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import numpy as np
+
 from app.core.paths import build_paths
+from app.modules.bluecad.cfd_pipe import light_execution, light_settings
 from app.modules.bluecad.cfd_pipe.case_execution import execute_pipe_case
 from app.modules.bluecad.cfd_pipe.casegen import MAX_PROCESSORS, SYMMETRY, manifest_digest
 from app.modules.bluecad.cfd_pipe.contract import PipeStudyContract, contract_digest
 from app.modules.bluecad.cfd_pipe.field_export import read_field_slice, read_field_surfaces_3d
-from app.modules.bluecad.cfd_pipe.generic_flow_execution import execute_generic_flow
+from app.modules.bluecad.cfd_pipe.generic_flow_execution import execute_generic_flow, verify_checked_mesh
 from app.modules.bluecad.cfd_pipe.generic_flow_settings import GenericFlowSettingsAdmission
-from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitError, read_host
+from app.modules.bluecad.cfd_pipe.light_exposure import ExposureError, expose_tracks
+from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitAdmission, MeshLimitError, read_host
 from app.modules.bluecad.cfd_pipe.mesh_setup import admit_mesh_setup
 from app.modules.bluecad.cfd_pipe.probe_results import ProbeResultError, laminar_comparison, turbulent_comparison
 from app.modules.bluecad.cfd_pipe.region_mapping import RegionMappingError
@@ -48,6 +52,7 @@ from app.modules.bluecad.cfd_pipe.run_coverage import contract_failure
 from app.modules.bluecad.cfd_pipe.run_quality import run_quality
 from app.modules.bluecad.cfd_pipe.snappy_execution import run_snappy_mesh
 from app.modules.bluecad.cfd_pipe.snappy_settings import MeshSettingError
+from app.modules.bluecad.cfd_pipe.streamline_case import VelocityError, read_source_velocity
 
 MAX_ACTIVE_GLOBAL = 1
 MAX_EVENTS = 20000
@@ -286,7 +291,15 @@ def _admit_start(workspace_id: str, component_id: str) -> None:
     for record in _records(workspace_id, component_id):
         if record["state"] in ACTIVE_STATES:
             kind = record.get("kind")
-            what = "mesh run" if kind == "mesh" else "generic flow run" if kind == "generic_flow" else "CFD case"
+            what = (
+                "mesh run"
+                if kind == "mesh"
+                else "generic flow run"
+                if kind == "generic_flow"
+                else "light history run"
+                if kind == "light_history"
+                else "CFD case"
+            )
             raise CaseRunError("cfd_run_active", f"A {what} of this component is already running "
                                f"({record['run_id']}); stop it or wait for it to end", 409)
     if len(_active) >= MAX_ACTIVE_GLOBAL:
@@ -527,6 +540,671 @@ def read_generic_flow_run(workspace_id: str, component_id: str, run_id: str) -> 
     if record.get("kind") != "generic_flow":
         raise CaseRunError("cfd_run_not_found", "Generic CFD run was not found", 404)
     return {**record, "live": record["state"] in ACTIVE_STATES}
+
+
+def light_history_coverage(
+    *,
+    mesh_run_id: str,
+    flow_run_id: str,
+    candidate_digest: str,
+    velocity_sha256: str,
+    tracks_admission: light_settings.LightAdmission,
+    light_admission: light_settings.LightAdmission | None,
+    exposure_admission: light_settings.LightAdmission | None,
+    patches: dict[str, str],
+) -> dict[str, Any]:
+    """Emit a Spec 470 coverage manifest for a Spec 504 light history run."""
+    entries: list[dict[str, Any]] = [
+        {
+            "id": "solved_domain",
+            "category": "solved_domain",
+            "label": "solved domain",
+            "state": "known",
+            "status": "covered",
+            "detail": (
+                f"checked Spec 478 mesh {mesh_run_id} and steady flow {flow_run_id} "
+                f"(U sha256 {velocity_sha256[:12]}; patches: {', '.join(sorted(patches.values()))})"
+            ),
+            "source": f"mesh_run_id {mesh_run_id}; flow_run_id {flow_run_id}; candidate_digest {candidate_digest}",
+            "affected_outputs": [],
+        },
+        {
+            "id": "modelled_physics",
+            "category": "modelled_physics",
+            "label": "modelled physics",
+            "state": "known",
+            "status": "covered",
+            "detail": (
+                "massless forward particle tracks in mean velocity U"
+                + (
+                    "; collimated Beer-Lambert absorbing light rays along backward beam paths"
+                    if light_admission is not None
+                    else "; tracks only (no light configured)"
+                )
+                + (
+                    "; linear-in-time radiant exposure and dark-spell threshold"
+                    if exposure_admission is not None
+                    else ""
+                )
+            ),
+            "source": f"algorithm {light_settings.ALGORITHM}; tracks {tracks_admission.digest}",
+            "affected_outputs": [],
+        },
+        {
+            "id": "unmodelled.turbulent_dispersion",
+            "category": "unmodelled_physics",
+            "label": "turbulent dispersion",
+            "state": "known",
+            "status": "skipped",
+            "detail": light_settings.TURBULENCE_NOTE,
+            "source": f"spec 504; algorithm {light_settings.ALGORITHM}",
+            "affected_outputs": ["dark_time_s", "longest_dark_s", "transitions", "dose_j_m2"],
+        },
+    ]
+    for item in light_settings.NOT_INCLUDED:
+        entries.append({
+            "id": f"unmodelled.{re.sub(r'[^a-z0-9]+', '_', item.lower()).strip('_')}",
+            "category": "unmodelled_physics",
+            "label": item,
+            "state": "known",
+            "status": "skipped",
+            "detail": f"{item} is not included in the Beer-Lambert ray model",
+            "source": f"spec 504; algorithm {light_settings.ALGORITHM}",
+            "affected_outputs": ["g_w_m2", "dose_j_m2", "mean_w_m2", "dark_time_s"],
+        })
+    entries.append({
+        "id": "unmodelled.inertial_and_kinetics",
+        "category": "unmodelled_physics",
+        "label": "inertial particles, flow feedback, transient/multiphase flow, and growth kinetics",
+        "state": "known",
+        "status": "skipped",
+        "detail": "not in scope: inertial particles, feedback on the flow, transient or multiphase flow, and biological growth models",
+        "source": f"spec 504; algorithm {light_settings.ALGORITHM}",
+        "affected_outputs": ["tracks", "dose_j_m2"],
+    })
+    return {
+        "state": "known",
+        "reason": None,
+        "basis": "verified",
+        "scope": {
+            "domain": {
+                "kind": "checked_spec_478_mesh_and_491_flow",
+                "mesh_run_id": mesh_run_id,
+                "flow_run_id": flow_run_id,
+                "velocity_sha256": velocity_sha256,
+                "patches": dict(patches),
+            },
+            "physics": {
+                "algorithm": light_settings.ALGORITHM,
+                "tracks": True,
+                "collimated_light": light_admission is not None,
+                "exposure": exposure_admission is not None,
+            },
+        },
+        "entries": entries,
+    }
+
+
+def _exposure_scalars(exp: dict[str, Any] | None) -> dict[str, Any] | None:
+    if exp is None:
+        return None
+    return {
+        "duration_s": _finite(exp["duration_s"]),
+        "dose_j_m2": _finite(exp["dose_j_m2"]),
+        "mean_w_m2": _finite(exp["mean_w_m2"]),
+        "dark_time_s": _finite(exp["dark_time_s"]),
+        "longest_dark_s": _finite(exp["longest_dark_s"]),
+        "transitions": int(exp["transitions"]),
+    }
+
+
+def _field_summary(light_res: light_execution.LightExecution | None) -> dict[str, Any] | None:
+    if light_res is None:
+        return None
+    field_g = light_res.field_g_w_m2
+    if field_g is None:
+        return {
+            "available": False,
+            "count": 0,
+            "min_w_m2": None,
+            "max_w_m2": None,
+            "mean_w_m2": None,
+            "shadow_count": None,
+            "field_rays": int(light_res.field_rays),
+            "field_refusal": light_res.field_refusal,
+        }
+    arr = np.asarray(field_g, dtype=float)
+    return {
+        "available": True,
+        "count": int(len(arr)),
+        "min_w_m2": _finite(float(arr.min())) if len(arr) else None,
+        "max_w_m2": _finite(float(arr.max())) if len(arr) else None,
+        "mean_w_m2": _finite(float(arr.mean())) if len(arr) else None,
+        "shadow_count": int((arr == 0.0).sum()) if len(arr) else 0,
+        "field_rays": int(light_res.field_rays),
+        "field_refusal": light_res.field_refusal,
+    }
+
+
+def _serialize_light_payload(
+    tracks: list[dict[str, Any]],
+    dropped_seeds: list[dict[str, Any]],
+    stagnation_floor_m_s: float | None,
+    light_res: light_execution.LightExecution | None,
+    exposure_out: dict[str, Any] | None,
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any] | None, dict[str, Any] | None]:
+    exp_by_index: dict[int, dict[str, Any]] = {}
+    if exposure_out is not None:
+        for item in exposure_out["tracks"]:
+            exp_by_index[int(item["seed_index"])] = item["exposure"]
+
+    summary_tracks: list[dict[str, Any]] = []
+    full_tracks: list[dict[str, Any]] = []
+    for idx, track in enumerate(tracks):
+        pts = np.asarray(track["points"], dtype=float)
+        spd = np.asarray(track["speeds"], dtype=float)
+        tms = np.asarray(track["times"], dtype=float)
+        duration_s = float(tms[-1] - tms[0]) if len(tms) else None
+        g_arr = np.asarray(light_res.track_g_w_m2[idx], dtype=float) if light_res and idx < len(light_res.track_g_w_m2) else None
+        s_arr = np.asarray(light_res.track_shift_m[idx], dtype=float) if light_res and idx < len(light_res.track_shift_m) else None
+        exp = exp_by_index.get(int(track["seed_index"]))
+        exp_scalar = _exposure_scalars(exp)
+        base_summary = {
+            "seed_index": int(track["seed_index"]),
+            "seed": _finite([float(v) for v in track["seed"]]),
+            "end": track["end"],
+            "end_patch": track.get("end_patch"),
+            "complete": bool(track["complete"]),
+            "samples": int(track["samples"]),
+            "retained_samples": int(len(pts)),
+            "timed_samples": int(len(tms)),
+            "duration_s": _finite(duration_s),
+        }
+        if exp_scalar is not None:
+            base_summary["exposure"] = exp_scalar
+        summary_tracks.append(base_summary)
+
+        full_entry: dict[str, Any] = {
+            **base_summary,
+            "points": _finite(pts.tolist()),
+            "speeds": _finite(spd.tolist()),
+            "times": _finite(tms.tolist()),
+        }
+        if g_arr is not None:
+            full_entry["g_w_m2"] = _finite(g_arr.tolist())
+        if s_arr is not None:
+            full_entry["shift_m"] = _finite(s_arr.tolist())
+        if exp is not None:
+            full_entry["exposure"] = {
+                **(exp_scalar or {}),
+                "cumulative_j_m2": _finite(np.asarray(exp["cumulative_j_m2"], dtype=float).tolist()),
+            }
+        full_tracks.append(full_entry)
+
+    dist = _finite(exposure_out["distribution"]) if exposure_out is not None else None
+    field_sum = _field_summary(light_res)
+    results_doc = {
+        "tracks": full_tracks,
+        "dropped_seeds": _finite(dropped_seeds),
+        "stagnation_floor_m_s": _finite(stagnation_floor_m_s),
+        "distribution": dist,
+        "field": field_sum,
+    }
+    return summary_tracks, results_doc, dist, field_sum
+
+
+def _perform_light_history(
+    path: Path,
+    run_id: str,
+    *,
+    workspace_id: str,
+    component_id: str,
+    flow_run_id: str,
+    flow_run_record: dict[str, Any],
+    flow_case_dir: Path,
+    mesh_run_id: str,
+    mesh_run_record: dict[str, Any],
+    mesh_setup: dict[str, Any],
+    mesh_case_dir: Path,
+    candidate_digest: str,
+    mesh_setup_digest: str,
+    flow_setup_digest: str,
+    tracks_admission: light_settings.LightAdmission,
+    light_admission: light_settings.LightAdmission | None,
+    exposure_admission: light_settings.LightAdmission | None,
+    limits: MeshLimitAdmission,
+    stop: threading.Event,
+    pre_execute_check: Callable[[], str | None] | None = None,
+) -> None:
+    events = _Events(path)
+    try:
+        with _lock:
+            record = _read(path)
+            if stop.is_set():
+                final: dict[str, Any] = {"state": "stopped", "status": "refused",
+                                          "message": "Stopped before the light history run started."}
+            else:
+                _write(path / "run.json", {**record, "state": "running", "started_at": _now()})
+                final = {}
+        if not final and pre_execute_check is not None:
+            stale_reason = pre_execute_check()
+            if stale_reason:
+                final = {
+                    "state": "failed",
+                    "status": "refused",
+                    "reasons": ["SETUP_CHANGED_BEFORE_START"],
+                    "message": _plain(stale_reason),
+                }
+        if not final:
+            try:
+                patches, mesh, _fc, _fa, polymesh_bytes = verify_checked_mesh(
+                    mesh_run_record,
+                    mesh_setup,
+                    mesh_case_dir,
+                    current_candidate_digest=candidate_digest,
+                    current_mesh_setup_digest=mesh_setup_digest,
+                )
+                _, velocity_rec = read_source_velocity(flow_run_record, flow_case_dir, mesh_run_record)
+            except (ValueError, VelocityError) as exc:
+                final = {"state": "failed", "status": "refused", "reasons": [str(exc)], "message": _plain(str(exc))}
+            else:
+                inlet_speed = light_execution.mean_inlet_speed(
+                    flow_run_record["settings"]["values"], mesh, patches["inlet"]
+                )
+                events.emit("progress", stage="tracks", message="Running native particle tracks")
+                track_res = light_execution.execute_tracks(
+                    tracks_admission,
+                    patches=patches,
+                    mesh=mesh,
+                    polymesh=polymesh_bytes,
+                    flow_case_dir=flow_case_dir,
+                    velocity_time=str(velocity_rec["time"]),
+                    velocity_sha256=str(velocity_rec["sha256"]),
+                    inlet_speed_m_s=inlet_speed,
+                    case_dir=path / "case" / "tracks",
+                    limits=limits,
+                    cancel=stop,
+                    on_log=events.log,
+                )
+                tool_versions = dict(track_res.tool_versions)
+                tool_runs = list(track_res.tool_runs)
+                files = {f"tracks/{k}": v for k, v in track_res.files.items()}
+                coverage = light_history_coverage(
+                    mesh_run_id=mesh_run_id,
+                    flow_run_id=flow_run_id,
+                    candidate_digest=candidate_digest,
+                    velocity_sha256=str(velocity_rec["sha256"]),
+                    tracks_admission=tracks_admission,
+                    light_admission=light_admission,
+                    exposure_admission=exposure_admission,
+                    patches=patches,
+                )
+                if track_res.status != "finished":
+                    state = "stopped" if stop.is_set() else "failed"
+                    final = {
+                        "state": state,
+                        "status": "refused",
+                        "reasons": list(track_res.reasons),
+                        "limit": _finite(track_res.limit),
+                        "patches": patches,
+                        "velocity": velocity_rec,
+                        "polymesh_sha256": track_res.polymesh_sha256,
+                        "tool_versions": tool_versions,
+                        "tool_runs": _finite(tool_runs),
+                        "files": files,
+                        "notes": list(track_res.notes),
+                        "not_included": list(light_settings.NOT_INCLUDED),
+                        "coverage": coverage,
+                        "message": _plain("; ".join(track_res.reasons)),
+                    }
+                else:
+                    light_res: light_execution.LightExecution | None = None
+                    exposure_out: dict[str, Any] | None = None
+                    if light_admission is not None:
+                        events.emit("progress", stage="light", message="Tracing collimated light rays")
+                        light_res = light_execution.execute_light(
+                            light_admission,
+                            track_points=[t["points"] for t in track_res.tracks],
+                            mesh=mesh,
+                            polymesh=polymesh_bytes,
+                            case_dir=path / "case" / "light",
+                            limits=limits,
+                            cancel=stop,
+                            on_log=events.log,
+                        )
+                        tool_versions.update(light_res.tool_versions)
+                        tool_runs.extend(light_res.tool_runs)
+                        files.update({f"light/{k}": v for k, v in light_res.files.items()})
+                        if light_res.status != "finished":
+                            summary_tracks, results_doc, dist, field_sum = _serialize_light_payload(
+                                track_res.tracks, track_res.dropped_seeds, track_res.stagnation_floor_m_s, None, None
+                            )
+                            _write(path / "results.json", results_doc)
+                            state = "stopped" if stop.is_set() else "failed"
+                            final = {
+                                "state": state,
+                                "status": "refused",
+                                "reasons": list(light_res.reasons),
+                                "limit": _finite(light_res.limit),
+                                "patches": patches,
+                                "velocity": velocity_rec,
+                                "polymesh_sha256": track_res.polymesh_sha256,
+                                "tool_versions": tool_versions,
+                                "tool_runs": _finite(tool_runs),
+                                "files": files,
+                                "dropped_seeds": _finite(track_res.dropped_seeds),
+                                "stagnation_floor_m_s": _finite(track_res.stagnation_floor_m_s),
+                                "track_summaries": summary_tracks,
+                                "notes": list(track_res.notes),
+                                "not_included": list(light_settings.NOT_INCLUDED),
+                                "coverage": coverage,
+                                "message": _plain("; ".join(light_res.reasons)),
+                            }
+                    if not final:
+                        if light_res is not None and exposure_admission is not None:
+                            events.emit("progress", stage="exposure", message="Computing radiant exposure")
+                            exposure_out = expose_tracks(
+                                track_res.tracks,
+                                light_res.track_g_w_m2,
+                                exposure_admission.values["dark_threshold_w_m2"],
+                                dropped_seeds=len(track_res.dropped_seeds),
+                            )
+                        summary_tracks, results_doc, dist, field_sum = _serialize_light_payload(
+                            track_res.tracks, track_res.dropped_seeds, track_res.stagnation_floor_m_s,
+                            light_res, exposure_out,
+                        )
+                        _write(path / "results.json", results_doc)
+                        if light_res is not None and light_res.field_g_w_m2 is not None:
+                            np.save(path / "field_g_w_m2.npy", np.asarray(light_res.field_g_w_m2, dtype=float))
+                        final = {
+                            "state": "stopped" if stop.is_set() else "finished",
+                            "status": "refused" if stop.is_set() else "finished",
+                            "patches": patches,
+                            "velocity": velocity_rec,
+                            "polymesh_sha256": track_res.polymesh_sha256,
+                            "tool_versions": tool_versions,
+                            "tool_runs": _finite(tool_runs),
+                            "files": files,
+                            "dropped_seeds": _finite(track_res.dropped_seeds),
+                            "stagnation_floor_m_s": _finite(track_res.stagnation_floor_m_s),
+                            "track_summaries": summary_tracks,
+                            "distribution": dist,
+                            "field_summary": field_sum,
+                            "tracks_only": light_res is None,
+                            "notes": list(track_res.notes),
+                            "not_included": list(light_settings.NOT_INCLUDED),
+                            "coverage": coverage,
+                        }
+    except Exception as exc:  # noqa: BLE001
+        final = {
+            "state": "stopped" if stop.is_set() else "failed",
+            "status": "refused",
+            "reasons": [str(exc) or type(exc).__name__],
+            "message": _plain(str(exc)) or type(exc).__name__,
+        }
+    with _lock:
+        record = _read(path)
+        _write(path / "run.json", {
+            **record, **final, "finished_at": _now(), "events": events.count, "events_truncated": events.truncated,
+        })
+        _active.pop(run_id, None)
+
+
+def start_light_history_run(
+    workspace_id: str,
+    component_id: str,
+    *,
+    flow_run_id: str,
+    flow_run_record: dict[str, Any],
+    mesh_run_id: str,
+    mesh_run_record: dict[str, Any],
+    mesh_setup: dict[str, Any],
+    candidate_digest: str,
+    mesh_setup_digest: str,
+    flow_setup_digest: str,
+    setup_digest: str,
+    tracks_admission: light_settings.LightAdmission,
+    light_admission: light_settings.LightAdmission | None,
+    exposure_admission: light_settings.LightAdmission | None,
+    limits: MeshLimitAdmission,
+    velocity: dict[str, Any],
+    source: str = "unknown",
+    pre_execute_check: Callable[[], str | None] | None = None,
+) -> dict[str, Any]:
+    """Queue one Spec 504 particle-track, collimated-light, and exposure run."""
+    flow_case_dir = _run_dir(workspace_id, component_id, flow_run_id) / "case"
+    mesh_case_dir = _run_dir(workspace_id, component_id, mesh_run_id) / "case"
+    settings_payload = {
+        "tracks": {"values": dict(tracks_admission.values), "sources": dict(tracks_admission.sources)},
+        "light": (
+            {"values": dict(light_admission.values), "sources": dict(light_admission.sources)}
+            if light_admission is not None
+            else None
+        ),
+        "exposure": (
+            {"values": dict(exposure_admission.values), "sources": dict(exposure_admission.sources)}
+            if exposure_admission is not None
+            else None
+        ),
+        "limits": {"values": dict(limits.values), "sources": dict(limits.sources)},
+    }
+    with _lock:
+        _admit_start(workspace_id, component_id)
+        run_id = uuid4().hex
+        path = _component_dir(workspace_id, component_id) / run_id
+        path.mkdir(parents=True, exist_ok=False)
+        record = {
+            "run_id": run_id,
+            "workspace_id": workspace_id,
+            "component_id": component_id,
+            "kind": "light_history",
+            "state": "queued",
+            "algorithm": light_settings.ALGORITHM,
+            "flow_run_id": flow_run_id,
+            "flow_setup_digest": flow_setup_digest,
+            "mesh_run_id": mesh_run_id,
+            "mesh_setup_digest": mesh_setup_digest,
+            "candidate_digest": candidate_digest,
+            "velocity": dict(velocity),
+            "setup_digest": setup_digest,
+            "tracks_digest": tracks_admission.digest,
+            "light_digest": light_admission.digest if light_admission is not None else None,
+            "exposure_digest": exposure_admission.digest if exposure_admission is not None else None,
+            "settings": _finite(settings_payload),
+            "read_only_settings": dict(light_settings.READ_ONLY_SETTINGS),
+            "threshold_rerun_of": None,
+            "source": source if source in {"user", "agent"} else "unknown",
+            "queued_at": _now(),
+            "qualifies_publication": False,
+            "authority": "light history evidence along mean velocity tracks; grants no Process or growth authority",
+        }
+        _write(path / "setup.json", record["settings"])
+        _write(path / "run.json", record)
+        (path / "events.jsonl").touch()
+        stop = threading.Event()
+        _active[run_id] = stop
+        try:
+            _executor.submit(
+                _perform_light_history,
+                path,
+                run_id,
+                workspace_id=workspace_id,
+                component_id=component_id,
+                flow_run_id=flow_run_id,
+                flow_run_record=flow_run_record,
+                flow_case_dir=flow_case_dir,
+                mesh_run_id=mesh_run_id,
+                mesh_run_record=mesh_run_record,
+                mesh_setup=mesh_setup,
+                mesh_case_dir=mesh_case_dir,
+                candidate_digest=candidate_digest,
+                mesh_setup_digest=mesh_setup_digest,
+                flow_setup_digest=flow_setup_digest,
+                tracks_admission=tracks_admission,
+                light_admission=light_admission,
+                exposure_admission=exposure_admission,
+                limits=limits,
+                stop=stop,
+                pre_execute_check=pre_execute_check,
+            )
+        except RuntimeError:
+            _active.pop(run_id, None)
+            raise
+    return {**record, "live": True}
+
+
+def read_light_history_run(
+    workspace_id: str,
+    component_id: str,
+    run_id: str,
+    *,
+    include_results: bool = True,
+    include_field: bool = False,
+) -> dict[str, Any]:
+    path = _run_dir(workspace_id, component_id, run_id)
+    record = _settled(path, _read(path))
+    if record.get("kind") != "light_history":
+        raise CaseRunError("cfd_run_not_found", "Light history run was not found", 404)
+    out = {**record, "live": record["state"] in ACTIVE_STATES}
+    if include_results and (path / "results.json").is_file():
+        try:
+            out["results"] = json.loads((path / "results.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            out["results"] = None
+    if include_field and (path / "field_g_w_m2.npy").is_file():
+        try:
+            out["field_g_w_m2"] = _finite(np.load(path / "field_g_w_m2.npy").tolist())
+        except (OSError, ValueError):
+            out["field_g_w_m2"] = None
+    return out
+
+
+def list_light_history_runs(workspace_id: str, component_id: str, limit: int = 30) -> list[dict[str, Any]]:
+    rows = [row for row in _records(workspace_id, component_id) if row.get("kind") == "light_history"][:limit]
+    return [{**row, "live": row["state"] in ACTIVE_STATES} for row in rows]
+
+
+def rerun_light_history_threshold(
+    workspace_id: str,
+    component_id: str,
+    parent_run_id: str,
+    exposure_admission: light_settings.LightAdmission,
+    *,
+    setup_digest: str,
+    source: str = "user",
+) -> dict[str, Any]:
+    """Recompute only exposure & dark-spell metrics for a new threshold, keeping tracks and G untouched."""
+    parent_path = _run_dir(workspace_id, component_id, parent_run_id)
+    parent = _settled(parent_path, _read(parent_path))
+    if parent.get("kind") != "light_history":
+        raise CaseRunError("cfd_run_not_found", "Light history run was not found", 404)
+    if parent.get("state") != "finished" or parent.get("status") != "finished":
+        raise CaseRunError("light_run_not_finished", "Threshold rerun requires a finished light history run", 409)
+    if not parent.get("light_digest"):
+        raise CaseRunError("light_not_computed", "This run has tracks only; configure and run light before threshold rerun", 409)
+    try:
+        parent_results = json.loads((parent_path / "results.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise CaseRunError("light_results_missing", "Stored track and irradiance results are missing or unreadable", 409) from exc
+
+    raw_tracks = parent_results.get("tracks") or []
+    tracks_np: list[dict[str, Any]] = []
+    g_list: list[np.ndarray] = []
+    for item in raw_tracks:
+        if "g_w_m2" not in item:
+            raise CaseRunError("light_results_missing", "Stored track irradiance G is missing from parent run", 409)
+        tracks_np.append({
+            "seed_index": int(item["seed_index"]),
+            "seed": item["seed"],
+            "end": item["end"],
+            "end_patch": item.get("end_patch"),
+            "complete": bool(item["complete"]),
+            "samples": int(item["samples"]),
+            "points": np.asarray(item["points"], dtype=float),
+            "speeds": np.asarray(item["speeds"], dtype=float),
+            "times": np.asarray(item["times"], dtype=float),
+        })
+        g_list.append(np.asarray(item["g_w_m2"], dtype=float))
+
+    dropped_seeds = parent.get("dropped_seeds") or []
+    try:
+        exposure_out = expose_tracks(
+            tracks_np,
+            g_list,
+            exposure_admission.values["dark_threshold_w_m2"],
+            dropped_seeds=len(dropped_seeds),
+        )
+    except ExposureError as exc:
+        raise CaseRunError("exposure_error", str(exc), 422) from exc
+
+    exp_by_index = {int(item["seed_index"]): item["exposure"] for item in exposure_out["tracks"]}
+    new_summary_tracks: list[dict[str, Any]] = []
+    new_full_tracks: list[dict[str, Any]] = []
+    for item in raw_tracks:
+        exp = exp_by_index[int(item["seed_index"])]
+        exp_scalar = _exposure_scalars(exp)
+        new_summary_tracks.append({
+            "seed_index": int(item["seed_index"]),
+            "seed": item["seed"],
+            "end": item["end"],
+            "end_patch": item.get("end_patch"),
+            "complete": bool(item["complete"]),
+            "samples": int(item["samples"]),
+            "retained_samples": int(item.get("retained_samples", len(item["points"]))),
+            "timed_samples": int(item.get("timed_samples", len(item["times"]))),
+            "duration_s": item.get("duration_s"),
+            "exposure": exp_scalar,
+        })
+        new_full_tracks.append({
+            **item,
+            "exposure": {
+                **(exp_scalar or {}),
+                "cumulative_j_m2": _finite(np.asarray(exp["cumulative_j_m2"], dtype=float).tolist()),
+            },
+        })
+
+    dist = _finite(exposure_out["distribution"])
+    new_results = {
+        **parent_results,
+        "tracks": new_full_tracks,
+        "distribution": dist,
+    }
+    now = _now()
+    with _lock:
+        run_id = uuid4().hex
+        path = _component_dir(workspace_id, component_id) / run_id
+        path.mkdir(parents=True, exist_ok=False)
+        if (parent_path / "field_g_w_m2.npy").is_file():
+            (path / "field_g_w_m2.npy").write_bytes((parent_path / "field_g_w_m2.npy").read_bytes())
+        _write(path / "results.json", new_results)
+        new_settings = {
+            **dict(parent.get("settings") or {}),
+            "exposure": {"values": dict(exposure_admission.values), "sources": dict(exposure_admission.sources)},
+        }
+        record = {
+            **{k: v for k, v in parent.items() if k not in {
+                "run_id", "queued_at", "started_at", "finished_at", "events", "events_truncated",
+                "threshold_rerun_of", "exposure_digest", "setup_digest", "settings", "track_summaries",
+                "distribution", "source", "live",
+            }},
+            "run_id": run_id,
+            "threshold_rerun_of": parent_run_id,
+            "setup_digest": setup_digest,
+            "exposure_digest": exposure_admission.digest,
+            "settings": _finite(new_settings),
+            "track_summaries": new_summary_tracks,
+            "distribution": dist,
+            "source": source if source in {"user", "agent"} else "unknown",
+            "queued_at": now,
+            "started_at": now,
+            "finished_at": now,
+            "events": 0,
+            "events_truncated": False,
+        }
+        _write(path / "setup.json", record["settings"])
+        _write(path / "run.json", record)
+        (path / "events.jsonl").touch()
+    return {**record, "live": False, "results": new_results}
 
 
 def start_run(workspace_id: str, component_id: str, regime: str, contract: PipeStudyContract, template_digest: str,

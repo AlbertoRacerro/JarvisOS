@@ -13,31 +13,53 @@ from app.core.database import open_sqlite_connection
 from app.modules.agents.hermes import cfd_steps
 from app.modules.agents.hermes.refusals import note_refusal
 from app.modules.ai.agent_contracts import StructuredToolCall
+from app.modules.bluecad.cfd_pipe import light_settings
 from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
     NO_INTERNAL_BODY,
     generic_flow_schema,
     generic_flow_setting_active,
 )
 from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitError, read_host
+from app.modules.bluecad.cfd_pipe.streamline_case import SINGLE_PHASE_SOLVERS
 from app.modules.workspaces import design_components
 from app.modules.workspaces.design_generic_cfd import (
     GenericCfdSetupSet,
+    LightHistorySetupSet,
+    LightThresholdRerunRequest,
     SourcedValues,
     _explicit_values_and_sources,
     get_component_generic_cfd_run,
     get_component_generic_cfd_schema,
     get_component_generic_cfd_setup,
+    get_component_light_history_run,
+    get_component_light_history_schema,
+    get_component_light_history_setup,
+    light_history_schema,
     list_component_generic_cfd_runs,
+    list_component_light_history_runs,
+    perform_light_history_threshold_rerun,
     record_generic_cfd_setup,
+    record_light_history_setup,
     start_component_generic_cfd_run,
+    start_component_light_history_run,
     stop_component_generic_cfd_run,
+    stop_component_light_history_run,
 )
 from app.modules.workspaces.design_mesh import get_component_mesh_setup
 
-_READ_OPS = frozenset({"get_schema", "get_setup", "list_runs", "get_run"})
-_READ_ALLOWED_KEYS = frozenset({"op", "component_id", "run_id"})
-_ACT_OPS = frozenset({"set_setup", "start_run", "stop_run"})
-_ACT_ALLOWED_KEYS = frozenset({"op", "component_id", "mesh_run_id", "settings", "run_id"})
+_READ_OPS = frozenset({
+    "get_schema", "get_setup", "list_runs", "get_run",
+    "get_light_schema", "get_light_setup", "list_light_runs", "get_light_run",
+})
+_READ_ALLOWED_KEYS = frozenset({"op", "component_id", "run_id", "wait_seconds", "include_samples"})
+_ACT_OPS = frozenset({
+    "set_setup", "start_run", "stop_run",
+    "set_light_setup", "start_light_run", "stop_light_run", "rerun_light_threshold",
+})
+_ACT_ALLOWED_KEYS = frozenset({
+    "op", "component_id", "mesh_run_id", "settings", "run_id",
+    "flow_run_id", "tracks", "light", "exposure", "limits", "dark_threshold_w_m2",
+})
 _STEP_KEYS = {
     "list_parts": set(), "get_tube": set(), "get_mesh": set(), "start_mesh": set(),
     "get_tube_run": {"run_id", "wait_seconds"}, "get_mesh_run": {"run_id", "wait_seconds"},
@@ -187,28 +209,70 @@ def _domain(project_id: str, version_id: str, component_id: str) -> dict[str, An
             "statement": f"enclosure {mapping['enclosure_id']} around internal solid {mapping['solid_id']}"}
 
 
+def _compact_light_run(run: dict[str, Any], *, include_samples: bool = False) -> dict[str, Any]:
+    if include_samples:
+        return run
+    out = dict(run)
+    results = out.get("results")
+    if isinstance(results, dict):
+        out["results"] = {
+            "dropped_seeds": results.get("dropped_seeds"),
+            "stagnation_floor_m_s": results.get("stagnation_floor_m_s"),
+            "distribution": results.get("distribution"),
+            "field": results.get("field"),
+            "tracks": out.get("track_summaries") or [],
+        }
+    return out
+
+
+def _eligible_flow_runs_summary(project_id: str, version_id: str, component_id: str) -> list[dict[str, Any]]:
+    runs = list_component_generic_cfd_runs(project_id, version_id, component_id)
+    out = []
+    for r in runs:
+        if (
+            r.get("state") == "finished"
+            and r.get("status") == "finished"
+            and r.get("residual_converged") is True
+            and r.get("solver_mode") in SINGLE_PHASE_SOLVERS
+            and not r.get("stale")
+            and isinstance(r.get("velocity"), dict)
+            and r["velocity"].get("sha256")
+        ):
+            out.append({
+                "run_id": r["run_id"],
+                "solver_mode": r["solver_mode"],
+                "final_time": r.get("final_time"),
+                "velocity": r.get("velocity"),
+                "patches": r.get("patches"),
+            })
+    return out
+
+
 def dispatch_generic_cfd_read_tool(
     call: StructuredToolCall,
     workspace_id: str,
     error: str,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Read generic CFD schema, saved setup, or flow/heat runs in an ordinary turn."""
+    """Read generic CFD schema, saved setup, flow/heat runs, or Spec 504 light history in an ordinary turn."""
     args = dict(call.arguments or {})
     if args.get("op") == "get_run":
         args = _tube_or_mesh_run(args, workspace_id)
     if args.get("op") in cfd_steps.READ_OPS:
         return _step(call, args, workspace_id, error)
-    args.pop("wait_seconds", None)  # only the runs above can be waited for
     if not set(args) <= _READ_ALLOWED_KEYS:
         return None, "invalid_arguments"
     op = args.get("op")
     if not isinstance(op, str) or op not in _READ_OPS:
         return None, "invalid_arguments"
+    if op != "get_light_run":
+        args.pop("wait_seconds", None)  # only the runs above and get_light_run can be waited for
+        if "include_samples" in args:
+            return None, "invalid_arguments"
     req_component_id = args.get("component_id")
     if req_component_id is not None and (not isinstance(req_component_id, str) or not req_component_id.strip()):
         return None, "invalid_arguments"
     req_run_id = args.get("run_id")
-    if op == "get_run":
+    if op in {"get_run", "get_light_run"}:
         if not isinstance(req_run_id, str) or not req_run_id.strip():
             return None, "invalid_arguments"
     elif "run_id" in args:
@@ -222,11 +286,14 @@ def dispatch_generic_cfd_read_tool(
                     "SELECT 1 FROM design_project_versions WHERE data_workspace_id = ? LIMIT 1",
                     (workspace_id,),
                 ).fetchone()
-                if is_inactive_version is None and op == "get_schema" and req_component_id is None:
+                if is_inactive_version is None and op in {"get_schema", "get_light_schema"} and req_component_id is None:
                     try:
-                        return generic_flow_schema(read_host(get_settings().data_root)), error
+                        readings = read_host(get_settings().data_root)
+                        return (
+                            generic_flow_schema(readings) if op == "get_schema" else light_history_schema(readings)
+                        ), error
                     except (MeshLimitError, OSError) as host_err:
-                        schema = generic_flow_schema(None)
+                        schema = generic_flow_schema(None) if op == "get_schema" else light_history_schema(None)
                         schema["host_ceilings"] = {"unavailable": str(host_err)}
                         return schema, error
                 return None, "design_version_not_found"
@@ -238,11 +305,18 @@ def dispatch_generic_cfd_read_tool(
                 req_component_id.strip() if isinstance(req_component_id, str) else None,
             )
             if comp_err is not None:
-                if op == "get_schema" and req_component_id is None and comp_err in {"component_not_found", "ambiguous_component"}:
+                if (
+                    op in {"get_schema", "get_light_schema"}
+                    and req_component_id is None
+                    and comp_err in {"component_not_found", "ambiguous_component"}
+                ):
                     try:
-                        return generic_flow_schema(read_host(get_settings().data_root)), error
+                        readings = read_host(get_settings().data_root)
+                        return (
+                            generic_flow_schema(readings) if op == "get_schema" else light_history_schema(readings)
+                        ), error
                     except (MeshLimitError, OSError) as host_err:
-                        schema = generic_flow_schema(None)
+                        schema = generic_flow_schema(None) if op == "get_schema" else light_history_schema(None)
                         schema["host_ceilings"] = {"unavailable": str(host_err)}
                         return schema, error
                 return None, comp_err
@@ -250,6 +324,8 @@ def dispatch_generic_cfd_read_tool(
         assert component_id is not None
         if op == "get_schema":
             return get_component_generic_cfd_schema(project_id, version_id, component_id), error
+        if op == "get_light_schema":
+            return get_component_light_history_schema(project_id, version_id, component_id), error
         if op == "get_setup":
             setup = get_component_generic_cfd_setup(project_id, version_id, component_id)
             return {
@@ -258,6 +334,17 @@ def dispatch_generic_cfd_read_tool(
                 "component_id": component_id,
                 "revision": component_revision,
                 "setup": setup,
+                "domain": _domain(project_id, version_id, component_id),
+            }, error
+        if op == "get_light_setup":
+            setup = get_component_light_history_setup(project_id, version_id, component_id)
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                "component_id": component_id,
+                "revision": component_revision,
+                "setup": setup,
+                "eligible_flow_runs": _eligible_flow_runs_summary(project_id, version_id, component_id),
                 "domain": _domain(project_id, version_id, component_id),
             }, error
         if op == "list_runs":
@@ -269,6 +356,34 @@ def dispatch_generic_cfd_read_tool(
                 "runs": runs,
                 **cfd_steps.other_runs((project_id, version_id, component_id)),
             }, error
+        if op == "list_light_runs":
+            runs = list_component_light_history_runs(project_id, version_id, component_id)
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                "component_id": component_id,
+                "runs": runs,
+            }, error
+        if op == "get_light_run":
+            include_samples = bool(args.get("include_samples", False))
+            wait_seconds = args.get("wait_seconds")
+            if wait_seconds is not None:
+                cfd_steps._check_wait(wait_seconds)
+                import time
+
+                until = time.monotonic() + min(float(wait_seconds), cfd_steps.MAX_WAIT_S)
+                run = get_component_light_history_run(project_id, version_id, component_id, req_run_id.strip())  # type: ignore[union-attr]
+                while run.get("state") in {"queued", "running", "stopping"} and time.monotonic() < until:
+                    time.sleep(1)
+                    run = get_component_light_history_run(project_id, version_id, component_id, req_run_id.strip())  # type: ignore[union-attr]
+            else:
+                run = get_component_light_history_run(project_id, version_id, component_id, req_run_id.strip())  # type: ignore[union-attr]
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                "component_id": component_id,
+                "run": _compact_light_run(run, include_samples=include_samples),
+            }, error
         run = get_component_generic_cfd_run(project_id, version_id, component_id, req_run_id.strip())  # type: ignore[union-attr]
         return {
             "project_id": project_id,
@@ -279,6 +394,9 @@ def dispatch_generic_cfd_read_tool(
     except HTTPException as exc:
         note_refusal(call.call_id, exc)
         return None, _http_error_code(exc)
+    except cfd_steps.StepRefused as exc:
+        note_refusal(call.call_id, str(exc))
+        return None, "invalid_arguments"
     except (ValueError, sqlite3.Error, OSError):
         return None, "generic_cfd_unavailable"
 
@@ -383,6 +501,128 @@ def dispatch_generic_cfd_act_tool(
                 "project_id": project_id,
                 "version_id": version_id,
                 **started,
+            }, error
+
+        if op == "set_light_setup":
+            if "run_id" in args or "mesh_run_id" in args:
+                return None, "invalid_arguments"
+            raw_flow_run_id = args.get("flow_run_id")
+            if raw_flow_run_id is not None and (not isinstance(raw_flow_run_id, str) or not raw_flow_run_id.strip()):
+                return None, "invalid_arguments"
+            existing = get_component_light_history_setup(project_id, version_id, component_id)
+            target_flow_run_id = (
+                raw_flow_run_id.strip()
+                if isinstance(raw_flow_run_id, str)
+                else (str(existing["flow_run_id"]) if existing is not None else None)
+            )
+            if not target_flow_run_id:
+                return None, "flow_run_missing"
+
+            raw_tracks = args.get("tracks")
+            raw_light = args.get("light")
+            raw_exposure = args.get("exposure")
+            raw_limits = args.get("limits")
+            raw_settings = args.get("settings")
+            for obj in (raw_tracks, raw_light, raw_exposure, raw_limits, raw_settings):
+                if obj is not None and not isinstance(obj, dict):
+                    return None, "invalid_arguments"
+            if all(obj is None for obj in (raw_tracks, raw_light, raw_exposure, raw_limits, raw_settings)) and raw_flow_run_id is None:
+                return None, "invalid_arguments"
+
+            existing_settings = (existing or {}).get("settings") or {}
+            t_vals, t_srcs = _explicit_values_and_sources(existing_settings.get("tracks") or {})
+            l_vals, l_srcs = _explicit_values_and_sources(existing_settings.get("light") or {})
+            e_vals, e_srcs = _explicit_values_and_sources(existing_settings.get("exposure") or {})
+            lim_vals, lim_srcs = _explicit_values_and_sources(existing_settings.get("limits") or {})
+
+            by_group = {"tracks": (t_vals, t_srcs), "light": (l_vals, l_srcs), "exposure": (e_vals, e_srcs)}
+            for group_name, raw_group in (("tracks", raw_tracks), ("light", raw_light), ("exposure", raw_exposure)):
+                if raw_group:
+                    g_vals, g_srcs = by_group[group_name]
+                    for key, val in raw_group.items():
+                        g_vals[key] = val
+                        g_srcs[key] = "chat"
+            if raw_limits:
+                for key, val in raw_limits.items():
+                    lim_vals[key] = val
+                    lim_srcs[key] = "chat"
+            if raw_settings:
+                for key, val in raw_settings.items():
+                    spec = light_settings.EDITABLE_FIELDS.get(key)
+                    group_name = spec.group if spec is not None else "tracks"
+                    g_vals, g_srcs = by_group[group_name]
+                    g_vals[key] = val
+                    g_srcs[key] = "chat"
+
+            payload = LightHistorySetupSet(
+                flow_run_id=target_flow_run_id,
+                tracks=SourcedValues(values=t_vals, sources=t_srcs),
+                light=SourcedValues(values=l_vals, sources=l_srcs),
+                exposure=SourcedValues(values=e_vals, sources=e_srcs),
+                limits=SourcedValues(values=lim_vals, sources=lim_srcs),
+                expected_revision=component_revision,
+                expected_active_version_id=version_id,
+            )
+            actor = f"agent:local:{ai_job_id}" if isinstance(ai_job_id, str) and ai_job_id.strip() else "agent:local:hermes"
+            saved = record_light_history_setup(
+                project_id,
+                version_id,
+                component_id,
+                payload,
+                actor=actor,
+                create_undo=True,
+            )
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                **saved,
+            }, error
+
+        if op == "start_light_run":
+            if any(k in args for k in ("settings", "mesh_run_id", "run_id", "flow_run_id", "tracks", "light", "exposure", "limits", "dark_threshold_w_m2")):
+                return None, "invalid_arguments"
+            started = start_component_light_history_run(project_id, version_id, component_id)
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                **started,
+            }, error
+
+        if op == "stop_light_run":
+            if any(k in args for k in ("settings", "mesh_run_id", "flow_run_id", "tracks", "light", "exposure", "limits", "dark_threshold_w_m2")):
+                return None, "invalid_arguments"
+            req_run_id = args.get("run_id")
+            if not isinstance(req_run_id, str) or not req_run_id.strip():
+                return None, "invalid_arguments"
+            stopped = stop_component_light_history_run(project_id, version_id, component_id, req_run_id.strip())
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                **stopped,
+            }, error
+
+        if op == "rerun_light_threshold":
+            req_run_id = args.get("run_id")
+            if not isinstance(req_run_id, str) or not req_run_id.strip():
+                return None, "invalid_arguments"
+            threshold = args.get("dark_threshold_w_m2")
+            if threshold is None and isinstance(args.get("exposure"), dict):
+                threshold = args["exposure"].get("dark_threshold_w_m2")
+            if threshold is None and isinstance(args.get("settings"), dict):
+                threshold = args["settings"].get("dark_threshold_w_m2")
+            actor = f"agent:local:{ai_job_id}" if isinstance(ai_job_id, str) and ai_job_id.strip() else "agent:local:hermes"
+            rerun = perform_light_history_threshold_rerun(
+                project_id,
+                version_id,
+                component_id,
+                req_run_id.strip(),
+                LightThresholdRerunRequest(dark_threshold_w_m2=threshold, source="chat"),
+                actor=actor,
+            )
+            return {
+                "project_id": project_id,
+                "version_id": version_id,
+                **_compact_light_run(rerun, include_samples=False),
             }, error
 
         # op == "stop_run"

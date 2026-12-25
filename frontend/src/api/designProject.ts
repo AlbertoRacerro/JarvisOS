@@ -506,6 +506,7 @@ export type GenericCfdRun = {
   }[];
   residual_converged?: boolean;
   final_time?: string | null;
+  velocity?: { time: string; sha256: string; polymesh_sha256?: Record<string, string> } | null;
   observables?: GenericCfdObservables;
   observable_errors?: string[];
   coverage?: GenericCfdCoverage;
@@ -563,6 +564,232 @@ export const stopComponentGenericCfdRun = (projectId: string, versionId: string,
   meshRequest<GenericCfdRun>(
     `${componentPath(projectId, versionId, componentId)}/generic-cfd-runs/${encodeURIComponent(runId)}/stop`,
     "POST",
+  );
+
+/** Spec 504: Particle tracks, collimated light rays, and radiant exposure history. */
+export type LightHistoryFieldSchema = {
+  group: "tracks" | "light" | "exposure";
+  unit: string;
+  domain: string;
+  default: unknown;
+  required: boolean;
+};
+export type LightHistoryReadOnlyEntry = { value: unknown; reason: string };
+export type LightHistorySchema = {
+  algorithm: string;
+  fields: Record<string, LightHistoryFieldSchema>;
+  read_only_settings: Record<string, LightHistoryReadOnlyEntry>;
+  not_included: string[];
+  turbulence_note: string;
+  sources: string[];
+  max_field_rays: number;
+  limits: Record<string, MeshLimitField>;
+  host_ceilings: Record<string, number | string> | null;
+};
+export type LightBeam = { direction: [number, number, number]; flux_w_m2: number };
+export type LightHistorySetup = {
+  component_id: string;
+  flow_run_id: string;
+  mesh_run_id: string;
+  patches: Record<string, string>;
+  settings: { tracks: Sourced; light: Sourced | null; exposure: Sourced | null; limits?: Sourced };
+  setup_digest: string;
+  tracks_digest: string;
+  light_digest: string | null;
+  exposure_digest: string | null;
+  candidate_digest: string;
+  mesh_setup_digest: string;
+  flow_setup_digest: string;
+  velocity: { time: string; sha256: string; polymesh_sha256: Record<string, string> };
+  updated_at: string;
+  source: string;
+  active_undo_token?: string | null;
+  undo_token?: string;
+  revision?: number;
+  stale: boolean;
+  stale_reasons: string[];
+};
+export type LightHistoryUndoResult = {
+  undone: boolean;
+  undo_token: string;
+  revision: number;
+  setup: LightHistorySetup | null;
+};
+export type LightTrackExposure = {
+  duration_s: number;
+  dose_j_m2: number;
+  mean_w_m2: number | null;
+  dark_time_s: number;
+  longest_dark_s: number;
+  transitions: number;
+  cumulative_j_m2?: number[];
+};
+export type LightTrackSummary = {
+  seed_index: number;
+  seed: number[];
+  end: string;
+  end_patch: string | null;
+  complete: boolean;
+  samples: number;
+  retained_samples: number;
+  timed_samples: number;
+  duration_s: number | null;
+  exposure?: LightTrackExposure;
+};
+export type LightTrackFull = LightTrackSummary & {
+  points: number[][];
+  speeds: number[];
+  times: number[];
+  g_w_m2?: number[];
+  shift_m?: number[];
+};
+export type LightDistributionMetric = {
+  values: number[];
+  mean: number | null;
+  min: number | null;
+  median: number | null;
+  max: number | null;
+};
+export type LightDistribution = {
+  included: number;
+  excluded: number;
+  excluded_reasons: Record<string, number>;
+  metrics: Record<string, LightDistributionMetric>;
+};
+export type LightFieldSummary = {
+  available: boolean;
+  count: number;
+  min_w_m2: number | null;
+  max_w_m2: number | null;
+  mean_w_m2: number | null;
+  shadow_count: number | null;
+  field_rays: number;
+  field_refusal: string | null;
+};
+export type LightHistoryRun = {
+  run_id: string;
+  workspace_id?: string;
+  component_id: string;
+  kind: "light_history";
+  state: CfdRunState;
+  status?: string;
+  live: boolean;
+  algorithm: string;
+  flow_run_id: string;
+  flow_setup_digest: string;
+  mesh_run_id: string;
+  mesh_setup_digest: string;
+  candidate_digest: string;
+  velocity: { time: string; sha256: string };
+  setup_digest: string;
+  tracks_digest: string;
+  light_digest: string | null;
+  exposure_digest: string | null;
+  settings: { tracks: Sourced; light: Sourced | null; exposure: Sourced | null; limits?: Sourced };
+  read_only_settings?: Record<string, LightHistoryReadOnlyEntry>;
+  threshold_rerun_of: string | null;
+  source: string;
+  queued_at: string;
+  started_at?: string;
+  finished_at?: string;
+  message?: string;
+  reasons?: string[];
+  limit?: Record<string, unknown> | null;
+  patches?: Record<string, string>;
+  tool_versions?: Record<string, string>;
+  tool_runs?: Record<string, unknown>[];
+  files?: Record<string, string>;
+  dropped_seeds?: { seed_index: number; seed: number[] }[];
+  stagnation_floor_m_s?: number | null;
+  track_summaries?: LightTrackSummary[];
+  distribution?: LightDistribution | null;
+  field_summary?: LightFieldSummary | null;
+  tracks_only?: boolean;
+  notes?: string[];
+  not_included?: string[];
+  coverage?: GenericCfdCoverage;
+  results?: {
+    tracks: LightTrackFull[];
+    dropped_seeds: { seed_index: number; seed: number[] }[];
+    stagnation_floor_m_s: number | null;
+    distribution: LightDistribution | null;
+    field: LightFieldSummary | null;
+  };
+  field_g_w_m2?: number[] | null;
+  stage_stale: { tracks: boolean; light: boolean; exposure: boolean };
+  stage_stale_reasons: { tracks: string[]; light: string[]; exposure: string[] };
+  events?: number;
+  events_truncated?: boolean;
+  stale: boolean;
+  stale_reasons: string[];
+  qualifies_publication: boolean;
+  authority: string;
+};
+export const getComponentLightHistorySchema = (projectId: string, versionId: string, componentId: string) =>
+  meshRequest<LightHistorySchema>(`${componentPath(projectId, versionId, componentId)}/light-history-schema`);
+export const getComponentLightHistorySetup = (projectId: string, versionId: string, componentId: string) =>
+  meshRequest<LightHistorySetup | null>(`${componentPath(projectId, versionId, componentId)}/light-history-setup`);
+export const setComponentLightHistorySetup = (
+  projectId: string,
+  versionId: string,
+  component: DesignComponent,
+  payload: { flow_run_id: string; tracks: Sourced; light: Sourced; exposure: Sourced; limits?: Sourced },
+) =>
+  meshRequest<LightHistorySetup>(`${componentPath(projectId, versionId, component.id)}/light-history-setup`, "PUT", {
+    ...payload,
+    expected_revision: component.revision,
+    expected_active_version_id: versionId,
+  });
+export const undoComponentLightHistorySetup = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+  undoToken: string,
+) =>
+  meshRequest<LightHistoryUndoResult>(
+    `${componentPath(projectId, versionId, componentId)}/light-history-setup/undo/${encodeURIComponent(undoToken)}`,
+    "POST",
+  );
+export const startComponentLightHistoryRun = (projectId: string, versionId: string, componentId: string) =>
+  meshRequest<LightHistoryRun>(`${componentPath(projectId, versionId, componentId)}/light-history-runs`, "POST");
+export const listComponentLightHistoryRuns = (projectId: string, versionId: string, componentId: string) =>
+  meshRequest<LightHistoryRun[]>(`${componentPath(projectId, versionId, componentId)}/light-history-runs`);
+export const getComponentLightHistoryRun = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+  runId: string,
+  includeField = false,
+) =>
+  meshRequest<LightHistoryRun>(
+    `${componentPath(projectId, versionId, componentId)}/light-history-runs/${encodeURIComponent(runId)}${includeField ? "?include_field=true" : ""}`,
+  );
+export const getComponentLightHistoryRunEvents = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+  runId: string,
+  cursor: number,
+) =>
+  meshRequest<CfdRunEvents>(
+    `${componentPath(projectId, versionId, componentId)}/light-history-runs/${encodeURIComponent(runId)}/events?cursor=${cursor}`,
+  );
+export const stopComponentLightHistoryRun = (projectId: string, versionId: string, componentId: string, runId: string) =>
+  meshRequest<LightHistoryRun>(
+    `${componentPath(projectId, versionId, componentId)}/light-history-runs/${encodeURIComponent(runId)}/stop`,
+    "POST",
+  );
+export const rerunComponentLightHistoryThreshold = (
+  projectId: string,
+  versionId: string,
+  componentId: string,
+  runId: string,
+  darkThresholdWM2: number | null,
+) =>
+  meshRequest<LightHistoryRun>(
+    `${componentPath(projectId, versionId, componentId)}/light-history-runs/${encodeURIComponent(runId)}/threshold-rerun`,
+    "POST",
+    darkThresholdWM2 === null ? {} : { dark_threshold_w_m2: darkThresholdWM2, source: "user" },
   );
 
 export type ReducedModelRegime = "laminar" | "turbulent_rans";

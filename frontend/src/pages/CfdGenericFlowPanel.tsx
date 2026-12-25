@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listenForJarvisChange } from "../app/workspaceActionSurface";
+import CfdLightHistorySection from "./CfdLightHistorySection";
 import {
   getComponentGenericCfdRun,
   getComponentGenericCfdRunEvents,
@@ -20,6 +21,7 @@ import {
   type GenericCfdSchema,
   type GenericCfdSetup,
   type MeshRun,
+  type MeshSetup,
   type Sourced,
 } from "../api/designProject";
 import { Empty } from "../components/design/DesignStatus";
@@ -473,6 +475,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
   const [saved, setSaved] = useState<GenericCfdSetup | null>(null);
   const schema = useMemo(() => (loadedSchema ? schemaForSetup(loadedSchema, saved) : null), [loadedSchema, saved]);
   const [meshRuns, setMeshRuns] = useState<MeshRun[]>([]);
+  const [meshSetup, setMeshSetup] = useState<MeshSetup | null>(null);
   const [domain, setDomain] = useState<MeshDomain>("unknown");
   const [draft, setDraft] = useState<GenericFlowDraft | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -535,6 +538,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
           return;
         }
         setDomain(meshDomain(loadedMeshSetup));
+        setMeshSetup(loadedMeshSetup);
         setSchema(loadedSchema);
         setSaved(loadedSetup);
         setMeshRuns(loadedMeshRuns);
@@ -1134,6 +1138,16 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
           <GenericCfdRunEvidence run={runDetail} onEditAndRerun={handleEditAndRerun} />
         ) : null}
       </section>
+
+      <CfdLightHistorySection
+        projectId={projectId}
+        versionId={versionId}
+        component={component}
+        flowRuns={runs}
+        meshSetup={meshSetup}
+        anyRunActive={live}
+        onChanged={onChanged}
+      />
     </div>
   );
 }

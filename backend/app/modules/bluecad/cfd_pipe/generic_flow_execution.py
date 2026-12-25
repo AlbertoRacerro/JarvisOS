@@ -48,6 +48,7 @@ from app.modules.bluecad.cfd_pipe.residuals import (
 from app.modules.bluecad.cfd_pipe.snappy_execution import FINAL_TIME, POLYMESH_FILES
 from app.modules.bluecad.cfd_pipe.snappy_settings import ENCLOSURE_ONLY_ROLES, PATCH_ROLES
 from app.modules.bluecad.cfd_pipe.solver_execution import PARALLEL_TOOLS, mpi_solver_args
+from app.modules.bluecad.cfd_pipe.streamline_case import VelocityError, velocity_record
 from app.modules.bluecad.registry import ToolRegistryError, resolve_tool, run_tool
 
 C_MU = 0.09
@@ -111,6 +112,7 @@ class GenericFlowExecution(BaseModel):
     iterations: list[IterationResiduals] = []
     residual_converged: bool = False
     final_time: str | None = None
+    velocity: dict[str, Any] | None = None
     observables: dict[str, Any] = {}
     observable_errors: tuple[str, ...] = ()
     coverage: dict[str, Any] = {}
@@ -1651,6 +1653,16 @@ def execute_generic_flow(
     final_time, observables, obs_errors = parse_generic_flow_observables(
         case_dir, admission, patches, mesh, face_areas=face_areas
     )
+    velocity: dict[str, Any] | None = None
+    if final_time is not None:
+        try:
+            velocity = velocity_record(case_dir, final_time, mesh_run_record["mesh"]["polymesh_sha256"])
+        except VelocityError as exc:
+            if exc.code != "VELOCITY_MISSING":
+                return refused(
+                    str(exc), patches=patches, tool_versions=tool_versions,
+                    tool_runs=tuple(tool_runs), files=files, iterations=rows, coverage=coverage,
+                )
 
     return GenericFlowExecution(
         status="finished",
@@ -1667,6 +1679,7 @@ def execute_generic_flow(
         iterations=rows,
         residual_converged=passed,
         final_time=final_time,
+        velocity=velocity,
         observables=observables,
         observable_errors=obs_errors,
         coverage=coverage,
