@@ -113,6 +113,7 @@ class GenericFlowExecution(BaseModel):
     files: dict[str, str] = {}
     iterations: list[IterationResiduals] = []
     residual_converged: bool = False
+    user_stopped_kept: bool = False
     final_time: str | None = None
     velocity: dict[str, Any] | None = None
     observables: dict[str, Any] = {}
@@ -1433,6 +1434,7 @@ def execute_generic_flow(
     expected_setup_digest: str | None = None,
     registry_path: Path | None = None,
     cancel: Event | None = None,
+    keep_last: Event | None = None,
     on_log: Callable[[str, str], None] | None = None,
     on_residual: Callable[[IterationResiduals], None] | None = None,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
@@ -1508,7 +1510,7 @@ def execute_generic_flow(
     else:
         mpi_args = []
 
-    if cancel is not None and cancel.is_set():
+    if (cancel is not None and cancel.is_set()) or (keep_last is not None and keep_last.is_set()):
         return refused("CANCELLED", patches=patches, tool_versions=tool_versions, coverage=coverage)
 
     inlet_start, inlet_count = mesh["patches"][patches["inlet"]]
@@ -1544,17 +1546,31 @@ def execute_generic_flow(
     def remaining_wall() -> float:
         return wall - (time.monotonic() - started)
 
-    def run_step(tool_id: str, args: list[str], log_name: str, *, parse_residuals: bool) -> tuple[Any, list[IterationResiduals], str | None]:
+    def run_step(
+        tool_id: str,
+        args: list[str],
+        log_name: str,
+        *,
+        parse_residuals: bool,
+        allow_keep_last: bool = False,
+    ) -> tuple[Any, list[IterationResiduals], str | None, bool]:
         rem = remaining_wall()
         if rem <= 0:
-            return None, [], "wall_seconds: the run limit was reached between tools"
+            return None, [], "wall_seconds: the run limit was reached between tools", False
         stream = ResidualStream() if parse_residuals else None
         recent: deque[IterationResiduals] = deque(maxlen=STOP_WINDOW)
         stop_asked = False
+        user_stopped_kept = False
         live_parse_failed = False
 
         def handle_stdout(chunk: str) -> None:
-            nonlocal live_parse_failed, stop_asked
+            nonlocal live_parse_failed, stop_asked, user_stopped_kept
+            if allow_keep_last and keep_last is not None and keep_last.is_set() and not stop_asked:
+                _ask_safe_stop(admission, patches, inlet_area_m2, case_dir)
+                stop_asked = True
+                user_stopped_kept = True
+            elif tool_id == "openfoam_decomposepar" and keep_last is not None and keep_last.is_set() and cancel is not None:
+                cancel.set()
             if on_log is not None:
                 on_log(tool_id, chunk)
             if stream is not None and not live_parse_failed:
@@ -1569,7 +1585,7 @@ def execute_generic_flow(
                 except LogParseError:
                     live_parse_failed = True
 
-        cb = handle_stdout if (on_log is not None or parse_residuals) else None
+        cb = handle_stdout if (on_log is not None or parse_residuals or allow_keep_last or tool_id == "openfoam_decomposepar") else None
         result = run_tool(
             tool_id, args, case_dir, rem, registry_path,
             cancel=cancel, on_stdout=cb, limits=generic_flow_run_limits(admission, case_dir, rem),
@@ -1585,10 +1601,10 @@ def execute_generic_flow(
             "usage": result.usage,
             "survivors": list(result.survivors),
         })
-        return result, [], None
+        return result, [], None, user_stopped_kept
 
     if processors > 1:
-        res_dec, _, err_dec = run_step("openfoam_decomposepar", ["-case", str(case_dir)], "decomposePar.log", parse_residuals=False)
+        res_dec, _, err_dec, _ = run_step("openfoam_decomposepar", ["-case", str(case_dir)], "decomposePar.log", parse_residuals=False)
         if err_dec is not None:
             return refused(
                 err_dec, patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
@@ -1608,7 +1624,7 @@ def execute_generic_flow(
                 files=files, coverage=coverage,
             )
 
-    if cancel is not None and cancel.is_set():
+    if (cancel is not None and cancel.is_set()) or (keep_last is not None and keep_last.is_set()):
         return refused(
             "CANCELLED", patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
             files=files, coverage=coverage,
@@ -1617,7 +1633,9 @@ def execute_generic_flow(
     exec_tool = "openfoam_mpiexec" if processors > 1 else solver_tool_id
     exec_args = mpi_args if processors > 1 else ["-case", str(case_dir)]
     solver_log_name = f"{solver_mode}.log"
-    res_sol, _, err_sol = run_step(exec_tool, exec_args, solver_log_name, parse_residuals=True)
+    res_sol, _, err_sol, solver_user_stopped_kept = run_step(
+        exec_tool, exec_args, solver_log_name, parse_residuals=True, allow_keep_last=True,
+    )
     if err_sol is not None:
         return refused(
             err_sol, patches=patches, tool_versions=tool_versions, tool_runs=tuple(tool_runs),
@@ -1660,7 +1678,7 @@ def execute_generic_flow(
         )
 
     if processors > 1:
-        res_rec, _, err_rec = run_step(
+        res_rec, _, err_rec, _ = run_step(
             "openfoam_reconstructpar", ["-latestTime", "-case", str(case_dir)],
             "reconstructPar.log", parse_residuals=False,
         )
@@ -1683,7 +1701,8 @@ def execute_generic_flow(
                 files=files, iterations=rows, coverage=coverage,
             )
 
-    passed = converged(rows, req_fields, residual_target)
+    kept_stop = solver_user_stopped_kept or (keep_last is not None and keep_last.is_set())
+    passed = False if kept_stop else converged(rows, req_fields, residual_target)
     final_time, observables, obs_errors = parse_generic_flow_observables(
         case_dir, admission, patches, mesh, face_areas=face_areas
     )
@@ -1712,6 +1731,7 @@ def execute_generic_flow(
         files=files,
         iterations=rows,
         residual_converged=passed,
+        user_stopped_kept=kept_stop,
         final_time=final_time,
         velocity=velocity,
         observables=observables,

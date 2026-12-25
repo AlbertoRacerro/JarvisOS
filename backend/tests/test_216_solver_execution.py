@@ -222,3 +222,34 @@ def test_mpi_solver_stops_on_cancel_during_decompose(monkeypatch, tmp_path: Path
     monkeypatch.setattr(solver_execution, "run_tool", run)
     result = solver_execution.execute_solver(contract, case_dir, mesh, 2, cancel=cancel)
     assert result.status == "refused" and result.reason.endswith("CANCELLED") and seen == [cancel]
+
+
+def test_solver_keep_last_rewrites_control_dict_and_marks_not_converged(monkeypatch, tmp_path: Path) -> None:
+    from threading import Event
+
+    contract, case_dir, mesh = checked_case(tmp_path)
+    monkeypatch.setattr(solver_execution, "resolve_tool", lambda *args: {"version_pin": "v2412"})
+    monkeypatch.setattr(solver_execution, "required_fields", lambda *args: ("omega",))
+    log = (FIXTURES / "simpleFoam_kOmegaSST.log").read_text(encoding="utf-8")
+    contract = contract.model_copy(update={"solver": contract.solver.model_copy(update={"residual_target": 1e-4})})
+    control = case_dir / "system/controlDict"
+    keep_last = Event()
+    saw_write_now: list[bool] = []
+
+    def fake_run(*args, **kwargs):
+        lines = log.splitlines(keepends=True)
+        for idx, line in enumerate(lines):
+            if idx == 1:
+                keep_last.set()
+            kwargs["on_stdout"](line)
+            if idx >= 2:
+                saw_write_now.append("stopAt writeNow;" in control.read_text(encoding="utf-8"))
+        return ToolRunResult(0, log, "")
+
+    monkeypatch.setattr(solver_execution, "run_tool", fake_run)
+    monkeypatch.setattr(solver_execution, "_case_input_error", lambda *args: None)
+    result = solver_execution.execute_serial_solver(contract, case_dir, mesh, keep_last=keep_last)
+    assert result.status == "finished"
+    assert result.user_stopped_kept is True
+    assert result.residual_converged is False
+    assert saw_write_now and all(saw_write_now)

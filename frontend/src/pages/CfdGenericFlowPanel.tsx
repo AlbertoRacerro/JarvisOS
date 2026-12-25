@@ -363,6 +363,7 @@ function GenericCfdRunEvidence({
         {run.solver_mode !== "twoPhaseEulerFoam" && run.residual_converged !== undefined
           ? ` · ${run.residual_converged ? "residuals converged" : "residuals not converged"}`
           : ""}
+        {run.user_stopped_kept ? " · stopped by user (last state kept, non a convergenza)" : ""}
         {run.stale ? ` · stale: ${formatStaleReasons(run.stale_reasons)}` : ""}
       </p>
       <p>
@@ -761,10 +762,16 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
     }
   };
 
-  const stopRun = async (runId: string) => {
+  const stopRun = async (runId: string, keepLastState = false) => {
     setRunError(null);
     try {
-      await stopComponentGenericCfdRun(projectId, versionId, componentId, runId);
+      await stopComponentGenericCfdRun(
+        projectId,
+        versionId,
+        componentId,
+        runId,
+        keepLastState ? { keep_last_state: true } : undefined,
+      );
     } catch (cause) {
       if (alive.current) setRunError(errorText(cause, "The run could not be stopped."));
     }
@@ -1023,20 +1030,31 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
                       {item.state === "finished" && item.solver_mode !== "twoPhaseEulerFoam" && item.residual_converged !== undefined
                         ? item.residual_converged
                           ? " · converged"
-                          : " · not converged"
+                          : item.user_stopped_kept
+                            ? " · stopped (last state kept, not converged)"
+                            : " · not converged"
                         : ""}
                     </td>
                     <td>{item.stale ? `Stale: ${formatStaleReasons(item.stale_reasons)}` : "Current"}</td>
                     <td>{item.mesh_run_id.slice(0, 8)}</td>
                     <td>
                       {canStop(item.state) || item.state === "stopping" ? (
-                        <button
-                          type="button"
-                          disabled={item.state === "stopping"}
-                          onClick={() => void stopRun(item.run_id)}
-                        >
-                          {item.state === "stopping" ? "Stopping…" : "Stop"}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={item.state === "stopping"}
+                            onClick={() => void stopRun(item.run_id)}
+                          >
+                            {item.state === "stopping" ? "Stopping…" : "Stop"}
+                          </button>{" "}
+                          <button
+                            type="button"
+                            disabled={item.state === "stopping" || item.state === "queued"}
+                            onClick={() => void stopRun(item.run_id, true)}
+                          >
+                            {item.state === "stopping" ? "Stopping…" : "Ferma e tieni l'ultimo stato"}
+                          </button>
+                        </>
                       ) : null}{" "}
                       <button
                         type="button"

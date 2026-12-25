@@ -78,6 +78,7 @@ _SECRET_ASSIGN_RE = re.compile(
 _lock = threading.RLock()
 _executor = ThreadPoolExecutor(max_workers=MAX_ACTIVE_GLOBAL, thread_name_prefix="cfd-case")
 _active: dict[str, threading.Event] = {}  # run_id -> stop request, only for runs this process is running
+_keep_last: dict[str, threading.Event] = {}  # run_id -> cooperative stop-and-keep-last-state request
 
 
 class CaseRunError(Exception):
@@ -260,26 +261,42 @@ def measure_run(contract: PipeStudyContract, case: Path, execution: Any) -> dict
 
 
 def _perform(path: Path, run_id: str, contract: PipeStudyContract, stop: threading.Event,
-             processors: int = 1) -> None:
+             processors: int = 1, keep_last: threading.Event | None = None) -> None:
     events = _Events(path)
     try:
         with _lock:
             record = _read(path)
-            if stop.is_set():  # stopped while queued: never start tools
+            if stop.is_set() or (keep_last is not None and keep_last.is_set()):  # stopped while queued: never start tools
                 final: dict[str, Any] = {"state": "stopped", "message": "Stopped before the case started."}
             else:
                 _write(path / "run.json", {**record, "state": "running", "started_at": _now()})
                 final = {}
         if not final:
-            execution = execute_pipe_case(contract, path / "case", cancel=stop, on_log=events.log,
-                                          on_residual=events.residual, processors=processors)
+            execution = execute_pipe_case(contract, path / "case", cancel=stop, keep_last=keep_last,
+                                          on_log=events.log, on_residual=events.residual, processors=processors)
+            kept_stop = bool(keep_last is not None and keep_last.is_set())
+            if stop.is_set():
+                state = "stopped"
+            elif execution.status == "finished":
+                state = "finished"
+            elif kept_stop and (
+                (execution.solver is None and "CANCELLED" in (execution.mesh.reason or ""))
+                or (execution.solver is not None and execution.solver.reason == "CANCELLED")
+            ):
+                state = "stopped"
+            else:
+                state = execution.status
+            user_stopped_kept = state == "finished" and (
+                kept_stop or bool(execution.solver and execution.solver.user_stopped_kept)
+            )
+            residual_converged = False if user_stopped_kept else bool(execution.solver and execution.solver.residual_converged)
             summary = {"case_status": execution.status, "mesh_status": execution.mesh.status,
                        "mesh_reason": _plain(execution.mesh.reason or "") or None,
                        "solver_status": execution.solver.status if execution.solver else None,
                        "solver_reason": _plain(execution.solver.reason or "") or None if execution.solver else None,
-                       "residual_converged": bool(execution.solver and execution.solver.residual_converged),
+                       "residual_converged": residual_converged,
+                       "user_stopped_kept": user_stopped_kept,
                        "iterations": len(execution.solver.iterations) if execution.solver else 0}
-            state = "stopped" if stop.is_set() else execution.status
             final = {"state": state, **summary}
             if state == "finished":
                 final["measurement"] = measure_run(contract, path / "case", execution)
@@ -292,6 +309,7 @@ def _perform(path: Path, run_id: str, contract: PipeStudyContract, stop: threadi
         _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
                                    "events_truncated": events.truncated})
         _active.pop(run_id, None)
+        _keep_last.pop(run_id, None)
 
 
 def _admit_start(workspace_id: str, component_id: str) -> None:
@@ -407,12 +425,13 @@ def _perform_generic_flow(
     mesh_setup_digest: str,
     stop: threading.Event,
     pre_execute_check: Callable[[], str | None] | None = None,
+    keep_last: threading.Event | None = None,
 ) -> None:
     events = _Events(path)
     try:
         with _lock:
             record = _read(path)
-            if stop.is_set():
+            if stop.is_set() or (keep_last is not None and keep_last.is_set()):
                 final: dict[str, Any] = {"state": "stopped", "message": "Stopped before the generic flow run started."}
             else:
                 _write(path / "run.json", {**record, "state": "running", "started_at": _now()})
@@ -439,12 +458,27 @@ def _perform_generic_flow(
                 current_mesh_setup_digest=mesh_setup_digest,
                 expected_setup_digest=admission.setup_digest,
                 cancel=stop,
+                keep_last=keep_last,
                 on_log=events.log,
                 on_residual=events.residual,
                 on_progress=lambda values: events.emit("progress", **values),
             )
             payload = _finite(execution.model_dump(mode="json"))
-            state = "stopped" if stop.is_set() else ("finished" if execution.status == "finished" else "failed")
+            kept_stop = bool(keep_last is not None and keep_last.is_set())
+            if stop.is_set():
+                state = "stopped"
+            elif execution.status == "finished":
+                state = "finished"
+            elif kept_stop and "CANCELLED" in execution.reasons:
+                state = "stopped"
+            else:
+                state = "failed"
+            user_stopped_kept = state == "finished" and (kept_stop or bool(execution.user_stopped_kept))
+            if user_stopped_kept:
+                payload["residual_converged"] = False
+                payload["user_stopped_kept"] = True
+            else:
+                payload["user_stopped_kept"] = False
             final = {"state": state, **payload}
             if state in {"failed", "stopped"} and execution.reasons:
                 final["message"] = _plain("; ".join(execution.reasons))
@@ -456,6 +490,7 @@ def _perform_generic_flow(
         _write(path / "run.json", {**record, **final, "finished_at": _now(), "events": events.count,
                                    "events_truncated": events.truncated})
         _active.pop(run_id, None)
+        _keep_last.pop(run_id, None)
 
 
 def start_generic_flow_run(
@@ -520,7 +555,9 @@ def start_generic_flow_run(
             queued_at=record["queued_at"] if isinstance(record["queued_at"], str) else None,
         )
         stop = threading.Event()
+        keep_last = threading.Event()
         _active[run_id] = stop
+        _keep_last[run_id] = keep_last
         try:
             _executor.submit(
                 _perform_generic_flow,
@@ -535,9 +572,11 @@ def start_generic_flow_run(
                 mesh_setup_digest,
                 stop,
                 pre_execute_check,
+                keep_last,
             )
         except RuntimeError:
             _active.pop(run_id, None)
+            _keep_last.pop(run_id, None)
             raise
     return {**record, "live": True}
 
@@ -1262,11 +1301,14 @@ def start_run(workspace_id: str, component_id: str, regime: str, contract: PipeS
             queued_at=record["queued_at"] if isinstance(record["queued_at"], str) else None,
         )
         stop = threading.Event()
+        keep_last = threading.Event()
         _active[run_id] = stop
+        _keep_last[run_id] = keep_last
         try:
-            _executor.submit(_perform, path, run_id, contract, stop, processors)
+            _executor.submit(_perform, path, run_id, contract, stop, processors, keep_last)
         except RuntimeError:
             _active.pop(run_id, None)
+            _keep_last.pop(run_id, None)
             raise
     return {**record, "live": True}
 
@@ -1355,13 +1397,24 @@ def read_run_contract(workspace_id: str, component_id: str, run_id: str) -> Pipe
         raise CaseRunError("cfd_run_contract_missing", "CFD run has no readable contract", 404) from exc
 
 
-def request_stop(workspace_id: str, component_id: str, run_id: str) -> dict[str, Any]:
+def request_stop(
+    workspace_id: str,
+    component_id: str,
+    run_id: str,
+    *,
+    keep_last_state: bool = False,
+) -> dict[str, Any]:
     path = _run_dir(workspace_id, component_id, run_id)
     with _lock:
         record = _settled(path, _read(path))
         if record["state"] in {"queued", "running"} and run_id in _active:
-            _active[run_id].set()
-            record = {**record, "state": "stopping", "stop_requested_at": _now()}
+            if keep_last_state and record["state"] == "running" and run_id in _keep_last:
+                _keep_last[run_id].set()
+                record = {**record, "state": "stopping", "stop_requested_at": _now(), "stop_mode": "keep_last_state"}
+            else:
+                _active[run_id].set()
+                extra = {"stop_mode": "keep_last_state"} if keep_last_state else {}
+                record = {**record, "state": "stopping", "stop_requested_at": _now(), **extra}
             _write(path / "run.json", record)
             return {**record, "live": True, "stop": "requested"}
     return {**record, "live": record["state"] in ACTIVE_STATES, "stop": "noop"}

@@ -53,6 +53,7 @@ class SolverExecution(BaseModel):
     reason: str | None = None
     iterations: list[IterationResiduals] = []
     residual_converged: bool = False
+    user_stopped_kept: bool = False
     solver_version: str | None = None
 
 
@@ -87,9 +88,17 @@ def _case_input_error(contract: PipeStudyContract, case_dir: Path, mesh: MeshExe
 
 
 def _parallel_step(case_dir: Path, tool_id: str, args: list[str], registry_path: Path | None, cancel: Event | None,
-                   on_log: Callable[[str, str], None] | None, version: str) -> SolverExecution | None:
+                   on_log: Callable[[str, str], None] | None, version: str,
+                   keep_last: Event | None = None) -> SolverExecution | None:
     """Run decomposePar or reconstructPar; a refusal when it did not finish cleanly, otherwise None."""
-    live = (lambda line: on_log(tool_id, line)) if on_log is not None else None
+    if on_log is not None or keep_last is not None:
+        def live(line: str) -> None:
+            if keep_last is not None and keep_last.is_set() and cancel is not None:
+                cancel.set()
+            if on_log is not None:
+                on_log(tool_id, line)
+    else:
+        live = None
     kwargs: dict[str, Any] = {"on_stdout": live} if live is not None else {}
     result = run_tool(tool_id, args, case_dir, timeout=PARALLEL_STEP_TIMEOUT_S, registry_path=registry_path,
                       cancel=cancel, **kwargs)
@@ -120,16 +129,18 @@ def _ask_safe_stop(contract: PipeStudyContract, case_dir: Path) -> None:
 def execute_serial_solver(
     contract: PipeStudyContract, case_dir: Path, mesh: MeshExecution, *,
     registry_path: Path | None = None, cancel: Event | None = None,
+    keep_last: Event | None = None,
     on_residual: Callable[[IterationResiduals], None] | None = None,
 ) -> SolverExecution:
     """Run pinned simpleFoam only for the exact case whose mesh was accepted."""
     return execute_solver(contract, case_dir, mesh, 1, registry_path=registry_path, cancel=cancel,
-                          on_residual=on_residual)
+                          keep_last=keep_last, on_residual=on_residual)
 
 
 def execute_solver(
     contract: PipeStudyContract, case_dir: Path, mesh: MeshExecution, processors: int, *,
     registry_path: Path | None = None, cancel: Event | None = None,
+    keep_last: Event | None = None,
     on_residual: Callable[[IterationResiduals], None] | None = None,
     on_log: Callable[[str, str], None] | None = None,
 ) -> SolverExecution:
@@ -143,7 +154,7 @@ def execute_solver(
     reason = _case_input_error(contract, case_dir, mesh, version, processors)
     if reason:
         return SolverExecution(status="refused", reason=reason, solver_version=version)
-    if cancel is not None and cancel.is_set():
+    if (cancel is not None and cancel.is_set()) or (keep_last is not None and keep_last.is_set()):
         return SolverExecution(status="refused", reason="CANCELLED", solver_version=version)
     solver_tool, solver_args = "openfoam_simplefoam", ["-case", str(case_dir)]
     if processors > 1:
@@ -158,17 +169,23 @@ def execute_solver(
             return SolverExecution(status="refused", reason="MPI Pstream library is missing",
                                    solver_version=version)
         refusal = _parallel_step(case_dir, "openfoam_decomposepar", ["-case", str(case_dir)], registry_path, cancel,
-                                 on_log, version)
+                                 on_log, version, keep_last=keep_last)
         if refusal is not None:
             return refusal
+        if keep_last is not None and keep_last.is_set():
+            return SolverExecution(status="refused", reason="CANCELLED", solver_version=version)
     live_stream = ResidualStream()
-    live_parse_failed = stop_asked = False
+    live_parse_failed = stop_asked = user_stopped_kept = False
     recent: deque[IterationResiduals] = deque(maxlen=STOP_WINDOW)
     fields = required_fields(("k", "omega") if contract.turbulence_model == "kOmegaSST" else
                              ("k", "epsilon") if contract.turbulence_model == "kEpsilon" else ())
 
     def forward(chunk: str) -> None:
-        nonlocal live_parse_failed, stop_asked
+        nonlocal live_parse_failed, stop_asked, user_stopped_kept
+        if keep_last is not None and keep_last.is_set() and not stop_asked:
+            stop_asked = True
+            user_stopped_kept = True
+            _ask_safe_stop(contract, case_dir)
         if live_parse_failed:
             return
         try:
@@ -210,6 +227,7 @@ def execute_solver(
                                  registry_path, cancel, on_log, version)
         if refusal is not None:
             return refusal.model_copy(update={"iterations": rows})
-    passed = converged(rows, fields, contract.solver.residual_target, window=CONVERGED_WINDOW)
+    kept_stop = user_stopped_kept or (keep_last is not None and keep_last.is_set())
+    passed = False if kept_stop else converged(rows, fields, contract.solver.residual_target, window=CONVERGED_WINDOW)
     return SolverExecution(status="finished", iterations=rows, residual_converged=passed,
-                           solver_version=version)
+                           user_stopped_kept=kept_stop, solver_version=version)

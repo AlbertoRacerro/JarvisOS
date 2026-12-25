@@ -1163,3 +1163,49 @@ def test_convergence_stop_oserror_does_not_abort_run(monkeypatch, tmp_path: Path
     assert res.status == "finished" and res.residual_converged is True
 
 
+
+
+def test_keep_last_rewrites_control_dict_and_forces_residual_converged_false(monkeypatch, tmp_path: Path) -> None:
+    """Cooperative keep-last stop rewrites controlDict with stopAt writeNow and marks residual_converged=False."""
+    mesh_rec, mesh_setup, mesh_dir = _mesh_fixture(tmp_path)
+    case_dir = tmp_path / "flow_keep_last"
+    admission = admit_generic_flow_settings(
+        {"endTime": 500, "writeInterval": 100, "residual_target": 1e-4},
+        {"endTime": "user", "writeInterval": "user", "residual_target": "user"},
+        host_readings=HOST,
+    )
+    monkeypatch.setattr(generic_flow_execution, "resolve_tool", lambda tid, _reg=None: {"version_pin": "v2412"})
+    keep_last = Event()
+    log_text = _solver_log(11, thermal=False, turb=("k", "omega"), residual=1e-6)
+    saw_write_now: list[bool] = []
+
+    def fake_run(tool_id, args, cwd, timeout, registry_path, *, cancel, on_stdout, limits):
+        ctrl = Path(cwd) / "system" / "controlDict"
+        lines = log_text.splitlines(keepends=True)
+        for idx, line in enumerate(lines):
+            if idx == 1:
+                keep_last.set()
+            if on_stdout is not None:
+                on_stdout(line)
+            if idx >= 2:
+                saw_write_now.append("writeNow" in ctrl.read_text(encoding="utf-8"))
+        _write_fake_postprocessing(Path(cwd), final_time="11", phi_in=-0.2, phi_out=0.2, p_in_kin=0.05, p_out_kin=0.0)
+        return ToolRunResult(0, log_text, "")
+
+    monkeypatch.setattr(generic_flow_execution, "run_tool", fake_run)
+    res = execute_generic_flow(
+        admission,
+        mesh_run_id=mesh_rec["run_id"],
+        mesh_run_record=mesh_rec,
+        mesh_setup=mesh_setup,
+        mesh_case_dir=mesh_dir,
+        case_dir=case_dir,
+        current_candidate_digest=CANDIDATE_DIGEST,
+        current_mesh_setup_digest=MESH_SETUP_DIGEST,
+        keep_last=keep_last,
+    )
+    assert res.status == "finished"
+    assert res.user_stopped_kept is True
+    assert res.residual_converged is False
+    assert saw_write_now and all(saw_write_now)
+    assert res.observables

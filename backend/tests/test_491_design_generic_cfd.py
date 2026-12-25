@@ -688,6 +688,48 @@ def test_generic_cfd_log_sanitizer_covers_dot_numeric_paths_and_escaped_quotes()
     assert _sanitize_log_line("Time = 1 U 1.2 m/s ratio 1/2") == "Time = 1 U 1.2 m/s ratio 1/2"
 
 
+def test_generic_cfd_stop_keep_last_state_keeps_observables_and_marks_not_converged(monkeypatch) -> None:
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id, mesh_run_id = _setup_component_with_mesh(client, monkeypatch, "gcfd-keep")
+        assert _put_generic_setup(client, base, project_id, component_id, mesh_run_id).status_code == 200
+        entered = threading.Event()
+
+        def slow_execute(admission, **kwargs):
+            cancel: threading.Event = kwargs["cancel"]
+            keep_last: threading.Event = kwargs["keep_last"]
+            entered.set()
+            assert keep_last.wait(10)
+            assert not cancel.is_set()
+            return GenericFlowExecution(
+                status="finished",
+                solver_mode=admission.values["solver_mode"],
+                settings={"values": dict(admission.values), "sources": dict(admission.sources)},
+                setup_digest=admission.setup_digest,
+                mesh_run_id=kwargs["mesh_run_id"],
+                candidate_digest=kwargs["current_candidate_digest"],
+                mesh_setup_digest=kwargs["current_mesh_setup_digest"],
+                residual_converged=True,
+                observables={"pressure_drop_pa": 5.0},
+            )
+
+        monkeypatch.setattr(case_runs, "execute_generic_flow", slow_execute)
+        run_id = client.post(f"{base}/{component_id}/generic-cfd-runs").json()["run_id"]
+        assert entered.wait(10)
+        stop_resp = client.post(
+            f"{base}/{component_id}/generic-cfd-runs/{run_id}/stop",
+            json={"keep_last_state": True},
+        )
+        assert stop_resp.status_code == 200
+        assert stop_resp.json()["state"] == "stopping"
+        assert stop_resp.json()["stop_mode"] == "keep_last_state"
+        done = _wait(client, f"{base}/{component_id}/generic-cfd-runs/{run_id}", {"finished"})
+        assert done["state"] == "finished"
+        assert done["residual_converged"] is False
+        assert done["user_stopped_kept"] is True
+        assert done["observables"]["pressure_drop_pa"] == 5.0
+
+
 def test_generic_cfd_setup_get_exposes_active_undo_token_for_one_click_ui(
     isolated_data_root,
     monkeypatch,

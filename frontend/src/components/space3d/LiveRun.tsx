@@ -37,7 +37,7 @@ export function ResidualChart({ points, target, title = "Residui" }: Readonly<{ 
 
 /** A run being computed, or one that just ended without a result: what it is doing, how long is left, and the way out. */
 export default function LiveRun({ run, follow, target, maxIterations, problem, onStop }: Readonly<{
-  run: CfdRun; follow: Follow; target: number | null; maxIterations: number | null; problem: string | null; onStop(): Promise<void>;
+  run: CfdRun; follow: Follow; target: number | null; maxIterations: number | null; problem: string | null; onStop(keepLastState?: boolean): Promise<void>;
 }>) {
   const live = run.state === "queued" || run.state === "running" || run.state === "stopping";
   const [now, setNow] = useState(() => Date.now()), [asked, setAsked] = useState(false);
@@ -51,9 +51,12 @@ export default function LiveRun({ run, follow, target, maxIterations, problem, o
   const failed = live ? null : failureText(run);
   return <section className="space3d-dock space3d-live" aria-label={live ? "Calcolo in corso" : "Calcolo non riuscito"} data-state={run.state}>
     <div className="space3d-live__head">
-      <strong role="status">{live ? "In attesa del risultato" : stageText(run.state, points.length)}</strong>
-      {live ? <span>{stageText(run.state, points.length)}</span> : null}
-      {live ? <button type="button" className="space3d-live__stop" disabled={asked || run.state === "stopping"} onClick={() => { setAsked(true); void onStop().finally(() => setAsked(false)); }}>{asked || run.state === "stopping" ? "Si ferma…" : "Ferma"}</button> : null}
+      <strong role="status">{live ? "In attesa del risultato" : stageText(run.state, points.length, run.user_stopped_kept)}</strong>
+      {live ? <span>{stageText(run.state, points.length, run.user_stopped_kept)}</span> : null}
+      {live ? <>
+        <button type="button" className="space3d-live__stop" disabled={asked || run.state === "stopping"} onClick={() => { setAsked(true); void onStop(false).finally(() => setAsked(false)); }}>{asked || run.state === "stopping" ? "Si ferma…" : "Ferma"}</button>
+        <button type="button" className="space3d-live__stop space3d-live__stop--keep" disabled={asked || run.state === "stopping" || run.state === "queued"} onClick={() => { setAsked(true); void onStop(true).finally(() => setAsked(false)); }}>{asked || run.state === "stopping" ? "Si ferma…" : "Ferma e tieni l'ultimo stato"}</button>
+      </> : null}
     </div>
     {live ? <div className="space3d-live__bar" data-waiting={!points.length || undefined} role="progressbar" aria-label="Quanto manca alla convergenza" aria-valuemin={0} aria-valuemax={100}
       {...(points.length ? { "aria-valuenow": Math.round(share * 100) } : {})}><i style={{ width: `${points.length ? Math.max(2, share * 100) : 100}%` }} /></div> : null}

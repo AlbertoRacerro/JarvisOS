@@ -61,10 +61,19 @@ export function useFluidRuns(projectId: string | null, versionId: string | null,
   // A run asked for in the chat shows here as one started with the button.
   useEffect(() => listenForJarvisChange(() => { void refresh().catch(() => undefined); }), [refresh]);
 
-  const stop = useCallback(async () => {
+  const stop = useCallback(async (keepLastState?: boolean) => {
     if (!activeId || !projectId || !versionId || !componentId) return;
     setStopProblem(null);
-    try { await stopComponentCfdRun(projectId, versionId, componentId, activeId); await refresh(); }
+    try {
+      await stopComponentCfdRun(
+        projectId,
+        versionId,
+        componentId,
+        activeId,
+        keepLastState !== undefined ? { keep_last_state: keepLastState } : undefined,
+      );
+      await refresh();
+    }
     catch { setStopProblem("La richiesta di fermare il calcolo non è arrivata: riprova."); }
   }, [activeId, projectId, versionId, componentId, refresh]);
 

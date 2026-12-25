@@ -812,16 +812,27 @@ def get_component_generic_cfd_run_events(
         raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
 
 
+class StopRunRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    keep_last_state: bool = False
+
+
 @router.post("/{component_id}/generic-cfd-runs/{run_id}/stop")
 def stop_component_generic_cfd_run(
     project_id: str,
     version_id: str,
     component_id: str,
     run_id: str,
+    body: StopRunRequest | None = None,
 ) -> dict[str, Any]:
     workspace_id = _owned_generic_run_scope(project_id, version_id, component_id, run_id)
     try:
-        return case_runs.request_stop(workspace_id, component_id, run_id)
+        return case_runs.request_stop(
+            workspace_id,
+            component_id,
+            run_id,
+            keep_last_state=bool(body and body.keep_last_state),
+        )
     except case_runs.CaseRunError as error:
         raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
 

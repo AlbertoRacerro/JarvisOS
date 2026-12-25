@@ -384,3 +384,51 @@ def test_template_source_is_snapshotted_without_actor_identifiers(monkeypatch, s
     assert record.pop("source") == expected and "private-id" not in json.dumps(record)
     paths[0].write_text(json.dumps(record))
     assert client.get(run_url).json()["source"] == "unknown"
+
+
+def test_stop_keep_last_state_finishes_as_not_converged_and_keeps_measurement(monkeypatch, setup) -> None:
+    client, url, _ = setup
+    entered = threading.Event()
+
+    def fake(contract, case_dir, *, cancel, keep_last, **_):
+        entered.set()
+        assert keep_last.wait(10)
+        assert not cancel.is_set()
+        mesh = MeshExecution.model_construct(status="accepted", check=None, reason=None, case_manifest=None)
+        solver = SolverExecution(status="finished", iterations=[ROW], residual_converged=True)
+        return PipeCaseExecution.model_construct(status="finished", mesh=mesh, solver=solver)
+
+    monkeypatch.setattr(case_runs, "execute_pipe_case", fake)
+    monkeypatch.setattr(case_runs, "measure_run", lambda *_a, **_k: {"status": "measured", "pressure_gradient_pa_m": 12.3})
+    run_url = f"{url}/{_start(client, url).json()['run_id']}"
+    assert entered.wait(10)
+    stopped = client.post(f"{run_url}/stop", json={"keep_last_state": True}).json()
+    assert stopped["state"] == "stopping" and stopped["stop"] == "requested"
+    assert stopped["stop_mode"] == "keep_last_state"
+    done = _wait(client, run_url, {"finished"})
+    assert done["state"] == "finished"
+    assert done["residual_converged"] is False
+    assert done["user_stopped_kept"] is True
+    assert done["measurement"]["status"] == "measured"
+
+
+def test_stop_keep_last_state_cancelled_before_solver_ends_as_stopped(monkeypatch, setup) -> None:
+    client, url, _ = setup
+    entered = threading.Event()
+
+    def fake(contract, case_dir, *, cancel, keep_last, **_):
+        entered.set()
+        assert keep_last.wait(10)
+        return PipeCaseExecution.model_construct(
+            status="refused",
+            mesh=MeshExecution.model_construct(status="accepted", check=None, reason=None, case_manifest=None),
+            solver=SolverExecution(status="refused", reason="CANCELLED"),
+        )
+
+    monkeypatch.setattr(case_runs, "execute_pipe_case", fake)
+    run_url = f"{url}/{_start(client, url).json()['run_id']}"
+    assert entered.wait(10)
+    stopped = client.post(f"{run_url}/stop", json={"keep_last_state": True}).json()
+    assert stopped["state"] == "stopping" and stopped["stop_mode"] == "keep_last_state"
+    done = _wait(client, run_url, {"stopped"})
+    assert done["state"] == "stopped"
