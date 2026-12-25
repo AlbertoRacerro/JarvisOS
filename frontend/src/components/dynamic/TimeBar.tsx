@@ -76,7 +76,7 @@ export default function TimeBar({ workspaceId, draft, runs, onValues }: Readonly
       <button type="button" className="time-bar__play" disabled={!shown} aria-label={playing ? "Ferma" : "Scorri nel tempo"} onClick={() => { if (at >= last) setCursor(0); setPlaying((value) => !value); }}>{playing ? "❚❚" : "▶"}</button>
       <output aria-label="Istante mostrato">{shown ? instantText(shown.times[at]!, start) : "Apro la prova…"}</output>
       <label>Sul flowsheet<select value={quantity?.id ?? ""} onChange={(event) => setWanted(event.target.value)}>
-        {quantities.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+        {quantities.map((item) => <option key={item.id} value={item.id}>{item.unit ? `${item.label} [${item.unit}]` : item.label}</option>)}</select></label>
       {finished.length > 1 ? <label>Prova<select value={run.job_id} onChange={(event) => setRunId(event.target.value)}>{finished.map((item) =>
         <option key={item.job_id} value={item.job_id}>{item.scenario_id} · {item.finished_at ? new Date(item.finished_at).toLocaleString("it-IT", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""}</option>)}</select></label> : null}
       {run.current === false ? <span className="time-bar__stale">Il flowsheet è cambiato dopo questa prova</span> : null}
