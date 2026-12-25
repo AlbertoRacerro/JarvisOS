@@ -126,12 +126,12 @@ class JarvisUnitContext:
     deadline: float
     cache: dict[str, Any]
     validation: bool = False
-    first_guess: bool = False  # a loop starts here: the streams that close it are still a guess
     workspace_id: str | None = None
     # Spec 190: every incoming material stream by port name, and the draft compounds; built-ins use `inlet` only.
     inlets: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
     compounds: list[str] = dataclass_field(default_factory=list)
     document: dict[str, Any] | None = None
+    first_guess: bool = False  # a loop starts here: the streams that close it are still a guess
 
     def remaining_s(self) -> float:
         return max(0.0, self.deadline - time.monotonic())
