@@ -23,7 +23,7 @@ type Props = Readonly<{
   onStation(x: number): void;
 }>;
 type Way = "heave" | "surge" | "pitch";
-type Hover = Readonly<{ left: number; top: number; value: string; where: string }>;
+type Hover = Readonly<{ left: number; flip: boolean; top: number; value: string; where: string }>;
 const WAYS: ReadonlyArray<readonly [Way, string]> = [["heave", "Su e giù"], ["surge", "Avanti e indietro"], ["pitch", "Beccheggio"]];
 const VIEWS: ReadonlyArray<readonly [string, string, readonly [number, number, number]]> = [
   ["Tutto", "Inquadra tutto il pezzo", [0.55, 0.5, 1]], ["Fronte", "Vista di fronte", [0, 0, 1]],
@@ -112,7 +112,7 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, d
       ray.setFromCamera(new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, 1 - ((event.clientY - rect.top) / rect.height) * 2), camera);
       const hit = ray.intersectObjects(probe.current.targets, false)[0];
       const found = hit ? probe.current.read(hit) : null;
-      return found ? { ...found, left: event.clientX - rect.left, top: event.clientY - rect.top } : null;
+      return found ? { ...found, left: event.clientX - rect.left, flip: event.clientX - rect.left > rect.width / 2, top: event.clientY - rect.top } : null;
     };
     let down: PointerEvent | null = null;
     const onMove = (event: PointerEvent) => { if (!event.buttons) setHover(read(event)); };
@@ -315,6 +315,6 @@ export default function SpaceCanvas({ geometryUrl, geometryState, lens, field, d
         onClick={() => setChoice(!enlarged)}>Sezione ×{number(ratio)}</button> : null}
       {painted?.symmetry.mirror_planes.length ? <button type="button" aria-pressed={closed} title="Chiude il tubo e mostra la parete tutta intorno" onClick={() => setClosed(!closed)}>Tubo intero</button> : null}
     </div> : null}
-    {hover ? <div className="space3d__probe" role="status" style={{ left: hover.left, top: hover.top }}><strong>{hover.value}</strong><span>{hover.where}</span>{scope ? <small title={scope}>{scope.split(" · ")[0]}</small> : null}</div> : null}
+    {hover ? <div className="space3d__probe" data-flip={hover.flip || undefined} role="status" style={{ left: hover.left, top: hover.top }}><strong>{hover.value}</strong><span>{hover.where}</span>{scope ? <small title={scope}>{scope.split(" · ")[0]}</small> : null}</div> : null}
   </section>;
 }

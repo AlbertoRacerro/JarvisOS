@@ -20,7 +20,7 @@ import { listStudioLibrary, type StudioLibraryEntry } from "../api/studio";
 import ProcessDraftEditor from "../stages/ProcessDraftEditor";
 import Studio from "./Studio";
 import type { EngineeringPropertiesController } from "../components/engineering/EngineeringProperties";
-import { getDraft, type DraftObject, type DraftProjection } from "../api/processDraft";
+import { getDraft, listDrafts, type DraftObject, type DraftProjection } from "../api/processDraft";
 import ReducedModelsPanel from "./ReducedModelsPanel";
 import { CfdResultBlocks, CfdRunPicker, type CfdRunsRead } from "./CfdResultsCompare";
 import CfdGenericFlowPanel from "./CfdGenericFlowPanel";
@@ -213,8 +213,18 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const [timeValues, setTimeValues] = useState<ReadonlyMap<string, string> | null>(null);
   const reportFlow = useCallback((draft: DraftProjection) => setFlow((current) => current?.draftId === draft.draft_id && current.revision === draft.revision
     ? current : { draftId: draft.draft_id, revision: draft.revision }), []);
+  // A flowsheet in the address that this version does not have (another version's, an old link) gives way to the version's own.
+  useEffect(() => {
+    if (view.stage !== "Plant" || !view.draftId || !active) return;
+    let live = true;
+    void listDrafts(active.data_workspace_id).then((rows) => {
+      if (live && !rows.some((row) => row.draft_id === view.draftId)) showView({ stage: "Plant", componentId: null, node: STAGE_NODE.Plant }, true);
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [view.stage, view.draftId, active?.data_workspace_id]); // eslint-disable-line react-hooks/exhaustive-deps
   /** Each click asks again: the panel may have been closed since. */
-  const [axialAsk, setAxialAsk] = useState(view.axial ? 1 : 0);
+  const [axialAsk, setAxialAsk] = useState<{ count: number; draftId: string | null }>({ count: view.axial ? 1 : 0, draftId: view.draftId ?? null });
+  useEffect(() => { if (view.stage !== "Dynamic") setAxialAsk({ count: 0, draftId: null }); }, [view.stage, active?.id]);
   // Fluid shows the field on the part; the section and the side by side comparison are one click away.
   const [flat, setFlat] = useState(false);
 
@@ -615,7 +625,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
             {plantUnit ? <>
               <strong>{plantUnit.unit.tag}</strong>
               <button type="button" onClick={() => openStage("CAD")}>Apri in 3D</button>
-              {isTubularUnit(plantUnit.unit) ? <button type="button" onClick={() => { setAxialAsk((value) => value + 1); showView({ stage: "Dynamic", draftId: plantUnit.draftId, axial: true, componentId: null, node: STAGE_NODE.Dynamic }); }}>Ossigeno lungo il tubo</button> : null}
+              {isTubularUnit(plantUnit.unit) ? <button type="button" onClick={() => { setAxialAsk((value) => ({ count: value.count + 1, draftId: plantUnit.draftId })); showView({ stage: "Dynamic", draftId: plantUnit.draftId, axial: true, componentId: null, node: STAGE_NODE.Dynamic }); }}>Ossigeno lungo il tubo</button> : null}
             </> : <span>Clic per scegliere un'unità, doppio clic per aprirla in 3D</span>}
             <button type="button" className="design-project__context-end" onClick={() => setEnvironmentOpen(true)} {...designTarget("design.link.environment")}>Meteo e mare…</button>
             {firstVersion ? <AppLink href="/design/process" navigate={navigate} {...designTarget("design.link.process-editor")}>Editor completo</AppLink> : null}
@@ -625,7 +635,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
           {environmentOpen ? <Suspense fallback={<p role="status">Apro i profili ambientali…</p>}><EnvironmentPanel workspaceId={active.data_workspace_id} onClose={() => setEnvironmentOpen(false)} /></Suspense> : null}
         </> : <p>Apro la versione…</p>}
       </section>
-      {active && dynamicMode ? <DesignDynamicPanel key={active.id} workspaceId={active.data_workspace_id} plantDraftIds={plantDraftIds} requestedDraftId={view.draftId ?? null} axialAsk={axialAsk}
+      {active && dynamicMode ? <DesignDynamicPanel key={active.id} workspaceId={active.data_workspace_id} plantDraftIds={plantDraftIds} requestedDraftId={view.draftId ?? null} axialAsk={!axialAsk.draftId || axialAsk.draftId === flowDraftId ? axialAsk.count : 0}
         flow={flow} onValues={setTimeValues} onChooseDraft={(draftId, replace) => showView({ ...view, draftId }, replace)} onOpenPlant={() => showView({ stage: "Plant", componentId: null, node: STAGE_NODE.Plant })} /> : null}
     </div> : <div className={`design-project__body design-project__body--components${selectedNode === "Results" && fieldExpanded ? " design-project__body--field" : ""}`}
       style={{ "--design-left": `${widths.left}px`, "--design-right": `${widths.right}px` } as CSSProperties}>

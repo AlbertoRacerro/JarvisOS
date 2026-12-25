@@ -175,7 +175,7 @@ export default function DesignMotionPanel({
   const selectRun = async (runId: string) => {
     try {
       const detail = await getBenchRun(workspaceId, runId);
-      setActiveRun(detail);
+      if (current.current === workspaceId) setActiveRun(detail);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load run details.");
     }

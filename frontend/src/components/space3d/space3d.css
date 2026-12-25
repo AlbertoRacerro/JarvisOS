@@ -50,3 +50,4 @@
 .space3d__caption { position: absolute; inset: 3.1rem 1rem auto; margin: 0; font-size: .82rem; color: var(--color-text-secondary); }
 .space3d-dock__note { flex: 1 1 100%; margin: 0; color: var(--color-text-secondary); font-size: .82rem; }
 .space3d__mirror { position: absolute; inset: calc(100% + .1rem) .2rem auto auto; color: var(--color-text-secondary); font-size: .76rem; white-space: nowrap; }
+.space3d__probe[data-flip] { transform: translate(calc(-100% - .9rem), -50%); }
