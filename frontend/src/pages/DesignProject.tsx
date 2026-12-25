@@ -54,6 +54,7 @@ import DesignSplitter, { clampDesignWidth, type DesignPanelBounds } from "../com
 import DesignPartView from "./DesignPartView";
 import { comparedRuns } from "./cfdResultsCompare";
 import { motionOf, type Lens, type Motion } from "../components/space3d/space3dLogic";
+import DesignRequirements from "../components/design/DesignRequirements";
 import { designViewHref, readDesignView, spaceOf, SPACES, STAGE_LABEL, STAGE_NODE, type DesignView, type Space, type Stage } from "./designView";
 import "./designProject.css";
 
@@ -611,7 +612,11 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
       </div>
       <nav className="design-project__stages" aria-label="Sezioni del progetto" {...designTarget("design.stages")}>
         <div className="design-project__spaces">{SPACES.map((item) => <button key={item.id} type="button" aria-current={space === item.id ? "page" : undefined}
-          {...designTarget(SPACE_TARGET[item.id])} onClick={() => openSpace(item.id)}>{item.label}</button>)}</div>
+          {...designTarget(SPACE_TARGET[item.id])} onClick={() => openSpace(item.id)}>{item.label}</button>)}
+          {active ? <DesignRequirements key={active.id} projectId={projectId} versionId={active.id} place={`${stage}:${selectedId ?? ""}`}
+            onOpen={(source, componentId) => showView(source === "process" ? { stage: "Plant", componentId: null, node: STAGE_NODE.Plant }
+              : source === "costs" ? { stage: "Costi", componentId: null, node: STAGE_NODE.Costi }
+                : { stage: source === "flow" ? "CFD" : "Motion/Mechanics", componentId: componentId ?? selectedId, node: STAGE_NODE[source === "flow" ? "CFD" : "Motion/Mechanics"] })} /> : null}</div>
         {SPACES.filter((item) => item.id === space && item.stages.length > 1).map((item) => <div key={item.id} className="design-project__lenses" role="group" aria-label={item.label}>
           {item.stages.map((entry) => <button key={entry} type="button" aria-current={stage === entry || (space === "model" && stage === "Plant" && entry === "CAD") ? "step" : undefined}
             {...designTarget(STAGE_TARGET[entry as Exclude<Stage, "Costi">])} onClick={() => openStage(entry)}>{STAGE_LABEL[entry]}</button>)}</div>)}
