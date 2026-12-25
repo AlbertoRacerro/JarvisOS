@@ -150,8 +150,7 @@ assert.ok(withFreeAndPrepaid.includes("sola lettura"));
 
 // Placement: beside the Relay owner panel in Coding → Runtime, stacking on narrow screens.
 const page = read("src/pages/CodingWorkbench.tsx");
-assert.ok(page.includes('<div className="coding-relay-row"><RelayMonitorPanel /><ProviderQuotaPanel /></div>'));
+assert.ok(page.includes('{view === "quote" ? <ProviderQuotaPanel /> : null}'), "the quotas have a view of their own");
 const css = read("src/pages/CodingWorkbench.css");
-assert.ok(/@media \(max-width: 900px\) \{ \.coding-relay-row \{ grid-template-columns: minmax\(0, 1fr\); \} \}/.test(css));
 assert.ok(css.includes("prefers-reduced-motion: reduce) { .coding-quota-value"));
 console.log("217 provider quota rings: ok");

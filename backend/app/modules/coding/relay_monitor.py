@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,24 +27,36 @@ START_PENDING_TTL_SECONDS = 120
 START_OK_COOLDOWN_SECONDS = 15
 
 _observe: ModuleType | None = None
+_observe_lock = threading.Lock()
 
 
 def observe() -> ModuleType:
     """The spec 205 adapter, loaded once under the module names its own tests use."""
     global _observe
-    if _observe is None:
-        if "relay_continuity" not in sys.modules:
-            spec = importlib.util.spec_from_file_location("relay_continuity", SCRIPTS_DIR / "relay_continuity.py")
-            assert spec and spec.loader
-            module = importlib.util.module_from_spec(spec)
-            sys.modules["relay_continuity"] = module
-            spec.loader.exec_module(module)
-        spec = importlib.util.spec_from_file_location("relay_observe", SCRIPTS_DIR / "relay_observe.py")
+    if _observe is not None:
+        return _observe
+    with _observe_lock:  # a page asks for several things at once: nobody may see the module half loaded
+        if _observe is None:
+            _observe = _load_observe()
+    return _observe
+
+
+def _load_observe() -> ModuleType:
+    if "relay_continuity" not in sys.modules:
+        spec = importlib.util.spec_from_file_location("relay_continuity", SCRIPTS_DIR / "relay_continuity.py")
         assert spec and spec.loader
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _observe = module
-    return _observe
+        sys.modules["relay_continuity"] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            del sys.modules["relay_continuity"]
+            raise
+    spec = importlib.util.spec_from_file_location("relay_observe", SCRIPTS_DIR / "relay_observe.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def control_root() -> Path:

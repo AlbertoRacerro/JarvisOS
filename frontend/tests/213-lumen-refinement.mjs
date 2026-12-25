@@ -131,7 +131,7 @@ for (const token of ['role="separator"', 'aria-orientation="vertical"', "aria-va
 const AppLink = load("src/app/AppLink.tsx").default;
 const routes = load("src/app/routes.ts");
 const designTargets = load("src/app/designTargets.ts");
-const Rail = load("src/components/shell/Rail.tsx", { "../../app/AppLink": { default: AppLink }, "../../app/routes": routes, "../../app/designTargets": designTargets, "../../app/navHistory": load("src/app/navHistory.ts"),
+const Rail = load("src/components/shell/Rail.tsx", { "../coding/UsageRing": { default: () => null }, "../../app/AppLink": { default: AppLink }, "../../app/routes": routes, "../../app/designTargets": designTargets, "../../app/navHistory": load("src/app/navHistory.ts"),
   // The Back/Forward icons: Phosphor's CommonJS build exports nothing under Node, so the rail gets its ES module.
   "@phosphor-icons/react": await import("@phosphor-icons/react") }).default;
 // Spec 229 replaced the always-expanded switcher with one collapsed Design tools group, open on its own pages.

@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight } from "@phosphor-icons/react";
 import AppLink, { type Navigate } from "../../app/AppLink";
 import { designTarget, type DesignTargetId } from "../../app/designTargets";
 import { useHistoryPosition } from "../../app/navHistory";
+import UsageRing from "../coding/UsageRing";
 import { DESIGN_TOOL_ITEMS, PRIMARY_NAV_ITEMS, type PrimaryNavId } from "../../app/routes";
 
 const RAIL_TARGET: Readonly<Record<PrimaryNavId, DesignTargetId>> = {
@@ -76,6 +77,7 @@ function Rail({ current, currentPath, navigate, project }: RailProps) {
           </div>
         ))}
       </div>
+      <UsageRing navigate={navigate} />
     </nav>
   );
 }

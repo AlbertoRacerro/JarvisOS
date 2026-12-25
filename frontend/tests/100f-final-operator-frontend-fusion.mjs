@@ -67,7 +67,7 @@ includesAll(app, [
   '<DevelopmentRoadmap mode="timeline" workspaceId={workspaceId} onWorkspaceChange={setWorkspaceId} />',
   '<DevelopmentRoadmap mode="calendar" workspaceId={workspaceId} onWorkspaceChange={setWorkspaceId} />',
   '<CodingWorkbench mode="repository" workspaceId={workspaceId} />',
-  '<CodingWorkbench mode="runtime" workspaceId={workspaceId} />'
+  '<CodingWorkbench mode="runtime" workspaceId={workspaceId} search={search} navigate={navigate} />'
 ], "missing final production surface composition");
 check(!app.includes("No server-owned roadmap item store") && !app.includes("No server-owned time-allocation calendar"), "Development still presents obsolete missing-authority states after 116 owner landed");
 check(codingWorkbench.includes("readSafeGithubUrl(repository, requestSha, path)") && codingWorkbench.includes("href={safeUrl}"), "Repository frontend/GitHub truth boundary is not explicit");

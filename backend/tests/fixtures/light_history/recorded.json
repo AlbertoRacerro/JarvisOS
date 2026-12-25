@@ -1,0 +1,54 @@
+{
+ "tool": "OpenFOAM v2412 blockMesh and postProcess",
+ "patches": {
+  "inlet": "inlet",
+  "outlet": "outlet",
+  "enclosure_wall": "walls"
+ },
+ "seeds": [
+  [
+   0.012,
+   0.0213,
+   0.0217
+  ],
+  [
+   0.012,
+   0.0307,
+   0.0113
+  ],
+  [
+   0.5,
+   0.5,
+   0.5
+  ],
+  [
+   0.012,
+   0.0,
+   0.0213
+  ]
+ ],
+ "nSubCycle": 2,
+ "inlet_speed_m_s": 0.01,
+ "beams": [
+  {
+   "direction": [
+    1.0,
+    0.5,
+    0.0
+   ],
+   "flux_w_m2": 100.0
+  },
+  {
+   "direction": [
+    1.0,
+    0.0,
+    -0.5
+   ],
+   "flux_w_m2": 40.0
+  }
+ ],
+ "window_patches": [
+  "inlet"
+ ],
+ "absorption_coefficient_1_m": 20.0
+}

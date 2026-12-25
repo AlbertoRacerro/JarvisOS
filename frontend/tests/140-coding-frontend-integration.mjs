@@ -16,7 +16,7 @@ const includesAll = (text, fragments, message) => {
 includesAll(app, [
   'import CodingWorkbench from "./pages/CodingWorkbench"',
   '<CodingWorkbench mode="repository" workspaceId={workspaceId} />',
-  '<CodingWorkbench mode="runtime" workspaceId={workspaceId} />'
+  '<CodingWorkbench mode="runtime" workspaceId={workspaceId} search={search} navigate={navigate} />'
 ], "Coding routes are not wired to the accepted 140 surface");
 
 includesAll(api, [

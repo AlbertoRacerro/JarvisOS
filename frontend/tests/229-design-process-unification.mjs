@@ -74,7 +74,7 @@ for (const stage of stages) {
 
 // ---- Rail targets render exactly once with their role and accessible name ----
 const AppLink = load("src/app/AppLink.tsx").default;
-const Rail = load("src/components/shell/Rail.tsx", { "../../app/AppLink": { default: AppLink }, "../../app/routes": routes, "../../app/designTargets": targets, "../../app/navHistory": load("src/app/navHistory.ts"),
+const Rail = load("src/components/shell/Rail.tsx", { "../coding/UsageRing": { default: () => null }, "../../app/AppLink": { default: AppLink }, "../../app/routes": routes, "../../app/designTargets": targets, "../../app/navHistory": load("src/app/navHistory.ts"),
   // The Back/Forward icons: Phosphor's CommonJS build exports nothing under Node, so the rail gets its ES module.
   "@phosphor-icons/react": await import("@phosphor-icons/react") }).default;
 const TAG_ROLE = { a: "link", nav: "navigation", button: "button" };
