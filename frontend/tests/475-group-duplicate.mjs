@@ -26,10 +26,10 @@ for (const pattern of [
 
 for (const pattern of [
   "GroupDuplicatePanel",
-  "Group into node",
-  "Duplicate",
-  "Series",
-  "Parallel",
+  "Raggruppa in un nodo",
+  "Duplica",
+  "In serie",
+  "In parallelo",
   "NumericInput",
   "parallelWiringCounts",
   "cascadeNodeCount",
@@ -56,7 +56,7 @@ for (const method of ["POST", "PATCH", "PUT", "DELETE", "patchDraft"]) {
 for (const pattern of [
   "<GroupDuplicatePanel",
   "key={draft.draft_id}",
-  "Groups &amp; Duplicate",
+  "Gruppi e duplicazione",
   "collapsedByMember",
   'data-port="group-entry"',
   'data-port="group-exit"',

@@ -36,11 +36,11 @@ const WHERE_SET: Record<ScanInputSource, string> = {
 
 // Units exactly as the backend SCAN_SETTINGS lists them.
 const SETTINGS: { key: ScanSettingKey; label: string; units: string[] }[] = [
-  { key: "inlet_oxygen_fraction", label: "Inlet oxygen, fraction of saturation", units: ["dimensionless"] },
-  { key: "oxygen_limit_fraction", label: "Oxygen limit, fraction of saturation", units: ["dimensionless"] },
-  { key: "peak_volumetric_productivity", label: "Daytime peak volumetric productivity",
+  { key: "inlet_oxygen_fraction", label: "Ossigeno in ingresso, frazione di saturazione", units: ["dimensionless"] },
+  { key: "oxygen_limit_fraction", label: "Limite ossigeno, frazione di saturazione", units: ["dimensionless"] },
+  { key: "peak_volumetric_productivity", label: "Produttività volumetrica di picco diurna",
     units: ["kg/(m3*d)", "kg/(m**3*h)", "g/(L*d)", "g/(L*h)"] },
-  { key: "available_head", label: "Available pump head", units: ["Pa", "kPa", "bar", "psi"] },
+  { key: "available_head", label: "Prevalenza pompa disponibile", units: ["Pa", "kPa", "bar", "psi"] },
 ];
 
 const num = (value: number) => Number(value.toPrecision(4)).toString();
@@ -108,8 +108,8 @@ function SettingsEditor({ title, unitId, stored, onApply }: Readonly<{
         </div>
       ))}
       <div className="scan-setting">
-        <button type="button" onClick={save}>Save</button>
-        <button type="button" onClick={clear}>Clear</button>
+        <button type="button" onClick={save}>Salva</button>
+        <button type="button" onClick={clear}>Azzera</button>
       </div>
     </fieldset>
   );
@@ -136,7 +136,7 @@ export function LimitingScanPanel({ workspaceId, draftId, revision, onApply }: R
       })
       .catch((err: unknown) => {
         if (!active) return;
-        setError(err instanceof Error ? err.message : "Failed to load limiting scan");
+        setError(err instanceof Error ? err.message : "Impossibile caricare la scansione dei vincoli");
         setLoading(false);
       });
     return () => {

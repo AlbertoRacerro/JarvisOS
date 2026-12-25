@@ -21,7 +21,7 @@ const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.ur
 
 // ---- palette and owner-driven badges: no owner words are hard-coded in the editor
 assert.match(editor, /registry\.units\.some\(\(unit\) => unit\.owner === "jarvis_bio"\)/);
-assert.match(editor, /<h3>Jarvis units<\/h3>/);
+assert.match(editor, /<h3>Unità Jarvis<\/h3>/);
 assert.match(editor, /registry\.units\.filter\(\(unit\) => unit\.owner === "jarvis_bio"\)/);
 assert.match(editor, /PhotobioreactorT1: "PBR"/);
 assert.doesNotMatch(editor, /\?\s*"Jarvis"\s*:\s*"DWSIM"/, "owner badge ternary must be gone");
@@ -50,11 +50,11 @@ assert.equal(pinDescription({ card_name: "N. gaditana", card_revision: "r-012345
   "N. gaditana, revision 01234567 · parameter set Set A, revision fedcba98");
 assert.match(resultsView, /nSourceNote\(result\.model_pin\.n_source\)/);
 assert.match(resultsView, /pinDescription\(result\.model_pin\)/);
-assert.match(inspector, /feed basis/);
-// Before a Run (and without a feed basis) Q and HRT read the one word `empty`, never an invented value.
-assert.match(inspector, /\(feed basis\)` : "empty"/);
+assert.match(inspector, /base alimento/);
+// Before a Run (and without a feed basis) Q and HRT read the one word `vuoto`, never an invented value.
+assert.match(inspector, /\(base alimento\)` : "vuoto"/);
 assert.match(editor, /feedBasis=\{draft\.pbr_feed_basis\?\.\[unit\.tag\]\}/);
-assert.match(editor, /Culture · Jarvis/, "outlet stream keeps its Culture · Jarvis fieldset");
+assert.match(editor, /Coltura · Jarvis/, "outlet stream keeps its Coltura · Jarvis fieldset");
 assert.match(editor, /!feed && cultureResult/, "culture fieldset is owner-independent");
 assert.match(editorCss, /draft-body--wide-inspector[\s\S]*380px/);
 
@@ -67,26 +67,26 @@ assert.match(inspector, /param\.group === name/, "parameters come from the regis
 assert.match(inspector, /set_unit_model/);
 assert.match(inspector, /model: card \? \{ card_id: card\.id, card_revision: card\.revision, card_digest: card\.digest \} : null/);
 assert.match(inspector, /set_unit_params/);
-assert.match(inspector, /result\?\.branch \?[^\n]*: "empty"/, "the branch reads empty before a Run");
-assert.match(inspector, /Stale · inputs changed since this Run/);
+assert.match(inspector, /result\?\.branch \?[^\n]*: "vuoto"/, "the branch reads empty before a Run");
+assert.match(inspector, /Non aggiornati · dati modificati dopo la simulazione/);
 assert.match(inspector, /QuantityInput/);
 
 // ---- picker: no raw HTML, shared allowlisted MathML, human revisions, explicit adoption
 for (const source of [picker, inspector, resultsView]) assert.doesNotMatch(source, /dangerouslySetInnerHTML|innerHTML\s*=/);
 assert.match(picker, /MathTree/);
 assert.match(library, /allowedMathTags/);
-for (const text of ["Use model card", "Clear model card", "A newer revision is available", "Adopt newer revision", "No model cards", "Browse models…", "Factors and equations", "Verification of"])
+for (const text of ["Usa questa scheda", "Rimuovi scheda modello", "È disponibile una revisione più recente", "Adotta revisione più recente", "Nessuna scheda modello", "Sfoglia modelli…", "Fattori ed equazioni", "Verifica dei valori"])
   assert.ok(picker.includes(text), `picker missing ${text}`);
 assert.match(picker, /setCurrent \? <Chips set=\{set\} \/>/, "latest set chips must not be presented as pinned values");
 assert.match(picker, /onClick=\{\(\) => onPin\(pinnedCard\)\}/);
-assert.match(picker, /title=\{`card \$\{pin\.card_id\}/, "raw ids stay in a tooltip, not the primary text");
+assert.match(picker, /title=\{`scheda \$\{pin\.card_id\}/, "raw ids stay in a tooltip, not the primary text");
 assert.match(picker, /disabled=\{Boolean\(refusal\) \|\| current\}/);
 assert.doesNotMatch(picker, /useEffect/, "adoption is never triggered by an effect");
 assert.match(inspector, /if \(libraryWasOpen\.current && !libraryOpen\) reload\(\)/, "closing the library refreshes the picker");
 assert.match(editor, /libraryOpen=\{biologyOpen\}/);
 
 // ---- results groups and labels
-for (const text of ["Results · Jarvis", "Steady state", "Residence time", "Culture", "Nitrogen, oxygen and light", "Hydraulics", "Unit balances", "Numerics", "Findings", "Caveats", "Generation allowance", "Tolerance", "Residual", "Fidelity", "Inputs changed since this Run"])
+for (const text of ["Risultati · Jarvis", "Regime stazionario", "Tempo di residenza", "Coltura", "Azoto, ossigeno e luce", "Idraulica", "Bilanci di unità", "Dettagli numerici", "Segnalazioni", "Avvertenze", "Margine di generazione", "Tolleranza", "Residuo", "Fedeltà", "I dati sono cambiati dopo questa simulazione"])
   assert.ok(resultsView.includes(text), `results missing ${text}`);
 assert.match(resultsView, /<details className="pbr-numerics">/);
 assert.match(resultsView, /result\.caveats!\.map/);
@@ -185,7 +185,7 @@ assert.equal(cardOnLatestSet([pinned, { ...onLatest, n_source: "HNO3" }], pinned
 assert.equal(cardOnLatestSet([pinned, { ...onLatest, factors: { ...onLatest.factors, loss: "loss.light_dark" } }], pinned, latest), undefined);
 assert.equal(cardOnLatestSet([pinned, { ...onLatest, parameter_set_digest: "sd1" }], pinned, latest), undefined);
 assert.equal(cardOnLatestSet([pinned], pinned, set()), undefined, "the pinned card itself is never a newer-set copy");
-assert.match(picker, /onClick=\{\(\) => onAdoptSet\(pinnedCard, setOf\(pinnedCard\)!\)\}>\{adopting \? "Adopting…" : "Adopt newer set revision"\}/);
+assert.match(picker, /onClick=\{\(\) => onAdoptSet\(pinnedCard, setOf\(pinnedCard\)!\)\}>\{adopting \? "Adozione in corso…" : "Adotta revisione set più recente"\}/);
 assert.equal(nSourceLabel("NH3"), "N source assumed: NH₃ — inlet N speciation unverified");
 assert.deepEqual(verificationChip("source_changed_since_verification"), { text: "source changed", tone: "warn" });
 assert.deepEqual(verificationChip("expert_reviewed"), { text: "expert reviewed", tone: "good" });
@@ -212,5 +212,5 @@ console.log("170 PBR unit frontend contract passed");
 
 assert.ok(T2_OPTICS_KEYS.has("centre_height_above_surface"));
 assert.ok(T2_OPTICS_KEYS.has("surface_albedo"));
-assert.ok(inspector.includes("albedo of the surface below (ground or water)"));
+assert.ok(inspector.includes("albedo della superficie sottostante (terreno o acqua)"));
 assert.match(pbrFieldError("surface_albedo", { text: "1.1", unit: "dimensionless" }, () => null), /0–1/);

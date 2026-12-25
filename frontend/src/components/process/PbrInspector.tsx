@@ -12,6 +12,14 @@ import "./PbrInspector.css";
 
 const TABS = ["Overview", "Geometry", "Biology", "Operation", "Light & environment", "Results"] as const;
 type Tab = (typeof TABS)[number];
+const TAB_LABELS: Record<Tab, string> = {
+  Overview: "Riepilogo",
+  Geometry: "Geometria",
+  Biology: "Biologia",
+  Operation: "Operazione",
+  "Light & environment": "Luce e ambiente",
+  Results: "Risultati",
+};
 const PARAM_TABS = new Set<Tab>(["Geometry", "Operation", "Light & environment"]);
 
 /** Typed jarvis-unit run with the matching registry/segment context; see ProcessDraftEditor. */
@@ -38,7 +46,7 @@ export default function PbrInspector({ workspaceId, draftId, revision, unit, spe
   const reload = useCallback(() => {
     void Promise.all([listBioCards(workspaceId), listBioSets(workspaceId), listBioForms(workspaceId)])
       .then(([nextCards, nextSets, nextForms]) => { setCards(nextCards); setSets(nextSets); setForms(nextForms); setLoadError(""); })
-      .catch((error: unknown) => setLoadError(error instanceof Error ? error.message : "Biology models could not be loaded"));
+      .catch((error: unknown) => setLoadError(error instanceof Error ? error.message : "Impossibile caricare i modelli biologici"));
   }, [workspaceId]);
   // Loaded on mount and whenever the Biology tab opens, so a card edited in the library shows up as a newer revision.
   useEffect(() => { if (tab === "Biology" || cards.length === 0) reload(); }, [tab, reload]);
@@ -67,14 +75,14 @@ export default function PbrInspector({ workspaceId, draftId, revision, unit, spe
   const opticsParams = registry.pbr_t2_params ?? [];
   const opticsModel = unit.options?.optics_model === "t2" ? "t2" : "t1";
   const tierLabel = opticsModel === "t2"
-    ? "Tier 2 · unqualified · profile-driven tube/array optics"
-    : "Tier 1 · unqualified · screening estimate";
+    ? "Tier 2 · non qualificato · ottica a profilo per tubi/schiera"
+    : "Tier 1 · non qualificato · stima di screening";
   const errors = Object.fromEntries([...spec.params, ...opticsParams].map((param) => [param.key, pbrFieldError(param.key, form[param.key], currentSi)]));
   const invalid = Object.entries(form).some(([key, entry]) => entry && (errors[key] || !entry.text.trim()));
   const saveParams = (items: RegistryParam[]) => {
     const keys = items.map((param) => param.key).filter((key) => form[key]);
     if (!keys.length) return;
-    if (keys.some((key) => errors[key] || !form[key]!.text.trim())) return showError("Correct the highlighted photobioreactor inputs before applying them.");
+    if (keys.some((key) => errors[key] || !form[key]!.text.trim())) return showError("Correggi i parametri evidenziati dell'unità PBR prima di applicarli.");
     void apply([{ op: "set_unit_params", unit: unit.id, values: Object.fromEntries(keys.map((key) => [key, { value: Number(form[key]!.text), unit: form[key]!.unit }])) }]);
   };
   const pin = (card: BioCard | null) => void apply([{ op: "set_unit_model", unit: unit.id, model: card ? { card_id: card.id, card_revision: card.revision, card_digest: card.digest } : null }]);
@@ -83,37 +91,37 @@ export default function PbrInspector({ workspaceId, draftId, revision, unit, spe
   const adoptSet = (card: BioCard, set: BioSet) => {
     const existing = cardOnLatestSet(cards, card, set);
     if (existing) return pin(existing);
-    if (!card.n_source) return showError("This card does not record its nitrogen source; create the new card in the Biology model library.");
+    if (!card.n_source) return showError("Questa scheda non registra la fonte di azoto; crea la nuova scheda nella libreria dei modelli biologici.");
     setAdopting(true);
     void createBioCard(workspaceId, `${card.name} · set ${revisionLabel(set.history, set.revision)}`, set, card.factors, card.mu_max, card.n_source)
       .then((next) => { pin(next); reload(); })
-      .catch((error: unknown) => showError(error instanceof Error ? error.message : "The card on the newer set could not be created"))
+      .catch((error: unknown) => showError(error instanceof Error ? error.message : "Impossibile creare la scheda sul nuovo set"))
       .finally(() => setAdopting(false));
   };
 
   const volume = liquidVolumeM3(unit.params);
-  const staleNote = results.state === "stale" ? " (previous Run)" : "";
+  const staleNote = results.state === "stale" ? " (simulazione precedente)" : "";
   const pinnedCard = cards.find((card) => card.id === unit.model?.card_id);
   // A value that only a Run produces reads `empty` until then; no per-row explanation.
-  const runStatus = lastRun ? `${lastRun.action === "validate" ? "Validate" : "Run"} ${lastRun.status.replace(/_/g, " ")}` : "none";
+  const runStatus = lastRun ? `${lastRun.action === "validate" ? "Validazione" : "Simulazione"} ${lastRun.status.replace(/_/g, " ")}` : "nessuna";
   const unitFindings = findings.filter((finding) => finding.object === unit.tag);
 
   const overview = <>
     <dl className="pbr-rows">
-      <div><dt>Owner</dt><dd>{ownerLabel(spec.owner)}</dd></div>
-      <div><dt>Selected optics</dt><dd>{tierLabel}</dd></div>
-      {result?.fidelity && <div><dt>Last run fidelity</dt><dd>{result.fidelity}{staleNote}</dd></div>}
-      <div><dt>Liquid volume V = n·π/4·D²·L</dt><dd>{volume === null ? "Enter diameter, length and tube count" : `${formatSig(volume)} m³ (${formatSig(volume * 1000)} L)`}</dd></div>
-      <div><dt>Inlet flow Q</dt><dd>{result?.reported.volumetric_flow_m3_h ? `${formatReported("volumetric_flow_m3_h", result.reported.volumetric_flow_m3_h)}${staleNote}`
-        : feedBasis ? `${formatSig(feedBasis.volume_flow_m3_h)} m³ h⁻¹ (feed basis)` : "empty"}</dd></div>
-      <div><dt>Residence time HRT</dt><dd>{result?.reported.hrt_d ? `${formatReported("hrt_d", result.reported.hrt_d)}${staleNote}`
-        : feedBasis ? `${formatSig(feedBasis.hrt_d)} d (feed basis)` : "empty"}</dd></div>
-      <div><dt>Model card</dt><dd>{unit.model ? `${pinnedCard?.name ?? result?.model_pin?.card_name ?? "Pinned card"} · ${pinnedCard ? revisionLabel(pinnedCard.history, unit.model.card_revision) : "revision " + unit.model.card_revision.replace(/^r-/, "").slice(0, 8)}` : "None pinned"}</dd></div>
-      <div><dt>Last run</dt><dd>{runStatus}</dd></div>
-      <div><dt>Branch</dt><dd>{result?.branch ? `${result.branch === "washout" ? "Washout" : "Productive"}${staleNote}` : "empty"}</dd></div>
-      <div><dt>Steady-state results</dt><dd className={results.state === "stale" ? "pbr-stale-text" : undefined}>{results.state === "none" ? "empty" : results.state === "current" ? "Current" : "Stale · inputs changed since this Run"}</dd></div>
+      <div><dt>Motore</dt><dd>{ownerLabel(spec.owner)}</dd></div>
+      <div><dt>Ottica selezionata</dt><dd>{tierLabel}</dd></div>
+      {result?.fidelity && <div><dt>Fedeltà ultima simulazione</dt><dd>{result.fidelity}{staleNote}</dd></div>}
+      <div><dt>Volume liquido V = n·π/4·D²·L</dt><dd>{volume === null ? "Inserisci diametro, lunghezza e numero di tubi" : `${formatSig(volume)} m³ (${formatSig(volume * 1000)} L)`}</dd></div>
+      <div><dt>Portata in ingresso Q</dt><dd>{result?.reported.volumetric_flow_m3_h ? `${formatReported("volumetric_flow_m3_h", result.reported.volumetric_flow_m3_h)}${staleNote}`
+        : feedBasis ? `${formatSig(feedBasis.volume_flow_m3_h)} m³ h⁻¹ (base alimento)` : "vuoto"}</dd></div>
+      <div><dt>Tempo di residenza HRT</dt><dd>{result?.reported.hrt_d ? `${formatReported("hrt_d", result.reported.hrt_d)}${staleNote}`
+        : feedBasis ? `${formatSig(feedBasis.hrt_d)} d (base alimento)` : "vuoto"}</dd></div>
+      <div><dt>Scheda modello</dt><dd>{unit.model ? `${pinnedCard?.name ?? result?.model_pin?.card_name ?? "Scheda fissata"} · ${pinnedCard ? revisionLabel(pinnedCard.history, unit.model.card_revision) : "revisione " + unit.model.card_revision.replace(/^r-/, "").slice(0, 8)}` : "Nessuna fissata"}</dd></div>
+      <div><dt>Ultima simulazione</dt><dd>{runStatus}</dd></div>
+      <div><dt>Ramo</dt><dd>{result?.branch ? `${result.branch === "washout" ? "Dilavamento (washout)" : "Produttivo"}${staleNote}` : "vuoto"}</dd></div>
+      <div><dt>Risultati a regime</dt><dd className={results.state === "stale" ? "pbr-stale-text" : undefined}>{results.state === "none" ? "vuoto" : results.state === "current" ? "Aggiornati" : "Non aggiornati · dati modificati dopo la simulazione"}</dd></div>
     </dl>
-    {unitFindings.length > 0 && <p className="draft-hint">{unitFindings.length} finding{unitFindings.length === 1 ? "" : "s"} on this unit; see the findings list below the canvas.</p>}
+    {unitFindings.length > 0 && <p className="draft-hint">{unitFindings.length} {unitFindings.length === 1 ? "segnalazione" : "segnalazioni"} su questa unità; vedi l&apos;elenco sotto la mappa.</p>}
   </>;
 
   const paramPanel = (name: Tab) => {
@@ -122,37 +130,37 @@ export default function PbrInspector({ workspaceId, draftId, revision, unit, spe
       <div className="pbr-parameters">{items.map((param) => <QuantityInput key={param.key} label={param.label} kind={param.kind}
         stored={stored(param.key)} units={registry.quantity_units[param.kind]?.display ?? []} value={form[param.key]} error={errors[param.key]}
         onChange={(next) => setForm((old) => ({ ...old, [param.key]: next }))} />)}</div>
-      {name === "Light & environment" && <p className="draft-hint">Temperature amplitude is a difference, so °C and K are the same size.</p>}
-      <button type="button" disabled={!items.some((param) => form[param.key]) || invalid} onClick={() => saveParams(items)}>Apply {name.toLowerCase()} inputs</button>
+      {name === "Light & environment" && <p className="draft-hint">L&apos;ampiezza termica è una differenza, quindi °C e K hanno la stessa ampiezza.</p>}
+      <button type="button" disabled={!items.some((param) => form[param.key]) || invalid} onClick={() => saveParams(items)}>Applica {TAB_LABELS[name].toLowerCase()}</button>
       {name === "Light & environment" && <details className="pbr-optics" open={opticsModel === "t2"}>
-        <summary>Optics · {opticsModel.toUpperCase()}</summary>
-        <label className="pbr-optics__selector">Optics model
+        <summary>Ottica · {opticsModel.toUpperCase()}</summary>
+        <label className="pbr-optics__selector">Modello ottico
           <select value={opticsModel} onChange={(event) => void apply([{ op: "set_unit_params", unit: unit.id, options: { optics_model: event.target.value } }])}>
-            <option value="t1">T1 · cylindrical screening</option>
-            <option value="t2">T2 · profile-driven tube array</option>
+            <option value="t1">T1 · screening cilindrico</option>
+            <option value="t2">T2 · schiera di tubi con profilo</option>
           </select>
         </label>
         {opticsModel === "t2" && <>
-          <p className="draft-hint">Dynamic profile only. Enter the module layout, wall and water refractive indices, and albedo of the surface below (ground or water). The ten layout and index values are required for T2. Tube outer diameter and wall absorption are optional but must be set together; with both, optics v2 is used, with neither, optics v1.</p>
+          <p className="draft-hint">Solo profilo dinamico. Inserisci il layout dei moduli, gli indici di rifrazione di parete e acqua e l&apos;albedo della superficie sottostante (terreno o acqua). I dieci valori di layout e indice sono obbligatori per T2. Diametro esterno del tubo e assorbimento di parete sono opzionali ma vanno impostati insieme; con entrambi si usa ottica v2, senza nessuno si usa ottica v1.</p>
           <div className="pbr-parameters">{opticsParams.map((param) => <QuantityInput key={param.key} label={param.label} kind={param.kind}
             stored={stored(param.key)} units={registry.quantity_units[param.kind]?.display ?? []} value={form[param.key]} error={errors[param.key]}
             onChange={(next) => setForm((old) => ({ ...old, [param.key]: next }))} />)}</div>
-          <button type="button" disabled={!opticsParams.some((param) => form[param.key]) || invalid} onClick={() => saveParams(opticsParams)}>Apply optics inputs</button>
+          <button type="button" disabled={!opticsParams.some((param) => form[param.key]) || invalid} onClick={() => saveParams(opticsParams)}>Applica parametri ottici</button>
           {OPTICS_V2_KEYS.some((key) => stored(key)) && <button type="button" onClick={() => {
             setForm((old) => Object.fromEntries(Object.entries(old).filter(([key]) => !OPTICS_V2_KEYS.includes(key))));
             void apply([{ op: "set_unit_params", unit: unit.id, unset: [...OPTICS_V2_KEYS] }]);
-          }}>Clear outer diameter and wall absorption (use optics v1)</button>}
+          }}>Rimuovi diametro esterno e assorbimento parete (usa ottica v1)</button>}
         </>}
       </details>}
     </>;
   };
 
-  return <section className="pbr-inspector" aria-label="Photobioreactor inspector">
+  return <section className="pbr-inspector" aria-label="Ispettore PBR">
     <p className="draft-owner-line"><span className="draft-owner-badge-label">{ownerLabel(spec.owner)}</span> · {tierLabel}</p>
-    <div className="pbr-tabs" role="tablist" aria-label="Photobioreactor sections">
+    <div className="pbr-tabs" role="tablist" aria-label="Sezioni PBR">
       {TABS.map((name, index) => <button key={name} ref={(node) => { tabRefs.current[index] = node; }} type="button" role="tab" id={`${base}-tab-${index}`}
         aria-selected={tab === name} aria-controls={`${base}-panel-${index}`} tabIndex={tab === name ? 0 : -1}
-        onClick={() => setTab(name)} onKeyDown={(event) => onTabKey(event, index)}>{name}</button>)}
+        onClick={() => setTab(name)} onKeyDown={(event) => onTabKey(event, index)}>{TAB_LABELS[name]}</button>)}
     </div>
     {TABS.map((name, index) => <div key={name} role="tabpanel" id={`${base}-panel-${index}`} aria-labelledby={`${base}-tab-${index}`} hidden={tab !== name} tabIndex={0}>
       {tab === name && (name === "Overview" ? overview

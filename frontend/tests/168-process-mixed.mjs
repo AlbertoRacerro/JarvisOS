@@ -6,9 +6,9 @@ const contract = fs.readFileSync(new URL("../src/api/processDraft.ts", import.me
 const css = fs.readFileSync(new URL("../src/stages/ProcessDraftEditor.css", import.meta.url), "utf8");
 
 for (const text of [
-  "Jarvis units", "separator-derived-split", "Calcolo (DWSIM + Jarvis)…",
+  "Unità Jarvis", "separator-derived-split", "Calcolo (DWSIM + Jarvis)…",
   "Converged in", "Not converged (", "Convergence ·", "max_normalized_residual",
-  "draft-convergence-table", "Owner and segment listing", "Results · Jarvis",
+  "draft-convergence-table", "Owner and segment listing", "Risultati · Jarvis",
   "jarvis_bio", "SpecifiedSeparator",
   // Failure records: tag-based segments are guarded, check findings and diffs are shown, units named.
   "Array.isArray(segment?.units)", "record.findings", "record.diffs", "failed_units",

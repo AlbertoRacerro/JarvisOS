@@ -9,9 +9,9 @@ for (const key of ["circulation_flow_m3_h", "pass_transit_time_s", "circulation_
   assert.match(view, new RegExp(key), `${key} must appear in the PBR results view`);
   assert.match(types, new RegExp(`${key}\\?: ReportedValue`), `${key} must be typed`);
 }
-assert.match(view, /title: "Internal circulation"/);
-assert.equal((view.match(/process-inlet basis/g) ?? []).length, 3,
-  "dilution, residence time and volumetric flow must say process-inlet basis");
+assert.match(view, /title: "Circolazione interna"/);
+assert.equal((view.match(/base ingresso processo/g) ?? []).length, 3,
+  "dilution, residence time and volumetric flow must say base ingresso processo");
 assert.match(types, /PbrCirculationOutputs/);
 
 console.log("184 PBR circulation frontend contract passed");

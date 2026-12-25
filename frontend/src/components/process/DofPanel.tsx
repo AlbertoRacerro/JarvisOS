@@ -34,7 +34,7 @@ export function DofPanel({ workspaceId, draftId, revision }: Readonly<DofPanelPr
       })
       .catch((err: unknown) => {
         if (!active) return;
-        setError(err instanceof Error ? err.message : "Failed to load degrees of freedom");
+        setError(err instanceof Error ? err.message : "Impossibile caricare i gradi di libertà");
         setLoading(false);
       });
 
@@ -45,20 +45,20 @@ export function DofPanel({ workspaceId, draftId, revision }: Readonly<DofPanelPr
 
   if (loading) {
     return (
-      <section className="dof-panel" aria-label="Degrees of freedom">
+      <section className="dof-panel" aria-label="Gradi di libertà">
         <header className="dof-panel__header">
-          <h3>Degrees of freedom</h3>
+          <h3>Gradi di libertà</h3>
         </header>
-        <p className="draft-hint" role="status">Loading degrees of freedom…</p>
+        <p className="draft-hint" role="status">Caricamento gradi di libertà…</p>
       </section>
     );
   }
 
   if (error) {
     return (
-      <section className="dof-panel" aria-label="Degrees of freedom">
+      <section className="dof-panel" aria-label="Gradi di libertà">
         <header className="dof-panel__header">
-          <h3>Degrees of freedom</h3>
+          <h3>Gradi di libertà</h3>
         </header>
         <p className="draft-field-error" role="alert">{error}</p>
       </section>
@@ -70,27 +70,27 @@ export function DofPanel({ workspaceId, draftId, revision }: Readonly<DofPanelPr
   }
 
   return (
-    <section className="dof-panel" aria-label="Degrees of freedom">
+    <section className="dof-panel" aria-label="Gradi di libertà">
       <header className="dof-panel__header">
-        <h3>Degrees of freedom</h3>
+        <h3>Gradi di libertà</h3>
       </header>
-      <div className="dof-counts" aria-label="Degrees of freedom counts">
-        <span>Set: {report.counts.set}</span>
+      <div className="dof-counts" aria-label="Conteggio gradi di libertà">
+        <span>Impostati: {report.counts.set}</span>
         <span> · </span>
-        <span>Unset: {report.counts.unset}</span>
+        <span>Non impostati: {report.counts.unset}</span>
         <span> · </span>
-        <span>Available: {report.counts.available}</span>
+        <span>Disponibili: {report.counts.available}</span>
       </div>
       {report.entries.length === 0 ? (
-        <p className="draft-hint">No degrees of freedom entries.</p>
+        <p className="draft-hint">Nessuna voce per i gradi di libertà.</p>
       ) : (
-        <ul className="dof-entries" aria-label="Degrees of freedom entries">
+        <ul className="dof-entries" aria-label="Voci gradi di libertà">
           {report.entries.map((entry, index) => (
             <li key={`${entry.object}-${entry.key}-${index}`} className={`dof-entry dof-entry--${entry.status}`}>
               <div className="dof-entry__header">
                 <span className="dof-entry__title">{entry.object} · {entry.label}</span>
                 <span className={`dof-chip dof-chip--${entry.status}`}>
-                  {entry.status === "set" ? "Set" : entry.status === "unset" ? "Unset" : "Available from a run"}
+                  {entry.status === "set" ? "Impostato" : entry.status === "unset" ? "Non impostato" : "Disponibile da una simulazione"}
                 </span>
               </div>
               {entry.status === "available" && entry.design_value && (
@@ -99,16 +99,16 @@ export function DofPanel({ workspaceId, draftId, revision }: Readonly<DofPanelPr
                     {entry.design_value.value} {unitLabel(entry.design_value.unit)}
                   </span>
                   <span className="dof-entry__source">
-                    Run {entry.design_value.source.run_id}
+                    Simulazione {entry.design_value.source.run_id}
                   </span>
                   {entry.design_value.validation === "red_dot" ? (
                     <span className="dof-entry__validation dof-entry__validation--red-dot" role="status">
                       <span className="red-dot-indicator" aria-hidden="true" style={{ color: "#d93025", marginRight: "4px" }}>●</span>
-                      Not validated
+                      Non validato
                     </span>
                   ) : (
                     <span className="dof-entry__validation dof-entry__validation--passed">
-                      Passed
+                      Superato
                     </span>
                   )}
                 </div>

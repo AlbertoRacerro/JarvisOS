@@ -40,5 +40,5 @@ assert.match(studio, /<DerivedDocumentation derived=\{liveMath\}[\s\S]*<PythonEd
 assert.match(studio, /model\.last_test_report && \(sourceDirty \|\| model\.last_test_report\.source_sha256 !== model\.source_sha256\)[\s\S]*older source/);
 assert.match(studio, /previewStudioDocumentation\(source\)/);
 assert.match(api, /"\/studio\/documentation\/preview", "POST", \{ source \}/);
-assert.match(read("src/components/process/StudioUnitInspector.tsx"), /<AppLink href=\{href\}[^>]*>Open model in Studio<\/AppLink>/);
+assert.match(read("src/components/process/StudioUnitInspector.tsx"), /<AppLink href=\{href\}[^>]*>Apri modello in Studio<\/AppLink>/);
 console.log("193 Studio Sidecar proposal and math workspace checks passed");

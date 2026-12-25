@@ -143,11 +143,11 @@ assert.equal(describeProcessAction({ op: "set_reaction", unit: "CSTR-1", reactio
 assert.equal(actionSummaryText({ summary: "", request: { actions: [{ op: "set_reaction", unit: "CSTR-1", reaction_id: "r1", reaction: { name: "A", rate_law: { form: "monod" } } }] } }), "Set Monod reaction A on CSTR-1");
 
 // ---- source wiring
-assert.match(editor, /role="tablist" aria-label="Reactor sections"/);
+assert.match(editor, /role="tablist" aria-label="Sezioni reattore"/);
 assert.match(editor, /aria-controls=\{`\$\{reactorTabBase\}-panel-\$\{index\}`\}/);
 assert.match(editor, /event\.key === "Home"/);
 assert.match(editor, /CSTR: "CSTR"/);
-assert.match(editor, /Reactions are defined on each reactor \(select a PFR or CSTR\)\./);
+assert.match(editor, /Le reazioni si definiscono su ciascun reattore \(seleziona un PFR o CSTR\)\./);
 assert.doesNotMatch(editor, /set_reactions|reactionPick/, "no Thermo or Setup reaction editor remains");
 assert.match(editor, /<ReactorKinetics /);
 assert.match(editor, /<ReactorResults /);
