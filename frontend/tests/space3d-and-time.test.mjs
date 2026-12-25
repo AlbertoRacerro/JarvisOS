@@ -105,3 +105,18 @@ assert.match(plan({ days: 60 }).why, /Questo meteo va dal/);
 assert.equal(plan({ days: 0 }).scenario, null);
 assert.equal(plan({}, []).save, true, "a first scenario is saved before it runs");
 assert.equal(m.next.runLeft(0.25, 10), 30);
+// The tolerance is the operator's: a suggested value is offered and written as engineers read it.
+assert.deepEqual(["0.0001", "0.00005", "1e-6", "", "abc"].map(m.fluid.toleranceText), ["10⁻⁴", "5·10⁻⁵", "10⁻⁶", "–", "–"]);
+assert.deepEqual(["turbulent_rans", "laminar"].map(m.fluid.suggestedTolerance), ["0.0001", "0.00001"]);
+{ // Typing a number passes through other regimes; what was chosen comes back, and a tolerance of one's own never changes.
+  const T = m.fluid.TOLERANCE, kept = {}, mine = { regime: "turbulent_rans", turbulence_model: "kEpsilon", wall_treatment: "wall_function", [T]: "0.0001" };
+  const passing = m.fluid.switchRegime(mine, "laminar", kept);
+  assert.deepEqual([passing.wall_treatment, passing[T]], ["resolved", "0.00001"]);
+  assert.deepEqual(m.fluid.switchRegime(passing, "turbulent_rans", kept), mine);
+  assert.equal(m.fluid.switchRegime({ ...mine, [T]: "0.000003" }, "laminar", {})[T], "0.000003");
+}
+{ // A scenario with more than one weather keeps the others and says which one it runs on.
+  const two = { ...scenario, profiles: [{ profile_id: "sea", digest: "s" }, { profile_id: "w", digest: "d" }], forcing_profile_id: "w" };
+  const made = m.next.planScenario(two, { profile: { ...weather, profile_id: "w2", digest: "d2" }, start: "2026-01-02", days: 2 }, ["uno"]).scenario;
+  assert.deepEqual([made.profiles.map((row) => row.profile_id), made.forcing_profile_id], [["w2", "sea"], "w2"]);
+}

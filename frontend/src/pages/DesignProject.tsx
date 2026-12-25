@@ -664,7 +664,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
           runs={cfdRuns} chosen={compareIds} onFieldState={reportFieldSlice} />
           : glbUrl && placementMarker && selectedNode === "Geometry" ? <BluecadGlbViewer key={glbUrl} artifactUrl={glbUrl} placementMarker={placementMarker} />
           : active && selected && sameProject ? <DesignPartView projectId={projectId} versionId={active.id} componentId={selected.id} geometryUrl={glbUrl} geometryState={geometryState} lens={lens} runs={partRuns} runsRead={!sameProject || cfdRuns === null ? "loading" : cfdRuns === "unavailable" ? "failed" : "ready"} motion={motion}
-            follow={fluidRuns.follow} problem={fluidRuns.problem} onStop={fluidRuns.stop} onLook={fluidRuns.look} />
+            follow={fluidRuns.follow} past={fluidRuns.past} problem={fluidRuns.problem} onStop={fluidRuns.stop} onLook={fluidRuns.look} />
           : <div className="design-project__viewport-empty" role="status">{components.length ? "Scegli un componente a sinistra" : "Apri un'unità dal flowsheet per disegnarla qui"}</div>}
       </section>
       <DesignSplitter label="Resize inspector" controls="design-pane-inspector" bounds={RIGHT_BOUNDS} side="end" width={widths.right}

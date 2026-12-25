@@ -192,7 +192,9 @@ export default function DesignMotionPanel({
   const round = (value: number) => Number(value.toPrecision(4));
   // A run gives back what it was computed with; from an older one only the wave, its period and the mooring can be read.
   const known: Partial<Record<string, number>> = mine ?? (used ? { wave_amplitude_m: round(used.wave), wave_period_s: round(used.period), mooring_kx_n_m: round(used.stiffness) } : {});
-  function formValue(key: keyof MotionDefaults): number { return edits[key] ?? (fromSea ? undefined : known[key]) ?? defaults[key].value; }
+  // Another sea changes the wave and nothing of the float.
+  const seaGives = (key: string) => fromSea && (key === "wave_amplitude_m" || key === "wave_period_s");
+  function formValue(key: keyof MotionDefaults): number { return edits[key] ?? (seaGives(key) ? undefined : known[key]) ?? defaults[key].value; }
   const changed = (key: keyof MotionDefaults) => known[key] !== undefined && Math.abs(formValue(key) - known[key]!) > 1e-6 * Math.max(Math.abs(known[key]!), 1);
   const partial = Boolean(activeRun) && !mine;
   const differs = partial || FIELDS.some(([key]) => changed(key));
@@ -200,7 +202,7 @@ export default function DesignMotionPanel({
   const field = ([key, label, unit, min, max]: (typeof FIELDS)[number]) => <div className="fluid-setup__field" key={key} data-changed={changed(key) || undefined}>
     <label htmlFor={`motion-${key}`}>{label}</label>
     <span className="fluid-setup__number"><NumericInput id={`motion-${key}`} value={String(formValue(key))} min={min} max={max} onValueChange={(value) => handleFieldChange(key, Number(value))} /><small>{unit}</small></span>
-    {changed(key) ? <p>prima {number(known[key]!)}</p> : edits[key] === undefined && (fromSea || known[key] === undefined) && defaults[key].source !== "manual" ? <p>{SOURCE_WORD[defaults[key].source]}</p> : null}
+    {changed(key) ? <p>prima {number(known[key]!)}</p> : edits[key] === undefined && (seaGives(key) || known[key] === undefined) && defaults[key].source !== "manual" ? <p>{SOURCE_WORD[defaults[key].source]}</p> : null}
   </div>;
 
   return (

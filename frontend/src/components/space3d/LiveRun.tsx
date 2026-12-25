@@ -61,10 +61,10 @@ export default function LiveRun({ run, follow, target, maxIterations, problem, o
     {problem ? <p className="space3d-dock__note" role="status">{problem}</p> : null}
     <dl className="space3d-dock__figures">
       {live ? <div className="space3d-figure"><dt>Mancano circa</dt><dd>{left ? duration(left.seconds) : "…"}</dd>
-        <p>{!points.length ? "lo dico dopo le prime iterazioni" : !left ? "sto misurando il ritmo" : left.reaches === null ? "alle iterazioni massime" : "al residuo richiesto"}</p></div> : null}
+        <p>{!points.length ? "lo dico dopo le prime iterazioni" : !left ? "sto misurando il ritmo" : left.reaches === null ? "alle iterazioni massime" : "alla tolleranza"}</p></div> : null}
       {live ? <div className="space3d-figure"><dt>Passati</dt><dd>{duration(passed)}</dd></div> : null}
       {last ? <div className="space3d-figure"><dt>Iterazione</dt><dd>{number(last.iteration)}</dd>{maxIterations ? <p>al massimo {number(maxIterations)}</p> : null}</div> : null}
-      {left && last ? <div className="space3d-figure" data-alert={left.reaches === null || undefined}><dt>Residuo richiesto</dt><dd>{left.reaches === null ? "lontano" : left.reaches <= last.iteration ? "raggiunto" : `iterazione ${number(left.reaches)}`}</dd>
+      {left && last ? <div className="space3d-figure" data-alert={left.reaches === null || undefined}><dt>Tolleranza</dt><dd>{left.reaches === null ? "lontana" : left.reaches <= last.iteration ? "raggiunta" : `iterazione ${number(left.reaches)}`}</dd>
         {left.reaches === null ? <p>con questo ritmo non ci arriva: servono più iterazioni</p> : null}</div> : null}
     </dl>
     <ResidualChart points={points} target={target} />

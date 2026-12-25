@@ -123,7 +123,35 @@ export const SETTING_WORD: Readonly<Record<string, string>> = {
   "inlet.mean_velocity_m_s": "Velocità media", "inlet.flow_rate_m3_s": "Portata", "inlet.turbulence_intensity": "Turbolenza all'ingresso", "inlet.mixing_length_over_d": "Lunghezza di mescolamento / D",
   "fluid.name": "Nome", "fluid.density_kg_m3": "Densità", "fluid.dynamic_viscosity_pa_s": "Viscosità", outlet_pressure_pa: "Pressione all'uscita",
   regime: "Regime", turbulence_model: "Modello", wall_treatment: "Alla parete", mesh_level: "Finezza della mesh",
-  "solver.max_iterations": "Iterazioni al massimo", "solver.residual_target": "Residuo da raggiungere", "solver.wall_time_limit_s": "Tempo massimo" };
+  "solver.max_iterations": "Iterazioni al massimo", "solver.residual_target": "Tolleranza", "solver.wall_time_limit_s": "Tempo massimo" };
+/**
+ * Offered, never imposed: the residual at which a run stops. Against a ten times stricter one the pressure drop of the
+ * reference tube moves by 0.2 % (turbulent) and by less than 0.1 % (laminar, where 1e-4 would leave 0.5 %).
+ */
+export const suggestedTolerance = (regime: string): string => regime === "laminar" ? "0.00001" : "0.0001";
+export const TOLERANCE = "solver.residual_target";
+const OWN = ["turbulence_model", "wall_treatment", TOLERANCE];
+type Values = Readonly<Record<string, string>>;
+/**
+ * Another regime, by hand or because Reynolds crossed the limit while typing. What was chosen for the regime left behind
+ * is kept in `kept` and comes back with it; a tolerance still at its suggestion follows the suggestion.
+ */
+export function switchRegime(values: Values, to: string, kept: Record<string, Values>): Record<string, string> {
+  const from = values.regime ?? "";
+  if (from === to) return { ...values };
+  kept[from] = Object.fromEntries(OWN.map((path) => [path, values[path] ?? ""]));
+  const atSuggestion = Number(values[TOLERANCE]) === Number(suggestedTolerance(from));
+  return { ...values, regime: to, turbulence_model: values.turbulence_model || "kOmegaSST", wall_treatment: to === "laminar" ? "resolved" : "low_re_resolved",
+    ...(atSuggestion ? { [TOLERANCE]: suggestedTolerance(to) } : {}), ...kept[to] };
+}
+/** 0.0001 → "10⁻⁴", 0.00005 → "5·10⁻⁵". */
+export function toleranceText(text: string): string {
+  const value = Number(text);
+  if (!(value > 0)) return "–";
+  const [head = "", power = "0"] = Number(value.toPrecision(3)).toExponential().split("e");
+  const raised = String(Number(power)).replace(/[-0-9]/g, (sign) => "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"["-0123456789".indexOf(sign)]!);
+  return `${head === "1" ? "" : `${head.replace(".", ",")}·`}10${raised}`;
+}
 export const OPTION_WORD: Readonly<Record<string, string>> = {
   laminar: "Laminare", turbulent_rans: "Turbolento", kOmegaSST: "k-ω SST", kEpsilon: "k-ε standard", resolved: "Risolta", low_re_resolved: "Risolta fino alla parete", wall_function: "Leggi di parete" };
 const MESH_WORD: Readonly<Record<string, string>> = { "-2": "Molto grezza (solo prova)", "-1": "Grezza (solo prova)", "0": "Normale", "1": "Fine", "2": "Molto fine", "3": "Finissima", "4": "Massima" };
@@ -131,7 +159,7 @@ export const meshWord = (level: string) => MESH_WORD[level] ?? level;
 
 /** Which settings differ from the run the operator started from. */
 export function changed(now: Readonly<Record<string, string>>, base: Readonly<Record<string, string>> | null, shown: readonly string[]): string[] {
-  const same = (a: string, b: string) => a === b || (a.trim() !== "" && b.trim() !== "" && Number(a) === Number(b));
+  const same = (a: string, b: string) => a === b || (a.trim() !== "" && b.trim() !== "" && Math.abs(Number(a) - Number(b)) <= 1e-6 * Math.abs(Number(b)));
   return base ? shown.filter((path) => !same(now[path] ?? "", base[path] ?? "")) : [];
 }
 /** Seconds a finished run took, for "the last one took". */

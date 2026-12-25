@@ -6,6 +6,9 @@ export type Weather = Readonly<{ profile_id: string; digest: string; start: stri
 /** `save` is false when nothing changed and the saved scenario runs as it is; `why` says what stops the run. */
 export type Plan = Readonly<{ scenario: DynScenario | null; save: boolean; why: string | null }>;
 
+/** The weather a scenario runs on: the one it names, else its first. */
+export const forcingOf = (scenario: DynScenario) => scenario.profiles.find((row) => row.profile_id === scenario.forcing_profile_id) ?? scenario.profiles[0];
+
 /**
  * The scenario of a new run: the starting one with another weather, first day or length. A change gets a name of its
  * own, because the earlier runs still read their dates from the scenario they were started with.
@@ -24,11 +27,12 @@ export function planScenario(base: DynScenario, wanted: Readonly<{ profile: Weat
     return no(`Questo meteo va dal ${day(profile.start)} al ${day(profile.end)}.`);
   }
   const saved = taken.includes(base.id);
-  const same = profile.digest === base.profiles[0]?.digest && from === Date.parse(base.start_utc) && length === was;
+  const same = profile.digest === forcingOf(base)?.digest && from === Date.parse(base.start_utc) && length === was;
   if (saved && same) return { scenario: base, save: false, why: null };
   let id = base.id;
   if (saved) { let n = taken.length + 1; do id = `prova-${n++}`; while (taken.includes(id)); }
-  return { scenario: { ...base, id, profiles: [{ profile_id: profile.profile_id, digest: profile.digest }], start_utc: iso(from), end_utc: iso(from + length) }, save: true, why: null };
+  const old = forcingOf(base)?.profile_id, others = base.profiles.filter((row) => row.profile_id !== old && row.profile_id !== profile.profile_id);
+  return { scenario: { ...base, id, profiles: [{ profile_id: profile.profile_id, digest: profile.digest }, ...others], ...(base.forcing_profile_id ? { forcing_profile_id: profile.profile_id } : {}), start_utc: iso(from), end_utc: iso(from + length) }, save: true, why: null };
 }
 
 /** Seconds left at the pace so far; null while there is too little to tell. */

@@ -7,6 +7,7 @@ import SpaceCanvas, { type GeometryState } from "../components/space3d/SpaceCanv
 import type { Lens, Motion } from "../components/space3d/space3dLogic";
 import { validField3d } from "./cfdField3d";
 import { coverageLabel, notConverged } from "./cfdResultsCompare";
+import type { Past } from "./useFluidRuns";
 
 type Read = Readonly<{ shown: Shown | null; state: "none" | "loading" | "ready" | "missing" | "too_large" | "failed" }>;
 
@@ -45,14 +46,14 @@ function useRunSolver(projectId: string, versionId: string, componentId: string,
 }
 
 /** The part, whatever the physics: one 3D view that keeps its place while the lens changes, and the charts tied to it. */
-export default function DesignPartView({ projectId, versionId, componentId, geometryUrl, geometryState, lens, runs, runsRead, motion, follow, problem, onStop, onLook }: Readonly<{
+export default function DesignPartView({ projectId, versionId, componentId, geometryUrl, geometryState, lens, runs, runsRead, motion, follow, past, problem, onStop, onLook }: Readonly<{
   projectId: string; versionId: string; componentId: string; geometryUrl: string | null; geometryState: GeometryState; lens: Lens;
   /** The runs chosen in the inspector: the first is painted on the part, the second is the "before" of the charts. */
   runs: readonly CfdRun[];
   /** Until the list of runs is read, nothing can be said about them. */
   runsRead: "loading" | "failed" | "ready"; motion: Motion | null;
   /** The run being followed, and the ways to stop it or read an older one's residuals. */
-  follow: Follow; problem: string | null; onStop(): Promise<void>; onLook(runId: string): void;
+  follow: Follow; past: Past; problem: string | null; onStop(): Promise<void>; onLook(runId: string): void;
 }>) {
   const [station, setStation] = useState<number | null>(null);
   useEffect(() => { setStation(null); }, [componentId]);
@@ -69,7 +70,7 @@ export default function DesignPartView({ projectId, versionId, componentId, geom
       scope={finished[0] ? coverageLabel(finished[0]) : null} motion={motion} station={station} onStation={setStation} />
     {message ? <p role="status" className="space3d-part__message">{message}</p> : null}
     {fluid && waiting ? <LiveRun run={waiting} follow={follow} target={solver?.target ?? null} maxIterations={solver?.maxIterations ?? null} problem={problem} onStop={onStop} />
-      : fluid ? <FluidDock run={finished[0]} previous={finished[1]} shown={first.shown} before={second.shown} station={station} onStation={setStation} follow={follow} target={solver?.target ?? null} onLook={onLook} /> : null}
+      : fluid ? <FluidDock run={finished[0]} previous={finished[1]} shown={first.shown} before={second.shown} station={station} onStation={setStation} follow={follow.runId === finished[0]?.run_id && follow.points.length ? follow : past.follow} failed={past.failed} target={solver?.target ?? null} onLook={onLook} /> : null}
     {lens === "structure" ? <MotionDock motion={motion} /> : null}
   </div>;
 }

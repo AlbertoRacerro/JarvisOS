@@ -32,6 +32,8 @@ from app.modules.bluecad.registry import ToolRegistryError, resolve_tool, run_to
 PARALLEL_TOOLS = ("openfoam_decomposepar", "openfoam_mpiexec", "openfoam_reconstructpar")
 PARALLEL_STEP_TIMEOUT_S = 600
 CONVERGED_WINDOW = 5  # iterations in a row with every residual under the target
+# Asked later than the verdict needs: a residual that still swings around the target goes on instead of ending unusable.
+STOP_WINDOW = 2 * CONVERGED_WINDOW
 # conda-forge openfoam-2412 links its binaries with RPATH .../lib/sys-mpich, which the package does not ship, so they
 # fall back to lib/dummy/libPstream.so and abort under MPI. Ranks preload the shipped MPICH Pstream instead.
 _MPI_PSTREAM = Path("lib") / "mpich-3.3" / "libPstream.so"
@@ -161,7 +163,7 @@ def execute_solver(
             return refusal
     live_stream = ResidualStream()
     live_parse_failed = stop_asked = False
-    recent: deque[IterationResiduals] = deque(maxlen=CONVERGED_WINDOW)
+    recent: deque[IterationResiduals] = deque(maxlen=STOP_WINDOW)
     fields = required_fields(("k", "omega") if contract.turbulence_model == "kOmegaSST" else
                              ("k", "epsilon") if contract.turbulence_model == "kEpsilon" else ())
 
@@ -179,7 +181,7 @@ def execute_solver(
             if on_residual is not None:
                 on_residual(row)
             recent.append(row)
-            if not stop_asked and converged(recent, fields, contract.solver.residual_target, window=CONVERGED_WINDOW):
+            if not stop_asked and converged(recent, fields, contract.solver.residual_target, window=STOP_WINDOW):
                 stop_asked = True
                 _ask_safe_stop(contract, case_dir)
 

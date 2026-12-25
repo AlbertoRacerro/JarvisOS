@@ -93,7 +93,7 @@ def test_solver_is_asked_to_stop_once_converged_for_the_whole_window(monkeypatch
     asked: list[bool] = []
 
     def fake_run(*args, **kwargs):
-        text = log + "".join(last.replace("Time = 40", f"Time = {n}", 1) for n in range(41, 47)) + "End\n"
+        text = log + "".join(last.replace("Time = 40", f"Time = {n}", 1) for n in range(41, 52)) + "End\n"
         for line in text.splitlines(keepends=True):
             kwargs["on_stdout"](line)
             if line.startswith("Time ="):
@@ -104,7 +104,7 @@ def test_solver_is_asked_to_stop_once_converged_for_the_whole_window(monkeypatch
     monkeypatch.setattr(solver_execution, "_case_input_error", lambda *args: None)
     result = solver_execution.execute_serial_solver(contract, case_dir, mesh)
     assert result.status == "finished" and result.residual_converged
-    # Iterations 40 to 44 are under the target: the request is there before iteration 46, never before 45.
+    # Iterations 40 to 49 are under the target: the request is there before iteration 51, never before 50.
     assert asked[:-2] == [False] * (len(asked) - 2) and asked[-1]
     assert control.stat().st_mtime > before + 10, "a rewrite within the solver's 10 s time skew would be ignored"
 

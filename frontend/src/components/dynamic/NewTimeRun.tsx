@@ -5,7 +5,7 @@ import { number } from "../space3d/space3dLogic";
 import NumericInput from "../ui/NumericInput";
 import { cancelDynamicRun, failureText, listEnvProfiles, startDynamicRun, type EnvProfile } from "./dynamicApi";
 import { blankScenario, contentOf, isTerminal, scenarioDurationS, setOp, type DynRun } from "./dynamicLogic";
-import { planScenario, runLeft } from "./newTimeRunLogic";
+import { forcingOf, planScenario, runLeft } from "./newTimeRunLogic";
 import { cultureUnits } from "./ScenarioEditor";
 import "../../pages/fluidSetup.css";
 
@@ -32,7 +32,7 @@ export default function NewTimeRun({ workspaceId, draft, runs, onUpdated, refres
   if (profiles === null) return <p role="status">Leggo il meteo disponibile…</p>;
   if (!base) return <p>{units.length ? "Per una prova nel tempo serve il meteo: aggiungilo da «Meteo e mare…» in alto." : "Nel flowsheet non c'è ancora un'unità che si possa simulare nel tempo."}</p>;
 
-  const profile = profiles.find((row) => row.profile_id === (edits.profile ?? base.profiles[0]?.profile_id));
+  const profile = profiles.find((row) => row.profile_id === (edits.profile ?? forcingOf(base)?.profile_id));
   const baseDays = String(Number(((scenarioDurationS(base) ?? 7 * DAY) / DAY).toPrecision(4)));
   const start = edits.start ?? base.start_utc.slice(0, 10), days = edits.days ?? baseDays;
   const plan = planScenario(base, { profile: profile ?? null, start, days: Number(days) }, ids);
@@ -43,6 +43,8 @@ export default function NewTimeRun({ workspaceId, draft, runs, onUpdated, refres
       if (plan.save) {
         const next = await patchDraft(workspaceId, draft.draft_id, draft.revision, [setOp("scenario", plan.scenario)] as unknown as DraftOp[]);
         onUpdated(next); announceDraftChanged(draft.draft_id);
+        // Saved: if the start is refused, trying again runs this one instead of saving another.
+        setFrom(plan.scenario.id); setEdits({});
       }
       await startDynamicRun(workspaceId, draft.draft_id, plan.scenario.id);
       setFrom(plan.scenario.id); setEdits({});
@@ -59,7 +61,7 @@ export default function NewTimeRun({ workspaceId, draft, runs, onUpdated, refres
   return <form className="fluid-setup time-new" aria-label="Nuova prova nel tempo" onSubmit={(event) => { event.preventDefault(); void go(); }}>
     {ids.length > 1 ? <div className="fluid-setup__field"><label htmlFor="time-from">Parti da</label>
       <select id="time-from" value={baseId ?? ""} onChange={(event) => { setFrom(event.target.value); setEdits({}); }}>{ids.map((id) => <option key={id} value={id}>{id}</option>)}</select></div> : null}
-    <div className="fluid-setup__field" data-changed={(edits.profile && edits.profile !== base.profiles[0]?.profile_id) || undefined}><label htmlFor="time-weather">Meteo</label>
+    <div className="fluid-setup__field" data-changed={(edits.profile && edits.profile !== forcingOf(base)?.profile_id) || undefined}><label htmlFor="time-weather">Meteo</label>
       <select id="time-weather" value={profile?.profile_id ?? ""} onChange={(event) => choose(event.target.value)}>
         {profile ? null : <option value="">Scegli…</option>}{profiles.map((row) => <option key={row.profile_id} value={row.profile_id}>{row.name}</option>)}</select></div>
     <div className="fluid-setup__field" data-changed={start !== base.start_utc.slice(0, 10) || undefined}><label htmlFor="time-start">Da</label>
