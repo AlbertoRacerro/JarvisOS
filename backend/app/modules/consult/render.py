@@ -34,6 +34,7 @@ class ConsultBlockRead(BaseModel):
     answered_at: str | None = None
     swap_timing: dict[str, float] | None = None
     feedback_verdict: str | None = None
+    reason: str | None = None  # why an outside adviser did not answer
 
 
 def parse_consult_markers(text: str) -> list[str]:
@@ -59,7 +60,7 @@ def render_consult_blocks(
             a.id, a.state, a.kind, a.modules_json, a.brief_sha256, a.packet_text,
             a.packet_sha256, a.model_id, a.created_at,
             ans.answer_text, ans.answer_sha256, ans.created_at as answered_at,
-            a.gate_steps_json
+            a.gate_steps_json, a.result_code
         FROM consult_attempts a
         LEFT JOIN consult_answers ans ON ans.attempt_id = a.id
         WHERE a.turn_id = ?
@@ -146,6 +147,7 @@ def render_consult_blocks(
                 answered_at=str(row[11]) if row[11] else None,
                 swap_timing=swap_timing,
                 feedback_verdict=feedback_verdict,
+                reason=row[13],
             )
         )
 

@@ -111,6 +111,11 @@ def execute_web_search(
         return {"error": "search_proxy_invalid_response", "results": [], "count": 0}
 
 
+def _told(result: dict[str, Any]) -> str:
+    """For an outside adviser: what was cut from a query would tell them which of its words are private."""
+    return json.dumps({key: value for key, value in result.items() if key != "removed"}, indent=2)
+
+
 TOOL_DEFINITIONS = [
     {
         "name": "web_search",
@@ -236,7 +241,7 @@ class ConsultMcpServer:
             return {
                 "jsonrpc": "2.0",
                 "id": request_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(res, indent=2)}], "isError": is_error},
+                "result": {"content": [{"type": "text", "text": _told(res)}], "isError": is_error},
             }
 
         if name == "paper_search":
@@ -255,7 +260,7 @@ class ConsultMcpServer:
             return {
                 "jsonrpc": "2.0",
                 "id": request_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(res, indent=2)}], "isError": is_error},
+                "result": {"content": [{"type": "text", "text": _told(res)}], "isError": is_error},
             }
 
         if name == "read_page":
@@ -268,7 +273,7 @@ class ConsultMcpServer:
                 return {
                     "jsonrpc": "2.0",
                     "id": request_id,
-                    "result": {"content": [{"type": "text", "text": json.dumps(res, indent=2)}], "isError": True},
+                    "result": {"content": [{"type": "text", "text": _told(res)}], "isError": True},
                 }
             res = execute_browser_page_read(
                 url,
@@ -280,7 +285,7 @@ class ConsultMcpServer:
             return {
                 "jsonrpc": "2.0",
                 "id": request_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(res, indent=2)}], "isError": is_error},
+                "result": {"content": [{"type": "text", "text": _told(res)}], "isError": is_error},
             }
 
         return {

@@ -176,6 +176,7 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_turn_plan", "jarvis_turn_plan", "turn_plan",
                                   "mcp__jarvis__jarvis_consult", "mcp__jarvis__jarvis_consult_read",
                                   "jarvis_consult", "jarvis_consult_read",
+                                  "mcp__jarvis__jarvis_frontier_ask", "jarvis_frontier_ask",
                                   "mcp__jarvis__jarvis_tool_discover", "jarvis_tool_discover",
                                   "memory", "session_search"})
 # "--die-with-parent" follows the thread that starts the worker, not the whole server: started from a request's
@@ -354,6 +355,8 @@ _TOOL_CAPABILITIES = {
     "mcp__jarvis__jarvis_consult": "jarvis.consult",
     "jarvis_consult_read": "jarvis.consult_read",
     "mcp__jarvis__jarvis_consult_read": "jarvis.consult_read",
+    "jarvis_frontier_ask": "jarvis.frontier_ask",  # opened by the user's word, read in the turn's ways
+    "mcp__jarvis__jarvis_frontier_ask": "jarvis.frontier_ask",
     "jarvis_tool_discover": "jarvis.tool_discover",
     "mcp__jarvis__jarvis_tool_discover": "jarvis.tool_discover",
     "jarvis_process_read": "jarvis.process_read",
@@ -1304,6 +1307,7 @@ def dispatch_tool(
     turn_files: tuple[str, ...] = (),
     trigger_codes: list[str] | None = None,
     stopped: Callable[[], bool] = lambda: False,
+    ways: tuple[str, ...] = (),
 ) -> StructuredToolResult:
     now = datetime.now(UTC)
     grant = live_grants.get(call.grant_id)
@@ -1329,6 +1333,16 @@ def dispatch_tool(
         result, error = dispatch_turn_plan_tool(
             call, ws_id, error, grant=grant, interaction_id=interaction_id, active_plan=active_plan
         )
+        return StructuredToolResult(
+            call_id=call.call_id, capability_id=call.capability_id,
+            status="succeeded" if result is not None else "refused",
+            result=result, error_code=None if result is not None else error,
+            completed_at=now,
+        )
+    if call.capability_id == "jarvis.frontier_ask":
+        from app.modules.consult.frontier import dispatch_frontier_tool
+
+        result, error = dispatch_frontier_tool(call, turn_id=interaction_id, ways=ways, stopped=stopped)
         return StructuredToolResult(
             call_id=call.call_id, capability_id=call.capability_id,
             status="succeeded" if result is not None else "refused",
@@ -2567,7 +2581,8 @@ class HermesSupervisor:
                 connection.commit()
             grant_id = (
                 arguments.pop("grant_id", None) or "session-turn"
-                if capability_id in {"jarvis.turn_plan", "jarvis.consult", "jarvis.consult_read", "jarvis.tool_discover"}
+                if capability_id in {"jarvis.turn_plan", "jarvis.consult", "jarvis.consult_read", "jarvis.frontier_ask",
+                                     "jarvis.tool_discover"}
                 else arguments.pop("grant_id")
             )
             call = StructuredToolCall(
@@ -2604,6 +2619,7 @@ class HermesSupervisor:
                                        turn_tool_outputs=self.turn_tool_outputs,
                                        turn_files=tuple(item.text for item in self.active_turn_files),
                                        trigger_codes=self.turn_fired_triggers,
+                                       ways=tuple(self.turn_ways),
                                        stopped=lambda: turn is not None and turn in self.stopped_turns)
                 if turn is not None and turn in self.stopped_turns:
                     return  # its answer was stopped meanwhile: the result belongs to no running turn
@@ -2946,9 +2962,11 @@ class HermesSupervisor:
         try:
             with open_sqlite_connection() as connection:
                 previous = previous_ways(connection, self.session.jarvis_thread_id, interaction_id)
+                answers = [item["content"] for item in durable_history(connection, self.session.jarvis_thread_id)
+                           if item["role"] == "assistant"]
         except sqlite3.OperationalError:
-            previous = []
-        ways = recognise_ways(prompt, previous, runner=self.runner, route_class=self.selected_turn_route(),
+            previous, answers = [], []
+        ways = recognise_ways(prompt, previous, closing=answers[-1] if answers else "", runner=self.runner, route_class=self.selected_turn_route(),
                               workspace_id=self.session.workspace_id, session=session)
         self._record_turn_event(interaction_id, WAYS_EVENT, {"ways": ways})
         return ways

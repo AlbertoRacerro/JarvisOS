@@ -205,7 +205,9 @@ def consult_untrusted_blocks(thread_id: str, connection: sqlite3.Connection) -> 
             (prev_id,),
         ).fetchall()
         for c_id, a_text in ans_rows:
-            preview = (a_text or "")[:6000]
+            preview = (a_text or "")[:14_000]
+            if len(a_text or "") > len(preview):
+                preview += f"\n[the first {len(preview)} characters of {len(a_text)}]"
             blocks.append({
                 "source": "jarvis:untrusted-consult-answer",
                 "content": (
