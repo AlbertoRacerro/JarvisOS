@@ -764,21 +764,26 @@ def _run_c2(project_id: str, version_id: str, data_ws: str, args: argparse.Names
             values=vals, timeout_s=args.timeout_s,
         )
         mesh_cells[label] = _mesh_cell_count(detail, blocks)
+        run_eval = _check_euler_run(detail, case_dir, end_time_s=40.0, check_deen_bands=False)
         obs = detail.get("observables") or {}
         d_in = obs.get("inlet_sauter_diameter_m")
         d_out = obs.get("comparison_slab_d32_m")
         z_fs = obs.get("free_surface_height_m")
         d_slice = obs.get("slice_thickness_d_m")
-        if d_in and d_out and z_fs and d_slice:
+        if not run_eval["passed"]:
+            results.append({"mesh": label, "cells": mesh_cells[label], "run_eval": run_eval,
+                            "verdict": {"passed": False, "attribution": "solver_check_failed"}, "obs": obs})
+        elif d_in and d_out and z_fs and d_slice:
             rho_in, rho_out, spread = _measure_rho_in_out(
                 case_dir, "inlet", z_fs, 0.04, d_slice, 25.0, 40.0, 1.02
             )
             verdict = criterion2_verdict(d_out / d_in, rho_in, rho_out, band_rel=0.004)
-            results.append({"mesh": label, "cells": mesh_cells[label], "d_in": d_in, "d_out": d_out,
+            results.append({"mesh": label, "cells": mesh_cells[label], "run_eval": run_eval,
+                            "d_in": d_in, "d_out": d_out,
                             "rho_in": rho_in, "rho_out": rho_out, "spread": spread,
                             "verdict": verdict, "obs": obs})
         else:
-            results.append({"mesh": label, "cells": mesh_cells[label],
+            results.append({"mesh": label, "cells": mesh_cells[label], "run_eval": run_eval,
                             "verdict": {"passed": False, "attribution": "slab_unavailable"}, "obs": obs})
 
     gci = None
