@@ -43,7 +43,7 @@ export default function NowPanel() {
     return () => { active = false; clearTimeout(timer); clearInterval(clock); };
   }, []);
   return <section className="coding-control-section now-panel" aria-label="Adesso">
-    <header><h3>Adesso</h3>{failed ? <span role="status">non aggiornato</span> : null}</header>
+    {failed && data ? <header><span role="status">non aggiornato</span></header> : null}
     {data ? <NowView data={data} now={now} /> : <p className="coding-control-note">{failed ? "non disponibile" : "Lettura…"}</p>}
   </section>;
 }

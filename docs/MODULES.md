@@ -26,7 +26,7 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/bio_models` | live | Revisioned biological parameter sets, version-pinned growth model forms with their presentation cards, and the cylindrical Beer-Lambert light kernel. | 15 / 15 | — (+40 through imports) | 6 / 0 / 0 | yes (25) | yes (1) | validated | meets | 1700 |
 | `backend/app/modules/bluecad` | live | Physical design: typed GeometrySpec to build123d CAD with STEP/STL/GLB export, Gmsh meshing, OpenFOAM pipe CFD, validation and evidence. Static FEM with CalculiX (fem_*) is in development. | 36 / 41 | `bluecad_draft` (+39 through imports) | 69 / 0 / 8 | yes (105) | yes (6) | partial | partial | 26700 |
 | `backend/app/modules/bluecad/freecad_fem` | in-development | Static structural FEM through a separately installed FreeCAD (Gmsh + CalculiX) driven by one fixed headless worker: typed settings contract with per-field source, run record, results and equilibrium check (spec 503). Backend only until the Design section and chat tools land. | 0 / 8 | — | 0 / 6 / 0 | yes (3) | no (0) | unvalidated | missing | 1600 |
-| `backend/app/modules/coding` | live | Coding workspace backend: repository and CI truth read from GitHub, the development pipeline state, relay monitor, provider quota, commitment register view, benchmark failure register and governed coding actions. | 26 / 26 | — (+40 through imports) | 14 / 0 / 0 | yes (39) | yes (2) | n/a | meets | 9100 |
+| `backend/app/modules/coding` | live | Coding workspace backend: repository and CI truth read from GitHub, the development pipeline state, relay monitor, provider quota, commitment register view, benchmark failure register and governed coding actions. | 26 / 26 | — (+40 through imports) | 14 / 0 / 0 | yes (40) | yes (2) | n/a | meets | 9100 |
 | `backend/app/modules/consult` | in-development | Expert consult (spec 380): maintainer-owned zone and mode config, the digest-approved pack brief, the deterministic zone-A gate over the text the local executor writes, and the append-only attempt ledger with ask/auto approval. | 9 / 9 | `frontier_ask`, `take_back` (+24 through imports) | 18 / 0 / 0 | yes (19) | yes (1) | n/a | partial | 5400 |
 | `backend/app/modules/development` | live | Roadmap items and calendar allocations for the Development workspace. | 10 / 16 | — (+23 through imports) | 6 / 0 / 0 | yes (8) | no (0) | n/a | meets | 1200 |
 | `backend/app/modules/economics` | live | Deterministic techno-economic analysis (TEA): equipment CAPEX, subcategory OPEX, annualized depreciation/allowances, completeness tracking, and ranked cost hotspots. | 4 / 4 | — (+25 through imports) | 4 / 0 / 0 | yes (8) | yes (1) | n/a | meets | 1100 |
@@ -193,7 +193,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 
 - `backend/app/modules/ai` (`tested=yes (233)`, `e2e=yes (11)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/bio_models` (`tested=yes (25)`, `e2e=yes (1)`, `public_case=validated`, `alpha_target=meets`)
-- `backend/app/modules/coding` (`tested=yes (39)`, `e2e=yes (2)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/coding` (`tested=yes (40)`, `e2e=yes (2)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/development` (`tested=yes (8)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/economics` (`tested=yes (8)`, `e2e=yes (1)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/environment` (`tested=yes (9)`, `e2e=yes (3)`, `public_case=n/a`, `alpha_target=meets`)
@@ -231,7 +231,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `frontend/src/components/analytics` | live | Analytics dock content and its state logic. | `AnalyticsDockContent.tsx`, `analyticsState.ts` | 700 |
 | `frontend/src/components/bluecad` | live | BLUECAD workbench: project tree, 3D scene binding and selection. | `BluecadWorkbench.tsx`, `sceneBinding.ts` | 2400 |
 | `frontend/src/components/bubu` | live | Bubu, the assistant that points: chat bubble, guided tour, pointer overlay, dictation, page-context capture and conversation store. | `BubuBubble.tsx`, `useBubuIntegration.tsx`, `pointerDirectives.ts`, `guidedTour.ts` | 2100 |
-| `frontend/src/components/coding` | live | Coding workspace panels: provider quota rings and the relay monitor. | `ProviderQuotaPanel.tsx`, `RelayMonitorPanel.tsx` | 1000 |
+| `frontend/src/components/coding` | live | Coding workspace panels: provider quota rings and the relay monitor. | `ProviderQuotaPanel.tsx`, `RelayMonitorPanel.tsx` | 1100 |
 | `frontend/src/components/design` | live | Design workspace pieces: component tree, splitter, node status and labels. | `DesignComponentTree.tsx` | 3900 |
 | `frontend/src/components/dynamic` | live | Dynamic plant simulation UI: scenario, schedule and controller editors, plant view, run results and synchronized charts. | `DynamicPanel.tsx`, `dynamicApi.ts` | 2700 |
 | `frontend/src/components/engineering` | live | Engineering properties panel, Jarvis engineering actions and previous-run loading. | `EngineeringProperties.tsx` | 1100 |
@@ -246,9 +246,9 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `frontend/src/components/studio` | live | Studio authoring editors: Python editor, unit, geometry and procedure authoring, derived documentation and workshop drafts. | `PythonEditor.tsx`, `UnitAuthoring.tsx`, `WorkshopDraftPanel.tsx` | 800 |
 | `frontend/src/components/threads` | live | State logic for AI threads. | `threadState.ts` | 100 |
 | `frontend/src/components/ui` | live | Shared UI primitives: button, field, surface, status badge, numeric input, context menu. | `Button.tsx`, `Field.tsx`, `Surface.tsx` | 500 |
-| `frontend/src/pages` | live | Page-level screens: Design project, Studio, Runs, Coding, Settings, Literature, Model dossier, Engineering Data, Development roadmap, AI threads, and the CFD panels. | `DesignProject.tsx`, `Studio.tsx`, `CodingWorkbench.tsx` | 13000 |
+| `frontend/src/pages` | live | Page-level screens: Design project, Studio, Runs, Coding, Settings, Literature, Model dossier, Engineering Data, Development roadmap, AI threads, and the CFD panels. | `DesignProject.tsx`, `Studio.tsx`, `CodingWorkbench.tsx` | 13100 |
 | `frontend/src/stages` | live | Stage containers for the Design workspace (process, studies, model, review), the environment panel and the process draft editor. | `registry.ts`, `ProcessStage.tsx`, `ModelStage.tsx` | 7000 |
-| `frontend/src/styles` | live | Design tokens and style sheets for the shell and each surface. | `tokens.css`, `global.css`, `lumen.css` | 6000 |
+| `frontend/src/styles` | live | Design tokens and style sheets for the shell and each surface. | `tokens.css`, `global.css`, `lumen.css` | 6100 |
 | `frontend/tests` | live | Static frontend tests (node .mjs) run by `npm run build`; they assert literal strings and source patterns. | `package.json (scripts.build)` | 11500 |
 | `schemas` | live | JSON schemas for BLUECAD specs, results and tool registry, and Jarvis records. | `bluecad_geometry_spec_v0_1.schema.json` | <100 |
 | `scripts` | live | Repository tooling: CI gates, spec-status check, frontend contract codegen, module-table generator, code index and code-facts check, launcher, supervisor (Relay continuity, jobs, observer, host ops), worker routing, Copilot CLI delegation and control-room recovery (devctx). | `relay_continuity.py`, `devctx.py`, `worker_routing.py`, `copilot_worker.py`, `jarvisos_launcher.py`, `check_spec_status.py`, `check_never8_guard.py`, `search_guard.py` | 37000 |

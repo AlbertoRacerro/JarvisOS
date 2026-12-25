@@ -179,7 +179,7 @@ export function RelayMonitorView({ snapshot, items, error, connected, timelineRe
       {mission.label ? <><dt>Task</dt><dd>{mission.label}</dd></> : null}
       {showCommands && turn.turn ? <><dt>Turn</dt><dd>{turn.turn}{turn.status ? ` · ${words(turn.status)}` : turn.running ? " · in progress" : ""}</dd></> : null}
       {turn.next_step ? <><dt>Next step</dt><dd>{turn.next_step}</dd></> : null}
-      {snapshot?.question ? <><dt>Open question</dt><dd>{snapshot.question}</dd></> : null}
+      {snapshot?.question && !snapshot.open_questions?.length ? <><dt>Domanda aperta</dt><dd>{snapshot.question}</dd></> : null}
     </dl> : snapshot && state !== "unknown" ? <p className="coding-control-note">No mission is active{snapshot.roadmap?.enabled ? " · roadmap mode on" : ""}.</p> : null}
     {alerts.length ? <ul className="coding-relay-alerts">{alerts.map((code) => <li key={code}>{words(code)}</li>)}</ul> : null}
     {workers.length ? <ul className="coding-relay-workers" aria-label="Lavori in parallelo">{workers.map((worker) => <WorkerCard key={worker.id} worker={worker} at={snapshot?.at} />)}</ul> : null}
