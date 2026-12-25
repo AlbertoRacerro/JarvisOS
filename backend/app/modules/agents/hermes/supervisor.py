@@ -1486,6 +1486,7 @@ def dispatch_tool(
                                     and all(isinstance(owner, str) for owner in requested_owners)
                                     and set(requested_owners) <= allowed_owners
                                     and (not workspace_scoped or scope.jarvis_thread_id == call.session_ref.jarvis_thread_id)):
+                                from app.modules.ai.record_chooser import local_reader
                                 from app.modules.ai.retrieval_query import query_context
                                 if (not requested and isinstance(raw_query, str)
                                         and isinstance(raw_limit, int) and not isinstance(raw_limit, bool)
@@ -1499,6 +1500,7 @@ def dispatch_tool(
                                         "limit": raw_limit,
                                         "token_budget": raw_token_budget,
                                         "grant": grant,
+                                        "ask": local_reader(scope.workspace_id),
                                     }
                                     result = query_context(raw_query, **qc_kwargs)
                             else:

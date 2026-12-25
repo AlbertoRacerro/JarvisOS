@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from itertools import chain
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 
 from pydantic import BaseModel
 
@@ -81,6 +81,16 @@ class Reranker(Protocol):
     identity: str
 
     def score(self, query: str, passages: Sequence[str]) -> list[float]: ...
+
+
+class StoredRecord(NamedTuple):
+    """One record of a project as the index holds it."""
+
+    key: str
+    owner: str
+    kind: str
+    object_id: str
+    text: str
 
 
 class IndexFreshness(BaseModel):
@@ -1566,6 +1576,21 @@ class SQLiteIndexStore:
                 self.synchronize_repository(fresh.master_sha)
         return self.verify()
 
+    def records(self, workspace_id: str) -> list[StoredRecord]:
+        """Every record of a project, always in the same order: what was recorded first, chats after it."""
+        with self._open_connection() as db:
+            rows = db.execute(
+                "SELECT key, json_extract(ref,'$.authority_owner') AS owner, json_extract(ref,'$.object_type') AS kind, "
+                "object_id, text FROM docs WHERE workspace_id=? AND owner != 'retrieval' "
+                "ORDER BY owner = 'ai_threads', key", (workspace_id,)).fetchall()
+        return [StoredRecord(*(str(value) for value in row)) for row in rows]
+
+    def nearest_records(self, query: str, *, workspace_id: str, limit: int) -> set[str]:
+        """Keys of the records nearest to a question by words and meaning."""
+        # A record and its summary are two entries of the index.
+        hits = self.search_hybrid(query, limit=limit * 2, workspace_id=workspace_id, rerank=False)
+        return {_key(hit.source_ref) for hit in self._records_of(hits, True, self.freshness())[:limit]}
+
     def search_lexical(self, query: str, *, limit: int, workspace_id: str | None = None) -> list[RetrievalHit]:
         fresh = self.freshness()
         if limit <= 0:
@@ -1817,7 +1842,9 @@ class SQLiteIndexStore:
     def build_bundle(self, query: str, *, workspace_id: str | None, token_budget: int,
                      expansion_level: int = 0, limit: int = 12,
                      source_owners: frozenset[str] | None = None,
-                     source_refs: frozenset[tuple[str, str, str]] | None = None) -> ContextBundle:
+                     source_refs: frozenset[tuple[str, str, str]] | None = None,
+                     first: Sequence[str] = ()) -> ContextBundle:
+        """`first` are the keys of records already known to answer: they come before what the search finds."""
         freshness = self.freshness()
         owner_stale_refs = list(getattr(self, "_last_owner_changes", []))
         if token_budget < 0 or not 0 <= expansion_level <= 8 or limit < 0:
@@ -1839,9 +1866,17 @@ class SQLiteIndexStore:
                                       "AND (? IS NULL OR json_extract(d.ref,'$.revision') != ?) LIMIT ?",
                                       (expression, freshness.master_sha, freshness.master_sha, limit * 4)).fetchall()
                 stale_repository_hits = [self._hit(row, self.revision, lexical=-1.0) for row in rows]
+        found = self._records_of(self.search_hybrid(query, limit=limit * 4, workspace_id=workspace_id),
+                                 source_owners is not None, freshness)
+        if first:
+            with self._open_connection() as db:
+                rows = {str(row["key"]): row for row in db.execute(
+                    f"SELECT * FROM docs WHERE key IN ({','.join('?' for _ in first)})", tuple(first))}
+            chosen = self._fresh_hits([self._hit(rows[key], self.revision, graph=1.0) for key in first if key in rows],
+                                      freshness)
+            found = [*chosen, *(hit for hit in found if _key(hit.source_ref) not in rows)]
         direct = [
-            hit for hit in self._records_of(self.search_hybrid(query, limit=limit * 4, workspace_id=workspace_id),
-                                            source_owners is not None, freshness)
+            hit for hit in found
             if not (hit.source_ref.authority_owner == "retrieval"
                     and hit.source_ref.object_type == "group_summary")
             and (source_owners is None or hit.source_ref.authority_owner in source_owners)

@@ -157,6 +157,11 @@ class LocalLlamaCppAdapter:
                 content = [{"type": "text", "text": request.prompt},
                            *({"type": "image_url", "image_url": {"url": image}} for image in request.images)]
             messages = [{"role": "user", "content": content}]
+            until = (request.metadata or {}).get("read_once_until")
+            if isinstance(until, str) and isinstance(content, str) and until in content:
+                # The server keeps what it has read of a system message: a long list is read once, not at every question.
+                before, _, after = content.partition(until)
+                messages = [{"role": "system", "content": before + until.rstrip()}, {"role": "user", "content": after}]
             if (active_entry and active_entry.runtime == "strata" and request.metadata
                     and request.metadata.get("agent_step")):
                 parts = content[1:] if isinstance(content, list) else []
