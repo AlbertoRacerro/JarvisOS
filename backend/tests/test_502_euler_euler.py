@@ -812,3 +812,78 @@ def test_an_adaptive_run_ends_within_half_of_its_last_step(final_time, last_step
 def test_a_fixed_step_run_without_step_lines_uses_the_requested_step() -> None:
     assert euler_euler_execution._reached_end("Time = 9.9996\nEnd\n", 9.9996, 10.0, 1e-3)
     assert not euler_euler_execution._reached_end("Time = 9.9994\nEnd\n", 9.9994, 10.0, 1e-3)
+
+
+def test_two_phase_euler_act_tool_refuses_deferred_unknown_and_inconsistent_with_telemetry(monkeypatch) -> None:
+    from app.modules.agents.hermes import generic_cfd_tool
+    from app.modules.agents.hermes.refusals import take_refusal
+    from app.modules.bluecad.cfd_pipe.generic_flow_settings import GenericFlowSettingError
+    from app.modules.workspaces.design_generic_cfd import _setting_refusal
+
+    monkeypatch.setattr(generic_cfd_tool, "open_sqlite_connection", lambda **_kw: nullcontext(object()))
+    monkeypatch.setattr(generic_cfd_tool, "_resolve_active_version", lambda *_a: ("project", "version"))
+    monkeypatch.setattr(generic_cfd_tool, "_resolve_component", lambda *_a: ("component", 1, None))
+    monkeypatch.setattr(generic_cfd_tool, "get_component_generic_cfd_setup", lambda *_a: None)
+
+    def fake_record(_project_id, _version_id, _component_id, payload, **_kwargs):
+        try:
+            admit_generic_flow_settings(payload.settings.values, payload.settings.sources)
+        except GenericFlowSettingError as exc:
+            raise _setting_refusal(422, exc) from exc
+        raise AssertionError("expected GenericFlowSettingError")
+
+    monkeypatch.setattr(generic_cfd_tool, "record_generic_cfd_setup", fake_record)
+
+    deferred_res, deferred_err = dispatch_generic_cfd_act_tool(
+        SimpleNamespace(
+            call_id="call-502-deferred",
+            arguments={
+                "op": "set_setup",
+                "component_id": "component",
+                "mesh_run_id": "mesh",
+                "settings": {"solver_mode": "twoPhaseEulerFoam", "populationBalance": True},
+            },
+        ),
+        "project",
+        "",
+    )
+    assert deferred_res is None
+    assert deferred_err == "setting_deferred"
+    deferred_reason = take_refusal("call-502-deferred")
+    assert deferred_reason is not None and "populationBalance" in deferred_reason
+
+    unknown_res, unknown_err = dispatch_generic_cfd_act_tool(
+        SimpleNamespace(
+            call_id="call-502-unknown",
+            arguments={
+                "op": "set_setup",
+                "component_id": "component",
+                "mesh_run_id": "mesh",
+                "settings": {"solver_mode": "twoPhaseEulerFoam", "bogus_setting": 1},
+            },
+        ),
+        "project",
+        "",
+    )
+    assert unknown_res is None
+    assert unknown_err == "setting_unknown"
+    unknown_reason = take_refusal("call-502-unknown")
+    assert unknown_reason is not None and "bogus_setting" in unknown_reason
+
+    inconsistent_res, inconsistent_err = dispatch_generic_cfd_act_tool(
+        SimpleNamespace(
+            call_id="call-502-inconsistent",
+            arguments={
+                "op": "set_setup",
+                "component_id": "component",
+                "mesh_run_id": "mesh",
+                "settings": {"solver_mode": "twoPhaseEulerFoam", "inlet_velocity_m_s": 0.2},
+            },
+        ),
+        "project",
+        "",
+    )
+    assert inconsistent_res is None
+    assert inconsistent_err == "setting_inconsistent"
+    inconsistent_reason = take_refusal("call-502-inconsistent")
+    assert inconsistent_reason is not None and "inlet_velocity_m_s" in inconsistent_reason

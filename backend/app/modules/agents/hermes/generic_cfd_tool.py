@@ -349,10 +349,8 @@ def dispatch_generic_cfd_act_tool(
                 sources[key] = "chat"
             target_mode = values.get("solver_mode", "simpleFoam")
             if isinstance(target_mode, str):
-                if any(not generic_flow_setting_active(key, target_mode) for key in (raw_settings or {})):
-                    return None, "setting_inconsistent"
                 for key in list(values):
-                    if not generic_flow_setting_active(key, target_mode):
+                    if key not in (raw_settings or {}) and not generic_flow_setting_active(key, target_mode):
                         values.pop(key)
                         sources.pop(key, None)
 

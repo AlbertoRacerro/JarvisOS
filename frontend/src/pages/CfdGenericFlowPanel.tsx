@@ -879,7 +879,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
                 refusedField={saveError?.field}
                 notApplicable={domain === "no_body" && section.id === SOLID_WALL_SECTION ? NO_INTERNAL_BODY_REASON : undefined}
                 unknownReason={domain === "unknown" && section.id === SOLID_WALL_SECTION ? DOMAIN_UNKNOWN_REASON : undefined}
-                regime={section.id === "interphase" ? saved?.bubble_regime : undefined}
+                regime={section.id === "interphase" || section.id === "phases" ? saved?.bubble_regime : undefined}
                 onEdit={(name, text) => setDraft((current) => (current ? editSetting(schema, current, name, text) : current))}
                 onReset={(name) => setDraft((current) => (current ? resetSetting(current, name) : current))}
               />
