@@ -442,6 +442,8 @@ def duplicate_group(document: dict[str, Any], op: DuplicateGroup) -> dict[str, A
             copied["tag"] = new_tag
             copied["x"] = max(-5000, min(5000, orig_unit["x"] + dx))
             copied["y"] = max(-5000, min(5000, orig_unit["y"] + dy))
+            for key in copied.pop("cfd_bindings", {}):  # spec 505: a copy has no CFD link and no linked value
+                copied["params"].pop(key, None)
             new_objects[new_uid] = copied
             created_unit_ids.append(new_uid)
 

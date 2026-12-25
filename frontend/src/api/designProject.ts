@@ -316,6 +316,13 @@ async function meshRequest<T>(path: string, method = "GET", body?: unknown): Pro
   if (!response.ok) throw new MeshRefusal(((await response.json().catch(() => null)) as { detail?: unknown } | null)?.detail, response.status);
   return response.json() as Promise<T>;
 }
+/** A stored CFD or mesh setup: a save can finish after its panel is gone, so the page listens here (spec 505). */
+export const DESIGN_CFD_CHANGED_EVENT = "jarvis:design-cfd-changed";
+export const announceDesignCfdChanged = () => window.dispatchEvent(new Event(DESIGN_CFD_CHANGED_EVENT));
+const announced = <T>(write: Promise<T>): Promise<T> => write.then((result) => {
+  announceDesignCfdChanged();
+  return result;
+});
 export const getComponentMeshFaces = (projectId: string, versionId: string, componentId: string) =>
   meshRequest<MeshFaces>(`${componentPath(projectId, versionId, componentId)}/cfd-mesh/faces`);
 export const getComponentMeshSchema = (projectId: string, versionId: string, componentId: string) =>
@@ -323,9 +330,9 @@ export const getComponentMeshSchema = (projectId: string, versionId: string, com
 export const getComponentMeshSetup = (projectId: string, versionId: string, componentId: string) =>
   meshRequest<MeshSetup | null>(`${componentPath(projectId, versionId, componentId)}/cfd-mesh/setup`);
 export const setComponentMeshSetup = (projectId: string, versionId: string, component: DesignComponent, payload: object) =>
-  meshRequest<MeshSetup>(`${componentPath(projectId, versionId, component.id)}/cfd-mesh/setup`, "PUT", {
+  announced(meshRequest<MeshSetup>(`${componentPath(projectId, versionId, component.id)}/cfd-mesh/setup`, "PUT", {
     ...payload, expected_revision: component.revision, expected_active_version_id: versionId
-  });
+  }));
 export type MeshRun = {
   run_id: string; kind: "mesh"; state: CfdRunState; live: boolean; queued_at: string; started_at?: string; finished_at?: string;
   message?: string; refused_at?: string; source: string; setup_digest: string; candidate_digest: string;
@@ -526,21 +533,21 @@ export const setComponentGenericCfdSetup = (
   component: DesignComponent,
   payload: { mesh_run_id: string; settings: Sourced },
 ) =>
-  meshRequest<GenericCfdSetup>(`${componentPath(projectId, versionId, component.id)}/generic-cfd-setup`, "PUT", {
+  announced(meshRequest<GenericCfdSetup>(`${componentPath(projectId, versionId, component.id)}/generic-cfd-setup`, "PUT", {
     ...payload,
     expected_revision: component.revision,
     expected_active_version_id: versionId,
-  });
+  }));
 export const undoComponentGenericCfdSetup = (
   projectId: string,
   versionId: string,
   componentId: string,
   undoToken: string,
 ) =>
-  meshRequest<GenericCfdUndoResult>(
+  announced(meshRequest<GenericCfdUndoResult>(
     `${componentPath(projectId, versionId, componentId)}/generic-cfd-setup/undo/${encodeURIComponent(undoToken)}`,
     "POST",
-  );
+  ));
 export const startComponentGenericCfdRun = (projectId: string, versionId: string, componentId: string) =>
   meshRequest<GenericCfdRun>(`${componentPath(projectId, versionId, componentId)}/generic-cfd-runs`, "POST");
 export const listComponentGenericCfdRuns = (projectId: string, versionId: string, componentId: string) =>
