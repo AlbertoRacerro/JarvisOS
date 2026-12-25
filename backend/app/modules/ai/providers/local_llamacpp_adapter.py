@@ -222,7 +222,8 @@ class LocalLlamaCppAdapter:
                 effort = str(chosen)  # The user's choice, or low for a light turn (spec 375); composing stays quick.
             if chosen == "none":  # a choice, not an answer: no reasoning at all
                 if active_entry.effort_words:
-                    payload["reasoning_effort"] = "none"
+                    # A server that cannot switch the reasoning off says so with its own word for "none".
+                    payload["reasoning_effort"] = active_entry.effort_words.get("none", "none")
                 else:
                     payload["chat_template_kwargs"] = {"enable_thinking": False}
             elif effort is not None and active_entry.effort_words:

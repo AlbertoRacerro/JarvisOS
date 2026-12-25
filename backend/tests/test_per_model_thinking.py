@@ -54,3 +54,5 @@ def test_a_choice_is_made_without_reasoning(monkeypatch):
     assert sent["chat_template_kwargs"] == {"enable_thinking": False} and "reasoning_effort" not in sent
     words = {"low": "low", "medium": "high", "high": "max"}
     assert _sent(monkeypatch, {"reasoning_effort": "none"}, **fields, effort_words=words)["reasoning_effort"] == "none"
+    words["none"] = "low"  # a server that takes "none" as "as long as you like"
+    assert _sent(monkeypatch, {"reasoning_effort": "none"}, **fields, effort_words=words)["reasoning_effort"] == "low"

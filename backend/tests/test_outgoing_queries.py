@@ -146,3 +146,10 @@ def test_the_managed_engine_is_off_until_configured(monkeypatch, tmp_path):
     monkeypatch.setenv(managed_search.HOME_ENV, str(tmp_path))
     monkeypatch.setenv("JARVIS_HERMES_VENV", str(tmp_path / "venv"))
     assert managed_search.managed_search("pump", 5) == [{"title": "P", "url": "https://a.b", "content": "x y"}]
+
+
+@pytest.mark.parametrize(("text", "cut", "sent"), [
+    ("4 pipes and a pump of 4.2 L/min", "4", "several pipes and a pump of 4.2 L/min"),
+    ("2 pipes at 1,2 bar", "2", "several pipes at 1,2 bar"), ("a wall of 5 mm.", "5 mm", "a wall of several.")])
+def test_a_number_is_not_cut_out_of_a_longer_one(text, cut, sent):
+    assert outgoing_query._apply(text, [{"cut": cut, "put": "several"}], "")[0] == sent
