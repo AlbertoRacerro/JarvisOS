@@ -703,6 +703,57 @@ _GENERIC_CFD_ACT_TOOL = {
         "additionalProperties": False,
     },
 }
+_FREECAD_FEM_READ_TOOL = {
+    "name": "jarvis_freecad_fem_read",
+    "description": (
+        "Read static FEM through FreeCAD: status, the settings contract (editable fields with bounds and "
+        "not-yet-editable ones with reasons), registered parts, inspected faces, the setup with the source of each "
+        "field, and analysis runs with results, logs and errors."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {"type": "string", "enum": ["status", "settings_contract", "list_files", "faces", "setup", "list_runs", "get_run"]},
+            "file_sha256": {"type": "string", "maxLength": 64},
+            "run_id": {"type": "string", "maxLength": 128},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+        },
+        "required": ["grant_id", "op"],
+        "additionalProperties": False,
+    },
+}
+_FREECAD_FEM_ACT_TOOL = {
+    "name": "jarvis_freecad_fem_act",
+    "description": (
+        "Change static FEM settings of a registered FreeCAD part or propose an analysis. set_setup validates every "
+        "field through the same contract as the UI, labels changed fields 'chat' and returns a one-click undo_token; "
+        "undo restores the previous settings; run only proposes the analysis, the user confirms it in the section."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "grant_id": {"type": "string", "maxLength": 128},
+            "op": {"type": "string", "enum": ["set_setup", "undo", "run"]},
+            "file_sha256": {"type": "string", "maxLength": 64},
+            "values": {"type": "object"},
+            "undo_token": {"type": "string", "maxLength": 64},
+            "object_name": {"type": "string", "maxLength": 64},
+            "parameter_overrides": {
+                "type": "array",
+                "maxItems": 50,
+                "items": {
+                    "type": "object",
+                    "properties": {"alias": {"type": "string", "maxLength": 64}, "expression": {"type": "string", "maxLength": 256}},
+                    "required": ["alias", "expression"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["grant_id", "op", "file_sha256"],
+        "additionalProperties": False,
+    },
+}
 _STRUCTURAL_SCREENING_READ_TOOL = {
     "name": "jarvis_structural_screening_read",
     "description": (
@@ -1287,6 +1338,7 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _MATERIALS_READ_TOOL, _MATERIALS_ACT_TOOL,
           _GENERIC_CFD_READ_TOOL, _GENERIC_CFD_ACT_TOOL,
           _STRUCTURAL_SCREENING_READ_TOOL,
+          _FREECAD_FEM_READ_TOOL, _FREECAD_FEM_ACT_TOOL,
           _RECORDS_READ_TOOL, _RECORDS_ACT_TOOL,
           _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,

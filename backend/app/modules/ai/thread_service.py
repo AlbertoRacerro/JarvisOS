@@ -1182,6 +1182,9 @@ _STRUCTURAL_SCREENING_KEYWORDS = frozenset({
     "bending", "morison", "airy", "fatigue", "strutturale", "flessione", "fatica",
     "anello", "spinta", "roark",
 })
+_FREECAD_FEM_KEYWORDS = frozenset({
+    "fem", "fea", "calculix", "ccx", "gmsh", "mises", "statica", "statico", "vincolo", "vincoli", "reazioni",
+})
 
 
 def _has_economics_keywords(question: Any) -> bool:
@@ -1196,6 +1199,13 @@ def _has_generic_cfd_keywords(question: Any) -> bool:
         return False
     words = set(re.findall(r"[a-z]+", question.lower()))
     return bool(words & _GENERIC_CFD_KEYWORDS)
+
+
+def _has_freecad_fem_keywords(question: Any) -> bool:
+    if not isinstance(question, str):
+        return False
+    words = set(re.findall(r"[a-z]+", question.lower()))
+    return bool(words & _FREECAD_FEM_KEYWORDS)
 
 
 def _has_structural_screening_keywords(question: Any) -> bool:
@@ -1340,6 +1350,24 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
             issued_at=now, expires_at=now + lifetime,
         )
         calc_line = f"{calc_line} mcp__jarvis__jarvis_structural_screening_read grant_id={screening_grant_id}."
+    if _has_freecad_fem_keywords(question):
+        fem_read_grant_id = str(uuid4())
+        worker.live_grants[fem_read_grant_id] = CapabilityGrantRef(
+            grant_id=fem_read_grant_id, capability_id="jarvis.freecad_fem_read", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        fem_act_grant_id = str(uuid4())
+        worker.live_grants[fem_act_grant_id] = CapabilityGrantRef(
+            grant_id=fem_act_grant_id, capability_id="jarvis.freecad_fem_act", issuer="jarvis_policy",
+            scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+            issued_at=now, expires_at=now + lifetime,
+        )
+        calc_line = (
+            f"{calc_line} "
+            f"mcp__jarvis__jarvis_freecad_fem_read grant_id={fem_read_grant_id}; "
+            f"mcp__jarvis__jarvis_freecad_fem_act grant_id={fem_act_grant_id}."
+        )
     pages = [brief] if brief.surface in {"process", "bluecad", "studio", "versions"} else []
     if "flowsheet" in needs and brief.surface != "process":  # asked by its meaning, whatever page is open
         from app.modules.workspace_actions.models import SurfaceRef
@@ -1557,6 +1585,8 @@ def _turn_tools(surface: str, question: str = "", ways: Sequence[str] = ()) -> l
         specialized.append("blocker_coverage_act")
     if words & _FREECAD_PARAMS_KEYWORDS:
         specialized.extend(["freecad_params_read", "freecad_params_act"])
+    if _has_freecad_fem_keywords(question):
+        specialized.extend(["freecad_fem_read", "freecad_fem_act"])
     if records_match:
         names.extend(specialized)
         names.extend(["knowledge_read", "turn_plan"])

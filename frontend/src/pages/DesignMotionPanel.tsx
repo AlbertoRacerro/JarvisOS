@@ -16,6 +16,7 @@ import type { DesignComponent } from "../api/designProject";
 import { number } from "../components/space3d/space3dLogic";
 import NumericInput from "../components/ui/NumericInput";
 import { DesignStatus } from "../components/design/DesignStatus";
+import FreecadStaticFemPanel from "../components/design/FreecadStaticFemPanel";
 import StructuralScreeningSection from "../components/design/StructuralScreeningSection";
 import {
   deriveMotionDefaults,
@@ -247,6 +248,10 @@ export default function DesignMotionPanel({
 
       <details className="design-project__fold"><summary>Resistenza e fatica</summary>
         <StructuralScreeningSection workspaceId={workspaceId} />
+      </details>
+
+      <details className="design-project__fold"><summary>Analisi statica (FreeCAD)</summary>
+        <FreecadStaticFemPanel workspaceId={workspaceId} />
       </details>
     </section>
   );
