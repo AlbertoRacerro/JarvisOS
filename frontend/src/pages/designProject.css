@@ -408,5 +408,6 @@
 }
 @container design-page (max-width: 62rem) {
   /* The activity pill sits in this corner: the version goes under it. */
+  .design-project__header { grid-template-columns: minmax(4rem, .5fr) auto minmax(8.5rem, 1fr); column-gap: .75rem; }
   .design-project__version { align-self: end; max-width: 100%; margin-inline-end: 0; }
 }

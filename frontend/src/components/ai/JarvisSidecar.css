@@ -1058,3 +1058,4 @@ button.jarvis-way:hover { color: var(--color-text-primary); border-color: curren
 .jarvis-effort > span:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .jarvis-sidecar__transcript { scrollbar-color: color-mix(in srgb, currentColor 35%, transparent) transparent; }
 .jarvis-tool-steps-box .jarvis-live-steps { max-height: 11rem; overflow: auto; }
+.jarvis-sidecar__tools button { white-space: nowrap; flex-shrink: 0; }

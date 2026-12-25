@@ -131,10 +131,10 @@ def test_the_page_follows_only_when_asked_and_the_wait_says_what_happens() -> No
     with open_sqlite_connection() as connection:
         assert interaction_follow(connection, "watch") == ["flowsheet"] and interaction_follow(connection, "plain") is None
         assert interaction_ways(connection, "watch") == [WAYS["show"].label]
-        assert interaction_activity(connection, "watch") == "Working…"
+        assert interaction_activity(connection, "watch") == "Sta lavorando…"
     note("hermes.tool_result", "watch", {"interaction_id": "watch", "tool_name": "none", "status": "succeeded"})
     with open_sqlite_connection() as connection:
-        assert interaction_activity(connection, "watch") == "Thinking…"
+        assert interaction_activity(connection, "watch") == "Sta pensando…"
 
 
 def test_a_refused_tool_says_which_field_is_wrong() -> None:

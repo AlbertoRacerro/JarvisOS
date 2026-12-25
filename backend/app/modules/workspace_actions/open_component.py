@@ -6,6 +6,9 @@ from typing import Any
 from app.modules.bluecad.cfd_pipe import case_runs
 
 RUNS_SHOWN = 4
+# How the page itself calls its sections.
+SECTIONS = {"cad": "Geometria", "materials": "Materiali", "cfd": "Fluido", "mechanics": "Strutture e moto", "optics": "Luce",
+            "reduced-model": "Modello ridotto", "costs": "Costi", "dynamic": "Nel tempo", "plant": "Impianto"}
 
 
 def _run_line(record: dict[str, Any], contract: Any) -> str:
@@ -48,7 +51,7 @@ def open_component(connection: sqlite3.Connection, project_id: str, component_id
         return None
     name = str(row["name"])[:80]
     lines = [f"On screen now: component \"{name}\" (component_id {row['id']}, version_id {row['version_id']})"
-             + (f", section {stage}." if stage else ".")]
+             + (f", section {SECTIONS.get(stage, stage)}." if stage else ".")]
     runs = case_runs.list_runs(row["data_workspace_id"], row["id"], limit=RUNS_SHOWN)
     if runs:
         lines.append("Its latest flow runs, newest first (the page shows the newest finished one unless another is chosen):")

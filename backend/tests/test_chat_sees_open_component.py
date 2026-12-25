@@ -27,8 +27,8 @@ def test_open_component_and_its_result_reach_the_chat(tmp_path: Path, monkeypatc
             "name": "Smooth tube", "expected_active_version_id": project})
         assert made.status_code < 300, made.text
         brief = surface_brief(project, SurfaceRef(route_id="design-versions", component_id=made.json()["id"], stage="cfd"))
-        assert brief.summary == "Smooth tube · cfd"
-        for shown in ("86.52 Pa/m", "-7.6% vs Colebrook smooth", "89496 cells", "section cfd"):
+        assert brief.summary == "Smooth tube · Fluido"
+        for shown in ("86.52 Pa/m", "-7.6% vs Colebrook smooth", "89496 cells", "section Fluido"):
             assert shown in brief.text
         other = surface_brief(project, SurfaceRef(route_id="design-versions", component_id="not-here", stage="cfd"))
         assert "On screen now" not in other.text

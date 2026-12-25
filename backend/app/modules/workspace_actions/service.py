@@ -232,7 +232,7 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
     from app.modules.workspaces import kpi_preferences
     from app.modules.workspaces.version_pareto import pareto_for_project
 
-    from .open_component import open_component
+    from .open_component import SECTIONS, open_component
 
     with open_sqlite_connection(read_only=True) as connection:
         try:
@@ -275,7 +275,7 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
     )
     example_kpi = str(available_kpis[0]["name"]) if available_kpis else "annualized_cost"
     if opened:
-        summary = opened[0] + (f" · {ref.stage}" if ref.stage else "")
+        summary = opened[0] + (f" · {SECTIONS.get(ref.stage, ref.stage)}" if ref.stage else "")
     text = (
         (opened[1] if opened else "") +
         f"Design project {project_id}; versions={version_count}; base_revision={base_revision} "
