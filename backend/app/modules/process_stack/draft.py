@@ -1329,6 +1329,31 @@ def content_digest(document: dict[str, Any]) -> str:
     return hashlib.sha256(canonical(_content_projection(document)).encode()).hexdigest()
 
 
+def scenario_content_digest(document: dict[str, Any], scenario_id: str) -> str | None:
+    """Digest draft content scoped to what a dynamic run of ``scenario_id`` actually uses."""
+    scenarios = document.get("scenarios")
+    if not isinstance(scenarios, dict) or scenario_id not in scenarios:
+        return None
+    value = _content_projection(document)
+    target_scenario = value["scenarios"][scenario_id]
+    value["scenarios"] = {scenario_id: target_scenario}
+    schedule_id = target_scenario.get("schedule_id") if isinstance(target_scenario, dict) else None
+    schedules = value.get("schedules")
+    if isinstance(schedules, dict):
+        value["schedules"] = {schedule_id: schedules[schedule_id]} if schedule_id and schedule_id in schedules else {}
+    elif isinstance(schedules, list):
+        value["schedules"] = (
+            [item for item in schedules if isinstance(item, dict) and item.get("id") == schedule_id]
+            if schedule_id
+            else []
+        )
+    controllers = value.get("controllers")
+    controller_ids = target_scenario.get("controllers") or [] if isinstance(target_scenario, dict) else []
+    if isinstance(controllers, dict):
+        value["controllers"] = {cid: controllers[cid] for cid in controller_ids if cid in controllers}
+    return hashlib.sha256(canonical(value).encode()).hexdigest()
+
+
 def current_digest(workspace_id: str, draft_id: str) -> str:
     """Return the latest layout-free semantic digest for a persisted Process draft."""
     directory = draft_dir(workspace_id, draft_id)

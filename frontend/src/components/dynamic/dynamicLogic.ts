@@ -588,7 +588,126 @@ export function defaultChannels(channels: Record<string, string>): string[] {
   const picked = [...names.filter((name) => name.endsWith("_X") && !name.includes("harvest")).slice(0, 3), ...names.filter((name) => name === "harvest_X_kg"), ...names.filter((name) => name.endsWith("_V_m3")).slice(0, 2)];
   return picked.length ? picked : names.slice(0, 3);
 }
-export const channelLabel = (name: string, unit: string | undefined) => `${name} [${unit ?? "unit not recorded"}]`;
+const GLOBAL_CHANNEL_LABELS: Record<string, string> = {
+  t_s: "Tempo trascorso",
+  par: "Irradianza PAR",
+  PAR: "Irradianza PAR",
+  ghi: "Irradianza globale (GHI)",
+  GHI: "Irradianza globale (GHI)",
+  dni: "Irradianza diretta (DNI)",
+  DNI: "Irradianza diretta (DNI)",
+  dhi: "Irradianza diffusa (DHI)",
+  DHI: "Irradianza diffusa (DHI)",
+  I_0: "Irradianza incidente",
+  I0: "Irradianza incidente",
+  temperature: "Temperatura ambiente",
+  T_air: "Temperatura aria",
+  T_amb: "Temperatura ambiente",
+  T_water: "Temperatura acqua",
+  T_water_K: "Temperatura acqua",
+  wind: "Velocità del vento",
+  harvest_X_kg: "Biomassa raccolta",
+  event_phase: "Fase evento",
+  event_order: "Ordine evento",
+};
+
+const UNIT_CHANNEL_SUFFIXES: ReadonlyArray<[string, string]> = [
+  ["par_intercepted_umol_s_m", "PAR intercettata"],
+  ["par_absorbed_umol_s_m", "PAR assorbita"],
+  ["beam_unshaded_fraction", "Frazione fascio non ombreggiata"],
+  ["culture_residence_time_s", "Tempo di residenza coltura"],
+  ["pass_transit_time_s", "Tempo di transito"],
+  ["par_eq_umol_m2_s", "Irradianza PAR equivalente"],
+  ["circulation_Q_m3_s", "Portata di circolazione"],
+  ["net_dilution_1_s", "Diluizione netta"],
+  ["reynolds_number", "Numero di Reynolds"],
+  ["pumping_power", "Potenza di pompaggio"],
+  ["pressure_drop", "Perdita di carico"],
+  ["pass_rate_1_s", "Frequenza di passaggio"],
+  ["dic_mean_mol_m3", "DIC medio"],
+  ["co2_aq_mol_m3", "CO₂ disciolta"],
+  ["harvest_X_kg", "Biomassa raccolta"],
+  ["velocity_m_s", "Velocità"],
+  ["temperature", "Temperatura"],
+  ["dic_mol_m3", "Carbonio inorganico disciolto (DIC)"],
+  ["biomass_kg", "Biomassa totale"],
+  ["volume_m3", "Volume"],
+  ["T_water_K", "Temperatura acqua"],
+  ["T_mean_K", "Temperatura media"],
+  ["pH_mean", "pH medio"],
+  ["X_mean", "Biomassa media"],
+  ["N_mean", "Azoto medio"],
+  ["T_water", "Temperatura acqua"],
+  ["I_avg", "Irradianza media"],
+  ["V_m3", "Volume"],
+  ["T_K", "Temperatura acqua"],
+  ["CO2", "CO₂ disciolta"],
+  ["O2", "Ossigeno disciolto"],
+  ["DO", "Ossigeno disciolto"],
+  ["pH", "pH"],
+  ["mu", "Tasso di crescita μ"],
+  ["X", "Biomassa"],
+  ["N", "Azoto"],
+  ["T", "Temperatura"],
+  ["P", "Produttività"],
+  ["Q", "Portata"],
+];
+
+const UNIT_CHANNEL_MAP = new Map<string, string>(UNIT_CHANNEL_SUFFIXES);
+
+const DISPLAY_UNIT_MAP: Record<string, string> = {
+  "umol/(m2*s)": "µmol/(m²·s)",
+  "umol/(s*m)": "µmol/(s·m)",
+  "kg/m3": "kg/m³",
+  "mol/m3": "mol/m³",
+  "m3/s": "m³/s",
+  m3: "m³",
+  m2: "m²",
+};
+
+function formatChannelUnit(unit: string | undefined): string | null {
+  const trimmed = (unit ?? "").trim();
+  if (!trimmed || trimmed === "1" || trimmed === "-" || trimmed === "unknown" || trimmed === "unit not recorded") {
+    return null;
+  }
+  return DISPLAY_UNIT_MAP[trimmed] ?? trimmed;
+}
+
+function describeChannelName(name: string): string {
+  if (name in GLOBAL_CHANNEL_LABELS) return GLOBAL_CHANNEL_LABELS[name]!;
+  if (name.startsWith("controller_")) {
+    return `${name.slice("controller_".length)} · Uscita controllore`;
+  }
+  if (name.startsWith("feed_") && name.endsWith("_Q_m3_s")) {
+    const stream = name.slice("feed_".length, -"_Q_m3_s".length);
+    return `${stream} · Portata alimentazione`;
+  }
+  if (name.startsWith("splitter_") && name.endsWith("_ratio")) {
+    const middle = name.slice("splitter_".length, -"_ratio".length);
+    return `${middle.replace(/_/g, " ")} · Rapporto split`;
+  }
+  const dot = name.indexOf(".");
+  if (dot > 0) {
+    const tag = name.slice(0, dot);
+    const suffix = name.slice(dot + 1);
+    const known = GLOBAL_CHANNEL_LABELS[suffix] ?? UNIT_CHANNEL_MAP.get(suffix);
+    return `${tag} · ${known ?? suffix.replace(/_/g, " ")}`;
+  }
+  if (UNIT_CHANNEL_MAP.has(name)) return UNIT_CHANNEL_MAP.get(name)!;
+  for (const [suffix, label] of UNIT_CHANNEL_SUFFIXES) {
+    if (name.endsWith(`_${suffix}`) && name.length > suffix.length + 1) {
+      const tag = name.slice(0, -(suffix.length + 1));
+      return `${tag} · ${label}`;
+    }
+  }
+  return name.replace(/_/g, " ");
+}
+
+export const channelLabel = (name: string, unit: string | undefined): string => {
+  const label = describeChannelName(name);
+  const formattedUnit = formatChannelUnit(unit);
+  return formattedUnit ? `${label} [${formattedUnit}]` : label;
+};
 
 // ------------------------------------------------------------------ residual analysis (spec 396)
 

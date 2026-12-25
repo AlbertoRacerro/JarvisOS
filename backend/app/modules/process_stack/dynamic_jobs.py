@@ -225,6 +225,8 @@ def start(workspace_id: str, draft_id: str, scenario_id: str) -> dict[str, Any]:
             "workspace_id": workspace_id, "draft_id": draft_id,
             "draft_revision": payload.get("revision"),
             "content_digest": payload.get("content_digest"),
+            **({"run_content_digest": payload["run_content_digest"]}
+               if payload.get("run_content_digest") is not None else {}),
             "snapshot_digest": getattr(snapshot, "digest", None),
             "scenario_id": scenario_id,
             "card_refs": [{"tag": unit.get("tag"), "card_id": unit.get("model", {}).get("card", {}).get("id"),
@@ -259,21 +261,29 @@ def _owned(workspace_id: str, draft_id: str, job_id: str) -> tuple[Path, dict[st
 
 def _current(workspace_id: str, draft_id: str, record: dict[str, Any]) -> bool | None:
     try:
-        digest = draft.current_digest(workspace_id, draft_id)
+        directory = draft.draft_dir(workspace_id, draft_id)
+        document = draft.load_revision(directory, draft._head(directory)["revision"])["document"]
     except draft.DraftError as exc:
         if exc.code in {"draft_not_found", "workspace_not_found"}:
             return False
         raise
     identity = record.get("identity", {})
-    bound = identity.get("content_digest")
-    if bound is None:
-        return None
-    if digest != bound:
-        return False
+    run_bound = identity.get("run_content_digest")
+    if run_bound is not None:
+        scenario_id = record.get("scenario_id") or identity.get("scenario_id")
+        if not scenario_id:
+            return False
+        scoped = draft.scenario_content_digest(document, scenario_id)
+        if scoped is None or scoped != run_bound:
+            return False
+    else:
+        bound = identity.get("content_digest")
+        if bound is None:
+            return None
+        if draft.content_digest(document) != bound:
+            return False
     from app.modules.process_stack import cfd_binding
 
-    directory = draft.draft_dir(workspace_id, draft_id)
-    document = draft.load_revision(directory, draft._head(directory)["revision"])["document"]
     return not cfd_binding.not_current(document, workspace_id)
 
 

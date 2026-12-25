@@ -1256,6 +1256,7 @@ def prepare(workspace_id: str, draft_id: str, scenario_id: str) -> Snapshot:
             "draft_id": draft_id,
             "revision": revision["revision"],
             "content_digest": draft.content_digest(document),
+            "run_content_digest": draft.scenario_content_digest(document, scenario_id),
             "scenario_id": scenario_id,
             "scenario": scenario.model_dump(mode="json"),
             "units": units,
