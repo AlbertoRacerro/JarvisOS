@@ -4,6 +4,7 @@ page uses, so what the page refuses is refused here with the same words."""
 
 from __future__ import annotations
 
+import math
 import sqlite3
 import time
 from typing import Any
@@ -11,7 +12,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from app.modules.bluecad.cfd_pipe import case_runs
-from app.modules.bluecad.cfd_pipe.contract import PipeStudyContract
+from app.modules.bluecad.cfd_pipe.contract import LAMINAR_RE_MAX, TURBULENT_RE_MIN, Fluid, PipeStudyContract
 from app.modules.workspaces import design_components, design_mesh
 
 READ_OPS = frozenset({"list_parts", "get_tube", "get_tube_run", "get_mesh", "get_mesh_run"})
@@ -20,6 +21,19 @@ MAX_WAIT_S = 60
 _RUN_KEYS = ("run_id", "state", "regime", "started_at", "finished_at", "iterations", "residual_converged", "mesh_status",
              "mesh_reason", "solver_status", "solver_reason", "quality", "measurement", "stale", "stale_reasons",
              "error", "reason", "result", "retry_of")
+
+
+# What can be said about a tube study, one flat field each, and where the contract keeps it.
+STUDY_FIELDS: dict[str, tuple[str, str]] = {
+    "mean_velocity_m_s": ("inlet", "mean_velocity_m_s"), "flow_rate_m3_s": ("inlet", "flow_rate_m3_s"),
+    "turbulence_intensity": ("inlet", "turbulence_intensity"), "mixing_length_over_d": ("inlet", "mixing_length_over_d"),
+    "fluid_name": ("fluid", "name"), "density_kg_m3": ("fluid", "density_kg_m3"),
+    "dynamic_viscosity_pa_s": ("fluid", "dynamic_viscosity_pa_s"),
+    "regime": ("", "regime"), "mesh_level": ("", "mesh_level"), "turbulence_model": ("", "turbulence_model"),
+    "wall_treatment": ("", "wall_treatment"), "outlet_pressure_pa": ("", "outlet_pressure_pa"),
+    "max_iterations": ("solver", "max_iterations"), "residual_target": ("solver", "residual_target"),
+    "wall_time_limit_s": ("solver", "wall_time_limit_s"),
+}
 
 
 class StepRefused(ValueError):
@@ -54,15 +68,19 @@ def _wait(read: Any, seconds: Any) -> dict[str, Any]:
     return {**_run_read(record), **({"still_running": True} if record.get("state") in case_runs.ACTIVE_STATES else {})}
 
 
+def _solver(ids: tuple[str, str, str]) -> str:
+    """Whether a run can start on this computer, so that nobody has to guess it."""
+    tools = design_components.component_cfd_toolchain(*ids)
+    return "ready" if tools.binary_verified else "not ready: " + ", ".join(
+        f"{tool.tool_id} {tool.reason}" for tool in tools.tools if not tool.binary_verified)
+
+
 def read_step(op: str, args: dict[str, Any], project_id: str, version_id: str, component_id: str) -> dict[str, Any]:
     ids = (project_id, version_id, component_id)
     if op == "get_tube":
-        schema = PipeStudyContract.model_json_schema()
-        schema.get("properties", {}).pop("domain", None)
-        return {"tube": design_components.component_fluid_domain(*ids).model_dump(mode="json"),
+        return {"tube": design_components.component_fluid_domain(*ids).model_dump(mode="json"), "solver": _solver(ids),
                 "studies": [item.model_dump(mode="json") for item in design_components.list_component_study_templates(*ids)],
-                "runs": [_run_read(item) for item in design_components.list_component_cfd_runs(*ids)][:8],
-                "study_schema": schema}
+                "runs": [_run_read(item) for item in design_components.list_component_cfd_runs(*ids)][:8]}
     if op == "get_mesh":
         return {"faces": design_mesh.component_mesh_faces(*ids), "schema": design_mesh.component_mesh_schema(*ids),
                 "setup": design_mesh.get_component_mesh_setup(*ids),
@@ -74,27 +92,48 @@ def read_step(op: str, args: dict[str, Any], project_id: str, version_id: str, c
     return {"run": _wait(lambda: read(*ids, run_id.strip()), args.get("wait_seconds"))}
 
 
+def _regime(said: dict[str, dict[str, Any]], saved: dict[str, Any], diameter: float) -> str:
+    """The regime the flow really has; between the two nobody knows, so the user chooses."""
+    inlet = said["inlet"] or saved.get("inlet") or {}
+    fluid = {**Fluid().model_dump(), **(saved.get("fluid") or {}), **said["fluid"]}
+    try:
+        flow = inlet.get("flow_rate_m3_s")
+        speed = float(inlet["mean_velocity_m_s"]) if flow is None else float(flow) / (math.pi * diameter**2 / 4)
+        reynolds = float(fluid["density_kg_m3"]) * speed * diameter / float(fluid["dynamic_viscosity_pa_s"])
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        raise StepRefused("say how fast the fluid enters: mean_velocity_m_s or flow_rate_m3_s") from None
+    if reynolds <= LAMINAR_RE_MAX:
+        return "laminar"
+    if reynolds >= TURBULENT_RE_MIN:
+        return "turbulent_rans"
+    raise StepRefused(f"Reynolds is {reynolds:.0f}, between laminar and turbulent: change the flow, or say the regime")
+
+
 def _set_tube_study(study: Any, ids: tuple[str, str, str], revision: int, actor: str) -> dict[str, Any]:
-    if not isinstance(study, dict) or study.get("regime") not in {"laminar", "turbulent_rans"}:
-        raise StepRefused("study needs regime 'laminar' or 'turbulent_rans' and the inlet; read get_tube for every field")
-    if "domain" in study:
-        raise StepRefused("leave domain out: the tube comes from the part's own geometry")
-    regime = study["regime"]
-    before = next((item.contract for item in design_components.list_component_study_templates(*ids)
-                   if item.regime == regime), None)
+    fields = ", ".join(STUDY_FIELDS)
+    if not isinstance(study, dict) or not study:
+        raise StepRefused(f"study is an object with the fields to set: {fields}")
+    unknown = sorted(set(study) - set(STUDY_FIELDS))
+    if unknown:
+        raise StepRefused(f"study has no {', '.join(unknown[:5])}; the tube's diameter and length come from the part. Its fields: {fields}")
+    domain = design_components.component_fluid_domain(*ids)
+    studies = design_components.list_component_study_templates(*ids)
+    said: dict[str, dict[str, Any]] = {"inlet": {}, "fluid": {}, "solver": {}, "": {}}
+    for key, value in study.items():
+        group, name = STUDY_FIELDS[key]
+        said[group][name] = value
+    latest = max(studies, key=lambda item: item.updated_at, default=None)
+    regime = said[""].get("regime") or _regime(said, dict(latest.contract) if latest else {}, domain.inner_diameter_m)
+    before = next((item.contract for item in studies if item.regime == regime), None)
     # What is not named keeps the value of the study already saved; a new one starts from the usual choices.
     base: dict[str, Any] = dict(before) if before else {
         "wall_treatment": "resolved" if regime == "laminar" else "low_re_resolved",
         **({} if regime == "laminar" else {"turbulence_model": "kOmegaSST"})}
-    merged = {**base, **study, "domain": design_components.component_fluid_domain(*ids).model_dump(mode="json")}
-    for part in ("fluid", "solver"):
-        if isinstance(study.get(part), dict):
-            merged[part] = {**(base.get(part) or {}), **study[part]}
-    if isinstance(study.get("inlet"), dict):
-        old = dict(base.get("inlet") or {})
-        if {"mean_velocity_m_s", "flow_rate_m3_s"} & set(study["inlet"]):
-            old = {key: value for key, value in old.items() if key not in {"mean_velocity_m_s", "flow_rate_m3_s"}}
-        merged["inlet"] = {**old, **study["inlet"]}
+    old = dict(base.get("inlet") or {})
+    if {"mean_velocity_m_s", "flow_rate_m3_s"} & set(said["inlet"]):
+        old = {key: value for key, value in old.items() if key not in {"mean_velocity_m_s", "flow_rate_m3_s"}}
+    merged = {**base, **said[""], "regime": regime, "domain": domain.model_dump(mode="json"), "inlet": {**old, **said["inlet"]},
+              **{part: {**(base.get(part) or {}), **said[part]} for part in ("fluid", "solver") if base.get(part) or said[part]}}
     try:
         contract = PipeStudyContract.model_validate(merged)
     except ValidationError as error:
@@ -102,7 +141,7 @@ def _set_tube_study(study: Any, ids: tuple[str, str, str], revision: int, actor:
                                     + str(item["msg"]).removeprefix("Value error, ") for item in error.errors()[:4])) from error
     saved = design_components.record_study_template(*ids, contract, expected_revision=revision,
                                                     expected_active_version_id=ids[1], actor=actor)
-    return {"study": saved.model_dump(mode="json"), "reynolds": round(contract.reynolds),
+    return {"study": saved.model_dump(mode="json"), "reynolds": round(contract.reynolds), "solver": _solver(ids),
             "previous": {key: value for key, value in before.items() if key != "domain"} if before else None}
 
 
@@ -112,14 +151,18 @@ def act_step(op: str, args: dict[str, Any], project_id: str, version_id: str, co
     if op == "set_tube_study":
         return _set_tube_study(args.get("study"), ids, revision, actor)
     if op == "start_tube_run":
-        regime = args.get("regime")
+        studies = design_components.list_component_study_templates(*ids)
+        latest = max(studies, key=lambda item: item.updated_at, default=None)
+        regime = args.get("regime") or (latest.regime if latest else None)
+        if regime is None:
+            raise StepRefused("no study is saved for this tube: set_tube_study first")
         if regime not in {"laminar", "turbulent_rans"}:
             raise StepRefused("regime is 'laminar' or 'turbulent_rans', the one of the saved study")
         processors = args.get("processors", 4 if regime == "turbulent_rans" else 1)
         if isinstance(processors, bool) or not isinstance(processors, int) or not 1 <= processors <= case_runs.MAX_PROCESSORS:
             raise StepRefused(f"processors is a whole number from 1 to {case_runs.MAX_PROCESSORS}")
         return {"run": _run_read(design_components.start_component_cfd_run(
-            *ids, design_components.CfdRunStart(regime=regime, processors=processors)))}
+            *ids, design_components.CfdRunStart.model_validate({"regime": regime, "processors": processors})))}
     if op == "stop_tube_run":
         run_id = args.get("run_id")
         if not isinstance(run_id, str) or not run_id.strip():

@@ -115,6 +115,9 @@ def _step(call: StructuredToolCall, args: dict[str, Any], workspace_id: str, err
                 return {**cfd_steps.list_parts(connection, data_workspace_id, project_id, version_id),
                         "notice": "The project has several parts: ask again with the component_id of one."}, error
             if why is not None or component_id is None or revision is None:
+                parts = cfd_steps.list_parts(connection, data_workspace_id, project_id, version_id)["parts"]
+                note_refusal(call.call_id, "give the component_id of one of: " + "; ".join(
+                    f"{item['component_id']} ({item['name']})" for item in parts[:6]))
                 return None, why or "component_not_found"
         scope = {"project_id": project_id, "version_id": version_id, "component_id": component_id}
         if op in cfd_steps.READ_OPS:

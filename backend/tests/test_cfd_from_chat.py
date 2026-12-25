@@ -56,13 +56,12 @@ def test_tube_study_is_set_changed_and_run_from_the_chat(monkeypatch: pytest.Mon
         parts, _, _ = _ask(project_id, "list_parts")
         assert parts["parts"][0]["component_id"] == component_id and parts["parts"][0]["inner_diameter_m"] == pytest.approx(0.046)
 
-        saved, error, why = _ask(project_id, "set_tube_study", study={
-            "regime": "turbulent_rans", "inlet": {"mean_velocity_m_s": 0.45}, "mesh_level": -2})
+        saved, error, why = _ask(project_id, "set_tube_study", study={"mean_velocity_m_s": "0.45", "mesh_level": -2})
         assert error == "" and why is None and saved["previous"] is None
         contract = saved["study"]["contract"]
         assert contract["turbulence_model"] == "kOmegaSST" and contract["wall_treatment"] == "low_re_resolved"
         # Only the velocity is named: the rest of the study stays, and the old one is told.
-        saved, _, _ = _ask(project_id, "set_tube_study", study={"regime": "turbulent_rans", "inlet": {"flow_rate_m3_s": 5e-4}})
+        saved, _, _ = _ask(project_id, "set_tube_study", study={"flow_rate_m3_s": 5e-4})
         assert saved["study"]["contract"]["mesh_level"] == -2
         assert saved["study"]["contract"]["inlet"]["mean_velocity_m_s"] is None
         assert saved["previous"]["inlet"]["mean_velocity_m_s"] == 0.45
@@ -72,16 +71,24 @@ def test_tube_study_is_set_changed_and_run_from_the_chat(monkeypatch: pytest.Mon
         started = []
         monkeypatch.setattr(case_runs, "start_run", lambda *args, **kwargs: started.append((args, kwargs)) or {
             "run_id": "run-1", "state": "queued", "contract": {"long": 1}})
-        run, _, _ = _ask(project_id, "start_tube_run", regime="turbulent_rans")
+        run, _, _ = _ask(project_id, "start_tube_run")
         assert run["run"] == {"run_id": "run-1", "state": "queued"} and started[0][0][6] == 4
 
 
 def test_a_refused_study_says_why() -> None:
     initialize_database()
     with TestClient(app) as client:
-        project_id, _, _ = _part(client, "cfd-chat-refused", TUBE)
-        result, error, why = _ask(project_id, "set_tube_study", study={"regime": "laminar", "inlet": {"mean_velocity_m_s": 1.0}})
+        project_id, _, component_id = _part(client, "cfd-chat-refused", TUBE)
+        result, error, why = _ask(project_id, "set_tube_study", study={"regime": "laminar", "mean_velocity_m_s": 1.0})
         assert result is None and error == "invalid_arguments" and "laminar regime requested at Re" in why
+        _, _, why = _ask(project_id, "set_tube_study", study={"inlet_velocity": 1.0})
+        assert why.startswith("study has no inlet_velocity") and "mean_velocity_m_s" in why
+        _, _, why = _ask(project_id, "set_tube_study", study={"mean_velocity_m_s": 0.06})
+        assert "between laminar and turbulent" in why
+        _, _, why = _ask(project_id, "set_tube_study", study={"mesh_level": 0})
+        assert why.startswith("say how fast")
+        _, error, why = _ask(project_id, "set_tube_study", component_id="missing", study={"mean_velocity_m_s": 1.0})
+        assert error == "component_not_found" and component_id in why
         result, error, why = _ask(project_id, "start_tube_run", regime="laminar")
         assert result is None and error == "conflict" and "No saved laminar study" in why
         _, _, why = _ask(project_id, "start_tube_run", regime="laminar", speed=3)
@@ -114,3 +121,9 @@ def test_waiting_for_a_run_stops_when_it_ends(monkeypatch: pytest.MonkeyPatch) -
     assert done == {"run_id": "r", "state": "finished"}
     with pytest.raises(cfd_steps.StepRefused):
         cfd_steps._wait(lambda: {}, 600)
+
+
+def test_the_tool_names_every_field_a_study_takes() -> None:
+    from app.modules.agents.hermes import broker_mcp
+
+    assert set(broker_mcp._TUBE_STUDY_FIELDS) == set(cfd_steps.STUDY_FIELDS)

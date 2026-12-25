@@ -636,11 +636,26 @@ _ECONOMICS_ACT_TOOL = {
         "additionalProperties": False,
     },
 }
+# One flat field for each thing a tube study can say; cfd_steps.STUDY_FIELDS keeps each where the contract wants it.
+_TUBE_STUDY_FIELDS = {
+    "mean_velocity_m_s": {"type": "number", "description": "or flow_rate_m3_s, not both"},
+    "flow_rate_m3_s": {"type": "number"},
+    "mesh_level": {"type": "integer", "description": "-2 coarse and quick, 1 usual, 4 finest"},
+    "regime": {"type": "string", "enum": ["laminar", "turbulent_rans"], "description": "left out: from the Reynolds number"},
+    "fluid_name": {"type": "string", "description": "no spaces; left out: water at 20 C"},
+    "density_kg_m3": {"type": "number"},
+    "dynamic_viscosity_pa_s": {"type": "number", "description": "dynamic, not kinematic"},
+    "turbulence_intensity": {"type": "number"}, "mixing_length_over_d": {"type": "number"},
+    "turbulence_model": {"type": "string", "enum": ["kOmegaSST", "kEpsilon"]},
+    "wall_treatment": {"type": "string", "enum": ["resolved", "low_re_resolved", "wall_function"]},
+    "outlet_pressure_pa": {"type": "number"}, "max_iterations": {"type": "integer"},
+    "residual_target": {"type": "number"}, "wall_time_limit_s": {"type": "integer"},
+}
 _GENERIC_CFD_READ_TOOL = {
     "name": "jarvis_generic_cfd_read",
     "description": (
         "Read the project's flow simulations. Start with list_parts: it says which parts exist and which are one smooth "
-        "tube. A smooth tube: get_tube (its geometry, every study field, saved studies, runs), get_tube_run (pass "
+        "tube. A smooth tube: get_tube (its geometry, saved studies, runs), get_tube_run (pass "
         "wait_seconds up to 60 to wait for it to finish). Any other filled body: get_mesh (its faces by id, mesh settings, "
         "runs), get_mesh_run, then get_schema, get_setup, list_runs, get_run for the flow and heat solved on that mesh."
     ),
@@ -661,10 +676,9 @@ _GENERIC_CFD_READ_TOOL = {
 _GENERIC_CFD_ACT_TOOL = {
     "name": "jarvis_generic_cfd_act",
     "description": (
-        "Set up and run a flow simulation; it shows on the Design page. One smooth tube: set_tube_study with study = "
-        "{regime: laminar|turbulent_rans, inlet: {mean_velocity_m_s} or {flow_rate_m3_s}, mesh_level: -2 coarse to 4 fine, "
-        "fluid: {name, density_kg_m3, dynamic_viscosity_pa_s}}; what is left out keeps its saved or usual value and the tube "
-        "comes from the part; then start_tube_run with the regime. Any other filled body: set_mesh with mesh = {mapping: "
+        "Set up and run a flow simulation; it shows on the Design page. One smooth tube: set_tube_study with "
+        "component_id and study (the velocity or the flow, and what else the user said: the rest keeps its saved or usual "
+        "value, diameter and length come from the part), then start_tube_run. Any other filled body: set_mesh with mesh = {mapping: "
         "{enclosure_id, solid_id|null, inlet: {name, faces}, outlet: {name, faces}, enclosure_wall: {name, faces}, "
         "solid_wall: {name, faces}|null}, settings: {name: value}}, start_mesh, then set_setup with the mesh_run_id "
         "and start_run. A run goes on by itself: read it, compare it with the known law, say how far it is from it."
@@ -675,7 +689,8 @@ _GENERIC_CFD_ACT_TOOL = {
             "grant_id": {"type": "string", "maxLength": 128},
             "op": {"type": "string", "enum": ["set_tube_study", "start_tube_run", "stop_tube_run", "set_mesh", "start_mesh",
                                              "set_setup", "start_run", "stop_run"]},
-            "study": {"type": "object"}, "mesh": {"type": "object"},
+            "study": {"type": "object", "additionalProperties": False, "properties": _TUBE_STUDY_FIELDS},
+            "mesh": {"type": "object"},
             "regime": {"type": "string", "enum": ["laminar", "turbulent_rans"]},
             "processors": {"type": "integer", "minimum": 1},
             "component_id": {"type": "string", "maxLength": 128},
