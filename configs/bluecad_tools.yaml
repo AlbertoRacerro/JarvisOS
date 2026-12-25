@@ -86,6 +86,50 @@ tools:
     provenance_url: null
     capabilities: [mesh_quality_check]
     health_check: null
+  # Spec 478 region meshing (surfaceCheck, surfaceFeatureExtract, snappyHexMesh); same
+  # OpenFOAM v2412 install, enabled by the operator registry.
+  - id: openfoam_surfacecheck
+    kind: mesher
+    integration_mode: subprocess
+    version_pin: "v2412"
+    license:
+      spdx: GPL-3.0-or-later
+      boundary: C
+      verified_date: "2026-12-21"
+    enabled: false
+    entrypoint: null
+    binary_sha256: null
+    provenance_url: null
+    capabilities: [surface_quality_check]
+    health_check: null
+  - id: openfoam_surfacefeatureextract
+    kind: mesher
+    integration_mode: subprocess
+    version_pin: "v2412"
+    license:
+      spdx: GPL-3.0-or-later
+      boundary: C
+      verified_date: "2026-12-21"
+    enabled: false
+    entrypoint: null
+    binary_sha256: null
+    provenance_url: null
+    capabilities: [surface_feature_extract]
+    health_check: null
+  - id: openfoam_snappyhexmesh
+    kind: mesher
+    integration_mode: subprocess
+    version_pin: "v2412"
+    license:
+      spdx: GPL-3.0-or-later
+      boundary: C
+      verified_date: "2026-12-21"
+    enabled: false
+    entrypoint: null
+    binary_sha256: null
+    provenance_url: null
+    capabilities: [snappy_region_mesh]
+    health_check: null
   - id: openfoam_simplefoam
     kind: cfd_solver
     integration_mode: subprocess
@@ -113,6 +157,48 @@ tools:
     binary_sha256: null
     provenance_url: null
     capabilities: [steady_boussinesq_flow, heat_transfer, laminar, rans_komega_sst, rans_kepsilon]
+    health_check: null
+  - id: openfoam_setfields
+    kind: mesher
+    integration_mode: subprocess
+    version_pin: "v2412"
+    license:
+      spdx: GPL-3.0-or-later
+      boundary: C
+      verified_date: "2026-12-20"
+    enabled: false
+    entrypoint: null
+    binary_sha256: null
+    provenance_url: null
+    capabilities: [two_phase_initial_fields]
+    health_check: null
+  - id: openfoam_twophaseeulerfoam
+    kind: cfd_solver
+    integration_mode: subprocess
+    version_pin: "v2412"
+    license:
+      spdx: GPL-3.0-or-later
+      boundary: C
+      verified_date: "2026-12-20"
+    enabled: false
+    entrypoint: null
+    binary_sha256: null
+    provenance_url: null
+    capabilities: [transient_euler_euler_gas_liquid]
+    health_check: null
+  - id: openfoam_postprocess
+    kind: mesher
+    integration_mode: subprocess
+    version_pin: "v2412"
+    license:
+      spdx: GPL-3.0-or-later
+      boundary: C
+      verified_date: "2026-12-21"
+    enabled: false
+    entrypoint: null
+    binary_sha256: null
+    provenance_url: null
+    capabilities: [two_phase_field_observables]
     health_check: null
   # Spec 216 MPI execution: domain decomposition/reconstruction from the same
   # OpenFOAM install, and the MPICH launcher shipped in that conda environment.

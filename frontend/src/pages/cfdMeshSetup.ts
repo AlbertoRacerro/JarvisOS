@@ -94,9 +94,9 @@ export function setupPayload(draft: MeshDraft, faces: MeshFaces, schema: MeshSch
   };
 }
 
-/** Faces a role may take: inlet and outlet sit on the enclosure, the body wall on the body. */
+/** Faces a role may take: inlet and outlet on either part (a sparger on the body), each wall on its own part. */
 export const rolesFor = (partId: string, draft: MeshDraft): MeshRole[] =>
-  draft.solidId !== null && partId === draft.solidId ? ["solid_wall"] : ["inlet", "outlet", "enclosure_wall"];
+  draft.solidId !== null && partId === draft.solidId ? ["inlet", "outlet", "solid_wall"] : ["inlet", "outlet", "enclosure_wall"];
 
 /** Swap which part is the enclosure; every face goes back to its part's wall. */
 export function swapParts(draft: MeshDraft, faces: MeshFaces): MeshDraft {
@@ -180,7 +180,9 @@ export function runBlocked(saved: MeshSetup | null, dirty: boolean, live: boolea
   return null;
 }
 
-export const eventLine = (event: CfdRunEvent) => event.kind === "log" ? `${event.stream}: ${event.line.replace(/\r?\n$/, "")}` : `iteration ${event.iteration}`;
+export const eventLine = (event: CfdRunEvent) => event.kind === "log" ? `${event.stream}: ${event.line.replace(/\r?\n$/, "")}`
+  : event.kind === "progress" ? `Time ${event.time_s} s · Courant ${event.courant_max ?? "pending"}`
+  : `iteration ${event.iteration}`;
 /** Read every event after the cursor, page by page, until a page comes back empty. */
 export async function readEvents(read: (cursor: number) => Promise<CfdRunEvents>, cursor: number, maxPages = 60) {
   const lines: string[] = [];

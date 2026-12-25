@@ -359,6 +359,7 @@ try {
 
     // Verify every supported setting from schema is rendered with its default source.
     for (const [name, field] of Object.entries(schema.settings)) {
+      if (["phases", "interphase", "two_phase_bc", "transient_numerics"].includes(field.section)) continue;
       const sectionMap = {
         solver: "Solver",
         turbulence: "Turbulence",

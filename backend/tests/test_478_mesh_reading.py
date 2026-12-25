@@ -2,10 +2,13 @@
 
 from pathlib import Path
 
+import build123d as bd
 import numpy as np
 import pytest
 
 from app.modules.bluecad.cfd_pipe import mesh_reading
+from app.modules.bluecad.cfd_pipe.region_mapping import NamedPatch, NativeCadSolid, check_region, face_catalogue
+from tests.test_478_cfd_region_mapping import geometry, mapping, translation
 from tests.test_478_mesh_location import region
 
 HEADER = "FoamFile\n{{\n    format ascii;\n    class {cls};\n    object {obj};\n}}\n// * * //\n"
@@ -68,6 +71,25 @@ def test_a_mesh_that_does_not_match_the_cad_is_refused(tmp_path: Path) -> None:
     assert any(reason.startswith("fluid volume differs from the CAD") for reason in result["reasons"])
     assert "patch body_wall has no faces" in result["reasons"]
     assert result["regions"] == 1 and result["centres"]["inside"] + result["centres"]["outside"] == 2
+
+
+def test_body_inlet_area_uses_body_units_and_mismatch_still_refuses(tmp_path: Path) -> None:
+    _, body = geometry()
+    box = NativeCadSolid("enclosure", bd.Pos(0.5, 0.5, 0.5) * bd.Box(1, 1, 1),
+                         "m", translation(0.5, 0.5, 0.5))
+    base = mapping(box, body)
+    body_faces = face_catalogue(body)
+    top = max(body_faces, key=lambda key: body_faces[key].center().Z)
+    contract = base.model_copy(update={
+        "inlet": NamedPatch(name="inlet", faces=(top,)),
+        "enclosure_wall": NamedPatch(name="walls", faces=tuple(sorted(base.enclosure_wall.faces + base.inlet.faces))),
+        "solid_wall": NamedPatch(name="body_wall", faces=tuple(key for key in body_faces if key != top)),
+    })
+    two_cubes(tmp_path / "polyMesh", scale=0.5)
+    result = mesh_reading.read_mesh_against_cad(check_region(contract, box, body), tmp_path / "polyMesh")
+    assert result["status"] == "refused"
+    assert result["patches"]["inlet"]["cad_m2"] == pytest.approx(0.01 * np.pi)
+    assert any(reason.startswith("patch inlet area differs") for reason in result["reasons"])
 
 
 def test_unreadable_mesh_files_refuse(tmp_path: Path) -> None:

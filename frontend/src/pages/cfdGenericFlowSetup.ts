@@ -25,6 +25,10 @@ export const GENERIC_FLOW_SECTIONS: readonly GenericFlowSection[] = [
   { id: "solid_wall", title: "Solid wall boundary" },
   { id: "numerics", title: "Numerics" },
   { id: "limits", title: "Run limits & resources" },
+  { id: "phases", title: "Gas & liquid phases" },
+  { id: "interphase", title: "Interphase closures" },
+  { id: "two_phase_bc", title: "Two-phase boundary & initial conditions" },
+  { id: "transient_numerics", title: "Transient numerics & averaging" },
 ];
 
 export const GENERIC_STALE_REASON_TEXT: Readonly<Record<string, string>> = {
@@ -52,6 +56,18 @@ export function eligibleMeshRuns(meshRuns: readonly MeshRun[]): MeshRun[] {
   return meshRuns.filter(
     (run) => run.kind === "mesh" && run.state === "finished" && run.mesh?.status === "meshed" && !run.stale,
   );
+}
+
+/** A saved setup keeps the value it recorded for a setting left at default, so that value is its default here. */
+export function schemaForSetup(schema: GenericCfdSchema, saved: { settings: Sourced } | null): GenericCfdSchema {
+  if (!saved) return schema;
+  const settings = Object.fromEntries(Object.entries(schema.settings).map(([name, field]) => {
+    const value = saved.settings.values[name];
+    const moved = name !== "outlet_pressure_pa" && saved.settings.sources[name] === "default"
+      && value !== undefined && valueText(value) !== valueText(field.default);
+    return [name, moved ? { ...field, default: value, current_default: field.default } : field];
+  }));
+  return { ...schema, settings };
 }
 
 /** Build a draft from a saved setup (or schema defaults) while preserving explicit non-default sources. */
@@ -93,10 +109,16 @@ export function draftFromRun(
   const eligible = eligibleMeshRuns(meshRuns);
   const runMeshEligible = eligible.some((item) => item.run_id === run.mesh_run_id);
   const meshRunId = runMeshEligible ? run.mesh_run_id : eligible[0]?.run_id ?? run.mesh_run_id;
-  return {
-    meshRunId,
-    settings: sourcedDraft(schema.settings, run.settings),
-  };
+  const settings = sourcedDraft(schema.settings, run.settings);
+  // A run made under an older default is reproduced by setting its value; leaving "default" would change it.
+  for (const [name, field] of Object.entries(schema.settings)) {
+    const value = run.settings?.values[name];
+    if (name !== "outlet_pressure_pa" && settings[name].source === "default" && value !== undefined
+      && valueText(value) !== valueText(field.default)) {
+      settings[name] = { text: valueText(value), source: "user" };
+    }
+  }
+  return { meshRunId, settings };
 }
 
 /** Parse one field value without misinterpreting enum strings. */
@@ -115,13 +137,27 @@ export function effectiveValues(schema: GenericCfdSchema, draft: GenericFlowDraf
       out[name] = field.default;
     }
   }
+  if (out.solver_mode === "twoPhaseEulerFoam" && draft.settings.outlet_pressure_pa?.source === "default") {
+    out.outlet_pressure_pa = schema.settings.outlet_pressure_pa?.solver_defaults?.twoPhaseEulerFoam ?? 101325;
+  }
   return out;
 }
 
 /** Whether a field's `applies_when` condition is active under the current effective values. */
 export function appliesWhenMet(field: GenericCfdFieldSchema, effective: Record<string, unknown>): boolean {
   if (!field.applies_when) return true;
-  return Object.entries(field.applies_when).every(([key, expected]) => effective[key] === expected);
+  return Object.entries(field.applies_when).every(([key, expected]) =>
+    Array.isArray(expected) ? expected.includes(effective[key]) : effective[key] === expected);
+}
+
+/** Keep the editor focused on settings actually consumed by the selected solver. */
+export function visibleForSolver(name: string, field: GenericCfdFieldSchema, solverMode: unknown): boolean {
+  const eulerSections = new Set(["phases", "interphase", "two_phase_bc", "transient_numerics"]);
+  if (solverMode === "twoPhaseEulerFoam") {
+    return eulerSections.has(field.section) || ["log_mb", "solver_mode", "gravity_m_s2", "outlet_pressure_pa",
+      "wall_seconds", "memory_mb", "disk_mb", "processors"].includes(name);
+  }
+  return !eulerSections.has(field.section) && name !== "log_mb";
 }
 
 /** Update a single field in the draft, preserving "default" semantics when cleared or reverted. */
@@ -170,8 +206,10 @@ export function resetSetting(draft: GenericFlowDraft, name: string): GenericFlow
 export function setupPayload(draft: GenericFlowDraft, schema: GenericCfdSchema): { mesh_run_id: string; settings: Sourced } {
   const values: Record<string, unknown> = {};
   const sources: Record<string, string> = {};
+  const solverMode = effectiveValues(schema, draft).solver_mode;
   for (const [name, entry] of Object.entries(draft.settings)) {
     if (entry.source === "default" || entry.text.trim() === "") continue;
+    if (schema.settings[name] && !visibleForSolver(name, schema.settings[name], solverMode)) continue;
     const kind = schema.settings[name]?.kind ?? "real";
     values[name] = parseSettingValue(entry.text, kind);
     sources[name] = entry.source;
@@ -251,6 +289,21 @@ export function groupedSchemaSections(schema: GenericCfdSchema): { id: string; t
   return ordered;
 }
 
+export function sectionsForSolver(schema: GenericCfdSchema, solverMode: unknown):
+  { id: string; title: string; fields: [string, GenericCfdFieldSchema][] }[] {
+  const grouped = groupedSchemaSections(schema);
+  if (solverMode !== "twoPhaseEulerFoam") {
+    return grouped.map((section) => ({ ...section, fields: section.fields.filter(([name, field]) =>
+      visibleForSolver(name, field, solverMode)) })).filter((section) => section.fields.length > 0);
+  }
+  const fields = Object.entries(schema.settings).filter(([name, field]) => visibleForSolver(name, field, solverMode));
+  const remap = (name: string, field: GenericCfdFieldSchema) =>
+    name === "gravity_m_s2" ? "phases" : name === "outlet_pressure_pa" ? "two_phase_bc" : field.section;
+  const order = ["solver", "phases", "interphase", "two_phase_bc", "transient_numerics", "limits"];
+  return order.map((id) => ({ id, title: GENERIC_FLOW_SECTIONS.find((section) => section.id === id)?.title ?? id,
+    fields: fields.filter(([name, field]) => remap(name, field) === id) })).filter((section) => section.fields.length > 0);
+}
+
 export function formatStaleReasons(reasons: readonly string[] | undefined): string {
   if (!reasons?.length) return "stale";
   return reasons.map((reason) => GENERIC_STALE_REASON_TEXT[reason] ?? reason).join("; ");
@@ -267,6 +320,12 @@ export function formatObservableValue(value: unknown): string {
   }
   return String(value);
 }
+
+type TemperatureLimit = {
+  min_k: number; max_k: number;
+  phases?: Record<string, { clamp_events: number; max_limited_cells: number;
+    unlimited_tmin_k?: number | null; unlimited_tmax_k?: number | null }>;
+};
 
 export type ObservableRow = { key: string; label: string; value: string; unit: string };
 
@@ -286,6 +345,39 @@ export const SOLID_WALL_SECTION = "solid_wall";
 /** Build ordered observable rows with honest units and pressure-drop distinction (static vs piezometric). */
 export function observableRows(obs: GenericCfdObservables | undefined, solverMode: string, hasBody = true): ObservableRow[] {
   if (!obs) return [];
+  if (solverMode === "twoPhaseEulerFoam") {
+    const definitions: [string, string, string][] = [
+      ["dispersion_gas_holdup", "Gas holdup in the aerated liquid (time-mean)", "fraction"],
+      ["mean_gas_holdup", "Mean gas fraction, whole domain with headspace (averaging window)", "fraction"],
+      ["max_gas_holdup", "Maximum gas holdup", "fraction"],
+      ["superficial_gas_velocity_m_s", "Superficial gas velocity (inlet patch area)", "m/s"],
+      ["mean_liquid_velocity_m_s", "Mean liquid speed", "m/s"],
+      ["mean_upward_liquid_velocity_m_s", "Mean upward liquid velocity in the aerated liquid (time-mean)", "m/s"],
+      ["max_liquid_velocity_m_s", "Maximum liquid speed", "m/s"],
+      ["gas_mass_flow_in_kg_s", "Gas mass flow in", "kg/s"],
+      ["gas_mass_flow_out_kg_s", "Gas mass flow out", "kg/s"],
+      ["gas_mass_imbalance_rel", "Relative gas mass imbalance", "fraction"],
+      ["liquid_volume_drift_rel", "Relative liquid volume drift", "fraction"],
+      ["pressure_drop_pa", "Time-averaged inlet-to-outlet p_rgh drop", "Pa"],
+      ["final_time_s", "Final simulated time", "s"],
+      ["max_courant_number", "Maximum Courant number", "dimensionless"],
+    ];
+    const rows = definitions.map(([key, label, unit]) => ({ key, label, unit, value: formatObservableValue(obs[key]) }));
+    const limit = (obs as { temperature_limit?: TemperatureLimit }).temperature_limit;
+    if (limit) {
+      rows.push({ key: "temperature_limit_bounds", label: "limitTemperature bounds", unit: "K",
+        value: `${formatObservableValue(limit.min_k)} to ${formatObservableValue(limit.max_k)}` });
+      for (const phase of ["air", "water"]) {
+        const entry = limit.phases?.[phase];
+        rows.push({ key: `temperature_limit_${phase}`, label: `limitTemperature ${phase}: clamp events (max limited cells; unlimited Tmin / Tmax)`,
+          unit: "K",
+          value: entry
+            ? `${entry.clamp_events} (${entry.max_limited_cells}; ${formatObservableValue(entry.unlimited_tmin_k)} / ${formatObservableValue(entry.unlimited_tmax_k)})`
+            : "no telemetry" });
+      }
+    }
+    return rows;
+  }
   const thermal = solverMode === "buoyantBoussinesqSimpleFoam" || "inlet_temp_k" in obs || "solid_heat_rate_w" in obs;
   const rows: ObservableRow[] = [
     {

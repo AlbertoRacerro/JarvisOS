@@ -425,11 +425,11 @@ def export_cfd_region(
     source_triangles: dict[str, list[tuple[bytes, str]]] = {item.part_id: [] for item in parts}
     for role in mapping.roles:
         patch = getattr(mapping, role)
-        source = solid if role == "solid_wall" and solid is not None else enclosure
-        factor = metres_per_unit(source.units)
         triangles: list[bytes] = []
         for identity in sorted(patch.faces):
             face = checked.faces[identity]
+            source = checked.face_sources[identity]
+            factor = metres_per_unit(source.units)
             try:
                 vertices, indices = face.tessellate(linear_deflection_m / factor, 0.1)
             except Exception as exc:
@@ -456,10 +456,15 @@ def export_cfd_region(
         header = ("BLUECAD CFD " + patch.name).encode("ascii").ljust(80, b"\0")
         content = header + struct.pack("<I", len(triangles)) + b"".join(triangles)
         files[name] = content
+        source_ids = sorted({checked.face_sources[identity].part_id for identity in patch.faces})
         entries[role] = {
-            "name": patch.name, "file": name, "source_part_id": source.part_id,
+            "name": patch.name, "file": name, "source_part_id": source_ids[0] if len(source_ids) == 1 else None,
+            # Listed only for a patch spanning both parts; a one-part patch keeps the manifest it always had.
+            **({"source_part_ids": source_ids} if len(source_ids) > 1 else {}),
             "source_faces": sorted(patch.faces), "triangles": len(triangles),
-            "kernel_face_area_m2": sum(float(checked.faces[identity].area) * factor**2 for identity in patch.faces),
+            "kernel_face_area_m2": sum(float(checked.faces[identity].area)
+                                       * metres_per_unit(checked.face_sources[identity].units) ** 2
+                                       for identity in patch.faces),
             "sha256": hashlib.sha256(content).hexdigest(),
         }
     topology: dict[str, Any] = {}

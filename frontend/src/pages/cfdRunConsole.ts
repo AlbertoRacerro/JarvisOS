@@ -8,9 +8,10 @@ export type ResidualRow = { field: string; iteration: number; initial: number | 
 export type ConsoleLine = { seq: number; stream: string; line: string };
 export type ConsoleState = {
   runId: string | null; cursor: number; lines: ConsoleLine[]; residuals: Record<string, ResidualRow>; droppedLines: number;
+  progress: { time_s: number; courant_max?: number; alpha_min?: number; alpha_max?: number } | null;
 };
 
-export const emptyConsole = (runId: string | null = null): ConsoleState => ({ runId, cursor: 0, lines: [], residuals: {}, droppedLines: 0 });
+export const emptyConsole = (runId: string | null = null): ConsoleState => ({ runId, cursor: 0, lines: [], residuals: {}, droppedLines: 0, progress: null });
 export const isActiveState = (state: string) => ACTIVE.has(state);
 export const canStop = (state: string) => state === "queued" || state === "running";
 export const canRetry = (state: string) => !isActiveState(state);
@@ -22,15 +23,18 @@ export function applyEvents(current: ConsoleState, page: CfdRunEvents): ConsoleS
   if (!fresh.length) return current;
   const residuals = { ...current.residuals };
   let lines = current.lines;
+  let progress = current.progress;
   for (const event of fresh) {
     if (event.kind === "log") lines = [...lines, { seq: event.seq, stream: event.stream, line: event.line }];
+    else if (event.kind === "progress") progress = { time_s: event.time_s, courant_max: event.courant_max,
+      alpha_min: event.alpha_min, alpha_max: event.alpha_max };
     else for (const field of Object.keys(event.initial)) {
       residuals[field] = { field, iteration: event.iteration, initial: event.initial[field] ?? null, final: event.final[field] ?? null };
     }
   }
   const dropped = Math.max(0, lines.length - MAX_CONSOLE_LINES);
   return { runId: current.runId, cursor: fresh[fresh.length - 1]!.seq, lines: dropped ? lines.slice(dropped) : lines,
-    residuals, droppedLines: current.droppedLines + dropped };
+    residuals, droppedLines: current.droppedLines + dropped, progress };
 }
 
 /** One truthful sentence per state; stopped and interrupted are never worded as finished. */

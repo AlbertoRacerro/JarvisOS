@@ -48,6 +48,9 @@ def _mesh_check(record: dict[str, Any]) -> dict[str, str]:
 
 
 def _residual(record: dict[str, Any], contract: PipeStudyContract | None) -> dict[str, str]:
+    if record.get("solver_mode") == "twoPhaseEulerFoam":
+        return _check("residual_convergence", "not_applicable",
+                      "transient run: judged by its completion, alpha-bound and conservation checks, not by residuals")
     converged = record.get("residual_converged")
     if not isinstance(converged, bool):
         return _check("residual_convergence", "not_evaluated", "no residual convergence result is recorded for this run")

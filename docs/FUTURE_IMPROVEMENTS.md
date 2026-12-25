@@ -343,3 +343,27 @@ Each entry must contain:
 - **Disposition:** PARK: spec 503 section 5 keeps other Gmsh options out of the editable list; promoting one is a contract change.
 - **Expected benefit:** every native mesh setting visible and editable, as `AGENTS.md` requires for external tools.
 - **Likely surface:** `backend/app/modules/bluecad/freecad_fem/settings.py`, `backend/workers/freecad_fem_worker.py`, the Design FEM section.
+
+### F48 — Euler-Euler circulation measure and progress-event volume — PARK
+
+- **Origin:** spec 502 (Euler-Euler bubbly flow) independent review, 2026-12-22.
+- **Observation:** the mean upward liquid velocity averages only cells with positive vertical velocity, so a stagnant but noisy column can still pass a minimum-circulation band; one progress event is written per solver time step, so a long transient run writes tens of thousands of events; the mean liquid speed is a whole-domain volume average that includes the headspace (a liquid-weighted mean must be computed from the written fields, because v2412 aborts postProcess on a missing weightField).
+- **Disposition:** PARK / non-blocking: the circulation band is one of several acceptance checks next to hold-up and conservation, and event volume affects storage, not correctness.
+- **Expected benefit:** a circulation measure that needs net upflow in the riser and downflow elsewhere; bounded event storage for long runs.
+- **Likely surface:** `backend/app/modules/bluecad/cfd_pipe/euler_euler_execution.py` (`mean_upward_liquid_velocity_m_s`), `backend/app/modules/bluecad/cfd_pipe/case_runs.py` (progress emission).
+
+### F49 — Run memory limit does not cover MPI ranks — PARK
+
+- **Origin:** spec 502 validation runs, 2026-12-24.
+- **Observation:** the run monitor sums resident memory over the tool's process session; MPI ranks leave that session, so a parallel solver run records a few MiB (the launcher) and `memory_mb` never applies to the ranks. A 16-rank `twoPhaseEulerFoam` probe held about 3 GiB resident in total.
+- **Disposition:** PARK: the host is shared with other programs, so this deserves its own slice; the validation scripts check the available memory for the ranks themselves.
+- **Expected benefit:** the memory limit and recorded peak describe parallel runs.
+- **Likely surface:** `backend/app/modules/bluecad/registry.py` (`_session_processes`, the run monitor).
+
+### F50 — Default surface refinement makes cells smaller than the bubbles — PARK
+
+- **Origin:** spec 502 temperature-clamp analysis, 2026-12-24.
+- **Observation:** the mesh default `surfaceLevel [2,2]` refines every wall twice; on the Case 1 column the wall cells are about 2.5 mm for 4 mm bubbles, below what an Euler-Euler model allows. In that run all written gas velocities above 1 m/s were in such wall cells holding no gas, and every temperature clamp followed a relative-velocity spike (location of the spikes themselves not observed).
+- **Disposition:** PARK until the unrefined Case 3 runs show whether spikes persist without refinement.
+- **Expected benefit:** the bubble advisory compares cell size with bubble diameter, and Euler-Euler meshes start without sub-bubble wall refinement.
+- **Likely surface:** `backend/app/modules/bluecad/cfd_pipe/bubble_regime.py`, `snappy_settings.py`.
