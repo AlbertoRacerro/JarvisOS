@@ -80,8 +80,13 @@ def other_runs(ids: tuple[str, str, str]) -> dict[str, Any]:
 
 
 def _check_wait(seconds: Any) -> None:
-    if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds < 0):
-        raise StepRefused("wait_seconds is a number of seconds")
+    if seconds is not None and (
+        isinstance(seconds, bool)
+        or not isinstance(seconds, (int, float))
+        or not math.isfinite(seconds)
+        or seconds < 0
+    ):
+        raise StepRefused("wait_seconds is a finite number of seconds")
 
 
 def _wait(read: Any, seconds: Any) -> dict[str, Any]:

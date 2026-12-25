@@ -40,7 +40,7 @@ export type LightBeamDraft = {
   fluxText: string;
 };
 
-export const LIGHT_LIMIT_KEYS = ["wall_seconds", "memory_bytes", "tmp_bytes", "cpus"] as const;
+export const LIGHT_LIMIT_KEYS = ["cell_limit", "wall_seconds", "memory_bytes", "disk_bytes", "output_bytes"] as const;
 
 export type LightHistoryDraft = {
   flowRunId: string;

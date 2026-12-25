@@ -1177,6 +1177,7 @@ _GENERIC_CFD_KEYWORDS = frozenset({
     "mesh", "residual", "residuals", "residui", "yplus", "solver", "convection",
     "adiabatic", "adiabatico", "komegasst", "kepsilon", "simulation", "simulazione",
     "streamline", "streamlines", "tracer", "tracers", "irradiance", "tracciante", "traccianti", "buio",
+    "exposure", "absorption", "dark", "luce", "esposizione", "assorbimento",
 })
 _STRUCTURAL_SCREENING_KEYWORDS = frozenset({
     "structural", "screening", "hoop", "lame", "buckling", "collapse", "buoyancy",

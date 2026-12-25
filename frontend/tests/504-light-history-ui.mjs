@@ -19,6 +19,7 @@ function loadTs(relPath, imports = {}) {
 
 const cfdMeshSetup = loadTs("src/pages/cfdMeshSetup.ts");
 const {
+  LIGHT_LIMIT_KEYS,
   eligibleFlowRunsForLight,
   formatLightStaleReasons,
   hasLightChatAttribution,
@@ -81,6 +82,8 @@ const initial = lightDraftFrom(null, flowRuns);
 assert.equal(initial.flowRunId, "f_ok");
 assert.ok(lightDraftProblems(initial).some((p) => p.includes("seed")));
 
+assert.deepEqual(LIGHT_LIMIT_KEYS, ["cell_limit", "wall_seconds", "memory_bytes", "disk_bytes", "output_bytes"]);
+
 const edited = {
   ...initial,
   seedsText: "0.01, 0.02, 0.02",
@@ -95,7 +98,7 @@ const edited = {
   limits: {
     ...initial.limits,
     wall_seconds: { text: "180", source: "chat" },
-    cpus: { text: "2", source: "user" },
+    memory_bytes: { text: String(512 * 1024 * 1024), source: "user" },
   },
 };
 assert.deepEqual(lightDraftProblems(edited), []);
@@ -107,8 +110,8 @@ assert.deepEqual(payload.light.values, {
   absorption_coefficient_1_m: 20,
 });
 assert.deepEqual(payload.exposure.values, { dark_threshold_w_m2: 15 });
-assert.deepEqual(payload.limits.values, { wall_seconds: 180, cpus: 2 });
-assert.deepEqual(payload.limits.sources, { wall_seconds: "chat", cpus: "user" });
+assert.deepEqual(payload.limits.values, { wall_seconds: 180, memory_bytes: 512 * 1024 * 1024 });
+assert.deepEqual(payload.limits.sources, { wall_seconds: "chat", memory_bytes: "user" });
 
 const saved = {
   component_id: "c1",
