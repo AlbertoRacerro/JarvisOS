@@ -5,6 +5,7 @@ import {
   type CfdRun, type DesignComponent, type MeshFaces, type MeshRole, type MeshRun, type MeshRunDetail, type MeshSchema,
   type MeshSetup, type Sourced,
 } from "../api/designProject";
+import { listenForJarvisChange } from "../app/workspaceActionSurface";
 import { Empty } from "../components/design/DesignStatus";
 import { readableProse, runLabel } from "../components/design/designText";
 import {
@@ -211,6 +212,17 @@ export default function CfdMeshPanel({ projectId, versionId, component, onChange
 
   const savedDraft = useMemo(() => faces && schema ? draftFrom(faces, schema, saved) : null, [faces, schema, saved]);
   const dirty = !!(saved && draft && savedDraft && faces && schema && draftDiffers(draft, savedDraft, faces, schema));
+  // Jarvis saved another mesh setup: it is shown at once, unless something here is still to be saved.
+  const onJarvisChange = useRef<() => Promise<void>>(async () => undefined);
+  onJarvisChange.current = async () => {
+    if (!faces || !schema) return;
+    const next = await getComponentMeshSetup(projectId, versionId, componentId);
+    if (!alive.current || JSON.stringify(next) === JSON.stringify(saved)) return;
+    if (draft && savedDraft && draftDiffers(draft, savedDraft, faces, schema))
+      setSaveError({ ...refusalOf(null, "Jarvis changed this mesh setup while something here is still to be saved."), code: "revision_changed" });
+    else { setSaved(next); setDraft(draftFrom(faces, schema, next)); }
+  };
+  useEffect(() => listenForJarvisChange(() => { void onJarvisChange.current().catch(() => undefined); }), []);
   const problems = draft ? draftProblems(draft) : [];
   const invalidRoles = new Set([...problems.map((item) => item.role), ...(saveError?.roles ?? [])]);
   const refusedFaces = new Set(saveError?.faces ?? []);

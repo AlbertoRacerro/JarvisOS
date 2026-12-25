@@ -133,8 +133,8 @@ def flowsheet_catalogue() -> str:
     return (f"Unit types: {' | '.join(units)}.\nProperty packages: {', '.join(draft.PROPERTY_PACKAGES)}.\n"
             f"Compounds: {', '.join(draft.COMPOUNDS)}.\n"
             "A plant needs a fluid, units, connections, one feed for every free inlet (temperature, pressure, mass_flow or "
-            "molar_flow, composition as mass fractions) and a product at every free outlet. There is no pipe unit: a "
-            "pipe's pressure loss, calculated apart, goes in a Valve with mode pressure_drop.")
+            "molar_flow, composition as mass fractions) and a product at every free outlet. A Pipe computes "
+            "its own pressure loss from diameter, length, fittings and height; it needs inner_diameter and length.")
 
 
 _NEW_FLOWSHEET_EXAMPLE = (
@@ -421,6 +421,9 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             run_result = draft.run_results(workspace_id, draft_id, last_run["run_id"])
             if (run_result.get("outcome") or {}).get("results_available") == "converged":
                 limit_checks = run_result.get("limit_checks") or []
+        before = (run_result or {}).get("previous")
+        compared = (f"Against the run before: changed {_first(before['changes'], before['changes_count'], 6)}. "
+                    f"Moved {_first(before['moved'], before['moved_count'], 8)}.\n") if before else ""
         shear_rows = _shear_brief_rows(workspace_id, draft_id, document, run_result)
         if shear_rows:
             selected_info.extend(shear_rows)
@@ -492,7 +495,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
                     f"Results: {projection['results']['state']}\n"),
             objects=objects, document=document, selected_line=f"Selected: {selected_names or 'none'}\n",
             pbr_rows=pbr_rows, reaction_rows=reaction_rows, run_summary=run_summary,
-            selected_context=selected_context, limit_summary=limit_summary, tail=tail)
+            selected_context=selected_context, limit_summary=compared + limit_summary, tail=tail)
         bounded_text = text
         actions = ["set_value", "set_unit_model", "set_unit_options", "set_unit_hydraulics", "set_cfd_study_template", "set_reaction", "set_fluid", "add_unit", "add_feed", "add_product", "insert_unit_after", "connect", "disconnect", "mirror", "move", "rename", "delete", "group_units", "ungroup_units", "duplicate_group", "set_quantity_limits"]
         limits = [f"One typed reaction per reactor; {kinetics_explanation()}"]
@@ -662,6 +665,12 @@ def _hydraulics_label(pin: dict | None) -> str:
         return "literature correlation"
     return (f"CFD reduced model {_safe_surface_label(pin.get('reduced_model_version_id'), 'unknown')} "
             f"(studio version {_safe_surface_label(pin.get('studio_version_id'), 'unknown')})")
+
+
+def _first(texts: list[str], count: int, shown: int) -> str:
+    """The first ones, and how many are left out."""
+    more = count - min(shown, len(texts))
+    return ("; ".join(texts[:shown]) or "nothing") + (f"; and {more} more" if more else "")
 
 
 def _pbr_brief_rows(workspace_id: str, pbr_units: list[dict], last_run: dict | None) -> list[str]:
