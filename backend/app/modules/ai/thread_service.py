@@ -2102,6 +2102,8 @@ _TOOL_ACTIVITY = {
     "jarvis_economics_act": "Updating economics model…",
     "jarvis_materials_read": "Reading materials library…",
     "jarvis_materials_act": "Updating materials library…",
+    "jarvis_generic_cfd_read": "Reading flow simulation…",
+    "jarvis_generic_cfd_act": "Setting up flow simulation…",
     "jarvis_structural_screening_read": "Running closed-form structural screening…",
     "jarvis_records_read": "Reading roadmap, reminders & decisions…",
     "jarvis_records_act": "Writing record…",

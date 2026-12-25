@@ -638,14 +638,21 @@ _ECONOMICS_ACT_TOOL = {
 }
 _GENERIC_CFD_READ_TOOL = {
     "name": "jarvis_generic_cfd_read",
-    "description": "Read generic CFD flow/heat settings schema, saved setup, or solver runs on checked Spec 478 meshes.",
+    "description": (
+        "Read the project's flow simulations. Start with list_parts: it says which parts exist and which are one smooth "
+        "tube. A smooth tube: get_tube (its geometry, every study field, saved studies, runs), get_tube_run (pass "
+        "wait_seconds up to 60 to wait for it to finish). Any other filled body: get_mesh (its faces by id, mesh settings, "
+        "runs), get_mesh_run, then get_schema, get_setup, list_runs, get_run for the flow and heat solved on that mesh."
+    ),
     "inputSchema": {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
-            "op": {"type": "string", "enum": ["get_schema", "get_setup", "list_runs", "get_run"]},
+            "op": {"type": "string", "enum": ["list_parts", "get_tube", "get_tube_run", "get_mesh", "get_mesh_run",
+                                             "get_schema", "get_setup", "list_runs", "get_run"]},
             "component_id": {"type": "string", "maxLength": 128},
             "run_id": {"type": "string", "maxLength": 128},
+            "wait_seconds": {"type": "number", "minimum": 0, "maximum": 60},
         },
         "required": ["grant_id", "op"],
         "additionalProperties": False,
@@ -654,15 +661,23 @@ _GENERIC_CFD_READ_TOOL = {
 _GENERIC_CFD_ACT_TOOL = {
     "name": "jarvis_generic_cfd_act",
     "description": (
-        "Configure, start, or stop generic CFD flow/heat simulations on checked Spec 478 meshes. "
-        "set_setup validates all native OpenFOAM settings through the same contract as the UI, "
-        "attributes modified settings to 'chat', and returns a one-click undo_token."
+        "Set up and run a flow simulation; it shows on the Design page. One smooth tube: set_tube_study with study = "
+        "{regime: laminar|turbulent_rans, inlet: {mean_velocity_m_s} or {flow_rate_m3_s}, mesh_level: -2 coarse to 4 fine, "
+        "fluid: {name, density_kg_m3, dynamic_viscosity_pa_s}}; what is left out keeps its saved or usual value and the tube "
+        "comes from the part; then start_tube_run with the regime. Any other filled body: set_mesh with mesh = {mapping: "
+        "{enclosure_id, solid_id|null, inlet: {name, faces}, outlet: {name, faces}, enclosure_wall: {name, faces}, "
+        "solid_wall: {name, faces}|null}, settings: {name: value}}, start_mesh, then set_setup with the mesh_run_id "
+        "and start_run. A run goes on by itself: read it, compare it with the known law, say how far it is from it."
     ),
     "inputSchema": {
         "type": "object",
         "properties": {
             "grant_id": {"type": "string", "maxLength": 128},
-            "op": {"type": "string", "enum": ["set_setup", "start_run", "stop_run"]},
+            "op": {"type": "string", "enum": ["set_tube_study", "start_tube_run", "stop_tube_run", "set_mesh", "start_mesh",
+                                             "set_setup", "start_run", "stop_run"]},
+            "study": {"type": "object"}, "mesh": {"type": "object"},
+            "regime": {"type": "string", "enum": ["laminar", "turbulent_rans"]},
+            "processors": {"type": "integer", "minimum": 1},
             "component_id": {"type": "string", "maxLength": 128},
             "mesh_run_id": {"type": "string", "maxLength": 128},
             "settings": {"type": "object"},

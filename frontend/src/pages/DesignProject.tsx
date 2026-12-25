@@ -11,7 +11,7 @@ import { bluecadArtifactContentUrl, getBluecadCandidateAggregate, listBluecadCan
   type BluecadCandidate, type Workspace, type BluecadCandidateAggregateRead } from "../api/client";
 import {
   activateDesignVersion, attachDesignGeometry, attachDesignModel, COMPONENT_NODE_OF_CATEGORY, createDesignComponent, createDesignVersion, updateDesignVersion, deepenDesignGeometry,
-  editDesignComponent, getComponentReducedModels, getProcessGeometryMapping, listComponentCfdRuns, listComponentStudyTemplates,
+  editDesignComponent, getComponentMeshSetup, getComponentReducedModels, getProcessGeometryMapping, listComponentCfdRuns, listComponentStudyTemplates,
   listDesignComponents, listDesignVersions, openDesignUnit, readComponentFmea, runRegulationImpact,
   type CfdRun, type DesignComponent, type DesignVersion, type DesignVersionSet, type ProcessGeometryMapping,
   type ComponentFmeaRead, type RegulationImpactRead
@@ -25,6 +25,7 @@ import ReducedModelsPanel from "./ReducedModelsPanel";
 import { CfdResultBlocks, CfdRunPicker, type CfdRunsRead } from "./CfdResultsCompare";
 import CfdGenericFlowPanel from "./CfdGenericFlowPanel";
 import CfdMeshPanel from "./CfdMeshPanel";
+import { listenForJarvisChange } from "../app/workspaceActionSurface";
 import StudyTemplatesPanel from "./StudyTemplatesPanel";
 import DesignFeatureInspector, { type PlacementMarker } from "./DesignFeatureInspector";
 import BluecadGlbViewer from "../components/BluecadGlbViewer";
@@ -210,6 +211,26 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     ]);
     setVersions(next); setComponents(tree); setLibrary(published);
   }, [projectId]);
+
+  // Jarvis worked on a part of this version: the page reads the parts again and, on the CFD stage, opens the one it worked on.
+  const [byJarvis, setByJarvis] = useState(false);
+  const onJarvisChange = useRef<() => Promise<void>>(async () => undefined);
+  onJarvisChange.current = async () => {
+    const versionId = versions?.active_version_id;
+    if (!projectId || !versionId) return;
+    const before = new Map(components.map((item) => [item.id, item.revision]));
+    const tree = await listDesignComponents(projectId, versionId);
+    const changed = tree.filter((item) => before.has(item.id) && before.get(item.id) !== item.revision);
+    if (!changed.length) return;
+    setComponents(tree);
+    if (stage !== "CFD" || changed.length !== 1) return;
+    const [studies, mesh] = await Promise.all([listComponentStudyTemplates(projectId, versionId, changed[0].id),
+      getComponentMeshSetup(projectId, versionId, changed[0].id).catch(() => null)]);
+    const latest = studies.map((item) => item.updated_at).sort().pop() ?? "";
+    setByJarvis(true);
+    showView({ stage, componentId: changed[0].id, node: latest >= (mesh?.updated_at ?? "") ? "Results" : "Mesh" }, true);
+  };
+  useEffect(() => listenForJarvisChange(() => { void onJarvisChange.current().catch(() => undefined); }), []);
 
   useEffect(() => {
     let live = true;
@@ -649,7 +670,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
           {active && selectedNode === "Reduced model" ? <ReducedModelsPanel projectId={projectId} versionId={active.id} component={selected}
             draftRevision={selected.source_draft_id ? sourceRevision : null}
             onChanged={async () => { await reload(); setSourceNonce((value) => value + 1); }} /> : null}
-          {active && selectedNode === "Results" ? <details className="design-project__fold"><summary>Study templates</summary>
+          {active && selectedNode === "Results" ? <details className="design-project__fold" open={byJarvis || undefined}><summary>Study templates</summary>
             <StudyTemplatesPanel projectId={projectId} versionId={active.id} component={selected}
               onChanged={async () => { await reload(); }} onRunsChange={onRunsChange} /></details> : null}
           {active && (selectedNode === "Physics" || selectedNode === "Geometry" || selectedNode === "Materials") ? <section aria-label={`${selectedNode} Studio models`}>

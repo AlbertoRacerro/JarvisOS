@@ -10,10 +10,12 @@ from pydantic import ValidationError
 
 from app.core.config import get_settings
 from app.core.database import open_sqlite_connection
+from app.modules.agents.hermes import cfd_steps
 from app.modules.agents.hermes.refusals import note_refusal
 from app.modules.ai.agent_contracts import StructuredToolCall
 from app.modules.bluecad.cfd_pipe.generic_flow_settings import NO_INTERNAL_BODY, generic_flow_schema
 from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitError, read_host
+from app.modules.workspaces import design_components
 from app.modules.workspaces.design_generic_cfd import (
     GenericCfdSetupSet,
     SourcedValues,
@@ -32,6 +34,12 @@ _READ_OPS = frozenset({"get_schema", "get_setup", "list_runs", "get_run"})
 _READ_ALLOWED_KEYS = frozenset({"op", "component_id", "run_id"})
 _ACT_OPS = frozenset({"set_setup", "start_run", "stop_run"})
 _ACT_ALLOWED_KEYS = frozenset({"op", "component_id", "mesh_run_id", "settings", "run_id"})
+_STEP_KEYS = {
+    "list_parts": set(), "get_tube": set(), "get_mesh": set(), "start_mesh": set(),
+    "get_tube_run": {"run_id", "wait_seconds"}, "get_mesh_run": {"run_id", "wait_seconds"},
+    "set_tube_study": {"study"}, "start_tube_run": {"regime", "processors"}, "stop_tube_run": {"run_id"},
+    "set_mesh": {"mesh"},
+}
 
 
 def _resolve_active_version(
@@ -83,6 +91,46 @@ def _resolve_component(
     return str(rows[0]["id"]), int(rows[0]["revision"]), None
 
 
+def _step(call: StructuredToolCall, args: dict[str, Any], workspace_id: str, error: str,
+          ai_job_id: str | None = None) -> tuple[dict[str, Any] | None, str]:
+    """The tube study and the mesh, on the part named or on the only one there is."""
+    op = args["op"]
+    named = args.get("component_id")
+    extra = set(args) - {"op", "component_id"} - _STEP_KEYS[op]
+    if extra or (named is not None and (not isinstance(named, str) or not named.strip())):
+        note_refusal(call.call_id, f"{op} does not take {', '.join(sorted(extra))}" if extra
+                     else "component_id is one of those in list_parts")
+        return None, "invalid_arguments"
+    try:
+        with open_sqlite_connection(read_only=True) as connection:
+            target = _resolve_active_version(connection, workspace_id)
+            if target is None:
+                return None, "design_version_not_found"
+            project_id, version_id = target
+            data_workspace_id = design_components._data_workspace_id(connection, project_id, version_id)
+            if op == "list_parts":
+                return cfd_steps.list_parts(connection, data_workspace_id, project_id, version_id), error
+            component_id, revision, why = _resolve_component(connection, project_id, version_id, named.strip() if named else None)
+            if why == "ambiguous_component" and op in cfd_steps.READ_OPS:
+                return {**cfd_steps.list_parts(connection, data_workspace_id, project_id, version_id),
+                        "notice": "The project has several parts: ask again with the component_id of one."}, error
+            if why is not None or component_id is None or revision is None:
+                return None, why or "component_not_found"
+        scope = {"project_id": project_id, "version_id": version_id, "component_id": component_id}
+        if op in cfd_steps.READ_OPS:
+            return {**scope, **cfd_steps.read_step(op, args, project_id, version_id, component_id)}, error
+        actor = f"agent:local:{ai_job_id}" if isinstance(ai_job_id, str) and ai_job_id.strip() else "agent:local:hermes"
+        return {**scope, **cfd_steps.act_step(op, args, project_id, version_id, component_id, revision, actor)}, error
+    except HTTPException as exc:
+        note_refusal(call.call_id, exc)
+        return None, _http_error_code(exc)
+    except cfd_steps.StepRefused as exc:
+        note_refusal(call.call_id, str(exc))
+        return None, "invalid_arguments"
+    except (ValueError, sqlite3.Error, OSError):
+        return None, "generic_cfd_unavailable"
+
+
 def _http_error_code(exc: HTTPException) -> str:
     detail = exc.detail
     if isinstance(detail, dict) and isinstance(detail.get("code"), str) and detail["code"].strip():
@@ -120,6 +168,8 @@ def dispatch_generic_cfd_read_tool(
 ) -> tuple[dict[str, Any] | None, str]:
     """Read generic CFD schema, saved setup, or flow/heat runs in an ordinary turn."""
     args = dict(call.arguments or {})
+    if args.get("op") in cfd_steps.READ_OPS:
+        return _step(call, args, workspace_id, error)
     if not set(args) <= _READ_ALLOWED_KEYS:
         return None, "invalid_arguments"
     op = args.get("op")
@@ -212,6 +262,8 @@ def dispatch_generic_cfd_act_tool(
 ) -> tuple[dict[str, Any] | None, str]:
     """Save generic CFD setup (attributed to ``chat`` with Undo), start a run, or stop a run."""
     args = dict(call.arguments or {})
+    if args.get("op") in cfd_steps.ACT_OPS:
+        return _step(call, args, workspace_id, error, ai_job_id)
     if not set(args) <= _ACT_ALLOWED_KEYS:
         return None, "invalid_arguments"
     op = args.get("op")
