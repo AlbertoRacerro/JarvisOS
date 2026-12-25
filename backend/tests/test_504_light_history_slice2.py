@@ -663,3 +663,186 @@ def test_hermes_light_history_tools_parity_chat_attribution_and_undo(monkeypatch
         restored = undo_resp.json()["setup"]
         assert restored["settings"]["exposure"]["values"]["dark_threshold_w_m2"] == 10.0
         assert restored["settings"]["tracks"]["sources"]["seeds"] == "user"
+
+        # Strict argument validation & refusal telemetry (P2 #6)
+        from types import SimpleNamespace
+
+        from app.modules.agents.hermes import cfd_steps
+        from app.modules.agents.hermes.generic_cfd_tool import dispatch_generic_cfd_read_tool
+        from app.modules.agents.hermes.refusals import take_refusal
+
+        bad_cases = [
+            ("jarvis.generic_cfd_read", read_grant.grant_id, {"op": "get_light_run", "run_id": run_id, "include_samples": "false"}, "bad-bool", "invalid_arguments"),
+            ("jarvis.generic_cfd_read", read_grant.grant_id, {"op": "get_light_run", "run_id": "0" * 32}, "missing-read-run", "cfd_run_not_found"),
+            ("jarvis.generic_cfd_act", act_grant.grant_id, {"op": "set_light_setup", "dark_threshold_w_m2": 20.0}, "bad-top-thr", "invalid_arguments"),
+            ("jarvis.generic_cfd_act", act_grant.grant_id, {"op": "rerun_light_threshold", "run_id": run_id, "exposure": "20"}, "bad-exp-type", "invalid_arguments"),
+            ("jarvis.generic_cfd_act", act_grant.grant_id, {"op": "rerun_light_threshold", "run_id": run_id, "exposure": {"dark_threshold_w_m2": 20.0, "extra": 1}}, "bad-exp-extra", "invalid_arguments"),
+            ("jarvis.generic_cfd_act", act_grant.grant_id, {"op": "rerun_light_threshold", "run_id": run_id, "settings": {"dark_threshold_w_m2": 20.0, "extra": 1}}, "bad-set-extra", "invalid_arguments"),
+            ("jarvis.generic_cfd_act", act_grant.grant_id, {"op": "stop_light_run", "run_id": "0" * 32}, "missing-stop-run", "cfd_run_not_found"),
+            ("jarvis.generic_cfd_act", act_grant.grant_id, {"op": "rerun_light_threshold", "run_id": "0" * 32, "dark_threshold_w_m2": 20.0}, "missing-rerun", "cfd_run_not_found"),
+        ]
+        for cap, gid, arguments, cid, expected_err in bad_cases:
+            res = call_tool(cap, gid, arguments, cid)
+            assert res.status == "refused", (cid, res)
+            assert res.error_code == expected_err, (cid, res)
+            assert take_refusal(cid), f"missing note_refusal telemetry for {cid}"
+
+        for bad_wait, cid in ((float("nan"), "bad-nan"), (float("inf"), "bad-inf")):
+            with pytest.raises(cfd_steps.StepRefused):
+                cfd_steps._check_wait(bad_wait)
+            out, err = dispatch_generic_cfd_read_tool(
+                SimpleNamespace(call_id=cid, arguments={"op": "get_light_run", "run_id": run_id, "wait_seconds": bad_wait}),
+                project_id,
+                "",
+            )
+            assert out is None and err == "invalid_arguments"
+            assert take_refusal(cid), f"missing note_refusal telemetry for {cid}"
+
+
+def test_light_history_threshold_rerun_guards_atomicity_and_start_active_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.database import open_sqlite_connection
+    from app.modules.ai.thread_service import _has_generic_cfd_keywords
+
+    # P3 #8: chat keyword routing matches light-history vocabulary
+    for kw in ("exposure", "absorption", "dark", "luce", "esposizione", "assorbimento"):
+        assert _has_generic_cfd_keywords(f"Check {kw} along tracks")
+
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id, _mesh_run_id, flow_run_id = _setup_mesh_and_flow(
+            client, monkeypatch, "lh-guards"
+        )
+        rev = next(c for c in client.get(base).json() if c["id"] == component_id)["revision"]
+        assert client.put(
+            f"{base}/{component_id}/light-history-setup",
+            json={
+                "flow_run_id": flow_run_id,
+                "tracks": {
+                    "values": {"seeds": RECORDED["seeds"], "nSubCycle": RECORDED["nSubCycle"]},
+                    "sources": {"seeds": "user", "nSubCycle": "user"},
+                },
+                "light": {
+                    "values": {
+                        "window_patches": RECORDED["window_patches"],
+                        "beams": RECORDED["beams"],
+                        "absorption_coefficient_1_m": RECORDED["absorption_coefficient_1_m"],
+                    },
+                    "sources": {"window_patches": "user", "beams": "user", "absorption_coefficient_1_m": "user"},
+                },
+                "exposure": {"values": {"dark_threshold_w_m2": 10.0}, "sources": {"dark_threshold_w_m2": "user"}},
+                "expected_revision": rev,
+                "expected_active_version_id": project_id,
+            },
+        ).status_code == 200
+
+        _recorded_postprocess(monkeypatch)
+        run_id = client.post(f"{base}/{component_id}/light-history-runs").json()["run_id"]
+        done = _wait(client, f"{base}/{component_id}/light-history-runs/{run_id}", {"finished", "failed"})
+        assert done["state"] == "finished"
+
+        # Successful threshold rerun emits DesignComponentLightHistorySetupSet log_event
+        ok_rerun = client.post(
+            f"{base}/{component_id}/light-history-runs/{run_id}/threshold-rerun",
+            json={"dark_threshold_w_m2": 25.0, "source": "user"},
+        )
+        assert ok_rerun.status_code == 201, ok_rerun.text
+        with open_sqlite_connection(read_only=True) as conn:
+            events = conn.execute(
+                "SELECT payload FROM events WHERE event_type = 'DesignComponentLightHistorySetupSet' "
+                "AND target_id = ? ORDER BY rowid DESC",
+                (component_id,),
+            ).fetchall()
+            assert any(json.loads(ev["payload"]).get("threshold_rerun_of") == run_id for ev in events)
+
+        # P1 #1a: Stale-parent setup mismatch refusal (concurrent tracks_digest change before BEGIN IMMEDIATE)
+        # Also verify disk directory created before DB commit is cleaned up on failure.
+        runs_dir = Path(case_runs._component_dir(project_id, component_id))
+        before_dirs = {p.name for p in runs_dir.iterdir()}
+        orig_rerun = case_runs.rerun_light_history_threshold
+
+        def mutate_setup_after_disk(*args, **kwargs):
+            res = orig_rerun(*args, **kwargs)
+            with open_sqlite_connection() as conn:
+                conn.execute(
+                    "UPDATE design_component_light_setups SET tracks_digest = 'sha256:stale' WHERE component_id = ?",
+                    (component_id,),
+                )
+                conn.commit()
+            return res
+
+        monkeypatch.setattr(case_runs, "rerun_light_history_threshold", mutate_setup_after_disk)
+        stale_resp = client.post(
+            f"{base}/{component_id}/light-history-runs/{run_id}/threshold-rerun",
+            json={"dark_threshold_w_m2": 30.0, "source": "user"},
+        )
+        assert stale_resp.status_code == 409
+        assert stale_resp.json()["detail"]["code"] == "light_run_stale"
+        assert {p.name for p in runs_dir.iterdir()} == before_dirs
+
+        # Restore tracks_digest and verify upfront stale-parent setup mismatch refusal
+        upfront_stale = client.post(
+            f"{base}/{component_id}/light-history-runs/{run_id}/threshold-rerun",
+            json={"dark_threshold_w_m2": 30.0, "source": "user"},
+        )
+        assert upfront_stale.status_code == 409
+        assert upfront_stale.json()["detail"]["code"] == "light_run_stale"
+
+        with open_sqlite_connection() as conn:
+            conn.execute(
+                "UPDATE design_component_light_setups SET tracks_digest = ? WHERE component_id = ?",
+                (done["tracks_digest"], component_id),
+            )
+            conn.commit()
+
+        # Create an inactive v2 first so activating v2 leaves v1 inactive with an active sibling
+        v2_resp = client.post(
+            f"/workspaces/{project_id}/design-versions",
+            json={"label": "v2", "mode": "empty", "expected_active_version_id": project_id},
+        )
+        assert v2_resp.status_code == 201, v2_resp.text
+        v2_id = next(v["id"] for v in v2_resp.json()["versions"] if v["id"] != project_id)
+
+        # P1 #1b: Concurrent inactive-version refusal during threshold rerun cleans up disk dir
+        def deactivate_after_disk(*args, **kwargs):
+            res = orig_rerun(*args, **kwargs)
+            with open_sqlite_connection() as conn:
+                conn.execute(
+                    "UPDATE design_project_versions SET active = 0 WHERE project_id = ? AND id = ?",
+                    (project_id, project_id),
+                )
+                conn.execute(
+                    "UPDATE design_project_versions SET active = 1 WHERE project_id = ? AND id = ?",
+                    (project_id, v2_id),
+                )
+                conn.commit()
+            return res
+
+        monkeypatch.setattr(case_runs, "rerun_light_history_threshold", deactivate_after_disk)
+        inactive_rerun = client.post(
+            f"{base}/{component_id}/light-history-runs/{run_id}/threshold-rerun",
+            json={"dark_threshold_w_m2": 35.0, "source": "user"},
+        )
+        assert inactive_rerun.status_code == 409
+        assert {p.name for p in runs_dir.iterdir()} == before_dirs
+
+        # Upfront inactive-version refusal on threshold-rerun AND synchronous active-version gate on start (P2 #4)
+        monkeypatch.setattr(case_runs, "rerun_light_history_threshold", orig_rerun)
+        assert client.post(
+            f"{base}/{component_id}/light-history-runs/{run_id}/threshold-rerun",
+            json={"dark_threshold_w_m2": 35.0, "source": "user"},
+        ).status_code == 409
+
+        start_called = False
+
+        def fail_if_start_called(*_a, **_kw):
+            nonlocal start_called
+            start_called = True
+            raise AssertionError("start_light_history_run must not be called for an inactive version")
+
+        monkeypatch.setattr(case_runs, "start_light_history_run", fail_if_start_called)
+        start_inactive = client.post(f"{base}/{component_id}/light-history-runs")
+        assert start_inactive.status_code == 409
+        assert start_called is False
+        assert {p.name for p in runs_dir.iterdir()} == before_dirs

@@ -542,6 +542,10 @@ export default function CfdLightHistorySection({
 
   const alive = useRef(true);
   const scopeRef = useRef(0);
+  const jarvisChanged = useRef(false);
+  const dirtyRef = useRef(false);
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
   const cursorRef = useRef(0);
   useEffect(() => {
     alive.current = true;
@@ -553,6 +557,12 @@ export default function CfdLightHistorySection({
 
   useEffect(() => {
     scopeRef.current += 1;
+    jarvisChanged.current = false;
+    setSchema(null);
+    setSaved(null);
+    setDraft(null);
+    setUndoTokenInput("");
+    setBusy(false);
     setSelectedRunId(null);
     setRunDetail(null);
     setLogRunId(null);
@@ -567,6 +577,8 @@ export default function CfdLightHistorySection({
 
   useEffect(() => {
     let active = true;
+    const byJarvis = jarvisChanged.current;
+    jarvisChanged.current = false;
     setLoadError(null);
     Promise.all([
       getComponentLightHistorySchema(projectId, versionId, componentId),
@@ -574,6 +586,11 @@ export default function CfdLightHistorySection({
     ])
       .then(([loadedSchema, loadedSetup]) => {
         if (!active) return;
+        if (byJarvis && dirtyRef.current) {
+          if (JSON.stringify(loadedSetup) !== JSON.stringify(savedRef.current))
+            setEditNotice("Jarvis changed this setup while something here is still to be saved.");
+          return;
+        }
         setSchema(loadedSchema);
         setSaved(loadedSetup);
         setDraft(lightDraftFrom(loadedSetup, flowRuns));
@@ -612,7 +629,9 @@ export default function CfdLightHistorySection({
     return () => window.clearInterval(timer);
   }, [live, loadRuns]);
 
-  const selectedState = runs.find((r) => r.run_id === selectedRunId)?.state;
+  const selectedRun = runs.find((r) => r.run_id === selectedRunId);
+  const selectedState = selectedRun?.state;
+  const selectedStaleKey = selectedRun?.stale_reasons.join(",") ?? "";
   useEffect(() => {
     if (!selectedRunId) {
       setRunDetail(null);
@@ -629,7 +648,7 @@ export default function CfdLightHistorySection({
     return () => {
       active = false;
     };
-  }, [projectId, versionId, componentId, selectedRunId, selectedState]);
+  }, [projectId, versionId, componentId, selectedRunId, selectedState, selectedStaleKey, reloads]);
 
   useEffect(() => {
     cursorRef.current = 0;
@@ -667,15 +686,6 @@ export default function CfdLightHistorySection({
     };
   }, [projectId, versionId, componentId, logRunId, loadRuns]);
 
-  useEffect(
-    () =>
-      listenForJarvisChange(() => {
-        void loadRuns();
-        setReloads((c) => c + 1);
-      }),
-    [loadRuns],
-  );
-
   const eligibleFlows = useMemo(() => eligibleFlowRunsForLight(flowRuns), [flowRuns]);
   useEffect(() => {
     if (!eligibleFlows.length) return;
@@ -691,11 +701,22 @@ export default function CfdLightHistorySection({
   );
   const savedDraft = useMemo(() => (schema ? lightDraftFrom(saved, flowRuns) : null), [schema, saved, flowRuns]);
   const dirty = !!(saved && draft && savedDraft && schema && lightDraftDiffers(draft, savedDraft, schema));
+  dirtyRef.current = dirty;
+  useEffect(
+    () =>
+      listenForJarvisChange(() => {
+        void loadRuns();
+        jarvisChanged.current = true;
+        setReloads((c) => c + 1);
+      }),
+    [loadRuns],
+  );
   const problems = draft ? lightDraftProblems(draft) : [];
   const blocked = lightRunBlocked(saved, dirty, live || anyRunActive);
 
   const save = async () => {
     if (!draft || !schema || problems.length) return;
+    const scope = scopeRef.current;
     setBusy(true);
     setSaveError(null);
     setUndoNotice(null);
@@ -707,27 +728,30 @@ export default function CfdLightHistorySection({
         component,
         lightSetupPayload(draft, schema),
       );
-      if (!alive.current) return;
+      if (!alive.current || scopeRef.current !== scope) return;
       setSaved(result);
       setDraft(lightDraftFrom(result, flowRuns));
       void loadRuns();
       await onChanged?.();
     } catch (cause) {
-      if (alive.current) setSaveError(refusalOf(cause, "The light history setup was refused."));
+      if (alive.current && scopeRef.current === scope) {
+        setSaveError(refusalOf(cause, "The light history setup was refused."));
+      }
     } finally {
-      if (alive.current) setBusy(false);
+      if (alive.current && scopeRef.current === scope) setBusy(false);
     }
   };
 
   const handleUndo = async (token: string) => {
     const trimmed = token.trim();
     if (!trimmed) return;
+    const scope = scopeRef.current;
     setBusy(true);
     setSaveError(null);
     setUndoNotice(null);
     try {
       const res = await undoComponentLightHistorySetup(projectId, versionId, componentId, trimmed);
-      if (!alive.current) return;
+      if (!alive.current || scopeRef.current !== scope) return;
       setSaved(res.setup);
       setDraft(lightDraftFrom(res.setup, flowRuns));
       setUndoTokenInput("");
@@ -739,53 +763,64 @@ export default function CfdLightHistorySection({
       void loadRuns();
       await onChanged?.();
     } catch (cause) {
-      if (alive.current) setSaveError(refusalOf(cause, "Could not undo assistant light setup change."));
+      if (alive.current && scopeRef.current === scope) {
+        setSaveError(refusalOf(cause, "Could not undo assistant light setup change."));
+      }
     } finally {
-      if (alive.current) setBusy(false);
+      if (alive.current && scopeRef.current === scope) setBusy(false);
     }
   };
 
   const startRun = async () => {
+    const scope = scopeRef.current;
     setRunError(null);
     setBusy(true);
     try {
       const started = await startComponentLightHistoryRun(projectId, versionId, componentId);
-      if (!alive.current) return;
+      if (!alive.current || scopeRef.current !== scope) return;
       setSelectedRunId(started.run_id);
       setLogRunId(started.run_id);
       void loadRuns();
     } catch (cause) {
-      if (alive.current) setRunError(errorText(cause, "The light history run was refused."));
+      if (alive.current && scopeRef.current === scope) {
+        setRunError(errorText(cause, "The light history run was refused."));
+      }
     } finally {
-      if (alive.current) setBusy(false);
+      if (alive.current && scopeRef.current === scope) setBusy(false);
     }
   };
 
   const stopRun = async (runId: string) => {
+    const scope = scopeRef.current;
     setRunError(null);
     try {
       await stopComponentLightHistoryRun(projectId, versionId, componentId, runId);
     } catch (cause) {
-      if (alive.current) setRunError(errorText(cause, "The light history run could not be stopped."));
+      if (alive.current && scopeRef.current === scope) {
+        setRunError(errorText(cause, "The light history run could not be stopped."));
+      }
     }
-    void loadRuns();
+    if (alive.current && scopeRef.current === scope) void loadRuns();
   };
 
   const handleThresholdRerun = async (runId: string, threshold: number) => {
+    const scope = scopeRef.current;
     setRunError(null);
     setBusy(true);
     try {
       const rerun = await rerunComponentLightHistoryThreshold(projectId, versionId, componentId, runId, threshold);
-      if (!alive.current) return;
+      if (!alive.current || scopeRef.current !== scope) return;
       setSelectedRunId(rerun.run_id);
       setRunDetail(rerun);
       setReloads((c) => c + 1);
       void loadRuns();
       await onChanged?.();
     } catch (cause) {
-      if (alive.current) setRunError(errorText(cause, "Threshold-only rerun was refused."));
+      if (alive.current && scopeRef.current === scope) {
+        setRunError(errorText(cause, "Threshold-only rerun was refused."));
+      }
     } finally {
-      if (alive.current) setBusy(false);
+      if (alive.current && scopeRef.current === scope) setBusy(false);
     }
   };
 

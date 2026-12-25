@@ -25,6 +25,7 @@ import json
 import math
 import os
 import re
+import shutil
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -117,6 +118,12 @@ def _run_dir(workspace_id: str, component_id: str, run_id: str) -> Path:
     if not RUN_RE.fullmatch(run_id):
         raise CaseRunError("cfd_run_not_found", "CFD run was not found", 404)
     return _component_dir(workspace_id, component_id) / run_id
+
+
+def discard_run_dir(workspace_id: str, component_id: str, run_id: str) -> None:
+    """Remove an uncommitted run directory when a database transaction fails after disk creation."""
+    with _lock:
+        shutil.rmtree(_run_dir(workspace_id, component_id, run_id), ignore_errors=True)
 
 
 def _read(path: Path) -> dict[str, Any]:

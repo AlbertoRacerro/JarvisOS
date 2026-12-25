@@ -60,6 +60,24 @@ _ACT_ALLOWED_KEYS = frozenset({
     "op", "component_id", "mesh_run_id", "settings", "run_id",
     "flow_run_id", "tracks", "light", "exposure", "limits", "dark_threshold_w_m2",
 })
+_ACT_OP_KEYS: dict[str, frozenset[str]] = {
+    "set_setup": frozenset({"op", "component_id", "mesh_run_id", "settings"}),
+    "start_run": frozenset({"op", "component_id"}),
+    "stop_run": frozenset({"op", "component_id", "run_id"}),
+    "set_light_setup": frozenset({
+        "op", "component_id", "flow_run_id", "tracks", "light", "exposure", "limits", "settings",
+    }),
+    "start_light_run": frozenset({"op", "component_id"}),
+    "stop_light_run": frozenset({"op", "component_id", "run_id"}),
+    "rerun_light_threshold": frozenset({
+        "op", "component_id", "run_id", "dark_threshold_w_m2", "exposure", "settings",
+    }),
+}
+
+
+def _refuse(call_id: str, code: str, reason: str) -> tuple[None, str]:
+    note_refusal(call_id, reason)
+    return None, code
 _STEP_KEYS = {
     "list_parts": set(), "get_tube": set(), "get_mesh": set(), "start_mesh": set(),
     "get_tube_run": {"run_id", "wait_seconds"}, "get_mesh_run": {"run_id", "wait_seconds"},
@@ -260,23 +278,28 @@ def dispatch_generic_cfd_read_tool(
     if args.get("op") in cfd_steps.READ_OPS:
         return _step(call, args, workspace_id, error)
     if not set(args) <= _READ_ALLOWED_KEYS:
-        return None, "invalid_arguments"
+        extra = sorted(set(args) - _READ_ALLOWED_KEYS)
+        return _refuse(call.call_id, "invalid_arguments", f"unexpected argument(s): {', '.join(extra)}")
     op = args.get("op")
     if not isinstance(op, str) or op not in _READ_OPS:
-        return None, "invalid_arguments"
+        return _refuse(
+            call.call_id,
+            "invalid_arguments",
+            f"op must be one of: {', '.join(sorted(_READ_OPS | cfd_steps.READ_OPS))}",
+        )
     if op != "get_light_run":
         args.pop("wait_seconds", None)  # only the runs above and get_light_run can be waited for
         if "include_samples" in args:
-            return None, "invalid_arguments"
+            return _refuse(call.call_id, "invalid_arguments", "include_samples is only valid for op='get_light_run'")
     req_component_id = args.get("component_id")
     if req_component_id is not None and (not isinstance(req_component_id, str) or not req_component_id.strip()):
-        return None, "invalid_arguments"
+        return _refuse(call.call_id, "invalid_arguments", "component_id must be a non-empty string")
     req_run_id = args.get("run_id")
     if op in {"get_run", "get_light_run"}:
         if not isinstance(req_run_id, str) or not req_run_id.strip():
-            return None, "invalid_arguments"
+            return _refuse(call.call_id, "invalid_arguments", f"{op} requires a non-empty run_id")
     elif "run_id" in args:
-        return None, "invalid_arguments"
+        return _refuse(call.call_id, "invalid_arguments", f"run_id is not valid for op='{op}'")
 
     try:
         with open_sqlite_connection(read_only=True) as connection:
@@ -296,7 +319,7 @@ def dispatch_generic_cfd_read_tool(
                         schema = generic_flow_schema(None) if op == "get_schema" else light_history_schema(None)
                         schema["host_ceilings"] = {"unavailable": str(host_err)}
                         return schema, error
-                return None, "design_version_not_found"
+                return _refuse(call.call_id, "design_version_not_found", "No active design version was found.")
             project_id, version_id = version_target
             component_id, component_revision, comp_err = _resolve_component(
                 connection,
@@ -319,7 +342,13 @@ def dispatch_generic_cfd_read_tool(
                         schema = generic_flow_schema(None) if op == "get_schema" else light_history_schema(None)
                         schema["host_ceilings"] = {"unavailable": str(host_err)}
                         return schema, error
-                return None, comp_err
+                return _refuse(
+                    call.call_id,
+                    comp_err,
+                    "Multiple components exist; pass component_id."
+                    if comp_err == "ambiguous_component"
+                    else "Component was not found in the active design version.",
+                )
 
         assert component_id is not None
         if op == "get_schema":
@@ -365,7 +394,9 @@ def dispatch_generic_cfd_read_tool(
                 "runs": runs,
             }, error
         if op == "get_light_run":
-            include_samples = bool(args.get("include_samples", False))
+            include_samples = args.get("include_samples", False)
+            if not isinstance(include_samples, bool):
+                return _refuse(call.call_id, "invalid_arguments", "include_samples must be a boolean")
             wait_seconds = args.get("wait_seconds")
             if wait_seconds is not None:
                 cfd_steps._check_wait(wait_seconds)
@@ -414,19 +445,31 @@ def dispatch_generic_cfd_act_tool(
     if args.get("op") in cfd_steps.ACT_OPS:
         return _step(call, args, workspace_id, error, ai_job_id)
     if not set(args) <= _ACT_ALLOWED_KEYS:
-        return None, "invalid_arguments"
+        extra = sorted(set(args) - _ACT_ALLOWED_KEYS)
+        return _refuse(call.call_id, "invalid_arguments", f"unexpected argument(s): {', '.join(extra)}")
     op = args.get("op")
     if not isinstance(op, str) or op not in _ACT_OPS:
-        return None, "invalid_arguments"
+        return _refuse(
+            call.call_id,
+            "invalid_arguments",
+            f"op must be one of: {', '.join(sorted(_ACT_OPS | cfd_steps.ACT_OPS))}",
+        )
+    extra_for_op = sorted(set(args) - _ACT_OP_KEYS[op])
+    if extra_for_op:
+        return _refuse(
+            call.call_id,
+            "invalid_arguments",
+            f"{op} does not take {', '.join(extra_for_op)}; allowed arguments: {', '.join(sorted(_ACT_OP_KEYS[op]))}",
+        )
     req_component_id = args.get("component_id")
     if req_component_id is not None and (not isinstance(req_component_id, str) or not req_component_id.strip()):
-        return None, "invalid_arguments"
+        return _refuse(call.call_id, "invalid_arguments", "component_id must be a non-empty string")
 
     try:
         with open_sqlite_connection(read_only=True) as connection:
             version_target = _resolve_active_version(connection, workspace_id)
             if version_target is None:
-                return None, "design_version_not_found"
+                return _refuse(call.call_id, "design_version_not_found", "No active design version was found.")
             project_id, version_id = version_target
             component_id, component_revision, comp_err = _resolve_component(
                 connection,
@@ -435,19 +478,23 @@ def dispatch_generic_cfd_act_tool(
                 req_component_id.strip() if isinstance(req_component_id, str) else None,
             )
             if comp_err is not None or component_id is None or component_revision is None:
-                return None, comp_err or "component_not_found"
+                return _refuse(
+                    call.call_id,
+                    comp_err or "component_not_found",
+                    "Multiple components exist; pass component_id."
+                    if comp_err == "ambiguous_component"
+                    else "Component was not found in the active design version.",
+                )
 
         if op == "set_setup":
-            if "run_id" in args:
-                return None, "invalid_arguments"
             raw_settings = args.get("settings")
             if raw_settings is not None and not isinstance(raw_settings, dict):
-                return None, "invalid_arguments"
+                return _refuse(call.call_id, "invalid_arguments", "settings must be an object")
             raw_mesh_run_id = args.get("mesh_run_id")
             if raw_mesh_run_id is not None and (not isinstance(raw_mesh_run_id, str) or not raw_mesh_run_id.strip()):
-                return None, "invalid_arguments"
+                return _refuse(call.call_id, "invalid_arguments", "mesh_run_id must be a non-empty string")
             if raw_settings is None and raw_mesh_run_id is None:
-                return None, "invalid_arguments"
+                return _refuse(call.call_id, "invalid_arguments", "set_setup requires settings or mesh_run_id")
 
             existing = get_component_generic_cfd_setup(project_id, version_id, component_id)
             target_mesh_run_id = (
@@ -456,7 +503,11 @@ def dispatch_generic_cfd_act_tool(
                 else (str(existing["mesh_run_id"]) if existing is not None else None)
             )
             if not target_mesh_run_id:
-                return None, "mesh_run_missing"
+                return _refuse(
+                    call.call_id,
+                    "mesh_run_missing",
+                    "mesh_run_id is required when no generic CFD setup is saved yet",
+                )
 
             if existing is not None:
                 values, sources = _explicit_values_and_sources(existing["settings"])
@@ -495,8 +546,6 @@ def dispatch_generic_cfd_act_tool(
             }, error
 
         if op == "start_run":
-            if "settings" in args or "mesh_run_id" in args or "run_id" in args:
-                return None, "invalid_arguments"
             started = start_component_generic_cfd_run(project_id, version_id, component_id)
             return {
                 "project_id": project_id,
@@ -505,11 +554,9 @@ def dispatch_generic_cfd_act_tool(
             }, error
 
         if op == "set_light_setup":
-            if "run_id" in args or "mesh_run_id" in args:
-                return None, "invalid_arguments"
             raw_flow_run_id = args.get("flow_run_id")
             if raw_flow_run_id is not None and (not isinstance(raw_flow_run_id, str) or not raw_flow_run_id.strip()):
-                return None, "invalid_arguments"
+                return _refuse(call.call_id, "invalid_arguments", "flow_run_id must be a non-empty string")
             existing = get_component_light_history_setup(project_id, version_id, component_id)
             target_flow_run_id = (
                 raw_flow_run_id.strip()
@@ -517,18 +564,32 @@ def dispatch_generic_cfd_act_tool(
                 else (str(existing["flow_run_id"]) if existing is not None else None)
             )
             if not target_flow_run_id:
-                return None, "flow_run_missing"
+                return _refuse(
+                    call.call_id,
+                    "flow_run_missing",
+                    "flow_run_id is required when no light history setup is saved yet",
+                )
 
             raw_tracks = args.get("tracks")
             raw_light = args.get("light")
             raw_exposure = args.get("exposure")
             raw_limits = args.get("limits")
             raw_settings = args.get("settings")
-            for obj in (raw_tracks, raw_light, raw_exposure, raw_limits, raw_settings):
+            for key_name, obj in (
+                ("tracks", raw_tracks),
+                ("light", raw_light),
+                ("exposure", raw_exposure),
+                ("limits", raw_limits),
+                ("settings", raw_settings),
+            ):
                 if obj is not None and not isinstance(obj, dict):
-                    return None, "invalid_arguments"
+                    return _refuse(call.call_id, "invalid_arguments", f"{key_name} must be an object")
             if all(obj is None for obj in (raw_tracks, raw_light, raw_exposure, raw_limits, raw_settings)) and raw_flow_run_id is None:
-                return None, "invalid_arguments"
+                return _refuse(
+                    call.call_id,
+                    "invalid_arguments",
+                    "set_light_setup requires flow_run_id or at least one setting group",
+                )
 
             existing_settings = (existing or {}).get("settings") or {}
             t_vals, t_srcs = _explicit_values_and_sources(existing_settings.get("tracks") or {})
@@ -580,8 +641,6 @@ def dispatch_generic_cfd_act_tool(
             }, error
 
         if op == "start_light_run":
-            if any(k in args for k in ("settings", "mesh_run_id", "run_id", "flow_run_id", "tracks", "light", "exposure", "limits", "dark_threshold_w_m2")):
-                return None, "invalid_arguments"
             started = start_component_light_history_run(project_id, version_id, component_id)
             return {
                 "project_id": project_id,
@@ -590,11 +649,9 @@ def dispatch_generic_cfd_act_tool(
             }, error
 
         if op == "stop_light_run":
-            if any(k in args for k in ("settings", "mesh_run_id", "flow_run_id", "tracks", "light", "exposure", "limits", "dark_threshold_w_m2")):
-                return None, "invalid_arguments"
             req_run_id = args.get("run_id")
             if not isinstance(req_run_id, str) or not req_run_id.strip():
-                return None, "invalid_arguments"
+                return _refuse(call.call_id, "invalid_arguments", "stop_light_run requires a non-empty run_id")
             stopped = stop_component_light_history_run(project_id, version_id, component_id, req_run_id.strip())
             return {
                 "project_id": project_id,
@@ -603,18 +660,43 @@ def dispatch_generic_cfd_act_tool(
             }, error
 
         if op == "rerun_light_threshold":
-            if any(k in args for k in ("mesh_run_id", "flow_run_id", "tracks", "light", "limits")):
-                return None, "invalid_arguments"
             req_run_id = args.get("run_id")
             if not isinstance(req_run_id, str) or not req_run_id.strip():
-                return None, "invalid_arguments"
-            threshold: Any = args.get("dark_threshold_w_m2")
+                return _refuse(call.call_id, "invalid_arguments", "rerun_light_threshold requires a non-empty run_id")
             raw_exp_arg = args.get("exposure")
-            if threshold is None and isinstance(raw_exp_arg, dict):
-                threshold = raw_exp_arg.get("dark_threshold_w_m2")
+            if raw_exp_arg is not None:
+                if not isinstance(raw_exp_arg, dict) or set(raw_exp_arg) != {"dark_threshold_w_m2"}:
+                    return _refuse(
+                        call.call_id,
+                        "invalid_arguments",
+                        "exposure in rerun_light_threshold must be an object with only dark_threshold_w_m2",
+                    )
             raw_set_arg = args.get("settings")
-            if threshold is None and isinstance(raw_set_arg, dict):
-                threshold = raw_set_arg.get("dark_threshold_w_m2")
+            if raw_set_arg is not None:
+                if not isinstance(raw_set_arg, dict) or set(raw_set_arg) != {"dark_threshold_w_m2"}:
+                    return _refuse(
+                        call.call_id,
+                        "invalid_arguments",
+                        "settings in rerun_light_threshold must be an object with only dark_threshold_w_m2",
+                    )
+            candidates = [
+                val
+                for val in (
+                    args.get("dark_threshold_w_m2"),
+                    raw_exp_arg.get("dark_threshold_w_m2") if raw_exp_arg is not None else None,
+                    raw_set_arg.get("dark_threshold_w_m2") if raw_set_arg is not None else None,
+                )
+                if val is not None
+            ]
+            if len(candidates) > 1 and any(
+                type(val) is not type(candidates[0]) or val != candidates[0] for val in candidates[1:]
+            ):
+                return _refuse(
+                    call.call_id,
+                    "invalid_arguments",
+                    "conflicting dark_threshold_w_m2 values provided",
+                )
+            threshold: Any = candidates[0] if candidates else None
             actor = f"agent:local:{ai_job_id}" if isinstance(ai_job_id, str) and ai_job_id.strip() else "agent:local:hermes"
             rerun = perform_light_history_threshold_rerun(
                 project_id,
@@ -632,11 +714,9 @@ def dispatch_generic_cfd_act_tool(
             }, error
 
         # op == "stop_run"
-        if "settings" in args or "mesh_run_id" in args:
-            return None, "invalid_arguments"
         req_run_id = args.get("run_id")
         if not isinstance(req_run_id, str) or not req_run_id.strip():
-            return None, "invalid_arguments"
+            return _refuse(call.call_id, "invalid_arguments", "stop_run requires a non-empty run_id")
         stopped = stop_component_generic_cfd_run(project_id, version_id, component_id, req_run_id.strip())
         return {
             "project_id": project_id,

@@ -1478,6 +1478,7 @@ def undo_component_light_history_setup(
 def start_component_light_history_run(project_id: str, version_id: str, component_id: str) -> dict[str, Any]:
     """Start a background Spec 504 particle-track, collimated-light, and exposure run from the saved setup."""
     with open_sqlite_connection() as connection:
+        _active_version(connection, project_id, version_id, version_id)
         _component(connection, project_id, version_id, component_id)
         workspace_id = _data_workspace_id(connection, project_id, version_id)
         row = connection.execute(
@@ -1801,14 +1802,28 @@ def perform_light_history_threshold_rerun(
     undo_token: str | None = None
     if req.dark_threshold_w_m2 is not None:
         now = utc_now()
-        with open_sqlite_connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            comp = _component(connection, project_id, version_id, component_id)
-            existing = connection.execute(
-                "SELECT * FROM design_component_light_setups WHERE component_id = ?",
-                (component_id,),
-            ).fetchone()
-            if existing is not None:
+        try:
+            with open_sqlite_connection() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                _active_version(connection, project_id, version_id, version_id)
+                comp = _component(connection, project_id, version_id, component_id)
+                existing = connection.execute(
+                    "SELECT * FROM design_component_light_setups WHERE component_id = ?",
+                    (component_id,),
+                ).fetchone()
+                if (
+                    existing is None
+                    or str(existing["flow_run_id"]) != str(parent["flow_run_id"])
+                    or str(existing["tracks_digest"]) != str(parent["tracks_digest"])
+                    or existing["light_digest"] != parent.get("light_digest")
+                ):
+                    raise HTTPException(
+                        409,
+                        detail={
+                            "code": "light_run_stale",
+                            "message": "Saved light history setup changed before threshold rerun could commit.",
+                        },
+                    )
                 saved_settings = json.loads(existing["settings_json"])
                 saved_settings["exposure"] = {
                     "values": dict(exposure_adm.values),
@@ -1822,6 +1837,7 @@ def perform_light_history_threshold_rerun(
                     exposure_adm.digest,
                     dict(saved_limits),
                 )
+                next_revision = int(comp["revision"]) + 1
                 if create_undo:
                     undo_token = uuid4().hex
                     connection.execute(
@@ -1832,7 +1848,7 @@ def perform_light_history_threshold_rerun(
                             undo_token,
                             component_id,
                             json.dumps(dict(existing), sort_keys=True, separators=(",", ":"), allow_nan=False),
-                            int(comp["revision"]) + 1,
+                            next_revision,
                             updated_digest,
                             now,
                         ),
@@ -1850,10 +1866,35 @@ def perform_light_history_threshold_rerun(
                     ),
                 )
                 connection.execute(
-                    "UPDATE design_components SET revision = revision + 1, updated_at = ? WHERE id = ?",
-                    (now, component_id),
+                    "UPDATE design_components SET revision = ?, updated_at = ? WHERE id = ?",
+                    (next_revision, now, component_id),
+                )
+                event_payload: dict[str, Any] = {
+                    "version_id": version_id,
+                    "flow_run_id": str(existing["flow_run_id"]),
+                    "mesh_run_id": str(existing["mesh_run_id"]),
+                    "setup_digest": updated_digest,
+                    "tracks_digest": str(existing["tracks_digest"]),
+                    "light_digest": existing["light_digest"],
+                    "exposure_digest": exposure_adm.digest,
+                    "revision": next_revision,
+                    "threshold_rerun_of": run_id,
+                }
+                if undo_token is not None:
+                    event_payload["undo_token"] = undo_token
+                log_event(
+                    connection,
+                    event_type="DesignComponentLightHistorySetupSet",
+                    actor=actor,
+                    target_type="DesignComponent",
+                    target_id=component_id,
+                    workspace_id=project_id,
+                    payload=event_payload,
                 )
                 connection.commit()
+        except Exception:
+            case_runs.discard_run_dir(workspace_id, component_id, rerun["run_id"])
+            raise
         _, current = _light_run_context(project_id, version_id, component_id)
 
     result = _with_light_run_staleness(rerun, current)
