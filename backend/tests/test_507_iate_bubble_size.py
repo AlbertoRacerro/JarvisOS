@@ -29,6 +29,10 @@ Output at ``ee5d7116``::
 
 from __future__ import annotations
 
+import hashlib
+import importlib
+import json
+import sys
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -90,6 +94,75 @@ PINNED_BASE_DIGESTS = {
     "isothermal_nondefault": (
         {"solver_mode": "twoPhaseEulerFoam", "diameter_model": "isothermal", "bubble_diameter_m": 0.003},
         "sha256:659d2f39b54c68eac486b9150943bc4b696e9e86da089d8b353c75f01d41584b",
+    ),
+}
+
+# Rendered dictionary map SHA-256 digests pinned on unmodified origin/master (3c2beb4c)
+ORIGIN_MASTER_PINNED_COMMIT = "3c2beb4c"
+PINNED_NON_IATE_DICT_DIGESTS: dict[str, tuple[str, dict[str, str]]] = {
+    "constant": (
+        "07bb0a155d2df3f2a59eeaaa150c34207be46ad17c740324c0215bdb8b2551c5",
+        {
+            "0/T.air": "c282a21d0918f40e1494a9d6e658f4204b420090a7982f0203c3fa9f0918f01a",
+            "0/T.water": "376c06f53e80080d1e12aa8a38dfa327f879995cd2704dcd7b07eca497a56668",
+            "0/U.air": "2d9f71438824b62c8c58d2b6138df9b2de4be9a4a47c721ff99bbbb4e2e233bd",
+            "0/U.water": "a5d47df7beaddc92d3236bf6d389c3492e9a60a3775aa8fa2785edb1827af894",
+            "0/alpha.air": "f0c70f1cc9c1af1dc8696eeb8da589a555824742e30b665cfef20d157366c670",
+            "0/alphat.air": "f24a73d93ce759d3c6aad38dd9d5e3b1973f8eb37887c4ac3b6ab891679782ac",
+            "0/alphat.water": "b1e0c72635429502b0946869fe1e3a9d9ac76852d7c7a8ca01a5135a46d3a0f3",
+            "0/epsilon.air": "e51f5534ee34f9d554a31545078f0c8ff703fcd1bf875f87e4b21f3054bacc14",
+            "0/epsilon.water": "ce6fb37f8143fbc764ea9d6212b807d0362eb6e9a820380e13584fcc28c76a1a",
+            "0/k.air": "ab574838f6af40234c7b7355e14ff11883005ef09467907463486460da374069",
+            "0/k.water": "1c59732a41f6a5e108686c1a474ffed97f32c14777d12d7f69d8c6aee2281b95",
+            "0/nut.air": "2ab6bb303345fb3a38caff7ec9302e693ded71282a01755534fd3aec249447cb",
+            "0/nut.water": "ef57c53024413cf8f2cf7ea39de5d0efc3e821c3e760d1ca282ba9be704f7b81",
+            "0/p": "332dd840416a9294d5e063f5d14a09960a379689f836bd62e462f9ffde7e4a3e",
+            "0/p_rgh": "90d41a3f4e27a117e9d8e9af91d6c6e08fca1fc680c47e39459b97a39a33d9c3",
+            "constant/fvOptions": "d1ba38537d5f8feb9cfe1fc276b585bd764655ebf6c555dd10c1db37e377a85f",
+            "constant/g": "4d3d9e7afd8f5265dc88d743f7ccd17f7646062ec56e26bb8609bbd11112d681",
+            "constant/phaseProperties": "beca5af58dd09c625adac4768306fdac4f5f9dc8940994d3239b906ffc84fb96",
+            "constant/thermophysicalProperties.air": "afdb1aaf5d33db0a2d8e775aa44ba52a4f5c603ec21acd58e42f89f4c603030a",
+            "constant/thermophysicalProperties.water": "844e5a63a8fa3a27ec72494769910010dd81f0686da8b1e61814cf842b32dc55",
+            "constant/turbulenceProperties.air": "8e50f086984bd3f70292e80f1234195782035d019a7c502d6b9d63e4f5a732b3",
+            "constant/turbulenceProperties.water": "1a998ec5a5682f3334cbc0e480f81d561c92f764ef144b57a3426cd65c2cefce",
+            "system/controlDict": "b55cab0646e119730fb891cbe529f858cc9f55d790fe2361bd2b5dee02a13b51",
+            "system/fvSchemes": "5b6a30b15d6a0fbfc438fb92f9c5758bc95070e0b229590d8b688e18769c158e",
+            "system/fvSolution": "2ce9636c0ffabf24386d3dd08b4d198287e90d6727c5e074996b09960ab99cef",
+            "system/postProcessDict": "ab19982cc3ee078c69ad3ae1e8397ce67e5387f52809091c7474d33e1fae2422",
+            "system/setFieldsDict": "a33a1e3f31079293e9ed6a9bf4ea7e2aa765fd49c124f0b571c7eb8bd8d711d2",
+        },
+    ),
+    "isothermal": (
+        "4ce3d204b9bb5de6332bac902cf319d8cf35599dbc02ccf60bb8282477131cbd",
+        {
+            "0/T.air": "c282a21d0918f40e1494a9d6e658f4204b420090a7982f0203c3fa9f0918f01a",
+            "0/T.water": "376c06f53e80080d1e12aa8a38dfa327f879995cd2704dcd7b07eca497a56668",
+            "0/U.air": "2d9f71438824b62c8c58d2b6138df9b2de4be9a4a47c721ff99bbbb4e2e233bd",
+            "0/U.water": "a5d47df7beaddc92d3236bf6d389c3492e9a60a3775aa8fa2785edb1827af894",
+            "0/alpha.air": "f0c70f1cc9c1af1dc8696eeb8da589a555824742e30b665cfef20d157366c670",
+            "0/alphat.air": "f24a73d93ce759d3c6aad38dd9d5e3b1973f8eb37887c4ac3b6ab891679782ac",
+            "0/alphat.water": "b1e0c72635429502b0946869fe1e3a9d9ac76852d7c7a8ca01a5135a46d3a0f3",
+            "0/epsilon.air": "e51f5534ee34f9d554a31545078f0c8ff703fcd1bf875f87e4b21f3054bacc14",
+            "0/epsilon.water": "ce6fb37f8143fbc764ea9d6212b807d0362eb6e9a820380e13584fcc28c76a1a",
+            "0/k.air": "ab574838f6af40234c7b7355e14ff11883005ef09467907463486460da374069",
+            "0/k.water": "1c59732a41f6a5e108686c1a474ffed97f32c14777d12d7f69d8c6aee2281b95",
+            "0/nut.air": "2ab6bb303345fb3a38caff7ec9302e693ded71282a01755534fd3aec249447cb",
+            "0/nut.water": "ef57c53024413cf8f2cf7ea39de5d0efc3e821c3e760d1ca282ba9be704f7b81",
+            "0/p": "332dd840416a9294d5e063f5d14a09960a379689f836bd62e462f9ffde7e4a3e",
+            "0/p_rgh": "90d41a3f4e27a117e9d8e9af91d6c6e08fca1fc680c47e39459b97a39a33d9c3",
+            "constant/fvOptions": "d1ba38537d5f8feb9cfe1fc276b585bd764655ebf6c555dd10c1db37e377a85f",
+            "constant/g": "4d3d9e7afd8f5265dc88d743f7ccd17f7646062ec56e26bb8609bbd11112d681",
+            "constant/phaseProperties": "d25ff8bc70dc3d7dfec7d62e1fd4039d34775ba3f79f03be7e24064d9a3f9ce5",
+            "constant/thermophysicalProperties.air": "afdb1aaf5d33db0a2d8e775aa44ba52a4f5c603ec21acd58e42f89f4c603030a",
+            "constant/thermophysicalProperties.water": "844e5a63a8fa3a27ec72494769910010dd81f0686da8b1e61814cf842b32dc55",
+            "constant/turbulenceProperties.air": "8e50f086984bd3f70292e80f1234195782035d019a7c502d6b9d63e4f5a732b3",
+            "constant/turbulenceProperties.water": "1a998ec5a5682f3334cbc0e480f81d561c92f764ef144b57a3426cd65c2cefce",
+            "system/controlDict": "b55cab0646e119730fb891cbe529f858cc9f55d790fe2361bd2b5dee02a13b51",
+            "system/fvSchemes": "5b6a30b15d6a0fbfc438fb92f9c5758bc95070e0b229590d8b688e18769c158e",
+            "system/fvSolution": "2ce9636c0ffabf24386d3dd08b4d198287e90d6727c5e074996b09960ab99cef",
+            "system/postProcessDict": "ab19982cc3ee078c69ad3ae1e8397ce67e5387f52809091c7474d33e1fae2422",
+            "system/setFieldsDict": "a33a1e3f31079293e9ed6a9bf4ea7e2aa765fd49c124f0b571c7eb8bd8d711d2",
+        },
     ),
 }
 
@@ -275,7 +348,7 @@ def test_iate_dictionary_rendering_and_non_iate_byte_identity(tmp_path: Path) ->
     mesh = read_polymesh(poly)
     _centres, areas = face_geometry(mesh["points"], mesh["faces"])
 
-    # Constant and isothermal outputs have no kappai.air, no iate text, and match exact 502 layout
+    # Constant and isothermal outputs match byte-for-byte SHA-256 digests pinned on origin/master
     for model, expected_diam in (
         ("constant", "diameterModel constant; constantCoeffs { d 0.004; }"),
         ("isothermal", "diameterModel isothermal; isothermalCoeffs { d0 0.004; p0 1e5; }"),
@@ -285,6 +358,11 @@ def test_iate_dictionary_rendering_and_non_iate_byte_identity(tmp_path: Path) ->
             {"solver_mode": "user", "diameter_model": "user", "gravity_m_s2": "user"},
         )
         files = euler_euler_dictionaries(adm, CUSTOM_PATCHES, mesh, areas)
+        per_file = {k: hashlib.sha256(v.encode("utf-8")).hexdigest() for k, v in sorted(files.items())}
+        map_digest = hashlib.sha256(json.dumps(per_file, sort_keys=True).encode("utf-8")).hexdigest()
+        pinned_map_digest, pinned_per_file = PINNED_NON_IATE_DICT_DIGESTS[model]
+        assert per_file == pinned_per_file, f"{model} per-file digests drifted from {ORIGIN_MASTER_PINNED_COMMIT}"
+        assert map_digest == pinned_map_digest, f"{model} map digest drifted from {ORIGIN_MASTER_PINNED_COMMIT}"
         assert "0/kappai.air" not in files
         assert expected_diam in files["constant/phaseProperties"]
         assert "IATE" not in files["constant/phaseProperties"]
@@ -728,3 +806,200 @@ def test_api_and_chat_tool_iate_lifecycle_with_undo(monkeypatch: pytest.MonkeyPa
         "project", "",
     )
     assert not err and run_read is not None and run_read["run"] == fake_run
+
+
+def test_parse_euler_observables_synthesizes_zero_d_when_averaging_from_zero(tmp_path: Path) -> None:
+    """When averaging_start_s == 0 and 0/d.air is absent with one post-0 write, synthesize t=0 d from bubble_diameter_m."""
+    poly = tmp_path / "col" / "polyMesh"
+    _write_column_polymesh(poly, z_edges=[0.0, 0.2, 0.4, 0.6], nx=1, ny=1)
+    mesh = read_polymesh(poly)
+    _fc, fa = face_geometry(mesh["points"], mesh["faces"])
+
+    case = tmp_path / "case"
+    (case / "constant").mkdir(parents=True)
+    (case / "constant/thermophysicalProperties.air").write_text("molWeight 28.9;\n")
+    three_patches = {k: v for k, v in CUSTOM_PATCHES.items() if k != "solid_wall"}
+
+    # t = 0: alpha.air and kappai.air present, NO 0/d.air (AUTO_WRITE only writes d.air at t > 0)
+    t0 = case / "0"
+    t0.mkdir()
+    (t0 / "alpha.air").write_text(
+        "internalField nonuniform List<scalar> 3(0 0 1);\n"
+        f"boundaryField {{ {three_patches['inlet']} {{ value uniform 0.5; }} "
+        f"{three_patches['outlet']} {{ value uniform 1; }} }}\n"
+    )
+    (t0 / "kappai.air").write_text(
+        "internalField uniform 1500;\n"
+        f"boundaryField {{ {three_patches['inlet']} {{ value uniform 1500; }} "
+        f"{three_patches['outlet']} {{ value uniform 1500; }} }}\n"
+    )
+    (t0 / "U.water").write_text("internalField uniform (0 0 0);\n")
+    (t0 / "p_rgh").write_text("internalField uniform 101325;\n")
+
+    # Single post-0 write at t = 0.02 (keep liquid volume drift within +-3%)
+    t1 = case / "0.02"
+    t1.mkdir()
+    (t1 / "alpha.air").write_text(
+        "internalField nonuniform List<scalar> 3(0.02 0.02 0.98);\n"
+        f"boundaryField {{ {three_patches['inlet']} {{ value uniform 0.5; }} "
+        f"{three_patches['outlet']} {{ value uniform 0.98; }} }}\n"
+    )
+    (t1 / "d.air").write_text(
+        "internalField nonuniform List<scalar> 3(0.0042 0.0044 0.005);\n"
+        f"boundaryField {{ {three_patches['inlet']} {{ value uniform 0.004; }} }}\n"
+    )
+    (t1 / "U.water").write_text("internalField uniform (0 0 0.2);\n")
+    (t1 / "p_rgh").write_text("internalField uniform 100;\n")
+    for name, inlet, outlet in (("phi.air", "-0.01", "0.01"), ("p", "101325", "101325"), ("T.air", "293.15", "293.15")):
+        (t1 / name).write_text(
+            f"boundaryField {{ {three_patches['inlet']} {{ value uniform {inlet}; }} "
+            f"{three_patches['outlet']} {{ value uniform {outlet}; }} }}\n"
+        )
+
+    for name, val in (("gasHoldup", 0.15), ("liquidSpeedAverage", 0.2), ("inletp_rgh", 110), ("outletp_rgh", 100)):
+        ddir = case / "postProcessing" / name / "0"
+        ddir.mkdir(parents=True)
+        fn = "volFieldValue.dat" if name in {"gasHoldup", "liquidSpeedAverage"} else "surfaceFieldValue.dat"
+        (ddir / fn).write_text("# Time value\n" + f"0 {val}\n0.02 {val}\n")
+
+    log = (
+        "Time = 0.02\nCourant Number mean: 0.1 max: 0.2\n"
+        "Phase-1 volume fraction = 0.1 Min(alpha.air) = 0 Max(alpha.air) = 1\nEnd\n"
+    )
+    adm = _admit_iate(
+        temperature_limiter="none",
+        end_time_s=0.02,
+        averaging_start_s=0.0,
+        write_interval_s=0.02,
+        max_delta_t_s=0.005,
+        delta_t_s=1e-4,
+    )
+    _final, obs, errors = parse_euler_observables(case, adm, three_patches, mesh, fa, log)
+    assert not any("d.air" in e or "diameter" in e for e in errors), f"unexpected diameter errors: {errors}"
+    assert obs["inlet_sauter_diameter_m"] == pytest.approx(0.004)
+    # Cells 0 & 1 are bubbly at t=0.02 (cell 2 is above free surface / headspace); t=0 has alpha=0 in cells 0 & 1
+    expected_d32 = float((0.02 * 0.2 * 2) / (0.02 * 0.2 / 0.0042 + 0.02 * 0.2 / 0.0044))
+    assert obs["sauter_mean_diameter_m"] == pytest.approx(expected_d32)
+
+
+def _load_iate_validation_module():
+    e2e_dir = str(Path(__file__).resolve().parents[2] / "e2e")
+    if e2e_dir not in sys.path:
+        sys.path.insert(0, e2e_dir)
+    return importlib.import_module("euler_iate_validation")
+
+
+def test_euler_iate_validation_gci_verdicts_and_plane_d32(tmp_path: Path) -> None:
+    val = _load_iate_validation_module()
+
+    # 1. Roache GCI formula: 1.25 * |r1 - r0| / (r1 * (ref_ratio**p - 1))
+    gci = val._roache_gci(1.020, 1.022, 2.0, p=1.0, safety_factor=1.25)
+    assert gci == pytest.approx(1.25 * abs(1.022 - 1.020) / (1.022 * (2.0**1.0 - 1.0)))
+    assert val._roache_gci(1.02, 1.022, 1.0) is None
+
+    # 2. Diameter fitting helper
+    assert val._next_diameter_guess([(0.0024, 0.0026)], 0.002355) == pytest.approx(0.0024 * 0.002355 / 0.0026, abs=1e-6)
+    assert val._next_diameter_guess([(0.0020, 0.0021), (0.0025, 0.0026)], 0.002355) == pytest.approx(0.002255, abs=1e-6)
+
+    # 3. _plane_d32 disjoint half-window split (no double-counting t=40.0) & below_fs masking
+    case = tmp_path / "c4_case"
+    poly = case / "constant" / "polyMesh"
+    # 5 vertical cells of 0.2 m each: [0,0.2], [0.2,0.4], [0.4,0.6], [0.6,0.8], [0.8,1.0]; shift x,y to [-0.5, 0.5]
+    _write_column_polymesh(poly, z_edges=[0.0, 0.2, 0.4, 0.6, 0.8, 1.0], nx=1, ny=1)
+    pts_text = (poly / "points").read_text()
+    (poly / "points").write_text(pts_text.replace("(0 ", "(-0.5 ").replace(" 0 ", " -0.5 ").replace("(1 ", "(0.5 ").replace(" 1 ", " 0.5 "))
+    for t, d_val, a_top in ((20.0, 0.002, 0.8), (40.0, 0.004, 0.8), (60.0, 0.004, 0.8)):
+        tdir = case / f"{t:g}"
+        tdir.mkdir(parents=True)
+        (tdir / "alpha.air").write_text(f"internalField nonuniform List<scalar> 5(0.2 0.2 0.2 {a_top} 0.95);\n")
+        (tdir / "d.air").write_text(f"internalField nonuniform List<scalar> 5({d_val} {d_val} {d_val} 0.009 0.009);\n")
+
+    # At z=0.50 (cell 2), t=20 gives d=0.002, t=40 gives d=0.004, t=60 gives d=0.004.
+    # Disjoint split [20, 40) -> half1 = 0.002; [40, 60] -> half2 = 0.004. (If t=40 were double counted, half1 != 0.002!)
+    res_50 = val._plane_d32(case, 0.50, 0.2, 20.0, 60.0, inlet_patch=CUSTOM_PATCHES["inlet"])
+    assert res_50["z_fs_m"] == pytest.approx(0.6)
+    assert res_50["half1_d32_m"] == pytest.approx(0.002)
+    assert res_50["half2_d32_m"] == pytest.approx(0.004)
+    # At z=0.70 (cell 3, centre >= z_fs=0.6, alpha=0.8 > 0.5; even if alpha were 0.4, below_fs excludes >= z_fs):
+    for t in (20.0, 40.0, 60.0):
+        (case / f"{t:g}" / "alpha.air").write_text("internalField nonuniform List<scalar> 5(0.2 0.2 0.2 0.4 0.8);\n")
+    # Now cell 4 (0.8..1.0) has alpha=0.8 -> z_fs=0.8; cell 3 (centre 0.7 < 0.8) included, cell 4 (0.9 >= 0.8) excluded
+    res_80 = val._plane_d32(case, 0.80, 0.25, 20.0, 60.0, inlet_patch=CUSTOM_PATCHES["inlet"])
+    assert res_80["z_fs_m"] == pytest.approx(0.8)
+    assert res_80["central_d32_m"] == pytest.approx(0.009)  # only cell 3 included, cell 4 excluded by below_fs
+
+    # 4. Spec 507 Criterion 4 3-way verdicts ("pass" / "miss" / "does not decide")
+    target = 0.002704
+    ok_plane = {"central_d32_m": target, "half_window_rel_diff": 0.01}
+    assert val._criterion4_flow_verdict(
+        flow=40, target_070=target, fit_base_ok=True, fit_fine_ok=True,
+        p070_base=ok_plane, p070_fine=ok_plane, control_d32_070=0.002373,
+        control_fit_ok=True, sensitivities={"s1": {"fit_converged": True, "rel_shift_from_base": 0.01}},
+    )["verdict"] == "pass"
+
+    # Mixed mesh -> "does not decide" (not "miss")
+    assert val._criterion4_flow_verdict(
+        flow=40, target_070=target, fit_base_ok=True, fit_fine_ok=True,
+        p070_base=ok_plane, p070_fine={"central_d32_m": target * 1.07, "half_window_rel_diff": 0.01},
+        control_d32_070=0.002373, control_fit_ok=True, sensitivities=None,
+    )["verdict"] == "does not decide"
+
+    # >3% mesh diff even when both outside same side -> "does not decide" (not "miss")
+    assert val._criterion4_flow_verdict(
+        flow=100, target_070=0.003212, fit_base_ok=True, fit_fine_ok=True,
+        p070_base={"central_d32_m": 0.0036, "half_window_rel_diff": 0.01},
+        p070_fine={"central_d32_m": 0.0038, "half_window_rel_diff": 0.01},
+        control_d32_070=0.00328, control_fit_ok=True, sensitivities=None,
+    )["verdict"] == "does not decide"
+
+    # Both outside same side with <3% mesh diff -> "miss"
+    assert val._criterion4_flow_verdict(
+        flow=100, target_070=0.003212, fit_base_ok=True, fit_fine_ok=True,
+        p070_base={"central_d32_m": 0.00360, "half_window_rel_diff": 0.01},
+        p070_fine={"central_d32_m": 0.00365, "half_window_rel_diff": 0.01},
+        control_d32_070=0.00328, control_fit_ok=True, sensitivities=None,
+    )["verdict"] == "miss"
+
+    # Half-window drift >= 3% -> "does not decide"
+    assert val._criterion4_flow_verdict(
+        flow=40, target_070=target, fit_base_ok=True, fit_fine_ok=True,
+        p070_base={"central_d32_m": target, "half_window_rel_diff": 0.031},
+        p070_fine=ok_plane, control_d32_070=0.002373, control_fit_ok=True, sensitivities=None,
+    )["verdict"] == "does not decide"
+
+    # 40 L/min control inside band -> "does not decide"; 100 L/min control inside band -> "pass"
+    assert val._criterion4_flow_verdict(
+        flow=40, target_070=target, fit_base_ok=True, fit_fine_ok=True,
+        p070_base=ok_plane, p070_fine=ok_plane, control_d32_070=target, control_fit_ok=True, sensitivities=None,
+    )["verdict"] == "does not decide"
+    assert val._criterion4_flow_verdict(
+        flow=100, target_070=0.003212, fit_base_ok=True, fit_fine_ok=True,
+        p070_base={"central_d32_m": 0.003212, "half_window_rel_diff": 0.01},
+        p070_fine={"central_d32_m": 0.003212, "half_window_rel_diff": 0.01},
+        control_d32_070=0.00328, control_fit_ok=True, sensitivities=None,
+    )["verdict"] == "pass"
+
+    # 5. _check_euler_run log parsing and bounds check
+    c3_dir = tmp_path / "c3_case"
+    c3_dir.mkdir()
+    (c3_dir / "twoPhaseEulerFoam.log").write_text(
+        "Time = 40\ndeltaT = 0.01\nCourant Number mean: 0.1 max: 0.4\n"
+        "Phase-1 volume fraction = 0.02 Min(alpha.air) = -1e-18 Max(alpha.air) = 1.0\nEnd\n"
+    )
+    ok_detail = {
+        "state": "finished",
+        "observable_errors": [],
+        "reasons": [],
+        "observables": {
+            "final_time_s": 40.0,
+            "max_gas_holdup": 1.0,
+            "dispersion_gas_holdup": 0.02,
+            "liquid_volume_drift_rel": 0.001,
+            "mean_upward_liquid_velocity_m_s": 0.08,
+        },
+    }
+    assert val._check_euler_run(ok_detail, c3_dir, end_time_s=40.0, check_deen_bands=True)["passed"] is True
+    (c3_dir / "twoPhaseEulerFoam.log").write_text(
+        "Time = 40\ndeltaT = 0.01\nPhase-1 volume fraction = 0.02 Min(alpha.air) = -1e-6 Max(alpha.air) = 1.0\nEnd\n"
+    )
+    assert val._check_euler_run(ok_detail, c3_dir, end_time_s=40.0, check_deen_bands=True)["passed"] is False

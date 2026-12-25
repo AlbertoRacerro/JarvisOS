@@ -635,6 +635,49 @@ BUBBLY_ALPHA_MIN = 1e-3
 BUBBLY_ALPHA_MAX = 0.5
 
 
+def detect_free_surface(
+    mesh: Mapping[str, Any],
+    cell_centres: np.ndarray,
+    volumes: np.ndarray,
+    inlet_patch: str,
+    axis: np.ndarray,
+    mean_alpha: np.ndarray,
+    *,
+    d_slice: float | None = None,
+) -> tuple[float | None, float, np.ndarray]:
+    """Detect free surface height ``z_fs`` from time-averaged ``alpha.air`` using equal-width slices ``D``."""
+    n_cells = len(volumes)
+    inlet_start, inlet_count = mesh["patches"][inlet_patch]
+    points = np.asarray(mesh["points"], dtype=float)
+    point_s = points @ axis
+    cell_s = cell_centres @ axis
+    s_min_mesh = float(np.min(point_s))
+    if d_slice is None:
+        d_slice = _cell_extent_along_axis(mesh, axis, n_cells)
+    inlet_verts = sorted({vertex for face in mesh["faces"][inlet_start:inlet_start + inlet_count] for vertex in face})
+    s_inlet_max = float(np.max(point_s[inlet_verts]))
+
+    bin_idx = np.maximum(0, np.floor((cell_s - s_min_mesh) / d_slice).astype(np.int64))
+    max_bin = int(bin_idx.max())
+    bin_vol = np.bincount(bin_idx, weights=volumes, minlength=max_bin + 1)
+    bin_alpha_vol = np.bincount(bin_idx, weights=mean_alpha * volumes, minlength=max_bin + 1)
+    b_start = max(0, math.ceil((s_inlet_max - s_min_mesh - 1e-9 * max(d_slice, 1e-12)) / d_slice))
+    z_fs: float | None = None
+    saw_bubbly = False
+    for b in range(b_start, max_bin + 1):
+        if bin_vol[b] <= 0:
+            continue
+        slice_mean = float(bin_alpha_vol[b] / bin_vol[b])
+        if not saw_bubbly:
+            if slice_mean > BUBBLY_ALPHA_MAX:
+                continue  # skip leading high-gas sparger bins
+            saw_bubbly = True
+        elif slice_mean > BUBBLY_ALPHA_MAX:
+            z_fs = float(s_min_mesh + b * d_slice)
+            break
+    return z_fs, d_slice, cell_s
+
+
 def compute_diameter_observables(
     mesh: Mapping[str, Any],
     face_centres: np.ndarray,
@@ -669,14 +712,6 @@ def compute_diameter_observables(
         raise ValueError("gravity_m_s2 must be finite and non-zero")
     axis = -g / g_norm
 
-    points = np.asarray(mesh["points"], dtype=float)
-    point_s = points @ axis
-    cell_s = cell_centres @ axis
-    s_min_mesh = float(np.min(point_s))
-    d_slice = _cell_extent_along_axis(mesh, axis, n_cells)
-
-    inlet_verts = sorted({vertex for face in mesh["faces"][inlet_start:inlet_start + inlet_count] for vertex in face})
-    s_inlet_max = float(np.max(point_s[inlet_verts]))
     inlet_face_s = face_centres[inlet_start:inlet_start + inlet_count] @ axis
     inlet_face_area_mag = np.linalg.norm(face_areas[inlet_start:inlet_start + inlet_count], axis=1)
     z_in = float(np.sum(inlet_face_s * inlet_face_area_mag) / np.sum(inlet_face_area_mag))
@@ -697,24 +732,7 @@ def compute_diameter_observables(
         mean_alpha += (w_t / total_w) * alpha_k
 
     # Free-surface detection on equal-width slices D starting wholly above the highest inlet point.
-    bin_idx = np.maximum(0, np.floor((cell_s - s_min_mesh) / d_slice).astype(np.int64))
-    max_bin = int(bin_idx.max())
-    bin_vol = np.bincount(bin_idx, weights=volumes, minlength=max_bin + 1)
-    bin_alpha_vol = np.bincount(bin_idx, weights=mean_alpha * volumes, minlength=max_bin + 1)
-    b_start = max(0, math.ceil((s_inlet_max - s_min_mesh - 1e-9 * max(d_slice, 1e-12)) / d_slice))
-    z_fs: float | None = None
-    saw_bubbly = False
-    for b in range(b_start, max_bin + 1):
-        if bin_vol[b] <= 0:
-            continue
-        slice_mean = float(bin_alpha_vol[b] / bin_vol[b])
-        if not saw_bubbly:
-            if slice_mean > BUBBLY_ALPHA_MAX:
-                continue  # skip leading high-gas sparger bins
-            saw_bubbly = True
-        elif slice_mean > BUBBLY_ALPHA_MAX:
-            z_fs = float(s_min_mesh + b * d_slice)
-            break
+    z_fs, d_slice, cell_s = detect_free_surface(mesh, cell_centres, volumes, inlet_patch, axis, mean_alpha)
 
     below_fs = np.ones(n_cells, dtype=bool) if z_fs is None else (cell_s < z_fs)
 
@@ -1121,24 +1139,40 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
                     for directory in time_dirs
                     if (t := _numeric_dir(directory)) is not None and start <= t <= end
                 ]
-                d_dirs = [(t, d_dir) for t, d_dir in window_dirs if t > 0 or (d_dir / "d.air").is_file()]
+                has_zero_without_d = any(
+                    t == 0 and not (d_dir / "d.air").is_file() for t, d_dir in window_dirs
+                )
+                post_zero_dirs = [(t, d_dir) for t, d_dir in window_dirs if t > 0]
+                if not post_zero_dirs and not any((d_dir / "d.air").is_file() for _, d_dir in window_dirs):
+                    raise ValueError("d.air is missing in the averaging window")
+                synthesize_zero_d = has_zero_without_d and bool(post_zero_dirs)
+                d_dirs = (
+                    window_dirs
+                    if synthesize_zero_d
+                    else [(t, d_dir) for t, d_dir in window_dirs if t > 0 or (d_dir / "d.air").is_file()]
+                )
                 if not d_dirs:
                     raise ValueError("d.air is missing in the averaging window")
                 for t_val, d_dir in d_dirs:
-                    if not (d_dir / "d.air").is_file():
+                    if not (synthesize_zero_d and t_val == 0) and not (d_dir / "d.air").is_file():
                         raise ValueError(f"d.air is missing at written time {t_val:g}")
                 time_weights = _window_time_weights([t_val for t_val, _ in d_dirs], start, end, interval)
                 if time_weights is None:
                     raise ValueError("d.air written fields have insufficient averaging-window coverage")
                 d_samples = []
                 d_bounds = (float(v["iate_d_min_m"]), float(v["iate_d_max_m"]))
+                d0_val = float(v["bubble_diameter_m"])
                 for t_val, d_dir in d_dirs:
                     alpha_k = field("alpha.air", base=d_dir)
-                    d_k = field("d.air", base=d_dir)
                     inlet_alpha_k = _read_patch_scalar_or_fallback(d_dir, "alpha.air", inlet_patch, inlet_count, t_val)
-                    inlet_d_k = _read_patch_scalar_or_fallback(
-                        d_dir, "d.air", inlet_patch, inlet_count, t_val, fallback_kappai_bounds=d_bounds
-                    )
+                    if synthesize_zero_d and t_val == 0:
+                        d_k = np.full(len(volumes), d0_val, dtype=float)
+                        inlet_d_k = np.full(inlet_count, d0_val, dtype=float)
+                    else:
+                        d_k = field("d.air", base=d_dir)
+                        inlet_d_k = _read_patch_scalar_or_fallback(
+                            d_dir, "d.air", inlet_patch, inlet_count, t_val, fallback_kappai_bounds=d_bounds
+                        )
                     d_samples.append((alpha_k, d_k, inlet_alpha_k, inlet_d_k))
                 obs.update(compute_diameter_observables(
                     mesh, centres, areas, _cells, volumes, inlet_patch,
