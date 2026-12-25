@@ -68,14 +68,13 @@ def prepare_checked_mesh(
                 cancel.set()
             return MeshExecution(status="refused", check=evaluate_mesh(contract, plan, None),
                                  reason=f"{tool_id}: CANCELLED", case_manifest=manifest)
+        live: Callable[[str], None] | None = None
         if on_log is not None or keep_last is not None:
             def live(line: str, tool_id: str = tool_id) -> None:
                 if keep_last is not None and keep_last.is_set() and cancel is not None:
                     cancel.set()
                 if on_log is not None:
                     on_log(tool_id, line)
-        else:
-            live = None
         kwargs: dict[str, Any] = {"on_stdout": live} if live is not None else {}
         result = run_tool(tool_id, args, case_dir, timeout=120, registry_path=registry_path, cancel=cancel, **kwargs)
         (case_dir / log_name).write_text(result.stdout + result.stderr, encoding="utf-8")

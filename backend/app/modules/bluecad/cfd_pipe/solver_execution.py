@@ -91,14 +91,13 @@ def _parallel_step(case_dir: Path, tool_id: str, args: list[str], registry_path:
                    on_log: Callable[[str, str], None] | None, version: str,
                    keep_last: Event | None = None) -> SolverExecution | None:
     """Run decomposePar or reconstructPar; a refusal when it did not finish cleanly, otherwise None."""
+    live: Callable[[str], None] | None = None
     if on_log is not None or keep_last is not None:
         def live(line: str) -> None:
             if keep_last is not None and keep_last.is_set() and cancel is not None:
                 cancel.set()
             if on_log is not None:
                 on_log(tool_id, line)
-    else:
-        live = None
     kwargs: dict[str, Any] = {"on_stdout": live} if live is not None else {}
     result = run_tool(tool_id, args, case_dir, timeout=PARALLEL_STEP_TIMEOUT_S, registry_path=registry_path,
                       cancel=cancel, **kwargs)
