@@ -20,7 +20,7 @@ export function tightestQuota(data: ProviderQuotas | null): Tightest | null {
 
 export function UsageRingView({ data, navigate }: Readonly<{ data: ProviderQuotas | null; navigate: Navigate }>) {
   const tight = tightestQuota(data);
-  const left = tight ? Math.round(Math.max(0, Math.min(100, 100 - (tight.window.used_percent ?? 0)))) : null;
+  const left = tight ? Math.ceil(Math.max(0, Math.min(100, 100 - (tight.window.used_percent ?? 0)))) : null;
   const period = tight ? PERIOD[tight.window.kind] ?? "" : "";
   const label = tight ? `Quote: ${tight.provider}, ${period}, ${left}% rimasto. Apri tutte le quote` : "Quote non lette. Apri tutte le quote";
   return <AppLink href="/coding/runtime?view=quote" navigate={navigate} className="usage-ring" aria-label={label} title={label}
@@ -41,7 +41,7 @@ export default function UsageRing({ navigate }: Readonly<{ navigate: Navigate }>
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       if (document.visibilityState === "visible") {
-        try { const next = await readProviderQuotas(); if (active) setData(next); } catch { if (active) setData(null); }
+        try { const next = await readProviderQuotas(); if (active) setData(next); } catch { /* the last reading stays; the next one comes by itself */ }
       }
       if (active) timer = setTimeout(() => void poll(), POLL_MS);
     };

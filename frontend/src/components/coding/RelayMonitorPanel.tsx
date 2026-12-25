@@ -195,6 +195,9 @@ export function RelayMonitorView({ snapshot, items, error, connected, timelineRe
   </section>;
 }
 
+// A half-written answer survives a look at another view.
+let keptDrafts: Record<string, string> = {};
+
 export default function RelayMonitorPanel() {
   const [snapshot, setSnapshot] = useState<RelayMonitorSnapshot | null>(null);
   const [items, setItems] = useState<readonly RelayMonitorItem[]>([]);
@@ -202,7 +205,8 @@ export default function RelayMonitorPanel() {
   const [connected, setConnected] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
-  const [otherDrafts, setOtherDrafts] = useState<Record<string, string>>({});
+  const [otherDrafts, setOtherDrafts] = useState<Record<string, string>>(keptDrafts);
+  useEffect(() => { keptDrafts = otherDrafts; }, [otherDrafts]);
   const [showCommands, setShowCommands] = useState(false);
   const runAction = async (name: string, call: () => ReturnType<typeof controlRelaySupervisor>) => {
     setBusyAction(name); setActionFeedback(null);
