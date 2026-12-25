@@ -667,7 +667,7 @@ _GENERIC_CFD_READ_TOOL = {
                                              "get_schema", "get_setup", "list_runs", "get_run"]},
             "component_id": {"type": "string", "maxLength": 128},
             "run_id": {"type": "string", "maxLength": 128},
-            "wait_seconds": {"type": "number", "minimum": 0, "maximum": 60},
+            "wait_seconds": {"type": "number", "minimum": 0},
         },
         "required": ["grant_id", "op"],
         "additionalProperties": False,
@@ -676,9 +676,10 @@ _GENERIC_CFD_READ_TOOL = {
 _GENERIC_CFD_ACT_TOOL = {
     "name": "jarvis_generic_cfd_act",
     "description": (
-        "Set up and run a flow simulation; it shows on the Design page. One smooth tube: set_tube_study with "
+        "Set up and run a flow simulation; it shows on the Design page. One smooth tube: start_tube_run with "
         "component_id and study (the velocity or the flow, and what else the user said: the rest keeps its saved or usual "
-        "value, diameter and length come from the part), then start_tube_run. Any other filled body: set_mesh with mesh = {mapping: "
+        "value, diameter and length come from the part): it saves the study, starts, waits up to a minute and gives the "
+        "result. set_tube_study only saves. Any other filled body: set_mesh with mesh = {mapping: "
         "{enclosure_id, solid_id|null, inlet: {name, faces}, outlet: {name, faces}, enclosure_wall: {name, faces}, "
         "solid_wall: {name, faces}|null}, settings: {name: value}}, start_mesh, then set_setup with the mesh_run_id "
         "and start_run. A run goes on by itself: read it, compare it with the known law, say how far it is from it."
@@ -692,7 +693,7 @@ _GENERIC_CFD_ACT_TOOL = {
             "study": {"type": "object", "additionalProperties": False, "properties": _TUBE_STUDY_FIELDS},
             "mesh": {"type": "object"},
             "regime": {"type": "string", "enum": ["laminar", "turbulent_rans"]},
-            "processors": {"type": "integer", "minimum": 1},
+            "processors": {"type": "integer", "minimum": 1}, "wait_seconds": {"type": "number", "minimum": 0},
             "component_id": {"type": "string", "maxLength": 128},
             "mesh_run_id": {"type": "string", "maxLength": 128},
             "settings": {"type": "object"},

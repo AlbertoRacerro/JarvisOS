@@ -4,13 +4,16 @@ page uses, so what the page refuses is refused here with the same words."""
 
 from __future__ import annotations
 
+import json
 import math
+import re
 import sqlite3
 import time
 from typing import Any
 
 from pydantic import ValidationError
 
+from app.core.paths import build_paths
 from app.modules.bluecad.cfd_pipe import case_runs
 from app.modules.bluecad.cfd_pipe.contract import LAMINAR_RE_MAX, TURBULENT_RE_MIN, Fluid, PipeStudyContract
 from app.modules.workspaces import design_components, design_mesh
@@ -52,15 +55,32 @@ def list_parts(connection: sqlite3.Connection, workspace_id: str, project_id: st
     return {"parts": parts}
 
 
+def run_owner(connection: sqlite3.Connection, workspace_id: str, project_id: str, version_id: str,
+              run_id: Any) -> tuple[str, str] | None:
+    """The part a run belongs to and its kind ("pipe", "mesh", ...), so that its number is enough to read it."""
+    if not isinstance(run_id, str) or not re.fullmatch(r"[0-9a-f]{32}", run_id.strip()):
+        return None
+    for row in connection.execute("SELECT id FROM design_components WHERE project_id = ? AND version_id = ?",
+                                  (project_id, version_id)).fetchall():
+        path = build_paths().workspaces_dir / workspace_id / "design_cfd_runs" / row["id"] / run_id.strip() / "run.json"
+        if path.is_file():
+            return row["id"], str(json.loads(path.read_text(encoding="utf-8")).get("kind", "pipe"))
+    return None
+
+
 def _run_read(record: dict[str, Any]) -> dict[str, Any]:
     return {key: record[key] for key in _RUN_KEYS if record.get(key) is not None}
 
 
+def _check_wait(seconds: Any) -> None:
+    if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds < 0):
+        raise StepRefused("wait_seconds is a number of seconds")
+
+
 def _wait(read: Any, seconds: Any) -> dict[str, Any]:
     """Read a run again until it ends or the wait is over, so that one question is enough."""
-    if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 <= seconds <= MAX_WAIT_S):
-        raise StepRefused(f"wait_seconds is a number from 0 to {MAX_WAIT_S}")
-    until = time.monotonic() + float(seconds or 0)
+    _check_wait(seconds)
+    until = time.monotonic() + min(float(seconds or 0), MAX_WAIT_S)
     record = read()
     while record.get("state") in case_runs.ACTIVE_STATES and time.monotonic() < until:
         time.sleep(1)
@@ -79,6 +99,7 @@ def read_step(op: str, args: dict[str, Any], project_id: str, version_id: str, c
     ids = (project_id, version_id, component_id)
     if op == "get_tube":
         return {"tube": design_components.component_fluid_domain(*ids).model_dump(mode="json"), "solver": _solver(ids),
+                "mesh_levels": "whole numbers from -2, coarse and done in seconds, to 4, the finest; 1 is usual",
                 "studies": [item.model_dump(mode="json") for item in design_components.list_component_study_templates(*ids)],
                 "runs": [_run_read(item) for item in design_components.list_component_cfd_runs(*ids)][:8]}
     if op == "get_mesh":
@@ -148,21 +169,29 @@ def _set_tube_study(study: Any, ids: tuple[str, str, str], revision: int, actor:
 def act_step(op: str, args: dict[str, Any], project_id: str, version_id: str, component_id: str, revision: int,
              actor: str) -> dict[str, Any]:
     ids = (project_id, version_id, component_id)
+    study = {**(args.get("settings") or {}), **(args.get("study") or {})}
     if op == "set_tube_study":
-        return _set_tube_study({**(args.get("settings") or {}), **(args.get("study") or {})}, ids, revision, actor)
+        return _set_tube_study(study, ids, revision, actor)
     if op == "start_tube_run":
         studies = design_components.list_component_study_templates(*ids)
         latest = max(studies, key=lambda item: item.updated_at, default=None)
         regime = args.get("regime") or (latest.regime if latest else None)
-        if regime is None:
+        done: dict[str, Any] = {}
+        if regime is None and not study:
             raise StepRefused("no study is saved for this tube: set_tube_study first")
+        if study:
+            done = _set_tube_study(study, ids, revision, actor)
+            regime = done["study"]["regime"]
         if regime not in {"laminar", "turbulent_rans"}:
             raise StepRefused("regime is 'laminar' or 'turbulent_rans', the one of the saved study")
         processors = args.get("processors", 4 if regime == "turbulent_rans" else 1)
         if isinstance(processors, bool) or not isinstance(processors, int) or not 1 <= processors <= case_runs.MAX_PROCESSORS:
             raise StepRefused(f"processors is a whole number from 1 to {case_runs.MAX_PROCESSORS}")
-        return {"run": _run_read(design_components.start_component_cfd_run(
-            *ids, design_components.CfdRunStart.model_validate({"regime": regime, "processors": processors})))}
+        wait = args.get("wait_seconds", MAX_WAIT_S)
+        _check_wait(wait)
+        started = design_components.start_component_cfd_run(
+            *ids, design_components.CfdRunStart.model_validate({"regime": regime, "processors": processors}))
+        return {**done, "run": _wait(lambda: design_components.get_component_cfd_run(*ids, started["run_id"]), wait)}
     if op == "stop_tube_run":
         run_id = args.get("run_id")
         if not isinstance(run_id, str) or not run_id.strip():

@@ -37,7 +37,7 @@ _ACT_ALLOWED_KEYS = frozenset({"op", "component_id", "mesh_run_id", "settings", 
 _STEP_KEYS = {
     "list_parts": set(), "get_tube": set(), "get_mesh": set(), "start_mesh": set(),
     "get_tube_run": {"run_id", "wait_seconds"}, "get_mesh_run": {"run_id", "wait_seconds"},
-    "set_tube_study": {"study", "settings"}, "start_tube_run": {"regime", "processors"}, "stop_tube_run": {"run_id"},
+    "set_tube_study": {"study", "settings"}, "start_tube_run": {"regime", "processors", "study", "settings", "wait_seconds"}, "stop_tube_run": {"run_id"},
     "set_mesh": {"mesh"},
 }
 
@@ -91,6 +91,21 @@ def _resolve_component(
     return str(rows[0]["id"]), int(rows[0]["revision"]), None
 
 
+def _tube_or_mesh_run(args: dict[str, Any], workspace_id: str) -> dict[str, Any]:
+    """A run is asked for by its number: which of the three kinds it is, Jarvis knows."""
+    try:
+        with open_sqlite_connection(read_only=True) as connection:
+            target = _resolve_active_version(connection, workspace_id)
+            if target is None:
+                return args
+            owner = cfd_steps.run_owner(connection, design_components._data_workspace_id(connection, *target), *target,
+                                        args.get("run_id"))
+    except (HTTPException, ValueError, sqlite3.Error, OSError):
+        return args
+    op = {"pipe": "get_tube_run", "mesh": "get_mesh_run"}.get(owner[1]) if owner else None
+    return {**args, "op": op, "component_id": owner[0]} if owner and op else args
+
+
 def _step(call: StructuredToolCall, args: dict[str, Any], workspace_id: str, error: str,
           ai_job_id: str | None = None) -> tuple[dict[str, Any] | None, str]:
     """The tube study and the mesh, on the part named or on the only one there is."""
@@ -112,7 +127,9 @@ def _step(call: StructuredToolCall, args: dict[str, Any], workspace_id: str, err
             data_workspace_id = design_components._data_workspace_id(connection, project_id, version_id)
             if op == "list_parts":
                 return cfd_steps.list_parts(connection, data_workspace_id, project_id, version_id), error
-            component_id, revision, why = _resolve_component(connection, project_id, version_id, named.strip() if named else None)
+            owner = None if named else cfd_steps.run_owner(connection, data_workspace_id, project_id, version_id, args.get("run_id"))
+            component_id, revision, why = _resolve_component(
+                connection, project_id, version_id, named.strip() if named else owner[0] if owner else None)
             if why == "ambiguous_component" and op in cfd_steps.READ_OPS:
                 return {**cfd_steps.list_parts(connection, data_workspace_id, project_id, version_id),
                         "notice": "The project has several parts: ask again with the component_id of one."}, error
@@ -173,8 +190,11 @@ def dispatch_generic_cfd_read_tool(
 ) -> tuple[dict[str, Any] | None, str]:
     """Read generic CFD schema, saved setup, or flow/heat runs in an ordinary turn."""
     args = dict(call.arguments or {})
+    if args.get("op") == "get_run":
+        args = _tube_or_mesh_run(args, workspace_id)
     if args.get("op") in cfd_steps.READ_OPS:
         return _step(call, args, workspace_id, error)
+    args.pop("wait_seconds", None)  # only the runs above can be waited for
     if not set(args) <= _READ_ALLOWED_KEYS:
         return None, "invalid_arguments"
     op = args.get("op")

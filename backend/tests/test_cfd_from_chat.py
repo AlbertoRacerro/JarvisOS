@@ -1,6 +1,7 @@
 """The chat sets up a tube study and a mesh through the same owners as the Design page."""
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -17,6 +18,7 @@ from app.modules.workspaces import design_mesh
 from tests.test_216_component_reduced_models import _add_candidate, _attach, _project
 from tests.test_478_mesh_setup import SPEC, _mapping
 
+READS = cfd_steps.READ_OPS | {"get_run"}
 HOST = HostReadings(64 * GIB, 400 * GIB, 500 * GIB, "2026-12-25T00:00:00+00:00", "test meminfo", "test disk")
 TUBE = {"spec_version": "bluecad_geometry_spec_v0_1", "parts": [
     {"part_id": "tube", "kind": "tube_run", "params": {"outer_d": 50.0, "wall_t": 2.0, "length": 2600.0}}]}
@@ -29,7 +31,7 @@ def _host(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _call(op: str, **arguments) -> StructuredToolCall:
-    name = "jarvis.generic_cfd_read" if op in cfd_steps.READ_OPS else "jarvis.generic_cfd_act"
+    name = "jarvis.generic_cfd_read" if op in READS else "jarvis.generic_cfd_act"
     now = datetime.now(UTC)
     return StructuredToolCall(call_id=f"call-{op}", capability_id=name, grant_id="grant", arguments={"op": op, **arguments},
                               correlation_id="turn", requested_at=now, deadline_at=now + timedelta(minutes=5))
@@ -37,7 +39,7 @@ def _call(op: str, **arguments) -> StructuredToolCall:
 
 def _ask(workspace_id: str, op: str, **arguments):
     call = _call(op, **arguments)
-    run = generic_cfd_tool.dispatch_generic_cfd_read_tool if op in cfd_steps.READ_OPS else generic_cfd_tool.dispatch_generic_cfd_act_tool
+    run = generic_cfd_tool.dispatch_generic_cfd_read_tool if op in READS else generic_cfd_tool.dispatch_generic_cfd_act_tool
     result, error = run(call, workspace_id, "")
     return result, error, take_refusal(call.call_id)
 
@@ -71,8 +73,12 @@ def test_tube_study_is_set_changed_and_run_from_the_chat(monkeypatch: pytest.Mon
         started = []
         monkeypatch.setattr(case_runs, "start_run", lambda *args, **kwargs: started.append((args, kwargs)) or {
             "run_id": "run-1", "state": "queued", "contract": {"long": 1}})
+        monkeypatch.setattr(case_runs, "read_run", lambda *_args: {"run_id": "run-1", "state": "finished", "contract": {"long": 1}})
         run, _, _ = _ask(project_id, "start_tube_run")
-        assert run["run"] == {"run_id": "run-1", "state": "queued"} and started[0][0][6] == 4
+        assert run["run"] == {"run_id": "run-1", "state": "finished"} and started[0][0][6] == 4 and "study" not in run
+        # Said in one breath: the study is saved, then run.
+        run, _, _ = _ask(project_id, "start_tube_run", study={"mean_velocity_m_s": 0.3})
+        assert run["study"]["contract"]["inlet"]["mean_velocity_m_s"] == 0.3 and run["run"]["state"] == "finished"
 
 
 def test_a_refused_study_says_why() -> None:
@@ -92,7 +98,7 @@ def test_a_refused_study_says_why() -> None:
         result, error, why = _ask(project_id, "start_tube_run", regime="laminar")
         assert result is None and error == "conflict" and "No saved laminar study" in why
         _, _, why = _ask(project_id, "start_tube_run", regime="laminar", speed=3)
-        assert why == "start_tube_run does not take speed: it takes component_id, processors, regime"
+        assert why == "start_tube_run does not take speed: it takes component_id, processors, regime, settings, study, wait_seconds"
 
 
 def test_mesh_of_a_filled_body_is_set_from_the_chat() -> None:
@@ -120,7 +126,25 @@ def test_waiting_for_a_run_stops_when_it_ends(monkeypatch: pytest.MonkeyPatch) -
     done = cfd_steps._wait(lambda: {"run_id": "r", "state": next(states)}, 60)
     assert done == {"run_id": "r", "state": "finished"}
     with pytest.raises(cfd_steps.StepRefused):
-        cfd_steps._wait(lambda: {}, 600)
+        cfd_steps._wait(lambda: {}, "long")
+
+
+def test_the_number_of_a_run_is_enough_to_read_it() -> None:
+    from app.core.paths import build_paths
+
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, base, component_id = _part(client, "cfd-chat-number", TUBE)
+        client.post(base, json={"name": "Another part", "expected_active_version_id": project_id})
+        run_id = "ab" * 16
+        folder = build_paths().workspaces_dir / project_id / "design_cfd_runs" / component_id / run_id
+        folder.mkdir(parents=True)
+        (folder / "run.json").write_text(json.dumps({"run_id": run_id, "component_id": component_id, "state": "finished",
+                                                     "regime": "laminar", "measurement": {"cells": 600}}))
+        for op in ("get_tube_run", "get_run"):
+            read, error, why = _ask(project_id, op, run_id=run_id, wait_seconds=120)
+            assert error == "" and why is None and read["component_id"] == component_id, op
+            assert read["run"]["measurement"] == {"cells": 600}
 
 
 def test_the_tool_names_every_field_a_study_takes() -> None:
