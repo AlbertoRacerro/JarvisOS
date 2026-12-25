@@ -12,13 +12,14 @@ import math
 import os
 import sqlite3
 import tempfile
+import threading
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.core.database import open_sqlite_connection
 from app.core.paths import build_paths
@@ -194,36 +195,61 @@ def _empty_store() -> dict[str, Any]:
     return {"holds": [], "freezes": {}, "freeze_history": []}
 
 
+_STORE_LOCKS_GUARD = threading.Lock()
+_STORE_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _project_lock(project_id: str) -> threading.Lock:
+    with _STORE_LOCKS_GUARD:
+        lock = _STORE_LOCKS.get(project_id)
+        if lock is None:
+            lock = threading.Lock()
+            _STORE_LOCKS[project_id] = lock
+        return lock
+
+
 def _load_store(project_id: str, *, allow_corrupt_read: bool = False) -> tuple[dict[str, Any], bool]:
     path = _governance_file(project_id)
     if not path.exists():
         return _empty_store(), False
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+        if not isinstance(raw, dict):
+            raise ValueError("governance store root must be an object")
+        raw_holds = raw.get("holds")
+        raw_freezes = raw.get("freezes")
+        raw_history = raw.get("freeze_history")
+        holds = [] if raw_holds is None else raw_holds
+        freezes = {} if raw_freezes is None else raw_freezes
+        history = [] if raw_history is None else raw_history
+        if not isinstance(holds, list) or not isinstance(freezes, dict) or not isinstance(history, list):
+            raise ValueError("governance store fields have invalid types")
+        for item in holds:
+            if not isinstance(item, dict):
+                raise ValueError("hold entry must be an object")
+            HoldItem(**item)
+        for snap in freezes.values():
+            if not isinstance(snap, dict):
+                raise ValueError("freeze snapshot must be an object")
+            FreezeSnapshot(**snap)
+        for entry in history:
+            if not isinstance(entry, dict):
+                raise ValueError("freeze history entry must be an object")
+            FreezeHistoryEntry(**entry)
+    except (OSError, TypeError, ValueError, ValidationError) as exc:
         if allow_corrupt_read:
             return _empty_store(), True
         raise HTTPException(
             500,
             detail={
                 "code": "governance_store_corrupt",
-                "message": "Archivio governance illeggibile: operazione annullata per evitare perdita di dati.",
+                "message": "Archivio governance illeggibile o corrotto: operazione annullata per evitare perdita di dati.",
             },
         ) from exc
-    if not isinstance(raw, dict):
-        if allow_corrupt_read:
-            return _empty_store(), True
-        raise HTTPException(
-            500,
-            detail={
-                "code": "governance_store_corrupt",
-                "message": "Archivio governance corrotto: operazione annullata per evitare perdita di dati.",
-            },
-        )
     return {
-        "holds": list(raw.get("holds") or []),
-        "freezes": dict(raw.get("freezes") or {}),
-        "freeze_history": list(raw.get("freeze_history") or []),
+        "holds": list(holds),
+        "freezes": dict(freezes),
+        "freeze_history": list(history),
     }, False
 
 
@@ -561,22 +587,23 @@ def read_governance(project_id: str, version_id: str) -> DesignGovernanceRead:
 def create_hold(project_id: str, version_id: str, payload: HoldCreate) -> DesignGovernanceRead:
     with open_sqlite_connection(read_only=True) as connection:
         _require_version(connection, project_id, version_id)
-        store, _ = _load_store(project_id)
-        now = _now_iso()
-        item = HoldItem(
-            id=f"hold-{uuid.uuid4().hex[:12]}",
-            title=payload.title,
-            category=payload.category,
-            owner=payload.owner.strip(),
-            impact=payload.impact.strip(),
-            status="open",
-            resolution_note="",
-            created_at=now,
-            updated_at=now,
-            resolved_at=None,
-        )
-        store["holds"].append(item.model_dump())
-        _save_store(project_id, store)
+        with _project_lock(project_id):
+            store, _ = _load_store(project_id)
+            now = _now_iso()
+            item = HoldItem(
+                id=f"hold-{uuid.uuid4().hex[:12]}",
+                title=payload.title,
+                category=payload.category,
+                owner=payload.owner.strip(),
+                impact=payload.impact.strip(),
+                status="open",
+                resolution_note="",
+                created_at=now,
+                updated_at=now,
+                resolved_at=None,
+            )
+            store["holds"].append(item.model_dump())
+            _save_store(project_id, store)
         return _build_response(connection, project_id, version_id, store)
 
 
@@ -584,29 +611,30 @@ def create_hold(project_id: str, version_id: str, payload: HoldCreate) -> Design
 def update_hold(project_id: str, version_id: str, hold_id: str, payload: HoldUpdate) -> DesignGovernanceRead:
     with open_sqlite_connection(read_only=True) as connection:
         _require_version(connection, project_id, version_id)
-        store, _ = _load_store(project_id)
-        idx = next((i for i, item in enumerate(store["holds"]) if item.get("id") == hold_id), None)
-        if idx is None:
-            raise HTTPException(404, detail={"code": "hold_not_found", "message": "Questo HOLD non esiste."})
-        current = HoldItem(**store["holds"][idx])
-        now = _now_iso()
-        updates = payload.model_dump(exclude_unset=True)
-        if "owner" in updates and updates["owner"] is not None:
-            updates["owner"] = updates["owner"].strip()
-        if "impact" in updates and updates["impact"] is not None:
-            updates["impact"] = updates["impact"].strip()
-        if "resolution_note" in updates and updates["resolution_note"] is not None:
-            updates["resolution_note"] = updates["resolution_note"].strip()
+        with _project_lock(project_id):
+            store, _ = _load_store(project_id)
+            idx = next((i for i, item in enumerate(store["holds"]) if item.get("id") == hold_id), None)
+            if idx is None:
+                raise HTTPException(404, detail={"code": "hold_not_found", "message": "Questo HOLD non esiste."})
+            current = HoldItem(**store["holds"][idx])
+            now = _now_iso()
+            updates = payload.model_dump(exclude_unset=True, exclude_none=True)
+            if "owner" in updates:
+                updates["owner"] = updates["owner"].strip()
+            if "impact" in updates:
+                updates["impact"] = updates["impact"].strip()
+            if "resolution_note" in updates:
+                updates["resolution_note"] = updates["resolution_note"].strip()
 
-        new_status = updates.get("status", current.status)
-        if new_status == "resolved" and current.status != "resolved":
-            updates["resolved_at"] = now
-        elif new_status == "open":
-            updates["resolved_at"] = None
+            new_status = updates.get("status", current.status)
+            if new_status == "resolved" and current.status != "resolved":
+                updates["resolved_at"] = now
+            elif new_status == "open":
+                updates["resolved_at"] = None
 
-        updated = current.model_copy(update={**updates, "updated_at": now})
-        store["holds"][idx] = updated.model_dump()
-        _save_store(project_id, store)
+            updated = HoldItem.model_validate({**current.model_dump(), **updates, "updated_at": now})
+            store["holds"][idx] = updated.model_dump()
+            _save_store(project_id, store)
         return _build_response(connection, project_id, version_id, store)
 
 
@@ -614,12 +642,13 @@ def update_hold(project_id: str, version_id: str, hold_id: str, payload: HoldUpd
 def delete_hold(project_id: str, version_id: str, hold_id: str) -> DesignGovernanceRead:
     with open_sqlite_connection(read_only=True) as connection:
         _require_version(connection, project_id, version_id)
-        store, _ = _load_store(project_id)
-        before = len(store["holds"])
-        store["holds"] = [item for item in store["holds"] if item.get("id") != hold_id]
-        if len(store["holds"]) == before:
-            raise HTTPException(404, detail={"code": "hold_not_found", "message": "Questo HOLD non esiste."})
-        _save_store(project_id, store)
+        with _project_lock(project_id):
+            store, _ = _load_store(project_id)
+            before = len(store["holds"])
+            store["holds"] = [item for item in store["holds"] if item.get("id") != hold_id]
+            if len(store["holds"]) == before:
+                raise HTTPException(404, detail={"code": "hold_not_found", "message": "Questo HOLD non esiste."})
+            _save_store(project_id, store)
         return _build_response(connection, project_id, version_id, store)
 
 
@@ -628,34 +657,35 @@ def freeze_version(project_id: str, version_id: str, payload: FreezeRequest | No
     req = payload or FreezeRequest()
     with open_sqlite_connection(read_only=True) as connection:
         req_data = design_requirements.read(connection, project_id, version_id)
-        store, _ = _load_store(project_id)
-        now = _now_iso()
-        numbers = _snapshot_numbers(req_data.numbers)
-        verdicts = {item.id: item.verdict for item in req_data.requirements}
-        digest = _snapshot_digest(numbers, verdicts)
-        open_holds = sum(1 for item in store["holds"] if item.get("status", "open") == "open")
-        label = req.label.strip() or f"Freeze {now[:10]}"
-        note = req.note.strip()
-        snapshot = FreezeSnapshot(
-            version_id=version_id,
-            label=label,
-            note=note,
-            frozen_at=now,
-            snapshot_digest=digest,
-            numbers=numbers,
-            requirement_verdicts=verdicts,
-            open_hold_count=open_holds,
-        )
-        store["freezes"][version_id] = snapshot.model_dump()
-        store["freeze_history"].append(FreezeHistoryEntry(
-            event="frozen",
-            version_id=version_id,
-            at=now,
-            label=label,
-            note=note,
-            snapshot_digest=digest,
-        ).model_dump())
-        _save_store(project_id, store)
+        with _project_lock(project_id):
+            store, _ = _load_store(project_id)
+            now = _now_iso()
+            numbers = _snapshot_numbers(req_data.numbers)
+            verdicts = {item.id: item.verdict for item in req_data.requirements}
+            digest = _snapshot_digest(numbers, verdicts)
+            open_holds = sum(1 for item in store["holds"] if item.get("status", "open") == "open")
+            label = req.label.strip() or f"Freeze {now[:10]}"
+            note = req.note.strip()
+            snapshot = FreezeSnapshot(
+                version_id=version_id,
+                label=label,
+                note=note,
+                frozen_at=now,
+                snapshot_digest=digest,
+                numbers=numbers,
+                requirement_verdicts=verdicts,
+                open_hold_count=open_holds,
+            )
+            store["freezes"][version_id] = snapshot.model_dump()
+            store["freeze_history"].append(FreezeHistoryEntry(
+                event="frozen",
+                version_id=version_id,
+                at=now,
+                label=label,
+                note=note,
+                snapshot_digest=digest,
+            ).model_dump())
+            _save_store(project_id, store)
         return _build_response(connection, project_id, version_id, store)
 
 
@@ -663,16 +693,17 @@ def freeze_version(project_id: str, version_id: str, payload: FreezeRequest | No
 def unfreeze_version(project_id: str, version_id: str) -> DesignGovernanceRead:
     with open_sqlite_connection(read_only=True) as connection:
         _require_version(connection, project_id, version_id)
-        store, _ = _load_store(project_id)
-        removed = store["freezes"].pop(version_id, None)
-        if removed is not None:
-            store["freeze_history"].append(FreezeHistoryEntry(
-                event="unfrozen",
-                version_id=version_id,
-                at=_now_iso(),
-                label=str(removed.get("label") or ""),
-                note="",
-                snapshot_digest=removed.get("snapshot_digest"),
-            ).model_dump())
-            _save_store(project_id, store)
+        with _project_lock(project_id):
+            store, _ = _load_store(project_id)
+            removed = store["freezes"].pop(version_id, None)
+            if removed is not None:
+                store["freeze_history"].append(FreezeHistoryEntry(
+                    event="unfrozen",
+                    version_id=version_id,
+                    at=_now_iso(),
+                    label=str(removed.get("label") or ""),
+                    note="",
+                    snapshot_digest=removed.get("snapshot_digest"),
+                ).model_dump())
+                _save_store(project_id, store)
         return _build_response(connection, project_id, version_id, store)

@@ -250,3 +250,34 @@ def test_deleted_met_requirement_after_freeze_marks_regression(client: TestClien
     assert after["change_impact"]["impact_summary"] == "regressed"
     assert after["change_impact"]["requirement_regressions"][0]["current_verdict"] == "removed"
     assert after["validation_level"]["level"] == "L2_field_checked"
+
+
+def test_patch_hold_ignores_explicit_nulls_and_schema_corruption_fails_closed(
+    client: TestClient, design: dict[str, object]
+) -> None:
+    from app.modules.workspaces.design_governance import _governance_file
+
+    gov_url = str(design["gov_url"])
+    workspace = str(design["workspace"])
+
+    created = client.post(f"{gov_url}/holds", json={"title": "Giunto", "category": "geometry"}).json()
+    hold_id = created["holds"][0]["id"]
+
+    # Explicit null fields in PATCH must not corrupt non-nullable fields on disk
+    patched = client.patch(
+        f"{gov_url}/holds/{hold_id}",
+        json={"title": None, "status": None, "owner": None, "impact": None},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["holds"][0]["title"] == "Giunto"
+    assert patched.json()["holds"][0]["status"] == "open"
+    assert client.get(gov_url).status_code == 200
+
+    # Valid JSON dict with invalid schema types must report unreadable without 500 on GET, and fail closed on write
+    path = _governance_file(workspace)
+    path.write_text('{"holds": 123, "freezes": {}}', encoding="utf-8")
+    body = client.get(gov_url)
+    assert body.status_code == 200
+    assert "governance" in body.json()["unreadable"]
+    assert client.post(f"{gov_url}/holds", json={"title": "Altro", "category": "geometry"}).status_code == 500
+    assert path.read_text(encoding="utf-8") == '{"holds": 123, "freezes": {}}'

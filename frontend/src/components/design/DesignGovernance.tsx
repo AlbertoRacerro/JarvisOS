@@ -125,7 +125,7 @@ export default function DesignGovernance({
   const submitHold = (event: FormEvent) => {
     event.preventDefault();
     const clean = title.trim();
-    if (!clean) return;
+    if (!clean || busy) return;
     void mutate(
       () => createDesignHold(projectId, versionId, { title: clean, category, owner: owner.trim(), impact: impact.trim() }),
       () => {
@@ -190,9 +190,9 @@ export default function DesignGovernance({
                 </p>
               ) : null}
 
-              {!data ? (
+              {!data && !error ? (
                 <p className="design-governance__meta">Caricamento…</p>
-              ) : (
+              ) : data ? (
                 <>
                   {/* 1. Livello di validazione */}
                   <section className="design-governance__section" aria-label="Livello di validazione">
@@ -435,12 +435,22 @@ export default function DesignGovernance({
                                 type="button"
                                 disabled={busy}
                                 onClick={() =>
-                                  void mutate(() =>
-                                    updateDesignHold(projectId, versionId, hold.id, {
-                                      status: hold.status === "open" ? "resolved" : "open",
-                                      resolution_note:
-                                        hold.status === "open" ? (noteByHold[hold.id] ?? "").trim() : undefined,
-                                    }),
+                                  void mutate(
+                                    () =>
+                                      updateDesignHold(projectId, versionId, hold.id, {
+                                        status: hold.status === "open" ? "resolved" : "open",
+                                        resolution_note:
+                                          hold.status === "open" ? (noteByHold[hold.id] ?? "").trim() : undefined,
+                                      }),
+                                    () => {
+                                      if (hold.status === "open") {
+                                        setNoteByHold((prev) => {
+                                          const next = { ...prev };
+                                          delete next[hold.id];
+                                          return next;
+                                        });
+                                      }
+                                    },
                                   )
                                 }
                               >
@@ -483,7 +493,7 @@ export default function DesignGovernance({
                     ) : null}
                   </section>
                 </>
-              )}
+              ) : null}
             </aside>,
             button.current.closest(".design-project") ?? document.body,
           )
