@@ -48,6 +48,9 @@ from euler_deen_validation import (  # noqa: E402
     temperature_telemetry_clean,
 )
 
+LOG_LIMIT_MB = 64
+DISK_LIMIT_MB = 8192
+
 # Prades-Mateu et al. (2025), Water 17(24):3473 (0 mg/L surfactant)
 PRADES_DATA: dict[int, dict[str, float]] = {
     20: {"d32_020_mm": 2.343, "se_020": 0.032, "d32_070_mm": 2.503, "se_070": 0.054, "holdup": 0.0104},
@@ -651,6 +654,8 @@ def _run_preflight(project_id: str, version_id: str, data_ws: str, args: argpars
         "processors": args.processors,
         "wall_seconds": int(args.timeout_s),
         "memory_mb": MEMORY_LIMIT_MB,
+        "log_mb": int(args.log_mb),
+        "disk_mb": int(args.disk_mb),
     }
     c2_detail, c2_case_dir = _run_cfd(
         project_id=project_id, version_id=version_id, component=c2_comp, mesh_id=c2_mesh_id,
@@ -701,6 +706,8 @@ def _run_preflight(project_id: str, version_id: str, data_ws: str, args: argpars
         "processors": args.processors,
         "wall_seconds": int(args.timeout_s),
         "memory_mb": MEMORY_LIMIT_MB,
+        "log_mb": int(args.log_mb),
+        "disk_mb": int(args.disk_mb),
     }
     deen_detail, deen_case_dir = _run_cfd(
         project_id=project_id, version_id=version_id, component=deen_comp, mesh_id=deen_mesh_id,
@@ -768,6 +775,8 @@ def _run_c2(project_id: str, version_id: str, data_ws: str, args: argparse.Names
             "processors": args.processors,
             "wall_seconds": int(args.timeout_s),
             "memory_mb": MEMORY_LIMIT_MB,
+            "log_mb": int(args.log_mb),
+            "disk_mb": int(args.disk_mb),
         }
         detail, case_dir = _run_cfd(
             project_id=project_id, version_id=version_id, component=comp, mesh_id=mesh_id,
@@ -855,6 +864,8 @@ def _run_c3(project_id: str, version_id: str, data_ws: str, args: argparse.Names
         "processors": args.processors,
         "wall_seconds": int(args.timeout_s),
         "memory_mb": MEMORY_LIMIT_MB,
+        "log_mb": int(args.log_mb),
+        "disk_mb": int(args.disk_mb),
     }
     history: list[dict[str, Any]] = []
     detail, case_dir = _run_cfd(
@@ -1134,6 +1145,8 @@ def _prades_base_settings(
         "processors": args.processors,
         "wall_seconds": int(args.timeout_s),
         "memory_mb": MEMORY_LIMIT_MB,
+        "log_mb": int(args.log_mb),
+        "disk_mb": int(args.disk_mb),
     }
 
 
@@ -1367,6 +1380,8 @@ def main() -> int:
     parser.add_argument("--suite", choices=("all", "preflight", "c2", "c3", "c4"), default="all")
     parser.add_argument("--processors", type=int, default=1)
     parser.add_argument("--timeout-s", type=float, default=4 * 3600)
+    parser.add_argument("--log-mb", type=int, default=LOG_LIMIT_MB, help="captured solver log limit in MiB")
+    parser.add_argument("--disk-mb", type=int, default=DISK_LIMIT_MB, help="case disk limit in MiB")
     parser.add_argument("--skip-other-flows", action="store_true",
                         help="skip non-deciding 20/60/80 L/min runs in Criterion 4")
     args = parser.parse_args()
