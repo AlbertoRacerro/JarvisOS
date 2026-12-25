@@ -20,6 +20,7 @@ MAX_LISTED = 250
 RECORD_CHARS = 260
 CHAT_CHARS = 160
 CHOSEN = 9
+WAIT_S = 45  # reading the whole list the first time takes a few seconds; a model busy with a long answer, minutes
 # What stands before this line is the same at every question.
 READ_ONCE = "\n\n-- end of the records --\n\n"
 _ID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
@@ -44,7 +45,8 @@ def local_reader(workspace_id: str | None, runner: Callable[..., Any] | None = N
         return (runner or run_ai_task)(
             user_prompt=prompt, task_kind="general", route_class="local:llamacpp", workspace_id=workspace_id,
             max_output_tokens=60, temperature=0.0,
-            metadata={"reasoning_effort": "none", "session": "jarvis-memory-search", "read_once_until": READ_ONCE})
+            metadata={"reasoning_effort": "none", "session": "jarvis-memory-search", "read_once_until": READ_ONCE,
+                      "give_up_after_s": WAIT_S})
 
     return ask
 

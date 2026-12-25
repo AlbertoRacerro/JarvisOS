@@ -241,6 +241,9 @@ class LocalLlamaCppAdapter:
         try:
             request_url = f"{base_url}/chat/completions"
             timeout = llama_cpp_runtime_config().request_timeout_s
+            wait = (request.metadata or {}).get("give_up_after_s")
+            if isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0:
+                timeout = min(timeout, wait)  # whoever asks has another way when the model is busy with an answer
 
             def ask(content: dict[str, Any]) -> Any:
                 if running is None:
