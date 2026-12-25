@@ -480,3 +480,66 @@ def test_a_run_limit_is_reported_with_its_measurement(flow, tmp_path, recorded_t
                         lambda *a, **k: ToolRunResult(137, "", "", code="LIMIT", limit=limit))
     result = run_tracks(flow, tmp_path)
     assert result.status == "refused" and result.limit == limit
+
+
+# --- Slice 1 P2/P3 cleanups ---------------------------------------------------------------------------------------------
+def test_coincident_slow_or_zero_speed_sample_is_never_erased_or_marked_complete():
+    # Zero speed at a coincident point on the outlet: must NOT be erased and misclassified as complete.
+    at_outlet = assemble(raw_tracks(
+        (line(0.04, 0.06, 0.06), [0.01, 0.01, 0.0]),
+        (line(0.04, 0.05, 0.05, 0.06), [0.01, 0.01, 0.0, 0.01]),
+    ))
+    assert at_outlet[0]["end"] == "outlet" and not at_outlet[0]["complete"]
+    assert len(at_outlet[0]["times"]) == 1
+    assert at_outlet[1]["end"] == "stagnation" and not at_outlet[1]["complete"]
+    assert len(at_outlet[1]["times"]) == 1
+
+
+def test_boundary_of_guards_multiscale_high_aspect_ratio_mesh():
+    # Mix tiny 1e-5 m triangles with a 10 m triangle so naive median cell_size would explode voxel count.
+    pts = []
+    faces = []
+    owner = []
+    idx = 0
+    for i in range(12):
+        x0 = i * 2e-5
+        pts.extend([[x0, 0.0, 0.0], [x0 + 1e-5, 0.0, 0.0], [x0, 1e-5, 0.0], [x0, 0.0, 1e-5]])
+        faces.extend([[idx, idx + 1, idx + 2], [idx, idx + 2, idx + 3], [idx, idx + 3, idx + 1], [idx + 1, idx + 3, idx + 2]])
+        owner.extend([i, i, i, i])
+        idx += 4
+    # Add one giant 10 m cell
+    pts.extend([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]])
+    faces.extend([[idx, idx + 1, idx + 2], [idx, idx + 2, idx + 3], [idx, idx + 3, idx + 1], [idx + 1, idx + 3, idx + 2]])
+    owner.extend([12, 12, 12, 12])
+    mesh = {
+        "points": np.array(pts, dtype=float),
+        "faces": faces,
+        "owner": np.array(owner, dtype=np.int64),
+        "neighbour": np.empty(0, dtype=np.int64),
+        "patches": {"inlet": (0, 48), "outlet": (48, 4)},
+    }
+    bnd = boundary_of(mesh)
+    assert len(bnd.keys) <= 5_000_000
+    hit_pts, hit_tris = bnd.hits(np.array([[5.0, 0.0, 0.0]]))
+    assert set(hit_pts.tolist()) == {0} and len(hit_tris) == 2
+
+
+@pytest.mark.parametrize("bad_time", [" 1 ", "1\n", "\t1", True, False, "1_0", 1])
+def test_field_path_rejects_whitespace_boolean_or_invalid_time(flow, bad_time):
+    case, _ = flow
+    with pytest.raises(streamline_case.VelocityError, match="VELOCITY_TIME_INVALID"):
+        streamline_case._field_path(case, bad_time)  # type: ignore[arg-type]
+
+
+def test_read_track_vtp_rejects_zero_lines_with_positive_points(tmp_path):
+    data = (FIXTURE / "tracks.vtp").read_bytes()
+    broken = tmp_path / "zero_lines.vtp"
+    broken.write_bytes(data.replace(b"NumberOfLines='3'", b"NumberOfLines='0'"))
+    with pytest.raises(TrackReadingError, match="TRACK_FILE_INVALID"):
+        read_track_vtp(broken)
+
+
+def test_ray_results_empty_seeds_with_nonempty_raw_raises_ray_without_seed():
+    raw = rays([[0.03, 0.02, 0.02], [0.0, 0.02, 0.02]])
+    with pytest.raises(LightRayError, match="RAY_WITHOUT_SEED"):
+        ray_results(raw, np.empty((0, 3), dtype=float), BOUNDARY, ["inlet"])

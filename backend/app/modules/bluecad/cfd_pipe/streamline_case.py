@@ -36,11 +36,13 @@ def _sha(data: bytes) -> str:
 
 def _field_path(case_dir: Path, time: str) -> Path:
     case_dir = Path(case_dir).resolve()
+    if isinstance(time, bool) or not isinstance(time, str) or not time or any(ch.isspace() for ch in time) or "_" in time:
+        raise VelocityError("VELOCITY_TIME_INVALID", f"{time!r} is not a written time of a flow run")
     try:
         value = float(time)
     except (TypeError, ValueError):
         value = math.nan
-    if not (math.isfinite(value) and value > 0 and Path(str(time)).name == str(time)):
+    if not (math.isfinite(value) and value > 0 and Path(time).name == time):
         raise VelocityError("VELOCITY_TIME_INVALID", f"{time!r} is not a written time of a flow run")
     directory = case_dir / str(time)
     path = directory / "U"

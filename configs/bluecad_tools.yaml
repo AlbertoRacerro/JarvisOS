@@ -198,7 +198,7 @@ tools:
     entrypoint: null
     binary_sha256: null
     provenance_url: null
-    capabilities: [two_phase_field_observables]
+    capabilities: [two_phase_field_observables, streamline_tracks, collimated_light_rays]
     health_check: null
   # Spec 216 MPI execution: domain decomposition/reconstruction from the same
   # OpenFOAM install, and the MPICH launcher shipped in that conda environment.
