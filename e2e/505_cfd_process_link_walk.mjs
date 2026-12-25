@@ -238,7 +238,7 @@ try {
   };
 
   const primaryNav = page.getByRole("navigation", { name: "Primary navigation" });
-  const stages = page.getByRole("navigation", { name: "Design stages" });
+  const stages = page.getByRole("navigation", { name: "Sezioni del progetto" });
   const tree = page.getByRole("tree", { name: "Component model tree" });
   const meshSetup = page.getByRole("region", { name: "Mesh setup" });
   const meshRunsRegion = page.getByRole("region", { name: "Mesh runs" });
@@ -249,7 +249,8 @@ try {
   const linked = inspector.getByRole("region", { name: "Pressure drop da risultato CFD" });
   const linkStatus = linked.getByTestId("cfd-link-status");
   const toolbar = page.getByRole("toolbar", { name: "Process actions" });
-  const runButton = toolbar.getByRole("button", { name: "Run", exact: true });
+  const runButton = toolbar.getByRole("button", { name: "Calcola il regime", exact: true });
+  const blockedRunButton = toolbar.getByRole("button", { name: /^Completa i dati/ });
   const readiness = page.getByTestId("readiness-chip");
 
   let ids = {};
@@ -346,13 +347,13 @@ try {
   // Design -> Plant -> the Valve on the flowsheet -> its component.
   const deepenValve = async () => {
     await openDesign();
-    await stages.getByRole("button", { name: "Plant", exact: true }).click();
+    await stages.getByRole("button", { name: "Impianto", exact: true }).click();
     await page.getByRole("button", { name: "Valve V-1", exact: true }).click();
     await page.getByRole("button", { name: "Deepen in Design", exact: true }).click();
   };
   // Every edit saves a new revision, which resets the inspector forms: wait for it before typing again.
   const edit = async (action) => {
-    const revision = () => toolbar.locator(".draft-revision").innerText();
+    const revision = () => toolbar.locator(".draft-revision").textContent();
     const before = await revision();
     await action();
     for (let i = 0; i < 100 && (await revision()) === before; i++) await delay(100);
@@ -361,8 +362,8 @@ try {
   // Design -> Plant -> the full Process editor, then the Valve on the flowsheet.
   const openProcess = async () => {
     await openDesign();
-    await stages.getByRole("button", { name: "Plant", exact: true }).click();
-    await page.getByRole("link", { name: "Open full Process editor", exact: true }).click();
+    await stages.getByRole("button", { name: "Impianto", exact: true }).click();
+    await page.getByRole("link", { name: "Editor completo", exact: true }).click();
     await page.getByRole("heading", { name: "Process workspace" }).waitFor();
   };
   const selectValve = async () => {
@@ -436,11 +437,11 @@ try {
   // 3. Attach it to a Design component.
   await step("attach_candidate_to_design_component", "none", async () => {
     await openDesign();
-    await stages.getByRole("button", { name: "CAD", exact: true }).click();
-    await page.getByLabel("Add a component").fill(COMPONENT);
-    await page.getByRole("complementary", { name: "Model tree" }).getByRole("button", { name: "Add", exact: true }).click();
+    await stages.getByRole("button", { name: "Modello 3D", exact: true }).click();
+    await page.getByLabel("Aggiungi un componente").fill(COMPONENT);
+    await page.getByRole("complementary", { name: "Model tree" }).getByRole("button", { name: "Aggiungi", exact: true }).click();
     await openComponent();
-    const geometry = tree.getByRole("treeitem", { name: /^Geometry\b/ });
+    const geometry = tree.getByRole("treeitem", { name: /^Geometria\b/ });
     if (await geometry.count()) await geometry.first().click();
     const component = (await get(`/workspaces/${ids.project}/design-versions/${ids.version}/components`)).find(
       (item) => item.name === COMPONENT,
@@ -454,14 +455,15 @@ try {
 
   // 4. Mesh and a first laminar flow run, both with the real toolchain.
   await step("mesh_the_body", "real", async () => {
-    await stages.getByRole("button", { name: "CFD", exact: true }).click();
+    await stages.getByRole("button", { name: "Modello 3D", exact: true }).click();
+    await stages.getByRole("button", { name: "Fluido", exact: true }).click();
     await tree.getByRole("treeitem", { name: /^Mesh\b/ }).click();
     return meshBody();
   });
 
   let first;
   await step("first_flow_run", "real", async () => {
-    await tree.getByRole("treeitem", { name: /^Physics\b/ }).click();
+    await tree.getByRole("treeitem", { name: /^Fisica\b/ }).click();
     first = await solveLaminar();
     return { run_id: first.run_id, pressure_drop_pa: first.observables.pressure_drop_pa };
   });
@@ -475,7 +477,7 @@ try {
     const thermo = page.getByRole("group", { name: "Thermo" });
     await edit(() => thermo.getByRole("checkbox", { name: "Water", exact: true }).click()); // controlled: ticks after the patch
     await edit(() => thermo.getByLabel("Property package").selectOption({ index: 1 }));
-    await toolbar.getByRole("button", { name: "Close setup", exact: true }).click();
+    await toolbar.getByRole("button", { name: "Chiudi le sostanze", exact: true }).click();
 
     await edit(() => palette.getByRole("button", { name: "Valve", exact: true }).click());
     await inspector.getByRole("heading", { name: "Valve V-1" }).waitFor();
@@ -532,9 +534,9 @@ try {
     const log = await openFold("Log della simulazione");
     await log.getByText(/Time =|simpleFoam/).first().waitFor();
     await view("run-log", log);
-    assert(!(await readiness.getByText(/blocker/).filter({ hasNotText: "No blockers" }).count()), `flowsheet blocked: ${await readiness.innerText()}`);
     assert(await runButton.isEnabled(), "Run is blocked while the link is current");
-    return { value_si: bound.value_si, unit: bound.unit, binding_digest: bound.binding_digest, readiness: await readiness.innerText() };
+    const readinessText = (await readiness.count()) ? await readiness.innerText() : "no warnings";
+    return { value_si: bound.value_si, unit: bound.unit, binding_digest: bound.binding_digest, readiness: readinessText };
   });
 
   await step("follow_the_link_and_change_a_setting", "none", async () => {
@@ -560,19 +562,20 @@ try {
     assert(now.stale_reasons.includes("setup_changed") && now.binding_digest === bound.binding_digest, JSON.stringify(now.stale_reasons));
     await linked.getByText(/^Motivo: /).waitFor();
     await linked.getByText(`${bound.value_si} Pa`, { exact: true }).waitFor();
-    assert(await runButton.isDisabled(), "Run is enabled with a stale linked value");
+    await blockedRunButton.waitFor();
     await page.getByRole("list").getByText(/The CFD component changed/).last().waitFor();
     await view("stale-parameter", linked);
     await view("solve-blocked", toolbar);
-    return { stale_reasons: now.stale_reasons, reason_shown: await linked.getByText(/^Motivo: /).innerText(), readiness: await readiness.innerText() };
+    return { stale_reasons: now.stale_reasons, reason_shown: await linked.getByText(/^Motivo: /).innerText(), readiness: await blockedRunButton.innerText() };
   });
 
   let second;
   await step("rerun_in_design", "real", async () => {
     await openDesign();
-    await stages.getByRole("button", { name: "CFD", exact: true }).click();
+    await stages.getByRole("button", { name: "Modello 3D", exact: true }).click();
+    await stages.getByRole("button", { name: "Fluido", exact: true }).click();
     await openComponent();
-    await tree.getByRole("treeitem", { name: /^Physics\b/ }).click();
+    await tree.getByRole("treeitem", { name: /^Fisica\b/ }).click();
     second = await runFlow();
     assert(second.observables.pressure_drop_pa !== first.observables.pressure_drop_pa, "the rerun gave the same pressure drop");
     return { run_id: second.run_id, pressure_drop_pa: second.observables.pressure_drop_pa };
@@ -599,7 +602,7 @@ try {
   // The Design component of the Valve repeats the parameter: it says where the number comes from.
   await step("design_parameters_name_the_source", "none", async () => {
     await deepenValve();
-    await tree.getByRole("treeitem", { name: /^Parameters\b/ }).click();
+    await tree.getByRole("treeitem", { name: /^Parametri\b/ }).click();
     const note = page.getByText(`Risultato CFD, simulazione ${second.run_id.slice(0, 8)} · unvalidated · aggiornato`);
     await note.waitFor();
     await view("design-parameters-source", note);
@@ -612,11 +615,11 @@ try {
     const valve = (await get(`/workspaces/${ids.project}/design-versions/${ids.version}/components`)).find((item) => item.source_unit_id);
     assert(valve, "Deepen in Design left no unit-linked component");
     ids.component = valve.id;
-    await tree.getByRole("treeitem", { name: /^Geometry\b/ }).click();
+    await tree.getByRole("treeitem", { name: /^Geometria\b/ }).click();
     await attachCandidate();
     await tree.getByRole("treeitem", { name: /^Mesh\b/ }).click();
     await meshBody();
-    await tree.getByRole("treeitem", { name: /^Physics\b/ }).click();
+    await tree.getByRole("treeitem", { name: /^Fisica\b/ }).click();
     own = await solveLaminar();
     await openProcess();
     await selectValve();
@@ -629,13 +632,13 @@ try {
   await step("design_parameters_follow_a_change_in_physics", "none", async () => {
     const note = (status) => page.getByText(`Risultato CFD, simulazione ${own.run_id.slice(0, 8)} · unvalidated · ${status}`);
     await deepenValve();
-    await tree.getByRole("treeitem", { name: /^Parameters\b/ }).click();
+    await tree.getByRole("treeitem", { name: /^Parametri\b/ }).click();
     await note("aggiornato").waitFor();
     await page.evaluate(() => { window.walkNotReloaded = true; });
-    await tree.getByRole("treeitem", { name: /^Physics\b/ }).click();
+    await tree.getByRole("treeitem", { name: /^Fisica\b/ }).click();
     await settingControl("Inlet boundary", "inlet_velocity_m_s").fill(SECOND_VELOCITY);
     await savePhysics();
-    await tree.getByRole("treeitem", { name: /^Parameters\b/ }).click();
+    await tree.getByRole("treeitem", { name: /^Parametri\b/ }).click();
     await note("non aggiornato").waitFor();
     assert(!(await note("aggiornato").count()), "Parameters still claim the stale link is current");
     assert(await page.evaluate(() => window.walkNotReloaded === true), "the page was reloaded during the check");
@@ -650,7 +653,7 @@ try {
       for (let i = 0; i < 40 && (await versionSet()).active_version_id !== id; i++) await delay(250);
       assert((await versionSet()).active_version_id === id, `version ${id} is not the active one`);
     };
-    await page.locator("summary", { hasText: /^Versions$/ }).click();
+    await page.locator("summary", { hasText: /^Versioni$/ }).click();
     await page.getByLabel("New version (forks the current version)").fill("Walk 505 B");
     await page.getByRole("button", { name: "Fork version", exact: true }).click();
     let fork;
