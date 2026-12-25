@@ -13,20 +13,20 @@ import QuantityInput from "./QuantityInput";
 import { ownerLabel } from "./processOwners";
 
 const SOURCE_LABELS: Record<string, string> = {
-  screening_smooth_pipe: "Screening · smooth pipe (Blasius)",
-  screening_bare_impeller: "Screening · bare impeller (Wichterle–Chisti)",
-  cfd_pipe_run: "CFD · bluecad/cfd_pipe run",
-  cfd_summary: "CFD · generic summary (CfdShearSummaryV1)",
+  screening_smooth_pipe: "Screening · tubo liscio (Blasius)",
+  screening_bare_impeller: "Screening · girante nuda (Wichterle–Chisti)",
+  cfd_pipe_run: "CFD · simulazione bluecad/cfd_pipe",
+  cfd_summary: "CFD · riepilogo generico (CfdShearSummaryV1)",
 };
 
 const GEOMETRY_LABELS: Record<string, string> = {
-  smooth_circular_pipe: "Smooth circular pipe",
-  bare_centrifugal_impeller: "Bare centrifugal impeller",
-  pipe_with_inserts: "Pipe with inserts / baffles",
-  bend_or_valve: "Bend or valve",
-  sparger_or_nozzle: "Sparger or nozzle",
-  membrane_module: "Membrane module",
-  other_complex: "Other complex geometry",
+  smooth_circular_pipe: "Tubo circolare liscio",
+  bare_centrifugal_impeller: "Girante centrifuga nuda",
+  pipe_with_inserts: "Tubo con inserti / deflettori",
+  bend_or_valve: "Curva o valvola",
+  sparger_or_nozzle: "Sparger o ugello",
+  membrane_module: "Modulo a membrana",
+  other_complex: "Altra geometria complessa",
 };
 
 const OPTIONAL_UNSET_KEYS = new Set([
@@ -172,7 +172,7 @@ export default function ShearExposureInspector({
       if (!entry || !entry.text.trim()) continue;
       const numeric = Number(entry.text);
       if (!Number.isFinite(numeric)) {
-        showError(`Enter a finite number for ${param.label}.`);
+        showError(`Inserisci un numero finito per ${param.label}.`);
         return;
       }
       values[param.key] = { value: numeric, unit: entry.unit };
@@ -208,9 +208,9 @@ export default function ShearExposureInspector({
     opts.cfd_component_id && opts.cfd_run_id ? `${String(opts.cfd_component_id)}::${String(opts.cfd_run_id)}` : "";
 
   return (
-    <section className="shear-inspector" aria-label="Shear exposure inspector" data-testid="shear-exposure-inspector">
+    <section className="shear-inspector" aria-label="Ispettore esposizione al taglio" data-testid="shear-exposure-inspector">
       <p className="draft-owner-line">
-        <span className="draft-owner-badge-label">{ownerLabel(spec.owner)}</span> · Culture rule: {spec.culture_rule}
+        <span className="draft-owner-badge-label">{ownerLabel(spec.owner)}</span> · Regola coltura: {spec.culture_rule}
       </p>
 
       {screeningRefusalReason && (

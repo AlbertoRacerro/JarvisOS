@@ -112,7 +112,7 @@ export function GroupDuplicatePanel({ objects, groups, registry, onApply }: Grou
         out.push({ key: `${uid}:material:${port}`, label: `${unit.tag} · ${label}`, ref: { unit: uid, port, kind: "material" } });
       });
       (spec?.energy_inlets ?? []).forEach((label, port) => {
-        out.push({ key: `${uid}:energy:${port}`, label: `${unit.tag} · ${label} (energy)`, ref: { unit: uid, port, kind: "energy" } });
+        out.push({ key: `${uid}:energy:${port}`, label: `${unit.tag} · ${label} (energia)`, ref: { unit: uid, port, kind: "energy" } });
       });
     }
     return out;
@@ -128,7 +128,7 @@ export function GroupDuplicatePanel({ objects, groups, registry, onApply }: Grou
         out.push({ key: `${uid}:material:${port}`, label: `${unit.tag} · ${label}`, ref: { unit: uid, port, kind: "material" } });
       });
       (spec?.energy_outlets ?? []).forEach((label, port) => {
-        out.push({ key: `${uid}:energy:${port}`, label: `${unit.tag} · ${label} (energy)`, ref: { unit: uid, port, kind: "energy" } });
+        out.push({ key: `${uid}:energy:${port}`, label: `${unit.tag} · ${label} (energia)`, ref: { unit: uid, port, kind: "energy" } });
       });
     }
     return out;
@@ -261,21 +261,21 @@ export function GroupDuplicatePanel({ objects, groups, registry, onApply }: Grou
   };
 
   return (
-    <section className="draft-group-panel" aria-label="Groups and duplication" data-testid="group-duplicate-panel">
+    <section className="draft-group-panel" aria-label="Gruppi e duplicazione" data-testid="group-duplicate-panel">
       <div className="draft-group-panel__col">
-        <h3>Group into node</h3>
+        <h3>Raggruppa in un nodo</h3>
         <label className="draft-field">
-          <span>Group name</span>
+          <span>Nome del gruppo</span>
           <input
             type="text"
-            aria-label="Group name"
-            placeholder="e.g. Reactor train"
+            aria-label="Nome del gruppo"
+            placeholder="es. Treno reattori"
             value={groupName}
             maxLength={60}
             onChange={(e) => setGroupName(e.target.value)}
           />
         </label>
-        <div className="draft-group-members" role="group" aria-label="Group members">
+        <div className="draft-group-members" role="group" aria-label="Membri del gruppo">
           {units.map((unit) => {
             const inOtherGroup = groupedUnitIds.has(unit.id);
             return (
@@ -294,16 +294,16 @@ export function GroupDuplicatePanel({ objects, groups, registry, onApply }: Grou
         {selectedMembers.length > 0 && (
           <div className="draft-group-ports">
             <label className="draft-field">
-              <span>Entry port</span>
-              <select aria-label="Entry port" value={entryKey} onChange={(e) => setEntryKey(e.target.value)}>
+              <span>Porta di ingresso</span>
+              <select aria-label="Porta di ingresso" value={entryKey} onChange={(e) => setEntryKey(e.target.value)}>
                 {entryChoices.map((c) => (
                   <option key={c.key} value={c.key}>{c.label}</option>
                 ))}
               </select>
             </label>
             <label className="draft-field">
-              <span>Exit port</span>
-              <select aria-label="Exit port" value={exitKey} onChange={(e) => setExitKey(e.target.value)}>
+              <span>Porta di uscita</span>
+              <select aria-label="Porta di uscita" value={exitKey} onChange={(e) => setExitKey(e.target.value)}>
                 {exitChoices.map((c) => (
                   <option key={c.key} value={c.key}>{c.label}</option>
                 ))}
@@ -312,15 +312,15 @@ export function GroupDuplicatePanel({ objects, groups, registry, onApply }: Grou
           </div>
         )}
         <button type="button" disabled={!canCreateGroup} onClick={() => void handleGroupCreate()}>
-          Group into node
+          Raggruppa in un nodo
         </button>
 
         {groupList.length > 0 && (
-          <ul className="draft-group-list" aria-label="Existing groups">
+          <ul className="draft-group-list" aria-label="Gruppi esistenti">
             {groupList.map((grp) => (
               <li key={grp.id} className="draft-group-item">
                 <span>
-                  <strong>{grp.name}</strong> ({grp.members.length} units)
+                  <strong>{grp.name}</strong> ({grp.members.length} unità)
                 </span>
                 <button
                   type="button"
@@ -328,13 +328,13 @@ export function GroupDuplicatePanel({ objects, groups, registry, onApply }: Grou
                     void onApply([{ op: "toggle_group_collapsed", group_id: grp.id, collapsed: !grp.collapsed }])
                   }
                 >
-                  {grp.collapsed ? "Expand" : "Collapse"}
+                  {grp.collapsed ? "Espandi" : "Comprimi"}
                 </button>
                 <button
                   type="button"
                   onClick={() => void onApply([{ op: "ungroup_units", group_id: grp.id }])}
                 >
-                  Ungroup
+                  Separa
                 </button>
               </li>
             ))}
@@ -343,43 +343,43 @@ export function GroupDuplicatePanel({ objects, groups, registry, onApply }: Grou
       </div>
 
       <div className="draft-group-panel__col">
-        <h3>Duplicate</h3>
+        <h3>Duplica</h3>
         <label className="draft-field">
-          <span>Source group or unit</span>
-          <select aria-label="Duplicate source" value={dupTarget} onChange={(e) => setDupTarget(e.target.value)}>
-            {groupList.length === 0 && singleUnits.length === 0 && <option value="">No eligible source</option>}
+          <span>Gruppo o unità sorgente</span>
+          <select aria-label="Sorgente duplicazione" value={dupTarget} onChange={(e) => setDupTarget(e.target.value)}>
+            {groupList.length === 0 && singleUnits.length === 0 && <option value="">Nessuna sorgente idonea</option>}
             {groupList.map((grp) => (
               <option key={`g-${grp.id}`} value={`group:${grp.id}`}>
-                Group: {grp.name} ({grp.members.length} units)
+                Gruppo: {grp.name} ({grp.members.length} unità)
               </option>
             ))}
             {singleUnits.map((unit) => (
               <option key={`u-${unit.id}`} value={`unit:${unit.id}`}>
-                Unit: {unit.tag} ({unit.type})
+                Unità: {unit.tag} ({unit.type})
               </option>
             ))}
           </select>
         </label>
-        <div className="draft-group-mode" role="group" aria-label="Duplication mode">
+        <div className="draft-group-mode" role="group" aria-label="Modalità di duplicazione">
           <button
             type="button"
             aria-pressed={dupMode === "series"}
             onClick={() => setDupMode("series")}
           >
-            Series
+            In serie
           </button>
           <button
             type="button"
             aria-pressed={dupMode === "parallel"}
             onClick={() => setDupMode("parallel")}
           >
-            Parallel
+            In parallelo
           </button>
         </div>
         <label className="draft-field">
-          <span>Copies</span>
+          <span>Copie</span>
           <NumericInput
-            aria-label="Copies"
+            aria-label="Copie"
             integer
             min={1}
             max={20}
@@ -388,14 +388,14 @@ export function GroupDuplicatePanel({ objects, groups, registry, onApply }: Grou
           />
         </label>
         <p className="draft-hint" data-testid="duplicate-budget-preview">
-          Budget: {budgetInfo.needed} / {MAX_DRAFT_OBJECTS} new objects ({budgetInfo.total} / {MAX_DRAFT_OBJECTS} total)
+          Budget: {budgetInfo.needed} / {MAX_DRAFT_OBJECTS} nuovi oggetti ({budgetInfo.total} / {MAX_DRAFT_OBJECTS} totali)
         </p>
         <button
           type="button"
           disabled={!dupTarget || !copies || copies < 1 || budgetInfo.over}
           onClick={() => void handleDuplicate()}
         >
-          Duplicate
+          Duplica
         </button>
       </div>
     </section>

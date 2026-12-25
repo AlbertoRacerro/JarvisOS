@@ -55,8 +55,8 @@ assert.equal((editor.match(/op: "set_route"/g) ?? []).length, 0, "set_route ops 
 console.log("158 waypoint edit is layout-only: PASS");
 
 // Inputs vs results: the inspector separates editable inputs from read-only DWSIM results.
-assert.ok(editor.includes('className="draft-fieldset draft-inputs" aria-label="Inputs"'));
-assert.ok(editor.includes('aria-label="Results (read-only)"'));
+assert.ok(editor.includes('className="draft-fieldset draft-inputs" aria-label="Parametri di ingresso"'));
+assert.ok(editor.includes('aria-label="Risultati (sola lettura)"'));
 assert.ok(editor.includes('(param.classification ?? "input") === "input"'), "only input params become editable fields");
 
 // Render ResultProperties server-side: result rows are read-only and spec/result rows are distinct.

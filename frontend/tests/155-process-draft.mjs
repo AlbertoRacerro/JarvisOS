@@ -35,9 +35,9 @@ if (/\b(?:localStorage|sessionStorage)\b/.test(editor + proposals)) fail("draft 
 // Verified materialization and run binding.
 has(editor, "materialization_mismatch", "materialization mismatch must be rendered");
 has(editor, "draft-diffs", "mismatch diagnostics must list path, expected and actual");
-has(editor, "Retry", "a mismatch must offer a retry");
+has(editor, "Riprova", "a mismatch must offer a retry");
 has(editor, 'results.state === "stale"', "stale results must be marked");
-has(editor, "Values below describe that revision, not the current draft.", "stale banner must name the solved revision");
+has(editor, "I valori sotto descrivono quella revisione, non la bozza attuale.", "stale banner must name the solved revision");
 has(editor, "solvedRun.draft_revision", "results must show their exact revision");
 has(editor, "materialization_fingerprint", "results must show the materialization fingerprint");
 has(editor, "registry.unsupported", "unsupported equipment must be shown as unsupported");
@@ -48,7 +48,7 @@ has(editor, "draft-proposal-badge", "proposal badges must show old and new value
 has(editor, "formatQuantity(change.current)} → ${formatQuantity(change.proposed)}", "badges must show current → proposed");
 has(proposals, "approveProposal(", "proposals must be approvable");
 has(proposals, "rejectProposal(", "proposals must be rejectable");
-has(proposals, "The draft is unchanged until you approve.", "the pending state must be explicit");
+has(proposals, "La bozza resta invariata finché non approvi.", "the pending state must be explicit");
 has(proposals, 'proposal.state === "stale"', "stale proposals cannot be approved");
 has(proposals, "announceDraftChanged(", "Sidecar decisions must refresh the canvas");
 has(app, "<ProcessProposals workspaceId={workspaceId} />", "the Sidecar must present process proposals");

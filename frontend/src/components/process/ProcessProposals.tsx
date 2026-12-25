@@ -69,28 +69,28 @@ export default function ProcessProposals({ workspaceId, draftId, proposals, onDe
       onDecided?.();
       await refresh();
     } catch (cause) {
-      setMessage(cause instanceof DraftApiError ? `${cause.message} (${cause.code})` : "The decision could not be recorded.");
+      setMessage(cause instanceof DraftApiError ? `${cause.message} (${cause.code})` : "Impossibile registrare la decisione.");
     } finally {
       setBusy(null);
     }
   };
 
   return (
-    <section className="process-proposals" aria-label="Proposed process changes">
-      <h3>Proposed flowsheet changes</h3>
+    <section className="process-proposals" aria-label="Modifiche proposte al processo">
+      <h3>Modifiche proposte al flowsheet</h3>
       {rows.map((proposal) => {
         const chosen = selection[proposal.proposal_id] ?? proposal.changes.map((_change, index) => index);
         const stale = proposal.state === "stale";
         return (
           <article key={proposal.proposal_id} className={`process-proposal${stale ? " process-proposal--stale" : ""}`}>
             <header>
-              <strong>{proposal.source.startsWith("hermes") ? "Hermes proposes" : "Proposal"}</strong>
-              <span>on revision {proposal.base_revision.split(":")[0]}</span>
+              <strong>{proposal.source.startsWith("hermes") ? "Hermes propone" : "Proposta"}</strong>
+              <span>sulla revisione {proposal.base_revision.split(":")[0]}</span>
             </header>
             {proposal.rationale && <p className="process-proposal__why">{proposal.rationale}</p>}
             <table>
               <thead>
-                <tr><th aria-label="Include" /><th>Target</th><th>Property</th><th>Current</th><th>Proposed</th></tr>
+                <tr><th aria-label="Includi" /><th>Oggetto</th><th>Proprietà</th><th>Attuale</th><th>Proposto</th></tr>
               </thead>
               <tbody>
                 {proposal.changes.map((change, index) => (
@@ -98,7 +98,7 @@ export default function ProcessProposals({ workspaceId, draftId, proposals, onDe
                     <td>
                       <input
                         type="checkbox"
-                        aria-label={`Include ${change.target} ${propertyLabel(change.property)}`}
+                        aria-label={`Includi ${change.target} ${propertyLabel(change.property)}`}
                         checked={chosen.includes(index)}
                         disabled={stale || proposal.changes.length === 1}
                         onChange={(event) =>
@@ -120,9 +120,9 @@ export default function ProcessProposals({ workspaceId, draftId, proposals, onDe
               </tbody>
             </table>
             {stale ? (
-              <p className="process-proposal__stale">The draft changed after this proposal. It can only be rejected.</p>
+              <p className="process-proposal__stale">La bozza è cambiata dopo questa proposta. Può solo essere rifiutata.</p>
             ) : (
-              <p className="process-proposal__note">The draft is unchanged until you approve. DWSIM is not contacted.</p>
+              <p className="process-proposal__note">La bozza resta invariata finché non approvi. DWSIM non viene contattato.</p>
             )}
             <div className="process-proposal__actions">
               <button
@@ -131,10 +131,10 @@ export default function ProcessProposals({ workspaceId, draftId, proposals, onDe
                 disabled={stale || busy !== null || chosen.length === 0}
                 onClick={() => void decide(proposal, true)}
               >
-                Approve{chosen.length !== proposal.changes.length ? ` ${chosen.length} of ${proposal.changes.length}` : ""}
+                Approva{chosen.length !== proposal.changes.length ? ` ${chosen.length} di ${proposal.changes.length}` : ""}
               </button>
               <button type="button" disabled={busy !== null} onClick={() => void decide(proposal, false)}>
-                Reject
+                Rifiuta
               </button>
             </div>
           </article>

@@ -76,7 +76,7 @@ assert.match(cards, /change\.before \? `\$\{change\.before\} → ` : ""/);
 assert.match(cards, /Revision \{action\.result_revision\.split\(":", 1\)\[0\]\}/);
 assert.match(cards, /result_revision \}\) => \(\{ request, request_digest, origin, result_revision \}\)/);
 const processEditor = fs.readFileSync(new URL("../src/stages/ProcessDraftEditor.tsx", import.meta.url), "utf8");
-assert.match(processEditor, /refreshed draft revision \$\{next\.revision\.split\(":", 1\)\[0\]\}/);
+assert.match(processEditor, /aggiornata alla revisione \$\{next\.revision\.split\(":", 1\)\[0\]\}/);
 assert.match(actionApi, /`\$\{basePath\(workspaceId\)\}\/brief`/);
 assert.match(actionApi, /\/\$\{encodeURIComponent\(actionId\)\}\/apply/);
 assert.match(bluecadViewer, /camera\.updateMatrixWorld\(true\);\s*raycaster\.setFromCamera\(pointer, camera\)/);

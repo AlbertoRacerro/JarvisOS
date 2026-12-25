@@ -30,7 +30,23 @@ import { resultsLayout, streamLabel } from "../components/process/resultsLayout"
 import { DofPanel } from "../components/process/DofPanel";
 import { GroupDuplicatePanel } from "../components/process/GroupDuplicatePanel";
 import { LimitingScanPanel } from "../components/process/LimitingScanPanel";
-import { useFlowsheetViewport, ZOOM_MAX, ZOOM_MIN } from "../components/process/useFlowsheetViewport";
+import {
+  autoLayoutFlowsheet,
+  findNonOverlappingSpot,
+  FLOWSHEET_MARGIN_X,
+  FLOWSHEET_MARGIN_Y,
+  FLOWSHEET_STREAM_BOX_H,
+  FLOWSHEET_STREAM_BOX_W,
+  FLOWSHEET_STREAM_R,
+  FLOWSHEET_UNIT_H,
+  FLOWSHEET_UNIT_W,
+  resolveOverlaps,
+  useFlowsheetViewport,
+  ZOOM_MAX,
+  ZOOM_MIN,
+  type LayoutEdge,
+  type LayoutNode,
+} from "../components/process/useFlowsheetViewport";
 import { ContextMenu, MenuButton, useContextMenu } from "../components/ui/ContextMenu";
 import type { ContextMenuItem } from "../components/ui/ContextMenu";
 import {
@@ -99,14 +115,14 @@ type Drag = { id: string; pointer: Point; origin: Point; moved: boolean };
 type RouteDrag = { stream: string; index: number; points: Point[]; pointer: Point; moved: boolean };
 type Notice = { tone: "info" | "danger" | "success"; text: string } | null;
 
-const UNIT_W = 76;
-const UNIT_H = 44;
-const STREAM_R = 7;
+const UNIT_W = FLOWSHEET_UNIT_W;
+const UNIT_H = FLOWSHEET_UNIT_H;
+const STREAM_R = FLOWSHEET_STREAM_R;
 
 const formatCultureValue = (value: { display?: DraftQuantity | null; reason?: string }) =>
   value.display
-    ? `${new Intl.NumberFormat("en-US", { maximumSignificantDigits: 5 }).format(value.display.value)} ${unitLabel(value.display.unit)}`
-    : value.reason ?? "unknown";
+    ? `${new Intl.NumberFormat("it-IT", { maximumSignificantDigits: 5 }).format(value.display.value)} ${unitLabel(value.display.unit)}`
+    : value.reason ?? "sconosciuto";
 
 function distinctFindings(findings: Finding[]) {
   const seen = new Set<string>();
@@ -201,14 +217,19 @@ function mixedFailureCode(errors: unknown): string | null {
 const errorText = (cause: unknown) =>
   cause instanceof DraftApiError
     ? `${cause.message}${cause.detail.field ? ` (${String(cause.detail.field)})` : ""} · ${cause.code}`
-    : "The request failed.";
+    : "Richiesta non riuscita.";
 
 const portY = (count: number, port: number) => (port - (count - 1) / 2) * 14;
 const energyPortX = (count: number, index: number) => (index - (count - 1) / 2) * 16;
 const isEnergy = (item: DraftObject) => item.type === "EnergyStream";
 const isOptionParam = (param: RegistryParam) => Boolean(param.options?.length) || param.kind === "bool" || param.kind === "boolean";
-const boolOptions: RegistryOption[] = [{ value: true, label: "Yes" }, { value: false, label: "No" }];
+const boolOptions: RegistryOption[] = [{ value: true, label: "Sì" }, { value: false, label: "No" }];
 const REACTOR_TABS = ["Setup", "Kinetics", "Results"] as const;
+const REACTOR_TAB_LABELS: Record<(typeof REACTOR_TABS)[number], string> = {
+  Setup: "Configurazione",
+  Kinetics: "Cinetica",
+  Results: "Risultati",
+};
 const TAG_PREFIX: Record<string, string> = {
   Heater: "H", Cooler: "C", Pump: "P", Valve: "V", Mixer: "M", Flash: "F", Splitter: "SP",
   HeatExchanger: "HX", Recycle: "R", PFR: "PFR", CSTR: "CSTR", DistillationColumn: "T", PhotobioreactorT1: "PBR", ShearExposure: "SE", Pipe: "TB",
@@ -367,7 +388,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
         setDrafts(rows);
         const initial = initialDraftId ? rows.find((row) => row.draft_id === initialDraftId) : rows[0];
         if (initialDraftId && !initial) {
-          setNotice({ tone: "danger", text: "The Process draft referenced by this Design version is unavailable." });
+          setNotice({ tone: "danger", text: "La bozza di processo associata a questa versione di Design non è disponibile." });
           return;
         }
         if (initial) {
@@ -473,7 +494,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           return true;
         } catch (cause) {
           const message = cause instanceof DraftApiError && cause.status === 409 && !cause.code.startsWith("CFD_")
-            ? "The draft changed elsewhere. It was reloaded; re-apply your edit."
+            ? "La bozza è stata modificata altrove ed è stata ricaricata; riapplica la modifica."
             : errorText(cause);
           failureMessage = message;
           if (cause instanceof DraftApiError && cause.status === 409) {
@@ -665,8 +686,8 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
       const detail = (event as CustomEvent<{ workspaceId?: string; surface?: string; draftId?: string | null }>).detail;
       if (detail?.workspaceId !== workspaceId || detail.surface !== "process" || !draft || (detail.draftId && detail.draftId !== draft.draft_id)) return;
       jarvisEdits.current = true;
-      void loadDraft(draft.draft_id).then((next) => setNotice({ tone: "success", text: `Workspace action refreshed draft revision ${next.revision.split(":", 1)[0]}.` }))
-        .catch(() => setNotice({ tone: "danger", text: "The workspace action completed, but the Process draft could not be refreshed." }));
+      void loadDraft(draft.draft_id).then((next) => setNotice({ tone: "success", text: `Azione workspace aggiornata alla revisione ${next.revision.split(":", 1)[0]}.` }))
+        .catch(() => setNotice({ tone: "danger", text: "Azione workspace completata, ma impossibile aggiornare la bozza di processo." }));
     };
     window.addEventListener("jarvis:workspace-action", refresh);
     return () => window.removeEventListener("jarvis:workspace-action", refresh);
@@ -685,7 +706,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     const missing = shownFindings.find((item) => item.severity === "blocker" && (draft?.objects ?? []).some((object) => object.tag === item.object)), object = draft?.objects.find((item) => item.tag === missing?.object);
     if (!object || shownFindings.some((item) => item.severity === "blocker" && !item.object)) openSetup(); else setSelectedId(object.id);
   };
-  const countLabel = `${shownBlockerCount ? `${shownBlockerCount} blocker${shownBlockerCount === 1 ? "" : "s"}` : "no blockers"}, ${shownWarningCount} warning${shownWarningCount === 1 ? "" : "s"}`;
+  const countLabel = `${shownBlockerCount ? `${shownBlockerCount} ${shownBlockerCount === 1 ? "blocco" : "blocchi"}` : "nessun blocco"}, ${shownWarningCount} ${shownWarningCount === 1 ? "avviso" : "avvisi"}`;
   const pending = (draft?.proposals ?? []).filter((item) => item.state === "pending");
   const proposalTargets = useMemo(() => {
     const map = new Map<string, Proposal["changes"]>();
@@ -720,11 +741,28 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   useEffect(() => { setReactorTab("Setup"); }, [selected?.id]);
 
   const orientationItems: ContextMenuItem[] = contextUnit ? [
-    { id: "mirror-lr", label: contextUnit.flip_x ? "Unmirror left ↔ right" : "Mirror left ↔ right", onSelect: () => void apply([{ op: "set_orientation", id: contextUnit.id, flip_x: !contextUnit.flip_x }]) },
-    { id: "mirror-tb", label: contextUnit.flip_y ? "Unmirror top ↕ bottom" : "Mirror top ↕ bottom", onSelect: () => void apply([{ op: "set_orientation", id: contextUnit.id, flip_y: !contextUnit.flip_y }]) },
+    { id: "mirror-lr", label: contextUnit.flip_x ? "Annulla specchio sinistra ↔ destra" : "Specchia sinistra ↔ destra", onSelect: () => void apply([{ op: "set_orientation", id: contextUnit.id, flip_x: !contextUnit.flip_x }]) },
+    { id: "mirror-tb", label: contextUnit.flip_y ? "Annulla specchio alto ↕ basso" : "Specchia alto ↕ basso", onSelect: () => void apply([{ op: "set_orientation", id: contextUnit.id, flip_y: !contextUnit.flip_y }]) },
   ] : [];
 
-  const position = (item: DraftObject): Point => overrides[item.id] ?? { x: item.x, y: item.y };
+  const unitWidth = (unit: DraftObject) => Math.max(UNIT_W, (specOf(unit)?.label.length ?? 8) * 6.2 + 20);
+  const layoutNodes = useMemo<LayoutNode[]>(
+    () =>
+      objects
+        .filter((item) => item.kind === "unit" || (!item.source || !item.target))
+        .map((item) => ({
+          id: item.id,
+          kind: item.kind,
+          x: item.x,
+          y: item.y,
+          w: item.kind === "unit" ? unitWidth(item) : FLOWSHEET_STREAM_BOX_W,
+          h: item.kind === "unit" ? UNIT_H : FLOWSHEET_STREAM_BOX_H,
+        })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [objects, registry],
+  );
+  const nudgedPositions = useMemo(() => resolveOverlaps(layoutNodes, 16, 16), [layoutNodes]);
+  const position = (item: DraftObject): Point => overrides[item.id] ?? nudgedPositions[item.id] ?? { x: item.x, y: item.y };
   const toSvg = (event: { clientX: number; clientY: number }): Point => {
     const svg = svgRef.current;
     const matrix = svg?.getScreenCTM();
@@ -732,8 +770,6 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
     return { x: point.x, y: point.y };
   };
-
-  const unitWidth = (unit: DraftObject) => Math.max(UNIT_W, (specOf(unit)?.label.length ?? 8) * 6.2 + 20);
   // Port geometry follows the saved layout orientation; endpoint identity and port order stay authoritative.
   const portAnchor = (unit: DraftObject, end: "source" | "target", port: number, energy: boolean): Anchor => {
     const spec = specOf(unit);
@@ -861,22 +897,46 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     if (drag.moved && moved) void apply([{ op: "move", id: drag.id, x: moved.x, y: moved.y }]);
   };
 
+  const existingBoxes = () =>
+    layoutNodes.map((node) => {
+      const pos = overrides[node.id] ?? nudgedPositions[node.id] ?? { x: node.x, y: node.y };
+      return { x: pos.x, y: pos.y, w: node.w, h: node.h };
+    });
+
   const addStudioUnit = (entry: StudioPaletteUnit) => {
-    const spot = { x: 80 + (objects.length % 6) * 130, y: 90 + Math.floor(objects.length / 6) * 130 };
+    const w = Math.max(UNIT_W, entry.label.length * 6.2 + 20);
+    const spot = findNonOverlappingSpot(existingBoxes(), { w, h: UNIT_H }, 95, FLOWSHEET_MARGIN_X, FLOWSHEET_MARGIN_Y);
     const id = nextId(objects, "u");
     void apply([addStudioUnitOp(entry, id, nextTag(objects, "SU-"), spot)]).then(() => setSelectedId(id));
   };
   const addUnit = (type: string) => {
-    const spot = { x: 80 + (objects.length % 6) * 130, y: 90 + Math.floor(objects.length / 6) * 130 };
+    const labelLen = unitSpec(type)?.label.length ?? 8;
+    const w = Math.max(UNIT_W, labelLen * 6.2 + 20);
+    const spot = findNonOverlappingSpot(existingBoxes(), { w, h: UNIT_H }, 95, FLOWSHEET_MARGIN_X, FLOWSHEET_MARGIN_Y);
     const prefix = TAG_PREFIX[type] ?? (type.replace(/[^A-Z]/g, "") || "U");
     const id = nextId(objects, "u");
     void apply([{ op: "add_unit", id, type, tag: nextTag(objects, `${prefix}-`), ...spot }]).then(() => setSelectedId(id));
   };
   const addStream = (streamType: "material" | "energy") => {
-    const spot = { x: 80 + (objects.length % 6) * 130, y: (streamType === "energy" ? 120 : 70) + Math.floor(objects.length / 6) * 130 };
+    const preferredY = streamType === "energy" ? 130 : 95;
+    const spot = findNonOverlappingSpot(existingBoxes(), { w: FLOWSHEET_STREAM_BOX_W, h: FLOWSHEET_STREAM_BOX_H }, preferredY, FLOWSHEET_MARGIN_X, FLOWSHEET_MARGIN_Y);
     const id = nextId(objects, streamType === "energy" ? "e" : "s");
     const tag = nextTag(objects, streamType === "energy" ? "E" : "S");
     void apply([{ op: "add_stream", id, tag, stream_type: streamType, ...spot }]).then(() => setSelectedId(id));
+  };
+  const runAutoLayout = () => {
+    const edges: LayoutEdge[] = objects
+      .filter((item) => item.kind === "stream" && item.source && item.target)
+      .map((item) => ({ sourceId: item.source!.unit, targetId: item.target!.unit }));
+    const nextPositions = autoLayoutFlowsheet(layoutNodes, edges, FLOWSHEET_MARGIN_X, FLOWSHEET_MARGIN_Y);
+    const ops: DraftOp[] = [];
+    for (const node of layoutNodes) {
+      const target = nextPositions[node.id];
+      if (target && (target.x !== node.x || target.y !== node.y)) {
+        ops.push({ op: "move", id: node.id, x: target.x, y: target.y });
+      }
+    }
+    if (ops.length) void apply(ops);
   };
 
   // Attach to the latest solve of this draft: after a page reload, recorded histories included, and when Jarvis starts one.
@@ -1031,27 +1091,27 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     }
   const viewport = useFlowsheetViewport(svgRef, { x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY });
 
-  if (!registry) return <div className="draft-editor draft-editor--loading">{notice?.text ?? "Loading process draft…"}</div>;
+  if (!registry) return <div className="draft-editor draft-editor--loading">{notice?.text ?? "Caricamento bozza di processo…"}</div>;
   // While an existing draft is still being read, the empty state (and its Create button) must not show:
   // it would invite a duplicate draft.
   if (!draft && (initialDraftId || drafts.length)) return <div className="draft-editor draft-editor--empty">
-    <p role={notice ? "alert" : "status"}>{notice?.text ?? "Loading process draft…"}</p>
+    <p role={notice ? "alert" : "status"}>{notice?.text ?? "Caricamento bozza di processo…"}</p>
   </div>;
   if (!draft)
     return (
       <div className="draft-editor draft-editor--empty">
-        <p>This project has no flowsheet yet. Create one to start drawing the plant; DWSIM computes it when you press Run or ask Jarvis to.</p>
+        <p>Questo progetto non ha ancora un flowsheet. Creane uno per iniziare a disegnare l&apos;impianto; DWSIM lo calcolerà quando premi Avvia o chiedi a Jarvis.</p>
         <button
           type="button"
           className="primary-button"
           onClick={() =>
-            void createDraft(workspaceId, "Process draft").then((created) => {
+            void createDraft(workspaceId, "Bozza di processo").then((created) => {
               accept(created);
               setDrafts([{ draft_id: created.draft_id, name: created.name, revision: created.revision, updated_at: "" }]);
             })
           }
         >
-          Create process draft
+          Crea bozza di processo
         </button>
         {notice && <p role="alert">{notice.text}</p>}
       </div>
@@ -1107,7 +1167,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
                     saveRoute(stream.id, removeVertex(points, offset + 2));
                   }}
                 >
-                  <title>Double-click to remove this bend</title>
+                  <title>Doppio clic per rimuovere questa piega</title>
                 </rect>
               ))}
           </g>
@@ -1187,7 +1247,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           </>}
           {[...(spec?.energy_inlets ?? []), ...(spec?.energy_outlets ?? [])].map((name, index, all) => (
             <rect key={`energy-${index}`} className="draft-port--energy" x={point.x + energyPortX(all.length, index) * (item.flip_x ? -1 : 1) - 3} y={point.y + (item.flip_y ? -1 : 1) * (UNIT_H / 2 - 3)} width={6} height={6}>
-              <title>{name} (energy)</title>
+              <title>{name} (energia)</title>
             </rect>
           ))}
           {renderValue(item, point)}
@@ -1234,9 +1294,9 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
                               owner: "dwsim" | "jarvis_bio" = "dwsim", title?: string) => {
     if (!solvedRun || results.state === "none") return null;
     return (
-      <fieldset className={`draft-fieldset draft-outputs${results.state === "stale" ? " is-stale" : ""}`} aria-label="Results (read-only)">
-        <legend>{title ?? `Results · ${ownerShort(owner)}`}{results.state === "stale" ? " (stale)" : ""}</legend>
-        {properties?.length ? <ResultProperties properties={properties} stale={results.state === "stale"} label="Result properties" /> : legacy}
+      <fieldset className={`draft-fieldset draft-outputs${results.state === "stale" ? " is-stale" : ""}`} aria-label="Risultati (sola lettura)">
+        <legend>{title ?? `Risultati · ${ownerShort(owner)}`}{results.state === "stale" ? " (non aggiornati)" : ""}</legend>
+        {properties?.length ? <ResultProperties properties={properties} stale={results.state === "stale"} label="Proprietà risultato" /> : legacy}
       </fieldset>
     );
   };
@@ -1262,9 +1322,9 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
       <>
         {(["source", "target"] as const).map((end) => (
           <label key={end} className="draft-field">
-            <span>{end === "source" ? (energy ? "From (energy outlet)" : "From (unit outlet)") : energy ? "To (energy inlet)" : "To (unit inlet)"}</span>
+            <span>{end === "source" ? (energy ? "Da (uscita energia)" : "Da (uscita unità)") : energy ? "A (ingresso energia)" : "A (ingresso unità)"}</span>
             <select
-              aria-label={end === "source" ? "Stream source" : "Stream target"}
+              aria-label={end === "source" ? "Sorgente corrente" : "Destinatario corrente"}
               value={stream[end] ? `${stream[end]!.unit}:${stream[end]!.port}` : ""}
               onChange={(event) => {
                 const [unit, port] = event.target.value.split(":");
@@ -1275,7 +1335,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
                 );
               }}
             >
-              <option value="">{end === "source" ? "— feed (no source)" : "— product (no target)"}</option>
+              <option value="">{end === "source" ? "— alimento (nessuna sorgente)" : "— prodotto (nessun destinatario)"}</option>
               {streamOptions(end, energy).map((option) => (
                 <option key={option.value} value={option.value}>{option.label}</option>
               ))}
@@ -1283,22 +1343,22 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           </label>
         ))}
         <div className="draft-route-tools">
-          <span className="draft-hint">Route: drag a segment to offset it, double-click to add a bend.</span>
+          <span className="draft-hint">Percorso: trascina un segmento per spostarlo, doppio clic per aggiungere una piega.</span>
           <button
             type="button"
             disabled={!stream.route?.length && !routeOverrides[stream.id]?.length}
             onClick={() => saveRoute(stream.id, [])}
           >
-            Reset route
+            Reimposta percorso
           </button>
         </div>
         {energy ? (
           dutyIsInput(stream) && powerUnits.length ? (
-            <fieldset className="draft-fieldset draft-inputs" aria-label="Inputs">
-              <legend>Inputs</legend>
+            <fieldset className="draft-fieldset draft-inputs" aria-label="Parametri di ingresso">
+              <legend>Parametri di ingresso</legend>
               <QuantityInput
                 target={fieldTarget("duty")}
-                label="Duty"
+                label="Potenza termica"
                 kind="power"
                 stored={stream.spec?.duty}
                 units={powerUnits}
@@ -1310,25 +1370,25 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
                 disabled={!form.duty}
                 onClick={() => {
                   const values = quantitiesFrom(form, stream.spec as Record<string, StoredQuantity | undefined>);
-                  if (!values) return setNotice({ tone: "danger", text: "Enter numbers only." });
+                  if (!values) return setNotice({ tone: "danger", text: "Inserisci solo numeri." });
                   void apply([{ op: "set_stream_spec", stream: stream.id, ...values }]);
                 }}
               >
-                Apply duty
+                Applica potenza
               </button>
             </fieldset>
           ) : (
-            <p className="draft-hint">Duty is calculated by DWSIM in the connected unit&apos;s current mode.</p>
+            <p className="draft-hint">La potenza termica è calcolata da DWSIM nella modalità attuale dell&apos;unità collegata.</p>
           )
         ) : feed ? (
           <>
-          <fieldset className="draft-fieldset draft-inputs" aria-label="Inputs">
-            <legend>Inputs · feed specification</legend>
-            <label className="draft-field"><span>Thermal state</span><select aria-label="Feed thermal state basis" value={stateBasis} onChange={(event) => setStateBasis(event.target.value as typeof stateBasis)}>
-              <option value="temperature">Temperature</option><option value="vapor_fraction">Vapor fraction</option>
+          <fieldset className="draft-fieldset draft-inputs" aria-label="Parametri di ingresso">
+            <legend>Parametri di ingresso · specifica alimento</legend>
+            <label className="draft-field"><span>Stato termico</span><select aria-label="Base stato termico alimento" value={stateBasis} onChange={(event) => setStateBasis(event.target.value as typeof stateBasis)}>
+              <option value="temperature">Temperatura</option><option value="vapor_fraction">Frazione di vapore</option>
             </select></label>
-            <label className="draft-field"><span>Flow basis</span><select aria-label="Feed flow basis" value={flowBasis} onChange={(event) => setFlowBasis(event.target.value as typeof flowBasis)}>
-              <option value="mass_flow">Mass flow</option><option value="molar_flow">Molar flow</option>
+            <label className="draft-field"><span>Base portata</span><select aria-label="Base portata alimento" value={flowBasis} onChange={(event) => setFlowBasis(event.target.value as typeof flowBasis)}>
+              <option value="mass_flow">Portata massica</option><option value="molar_flow">Portata molare</option>
             </select></label>
             {registry.stream_specs.filter((spec) => spec.key === "pressure" || spec.key === stateBasis || spec.key === flowBasis).map((spec) => (
               <QuantityInput
@@ -1347,19 +1407,19 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               disabled={!Object.keys(form).length}
               onClick={() => {
                 const values = quantitiesFrom(form, stream.spec as Record<string, StoredQuantity | undefined>);
-                if (!values) return setNotice({ tone: "danger", text: "Enter numbers only." });
+                if (!values) return setNotice({ tone: "danger", text: "Inserisci solo numeri." });
                 delete values[stateBasis === "temperature" ? "vapor_fraction" : "temperature"];
                 delete values[flowBasis === "mass_flow" ? "molar_flow" : "mass_flow"];
                 void apply([{ op: "set_stream_spec", stream: stream.id, ...values }]);
               }}
             >
-              Apply conditions
+              Applica condizioni
             </button>
-            <label className="draft-field"><span>Composition basis</span><select aria-label="Composition basis" value={compositionBasis} onChange={(event) => setCompositionBasis(event.target.value as typeof compositionBasis)}>
-              <option value="mass">Mass fractions</option><option value="mole">Mole fractions</option>
+            <label className="draft-field"><span>Base composizione</span><select aria-label="Base composizione" value={compositionBasis} onChange={(event) => setCompositionBasis(event.target.value as typeof compositionBasis)}>
+              <option value="mass">Frazioni massive</option><option value="mole">Frazioni molari</option>
             </select></label>
-            <table className="draft-composition" data-jarvis-target={fieldTarget("composition")} aria-label={`Composition (${compositionBasis} fractions)`}>
-              <thead><tr><th>Compound</th><th>{compositionBasis === "mass" ? "Mass fraction" : "Mole fraction"}</th></tr></thead>
+            <table className="draft-composition" data-jarvis-target={fieldTarget("composition")} aria-label={`Composizione (${compositionBasis === "mass" ? "frazioni massive" : "frazioni molari"})`}>
+              <thead><tr><th>Composto</th><th>{compositionBasis === "mass" ? "Frazione massiva" : "Frazione molare"}</th></tr></thead>
               <tbody>
                 {draft.compounds.map((name) => (
                   <tr key={name}>
@@ -1367,7 +1427,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
                     <td>
                       <input
                         inputMode="decimal"
-                        aria-label={`${name} ${compositionBasis} fraction`}
+                        aria-label={`${name} ${compositionBasis === "mass" ? "frazione massiva" : "frazione molare"}`}
                         value={composition[name] ?? ""}
                         onChange={(event) => setComposition((current) => ({ ...current, [name]: event.target.value }))}
                       />
@@ -1375,43 +1435,43 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
                   </tr>
                 ))}
               </tbody>
-              <tfoot><tr><td>Sum</td><td className={Math.abs(sum - 1) > 1e-6 ? "is-invalid" : ""}>{sum.toPrecision(6)}</td></tr></tfoot>
+              <tfoot><tr><td>Somma</td><td className={Math.abs(sum - 1) > 1e-6 ? "is-invalid" : ""}>{sum.toPrecision(6)}</td></tr></tfoot>
             </table>
-            {!draft.compounds.length && <p className="draft-hint">Declare compounds in Thermo first.</p>}
+            {!draft.compounds.length && <p className="draft-hint">Dichiara prima i composti in Termodinamica.</p>}
             <button
               type="button"
               disabled={!draft.compounds.length}
               onClick={() => {
                 const entries = Object.entries(composition).filter(([, text]) => text.trim() !== "");
                 if (entries.some(([, text]) => !Number.isFinite(Number(text))))
-                  return setNotice({ tone: "danger", text: "Composition fractions must be numbers." });
+                  return setNotice({ tone: "danger", text: "Le frazioni di composizione devono essere numeri." });
                 void apply([{ op: "set_stream_spec", stream: stream.id, composition_basis: compositionBasis,
                   composition: Object.fromEntries(entries.map(([name, text]) => [name, Number(text)])) }]);
               }}
             >
-              Apply {compositionBasis} composition
+              Applica composizione {compositionBasis === "mass" ? "massiva" : "molare"}
             </button>
           </fieldset>
-          <fieldset className="draft-fieldset draft-inputs" aria-label="Culture medium">
-            <legend>Culture medium</legend>
+          <fieldset className="draft-fieldset draft-inputs" aria-label="Terreno di coltura">
+            <legend>Terreno di coltura</legend>
             <label className="draft-check">
-              <input type="checkbox" aria-label="This feed carries a culture" checked={cultureEnabled}
+              <input type="checkbox" aria-label="Questo alimento contiene una coltura" checked={cultureEnabled}
                 onChange={(event) => {
                   setCultureEnabled(event.target.checked);
                   if (!event.target.checked && stream.spec?.culture)
                     void apply([{ op: "set_stream_culture", stream: stream.id, culture: null }]);
                 }} />
-              <span>This feed carries a culture</span>
+              <span>Questo alimento contiene una coltura</span>
             </label>
             {cultureEnabled && <>
               {([
-                ["biomass", "Biomass X", "mass_concentration"],
-                ["nitrogen", "Dissolved nitrogen (as N)", "mass_concentration"],
-                ["phosphorus", "Dissolved phosphorus (as P)", "mass_concentration"],
-                ["oxygen", "Dissolved O₂", "mass_concentration"],
+                ["biomass", "Biomassa X", "mass_concentration"],
+                ["nitrogen", "Azoto disciolto (come N)", "mass_concentration"],
+                ["phosphorus", "Fosforo disciolto (come P)", "mass_concentration"],
+                ["oxygen", "O₂ disciolto", "mass_concentration"],
                 ["dic", "DIC", "molar_concentration"],
                 ["ph", "pH", "ph"],
-                ["salinity", "Salinity", "salinity"],
+                ["salinity", "Salinità", "salinity"],
               ] as const).map(([key, label, kind]) => (
                 <QuantityInput key={key} label={label} kind={kind}
                   stored={stream.spec?.culture?.[key]}
@@ -1421,22 +1481,22 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               ))}
               <button type="button" onClick={() => {
                 const quantities = quantitiesFrom(cultureForm, stream.spec?.culture);
-                if (!quantities) return setNotice({ tone: "danger", text: "Culture values must be numbers." });
+                if (!quantities) return setNotice({ tone: "danger", text: "I valori della coltura devono essere numeri." });
                 const culture = Object.fromEntries(Object.entries(quantities).filter(([key]) =>
                   ["biomass", "nitrogen", "phosphorus", "oxygen", "dic", "ph", "salinity"].includes(key)));
                 if (!culture.biomass || !culture.salinity)
-                  return setNotice({ tone: "danger", text: "A culture feed needs biomass and salinity." });
+                  return setNotice({ tone: "danger", text: "Un alimento con coltura richiede biomassa e salinità." });
                 void apply([{ op: "set_stream_culture", stream: stream.id, culture }]);
-              }}>Apply culture</button>
+              }}>Applica coltura</button>
             </>}
           </fieldset>
           </>
         ) : (
-          <p className="draft-hint">Computed by DWSIM from its upstream unit. Only feed streams take specifications.</p>
+          <p className="draft-hint">Calcolato da DWSIM dall&apos;unità a monte. Solo le correnti di alimento accettano specifiche.</p>
         )}
         {!feed && cultureResult && (
-          <fieldset className={`draft-fieldset draft-culture-results${results.state === "stale" ? " is-stale" : ""}`} aria-label="Culture results read-only">
-            <legend>Culture · Jarvis{results.state === "stale" ? " (stale)" : ""}</legend>
+          <fieldset className={`draft-fieldset draft-culture-results${results.state === "stale" ? " is-stale" : ""}`} aria-label="Risultati coltura (sola lettura)">
+            <legend>Coltura · Jarvis{results.state === "stale" ? " (non aggiornati)" : ""}</legend>
             {cultureResult.status === "failed" ? <p>{cultureResult.message}</p> : <>
               <dl className="draft-results-inline">
                 {Object.entries(cultureResult.values).map(([key, value]) => (
@@ -1456,7 +1516,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               {Object.entries(shown.display).map(([key, value]) => (
                 <div key={key}><dt>{key.replace("_", " ")}</dt><dd>{formatQuantity(value)}</dd></div>
               ))}
-              {shown.vapor_fraction != null && <div><dt>vapor fraction</dt><dd>{shown.vapor_fraction.toPrecision(4)}</dd></div>}
+              {shown.vapor_fraction != null && <div><dt>frazione di vapore</dt><dd>{shown.vapor_fraction.toPrecision(4)}</dd></div>}
             </dl>
           ),
           shown?.owner === "jarvis_bio" ? "jarvis_bio" : "dwsim",
@@ -1479,7 +1539,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             if (picked !== undefined) setOptionForm((form_) => ({ ...form_, [param.key]: optionValue(picked) }));
           }}
         >
-          {current === undefined && <option value="">Choose…</option>}
+          {current === undefined && <option value="">Scegli…</option>}
           {choices.map((choice) => (
             <option key={String(optionValue(choice))} value={String(optionValue(choice))}>{optionLabel(choice)}</option>
           ))}
@@ -1490,7 +1550,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
 
   const renderUnitInspector = (unit: DraftObject) => {
     const spec = specOf(unit);
-    if (!spec) return <p>Unsupported unit type.</p>;
+    if (!spec) return <p>Tipo di unità non supportato.</p>;
     if (isStudioUnit(unit)) return <StudioUnitInspector key={`${unit.id}:${draft.revision}`} unit={unit} objects={objects} status={draft.studio_units?.[unit.id]}
       provenance={resultsView?.studio_units?.[unit.tag]} failure={unitFailure(unit.tag)} resultsState={results.state} apply={apply} navigate={navigate}
       showError={(message) => setNotice({ tone: "danger", text: message })} />;
@@ -1529,7 +1589,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     const optionsChanged = Object.keys(optionForm).length > 0;
     return (
       <>
-        {reactor && <div className="reactor-tabs" role="tablist" aria-label="Reactor sections">{REACTOR_TABS.map((name, index) =>
+        {reactor && <div className="reactor-tabs" role="tablist" aria-label="Sezioni reattore">{REACTOR_TABS.map((name, index) =>
           <button key={name} ref={(node) => { reactorTabRefs.current[index] = node; }} type="button" role="tab" id={`${reactorTabBase}-tab-${index}`}
             aria-selected={reactorTab === name} aria-controls={`${reactorTabBase}-panel-${index}`} tabIndex={reactorTab === name ? 0 : -1}
             onClick={() => setReactorTab(name)} onKeyDown={(event) => {
@@ -1538,9 +1598,9 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
                 : event.key === "Home" ? 0 : event.key === "End" ? last : null;
               if (next === null) return;
               event.preventDefault(); setReactorTab(REACTOR_TABS[next]); reactorTabRefs.current[next]?.focus();
-            }}>{name}</button>)}</div>}
+            }}>{REACTOR_TAB_LABELS[name]}</button>)}</div>}
         <div {...panel(0)}>
-        <p className="draft-owner-line"><span className="draft-owner-badge-label">{ownerLabel(spec.owner)}</span> · Culture rule: {spec.culture_rule}</p>
+        <p className="draft-owner-line"><span className="draft-owner-badge-label">{ownerLabel(spec.owner)}</span> · Regola coltura: {spec.culture_rule}</p>
         <dl className="draft-ports">
           {spec.inlets.map((name, port) => (<div key={`in${port}`}><dt>{name}</dt><dd>{connected("target", port, false)}</dd></div>))}
           {spec.outlets.map((name, port) => (<div key={`out${port}`}><dt>{name}</dt><dd>{connected("source", port, false)}</dd></div>))}
@@ -1548,12 +1608,12 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           {(spec.energy_outlets ?? []).map((name, port) => (<div key={`eout${port}`} className="is-energy"><dt>{name}</dt><dd>{connected("source", port, true)}</dd></div>))}
         </dl>
         {(modes.length > 0 || params.length > 0 || links.length > 0 || spec.reactions) && (
-          <fieldset className="draft-fieldset draft-inputs" aria-label="Inputs">
-            <legend>Inputs</legend>
+          <fieldset className="draft-fieldset draft-inputs" aria-label="Parametri di ingresso">
+            <legend>Parametri di ingresso</legend>
             {modes.length > 0 && (
               <label className="draft-field" data-jarvis-target={fieldTarget("mode")}>
-                <span>Mode</span>
-                <select aria-label="Unit mode" ref={modeFocus ? cfdFocusRef(modeFocus) : undefined} value={activeMode} onChange={(event) => { setMode(event.target.value); setForm({}); setOptionForm({}); }}>
+                <span>Modalità</span>
+                <select aria-label="Modalità unità" ref={modeFocus ? cfdFocusRef(modeFocus) : undefined} value={activeMode} onChange={(event) => { setMode(event.target.value); setForm({}); setOptionForm({}); }}>
                   {spec.modes.map((item) => (<option key={modeKey(item)} value={modeKey(item)}>{modeLabel(item)}</option>))}
                 </select>
               </label>
@@ -1591,7 +1651,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
                     workspaceId={workspaceId}
                     draftId={draft.draft_id}
                     buttonText="Collega a risultato CFD"
-                    disabledReason={unit.mode === activeMode ? undefined : "Applica prima la nuova modalità con Apply inputs."}
+                    disabledReason={unit.mode === activeMode ? undefined : "Applica prima la nuova modalità con Applica parametri."}
                     buttonRef={cfdFocusRef(`picker:${unit.id}:${param.key}`)}
                     onBind={bindCfd(param.key)}
                   />
@@ -1604,7 +1664,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               disabled={!Object.keys(form).length && activeMode === (unit.mode ?? "") && !optionsChanged}
               onClick={() => {
                 const values = quantitiesFrom(form, unit.params);
-                if (!values) return setNotice({ tone: "danger", text: "Enter numbers only." });
+                if (!values) return setNotice({ tone: "danger", text: "Inserisci solo numeri." });
                 // An emptied box goes back to what the unit uses when it is not given.
                 const emptied = unit.type === "Pipe" && unit.params?.fluid_viscosity && form.fluid_viscosity && !form.fluid_viscosity.text.trim() ? ["fluid_viscosity"] : [];
                 void apply([
@@ -1619,7 +1679,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
                 ]);
               }}
             >
-              Apply inputs
+              Applica parametri
             </button>
           </fieldset>
         )}
@@ -1629,8 +1689,8 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           showError={(message) => setNotice({ tone: "danger", text: message })} /></div>}
         <div {...panel(2)}>
         {reportedOwner === "jarvis_bio" && reported && (
-          <fieldset className={`draft-fieldset draft-outputs${results.state === "stale" ? " is-stale" : ""}`} aria-label="Jarvis unit results">
-            <legend>Results · Jarvis{results.state === "stale" ? " (stale)" : ""}</legend>
+          <fieldset className={`draft-fieldset draft-outputs${results.state === "stale" ? " is-stale" : ""}`} aria-label="Risultati unità Jarvis">
+            <legend>Risultati · Jarvis{results.state === "stale" ? " (non aggiornati)" : ""}</legend>
             <dl className="draft-results-inline">
               {Object.entries(reported.reported ?? {}).map(([key, value]) => (
                 <div key={key}><dt>{key.replace(/_/g, " ")}</dt><dd>
@@ -1645,11 +1705,11 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
         )}
         {unit.type === "SpecifiedSeparator" && (
           <p className="draft-hint" data-testid="separator-derived-split">
-            Derived split: R/f = {(() => {
+            Ripartizione derivata: R/f = {(() => {
               const recovery = Number(unit.params?.biomass_recovery?.si);
               const factor = Number(unit.params?.concentration_factor?.si);
               return Number.isFinite(recovery) && Number.isFinite(factor) && factor > 0
-                ? `${(recovery / factor).toPrecision(4)}% carrier to concentrate` : "—";
+                ? `${(recovery / factor).toPrecision(4)}% fluido al concentrato` : "—";
             })()}
           </p>
         )}
@@ -1664,7 +1724,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             </dl>
           ),
           "dwsim",
-          reactor && (kineticsRecord || typedRateLaw) ? "All DWSIM unit properties" : undefined,
+          reactor && (kineticsRecord || typedRateLaw) ? "Tutte le proprietà unità DWSIM" : undefined,
         )}
         </div>
       </>
@@ -1691,18 +1751,18 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
       </>
     ) : null;
     return (
-      <section className={`draft-run draft-run--${run.status}${outcome ? ` draft-run--outcome-${outcome.state}` : ""}`} aria-label="Last DWSIM attempt">
+      <section className={`draft-run draft-run--${run.status}${outcome ? ` draft-run--outcome-${outcome.state}` : ""}`} aria-label="Ultimo tentativo DWSIM">
         <header>
-          <strong>{run.action === "validate" ? "Validate" : run.mixed_solve ? "Mixed solve" : "Run"}{outcome ? "" : `: ${run.status.replace(/_/g, " ")}`}</strong>
-          <span>revision {run.draft_revision.split(":")[0]}{run.compile_seconds != null ? ` · ${run.compile_seconds} s` : ""}</span>
+          <strong>{run.action === "validate" ? "Validazione" : run.mixed_solve ? "Calcolo misto" : "Calcolo"}{outcome ? "" : `: ${run.status.replace(/_/g, " ")}`}</strong>
+          <span>revisione {run.draft_revision.split(":")[0]}{run.compile_seconds != null ? ` · ${run.compile_seconds} s` : ""}</span>
         </header>
         {outcome && <OutcomeDetails outcome={outcome} streamName={streamName} details={engineOutput} />}
-        {run.retry_of && <SettingsDiff rows={run.retry_settings_diff ?? []} caption={`Retry of run ${run.retry_of.slice(0, 8)}`} />}
+        {run.retry_of && <SettingsDiff rows={run.retry_settings_diff ?? []} caption={`Ripetizione della simulazione ${run.retry_of.slice(0, 8)}`} />}
         {run.action === "run" && (
           <div className="draft-solver-actions">
             <button type="button" disabled={busy !== null || blockers.length > 0}
-              title="Solve the current revision again, linked to this run; change solver settings in Setup first to retry with them"
-              onClick={() => void act("run", undefined, run.run_id)}>Retry on current revision</button>
+              title="Calcola nuovamente la revisione corrente, collegata a questa simulazione; modifica prima le impostazioni del solutore in Configurazione per riprovare con esse"
+              onClick={() => void act("run", undefined, run.run_id)}>Riprova sulla revisione corrente</button>
           </div>
         )}
         {run.mixed_solve && run.action === "run" && (
@@ -1772,21 +1832,21 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
         )}
         {run.status === "materialization_mismatch" && (
           <>
-            <p>DWSIM did not reproduce the draft exactly, so nothing was solved. Differences:</p>
+            <p>DWSIM non ha riprodotto esattamente la bozza, quindi nulla è stato calcolato. Differenze:</p>
             <table className="draft-diffs">
-              <thead><tr><th>Path</th><th>Draft expects</th><th>DWSIM holds</th></tr></thead>
+              <thead><tr><th>Percorso</th><th>Atteso dalla bozza</th><th>Presente in DWSIM</th></tr></thead>
               <tbody>
                 {(run.materialization_diffs ?? []).map((diff) => (
                   <tr key={diff.path}><td>{diff.path}</td><td>{String(diff.expected)}</td><td>{String(diff.actual)}</td></tr>
                 ))}
               </tbody>
             </table>
-            <button type="button" disabled={busy !== null} onClick={() => void act(run.action, run.draft_revision)}>Retry</button>
+            <button type="button" disabled={busy !== null} onClick={() => void act(run.action, run.draft_revision)}>Riprova</button>
           </>
         )}
         {run.status === "materialization_failed" && (
-          <p>DWSIM refused step {String(run.error_detail?.step ?? "?")}.{outcome ? "" : ` ${run.error ?? ""}`}{" "}
-            <button type="button" disabled={busy !== null} onClick={() => void act(run.action, run.draft_revision)}>Retry</button></p>
+          <p>DWSIM ha rifiutato il passo {String(run.error_detail?.step ?? "?")}.{outcome ? "" : ` ${run.error ?? ""}`}{" "}
+            <button type="button" disabled={busy !== null} onClick={() => void act(run.action, run.draft_revision)}>Riprova</button></p>
         )}
         {!outcome && engineOutput}
         {run.dwsim_check && run.dwsim_check.findings.length > 0 && (
@@ -1806,7 +1866,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     return (
       <>
         <ResultsWorkspace view={resultsView} layout={resultsFrame} stale={stale} compounds={draft.compounds} onSelectTag={selectTag}
-          staleNote={stale && resultsView ? `${results.edits_since} edit(s) since run ${resultsView.run_id.slice(0, 8)} on revision ${resultsView.draft_revision.split(":")[0]}. Values below describe that revision, not the current draft.` : undefined} />
+          staleNote={stale && resultsView ? `${results.edits_since} modifiche dopo la simulazione ${resultsView.run_id.slice(0, 8)} sulla revisione ${resultsView.draft_revision.split(":")[0]}. I valori sotto descrivono quella revisione, non la bozza attuale.` : undefined} />
         {resultsView && Object.entries(resultsView.studio_units ?? {}).map(([tag, provenance]) => <StudioProvenance key={tag} tag={tag} provenance={provenance} />)}
         {solvedRun && resultsView?.run_id === solvedRun.run_id && (
           <dl className="draft-provenance">
@@ -1823,20 +1883,20 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   const outcomeHere = results.last_attempt?.outcome && results.last_attempt.draft_revision === draft.revision ? results.last_attempt.outcome : null;
   const selectTag = (tag: string) => setSelectedId(objects.find((item) => item.tag === tag)?.id ?? null);
   const thermoFieldset = (
-    <fieldset className="draft-fieldset" aria-label="Thermo">
-      <legend>Thermo</legend>
+    <fieldset className="draft-fieldset" aria-label="Termodinamica">
+      <legend>Termodinamica</legend>
       <label className="draft-field" data-jarvis-target={fieldTarget("property_package")}>
-        <span>Property package</span>
+        <span>Pacchetto termodinamico</span>
         <select
-          aria-label="Property package"
+          aria-label="Pacchetto termodinamico"
           value={draft.property_package ?? ""}
           onChange={(event) => void apply([{ op: "set_thermo", property_package: event.target.value }])}
         >
-          <option value="" disabled>Choose…</option>
+          <option value="" disabled>Scegli…</option>
           {registry.property_packages.map((name) => (<option key={name} value={name}>{name}</option>))}
         </select>
       </label>
-      <div className="draft-compounds" role="group" aria-label="Compounds" data-jarvis-target={fieldTarget("compounds")}>
+      <div className="draft-compounds" role="group" aria-label="Composti" data-jarvis-target={fieldTarget("compounds")}>
         {registry.compounds.map((name) => (
           <label key={name}>
             <input
@@ -1850,17 +1910,17 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           </label>
         ))}
       </div>
-      <p className="draft-hint">Reactions are defined on each reactor (select a PFR or CSTR).</p>
+      <p className="draft-hint">Le reazioni si definiscono su ciascun reattore (seleziona un PFR o CSTR).</p>
     </fieldset>
   );
 
   const solverPanel = (
-    <div id="process-solver-console" ref={solverConsoleRef} tabIndex={-1} aria-label="Solver"
+    <div id="process-solver-console" ref={solverConsoleRef} tabIndex={-1} aria-label="Solutore"
       className={`draft-console-anchor draft-solver-panel${consoleFloating ? " is-floating" : ""}`}
       onKeyDown={(event) => { if (consoleFloating && event.key === "Escape") setConsoleFloating(false); }}>
       <header className="draft-solver-panel__head">
-        <h3>Solver</h3>
-        {consoleFloating ? <button type="button" onClick={() => setConsoleFloating(false)}>Dock below flowsheet</button> : null}
+        <h3>Solutore</h3>
+        {consoleFloating ? <button type="button" onClick={() => setConsoleFloating(false)}>Ancora sotto il flowsheet</button> : null}
       </header>
       <SolverSection solver={draft.solver} onApply={(solver) => apply([{ op: "set_solver", solver }])} />
       {/* Before any run the console shows its readout with `empty` values; the last outcome replaces it after a run. */}
@@ -1878,7 +1938,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           Jarvis is filling this in · {playback.index + 1} of {playback.frames.length} · Skip
         </button>
       </>}
-      <div className="draft-toolbar" role="toolbar" aria-label="Process actions">
+      <div className="draft-toolbar" role="toolbar" aria-label="Azioni processo">
         {overTime ? null : <button type="button" className="draft-run-button" disabled={busy !== null} onClick={() => (blockers.length ? completeFirst() : void act("run"))}>
           {busy === "run"
             ? registry.units.some((unit) => unit.owner === "jarvis_bio") && objects.some((item) => item.kind === "unit" && specOf(item)?.owner === "jarvis_bio")
@@ -1908,8 +1968,8 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
         </>}
         <details className="draft-secondary"><summary>Altro</summary>
           <span className="draft-revision">revisione {draft.seq}</span>
-          <button type="button" onClick={() => setBiologyOpen((open) => !open)}>Biology models…</button>
-          <label className="draft-field draft-field--inline"><span>Draft</span><select aria-label="Process draft" value={draft.draft_id} onChange={(event) => {
+          <button type="button" onClick={() => setBiologyOpen((open) => !open)}>Modelli biologici…</button>
+          <label className="draft-field draft-field--inline"><span>Bozza</span><select aria-label="Bozza di processo" value={draft.draft_id} onChange={(event) => {
             setSolve(null);
             setSolveEvents([]);
             setLastRun(null);
@@ -1919,17 +1979,17 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           }}>
             {drafts.map((row) => (<option key={row.draft_id} value={row.draft_id}>{row.name}</option>))}
           </select></label>
-          <button type="button" onClick={() => void createDraft(workspaceId, `Process draft ${drafts.length + 1}`).then((created) => { accept(created); setDrafts((rows) => [{ draft_id: created.draft_id, name: created.name, revision: created.revision, updated_at: "" }, ...rows]); })}>New draft</button>
-          <button type="button" disabled={busy !== null || blockers.length > 0} title={blockers.length ? "Resolve the findings first" : "Compile this revision into DWSIM and run its check"} onClick={() => void act("validate")}>{busy === "validate" ? "Validating…" : "Validate (DWSIM)"}</button>
-          <button type="button" className="draft-history-toggle" onClick={() => void (revisions ? setRevisions(null) : listDraftRevisions(workspaceId, draft.draft_id).then(setRevisions))}>{revisions ? "Hide history" : "History"}</button>
+          <button type="button" onClick={() => void createDraft(workspaceId, `Bozza di processo ${drafts.length + 1}`).then((created) => { accept(created); setDrafts((rows) => [{ draft_id: created.draft_id, name: created.name, revision: created.revision, updated_at: "" }, ...rows]); })}>Nuova bozza</button>
+          <button type="button" disabled={busy !== null || blockers.length > 0} title={blockers.length ? "Risolvi prima le segnalazioni" : "Compila questa revisione in DWSIM ed esegui il controllo"} onClick={() => void act("validate")}>{busy === "validate" ? "Validazione…" : "Valida (DWSIM)"}</button>
+          <button type="button" className="draft-history-toggle" onClick={() => void (revisions ? setRevisions(null) : listDraftRevisions(workspaceId, draft.draft_id).then(setRevisions))}>{revisions ? "Nascondi cronologia" : "Cronologia"}</button>
         </details>
       </div>
       {biologyOpen && <BiologyModelLibrary workspaceId={workspaceId} onClose={() => setBiologyOpen(false)} />}
       {notice && <p className={`draft-notice draft-notice--${notice.tone}`} role="alert">{notice.text}</p>}
       <div className={`draft-body${selected ? " draft-body--inspector" : ""}${selected && (selected.type === "PhotobioreactorT1" || selected.type === "ShearExposure" || selected.type === "PFR" || selected.type === "CSTR") ? " draft-body--wide-inspector" : ""}`}>
-        <aside className="draft-palette" aria-label="Palette">
-          <h3>Add</h3>
-          <button type="button" onClick={() => addStream("material")}>Material stream</button>
+        <aside className="draft-palette" aria-label="Tavolozza">
+          <h3>Aggiungi</h3>
+          <button type="button" onClick={() => addStream("material")}>Corrente materiale</button>
           <button
             type="button"
             className="draft-palette__energy"
@@ -1937,26 +1997,26 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             title={energyUnsupported}
             onClick={() => addStream("energy")}
           >
-            Energy stream
+            Corrente energetica
           </button>
           {registry.units.some((unit) => unit.owner === "jarvis_bio") && <>
-            <h3>Jarvis units</h3>
+            <h3>Unità Jarvis</h3>
             {registry.units.filter((unit) => unit.owner === "jarvis_bio").map((unit) => (
               <button key={unit.type} type="button" onClick={() => addUnit(unit.type)}>{unit.label}</button>
             ))}
           </>}
-          <h3>Studio units</h3>
+          <h3>Unità Studio</h3>
           {(registry.studio_units ?? []).length ? (registry.studio_units ?? []).map((entry) => (
-            <button key={entry.model_spec_id} type="button" data-testid="palette-studio-unit" title={`${entry.label} ${entry.version_label}: ${paletteSpec(entry).inlets.join(", ")} to ${paletteSpec(entry).outlets.join(", ")}. ${entry.limits}`}
+            <button key={entry.model_spec_id} type="button" data-testid="palette-studio-unit" title={`${entry.label} ${entry.version_label}: ${paletteSpec(entry).inlets.join(", ")} a ${paletteSpec(entry).outlets.join(", ")}. ${entry.limits}`}
               onClick={() => addStudioUnit(entry)}>{entry.label} <small>{entry.version_label}</small></button>
-          )) : <small className="draft-hint">Published process units from Studio appear here.</small>}
+          )) : <small className="draft-hint">Le unità di processo pubblicate da Studio compaiono qui.</small>}
           {[...new Set(registry.units.filter((unit) => unit.owner !== "jarvis_bio").map((unit) => unit.owner))].map((owner) => <Fragment key={owner}>
-            <h3>{ownerShort(owner)} units</h3>
+            <h3>Unità {ownerShort(owner)}</h3>
             {registry.units.filter((unit) => unit.owner === owner).map((unit) => (
               <button key={unit.type} type="button" onClick={() => addUnit(unit.type)}>{unit.label}</button>
             ))}
           </Fragment>)}
-          <details className="draft-unsupported-group"><summary>Not yet supported ({Object.keys(registry.unsupported).length})</summary>
+          <details className="draft-unsupported-group"><summary>Non ancora supportati ({Object.keys(registry.unsupported).length})</summary>
             <ul className="draft-unsupported">
               {Object.entries(registry.unsupported).map(([type, reason]) => (
                 <li key={type}>
@@ -2025,38 +2085,39 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               </g>
             ))}
           </svg>
-          <div className="draft-viewport-controls" role="toolbar" aria-label="Flowsheet view">
-            <button type="button" aria-label="Zoom out" disabled={viewport.zoom <= ZOOM_MIN + 1e-9} onClick={viewport.zoomOut}>−</button>
-            <output data-testid="zoom-level" aria-label="Zoom level">{Math.round(viewport.zoom * 100)}%</output>
-            <button type="button" aria-label="Zoom in" disabled={viewport.zoom >= ZOOM_MAX - 1e-9} onClick={viewport.zoomIn}>+</button>
-            <button type="button" aria-pressed={viewport.fitted} onClick={viewport.fitAll}>Fit all</button>
-            <button type="button" onClick={viewport.reset}>Reset</button>
+          <div className="draft-viewport-controls" role="toolbar" aria-label="Vista flowsheet">
+            <button type="button" aria-label="Riduci zoom" disabled={viewport.zoom <= ZOOM_MIN + 1e-9} onClick={viewport.zoomOut}>−</button>
+            <output data-testid="zoom-level" aria-label="Livello zoom">{Math.round(viewport.zoom * 100)}%</output>
+            <button type="button" aria-label="Aumenta zoom" disabled={viewport.zoom >= ZOOM_MAX - 1e-9} onClick={viewport.zoomIn}>+</button>
+            <button type="button" aria-pressed={viewport.fitted} onClick={viewport.fitAll}>Adatta tutto</button>
+            <button type="button" onClick={viewport.reset}>Reimposta</button>
+            <button type="button" data-testid="flowsheet-auto-layout" disabled={objects.length === 0} onClick={runAutoLayout}>Disponi nodi</button>
           </div>
           {setupOpen && (
             <section id="draft-setup-drawer" ref={setupRef} className="draft-setup-drawer" data-jarvis-clear aria-labelledby="draft-setup-title" tabIndex={-1}>
               <header><h3 id="draft-setup-title">Sostanze e termodinamica</h3>
-                <button type="button" onClick={closeSetup} aria-label="Close setup">Close</button></header>
+                <button type="button" onClick={closeSetup} aria-label="Chiudi configurazione">Chiudi</button></header>
               {thermoFieldset}
-              <p className="draft-hint">Solver method, iterations and tolerances are set in the Solver panel under the flowsheet.</p>
+              <p className="draft-hint">Metodo del solutore, iterazioni e tolleranze si impostano nel pannello Solutore sotto il flowsheet.</p>
             </section>
           )}
           </div>
-          <ContextMenu label="Unit orientation" items={orientationItems} at={unitMenu.at} onClose={unitMenu.close} />
+          <ContextMenu label="Orientamento unità" items={orientationItems} at={unitMenu.at} onClose={unitMenu.close} />
         </div>
         {selected ? (
-          <aside className="draft-inspector" aria-label="Inspector" data-jarvis-clear data-testid="draft-inspector">
-            <div className="draft-inspector__title"><h3>{selected.kind === "unit" ? specOf(selected)?.label : "Material stream"} {selected.tag}</h3>
-              {selected.kind === "unit" && <MenuButton label={`Orientation for ${selected.tag}`} items={[
-                { id: "mirror-lr", label: selected.flip_x ? "Unmirror left ↔ right" : "Mirror left ↔ right", onSelect: () => void apply([{ op: "set_orientation", id: selected.id, flip_x: !selected.flip_x }]) },
-                { id: "mirror-tb", label: selected.flip_y ? "Unmirror top ↕ bottom" : "Mirror top ↕ bottom", onSelect: () => void apply([{ op: "set_orientation", id: selected.id, flip_y: !selected.flip_y }]) },
-              ]}>Orientation ▾</MenuButton>}
-              <button type="button" className="draft-inspector__close" aria-label="Close inspector" title="Close inspector (Esc)" onClick={() => setSelectedId(null)}>×</button>
+          <aside className="draft-inspector" aria-label="Ispettore" data-jarvis-clear data-testid="draft-inspector">
+            <div className="draft-inspector__title"><h3>{selected.kind === "unit" ? specOf(selected)?.label : "Corrente materiale"} {selected.tag}</h3>
+              {selected.kind === "unit" && <MenuButton label={`Orientamento per ${selected.tag}`} items={[
+                { id: "mirror-lr", label: selected.flip_x ? "Annulla specchio sinistra ↔ destra" : "Specchia sinistra ↔ destra", onSelect: () => void apply([{ op: "set_orientation", id: selected.id, flip_x: !selected.flip_x }]) },
+                { id: "mirror-tb", label: selected.flip_y ? "Annulla specchio alto ↕ basso" : "Specchia alto ↕ basso", onSelect: () => void apply([{ op: "set_orientation", id: selected.id, flip_y: !selected.flip_y }]) },
+              ]}>Orientamento ▾</MenuButton>}
+              <button type="button" className="draft-inspector__close" aria-label="Chiudi ispettore" title="Chiudi ispettore (Esc)" onClick={() => setSelectedId(null)}>×</button>
             </div>
             <div className="draft-rename">
-              {selected.kind === "unit" && onOpenUnit ? <button type="button" onClick={() => onOpenUnit(draft.draft_id, draft.revision, selected)}>Deepen in Design</button> : null}
-              <input aria-label="Tag" value={rename} onChange={(event) => setRename(event.target.value)} />
-              <button type="button" disabled={!rename || rename === selected.tag} onClick={() => void apply([{ op: "rename", id: selected.id, tag: rename }])}>Rename</button>
-              <button type="button" className="draft-delete" onClick={() => { void apply([{ op: "delete", id: selected.id }]); setSelectedId(null); }}>Delete</button>
+              {selected.kind === "unit" && onOpenUnit ? <button type="button" onClick={() => onOpenUnit(draft.draft_id, draft.revision, selected)}>Approfondisci in Design</button> : null}
+              <input aria-label="Sigla" value={rename} onChange={(event) => setRename(event.target.value)} />
+              <button type="button" disabled={!rename || rename === selected.tag} onClick={() => void apply([{ op: "rename", id: selected.id, tag: rename }])}>Rinomina</button>
+              <button type="button" className="draft-delete" onClick={() => { void apply([{ op: "delete", id: selected.id }]); setSelectedId(null); }}>Elimina</button>
             </div>
             {selected.type !== "EnergyStream" && <ObjectResults view={resultsView} layout={resultsFrame} compounds={draft.compounds}
               kind={selected.kind === "stream" ? "stream" : "unit"} tag={selected.tag}
@@ -2080,14 +2141,14 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
       <div className="draft-below">
         <ProcessProposals workspaceId={workspaceId} draftId={draft.draft_id} proposals={draft.proposals} onDecided={() => void loadDraft(draft.draft_id)} />
         {/* Warnings alone stay folded so a runnable flowsheet is not buried under them; blockers open the list. */}
-        <details key={blockers.length ? "blocked" : "runnable"} className="draft-findings-panel" aria-label="Draft findings" open={blockers.length > 0}>
-          <summary><h3>Readiness guidance: {countLabel}</h3></summary>
-          <p className="draft-hint">Blockers stop Run. Warnings allow a solve but may make its result physically meaningless.</p>
+        <details key={blockers.length ? "blocked" : "runnable"} className="draft-findings-panel" aria-label="Segnalazioni bozza" open={blockers.length > 0}>
+          <summary><h3>Guida alla prontezza: {countLabel}</h3></summary>
+          <p className="draft-hint">I blocchi impediscono il calcolo. Gli avvisi consentono il calcolo ma possono rendere il risultato fisicamente non significativo.</p>
           <ul className="draft-findings">
             {shownFindings.map((finding, index) => (
               <li key={index} data-severity={finding.severity}>
                 <button type="button" onClick={() => setSelectedId(objects.find((item) => item.tag === finding.object)?.id ?? null)}>
-                  <strong>{finding.object || "Draft"}</strong> {finding.message}
+                  <strong>{finding.object || "Bozza"}</strong> {finding.message}
                 </button>
               </li>
             ))}
@@ -2100,7 +2161,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             aria-expanded={dofOpen}
             onClick={() => setDofOpen((open) => !open)}
           >
-            Degrees of freedom
+            Gradi di libertà
           </button>
           <button
             type="button"
@@ -2116,7 +2177,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             aria-expanded={groupsOpen}
             onClick={() => setGroupsOpen((open) => !open)}
           >
-            Groups &amp; Duplicate
+            Gruppi e duplicazione
           </button>
         </div>
         {groupsOpen && (
@@ -2152,14 +2213,14 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
         <RunComparisonPanel key={draft.draft_id} workspaceId={workspaceId} draftId={draft.draft_id} refreshKey={lastRun?.run_id ?? ""} streamName={streamName} />
         {renderResults()}
         {revisions && (
-          <section className="draft-history" aria-label="Revision history">
+          <section className="draft-history" aria-label="Cronologia revisioni">
             <ol>
               {revisions.map((row) => (
                 <li key={row.revision}>
-                  <span>#{row.seq} · {row.actor} · {row.ops.join(", ") || "created"}</span>
+                  <span>#{row.seq} · {row.actor} · {row.ops.join(", ") || "creata"}</span>
                   {row.revision !== draft.revision && (
                     <button type="button" onClick={() => void restoreDraftRevision(workspaceId, draft.draft_id, draft.revision, row.revision).then((next) => { accept(next); setRevisions(null); }).catch((cause) => setNotice({ tone: "danger", text: errorText(cause) }))}>
-                      Restore
+                      Ripristina
                     </button>
                   )}
                 </li>
@@ -2169,9 +2230,9 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
         )}
       </div>
       {/* Dynamic simulation is its own Design stage; the standalone editor points there with this draft. */}
-      {dynamicLink ? <p className="draft-dynamic-link">Simulate this draft over time (scenarios, runs and results) in{" "}
-        {navigate ? <AppLink href={designViewHref({ stage: "Dynamic", componentId: null, node: STAGE_NODE.Dynamic, draftId: draft.draft_id }, "")} navigate={navigate}>Design › Dynamic</AppLink>
-          : "Design › Dynamic"}.</p> : null}
+      {dynamicLink ? <p className="draft-dynamic-link">Simula questa bozza nel tempo (scenari, simulazioni e risultati) in{" "}
+        {navigate ? <AppLink href={designViewHref({ stage: "Dynamic", componentId: null, node: STAGE_NODE.Dynamic, draftId: draft.draft_id }, "")} navigate={navigate}>Design › Nel tempo</AppLink>
+          : "Design › Nel tempo"}.</p> : null}
     </div>
   );
 }

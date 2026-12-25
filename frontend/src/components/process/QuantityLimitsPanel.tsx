@@ -2,10 +2,10 @@ import type { LimitCheckRead } from "../../api/processDraft";
 
 function badgeLabel(check: LimitCheckRead): { text: string; bg: string; color: string; border: string } {
   if (check.verdict === "within") {
-    return { text: "Within", bg: "#ecfdf5", color: "#065f46", border: "#a7f3d0" };
+    return { text: "Entro i limiti", bg: "#ecfdf5", color: "#065f46", border: "#a7f3d0" };
   }
   if (check.verdict === "exceeded") {
-    return { text: "Exceeded", bg: "#fffbeb", color: "#92400e", border: "#fde68a" };
+    return { text: "Superato", bg: "#fffbeb", color: "#92400e", border: "#fde68a" };
   }
   if (check.verdict === "missing") {
     return {
@@ -15,7 +15,7 @@ function badgeLabel(check: LimitCheckRead): { text: string; bg: string; color: s
       border: "#fecaca",
     };
   }
-  return { text: "Not evaluated", bg: "#f3f4f6", color: "#374151", border: "#d1d5db" };
+  return { text: "Non valutato", bg: "#f3f4f6", color: "#374151", border: "#d1d5db" };
 }
 
 function formatNum(value: number | null): string {
@@ -25,7 +25,7 @@ function formatNum(value: number | null): string {
 
 export default function QuantityLimitsPanel({
   checks,
-  title = "Quantity limits",
+  title = "Limiti di grandezza",
   testId = "quantity-limit-checks",
 }: {
   checks: LimitCheckRead[];
@@ -39,11 +39,11 @@ export default function QuantityLimitsPanel({
       <table className="results-table" style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.86rem" }}>
         <thead>
           <tr>
-            <th style={{ textAlign: "left" }}>Object</th>
-            <th style={{ textAlign: "left" }}>Quantity</th>
-            <th style={{ textAlign: "left" }}>Verdict</th>
-            <th style={{ textAlign: "left" }}>Observed</th>
-            <th style={{ textAlign: "left" }}>Details</th>
+            <th style={{ textAlign: "left" }}>Oggetto</th>
+            <th style={{ textAlign: "left" }}>Grandezza</th>
+            <th style={{ textAlign: "left" }}>Esito</th>
+            <th style={{ textAlign: "left" }}>Osservato</th>
+            <th style={{ textAlign: "left" }}>Dettagli</th>
           </tr>
         </thead>
         <tbody>
@@ -56,12 +56,12 @@ export default function QuantityLimitsPanel({
                   ? `${formatNum(check.observed_min)} ${check.observed_unit ?? ""}`.trim()
                   : `${formatNum(check.observed_min)} – ${formatNum(check.observed_max)} ${check.observed_unit ?? ""}`.trim();
             const details: string[] = [];
-            if (check.peak_time_s !== null) details.push(`peak t=${formatNum(check.peak_time_s)} s`);
+            if (check.peak_time_s !== null) details.push(`picco t=${formatNum(check.peak_time_s)} s`);
             if (check.fraction_outside !== null && check.verdict === "exceeded") {
-              details.push(`${(check.fraction_outside * 100).toFixed(1)}% outside`);
+              details.push(`${(check.fraction_outside * 100).toFixed(1)}% fuori limite`);
             }
             if (check.reason) details.push(check.reason);
-            if (check.limit?.source) details.push(`source: ${check.limit.source}`);
+            if (check.limit?.source) details.push(`fonte: ${check.limit.source}`);
             if (check.limit?.conditions) details.push(check.limit.conditions);
 
             return (

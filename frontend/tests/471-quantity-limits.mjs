@@ -41,17 +41,20 @@ assert.ok(editor.includes("set_quantity_limits"), "ProcessDraftEditor.tsx must d
 assert.ok(bioLib.includes("Number.isFinite"), "BiologyModelLibrary.tsx must reject non-finite limit inputs");
 assert.ok(limitsEditor.includes("process-limits-section"), "QuantityLimitsEditor.tsx must expose process-limits-section");
 assert.ok(limitsEditor.includes("NumericInput"), "QuantityLimitsEditor.tsx must use NumericInput");
-for (const [source, label] of [[limitsEditor, "Process"], [bioLib, "Biology"]]) {
-  assert.ok(source.includes("Include minimum") && source.includes("Include maximum"), `${label} editor must expose both boundary flags`);
+for (const [source, label, incMin, incMax] of [
+  [limitsEditor, "Process", "Includi minimo", "Includi massimo"],
+  [bioLib, "Biology", "Include minimum", "Include maximum"],
+]) {
+  assert.ok(source.includes(incMin) && source.includes(incMax), `${label} editor must expose both boundary flags`);
   assert.match(source, /inclusive_min:\s*(inclusiveMin|limitInclusiveMin)/, `${label} editor must save minimum inclusion`);
   assert.match(source, /inclusive_max:\s*(inclusiveMax|limitInclusiveMax)/, `${label} editor must save maximum inclusion`);
 }
 
 for (const pattern of [
-  "Within",
-  "Exceeded",
+  "Entro i limiti",
+  "Superato",
   "Limite non inserito: tolleranza non verificata",
-  "Not evaluated",
+  "Non valutato",
 ]) {
   assert.ok(limitsPanel.includes(pattern), `QuantityLimitsPanel.tsx missing badge: ${pattern}`);
 }

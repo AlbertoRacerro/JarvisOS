@@ -396,7 +396,7 @@ assert.ok(designDynamic.includes("<DynamicPanel") && /<DynamicPanel[^>]*\bguided
 assert.ok(/onOpenTime\(draft\.draft_id\)/.test(read("src/pages/DesignOpticsPanel.tsx")), "the light panel opens the prediction on the flowsheet");
 const processEditor = read("src/stages/ProcessDraftEditor.tsx");
 assert.ok(!processEditor.includes("<DynamicPanel") && !processEditor.includes("draft-dynamic-studio"), "no Dynamic Studio fold at the bottom of the Process editor");
-assert.ok(processEditor.includes('stage: "Dynamic"') && processEditor.includes("draftId: draft.draft_id") && processEditor.includes("Design › Dynamic</AppLink>"), "the Process editor links to Design › Dynamic with its draft");
+assert.ok(processEditor.includes('stage: "Dynamic"') && processEditor.includes("draftId: draft.draft_id") && processEditor.includes("Design › Nel tempo</AppLink>"), "the Process editor links to Design › Nel tempo with its draft");
 // One notice per screen: the panel header shows it and the sections inside leave theirs out; elsewhere (Studio bench) a section still shows its own.
 assert.ok(panel.includes("<NoticeShown.Provider value={true}>") && read(dir + "SimulationNotice.tsx").includes("useContext(NoticeShown) ? null"));
 assert.equal((panel.match(/<SimulationNotice \/>/g) ?? []).length, 2, "guided and tabbed headers each carry the notice once");
