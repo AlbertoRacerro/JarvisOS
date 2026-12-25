@@ -213,18 +213,8 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const [timeValues, setTimeValues] = useState<ReadonlyMap<string, string> | null>(null);
   const reportFlow = useCallback((draft: DraftProjection) => setFlow((current) => current?.draftId === draft.draft_id && current.revision === draft.revision
     ? current : { draftId: draft.draft_id, revision: draft.revision }), []);
-  // A flowsheet in the address that this version does not have (another version's, an old link) gives way to the version's own.
-  useEffect(() => {
-    if (view.stage !== "Plant" || !view.draftId || !active) return;
-    let live = true;
-    void listDrafts(active.data_workspace_id).then((rows) => {
-      if (live && !rows.some((row) => row.draft_id === view.draftId)) showView({ stage: "Plant", componentId: null, node: STAGE_NODE.Plant }, true);
-    }).catch(() => undefined);
-    return () => { live = false; };
-  }, [view.stage, view.draftId, active?.data_workspace_id]); // eslint-disable-line react-hooks/exhaustive-deps
   /** Each click asks again: the panel may have been closed since. */
   const [axialAsk, setAxialAsk] = useState<{ count: number; draftId: string | null }>({ count: view.axial ? 1 : 0, draftId: view.draftId ?? null });
-  useEffect(() => { if (view.stage !== "Dynamic") setAxialAsk({ count: 0, draftId: null }); }, [view.stage, active?.id]);
   // Fluid shows the field on the part; the section and the side by side comparison are one click away.
   const [flat, setFlat] = useState(false);
 
@@ -308,6 +298,16 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const plantDraftIds = [...new Set(components.map((item) => item.source_draft_id).filter((id): id is string => Boolean(id)))];
   const plantDraftId = plantDraftIds.length === 1 ? plantDraftIds[0] : undefined;
   useEffect(() => { setFlow(null); }, [active?.id]);
+  // A flowsheet in the address that this version does not have (another version's, an old link) gives way to the version's own.
+  useEffect(() => {
+    if (view.stage !== "Plant" || !view.draftId || !active) return;
+    let live = true;
+    void listDrafts(active.data_workspace_id).then((rows) => {
+      if (live && !rows.some((row) => row.draft_id === view.draftId)) showView({ stage: "Plant", componentId: null, node: STAGE_NODE.Plant }, true);
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [view.stage, view.draftId, active?.data_workspace_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (view.stage !== "Dynamic") setAxialAsk({ count: 0, draftId: null }); }, [view.stage, active?.id]);
   // Another flowsheet picked in the editor while time is on: the time line follows it, never the one left behind.
   useEffect(() => {
     const shown = view.draftId ?? plantDraftId;
