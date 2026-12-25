@@ -149,7 +149,7 @@ def act_step(op: str, args: dict[str, Any], project_id: str, version_id: str, co
              actor: str) -> dict[str, Any]:
     ids = (project_id, version_id, component_id)
     if op == "set_tube_study":
-        return _set_tube_study(args.get("study"), ids, revision, actor)
+        return _set_tube_study({**(args.get("settings") or {}), **(args.get("study") or {})}, ids, revision, actor)
     if op == "start_tube_run":
         studies = design_components.list_component_study_templates(*ids)
         latest = max(studies, key=lambda item: item.updated_at, default=None)

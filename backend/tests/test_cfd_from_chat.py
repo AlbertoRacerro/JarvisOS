@@ -61,7 +61,7 @@ def test_tube_study_is_set_changed_and_run_from_the_chat(monkeypatch: pytest.Mon
         contract = saved["study"]["contract"]
         assert contract["turbulence_model"] == "kOmegaSST" and contract["wall_treatment"] == "low_re_resolved"
         # Only the velocity is named: the rest of the study stays, and the old one is told.
-        saved, _, _ = _ask(project_id, "set_tube_study", run_id="none", study={"flow_rate_m3_s": 5e-4})
+        saved, _, _ = _ask(project_id, "set_tube_study", run_id="none", settings={"flow_rate_m3_s": 5e-4})
         assert saved["study"]["contract"]["mesh_level"] == -2
         assert saved["study"]["contract"]["inlet"]["mean_velocity_m_s"] is None
         assert saved["previous"]["inlet"]["mean_velocity_m_s"] == 0.45
@@ -127,3 +127,19 @@ def test_the_tool_names_every_field_a_study_takes() -> None:
     from app.modules.agents.hermes import broker_mcp
 
     assert set(broker_mcp._TUBE_STUDY_FIELDS) == set(cfd_steps.STUDY_FIELDS)
+
+
+def test_the_solver_the_chat_hears_about_is_the_one_it_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.bluecad.registry import ToolRegistryError
+    from app.modules.engineering import operator_service
+
+    asked = []
+    monkeypatch.setattr(operator_service, "resolve_tool", lambda tool_id: asked.append(tool_id))
+    assert operator_service._flow_solver().state == "available"
+    assert asked == ["openfoam_blockmesh", "openfoam_checkmesh", "openfoam_simplefoam"]
+
+    def missing(tool_id: str) -> None:
+        raise ToolRegistryError("TOOL_DISABLED", "off", {})
+
+    monkeypatch.setattr(operator_service, "resolve_tool", missing)
+    assert operator_service._flow_solver().reason_code == "TOOL_DISABLED"

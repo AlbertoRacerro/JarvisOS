@@ -37,7 +37,7 @@ _ACT_ALLOWED_KEYS = frozenset({"op", "component_id", "mesh_run_id", "settings", 
 _STEP_KEYS = {
     "list_parts": set(), "get_tube": set(), "get_mesh": set(), "start_mesh": set(),
     "get_tube_run": {"run_id", "wait_seconds"}, "get_mesh_run": {"run_id", "wait_seconds"},
-    "set_tube_study": {"study"}, "start_tube_run": {"regime", "processors"}, "stop_tube_run": {"run_id"},
+    "set_tube_study": {"study", "settings"}, "start_tube_run": {"regime", "processors"}, "stop_tube_run": {"run_id"},
     "set_mesh": {"mesh"},
 }
 
