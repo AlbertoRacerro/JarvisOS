@@ -391,6 +391,10 @@ def fingerprint(document: dict[str, Any], partition_value: dict[str, Any], works
             uid: shear_exposure.fingerprint_pin(meaning, item, workspace_id)
             for uid, item in sorted(shear_units.items())
         }
+    from app.modules.process_stack import cfd_binding
+
+    if linked := cfd_binding.currency(document, workspace_id):  # absent without a binding
+        payload["cfd_bindings"] = linked
     if any(item["kind"] == "unit" and item["type"] == "Pipe" for item in meaning["objects"].values()):
         from app.modules.process_stack import pipe_unit
 

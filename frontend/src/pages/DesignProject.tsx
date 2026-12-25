@@ -21,6 +21,9 @@ import ProcessDraftEditor from "../stages/ProcessDraftEditor";
 import Studio from "./Studio";
 import type { EngineeringPropertiesController } from "../components/engineering/EngineeringProperties";
 import { getDraft, listDrafts, type DraftObject, type DraftProjection } from "../api/processDraft";
+import { cfdLinksFor, cfdNote } from "../components/process/cfdBindingLogic";
+import { useLinkedVersion } from "./useLinkedVersion";
+import { useProcessSource } from "./useProcessSource";
 import ReducedModelsPanel from "./ReducedModelsPanel";
 import { CfdResultBlocks, CfdRunPicker, type CfdRunsRead } from "./CfdResultsCompare";
 import CfdGenericFlowPanel from "./CfdGenericFlowPanel";
@@ -51,6 +54,7 @@ import DesignSplitter, { clampDesignWidth, type DesignPanelBounds } from "../com
 import DesignPartView from "./DesignPartView";
 import { comparedRuns } from "./cfdResultsCompare";
 import { motionOf, type Lens, type Motion } from "../components/space3d/space3dLogic";
+import DesignRequirements from "../components/design/DesignRequirements";
 import { designViewHref, readDesignView, spaceOf, SPACES, STAGE_LABEL, STAGE_NODE, type DesignView, type Space, type Stage } from "./designView";
 import "./designProject.css";
 
@@ -181,10 +185,8 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const [homeVersions, setHomeVersions] = useState<DesignVersionSet | null>(null);
   const [components, setComponents] = useState<DesignComponent[]>([]);
   const [library, setLibrary] = useState<StudioLibraryEntry[]>([]);
-  const [sourceUnit, setSourceUnit] = useState<DraftObject | null>(null);
-  const [sourceRevision, setSourceRevision] = useState<string | null>(null);
-  const [sourceError, setSourceError] = useState<string | null>(null);
-  const [sourceNonce, setSourceNonce] = useState(0);
+  // Counts the changes made on this page: what was read from Process before them is read again.
+  const [changes, setChanges] = useState(0);
   const [geometryCandidates, setGeometryCandidates] = useState<BluecadCandidate[]>([]);
   const [geometrySelection, setGeometrySelection] = useState("");
   const [geometryAggregate, setGeometryAggregate] = useState<BluecadCandidateAggregateRead | null>(null);
@@ -222,6 +224,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
 
   const reload = useCallback(async () => {
     if (!projectId) return;
+    setChanges((value) => value + 1);
     const next = await listDesignVersions(projectId);
     const active = next.versions.find((item) => item.id === next.active_version_id);
     if (!active) throw new Error("The active Design version is unavailable.");
@@ -317,9 +320,24 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   }, [flow]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setWorkshop(null); }, [active?.id]);
   const selected = components.find((item) => item.id === selectedId);
+  const { unit: sourceUnit, revision: sourceRevision, links: sourceLinks, error: sourceError } = useProcessSource({
+    workspaceId: active?.data_workspace_id, draftId: selected?.source_draft_id, unitId: selected?.source_unit_id,
+    shown: selectedNode === "Parameters", changes,
+  });
   // Keep the URL truthful: a component that is not in the loaded version (another project's, a deleted one) and
   // malformed values are corrected in place, never as a new entry.
+  useLinkedVersion({
+    requested: view.versionId, projectId, versions,
+    activate: (versionId, expected) => void perform(() => activateDesignVersion(projectId!, versionId, expected)),
+    opened: () => showView({ ...view, versionId: null }, true),
+    missing: () => {
+      setError("La versione di Design indicata dal collegamento non esiste più.");
+      showView({ ...view, versionId: null, componentId: null }, true);
+    },
+  });
   useEffect(() => {
+    // While a link's version is pending only useLinkedVersion writes the URL: this render's view still names it.
+    if (view.versionId) return;
     const known = !selectedId || versions === null || components.some((item) => item.id === selectedId);
     showView(known ? view : { ...view, componentId: null }, true);
   }, [search, versions, components]);
@@ -360,22 +378,6 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     }
     return () => { live = false; };
   }, [active?.data_workspace_id, selected?.geometry_candidate_id, selected?.geometry_workspace_id]);
-  useEffect(() => {
-    let live = true;
-    setSourceUnit(null); setSourceRevision(null); setSourceError(null);
-    if (active && selected?.source_draft_id && selected.source_unit_id) {
-      void getDraft(active.data_workspace_id, selected.source_draft_id).then((process) => {
-        if (!live) return;
-        setSourceRevision(process.revision);
-        const unit = process.objects.find((item) => item.id === selected.source_unit_id && item.kind === "unit");
-        if (unit) setSourceUnit(unit);
-        else setSourceError("The source Process unit is no longer in this draft.");
-      }).catch((cause: unknown) => {
-        if (live) setSourceError(cause instanceof Error ? cause.message : "Process source is unavailable.");
-      });
-    }
-    return () => { live = false; };
-  }, [active?.data_workspace_id, selected?.source_draft_id, selected?.source_unit_id, sourceNonce]);
   // Spec 229: tree badges for CFD-owned nodes read the same owners as the stage panels. They are re-read on every node
   // change (a panel may have started a run or pinned a model); only a different component resets them to "checking…".
   const cfdReadOf = useRef<string | null>(null);
@@ -610,7 +612,11 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
       </div>
       <nav className="design-project__stages" aria-label="Sezioni del progetto" {...designTarget("design.stages")}>
         <div className="design-project__spaces">{SPACES.map((item) => <button key={item.id} type="button" aria-current={space === item.id ? "page" : undefined}
-          {...designTarget(SPACE_TARGET[item.id])} onClick={() => openSpace(item.id)}>{item.label}</button>)}</div>
+          {...designTarget(SPACE_TARGET[item.id])} onClick={() => openSpace(item.id)}>{item.label}</button>)}
+          {active ? <DesignRequirements key={active.id} projectId={projectId} versionId={active.id} place={`${stage}:${selectedId ?? ""}`}
+            onOpen={(source, componentId) => showView(source === "process" ? { stage: "Plant", componentId: null, node: STAGE_NODE.Plant }
+              : source === "costs" ? { stage: "Costi", componentId: null, node: STAGE_NODE.Costi }
+                : { stage: source === "flow" ? "CFD" : "Motion/Mechanics", componentId: componentId ?? selectedId, node: STAGE_NODE[source === "flow" ? "CFD" : "Motion/Mechanics"] })} /> : null}</div>
         {SPACES.filter((item) => item.id === space && item.stages.length > 1).map((item) => <div key={item.id} className="design-project__lenses" role="group" aria-label={item.label}>
           {item.stages.map((entry) => <button key={entry} type="button" aria-current={stage === entry || (space === "model" && stage === "Plant" && entry === "CAD") ? "step" : undefined}
             {...designTarget(STAGE_TARGET[entry as Exclude<Stage, "Costi">])} onClick={() => openStage(entry)}>{STAGE_LABEL[entry]}</button>)}</div>)}
@@ -690,11 +696,12 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
               <dl className="design-project__fields">
                 <div><dt>Source</dt><dd title={selected.source_unit_id ? "Read from this version's Process draft" : undefined}>{selected.source_unit_id ? "Process" : <Empty />}</dd></div>
                 <div><dt>Unit</dt><dd>{sourceUnit ? `${sourceUnit.tag} · ${sourceUnit.type}` : <Empty />}</dd></div>
-                {parameterEntries.map(([key, value]) => <div key={key}><dt title={key}>{readableKey(key)}</dt><dd>{value.value} {value.unit}</dd></div>)}
+                {parameterEntries.map(([key, value]) => <div key={key}><dt title={key}>{readableKey(key)}</dt><dd>{value.value} {value.unit}
+                  {cfdLinksFor(sourceLinks, sourceUnit?.id, key).map((link) => <small key={link.binding_id}> · {cfdNote(link)}</small>)}</dd></div>)}
               </dl>
               {sourceError ? <p role="status" className="design-project__error">{sourceError}</p> : null}
             </> : selectedNode === "Mesh" && active ? <CfdMeshPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} />
-              : selectedNode === "Physics" && active ? <CfdGenericFlowPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} />
+              : selectedNode === "Physics" && active ? <CfdGenericFlowPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} initialRunId={view.runId} />
               : selectedNode === "Results" ? <>
                 {flat ? <CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />
                   : active ? <FluidSetup key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} runs={Array.isArray(cfdRuns) ? cfdRuns : cfdRuns === "unavailable" ? [] : null}
@@ -704,7 +711,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
           </section>
           {active && selectedNode === "Reduced model" ? <ReducedModelsPanel projectId={projectId} versionId={active.id} component={selected}
             draftRevision={selected.source_draft_id ? sourceRevision : null}
-            onChanged={async () => { await reload(); setSourceNonce((value) => value + 1); }} /> : null}
+            onChanged={reload} /> : null}
           {active && selectedNode === "Results" ? <details key={selected.id} className="design-project__fold" onToggle={(event) => setRecordsOpen(event.currentTarget.open)}><summary>Registro completo e modello ridotto</summary>
             {recordsOpen ? <StudyTemplatesPanel projectId={projectId} versionId={active.id} component={selected}
               onChanged={async () => { await reload(); }} onRunsChange={onRunsChange} /> : null}</details> : null}

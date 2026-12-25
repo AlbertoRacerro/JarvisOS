@@ -714,7 +714,7 @@ def _generic_run_context(project_id: str, version_id: str, component_id: str) ->
     }
 
 
-def _with_run_staleness(record: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+def _run_stale_reasons(record: dict[str, Any], current: dict[str, Any]) -> list[str]:
     reasons: list[str] = []
     if current["candidate_digest"] != record.get("candidate_digest"):
         reasons.append(
@@ -728,7 +728,27 @@ def _with_run_staleness(record: dict[str, Any], current: dict[str, Any]) -> dict
         reasons.append("setup_changed" if current["setup_digest"] else "setup_missing")
     if current["mesh_run_id"] is not None and current["mesh_run_id"] != record.get("mesh_run_id"):
         reasons.append("mesh_run_changed")
+    return reasons
+
+
+def _with_run_staleness(record: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    reasons = _run_stale_reasons(record, current)
     return {**record, "stale": bool(reasons), "stale_reasons": reasons}
+
+
+def generic_run_currency(project_id: str, version_id: str, component_id: str, run_id: str) -> dict[str, Any]:
+    """Read-only currency of one pinned generic flow run (spec 505)."""
+    keys = ("candidate_digest", "mesh_setup_digest", "setup_digest")
+    try:
+        workspace_id, current = _generic_run_context(project_id, version_id, component_id)
+    except (HTTPException, TypeError):  # the component, or the version row, no longer exists
+        return {**dict.fromkeys(keys), "run": None, "stale_reasons": ["source_missing"]}
+    digests = {key: current[key] for key in keys}
+    try:
+        record = case_runs.read_generic_flow_run(workspace_id, component_id, run_id)
+    except case_runs.CaseRunError:
+        return {**digests, "run": None, "stale_reasons": []}
+    return {**digests, "run": record, "stale_reasons": _run_stale_reasons(record, current)}
 
 
 @router.get("/{component_id}/generic-cfd-runs")

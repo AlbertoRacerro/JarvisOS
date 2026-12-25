@@ -283,6 +283,33 @@ export type ResultsView = {
   shear_exposure?: Record<string, ShearExposureResultRead>;
   profiles: FlowsheetSegmentProfiles;
 };
+/** Spec 505: a CFD observable linked to a unit parameter, with the status recomputed on every read. */
+export type CfdBinding = {
+  schema_version: string; binding_id: string; binding_digest: string; unit_id: string; unit_tag: string; param_key: string;
+  observable: string; observable_kind: string; value_si: number; unit: string; label: string;
+  project_id: string; version_id: string; component_id: string; run_id: string; mesh_run_id: string;
+  candidate_digest: string; mesh_setup_digest: string; setup_digest: string; solver_mode: string;
+  tool_versions: Record<string, unknown> | null; final_time: string | null;
+  settings: { values: Record<string, unknown>; sources: Record<string, string> };
+  inlet: Record<string, unknown>; rho_ref: number | null; nu: number | null;
+  gates: { gate: string; value: unknown; passed: boolean }[];
+  skipped_effects: { id: string; label: string; detail: string; affected_outputs: string[] }[];
+  coverage_sha256: string; events: { count: number | null; truncated: boolean | null };
+  created_by: string; created_at: string; supersedes: string | null;
+  status: "current" | "stale" | "inactive";
+  reasons: { code: string; message: string }[];
+  stale_reasons: string[];
+  operating_point: { status: "not_checked" | "within_range" | "mismatch";
+    cfd_volumetric_flow_m3_s: number | null; process_volumetric_flow_m3_s: number | null };
+  links: { run: string; events: string };
+  run: { state: string; queued_at: string | null; finished_at: string | null; coverage: unknown; observable_errors: string[] | null } | null;
+  newer_run: { run_id: string; queued_at: string | null; value_si: number; unit: string } | null;
+};
+export type CfdEligibleRun = {
+  component_id: string; component_name: string; run_id: string; queued_at: string | null; finished_at: string | null;
+  state: string; solver_mode: string | null; value_si: number | null; unit: string; label: string; eligible: boolean;
+  refusal: { code: string; message: string; stale_reasons: string[] } | null;
+};
 export type DraftProjection = {
   workspace_id: string;
   draft_id: string;
@@ -301,6 +328,8 @@ export type DraftProjection = {
   reactions?: Record<string, DraftReaction>;
   kinetics_scripts?: Record<string, KineticsScript>;
   findings: Finding[];
+  /** Spec 505: absent when no parameter is linked to a CFD result. */
+  cfd_bindings?: CfdBinding[];
   studio_units?: Record<string, StudioPinStatus>;
   /** Pre-run Q and HRT for a PBR fed directly by a feed stream (backend feed basis); absent otherwise. */
   pbr_feed_basis?: Record<string, PbrFeedBasis>;
@@ -686,6 +715,14 @@ export const getDraftLimitingScan = (workspaceId: string, draftId: string) =>
   request<LimitingScan>(`${draftPath(workspaceId, draftId)}/limiting-scan`);
 export const patchDraft = (workspaceId: string, draftId: string, expectedRevision: string, ops: DraftOp[]) =>
   post<DraftProjection>(`${draftPath(workspaceId, draftId)}/patch`, { expected_revision: expectedRevision, ops });
+export const listCfdEligibleRuns = (workspaceId: string, draftId: string) =>
+  request<CfdEligibleRun[]>(`${draftPath(workspaceId, draftId)}/cfd-bindings/eligible-runs`);
+export const bindCfdResult = (workspaceId: string, draftId: string, expectedRevision: string,
+  target: { unit_id: string; param_key: string; component_id: string; run_id: string }) =>
+  post<DraftProjection>(`${draftPath(workspaceId, draftId)}/cfd-bindings`, { expected_revision: expectedRevision, ...target });
+export const unbindCfdResult = (workspaceId: string, draftId: string, expectedRevision: string, unitId: string, paramKey: string) =>
+  request<DraftProjection>(`${draftPath(workspaceId, draftId)}/cfd-bindings/${encodeURIComponent(unitId)}/${encodeURIComponent(paramKey)}`
+    + `?expected_revision=${encodeURIComponent(expectedRevision)}`, { method: "DELETE" });
 export const listDraftRevisions = (workspaceId: string, draftId: string) =>
   request<RevisionSummary[]>(`${draftPath(workspaceId, draftId)}/revisions`);
 export const restoreDraftRevision = (workspaceId: string, draftId: string, expectedRevision: string, sourceRevision: string) =>

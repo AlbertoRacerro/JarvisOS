@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from typing import Any
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -136,6 +137,25 @@ def create_requirement_in_transaction(
         workspace_id=workspace_id,
         payload={"statement": payload.statement[:160], "status": payload.status, "basis_kind": payload.basis_kind},
     )
+    return _row(connection, "requirements", workspace_id, record_id)
+
+
+RESULT_REQUIREMENT_FIELDS = frozenset({
+    "statement", "rationale", "status", "criterion_output_name", "criterion_operator", "criterion_expected_value",
+    "criterion_expected_unit", "margin_percent", "origin_json"})
+
+
+def save_result_requirement_in_transaction(connection: sqlite3.Connection, workspace_id: str, record_id: str,
+                                           changes: dict[str, Any], event_type: str) -> sqlite3.Row:
+    """Change a requirement that was set on a calculated result; the event keeps what it was before."""
+    if not changes or not changes.keys() <= RESULT_REQUIREMENT_FIELDS:
+        raise ValueError("Unknown requirement field")
+    prior = _row(connection, "requirements", workspace_id, record_id)
+    connection.execute(
+        f"UPDATE requirements SET {', '.join(f'{name} = ?' for name in changes)}, updated_at = ? WHERE id = ? AND workspace_id = ?",
+        (*changes.values(), utc_now(), record_id, workspace_id))
+    log_event(connection, event_type=event_type, actor="local-user", target_type="Requirement", target_id=record_id,
+              workspace_id=workspace_id, payload={"prior": {name: prior[name] for name in changes}, "result": changes})
     return _row(connection, "requirements", workspace_id, record_id)
 
 

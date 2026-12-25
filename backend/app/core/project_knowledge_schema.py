@@ -394,6 +394,8 @@ PROJECT_KNOWLEDGE_MIGRATION_STATEMENTS = (
     "ALTER TABLE requirements ADD COLUMN criterion_rule_version TEXT",
     "ALTER TABLE requirements ADD COLUMN horizon TEXT",
     "ALTER TABLE requirements ADD COLUMN scope_note TEXT",
+    "ALTER TABLE requirements ADD COLUMN margin_percent REAL",
+    "ALTER TABLE requirements ADD COLUMN origin_json TEXT",
     "ALTER TABLE decisions ADD COLUMN basis_lifecycle_state TEXT NOT NULL DEFAULT 'active'",
     "ALTER TABLE decisions ADD COLUMN horizon TEXT",
     "ALTER TABLE decisions ADD COLUMN scope_note TEXT",

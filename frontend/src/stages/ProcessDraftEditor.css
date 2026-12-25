@@ -750,6 +750,20 @@
 .draft-node--group.is-collapsed rect {
   stroke-dasharray: 4 2;
 }
+/* Spec 505: a parameter linked to a CFD result. */
+.draft-cfd-link,
+.draft-cfd-link__picker,
+.draft-cfd-link__runs { display: grid; gap: 4px; min-width: 0; justify-items: start; overflow-wrap: anywhere; }
+.draft-cfd-link { border-left: 2px solid var(--color-border-default); padding-left: 8px; }
+.draft-cfd-link.is-stale { border-left-color: var(--color-status-warning-text); }
+.draft-cfd-link p, .draft-cfd-link ul { margin: 0; }
+.draft-cfd-link ul { padding-left: 16px; }
+.draft-cfd-link > details { justify-self: stretch; min-width: 0; }
+.draft-cfd-link pre { max-height: 14rem; overflow: auto; white-space: pre-wrap; font-size: 10px; }
+.draft-cfd-link__reasons,
+.draft-cfd-link__warning { color: var(--color-status-warning-text); }
+.draft-cfd-link__runs li { display: grid; gap: 2px; justify-items: start; margin-bottom: 6px; }
+
 /* Jarvis filling the page in, one box at a time: always one click from the finished flowsheet. */
 .draft-playback {
   position: sticky;
