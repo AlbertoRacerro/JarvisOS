@@ -205,6 +205,8 @@ function readiness(route: ConversationRoute | undefined, role: HermesRoleOption 
   return { tone: "ready", label: "Pronto", detail: `Risponde direttamente il modello locale ${modelDisplayName(route.model_id)}.` };
 }
 
+const STEP_STATUS: Readonly<Record<string, string>> = { succeeded: "fatto", refused: "rifiutato", failed: "non riuscito", running: "in corso", started: "in corso" };
+
 function relativeTime(iso: string): string {
   const seconds = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
   if (!Number.isFinite(seconds)) return "";
@@ -323,7 +325,8 @@ export function useJarvisSidecar(
   contextualContent?: ReactNode,
   knowledgeContext?: KnowledgeContextPreview | null,
   pinnedContent?: ReactNode,
-  studioModelId: string | null = null
+  studioModelId: string | null = null,
+  search = ""
 ): ReactNode {
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
@@ -442,7 +445,7 @@ export function useJarvisSidecar(
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const dictation = useDictation({ onFinal: (text) => { setPrompt((current) => (current.trim() ? `${current.trimEnd()} ${text}` : text)); promptRef.current?.focus(); } });
   const selectionKey = useMemo(() => selectionIdentity(selection), [selection]);
-  const surfaceContext: SurfaceRef = useMemo(() => buildSurfaceRef(routeId, selection, processSurface, studioModelId), [routeId, selection, processSurface, studioModelId]);
+  const surfaceContext: SurfaceRef = useMemo(() => buildSurfaceRef(routeId, selection, processSurface, studioModelId, search), [routeId, selection, processSurface, studioModelId, search]);
   const surfaceContextKey = JSON.stringify(surfaceContext);
   selectedThreadRef.current = selectedThreadId;
   // Kept answers stay on this computer: a role that answers from the cloud does not get them.
@@ -509,7 +512,7 @@ export function useJarvisSidecar(
   useEffect(() => {
     const refreshBrief = (event: Event) => {
       const detail = (event as CustomEvent<{ workspaceId?: string; surface?: string; draftId?: string | null }>).detail;
-      const surface = routeId === "design-process" ? "process"
+      const surface = surfaceContext.route_id === "design-process" ? "process"
         : routeId === "design-bluecad" ? "bluecad"
         : routeId === "design-studio" ? "studio"
         : (routeId === "design-project" || routeId === "design-versions") ? "versions"
@@ -520,7 +523,7 @@ export function useJarvisSidecar(
     };
     window.addEventListener("jarvis:workspace-action", refreshBrief);
     return () => window.removeEventListener("jarvis:workspace-action", refreshBrief);
-  }, [routeId, surfaceContext.draft_id, workspaceId]);
+  }, [routeId, surfaceContext.draft_id, surfaceContext.route_id, workspaceId]);
 
   useEffect(() => {
     workspaceOwner.current += 1;
@@ -1305,7 +1308,7 @@ export function useJarvisSidecar(
             <li key={st.call_id} className={`jarvis-live-step jarvis-live-step--${st.status}`}>
               <span className="jarvis-live-step__dot" aria-hidden="true" />
               <span className="jarvis-live-step__label">{st.label}</span>
-              <span className="jarvis-live-step__status">{st.status}</span>
+              <span className="jarvis-live-step__status">{STEP_STATUS[st.status] ?? st.status}</span>
             </li>
           ))}
         </ul>

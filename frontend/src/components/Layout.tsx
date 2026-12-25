@@ -37,17 +37,20 @@ const CHAT_SHAPE = "jarvisos:chat-shape";
 type ChatShape = "side" | "bubble";
 const readChatShape = (): ChatShape => { try { return localStorage.getItem(CHAT_SHAPE) === "bubble" ? "bubble" : "side"; } catch { return "side"; } };
 const writeChatShape = (shape: ChatShape) => { try { localStorage.setItem(CHAT_SHAPE, shape); } catch { /* the choice lasts for this page only */ } };
+const CHAT_OPEN = "jarvisos:chat-open";
+const readChatOpen = (): boolean => { try { return localStorage.getItem(CHAT_OPEN) === "1"; } catch { return false; } };
+const writeChatOpen = (open: boolean) => { try { localStorage.setItem(CHAT_OPEN, open ? "1" : "0"); } catch { /* it stays open until the reload only */ } };
 
 function Layout({ route, navigate, selection, propertiesContent, shellRegions, shellRegionRequest, project, bubu, children }: LayoutProps) {
   const [bubbleOpen, setBubbleOpen] = useState(false);
   const [asleep, setAsleep] = useState(false);
   const [appearance, setAppearance] = useState<AppearancePreference>(() => readAppearancePreference());
   const [navigatorOpen, setNavigatorOpen] = useState(false);
-  const [sidecarOpen, setSidecarOpen] = useState(false);
+  const [sidecarOpen, setSidecarOpen] = useState(readChatOpen);
   const [dockOpen, setDockOpen] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
-  const hasSidecar = useRef(false);
-  hasSidecar.current = Boolean(shellRegions.sidecar);
+  // One chat for every page: it stays beside them while moving around and after a reload.
+  useEffect(() => writeChatOpen(sidecarOpen), [sidecarOpen]);
   const navigatorToggleRef = useRef<HTMLButtonElement>(null);
   const sidecarToggleRef = useRef<HTMLButtonElement>(null);
   const dockToggleRef = useRef<HTMLButtonElement>(null);
@@ -60,8 +63,6 @@ function Layout({ route, navigate, selection, propertiesContent, shellRegions, s
     // BUBU-LAUNCHER-1: pages start with the full work area; Bubu reopens Jarvis.
     // BlueCad keeps its existing model/feature navigator.
     setNavigatorOpen(route.id === "design-bluecad");
-    // The chat stays beside the page while moving around; a page with its own conversation shows that one alone.
-    if (!hasSidecar.current) setSidecarOpen(false);
     setDockOpen(false);
     document.title = `${route.title} · JarvisOS`;
     const frame = window.requestAnimationFrame(() => mainRef.current?.focus());

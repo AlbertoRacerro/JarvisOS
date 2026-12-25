@@ -32,13 +32,13 @@ export function useLiveUsage(running: boolean, interactionId: string | null): (L
 
 export function LiveTokens({ live }: Readonly<{ live: LiveUsage | null }>) {
   const engine = live?.engine;
-  if (!engine) return live?.turn ? <span>{compactTokens(live.turn.output_tokens)} tokens written</span> : null;
+  if (!engine) return live?.turn ? <span>{compactTokens(live.turn.output_tokens)} token scritti</span> : null;
   if (!engine.generated_tokens && engine.prompt_tokens) {
-    return <span className="jarvis-live-tokens"><span>Reading {compactTokens(engine.reading_tokens)} of {compactTokens(engine.prompt_tokens)} tokens</span>
-      <progress max={engine.prompt_tokens} value={engine.reading_tokens} aria-label="Reading the conversation" /></span>;
+    return <span className="jarvis-live-tokens"><span>Legge {compactTokens(engine.reading_tokens)} di {compactTokens(engine.prompt_tokens)} token</span>
+      <progress max={engine.prompt_tokens} value={engine.reading_tokens} aria-label="Legge la conversazione" /></span>;
   }
   const written = (live?.turn?.output_tokens ?? 0) + engine.generated_tokens;
-  return <span className="jarvis-live-tokens">{compactTokens(written)} tokens written{engine.tokens_per_second ? ` · ${Math.round(engine.tokens_per_second)}/s` : ""}</span>;
+  return <span className="jarvis-live-tokens">{compactTokens(written)} token scritti{engine.tokens_per_second ? ` · ${Math.round(engine.tokens_per_second)}/s` : ""}</span>;
 }
 
 /** The model's own reasoning, in a box that opens and closes; while it grows it follows the last line. */

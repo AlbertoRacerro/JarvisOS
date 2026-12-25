@@ -3,8 +3,14 @@ import type { StageSelection } from "../../app/selection";
 
 // `revision` is the draft owner revision ("seq:digest") on screen; `epoch` is stamped by workspaceActionSurface.
 export type ProcessSurface = { draft_id: string | null; revision: string | null; process_selection: SurfaceRef["process_selection"]; epoch: number };
-export function buildSurfaceRef(routeId: string, selection: StageSelection | null, process: ProcessSurface, studioModelId: string | null = null): SurfaceRef {
-  if (routeId === "design-project" || routeId === "design-versions") return { route_id: "design-versions" };
+export function buildSurfaceRef(routeId: string, selection: StageSelection | null, process: ProcessSurface, studioModelId: string | null = null, search = ""): SurfaceRef {
+  // The plant inside Design is the flowsheet itself: the chat sees and changes it as on its own page.
+  if (routeId === "design-project" && process.draft_id) routeId = "design-process";
+  if (routeId === "design-project" || routeId === "design-versions") {
+    const params = new URLSearchParams(search);
+    const component = params.get("component");
+    return component ? { route_id: "design-versions", component_id: component, stage: params.get("stage") } : { route_id: "design-versions" };
+  }
   if (routeId === "design-studio") return { route_id: routeId, studio_model_id: studioModelId };
   if (routeId === "design-process") {
     return { route_id: routeId, draft_id: process.draft_id, process_selection: process.process_selection ?? [] };
