@@ -96,9 +96,11 @@ def _step(call: StructuredToolCall, args: dict[str, Any], workspace_id: str, err
     """The tube study and the mesh, on the part named or on the only one there is."""
     op = args["op"]
     named = args.get("component_id")
-    extra = set(args) - {"op", "component_id"} - _STEP_KEYS[op]
+    # A run named where none is needed changes nothing; anything else that would be lost is said.
+    extra = set(args) - {"op", "component_id", "run_id", "mesh_run_id"} - _STEP_KEYS[op]
     if extra or (named is not None and (not isinstance(named, str) or not named.strip())):
-        note_refusal(call.call_id, f"{op} does not take {', '.join(sorted(extra))}" if extra
+        note_refusal(call.call_id, f"{op} does not take {', '.join(sorted(extra))}: it takes component_id"
+                     + "".join(f", {key}" for key in sorted(_STEP_KEYS[op])) if extra
                      else "component_id is one of those in list_parts")
         return None, "invalid_arguments"
     try:

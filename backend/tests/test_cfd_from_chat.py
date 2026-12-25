@@ -61,7 +61,7 @@ def test_tube_study_is_set_changed_and_run_from_the_chat(monkeypatch: pytest.Mon
         contract = saved["study"]["contract"]
         assert contract["turbulence_model"] == "kOmegaSST" and contract["wall_treatment"] == "low_re_resolved"
         # Only the velocity is named: the rest of the study stays, and the old one is told.
-        saved, _, _ = _ask(project_id, "set_tube_study", study={"flow_rate_m3_s": 5e-4})
+        saved, _, _ = _ask(project_id, "set_tube_study", run_id="none", study={"flow_rate_m3_s": 5e-4})
         assert saved["study"]["contract"]["mesh_level"] == -2
         assert saved["study"]["contract"]["inlet"]["mean_velocity_m_s"] is None
         assert saved["previous"]["inlet"]["mean_velocity_m_s"] == 0.45
@@ -92,7 +92,7 @@ def test_a_refused_study_says_why() -> None:
         result, error, why = _ask(project_id, "start_tube_run", regime="laminar")
         assert result is None and error == "conflict" and "No saved laminar study" in why
         _, _, why = _ask(project_id, "start_tube_run", regime="laminar", speed=3)
-        assert why == "start_tube_run does not take speed"
+        assert why == "start_tube_run does not take speed: it takes component_id, processors, regime"
 
 
 def test_mesh_of_a_filled_body_is_set_from_the_chat() -> None:
