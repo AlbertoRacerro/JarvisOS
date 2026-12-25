@@ -409,7 +409,7 @@ def _run_preflight(project_id: str, version_id: str, data_ws: str, args: argpars
     comp, mesh_id = _setup_and_mesh(
         data_ws=data_ws, project_id=project_id, version_id=version_id,
         geometry=_c2_geometry(height_m=2.20), label="preflight_c2_col",
-        blocks=[6, 6, 44],
+        blocks=[10, 10, 110],
     )
     base_vals = {
         "solver_mode": "twoPhaseEulerFoam",
@@ -451,7 +451,7 @@ def _run_c2(project_id: str, version_id: str, data_ws: str, args: argparse.Names
     from app.modules.bluecad.cfd_pipe.euler_euler_execution import criterion2_verdict
 
     results: list[dict[str, Any]] = []
-    for label, blocks in (("base", [8, 8, 55]), ("fine", [12, 12, 88])):
+    for label, blocks in (("base", [10, 10, 110]), ("fine", [15, 15, 110])):
         comp, mesh_id = _setup_and_mesh(
             data_ws=data_ws, project_id=project_id, version_id=version_id,
             geometry=_c2_geometry(height_m=2.20), label=f"c2_{label}", blocks=blocks,

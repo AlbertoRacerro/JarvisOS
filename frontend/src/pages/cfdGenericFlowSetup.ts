@@ -422,8 +422,13 @@ export function observableRows(obs: GenericCfdObservables | undefined, solverMod
           value: formatObservableValue(obs.sparger_excluded_gas_share) });
       }
       if (obs.sparger_excluded_d32_m != null) {
-        rows.push({ key: "sparger_excluded_d32_m", label: "Excluded high-gas Sauter mean diameter d_x", unit: "m",
-          value: formatObservableValue(obs.sparger_excluded_d32_m) });
+        const excludedD32Id = "sparger_excluded_d32_m";
+        rows.push({
+          label: "Excluded high-gas Sauter mean diameter d_x",
+          key: excludedD32Id,
+          unit: "m",
+          value: formatObservableValue(obs.sparger_excluded_d32_m),
+        });
       }
       if (obs.sparger_exclusion_rel_bias != null) {
         rows.push({ key: "sparger_exclusion_rel_bias", label: "Sparger exclusion relative bias f(d_k/d_x - 1)", unit: "fraction",

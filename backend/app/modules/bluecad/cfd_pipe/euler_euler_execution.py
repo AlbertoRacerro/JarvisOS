@@ -772,6 +772,9 @@ def compute_diameter_observables(
 
     inlet_d32 = float(inlet_gas_vol / inlet_inv_d_sum) if inlet_gas_vol > 0 and inlet_inv_d_sum > 0 else None
 
+    d32: float | None = None
+    d_min: float | None = None
+    d_max: float | None = None
     if bubbly_weights:
         all_w = np.concatenate(bubbly_weights)
         all_d = np.concatenate(bubbly_d)
@@ -1176,7 +1179,7 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
         errors.append(f"liquid volume drift {drift:.3g} is outside the ±{MAX_LIQUID_VOLUME_DRIFT:g} conservation band")
     if imbalance is not None and math.isfinite(imbalance) and abs(imbalance) > MAX_GAS_MASS_IMBALANCE:
         errors.append(f"gas mass imbalance {imbalance:.3g} is outside the ±{MAX_GAS_MASS_IMBALANCE:g} conservation band")
-    required = ("mean_gas_holdup", "max_gas_holdup", "mean_liquid_velocity_m_s",
+    required: tuple[str, ...] = ("mean_gas_holdup", "max_gas_holdup", "mean_liquid_velocity_m_s",
                 "max_liquid_velocity_m_s", "gas_mass_flow_in_kg_s", "gas_mass_flow_out_kg_s",
                 "gas_mass_imbalance_rel", "liquid_volume_drift_rel", "pressure_drop_pa",
                 "final_time_s", "max_courant_number")
