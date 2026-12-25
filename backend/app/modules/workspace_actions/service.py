@@ -232,6 +232,8 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
     from app.modules.workspaces import kpi_preferences
     from app.modules.workspaces.version_pareto import pareto_for_project
 
+    from .open_component import SECTIONS, VARIANT_PLANT, open_component
+
     with open_sqlite_connection(read_only=True) as connection:
         try:
             project_id = kpi_preferences.resolve_design_project_id(connection, workspace_id)
@@ -239,6 +241,10 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
             return _brief_none(workspace_id, ref, "No Design project versions are available in this workspace.")
         curr = kpi_preferences.current(project_id, connection=connection)
         pareto_info = pareto_for_project(connection, project_id, None, [])
+        opened = open_component(connection, project_id, ref.component_id, ref.stage)
+    if ref.stage == VARIANT_PLANT:
+        opened = "Impianto di una variante", ("On screen now: the plant of another design version. The chat cannot read or change it "
+                                              "yet, only the first version's plant: say so if asked about it.\n")
 
     available_kpis = pareto_info.get("available_kpis") or []
     version_count = int(pareto_info.get("version_count") or 0)
@@ -271,7 +277,10 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
         or "none"
     )
     example_kpi = str(available_kpis[0]["name"]) if available_kpis else "annualized_cost"
+    if opened:
+        summary = opened[0] + (f" · {SECTIONS.get(ref.stage, ref.stage)}" if ref.stage else "")
     text = (
+        (opened[1] if opened else "") +
         f"Design project {project_id}; versions={version_count}; base_revision={base_revision} "
         "(copy exactly into jarvis_versions_act).\n"
         f"{current_line}"

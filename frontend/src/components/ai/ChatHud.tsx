@@ -32,13 +32,13 @@ export function useLiveUsage(running: boolean, interactionId: string | null): (L
 
 export function LiveTokens({ live }: Readonly<{ live: LiveUsage | null }>) {
   const engine = live?.engine;
-  if (!engine) return live?.turn ? <span>{compactTokens(live.turn.output_tokens)} tokens written</span> : null;
+  if (!engine) return live?.turn ? <span>{compactTokens(live.turn.output_tokens)} token scritti</span> : null;
   if (!engine.generated_tokens && engine.prompt_tokens) {
-    return <span className="jarvis-live-tokens"><span>Reading {compactTokens(engine.reading_tokens)} of {compactTokens(engine.prompt_tokens)} tokens</span>
-      <progress max={engine.prompt_tokens} value={engine.reading_tokens} aria-label="Reading the conversation" /></span>;
+    return <span className="jarvis-live-tokens"><span>Legge {compactTokens(engine.reading_tokens)} di {compactTokens(engine.prompt_tokens)} token</span>
+      <progress max={engine.prompt_tokens} value={engine.reading_tokens} aria-label="Legge la conversazione" /></span>;
   }
   const written = (live?.turn?.output_tokens ?? 0) + engine.generated_tokens;
-  return <span className="jarvis-live-tokens">{compactTokens(written)} tokens written{engine.tokens_per_second ? ` · ${Math.round(engine.tokens_per_second)}/s` : ""}</span>;
+  return <span className="jarvis-live-tokens">{compactTokens(written)} token scritti{engine.tokens_per_second ? ` · ${Math.round(engine.tokens_per_second)}/s` : ""}</span>;
 }
 
 /** The model's own reasoning, in a box that opens and closes; while it grows it follows the last line. */
@@ -50,8 +50,8 @@ export function ThinkingBox({ thinking, running, effort }: Readonly<{ thinking: 
   }, [thinking?.text, running]);
   if (!thinking?.text) return null;
   return <details className="jarvis-thinking" open={running}>
-    <summary>{running ? `Reasoning${effort ? ` · ${effort}` : ""}` : "How it reasoned"}{running && thinking.repeating ? <span className="jarvis-thinking__warning" role="status">It may be repeating itself</span> : null}</summary>
-    <div ref={body} className="jarvis-thinking__text" tabIndex={0} aria-live="off" aria-label="Reasoning"
+    <summary>{running ? `Ragionamento${effort ? ` · ${effort}` : ""}` : "Come ha ragionato"}{running && thinking.repeating ? <span className="jarvis-thinking__warning" role="status">Forse si sta ripetendo</span> : null}</summary>
+    <div ref={body} className="jarvis-thinking__text" tabIndex={0} aria-live="off" aria-label="Ragionamento"
       onScroll={(event) => { const box = event.currentTarget; following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 24; }}>{thinking.text}</div>
   </details>;
 }
@@ -63,14 +63,14 @@ export function ChatHud({ model, live, last }: Readonly<{ model: ActiveModel | n
   const used = Math.max(running, live?.turn?.context_tokens ?? 0) || last?.context_tokens;
   const fill = contextFill(used, model.context_window);
   const help = fill && used && model.context_window
-    ? `${compactTokens(used)} of ${compactTokens(model.context_window)} tokens. ${fill.tone === "ok" ? "This is what the model can keep in mind at once." : "Nearly full: start a new conversation for a new subject."}`
-    : "How much of the model's memory this conversation fills";
+    ? `${compactTokens(used)} di ${compactTokens(model.context_window)} token. ${fill.tone === "ok" ? "È quanto il modello può tenere a mente insieme." : "Quasi piena: per un altro argomento apri una nuova conversazione."}`
+    : "Quanta memoria del modello occupa questa conversazione";
   return <div className="jarvis-hud" data-testid="jarvis-hud">
     <span className="jarvis-hud__model" title={model.label}>{modelDisplayName(model.id)}</span>
     <span className={`jarvis-hud__context jarvis-hud__context--${fill?.tone ?? "ok"}`} title={help}>
-      <span>Memory</span>
-      <span className="jarvis-hud__bar" role="meter" aria-label="Model memory used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={fill?.percent ?? 0}><i style={{ width: `${fill?.percent ?? 0}%` }} /></span>
-      <span>{fill ? `${fill.percent}%` : "empty"}</span>
+      <span>Memoria</span>
+      <span className="jarvis-hud__bar" role="meter" aria-label="Memoria del modello occupata" aria-valuemin={0} aria-valuemax={100} aria-valuenow={fill?.percent ?? 0}><i style={{ width: `${fill?.percent ?? 0}%` }} /></span>
+      <span>{fill ? `${fill.percent}%` : "vuota"}</span>
     </span>
   </div>;
 }

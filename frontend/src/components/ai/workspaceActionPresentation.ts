@@ -2,9 +2,20 @@ import type { ActionOutcome, SurfaceRef } from "../../api/workspaceActions";
 import type { StageSelection } from "../../app/selection";
 
 // `revision` is the draft owner revision ("seq:digest") on screen; `epoch` is stamped by workspaceActionSurface.
-export type ProcessSurface = { draft_id: string | null; revision: string | null; process_selection: SurfaceRef["process_selection"]; epoch: number };
-export function buildSurfaceRef(routeId: string, selection: StageSelection | null, process: ProcessSurface, studioModelId: string | null = null): SurfaceRef {
-  if (routeId === "design-project" || routeId === "design-versions") return { route_id: "design-versions" };
+export type ProcessSurface = { draft_id: string | null; revision: string | null; process_selection: SurfaceRef["process_selection"]; workspace_id?: string | null; epoch: number };
+export function buildSurfaceRef(routeId: string, selection: StageSelection | null, process: ProcessSurface, studioModelId: string | null = null, search = "", workspaceId: string | null = null): SurfaceRef {
+  // The plant inside Design is the flowsheet itself: the chat sees and changes it as on its own page.
+  // A design variant keeps its plant in a workspace of its own, with the same draft ids as the first version: the chat
+  // would read and change the wrong one, so it is only told that a variant's plant is open.
+  if (routeId === "design-project" && process.draft_id) {
+    if (process.workspace_id && workspaceId && process.workspace_id !== workspaceId) return { route_id: "design-versions", stage: "variant-plant" };
+    routeId = "design-process";
+  }
+  if (routeId === "design-project" || routeId === "design-versions") {
+    const params = new URLSearchParams(search);
+    const component = params.get("component");
+    return component ? { route_id: "design-versions", component_id: component, stage: params.get("stage") } : { route_id: "design-versions" };
+  }
   if (routeId === "design-studio") return { route_id: routeId, studio_model_id: studioModelId };
   if (routeId === "design-process") {
     return { route_id: routeId, draft_id: process.draft_id, process_selection: process.process_selection ?? [] };

@@ -478,6 +478,6 @@ def test_interaction_read_projection_with_plan_and_live_steps() -> None:
     assert len(read_obj.live_steps) == 2
     assert read_obj.live_steps[0].call_id == "call-1"
     assert read_obj.live_steps[0].status == "succeeded"
-    assert "knowledge" in read_obj.live_steps[0].label.lower()
+    assert "conoscenze" in read_obj.live_steps[0].label.lower()
     assert read_obj.live_steps[1].call_id == "call-2"
     assert read_obj.live_steps[1].status == "running"

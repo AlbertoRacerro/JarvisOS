@@ -47,6 +47,8 @@ class SurfaceRef(BaseModel):
     candidate_id: str | None = Field(default=None, max_length=64)
     bluecad_part_ids: list[str] = Field(default_factory=list, max_length=8)
     studio_model_id: str | None = Field(default=None, max_length=64)
+    component_id: str | None = Field(default=None, max_length=64)
+    stage: str | None = Field(default=None, max_length=32, pattern=r"^[a-z0-9-]+$")
 
 
 class SurfaceBrief(BaseModel):

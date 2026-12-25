@@ -18,15 +18,15 @@ export function WayLabels({ ways, onDrop }: Readonly<{ ways: string[] | undefine
 /** What the check with Python found after the answer. */
 export function NumberCheckNote({ check }: Readonly<{ check: NumberCheck | null | undefined }>) {
   if (!check) return null;
-  if (check.state === "running") return <p className="jarvis-check" role="status">Checking the numbers with Python…</p>;
-  if (check.state !== "done") return <p className="jarvis-check" title={check.state === "stopped" ? "Interrupted before the end" : "The check gave no usable result"}>Numbers not checked: they are estimates</p>;
+  if (check.state === "running") return <p className="jarvis-check" role="status">Ricontrollo i numeri con Python…</p>;
+  if (check.state !== "done") return <p className="jarvis-check" title={check.state === "stopped" ? "Interrotto prima della fine" : "Il controllo non ha dato un risultato utilizzabile"}>Numeri non controllati: sono stime</p>;
   const wrong = check.findings.length;
-  const title = !wrong && check.conclusion_holds !== false ? "Numbers checked" : check.conclusion_holds === false ? "The conclusion does not hold" : `${wrong} number${wrong === 1 ? "" : "s"} to correct`;
+  const title = !wrong && check.conclusion_holds !== false ? "Numeri controllati" : check.conclusion_holds === false ? "La conclusione non regge" : `${wrong} numer${wrong === 1 ? "o" : "i"} da correggere`;
   const tone = !wrong && check.conclusion_holds !== false ? "ok" : "warning";
   return <details className={`jarvis-check jarvis-check--${tone}`} open={tone === "warning"} data-testid="jarvis-number-check">
     <summary>{title}</summary>
     {check.summary ? <p>{check.summary}</p> : null}
     {wrong ? <ul>{check.findings.map((item) => <li key={`${item.said}-${item.found}`}><s>{item.said}</s> <strong>{item.found}</strong><br />{item.why}</li>)}</ul> : null}
-    {check.output ? <details className="jarvis-check__work"><summary>Calculation</summary><pre>{check.output}</pre><pre>{check.script}</pre></details> : null}
+    {check.output ? <details className="jarvis-check__work"><summary>Il calcolo</summary><pre>{check.output}</pre><pre>{check.script}</pre></details> : null}
   </details>;
 }

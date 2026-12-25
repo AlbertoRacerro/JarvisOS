@@ -392,3 +392,22 @@
 .design-project__viewport-heading .design-project__hide { margin-inline-start: auto; }
 .application-shell .design-project button.design-project__hide[type="button"] { min-height: 1.9rem; padding: .2rem .5rem; border: 0; background: transparent; box-shadow: none; color: var(--color-text-secondary); font-size: .85rem; font-weight: 500; }
 .application-shell .design-project button.design-project__hide[type="button"]:hover { color: var(--color-text-primary); }
+
+/* With the chat beside it the page is narrower: the part keeps its room, the list of components goes above the inspector. */
+.design-project { container: design-page / inline-size; }
+@container design-page (max-width: 62rem) and (min-width: 40rem) {
+  .design-project__body--components { grid-template: "view split tree" minmax(6rem, 11rem) "view split form" minmax(0, 1fr) / minmax(0, 1fr) .5rem min(var(--design-right), 19rem); row-gap: .5rem; }
+  .design-project__body--components > :nth-child(1) { grid-area: tree; }
+  .design-project__body--components > :nth-child(2) { display: none; }
+  .design-project__body--components > :nth-child(3) { grid-area: view; }
+  .design-project__body--components > :nth-child(4) { grid-area: split; }
+  .design-project__body--components > :nth-child(5) { grid-area: form; }
+  .design-project__body--field { grid-template: "view" minmax(0, 1fr) / minmax(0, 1fr); }
+  .design-project__body--field > :nth-child(1) { display: none; }
+  .design-project__viewport-heading { flex-wrap: wrap; gap: .3rem .8rem; }
+}
+@container design-page (max-width: 62rem) {
+  /* The activity pill sits in this corner: the version goes under it. */
+  .design-project__header { grid-template-columns: minmax(4rem, .5fr) auto minmax(8.5rem, 1fr); column-gap: .75rem; }
+  .design-project__version { align-self: end; max-width: 100%; margin-inline-end: 0; }
+}
