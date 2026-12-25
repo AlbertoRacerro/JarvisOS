@@ -90,7 +90,7 @@ def test_a_refused_study_says_why() -> None:
         _, _, why = _ask(project_id, "set_tube_study", study={"inlet_velocity": 1.0})
         assert why.startswith("study has no inlet_velocity") and "mean_velocity_m_s" in why
         _, _, why = _ask(project_id, "set_tube_study", study={"mean_velocity_m_s": 0.06})
-        assert "between laminar and turbulent" in why
+        assert "between laminar (2000) and turbulent (4000)" in why
         _, _, why = _ask(project_id, "set_tube_study", study={"mesh_level": 0})
         assert why.startswith("say how fast")
         _, error, why = _ask(project_id, "set_tube_study", component_id="missing", study={"mean_velocity_m_s": 1.0})
@@ -169,3 +169,37 @@ def test_the_solver_the_chat_hears_about_is_the_one_it_runs(monkeypatch: pytest.
 
     monkeypatch.setattr(operator_service, "resolve_tool", missing)
     assert operator_service._flow_solver().reason_code == "TOOL_DISABLED"
+
+
+def test_what_was_saved_last_is_what_a_new_study_starts_from() -> None:
+    initialize_database()
+    with TestClient(app) as client:
+        project_id, _, component_id = _part(client, "cfd-chat-oil", TUBE)
+        oil = {"fluid_name": "oil", "density_kg_m3": 900, "dynamic_viscosity_pa_s": 0.03}
+        _, error, why = _ask(project_id, "set_tube_study", component_id=component_id,
+                             study={**oil, "mean_velocity_m_s": 0.2, "mesh_level": -1})
+        assert error == "", why
+        # Faster, so turbulent: still the same oil on the same mesh.
+        fast, _, why = _ask(project_id, "set_tube_study", component_id=component_id, study={"mean_velocity_m_s": 3})
+        contract = fast["study"]["contract"]
+        assert contract["regime"] == "turbulent_rans" and contract["fluid"]["name"] == "oil" and contract["mesh_level"] == -1
+        # Slower again: the speed is the one said now, not the one of an older study.
+        slow, _, _ = _ask(project_id, "set_tube_study", component_id=component_id, study={"mean_velocity_m_s": 0.15})
+        assert slow["study"]["contract"]["regime"] == "laminar" and slow["study"]["contract"]["fluid"]["density_kg_m3"] == 900
+        water = {"fluid_name": "water", "density_kg_m3": 998.2, "dynamic_viscosity_pa_s": 0.001}
+        wet, _, _ = _ask(project_id, "set_tube_study", component_id=component_id, study=water)
+        assert wet["study"]["contract"]["inlet"]["mean_velocity_m_s"] == 0.15 and wet["study"]["contract"]["regime"] == "turbulent_rans"
+        # More of the turbulence alone keeps the saved speed.
+        rough, _, why = _ask(project_id, "set_tube_study", component_id=component_id, study={"turbulence_intensity": 0.1})
+        assert why is None and rough["study"]["contract"]["inlet"]["mean_velocity_m_s"] == 0.15
+        for op, extra, says in (
+            ("set_tube_study", {"study": {"fluid_name": "glycerol"}}, "density_kg_m3"),
+            ("start_tube_run", {"study": {"mean_velocity_m_s": 9}, "regime": "laminar"}, "laminar regime requested"),
+            ("start_tube_run", {"study": {"mean_velocity_m_s": 0.7}, "processors": 99}, "processors"),
+            ("start_tube_run", {"study": "velocity 1"}, "study is an object"),
+            ("start_tube_run", {"regime": ["laminar"]}, "regime is"),
+        ):
+            _, error, why = _ask(project_id, op, component_id=component_id, **extra)
+            assert error == "invalid_arguments" and says in (why or ""), (op, why)
+        read, _, _ = _ask(project_id, "get_tube", component_id=component_id)
+        assert all(item["contract"]["inlet"]["mean_velocity_m_s"] != 0.7 for item in read["studies"])

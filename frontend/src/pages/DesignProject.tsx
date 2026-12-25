@@ -11,7 +11,7 @@ import { bluecadArtifactContentUrl, getBluecadCandidateAggregate, listBluecadCan
   type BluecadCandidate, type Workspace, type BluecadCandidateAggregateRead } from "../api/client";
 import {
   activateDesignVersion, attachDesignGeometry, attachDesignModel, COMPONENT_NODE_OF_CATEGORY, createDesignComponent, createDesignVersion, updateDesignVersion, deepenDesignGeometry,
-  editDesignComponent, getComponentMeshSetup, getComponentReducedModels, getProcessGeometryMapping, listComponentCfdRuns, listComponentStudyTemplates,
+  editDesignComponent, getComponentGenericCfdSetup, getComponentMeshSetup, getComponentReducedModels, getProcessGeometryMapping, listComponentCfdRuns, listComponentStudyTemplates,
   listDesignComponents, listDesignVersions, openDesignUnit, readComponentFmea, runRegulationImpact,
   type CfdRun, type DesignComponent, type DesignVersion, type DesignVersionSet, type ProcessGeometryMapping,
   type ComponentFmeaRead, type RegulationImpactRead
@@ -214,6 +214,8 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
 
   // Jarvis worked on a part of this version: the page reads the parts again and, on the CFD stage, opens the one it worked on.
   const [byJarvis, setByJarvis] = useState(false);
+  const writing = useRef(false);
+  useEffect(() => { writing.current = false; }, [stage, selectedId, selectedNode]);
   const onJarvisChange = useRef<() => Promise<void>>(async () => undefined);
   onJarvisChange.current = async () => {
     const versionId = versions?.active_version_id;
@@ -223,12 +225,16 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     const changed = tree.filter((item) => before.has(item.id) && before.get(item.id) !== item.revision);
     if (!changed.length) return;
     setComponents(tree);
-    if (stage !== "CFD" || changed.length !== 1) return;
-    const [studies, mesh] = await Promise.all([listComponentStudyTemplates(projectId, versionId, changed[0].id),
-      getComponentMeshSetup(projectId, versionId, changed[0].id).catch(() => null)]);
-    const latest = studies.map((item) => item.updated_at).sort().pop() ?? "";
+    // Never away from something being written here: it would be lost.
+    if (stage !== "CFD" || changed.length !== 1 || writing.current) return;
+    const [studies, mesh, flow] = await Promise.all([listComponentStudyTemplates(projectId, versionId, changed[0].id),
+      getComponentMeshSetup(projectId, versionId, changed[0].id).catch(() => null),
+      getComponentGenericCfdSetup(projectId, versionId, changed[0].id).catch(() => null)]);
+    if (writing.current) return;
+    const [node] = ([["Results", studies.map((item) => item.updated_at).sort().pop()], ["Mesh", mesh?.updated_at], ["Physics", flow?.updated_at]] as const)
+      .reduce((last, next) => (next[1] ?? "") > (last[1] ?? "") ? next : last);
     setByJarvis(true);
-    showView({ stage, componentId: changed[0].id, node: latest >= (mesh?.updated_at ?? "") ? "Results" : "Mesh" }, true);
+    showView({ stage, componentId: changed[0].id, node }, true);
   };
   useEffect(() => listenForJarvisChange(() => { void onJarvisChange.current().catch(() => undefined); }), []);
 
@@ -537,7 +543,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     </details>
   </aside>;
 
-  return <div className="design-project">
+  return <div className="design-project" onInput={(event) => { if ((event.target as HTMLInputElement).type !== "checkbox") writing.current = true; }}>
     <GuidedFlowBar workspaceId={active?.data_workspace_id ?? projectId} navigate={navigate} />
     <header className="design-project__header" aria-label="Design top bar">
       <div className="design-project__title"><p className="eyebrow">Design</p><h1>{projectName || "Project"}<ExampleBadge workspace={projectWorkspace} /></h1></div>

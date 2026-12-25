@@ -120,9 +120,14 @@ def read_step(op: str, args: dict[str, Any], project_id: str, version_id: str, c
     return {"run": _wait(lambda: read(*ids, run_id.strip()), args.get("wait_seconds"))}
 
 
+_SPEEDS = frozenset({"mean_velocity_m_s", "flow_rate_m3_s"})
+_OF_THE_REGIME = ("turbulence_model", "wall_treatment")
+
+
 def _regime(said: dict[str, dict[str, Any]], saved: dict[str, Any], diameter: float) -> str:
     """The regime the flow really has; between the two nobody knows, so the user chooses."""
-    inlet = said["inlet"] or saved.get("inlet") or {}
+    speeds = {key: said["inlet"][key] for key in _SPEEDS if said["inlet"].get(key) is not None}
+    inlet = speeds or saved.get("inlet") or {}
     fluid = {**Fluid().model_dump(), **(saved.get("fluid") or {}), **said["fluid"]}
     try:
         flow = inlet.get("flow_rate_m3_s")
@@ -134,7 +139,8 @@ def _regime(said: dict[str, dict[str, Any]], saved: dict[str, Any], diameter: fl
         return "laminar"
     if reynolds >= TURBULENT_RE_MIN:
         return "turbulent_rans"
-    raise StepRefused(f"Reynolds is {reynolds:.0f}, between laminar and turbulent: change the flow, or say the regime")
+    raise StepRefused(f"Reynolds is {reynolds:.0f}, between laminar ({LAMINAR_RE_MAX:.0f}) and turbulent "
+                      f"({TURBULENT_RE_MIN:.0f}), where neither model holds: change the flow")
 
 
 def _set_tube_study(study: Any, ids: tuple[str, str, str], revision: int, actor: str) -> dict[str, Any]:
@@ -151,15 +157,25 @@ def _set_tube_study(study: Any, ids: tuple[str, str, str], revision: int, actor:
         group, name = STUDY_FIELDS[key]
         said[group][name] = value
     latest = max(studies, key=lambda item: item.updated_at, default=None)
-    regime = said[""].get("regime") or _regime(said, dict(latest.contract) if latest else {}, domain.inner_diameter_m)
-    before = next((item.contract for item in studies if item.regime == regime), None)
-    # What is not named keeps the value of the study already saved; a new one starts from the usual choices.
-    base: dict[str, Any] = dict(before) if before else {
-        "wall_treatment": "resolved" if regime == "laminar" else "low_re_resolved",
-        **({} if regime == "laminar" else {"turbulence_model": "kOmegaSST"})}
+    before = dict(latest.contract) if latest else None
+    old_fluid = {**Fluid().model_dump(), **((before or {}).get("fluid") or {})}
+    if said["fluid"].get("name", old_fluid["name"]) != old_fluid["name"] and not {
+            "density_kg_m3", "dynamic_viscosity_pa_s"} <= set(said["fluid"]):
+        raise StepRefused(f"the saved properties are those of {old_fluid['name']}: with another fluid_name give its "
+                          "density_kg_m3 and dynamic_viscosity_pa_s too")
+    regime = said[""].get("regime") or _regime(said, before or {}, domain.inner_diameter_m)
+    # What is not named keeps the value of the last study saved, whatever its regime; only what a regime decides for
+    # itself (its model and its walls) comes from the last study of that regime, or from the usual choices.
+    base: dict[str, Any] = dict(before or {})
+    if latest is None or latest.regime != regime:
+        same = next((item.contract for item in studies if item.regime == regime), None)
+        usual = same or ({"wall_treatment": "resolved"} if regime == "laminar"
+                         else {"wall_treatment": "low_re_resolved", "turbulence_model": "kOmegaSST"})
+        base = {**{key: value for key, value in base.items() if key not in _OF_THE_REGIME},
+                **{key: usual[key] for key in _OF_THE_REGIME if usual.get(key) is not None}}
     old = dict(base.get("inlet") or {})
-    if {"mean_velocity_m_s", "flow_rate_m3_s"} & set(said["inlet"]):
-        old = {key: value for key, value in old.items() if key not in {"mean_velocity_m_s", "flow_rate_m3_s"}}
+    if _SPEEDS & set(said["inlet"]):
+        old = {key: value for key, value in old.items() if key not in _SPEEDS}
     merged = {**base, **said[""], "regime": regime, "domain": domain.model_dump(mode="json"), "inlet": {**old, **said["inlet"]},
               **{part: {**(base.get(part) or {}), **said[part]} for part in ("fluid", "solver") if base.get(part) or said[part]}}
     try:
@@ -176,26 +192,31 @@ def _set_tube_study(study: Any, ids: tuple[str, str, str], revision: int, actor:
 def act_step(op: str, args: dict[str, Any], project_id: str, version_id: str, component_id: str, revision: int,
              actor: str) -> dict[str, Any]:
     ids = (project_id, version_id, component_id)
-    study = {**(args.get("settings") or {}), **(args.get("study") or {})}
+    parts = [args.get(key) or {} for key in ("settings", "study")]
+    if op in {"set_tube_study", "start_tube_run"} and not all(isinstance(item, dict) for item in parts):
+        raise StepRefused(f"study is an object with the fields to set: {', '.join(STUDY_FIELDS)}")
+    study = {**parts[0], **parts[1]}
     if op == "set_tube_study":
         return _set_tube_study(study, ids, revision, actor)
     if op == "start_tube_run":
         studies = design_components.list_component_study_templates(*ids)
         latest = max(studies, key=lambda item: item.updated_at, default=None)
         regime = args.get("regime") or (latest.regime if latest else None)
+        # Everything that can be refused is refused before the study is saved.
+        if regime is not None and regime not in ("laminar", "turbulent_rans"):
+            raise StepRefused("regime is 'laminar' or 'turbulent_rans'")
+        processors, wait = args.get("processors"), args.get("wait_seconds", MAX_WAIT_S)
+        if processors is not None and (isinstance(processors, bool) or not isinstance(processors, int)
+                                       or not 1 <= processors <= case_runs.MAX_PROCESSORS):
+            raise StepRefused(f"processors is a whole number from 1 to {case_runs.MAX_PROCESSORS}")
+        _check_wait(wait)
         done: dict[str, Any] = {}
         if regime is None and not study:
             raise StepRefused("no study is saved for this tube: set_tube_study first")
         if study:
-            done = _set_tube_study(study, ids, revision, actor)
+            done = _set_tube_study({**({"regime": args["regime"]} if args.get("regime") else {}), **study}, ids, revision, actor)
             regime = done["study"]["regime"]
-        if regime not in {"laminar", "turbulent_rans"}:
-            raise StepRefused("regime is 'laminar' or 'turbulent_rans', the one of the saved study")
-        processors = args.get("processors", 4 if regime == "turbulent_rans" else 1)
-        if isinstance(processors, bool) or not isinstance(processors, int) or not 1 <= processors <= case_runs.MAX_PROCESSORS:
-            raise StepRefused(f"processors is a whole number from 1 to {case_runs.MAX_PROCESSORS}")
-        wait = args.get("wait_seconds", MAX_WAIT_S)
-        _check_wait(wait)
+        processors = processors or (4 if regime == "turbulent_rans" else 1)
         started = design_components.start_component_cfd_run(
             *ids, design_components.CfdRunStart.model_validate({"regime": regime, "processors": processors}))
         return {**done, "run": _wait(lambda: design_components.get_component_cfd_run(*ids, started["run_id"]), wait)}
