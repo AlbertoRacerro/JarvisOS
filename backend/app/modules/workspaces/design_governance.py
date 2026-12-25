@@ -661,7 +661,7 @@ def freeze_version(project_id: str, version_id: str, payload: FreezeRequest | No
             store, _ = _load_store(project_id)
             now = _now_iso()
             numbers = _snapshot_numbers(req_data.numbers)
-            verdicts = {item.id: item.verdict for item in req_data.requirements}
+            verdicts: dict[str, str] = {item.id: item.verdict for item in req_data.requirements}
             digest = _snapshot_digest(numbers, verdicts)
             open_holds = sum(1 for item in store["holds"] if item.get("status", "open") == "open")
             label = req.label.strip() or f"Freeze {now[:10]}"
