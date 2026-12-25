@@ -81,7 +81,9 @@ def read_track_vtp(path: Path) -> RawTracks:
     stops = array("offsets", "<i4", lines).astype(np.int64)
     connectivity = array("connectivity", "<i4", count)
     starts = np.concatenate(([0], stops[:-1])) if lines else stops
-    if lines and (stops[-1] != count or (np.diff(np.concatenate(([0], stops))) < 1).any()):
+    if (count > 0 and lines == 0) or (
+        lines > 0 and (stops[-1] != count or (np.diff(np.concatenate(([0], stops))) < 1).any())
+    ):
         raise TrackReadingError("TRACK_FILE_INVALID", "line offsets do not cover the points")
     if not np.array_equal(connectivity, np.arange(count)):
         raise TrackReadingError("TRACK_FILE_INVALID", "lines do not list their points in order")
@@ -137,19 +139,23 @@ def assemble_tracks(raw: RawTracks, seeds: Sequence[Sequence[float]], boundary: 
     matched = match_seeds(raw.points[raw.starts], np.asarray(seeds, dtype=float))
     tracks = []
     for track, seed_index in enumerate(matched):
-        points = raw.points[raw.starts[track]:raw.stops[track]]
-        speeds = np.linalg.norm(raw.velocity[raw.starts[track]:raw.stops[track]], axis=1)
-        samples = len(points)
-        # Two samples that coincide in single precision carry no length and no time.
-        keep = np.concatenate(([True], (np.diff(points, axis=0) != 0).any(axis=1)))
-        points, speeds = points[keep], speeds[keep]
+        raw_points = raw.points[raw.starts[track]:raw.stops[track]]
+        raw_speeds = np.linalg.norm(raw.velocity[raw.starts[track]:raw.stops[track]], axis=1)
+        samples = len(raw_points)
+        # Check slow/zero-speed samples before collapsing coincident single-precision points so a slow sample
+        # at a duplicate coordinate is never erased and misclassified as complete.
+        raw_slow = np.nonzero(raw_speeds < floor)[0]
+        on_boundary = set(boundary.hits(raw_points[raw_slow])[0].tolist()) if len(raw_slow) else set()
+        stagnated = len(on_boundary) < len(raw_slow)
+
+        # Two samples that coincide in single precision carry no length; keep the lowest speed at each point.
+        keep = np.concatenate(([True], (np.diff(raw_points, axis=0) != 0).any(axis=1)))
+        points = raw_points[keep]
+        speeds = np.minimum.reduceat(raw_speeds, np.nonzero(keep)[0])
         times = segment_times(points, speeds, floor)
         if len(times) > 1 and not (np.diff(times) > 0).all():
             raise TrackReadingError("TIMES_NOT_INCREASING", f"track of seed {seed_index} has non-increasing times")
 
-        slow = np.nonzero(speeds < floor)[0]
-        on_boundary = set(boundary.hits(points[slow])[0].tolist()) if len(slow) else set()
-        stagnated = len(on_boundary) < len(slow)
         _, triangles = boundary.hits(points[-1:])
         names = sorted({boundary.names[index] for index in boundary.patch[triangles]})
         end_patch = None
@@ -169,7 +175,7 @@ def assemble_tracks(raw: RawTracks, seeds: Sequence[Sequence[float]], boundary: 
             "end": end, "end_patch": end_patch, "complete": complete, "samples": samples,
             "points": points, "speeds": speeds, "times": times,
         })
-    tracks.sort(key=lambda item: item["seed_index"])
+    tracks.sort(key=lambda item: int(item["seed_index"]))  # type: ignore[call-overload]
     dropped = sorted(set(range(len(seeds))) - set(matched))
     return {"tracks": tracks, "dropped_seeds": [{"seed_index": i, "seed": [float(v) for v in seeds[i]]}
                                                 for i in dropped],

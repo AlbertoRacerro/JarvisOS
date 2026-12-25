@@ -61,6 +61,8 @@ def ray_results(raw: RawTracks, seeds: np.ndarray, boundary: Boundary,
     """Length travelled in the fluid and whether it is lit, for each seed."""
     count = len(seeds)
     if len(raw):
+        if count == 0:
+            raise LightRayError("RAY_WITHOUT_SEED", len(raw), "a ray starts at no seed")
         first = raw.points[raw.starts]
         distance, index = cKDTree(seeds).query(first)
         if (distance > single_precision_shift(seeds)[np.minimum(index, count - 1)]).any():

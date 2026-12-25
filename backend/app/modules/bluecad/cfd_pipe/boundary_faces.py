@@ -18,6 +18,9 @@ from app.modules.bluecad.cfd_pipe.light_settings import BOUNDARY_TOLERANCE_M
 from app.modules.bluecad.cfd_pipe.mesh_reading import cell_geometry, face_geometry
 
 _CHUNK = 100_000
+_MAX_GRID_CELLS = 2**60
+_MIN_GRID_REGISTRATIONS = 500_000
+_MAX_GRID_REGISTRATIONS = 5_000_000
 
 
 @dataclass(frozen=True)
@@ -119,7 +122,19 @@ def boundary_of(mesh: dict[str, Any], tolerance: float = BOUNDARY_TOLERANCE_M) -
     extent = (high_corner - low_corner).max(axis=1)
     cell_size = float(max(2.0 * np.median(extent), 4.0 * tolerance))
     low = low_corner.min(axis=0)
-    shape = np.floor((high_corner.max(axis=0) - low) / cell_size).astype(np.int64) + 1
+    high = high_corner.max(axis=0)
+    max_registrations = max(len(tris), min(_MAX_GRID_REGISTRATIONS, max(_MIN_GRID_REGISTRATIONS, 32 * len(tris))))
+    for _ in range(64):
+        shape_f = np.floor((high - low) / cell_size) + 1.0
+        first_f = np.floor((low_corner - low) / cell_size)
+        span_f = np.floor((high_corner - low) / cell_size) - first_f + 1.0
+        total_count = float(np.prod(span_f, axis=1).sum())
+        if float(np.prod(shape_f)) <= _MAX_GRID_CELLS and total_count <= max_registrations:
+            break
+        cell_size *= 2.0
+    else:
+        cell_size = float(max(np.max(high - low) * 2.0, 4.0 * tolerance))
+    shape = np.floor((high - low) / cell_size).astype(np.int64) + 1
     first = np.floor((low_corner - low) / cell_size).astype(np.int64)
     span = np.floor((high_corner - low) / cell_size).astype(np.int64) - first + 1
     count = span.prod(axis=1)
