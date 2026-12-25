@@ -162,6 +162,7 @@ function SettingSectionTable({
   notApplicable,
   unknownReason,
   regime,
+  showRegimeNote,
   onEdit,
   onReset,
 }: {
@@ -174,6 +175,7 @@ function SettingSectionTable({
   notApplicable?: string;
   unknownReason?: string;
   regime?: GenericCfdBubbleRegime;
+  showRegimeNote?: boolean;
   onEdit: (name: string, text: string) => void;
   onReset: (name: string) => void;
 }) {
@@ -181,7 +183,7 @@ function SettingSectionTable({
     <div className="design-project__fold">
       <h4>{title}</h4>
       {unknownReason ? <p className="draft-hint" role="status">Not editable: {unknownReason}.</p> : null}
-      {regime ? <BubbleRegimeNote regime={regime} /> : null}
+      {showRegimeNote && regime ? <BubbleRegimeNote regime={regime} /> : null}
       <div style={TABLE_SCROLL}>
         <table className="design-project__table" aria-label={`${title} settings`}>
           <thead>
@@ -880,6 +882,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
                 notApplicable={domain === "no_body" && section.id === SOLID_WALL_SECTION ? NO_INTERNAL_BODY_REASON : undefined}
                 unknownReason={domain === "unknown" && section.id === SOLID_WALL_SECTION ? DOMAIN_UNKNOWN_REASON : undefined}
                 regime={section.id === "interphase" || section.id === "phases" ? saved?.bubble_regime : undefined}
+                showRegimeNote={section.id === "interphase"}
                 onEdit={(name, text) => setDraft((current) => (current ? editSetting(schema, current, name, text) : current))}
                 onReset={(name) => setDraft((current) => (current ? resetSetting(current, name) : current))}
               />
