@@ -5,10 +5,10 @@ const sidecar = fs.readFileSync(new URL("../src/components/ai/useJarvisSidecar.t
 const api = fs.readFileSync(new URL("../src/api/threads.ts", import.meta.url), "utf8");
 
 assert.match(sidecar, /jarvis-bubble__metadata/);
-assert.match(sidecar, /Show answer information/);
+assert.match(sidecar, /Come ci è arrivato/);
 assert.match(sidecar, /interaction\.input_tokens/);
 assert.match(sidecar, /interaction\.latency_ms/);
-assert.match(sidecar, /interaction\.activity \?\? "Thinking…"/);
+assert.match(sidecar, /interaction\.activity \?\? "Sta pensando…"/);
 assert.match(sidecar, /Math\.floor\(\(now - Date\.parse\(interaction\.created_at\)\) \/ 1000\)/);
 assert.match(sidecar, /Escalate</);
 assert.match(sidecar, /draftInteractionEscalation/);

@@ -1030,5 +1030,13 @@ button.jarvis-way:hover { color: var(--color-text-primary); border-color: curren
   .application-shell--final #shell-sidecar.shell-sidecar { width: var(--chat-width); padding-bottom: 10px; }
   .application-shell--final:has(#shell-sidecar) .activity-control { right: calc(var(--chat-width) + 2rem); }
   .application-shell--final:has(#shell-sidecar) .design-project__body--components > .design-project__inspector { padding-bottom: 1rem; }
+  .application-shell--final .shell-main { width: auto; justify-self: stretch; }
   body:has(#shell-sidecar) button#bubu-launcher { visibility: hidden; }
 }
+
+.jarvis-sidecar__shelf { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-width: 0; }
+.jarvis-sidecar__shelf > .jarvis-sidecar__history { flex: 1 1 0; min-width: 0; }
+.jarvis-sidecar__shelf > :is(details[open], :has(details[open])) { flex-basis: 100%; }
+.jarvis-turn--user { flex-flow: row-reverse nowrap; align-items: center; justify-content: flex-start; }
+.jarvis-sidecar__input .jarvis-sidecar__tools { flex-wrap: nowrap; }
+.jarvis-effort > span:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

@@ -52,9 +52,9 @@ const historyAt = sidecar.indexOf('<details className="jarvis-sidecar__history">
 assert.ok(historyAt > 0 && historyAt < sidecar.indexOf('<ol className="jarvis-sidecar__transcript"'), "the open conversation is named above its messages");
 assert.match(sidecar, /SidecarChromeActions/);
 assert.match(sidecar, /reason_code === "LLAMACPP_AUTH_REQUIRED"/, "a protected llama-server is not presented as a usable responder");
-assert.match(sidecar, /function ResponderMenu[\s\S]*useContext\(SidecarChrome\)[\s\S]*id: "show-properties", label: "Show properties"/);
+assert.match(sidecar, /function ResponderMenu[\s\S]*useContext\(SidecarChrome\)[\s\S]*id: "show-properties", label: "Mostra proprietà"/);
 assert.match(sidecar, /jarvis-status[^>]*title=\{state\.detail\} aria-label=\{state\.label\} aria-description=\{state\.detail\}/, "full readiness detail remains available when its visible label truncates");
-assert.match(sidecar, /<button[^>]*jarvis-icon-button--new-conversation[^>]*>[\s\S]*aria-label="New conversation"[\s\S]*<span>New conversation<\/span>/, "New conversation keeps an accessible label when its text collapses");
+assert.match(sidecar, /<button[^>]*jarvis-icon-button--new-conversation[^>]*>[\s\S]*aria-label="Nuova conversazione"[\s\S]*<span>Nuova conversazione<\/span>/, "New conversation keeps an accessible label when its text collapses");
 const sidecarCss = read("src/components/ai/JarvisSidecar.css");
 assert.match(sidecarCss, /\.jarvis-sidecar__header\s*\{[^}]*min-width:\s*0;[^}]*\}/);
 assert.match(sidecarCss, /\.jarvis-status\s*>\s*span\s*\{[^}]*text-overflow:\s*ellipsis;[^}]*\}/);
@@ -67,8 +67,8 @@ assert.match(shellSidecar, /Back to Jarvis/);
 
 // Relay is the default escalation; the API path stays an explicit choice; no silent fallback.
 assert.match(sidecar, /onClick=\{onRelay\}/);
-assert.match(sidecar, /"Escalate with Relay"/);
-assert.match(sidecar, /"Escalate with API key…"/);
+assert.match(sidecar, /"Chiedi con Relay"/);
+assert.match(sidecar, /"Chiedi con chiave API…"/);
 assert.match(sidecar, /Nothing was sent to a paid API\./);
 assert.match(sidecar, /subscription, no API charge/);
 assert.match(api, /relay-escalation-draft/);

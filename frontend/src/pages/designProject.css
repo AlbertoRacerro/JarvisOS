@@ -406,3 +406,7 @@
   .design-project__body--field > :nth-child(1) { display: none; }
   .design-project__viewport-heading { flex-wrap: wrap; gap: .3rem .8rem; }
 }
+@container design-page (max-width: 62rem) {
+  /* The activity pill sits in this corner: the version goes under it. */
+  .design-project__version { align-self: end; max-width: 100%; margin-inline-end: 0; }
+}
