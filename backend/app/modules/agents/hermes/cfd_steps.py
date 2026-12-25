@@ -72,6 +72,13 @@ def _run_read(record: dict[str, Any]) -> dict[str, Any]:
     return {key: record[key] for key in _RUN_KEYS if record.get(key) is not None}
 
 
+def other_runs(ids: tuple[str, str, str]) -> dict[str, Any]:
+    """The runs of the other two kinds, so that an empty list never hides a finished one."""
+    kinds = {"tube_runs": design_components.list_component_cfd_runs(*ids), "mesh_runs": design_mesh.list_component_mesh_runs(*ids)}
+    return {name: [{key: item.get(key) for key in ("run_id", "state", "regime", "started_at") if item.get(key)} for item in runs[:8]]
+            for name, runs in kinds.items() if runs}
+
+
 def _check_wait(seconds: Any) -> None:
     if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds < 0):
         raise StepRefused("wait_seconds is a number of seconds")

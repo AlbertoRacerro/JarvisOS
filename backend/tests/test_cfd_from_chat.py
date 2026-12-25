@@ -18,7 +18,7 @@ from app.modules.workspaces import design_mesh
 from tests.test_216_component_reduced_models import _add_candidate, _attach, _project
 from tests.test_478_mesh_setup import SPEC, _mapping
 
-READS = cfd_steps.READ_OPS | {"get_run"}
+READS = cfd_steps.READ_OPS | {"get_run", "list_runs"}
 HOST = HostReadings(64 * GIB, 400 * GIB, 500 * GIB, "2026-12-25T00:00:00+00:00", "test meminfo", "test disk")
 TUBE = {"spec_version": "bluecad_geometry_spec_v0_1", "parts": [
     {"part_id": "tube", "kind": "tube_run", "params": {"outer_d": 50.0, "wall_t": 2.0, "length": 2600.0}}]}
@@ -145,6 +145,8 @@ def test_the_number_of_a_run_is_enough_to_read_it() -> None:
             read, error, why = _ask(project_id, op, run_id=run_id, wait_seconds=120)
             assert error == "" and why is None and read["component_id"] == component_id, op
             assert read["run"]["measurement"] == {"cells": 600}
+        listed, _, _ = _ask(project_id, "list_runs", component_id=component_id)
+        assert listed["runs"] == [] and listed["tube_runs"] == [{"run_id": run_id, "state": "finished", "regime": "laminar"}]
 
 
 def test_the_tool_names_every_field_a_study_takes() -> None:

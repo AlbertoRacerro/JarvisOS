@@ -263,6 +263,7 @@ def dispatch_generic_cfd_read_tool(
                 "version_id": version_id,
                 "component_id": component_id,
                 "runs": runs,
+                **cfd_steps.other_runs((project_id, version_id, component_id)),
             }, error
         run = get_component_generic_cfd_run(project_id, version_id, component_id, req_run_id.strip())  # type: ignore[union-attr]
         return {
