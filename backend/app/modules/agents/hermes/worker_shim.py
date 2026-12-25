@@ -263,7 +263,8 @@ FINAL_TOOL_RESULT_RULES = (
     "Copy every number exactly from tool results. Fix and retry refused or failed calls; neither means data is missing. "
     "If data is missing but a reasonable engineering default fits, use it, say why, estimate with its reliability, "
     "and name the datum needed for rigor. Otherwise name the missing datum, why no default fits, and concrete options; "
-    "ask how to proceed."
+    "ask how to proceed. A result cut to one line ending in \"full result: <file>\" was only shortened: open it with "
+    "jarvis_consult_read, id = that file, before saying what it held."
 )
 EARLIER_RESULTS_RULE = "Results from earlier questions show how things were then: read again what may have changed."
 RESEARCH_BUDGET_NOTICE = (
@@ -1240,9 +1241,13 @@ class Worker:
             return
         from agent.agent_init import set_config_context_length
 
+        from app.modules.agents.hermes.kept_results import keep_running_turn
+
         set_config_context_length(self.agent, window)
         compressor.update_model(compressor.model, window, compressor.base_url, compressor.api_key,
                                 compressor.provider, compressor.api_mode)
+        if hasattr(compressor, "_prune_old_tool_results"):
+            keep_running_turn(compressor)
 
     def _converse(self, prompt: str) -> dict[str, Any]:
         """One message through Hermes. When it finds nothing to summarise (a few very long messages) it would end the

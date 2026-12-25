@@ -12,6 +12,8 @@ import json
 from typing import Any
 
 from app.core.database import open_sqlite_connection
+from app.core.paths import build_paths
+from app.modules.agents.hermes.kept_results import is_shortened_file, read_shortened
 from app.modules.ai.agent_contracts import StructuredToolCall
 from app.modules.consult.service import ConsultRequest, ConsultTransport, read_answer, request_consult
 from app.modules.consult.transport import DEFAULT_CONSULT_TRANSPORT
@@ -100,6 +102,8 @@ def dispatch_consult_read_tool(call: StructuredToolCall) -> tuple[dict[str, Any]
     if not set(arguments) <= {"id", "offset"} or not isinstance(consult_id, str) or \
             not isinstance(offset, int) or isinstance(offset, bool):
         return None, "invalid_arguments"
+    if is_shortened_file(consult_id):
+        return read_shortened(build_paths().data_root / "hermes", call.session_ref.hermes_session_id, consult_id, offset), ""
     with open_sqlite_connection(read_only=True) as connection:
         owner = connection.execute("SELECT workspace_id FROM consult_attempts WHERE id = ?", (consult_id,)).fetchone()
         if owner is None or owner[0] != call.session_ref.workspace_id:
