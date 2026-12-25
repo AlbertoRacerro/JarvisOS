@@ -16,8 +16,8 @@ const stops = [...tour.matchAll(/route: "([^"]+)", target: "([^"]+)", title: "([
 // ---- order and size: the areas of the spec, in order, 12-18 stops ----
 assert.ok(stops.length >= 12 && stops.length <= 18, `roughly 12-18 stops, found ${stops.length}`);
 assert.deepEqual(stops.map((s) => s.title), [
-  "The left rail", "Project picker", "Design stages", "Components tree", "Component nodes", "Geometry node", "Feature inspector",
-  "CFD stage", "Compare runs", "3D symmetry view", "Plant", "Dynamic", "More Design tools", "Memory", "Development", "Coding", "Settings"
+  "The left rail", "Project picker", "The three spaces", "Components tree", "Component nodes", "Geometry node", "Feature inspector",
+  "Fluido", "Compare runs", "The field on the part", "Plant", "Nel tempo", "More Design tools", "Memory", "Development", "Coding", "Settings"
 ]);
 assert.deepEqual(stops.map((s) => s.route.split("?")[0]).filter((r, i, all) => r !== all[i - 1]),
   ["/design/project", "/memory/project-basis", "/development/roadmap/timeline", "/coding/repository", "/settings/appearance"]);
@@ -34,7 +34,7 @@ const rendered = (id) => sources.some((text) => text.includes(`data-jarvis-targe
 for (const { target } of stops) assert.ok(registry.has(target) || rendered(target), `${target} is a known target`);
 for (const id of ["rail.memory", "rail.development", "rail.coding", "rail.settings", "design.panel.feature-inspector", "design.panel.cfd-field-3d"]) assert.ok(registry.has(id), `${id} is registered`);
 assert.match(read("src/pages/DesignFeatureInspector.tsx"), /designTarget\("design\.panel\.feature-inspector"\)/);
-assert.match(read("src/pages/CfdField3dPanel.tsx"), /designTarget\("design\.panel\.cfd-field-3d"\)/);
+assert.match(read("src/components/space3d/SpaceCanvas.tsx"), /designTarget\("design\.panel\.cfd-field-3d"\)/);
 
 // ---- no mutating control among the stops, and the runner can only select tree rows ----
 const MUTATING = /attach|rebuild|save|delete|remove|publish|submit|\.add\b|run-start|\.start\b/;

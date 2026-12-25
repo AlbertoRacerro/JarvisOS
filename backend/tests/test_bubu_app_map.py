@@ -75,7 +75,8 @@ def test_design_stage_addendum_follows_the_stage_query() -> None:
     # A component in the query does not change which area the page belongs to.
     assert app_map_for_route("/design/project?stage=cfd&component=abc&node=results") == cfd
     # An unknown stage falls back to the plain Design area.
-    assert app_map_for_route("/design/project?stage=nope") == app_map_for_route("/design/project?stage=mechanics")
+    assert app_map_for_route("/design/project?stage=nope") == app_map_for_route("/design/project?stage=materials")
+    assert "Resistenza e fatica" in app_map_for_route("/design/project?stage=mechanics")
 
 
 def test_comsol_line_surfaces_are_described_with_their_real_target_ids() -> None:
@@ -86,7 +87,7 @@ def test_comsol_line_surfaces_are_described_with_their_real_target_ids() -> None
                  "design.tree.node.geometry"):
         assert word in cad, word
     cfd = app_map_for_route("/design/project?stage=cfd")
-    for word in ("design.panel.cfd-field-3d", "Show full pipe", "symmetry", "not computed", "design.field.run"):
+    for word in ("design.panel.cfd-field-3d", "painted on the part", "symmetry", "not computed", "design.field.run"):
         assert word in cfd, word
     assert "design.panel.feature-inspector" not in cfd and "design.panel.cfd-field-3d" not in cad
     assert {"design.panel.feature-inspector", "design.panel.cfd-field-3d"} <= _registry_ids()

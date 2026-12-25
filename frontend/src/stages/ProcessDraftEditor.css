@@ -764,3 +764,8 @@
   font: inherit;
   cursor: pointer;
 }
+/* What a time simulation gives on this unit at the chosen instant. */
+.draft-unit-value { pointer-events: none; }
+.draft-unit-value rect { fill: var(--color-bg-surface); stroke: var(--color-accent-primary); }
+.draft-unit-value text { fill: var(--color-text-primary); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.draft-unit-value rect { stroke-dasharray: none; stroke-width: 1; }
