@@ -2,6 +2,16 @@ export type BubuRect = { left: number; top: number; width: number; height: numbe
 export type BubblePlacement = "top" | "bottom" | "left" | "right";
 export type BubbleLayout = { left: number; top: number; placement: BubblePlacement; tail: number };
 
+/** Moves the bubble beside the panels that must stay readable, when there is room beside them. */
+export function clearOf(point: { left: number; top: number }, size: { width: number; height: number }, panels: readonly BubuRect[], margin = 12): { left: number; top: number } {
+  let left = point.left;
+  for (const panel of [...panels].sort((a, b) => b.left - a.left)) {
+    const over = left < panel.left + panel.width && left + size.width > panel.left && point.top < panel.top + panel.height && point.top + size.height > panel.top;
+    if (over && panel.left - margin - size.width >= margin) left = panel.left - margin - size.width;
+  }
+  return { left, top: point.top };
+}
+
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, Math.max(min, max)));
 
 /**

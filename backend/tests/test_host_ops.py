@@ -2596,6 +2596,22 @@ def test_mission_owner_start_is_allowed_and_receipted(host):
     assert ["systemctl", "--user", "start", "jarvisos-mission-owner.service"] in [argv for argv, _ in calls]
 
 
+@pytest.mark.parametrize(("action", "state", "outcome"), [
+    ("stop", "failed", "ok"),
+    ("stop", "deactivating", "failed"),
+    ("start", "failed", "failed"),
+])
+def test_a_crashed_model_counts_as_stopped_but_never_as_started(host, monkeypatch, action, state, outcome):
+    paths, _, _ = host
+    policy = copy.deepcopy(h.DEFAULT_POLICY)
+    policy["ops"]["service.control"]["units"].append("jarvisos-strata-crashed.service")
+    paths.policy.write_text(json.dumps(policy))
+    monkeypatch.setattr(h, "_unit_state", lambda *a, **kw: {"ActiveState": state})
+    monkeypatch.setattr(h.time, "sleep", lambda _s: None)
+    _, receipt = request(host, "service.control", {"unit": "jarvisos-strata-crashed.service", "action": action})
+    assert receipt["outcome"] == outcome, receipt["error"]
+
+
 def semantic_policy(paths, **changes):
     (paths.home / "src/worktrees").mkdir(parents=True, exist_ok=True)
     credential = paths.config / "semantic-key"

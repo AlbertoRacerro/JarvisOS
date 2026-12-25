@@ -8,6 +8,13 @@ import {
   submitConsultFeedback,
   fetchConsultFeedback,
 } from "../../api/consult";
+import JarvisMessageText from "./JarvisMessageText";
+import { modelDisplayName } from "./modelDisplayName";
+
+// What each outside model was asked to bring.
+const FRONTIER_PARTS: Record<string, string> = {
+  advice: "Parere", far: "Idee da lontano", practice: "Esperienza di mestiere", research: "Ricerca"
+};
 
 export type ConsultCardProps = {
   block: ConsultBlock;
@@ -244,7 +251,21 @@ export default function ConsultCard({ block, onAction }: ConsultCardProps) {
         timeStr = "";
       }
     }
-    const modelName = block.model_id || "Consulente";
+    const modelName = block.model_id ? modelDisplayName(block.model_id) : "Consulente";
+    if (block.kind in FRONTIER_PARTS) {
+      return (
+        <details className="consult-card consult-card--answered" data-consult-card={block.consult_id} data-consult-state="sent">
+          <summary className="consult-card__author">
+            {FRONTIER_PARTS[block.kind]} · {modelName} · {timeStr}
+          </summary>
+          <JarvisMessageText text={verifiedAnswer || "Nessuna risposta disponibile."} />
+          <details className="consult-card__details">
+            <summary>Che cosa è stato inviato</summary>
+            <pre>{block.packet_text}</pre>
+          </details>
+        </details>
+      );
+    }
     const headerLabel = `${modelName} dice · ${timeStr}`;
     const swapTimeStr = block.swap_timing && block.swap_timing.total_swap_s != null
       ? `tempo di swap: ${block.swap_timing.total_swap_s.toFixed(2)}s`
@@ -308,6 +329,17 @@ export default function ConsultCard({ block, onAction }: ConsultCardProps) {
           </details>
         )}
       </div>
+    );
+  }
+
+  if (block.kind in FRONTIER_PARTS) {
+    const name = block.model_id ? modelDisplayName(block.model_id) : "Il consulente";
+    return (
+      <details className="consult-card consult-card--rejected" data-consult-card={block.consult_id} data-consult-state={block.state}>
+        <summary>{name} {block.state === "approved" ? "sta rispondendo" : "non ha risposto"}</summary>
+        {block.reason && <p className="consult-card__meta">{block.reason}</p>}
+        <pre>{block.packet_text}</pre>
+      </details>
     );
   }
 

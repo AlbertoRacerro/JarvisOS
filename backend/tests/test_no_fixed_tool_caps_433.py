@@ -15,6 +15,7 @@ import pytest
 
 from app.modules.agents.hermes import supervisor as sup_mod
 from app.modules.agents.hermes import worker_shim as shim_mod
+from app.modules.agents.hermes.session_pool import HermesSessionPool
 from app.modules.agents.hermes.supervisor import (
     DEFAULT_RESEARCH_BUDGET,
     DEFAULT_TURN_CAP,
@@ -71,12 +72,12 @@ def _make_grant(capability_id: str, grant_id: str) -> CapabilityGrantRef:
 def test_defaults_and_turn_deadline_bounds() -> None:
     assert DEFAULT_RESEARCH_BUDGET is None
     assert shim_mod.DEFAULT_RESEARCH_BUDGET is None
-    assert RUNAWAY_TURN_CEILING == 64
-    assert shim_mod.RUNAWAY_TURN_CEILING == 64
+    assert RUNAWAY_TURN_CEILING == 1000
+    assert shim_mod.RUNAWAY_TURN_CEILING == 1000
     assert DEFAULT_TURN_CAP == RUNAWAY_TURN_CEILING
     assert shim_mod.DEFAULT_TURN_CAP == RUNAWAY_TURN_CEILING
     assert NO_PROGRESS_STALL_THRESHOLD == 3
-    assert turn_deadline(240, DEFAULT_TURN_CAP) == 3600
+    assert turn_deadline(240, DEFAULT_TURN_CAP) == 86_400
     assert turn_deadline(1, 1) == 600
 
 
@@ -331,3 +332,67 @@ def test_non_local_infer_envelope_preserves_tool_results() -> None:
     assert decoded == messages
     assert decoded[3]["content"] == long_content
     assert decoded[5]["content"] == long_content
+
+
+def test_answer_now_makes_the_next_step_the_answer_of_that_turn_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = _memory_db()
+    monkeypatch.setattr(sup_mod, "open_sqlite_connection", lambda: _existing_conn(conn))
+    worker = HermesSupervisor("unused", runner=MagicMock())
+    worker.session = SESSION
+    worker.active_role_route = "local:llamacpp"
+    worker.route_for_role = lambda _role: "local:llamacpp"
+    steps: list[tuple[str | None, bool, bool]] = []
+
+    def inference(envelope: Any, **kwargs: Any) -> dict[str, Any]:
+        steps.append((kwargs["reasoning_phase"], kwargs["structured_output_schema"] is not None,
+                      sup_mod.STEP_CAP_MESSAGE in envelope.prompt))
+        return {"status": "success", "text": "Answer: done"}
+
+    monkeypatch.setattr(sup_mod, "run_governed_inference", inference)
+    sent: list[dict[str, Any]] = []
+    worker._send = sent.append  # type: ignore[method-assign, assignment]
+    tool = {"type": "function", "function": {"name": "mcp__jarvis__jarvis_python", "parameters": {"type": "object"}}}
+
+    def step() -> None:
+        worker._handle_relay({"type": "relay_request", "id": "r", "session_ref": SESSION.model_dump(mode="json"),
+                              "task_kind": "general", "messages": [{"role": "user", "content": "q"}], "tools": [tool]})
+
+    pool = HermesSessionPool(lambda: worker)
+    pool.for_thread("t")
+    worker.active_interaction_id = "first"
+    step()
+    pool.answer_now("t")
+    step()
+    worker.active_interaction_id = "second"
+    step()
+    assert steps == [(None, True, False), ("final", False, True), (None, True, False)]
+    assert sent[1]["admitted_tools"] == []
+
+
+def test_a_search_for_a_component_hears_that_it_searched_enough_and_keeps_its_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.agents.hermes.ways import ENOUGH_SEARCHING_STEPS
+
+    conn = _memory_db()
+    monkeypatch.setattr(sup_mod, "open_sqlite_connection", lambda: _existing_conn(conn))
+    tool = {"type": "function", "function": {"name": "mcp__jarvis__jarvis_web_search", "parameters": {"type": "object"}}}
+    heard: dict[str, list[bool]] = {}
+    for way in ("source", "state_of_art"):
+        worker = HermesSupervisor("unused", runner=MagicMock())
+        worker.session, worker.active_role_route = SESSION, "local:llamacpp"
+        worker.route_for_role = lambda _role: "local:llamacpp"
+        worker.turn_conversation, worker.turn_ways, worker.active_interaction_id = True, [way], "first"
+        steps: list[bool] = []
+
+        def inference(envelope: Any, steps: list[bool] = steps, **kwargs: Any) -> dict[str, Any]:
+            assert kwargs["reasoning_phase"] is None and kwargs["structured_output_schema"] is not None
+            steps.append("you have searched for a while" in envelope.prompt)
+            return {"status": "success", "text": "Answer: done"}
+
+        monkeypatch.setattr(sup_mod, "run_governed_inference", inference)
+        monkeypatch.setattr(worker, "_send", lambda _frame: None)
+        for _ in range(ENOUGH_SEARCHING_STEPS + 2):
+            worker._handle_relay({"type": "relay_request", "id": "r", "session_ref": SESSION.model_dump(mode="json"),
+                                  "task_kind": "general", "messages": [{"role": "user", "content": "q"}], "tools": [tool]})
+        heard[way] = steps
+    assert heard["source"] == [False] * ENOUGH_SEARCHING_STEPS + [True, True]
+    assert heard["state_of_art"] == [False] * (ENOUGH_SEARCHING_STEPS + 2)

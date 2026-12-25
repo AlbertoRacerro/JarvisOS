@@ -164,7 +164,7 @@ function ProcessStage(props: PrimaryStageProps) {
             <p className="eyebrow">Design · Process</p>
             <h1 id="process-draft-title">Process workspace</h1>
             <p className="panel-subtitle">
-              Your plant flowsheet. Every edit is saved immediately; DWSIM computes it only when you press Run.
+              Your plant flowsheet. Every edit is saved immediately; DWSIM computes it when you press Run or ask Jarvis to.
             </p>
           </div>
         </div>

@@ -56,10 +56,10 @@ export function useChatAttachments() {
         setItems(apply);
         for (const [conversation, list] of stash.current) stash.current.set(conversation, apply(list)); // it was left meanwhile
       };
-      if (kind === "image") void readImage(file).then((dataUrl) => settle({ state: "ready", dataUrl })).catch(() => settle({ state: "failed", note: "This image could not be read." }));
+      if (kind === "image") void readImage(file).then((dataUrl) => settle({ state: "ready", dataUrl })).catch(() => settle({ state: "failed", note: "Non riesco a leggere questa immagine." }));
       else void extractFile(file)
         .then((found) => settle({ state: "ready", text: found.text, name: found.name, note: [found.pages ? `${found.pages} page${found.pages === 1 ? "" : "s"}` : null, found.truncated ? "only the first part fits" : null].filter(Boolean).join(" · ") }))
-        .catch((error: unknown) => settle({ state: "failed", note: error instanceof Error ? error.message : "This file could not be read." }));
+        .catch((error: unknown) => settle({ state: "failed", note: error instanceof Error ? error.message : "Non riesco a leggere questo file." }));
     }
   }, []);
   const remove = useCallback((id: string) => { setNotice(null); setItems((list) => list.filter((item) => item.id !== id)); }, []);
@@ -89,7 +89,7 @@ export function AttachmentChips({ attachments, warning }: Readonly<{ attachments
       {item.dataUrl ? <img src={item.dataUrl} alt="" /> : <FileIcon size={15} aria-hidden="true" />}
       <span className="jarvis-attachment__name">{item.name}</span>
       {item.state !== "ready" ? <small role="status">{item.state === "reading" ? "reading…" : item.note}</small> : item.note ? <small>{item.note}</small> : null}
-      <button type="button" aria-label={`Remove ${item.name}`} title="Remove" onClick={() => remove(item.id)}><X size={12} aria-hidden="true" /></button>
+      <button type="button" aria-label={`Togli ${item.name}`} title="Togli" onClick={() => remove(item.id)}><X size={12} aria-hidden="true" /></button>
     </span>)}
     {notice || warning ? <small className="jarvis-attachments__notice" role="status">{notice ?? warning}</small> : null}
   </div>;

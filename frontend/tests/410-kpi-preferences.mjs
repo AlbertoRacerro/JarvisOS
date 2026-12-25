@@ -37,3 +37,13 @@ assert.equal(isToolCallShaped("jarvis_versions_act({})"), true);
 assert.match(sidecar, /"versions"/, "sidecar listens for versions surface updates");
 
 console.log("kpi preferences controls: ok");
+
+// The chat beside Design knows which component is open; in the plant it sees the flowsheet itself.
+assert.deepEqual(buildSurfaceRef("design-project", null, { draft_id: null, process_selection: [] }, null, "?stage=cfd&component=c1&node=results"),
+  { route_id: "design-versions", component_id: "c1", stage: "cfd" });
+assert.deepEqual(buildSurfaceRef("design-project", null, { draft_id: "d1", process_selection: [] }, null, ""),
+  { route_id: "design-process", draft_id: "d1", process_selection: [] });
+// A variant keeps its plant elsewhere with the same draft ids: the chat must never edit the first version's plant instead.
+assert.deepEqual(buildSurfaceRef("design-project", null, { draft_id: "d1", process_selection: [], workspace_id: "variant" }, null, "", "project"),
+  { route_id: "design-versions", stage: "variant-plant" });
+assert.equal(buildSurfaceRef("design-project", null, { draft_id: "d1", process_selection: [], workspace_id: "project" }, null, "", "project").route_id, "design-process");

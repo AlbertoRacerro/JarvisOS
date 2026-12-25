@@ -47,6 +47,8 @@ class SurfaceRef(BaseModel):
     candidate_id: str | None = Field(default=None, max_length=64)
     bluecad_part_ids: list[str] = Field(default_factory=list, max_length=8)
     studio_model_id: str | None = Field(default=None, max_length=64)
+    component_id: str | None = Field(default=None, max_length=64)
+    stage: str | None = Field(default=None, max_length=32, pattern=r"^[a-z0-9-]+$")
 
 
 class SurfaceBrief(BaseModel):
@@ -135,6 +137,38 @@ class AddUnit(BaseModel):
     type: str = Field(min_length=1, max_length=48)
     tag: Tag | None = None
     near: Tag | None = None
+    mode: str | None = Field(default=None, max_length=48)
+    values: dict[str, Quantity] = Field(default_factory=dict, max_length=32)
+
+
+class AddFeed(BaseModel):
+    """What enters the flowsheet: a stream with no unit before it."""
+
+    model_config = _STRICT
+    op: Literal["add_feed"]
+    to: Tag
+    to_port: str | None = Field(default=None, max_length=32)
+    tag: Tag | None = None
+    values: dict[Literal["temperature", "pressure", "mass_flow", "molar_flow", "vapor_fraction"], Quantity] = Field(
+        default_factory=dict)
+    composition: dict[str, float] | None = None
+
+
+class AddProduct(BaseModel):
+    """What leaves the flowsheet: a stream with no unit after it."""
+
+    op: Literal["add_product"]
+    source: Tag = Field(alias="from")
+    source_port: str | None = Field(default=None, alias="from_port", max_length=32)
+    tag: Tag | None = None
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, populate_by_name=True)
+
+
+class SetFluid(BaseModel):
+    model_config = _STRICT
+    op: Literal["set_fluid"]
+    compounds: list[str] | None = Field(default=None, min_length=1, max_length=12)
+    property_package: str | None = Field(default=None, max_length=64)
 
 
 class InsertUnitAfter(BaseModel):
@@ -143,6 +177,8 @@ class InsertUnitAfter(BaseModel):
     type: str = Field(min_length=1, max_length=48)
     after: Tag
     tag: Tag | None = None
+    mode: str | None = Field(default=None, max_length=48)
+    values: dict[str, Quantity] = Field(default_factory=dict, max_length=32)
 
 
 class Connect(BaseModel):
@@ -224,7 +260,7 @@ class SetQuantityLimitsAction(BaseModel):
 
 
 ProcessAction = Annotated[
-    SetValue | SetUnitModel | SetUnitOptions | SetUnitHydraulics | SetCfdStudyTemplate | SetReaction | AddUnit | InsertUnitAfter | Connect | Disconnect | Mirror | MoveUnit | Rename | DeleteObject | GroupUnitsAction | UngroupUnitsAction | DuplicateGroupAction | SetQuantityLimitsAction,
+    SetValue | SetUnitModel | SetUnitOptions | SetUnitHydraulics | SetCfdStudyTemplate | SetReaction | AddUnit | AddFeed | AddProduct | SetFluid | InsertUnitAfter | Connect | Disconnect | Mirror | MoveUnit | Rename | DeleteObject | GroupUnitsAction | UngroupUnitsAction | DuplicateGroupAction | SetQuantityLimitsAction,
     Field(discriminator="op"),
 ]
 
@@ -452,7 +488,40 @@ class SetDecisionStateAction(BaseModel):
     superseded_by: str | int | None = None
 
 
-DecisionRecordAction = Annotated[RecordDecisionAction | SetDecisionStateAction, Field(discriminator="op")]
+class RecordValueAction(BaseModel):
+    """Write a value of the project, or change the one already recorded under that name."""
+
+    model_config = _STRICT
+    op: Literal["record_value"]
+    name: str = Field(min_length=1, max_length=200)
+    value: str = Field(min_length=1, max_length=64)
+    unit: str = Field(min_length=1, max_length=40)
+    known_as: Literal["candidate", "literature", "measured", "accepted"] | None = None
+    source: str | None = Field(default=None, max_length=500)
+
+
+class OpenQuestionAction(BaseModel):
+    """Write down something the project still has to decide."""
+
+    model_config = _STRICT
+    op: Literal["open_question"]
+    title: str = Field(min_length=1, max_length=300)
+    what_changes: str | None = Field(default=None, max_length=1000)
+
+
+class CloseQuestionAction(BaseModel):
+    """Close an open question, with the decision that answers it when there is one."""
+
+    model_config = _STRICT
+    op: Literal["close_question"]
+    question_id: str = Field(min_length=1, max_length=128)
+    decision: str | int | None = None
+
+
+DecisionRecordAction = Annotated[
+    RecordDecisionAction | SetDecisionStateAction | RecordValueAction | OpenQuestionAction | CloseQuestionAction,
+    Field(discriminator="op"),
+]
 
 
 # ---------------------------------------------------------------- requests and outcomes
@@ -471,7 +540,7 @@ class ActionRequest(BaseModel):
         | FetchEnvironmentProfile
         | DevelopmentRecordAction
         | DecisionRecordAction
-    ] = Field(min_length=1, max_length=8)
+    ] = Field(min_length=1, max_length=40)
     rationale: str | None = Field(default=None, max_length=600)
 
     @model_validator(mode="after")
@@ -488,7 +557,7 @@ class ActionRequest(BaseModel):
         }
         new_base_ops = {"render_sketch", "create_draft"}
         development_ops = {"add_roadmap_item", "add_reminder"}
-        decisions_ops = {"record_decision", "set_decision_state"}
+        decisions_ops = {"record_decision", "set_decision_state", "record_value", "open_question", "close_question"}
         if self.surface == "studio":
             if len(self.actions) != 1 or not isinstance(self.actions[0], StudioDraftAction):
                 raise ValueError("A Studio proposal contains exactly one studio_draft action.")

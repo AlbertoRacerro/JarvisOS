@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 
+import type { NumberCheck } from "../../api/threads";
+
 /** Structural twin of the page-context type sent to the backend (see api/threads.ts). */
 export type BubuUiContext = {
   route: string;
@@ -7,7 +9,7 @@ export type BubuUiContext = {
   targets: { id: string; role: string; name: string; text?: string }[];
 };
 export type BubuExtras = { ui_context?: BubuUiContext; images?: string[] };
-export type BubuTurn = { id: string; role: "user" | "jarvis"; text: string; pending?: boolean; failed?: boolean; note?: string };
+export type BubuTurn = { id: string; role: "user" | "jarvis"; text: string; pending?: boolean; failed?: boolean; note?: string; ways?: string[]; check?: NumberCheck | null; dropWay?: (way: string) => Promise<boolean>; activity?: string; onStop?: () => void; watching?: boolean };
 
 export type BubuConversation = {
   /** A project is selected, so Jarvis can be asked something. */
@@ -44,7 +46,7 @@ let snapshot: BubuConversation = EMPTY;
 function sameTurns(a: BubuTurn[], b: BubuTurn[]): boolean {
   return a.length === b.length && a.every((turn, index) => {
     const other = b[index];
-    return turn.id === other.id && turn.role === other.role && turn.text === other.text && turn.note === other.note && Boolean(turn.pending) === Boolean(other.pending) && Boolean(turn.failed) === Boolean(other.failed);
+    return turn.id === other.id && turn.role === other.role && turn.text === other.text && turn.note === other.note && turn.activity === other.activity && Boolean(turn.watching) === Boolean(other.watching) && Boolean(turn.onStop) === Boolean(other.onStop) && turn.ways?.join() === other.ways?.join() && JSON.stringify(turn.check) === JSON.stringify(other.check) && Boolean(turn.pending) === Boolean(other.pending) && Boolean(turn.failed) === Boolean(other.failed);
   });
 }
 

@@ -6,7 +6,6 @@ import { DesignStatus } from "../components/design/DesignStatus";
 import type { NodeBadge } from "../components/design/designNodeStatus";
 import { regimeLabel, runLabel, shortWhen } from "../components/design/designText";
 import CfdFieldSlicePanel from "./CfdFieldSlicePanel";
-import CfdField3dPanel from "./CfdField3dPanel";
 import { comparedRuns, coverageLabel, newestFirst, notConverged, runBadge, toggleCompared } from "./cfdResultsCompare";
 
 /** `null` while the runs are read; `unavailable` when the read failed. */
@@ -26,7 +25,7 @@ export function CfdRunPicker({ runs, chosen, onChoose }: Readonly<{ runs: CfdRun
   const list = Array.isArray(runs) ? newestFirst(runs) : [];
   const shown = new Set(Array.isArray(runs) ? comparedRuns(runs, chosen).map((run) => run.run_id) : []);
   const badge = readBadge(runs);
-  return <fieldset className="design-project__compare" {...designTarget("design.field.run")}>
+  return <fieldset className="design-project__compare" {...designTarget("design.field.compare")}>
     <legend>Compare runs</legend>
     {list.length ? <ul>{list.map((run) => { const status = runBadge(run); return <li key={run.run_id}>
       <label title={run.run_id}><input type="checkbox" checked={shown.has(run.run_id)}
@@ -62,7 +61,6 @@ export function CfdResultBlocks({ projectId, versionId, componentId, runs, chose
       {scope ? <p role="note" className="design-project__result-scope">{scope}</p> : null}
       {notConverged(run) ? <p>Not converged: values are a last iterate</p> : null}
       <CfdFieldSlicePanel projectId={projectId} versionId={versionId} componentId={componentId} run={run} primary={index === 0} onFieldState={index === 0 ? onFieldState : undefined} />
-      {run.state === "finished" ? <CfdField3dPanel projectId={projectId} versionId={versionId} componentId={componentId} run={run} scope={scope} /> : null}
     </article>; })}
   </div>;
 }

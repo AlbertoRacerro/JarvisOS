@@ -49,12 +49,17 @@ export function Empty({ reason, word = "empty" }: Readonly<{ reason?: string | n
   return <span className="view-q view-q--empty" title={reason ?? undefined}>{word}</span>;
 }
 
+/** The value of the run before, when it was another one. */
+export function Before({ value }: Readonly<{ value?: number }>) {
+  return value === undefined ? null : <span className="view-q__before">{number(value)} → </span>;
+}
+
 /** A value or `empty`; a failed value says so, a last iterate is marked, a real zero is a number. */
 export function QuantityText({ q }: Readonly<{ q: ViewQuantity | undefined | null }>) {
   if (!q) return <span className="view-q view-q--absent">—</span>;
   if (q.value === null)
     return q.status === "failed" ? <span className="view-q view-q--failed" title={q.reason}>failed</span> : <Empty reason={q.reason} />;
-  return <span className={`view-q${q.label ? " view-q--last-iterate" : ""}`} title={q.label}>{number(q.value)} {unitLabel(q.unit)}</span>;
+  return <span className={`view-q${q.label ? " view-q--last-iterate" : ""}`} title={q.label}><Before value={q.previous} />{number(q.value)} {unitLabel(q.unit)}</span>;
 }
 
 export type StatusTone = "ok" | "warn" | "danger" | "idle";
@@ -202,7 +207,7 @@ function KpiTable({ kpis }: Readonly<{ kpis: Kpi[] }>) {
         <tbody>{kpis.map((kpi) => (
           <tr key={kpi.id} data-status={kpi.status} data-kpi={kpi.id}>
             <td>{kpi.label}</td>
-            <td>{kpi.value !== null ? `${number(kpi.value)} ${kpi.unit === "1" ? "" : unitLabel(kpi.unit)}`
+            <td>{kpi.value !== null ? <><Before value={kpi.previous} />{number(kpi.value)} {kpi.unit === "1" ? "" : unitLabel(kpi.unit)}</>
               : <Empty reason={kpi.reason} word={notModelled(kpi) ? "n/a" : "empty"} />}</td>
             <td className="results-table__definition">{notModelled(kpi) ? "—" : kpi.definition}</td>
           </tr>

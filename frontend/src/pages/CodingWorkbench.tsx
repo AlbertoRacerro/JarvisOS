@@ -46,7 +46,6 @@ import "./CodingWorkbench.css";
 type Props = Readonly<{
   mode: "repository" | "runtime";
   workspaceId: string | null;
-  jarvis?: ReactNode;
 }>;
 
 type TreeEntry = Readonly<{ path?: string; type?: string; sha?: string | null; size?: number | null }>;
@@ -228,7 +227,7 @@ function PipelineSummary({ value }: Readonly<{ value: Record<string, unknown> }>
   return <div><div className="final-fusion__source-empty"><strong>Pipeline {projectionLabel}</strong><span>{evidenceLabel}</span></div>{stages.map((stage, index) => <div className="final-fusion__source-empty" key={String(stage.id ?? stage.name ?? index)}><strong>{humanize(stage.title ?? stage.name, `Stage ${index + 1}`)}</strong><span>{humanize(stage.state ?? stage.status)}{stage.reason ? ` · ${humanize(stage.reason)}` : ""}</span></div>)}{warnings.length ? <div className="coding-action-result"><strong>Evidence gaps</strong><ul>{warnings.map((warning, index) => <li key={index}>{humanize(warning)}</li>)}</ul></div> : null}<RawJson value={value} /></div>;
 }
 
-function RepositorySurface({ workspaceId, jarvis }: Readonly<{ workspaceId: string | null; jarvis?: ReactNode }>) {
+function RepositorySurface({ workspaceId }: Readonly<{ workspaceId: string | null }>) {
   const [repository] = useState(CODING_REPOSITORY);
   const [ref] = useState(CODING_TARGET_REF);
   const [truth, setTruth] = useState<RepositoryTruthResult | null>(null);
@@ -591,7 +590,6 @@ function RepositorySurface({ workspaceId, jarvis }: Readonly<{ workspaceId: stri
                 <details className="repository-search"><summary>Search repository contents</summary><div className="final-fusion__toolbar-line"><input aria-label="Literal repository search" value={literal} onChange={(event) => { searchGeneration.current += 1; setLiteral(event.target.value); setSearchState("idle"); setMatches([]); setRepositoryError("search", null); setPartial((current) => ({ ...current, search: false })); }} onKeyDown={(event) => { if (event.key === "Enter") void runSearch(); }} placeholder="Search file contents" maxLength={512}/><button type="button" onClick={() => void runSearch()} disabled={!literal.trim() || !resolvedSha || searchState === "loading"}>Search</button></div>{repositoryErrors.search ? <div className="final-fusion__source-empty" role="status"><strong>Repository search refused / unavailable</strong><span>{readableReason(repositoryErrors.search)}</span></div> : null}{searchState !== "idle" ? <p className="coding-search-status" role="status">{searchState === "loading" ? "Searching repository…" : matches.length ? `${matches.length} matches${partial.search ? " · partial results" : ""}` : partial.search ? "No matches in the searched portion. Results are incomplete." : "No matching file contents found."}</p> : null}<div className="repository-search-results">{matches.map((match, index) => <button type="button" key={`${match.path}:${match.offset}:${index}`} disabled={!match.path} onClick={() => match.path && void openFile(match.path)}>{match.path ?? "Unknown"} · line {match.line ?? "?"}</button>)}</div></details>
     </Panel>
     <Panel title="Jarvis Coding" status={jarvisError || inspectResult?.state === "refused" || proposal?.state === "refused" ? "Action unavailable" : "Proposals for review"}>
-      {jarvis ? <div className="coding-jarvis-chat">{jarvis}</div> : null}
       <details className="coding-proposal-tools"><summary>Inspect or propose a repository change</summary>
       <div className="final-fusion__context-note">Select a file and describe the change you want. Suggestions remain proposals for review. The selected file is always supplied as target evidence; adding context binds it explicitly to this proposal.</div>
       {!workspaceId ? <p role="status">Select a workspace to inspect files or request proposals.</p> : !resolvedSha ? <p role="status">Repository evidence is unavailable. Refresh the repository before using Coding actions.</p> : null}
@@ -713,7 +711,7 @@ function BenchFailures({ register }: Readonly<{ register: BenchFailureRegister |
   </section>;
 }
 
-function RuntimeSurface({ jarvis }: Readonly<{ jarvis?: ReactNode }>) {
+function RuntimeSurface() {
   const [room, setRoom] = useState<ControlRoom | null>(null);
   const [prInput, setPrInput] = useState("");
   const [specId, setSpecId] = useState("");
@@ -802,7 +800,6 @@ function RuntimeSurface({ jarvis }: Readonly<{ jarvis?: ReactNode }>) {
       </div>
     </Panel>
     <Panel title="Development pipeline" status={pipelineError ? "Projection error" : pipeline ? "Reported evidence" : "Unselected"}>
-      {jarvis ? <div className="coding-jarvis-chat">{jarvis}</div> : null}
       <details className="coding-proposal-tools"><summary>Inspect development pipeline</summary>
       <div className="final-fusion__toolbar-line"><input aria-label="Pipeline PR number" inputMode="numeric" value={prInput} onChange={(event) => { setPrInput(event.target.value); invalidatePipelineSelection(); }} placeholder="PR number"/><input aria-label="Pipeline spec id" value={specId} onChange={(event) => { setSpecId(event.target.value); invalidatePipelineSelection(); }} placeholder="Spec id"/><button type="button" onClick={() => void loadPipeline()} disabled={!prInput || !specId}>Load pipeline state</button></div>
       {pipelineError ? <div className="final-fusion__source-empty" role="status"><strong>Pipeline projection refused / unavailable</strong><span>{readableReason(pipelineError)}</span></div> : null}
@@ -813,6 +810,6 @@ function RuntimeSurface({ jarvis }: Readonly<{ jarvis?: ReactNode }>) {
   </div>;
 }
 
-export default function CodingWorkbench({ mode, workspaceId, jarvis }: Props) {
-  return mode === "repository" ? <RepositorySurface workspaceId={workspaceId} jarvis={jarvis} /> : <RuntimeSurface jarvis={jarvis} />;
+export default function CodingWorkbench({ mode, workspaceId }: Props) {
+  return mode === "repository" ? <RepositorySurface workspaceId={workspaceId} /> : <RuntimeSurface />;
 }

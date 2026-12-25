@@ -2,8 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { createPortal } from "react-dom";
 import { ArrowUp, ArrowsOutSimple, Compass, DotsSix, Moon, PushPin, X } from "@phosphor-icons/react";
 
+import { NumberCheckNote, WayLabels } from "../ai/AnswerChecks";
 import { clampBubblePosition, denormalizeBubblePosition, exceedsDragThreshold, loadStoredPosition, normalizeBubblePosition, nudgeBubblePosition, saveStoredPosition, type BubblePoint, type NormalizedPosition } from "./bubbleDrag";
-import { placeBubble } from "./bubblePlacement";
+import { clearOf, placeBubble, type BubuRect } from "./bubblePlacement";
 import { useBubuRect } from "./bubuAnchor";
 import { askClaudeAboutTurn, useBubuConversation, useBubuRelayEnabled, type BubuExtras } from "./conversationStore";
 import "./BubuBubble.css";
@@ -84,6 +85,20 @@ export default function BubuBubble({ open, onClose, onExpand, onSleep, returnFoc
     return () => window.removeEventListener("resize", resize);
   }, [shown]);
 
+  // The chat never sits on the panel where values are read and filled in (the user can still drag it there).
+  const [panels, setPanels] = useState<BubuRect[]>([]);
+  useEffect(() => {
+    if (!shown) return;
+    const look = () => {
+      const next = Array.from(document.querySelectorAll("[data-jarvis-clear]")).map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0)
+        .map((r) => ({ left: r.left, top: r.top, width: r.width, height: r.height }));
+      setPanels((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next));
+    };
+    look();
+    const timer = window.setInterval(look, 300);
+    return () => window.clearInterval(timer);
+  }, [shown]);
+
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!shown || !root) return;
@@ -117,8 +132,10 @@ export default function BubuBubble({ open, onClose, onExpand, onSleep, returnFoc
 
   const size = { width, height };
   const layout = placeBubble(anchor, size, screen, { margin: MARGIN });
-  const isDetached = detached !== null || dragPoint !== null;
-  const position: BubblePoint = dragPoint ?? (detached ? denormalizeBubblePosition(detached, size, screen, MARGIN) : { left: layout.left, top: layout.top });
+  const beside = clearOf(layout, size, panels, MARGIN);
+  // Away from Bubu, by hand or beside a panel, the bubble has no tail.
+  const isDetached = detached !== null || dragPoint !== null || beside.left !== layout.left;
+  const position: BubblePoint = dragPoint ?? (detached ? denormalizeBubblePosition(detached, size, screen, MARGIN) : beside);
   const focusBubu = () => returnFocusRef?.current?.focus({ preventScroll: true });
   const close = () => { onClose(); focusBubu(); };
   const canSend = ready && !pending && !sending && draft.trim().length > 0;
@@ -184,6 +201,7 @@ export default function BubuBubble({ open, onClose, onExpand, onSleep, returnFoc
     data-bubu-ui="bubble"
     data-placement={isDetached ? undefined : layout.placement}
     data-detached={isDetached ? "true" : undefined}
+    data-watching={!tour && !draft && turns[turns.length - 1]?.pending && turns[turns.length - 1]?.watching ? "true" : undefined}
     tabIndex={-1}
     style={{ left: position.left, top: position.top, width, ["--bubu-tail" as string]: `${layout.tail}px` }}
     onKeyDown={onKeyDown}
@@ -199,8 +217,8 @@ export default function BubuBubble({ open, onClose, onExpand, onSleep, returnFoc
     {turns.length ? <ol className="bubu-bubble__turns" ref={listRef} aria-label="Conversation" aria-live="polite">
       {turns.map((turn) => <li key={turn.id} className={`bubu-turn bubu-turn--${turn.role}${turn.failed ? " is-failed" : ""}`}>
         {turn.pending
-          ? <span className="bubu-dots" role="status" aria-label="Jarvis is working"><i /><i /><i /></span>
-          : turn.role === "jarvis" ? <>{renderReply(turn.text)}{turn.note ? <small className="bubu-turn__note">{turn.note}</small> : null}{turn.note && relayEnabled ? <button type="button" className="bubu-turn__ask" onClick={() => { askClaudeAboutTurn(turn.id); onExpand(); }} title="Send this question and your screenshot to Claude through your subscription. You review it first.">Ask Claude</button> : null}</> : <p>{turn.text}</p>}
+          ? <><WayLabels ways={turn.ways} onDrop={turn.dropWay} /><span className="bubu-working"><span className="bubu-dots" role="status" aria-label="Jarvis is working"><i /><i /><i /></span>{turn.activity ? <span className="bubu-working__what">{turn.activity}</span> : null}{turn.onStop ? <button type="button" className="bubu-turn__ask" onClick={turn.onStop}>Stop</button> : null}</span></>
+          : turn.role === "jarvis" ? <><WayLabels ways={turn.ways} />{renderReply(turn.text)}<NumberCheckNote check={turn.check} />{turn.note ? <small className="bubu-turn__note">{turn.note}</small> : null}{turn.note && relayEnabled ? <button type="button" className="bubu-turn__ask" onClick={() => { askClaudeAboutTurn(turn.id); onExpand(); }} title="Send this question and your screenshot to Claude through your subscription. You review it first.">Ask Claude</button> : null}</> : <p>{turn.text}</p>}
       </li>)}
     </ol> : null}
     {error ? <p className="bubu-bubble__error" role="alert" title={error}>{error}</p> : null}
@@ -211,7 +229,7 @@ export default function BubuBubble({ open, onClose, onExpand, onSleep, returnFoc
       aria-label="Message to Jarvis"
       value={draft}
       rows={Math.min(5, Math.max(2, draft.split("\n").length))}
-      maxLength={12000}
+      maxLength={200_000}
       disabled={!ready}
       placeholder={ready ? "Ask Jarvis…" : "Select a project"}
       onChange={(event) => setDraft(event.target.value)}

@@ -10,9 +10,9 @@ assert.match(sidecar, /jarvis-live-progress/);
 assert.match(sidecar, /jarvis-turn-progress/);
 assert.match(sidecar, /jarvis-plan-box/);
 assert.match(sidecar, /jarvis-tool-steps-box/);
-assert.match(sidecar, /Plan checklist/);
-assert.match(sidecar, /Recorded findings/);
-assert.match(sidecar, /Tool steps/);
+assert.match(sidecar, />Piano</);
+assert.match(sidecar, /Risultati annotati/);
+assert.match(sidecar, />Passi</);
 assert.match(sidecar, /interaction\.turn_plan/);
 assert.match(sidecar, /interaction\.live_steps/);
 

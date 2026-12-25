@@ -16,6 +16,7 @@ from app.modules.engineering.bench import BenchInputError, _agent_view, compare_
 from app.modules.engineering.operator_service import SAFE_ID, workspace_dir
 
 MAX_LISTED_RUNS = 100
+INPUTS_FILE = "inputs.json"
 VERDICTS = frozenset({"usable", "usable_with_warnings", "unchecked", "not_usable"})
 
 
@@ -66,6 +67,18 @@ def _finite(value: Any) -> float:
     if not math.isfinite(number):
         raise ValueError("non-finite number")
     return number
+
+
+def _read_inputs(run_dir: Path) -> dict[str, float] | None:
+    """What the run was computed with; None for a run saved before inputs were kept."""
+    path = run_dir / INPUTS_FILE
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {str(name): _finite(value) for name, value in data.items()} if isinstance(data, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 def _read_ports(run_dir: Path) -> list[dict[str, Any]]:
@@ -181,6 +194,7 @@ def show(workspace_id: str, run_id: str) -> dict[str, Any]:
         "artifacts": view.get("artifacts", []),
         "truncated": bool(view.get("truncated")),
         "ports": _read_ports(run_dir),
+        "inputs": _read_inputs(run_dir),
     }
 
 

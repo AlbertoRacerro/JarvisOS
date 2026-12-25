@@ -10,6 +10,7 @@ export const MAX_TEXT = 160;
 const MAX_CANDIDATES = 4000;
 const TARGET_ATTR = "data-jarvis-target";
 const REF_ATTR = "data-bubu-ref";
+const FILL_ATTR = "data-jarvis-fill"; // a box Jarvis just filled in (JarvisFills.tsx)
 const FACTS_ATTR = "data-jarvis-facts";
 const BUBU_UI = "[data-bubu-ui], #bubu-launcher";
 
@@ -177,7 +178,7 @@ export function collectPageContext(root: ParentNode = document): UiContext {
 }
 
 export function resolveTarget(id: string, root: ParentNode = document): Element | null {
-  const found = Array.from(root.querySelectorAll(`${attrSelector(TARGET_ATTR, id)}, ${attrSelector(REF_ATTR, id)}`)).filter((el) => !isBubuUi(el));
+  const found = Array.from(root.querySelectorAll(`${attrSelector(TARGET_ATTR, id)}, ${attrSelector(REF_ATTR, id)}, ${attrSelector(FILL_ATTR, id)}`)).filter((el) => !isBubuUi(el));
   return found.find(isRenderable) ?? found[0] ?? null;
 }
 

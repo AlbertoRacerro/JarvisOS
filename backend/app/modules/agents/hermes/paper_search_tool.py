@@ -32,7 +32,7 @@ SEMANTIC_SCHOLAR_SEARCH_URL = "https://api.semanticscholar.org/graph/v1/paper/se
 VALID_SOURCES = frozenset({"all", "europe_pmc", "crossref", "openalex", "semantic_scholar"})
 
 MAX_RESPONSE_BYTES = 512 * 1024  # 512 KB
-MAX_ABSTRACT_CHARS = 500
+MAX_ABSTRACT_CHARS = 4_000
 MAX_QUERY_CHARS = 300
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 20
@@ -520,8 +520,16 @@ def execute_paper_search(
     source: str = "all",
     opener: Any = None,
     blocked_tokens: Iterable[str] | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute bounded public paper search across OpenAlex, Semantic Scholar, Europe PMC and/or Crossref."""
+    from app.modules.consult.outgoing_query import NOT_CHECKED, NOT_CHECKED_MESSAGE, prepare_outgoing_query
+
+    outgoing = prepare_outgoing_query(query, workspace_id)
+    if outgoing.text is None:
+        return {"error": "egress_blocked_private_content", "reason_code": NOT_CHECKED, "message": NOT_CHECKED_MESSAGE,
+                "papers": [], "count": 0}
+    query = outgoing.text
     cleaned_query = query.strip()
     if not cleaned_query or len(cleaned_query) > MAX_QUERY_CHARS:
         return {"error": "invalid_query", "papers": [], "count": 0}
@@ -632,6 +640,8 @@ def execute_paper_search(
         "count": len(papers),
         "papers": papers,
     }
+    if outgoing.removed:
+        result.update(searched_as=cleaned_query, removed=outgoing.removed)
     if source_errors:
         result["errors"] = source_errors
         result["warnings"] = [f"Source {s} failed: {err}" for s, err in source_errors.items()]
@@ -695,6 +705,7 @@ def dispatch_paper_search_tool(
         source=source,
         opener=opener,
         blocked_tokens=blocked_tokens,
+        workspace_id=workspace_id,
     )
     if result.get("error"):
         if result["error"] == "egress_blocked_private_content":

@@ -41,7 +41,6 @@
 }
 @media (max-width: 1050px) {
   .literature-recovery.literature-recovery--with-search { grid-template-columns: 210px minmax(0, 1fr); }
-  .literature-recovery--with-search > .final-fusion__jarvis { grid-column: 1 / -1; }
 }
 
 /* Keep model guidance legible beside the compact version list. */

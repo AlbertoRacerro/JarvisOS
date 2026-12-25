@@ -50,12 +50,17 @@ def test_reads_cannot_write(tmp_path, monkeypatch):
 
 
 def test_a_private_query_never_reaches_the_network(monkeypatch):
+    from types import SimpleNamespace
+
     from app.modules.agents.hermes import paper_search_tool
-    from app.modules.consult import mcp_server
+    from app.modules.consult import mcp_server, zone_c_guard
 
     monkeypatch.setattr(packs, "sensitivity_terms", lambda: ("a private name",))
     monkeypatch.setattr(mcp_server, "evaluate_search_guard", lambda *_a, **_k: (False, "sensitive"))
-    monkeypatch.setattr(paper_search_tool, "execute_paper_search", lambda *_a, **_k: pytest.fail("went out"))
+    monkeypatch.setattr(zone_c_guard, "evaluate_zone_c_request",
+                        lambda *_a, **_k: SimpleNamespace(allowed=False, reason_code="sensitive", refusal_message="sensitive"))
+    for source in ("europe_pmc", "crossref", "openalex", "semantic_scholar"):
+        monkeypatch.setattr(paper_search_tool, f"search_{source}", lambda *_a, **_k: pytest.fail("went out"))
     for name in ("jarvis_web_search", "jarvis_paper_search"):
         result = _call(name, {"query": "private"})["result"]
         assert result["isError"] is True and "sensitive" in result["content"][0]["text"]

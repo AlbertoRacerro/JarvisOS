@@ -315,7 +315,7 @@ def evaluate_retrieval_request(
         elif reranker_choice == "fastembed":
             chosen_reranker = FastEmbedReranker()
         elif reranker_choice == "auto":
-            chosen_reranker = default_reranker()
+            chosen_reranker = default_reranker(chosen_embedder)
     elif reranker_choice is not None:
         if not hasattr(reranker_choice, "score"):
             raise ValueError("reranker must be none, fastembed, or auto")
