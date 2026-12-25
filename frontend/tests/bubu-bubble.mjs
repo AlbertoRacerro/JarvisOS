@@ -140,14 +140,14 @@ const { placeBubble } = await import("../src/components/bubu/bubblePlacement.ts"
   assert.match(bubble, /data-bubu-ui="bubble"/, "page description can skip Bubu's own UI");
 }
 
-// ---- Layout: Bubu opens the bubble; Expand opens the Sidecar ------------------------------------------------------------
+// ---- Layout: Bubu opens the chat beside the page; the bubble is its other shape ------------------------------------------------------------
 {
   const layout = read("src/components/Layout.tsx");
   assert.match(layout, /<BubuLauncher buttonRef=\{sidecarToggleRef\}[^>]*onActivate=\{toggleBubble\}/);
   assert.doesNotMatch(layout, /onActivate=\{activateJarvis\}/);
   const toggle = /const toggleBubble = \(\) => \{[\s\S]*?\n  \};/.exec(layout)?.[0] ?? "";
   assert.ok(toggle.length > 0, "toggleBubble exists");
-  assert.doesNotMatch(toggle, /setSidecarOpen\(true\)/, "clicking Bubu no longer opens the Sidecar");
+  assert.match(toggle, /readChatShape\(\) === "bubble"[\s\S]*expandJarvis\(\)/, "a click opens the chat beside the page, or the bubble when that was the last shape used");
   assert.match(toggle, /setBubbleOpen/);
   assert.match(toggle, /setAsleep\(false\)/, "clicking a sleeping Bubu wakes it");
   const expand = /const expandJarvis = \(\) => \{[\s\S]*?\n  \};/.exec(layout)?.[0] ?? "";

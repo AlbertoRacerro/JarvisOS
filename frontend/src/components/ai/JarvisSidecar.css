@@ -103,14 +103,9 @@
   color: var(--color-text-primary);
   white-space: pre-wrap;
 }
-.jarvis-bubble--jarvis {
-  width: 100%;
-  border: 1px solid var(--color-border-default);
-  border-bottom-left-radius: 4px;
-  background: var(--color-bg-surface-raised);
-}
-.jarvis-bubble--jarvis.is-working { background: var(--color-bg-surface); }
-.jarvis-bubble--jarvis.is-failed { border-color: var(--color-status-danger-bg); background: var(--color-bg-surface); }
+/* The answer is the page's text, not a card: full width, no frame, so it reads like a document. */
+.jarvis-bubble--jarvis { width: 100%; padding: 2px 4px; border: 0; border-radius: 0; background: transparent; }
+.jarvis-bubble--jarvis.is-failed { padding: 9px 12px; border-radius: 12px; border: 1px solid; border-color: var(--color-status-danger-bg); background: var(--color-bg-surface); }
 .jarvis-bubble__meta { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; font-size: 12px; color: var(--color-text-muted); }
 .jarvis-bubble__author { font-weight: 600; color: var(--color-text-primary); }
 .jarvis-bubble__notice { margin-top: 6px !important; color: var(--color-status-danger-text); font-size: 12px; }
@@ -1018,3 +1013,22 @@ button.jarvis-way:hover { color: var(--color-text-primary); border-color: curren
 .jarvis-check ul { margin: 4px 0; padding-left: 18px; }
 .jarvis-check strong { color: var(--color-text-primary); }
 .jarvis-check__work pre { max-height: 200px; overflow: auto; font-size: 11px; }
+
+.jarvis-sidecar__transcript { font-size: 14px; line-height: 1.6; gap: 18px; }
+/* Tools of a message appear when the pointer or the keyboard is on it. */
+@media (hover: hover) {
+  .jarvis-turn--user .jarvis-bubble__actions .jarvis-icon-button { opacity: 0; transition: opacity .15s; }
+  .jarvis-turn--user:is(:hover, :focus-within) .jarvis-bubble__actions .jarvis-icon-button { opacity: 1; }
+}
+.jarvis-sidecar__composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.jarvis-sidecar__composer-bar .jarvis-hud { min-width: 0; font-size: 11px; }
+
+/* The chat beside the page is the assistant's place: nothing floats over the page or the panel while it is open. */
+@media (min-width: 761px) {
+  .application-shell--final { --chat-width: clamp(280px, var(--shell-sidecar-width, clamp(340px, 27vw, 460px)), 640px); }
+  .application-shell--final:has(.jarvis-sidecar--wide) { --chat-width: min(860px, 52vw); }
+  .application-shell--final #shell-sidecar.shell-sidecar { width: var(--chat-width); padding-bottom: 10px; }
+  .application-shell--final:has(#shell-sidecar) .activity-control { right: calc(var(--chat-width) + 2rem); }
+  .application-shell--final:has(#shell-sidecar) .design-project__body--components > .design-project__inspector { padding-bottom: 1rem; }
+  body:has(#shell-sidecar) button#bubu-launcher { visibility: hidden; }
+}

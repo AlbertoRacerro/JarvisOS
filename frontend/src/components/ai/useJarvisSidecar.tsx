@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowsInLineHorizontal, ArrowsOutLineHorizontal, ArrowUp, ChatCircleDots, Copy, Info, PencilSimple, X } from "@phosphor-icons/react";
+import { ArrowsInLineHorizontal, ArrowsInSimple, ArrowsOutLineHorizontal, ArrowUp, ChatCircleDots, Copy, Info, PencilSimple, X } from "@phosphor-icons/react";
 
 import type { KnowledgeContextPreview } from "../../api/knowledgeActions";
 import { applyWorkspaceAction, dismissWorkspaceAction, getSurfaceBrief, getWorkspaceAction, undoWorkspaceAction, WorkspaceActionRequestError, type ActionOutcome, type SurfaceRef } from "../../api/workspaceActions";
@@ -265,7 +265,8 @@ function SidecarChromeActions() {
   const chrome = useContext(SidecarChrome);
   if (!chrome) return null;
   return <>
-    <button type="button" className="jarvis-icon-button" onClick={chrome.close} aria-label="Close Jarvis" title="Close Jarvis"><X size={15} aria-hidden="true" /></button>
+    {chrome.shrink ? <button type="button" className="jarvis-icon-button" onClick={chrome.shrink} aria-label="Riduci a fumetto" title="Riduci a fumetto: legge lo schermo e indica le cose"><ArrowsInSimple size={15} aria-hidden="true" /></button> : null}
+    <button type="button" className="jarvis-icon-button" onClick={chrome.close} aria-label="Close Jarvis" title="Chiudi"><X size={15} aria-hidden="true" /></button>
   </>;
 }
 
@@ -1486,7 +1487,6 @@ export function useJarvisSidecar(
                   () => { if (selectedThreadId) loadDetail(selectedThreadId, true); }
                 )
               : null}
-          {interaction.surface_summary && interaction.surface_summary !== surfaceBrief?.summary ? <p className="jarvis-surface-summary" title="What this answer was looking at; the page has changed since">{interaction.surface_summary}</p> : null}
           <WorkspaceActionCards actions={interaction.actions ?? []} onApply={applyAction} onDismiss={dismissAction} onUndo={undoAction}
             technicalDetails={interaction.technical_details}
             technicalInfo={unsafeAssistantText ? interaction.assistant_text : undefined} />
@@ -1496,6 +1496,16 @@ export function useJarvisSidecar(
           {(interaction.verification_summary?.warning_count ?? 0) > 0 ? <span className="jarvis-verification-warning" role="status" title="Check the answer's units, magnitudes, and physical bounds">⚠ {interaction.verification_summary?.warning_count} verification warning{interaction.verification_summary?.warning_count === 1 ? "" : "s"}</span> : null}
           {interaction.verification_summary?.status === "not_verified" ? <span className="jarvis-verification-warning" role="status" title="The automatic check of units, magnitudes and physical bounds could not run on this answer">Answer not verified</span> : null}
           {interaction.proposal_count ? <p className="jarvis-bubble__proposals">{interaction.proposal_count}{interaction.proposals_truncated ? "+" : ""} proposal{interaction.proposal_count === 1 ? "" : "s"} recorded for your review — nothing was applied.</p> : null}
+        </div>
+        {!running ? <div className="jarvis-bubble__actions">
+          {interaction.assistant_text ? <CopyButton text={interaction.assistant_text} /> : null}
+          {interaction.flow_state === "partial_terminal" ? <button type="button" className="jarvis-link-button" disabled={submitting} onClick={() => setPrompt(`Continue the previous answer from where it stopped. Do not repeat the completed part. Original request: ${interaction.user_text.slice(0, 1500)}\n\nPrevious partial answer:\n${(interaction.assistant_text ?? "").slice(-8500)}`)}>Continue answer</button> : null}
+          {interaction.flow_state === "failed_terminal" || (interaction.flow_state === "cancelled_terminal" && !interaction.assistant_text) ? <button type="button" className="jarvis-link-button" disabled={submitting} onClick={() => editQuestion(interaction.user_text)}>Try again</button> : null}
+          {interaction.assistant_text && !unsafeAssistantText && !synthetic && selectedThreadId ? <KeepAnswer kept={kept} threadId={selectedThreadId} interactionId={interaction.id} question={interaction.user_text.replace(ATTACHED_NOTE, "")} answer={interaction.assistant_text} /> : null}
+          {escalatable ? <EscalateControl disabled={submitting || cloudWorking || relayEscalating} onRelay={() => void prepareRelayEscalation(interaction.id)} onApi={() => startApiEscalation(interaction.id)} /> : null}
+          <details className="jarvis-bubble__details"><summary aria-label="Show answer information"><Info size={13} aria-hidden="true" /> Come ci è arrivato</summary>
+          {interaction.assistant_text ? <p className="jarvis-bubble__metadata">{metadata}{interaction.assistant_text && !synthetic ? " · advisory" : ""}</p> : null}
+          {interaction.surface_summary && interaction.surface_summary !== surfaceBrief?.summary ? <p className="jarvis-surface-summary" title="What this answer was looking at; the page has changed since">{interaction.surface_summary}</p> : null}
           {!running && hasProgress && (
             <details className="jarvis-turn-progress" data-testid="jarvis-turn-progress">
               <summary aria-label="Plan and tool activity">
@@ -1509,15 +1519,7 @@ export function useJarvisSidecar(
               </div>
             </details>
           )}
-        </div>
-        {!running ? <div className="jarvis-bubble__actions">
-          {interaction.assistant_text ? <CopyButton text={interaction.assistant_text} /> : null}
-          {interaction.flow_state === "partial_terminal" ? <button type="button" className="jarvis-link-button" disabled={submitting} onClick={() => setPrompt(`Continue the previous answer from where it stopped. Do not repeat the completed part. Original request: ${interaction.user_text.slice(0, 1500)}\n\nPrevious partial answer:\n${(interaction.assistant_text ?? "").slice(-8500)}`)}>Continue answer</button> : null}
-          {interaction.flow_state === "failed_terminal" || (interaction.flow_state === "cancelled_terminal" && !interaction.assistant_text) ? <button type="button" className="jarvis-link-button" disabled={submitting} onClick={() => editQuestion(interaction.user_text)}>Try again</button> : null}
-          {interaction.assistant_text && !unsafeAssistantText && !synthetic && selectedThreadId ? <KeepAnswer kept={kept} threadId={selectedThreadId} interactionId={interaction.id} question={interaction.user_text.replace(ATTACHED_NOTE, "")} answer={interaction.assistant_text} /> : null}
-          {escalatable ? <EscalateControl disabled={submitting || cloudWorking || relayEscalating} onRelay={() => void prepareRelayEscalation(interaction.id)} onApi={() => startApiEscalation(interaction.id)} /> : null}
-          {interaction.assistant_text ? <p className="jarvis-bubble__metadata">{metadata}{interaction.assistant_text && !synthetic ? " · advisory" : ""}</p> : null}
-          <details className="jarvis-bubble__details"><summary aria-label="Show answer information"><Info size={13} aria-hidden="true" /> Info</summary><dl><div><dt>Responder</dt><dd>{viaAgent ? "Jarvis agent (Hermes)" : interaction.route_class ?? "Unknown"}</dd></div><div><dt>Model</dt><dd>{interaction.model_id ?? "Unknown"}</dd></div><div><dt>Provider</dt><dd>{interaction.provider_id ?? "Unknown"}</dd></div>{interaction.inputs ? <div><dt>Saw</dt><dd>{seenInputs(interaction.inputs) || (viaAgent ? "only the conversation" : "only your message")}</dd></div> : null}<div><dt>Run state</dt><dd>{interaction.flow_state}</dd></div><div><dt>Persistence</dt><dd>{interaction.persistence_state}</dd></div><div><dt>Attempts</dt><dd>{interaction.attempt_count}</dd></div><div><dt>Tokens</dt><dd>{interaction.input_tokens ?? "unknown"} in · {interaction.output_tokens ?? "unknown"} out</dd></div>{interaction.turn_usage ? <div><dt>Whole turn</dt><dd>{interaction.turn_usage.input_tokens} in · {interaction.turn_usage.output_tokens} out ({interaction.turn_usage.reasoning_tokens} thinking) · {interaction.turn_usage.steps} step{interaction.turn_usage.steps === 1 ? "" : "s"}</dd></div> : null}<div><dt>Cost</dt><dd>{interaction.cost_estimate_usd == null ? "unknown" : `$${interaction.cost_estimate_usd}`}</dd></div><div><dt>Latency</dt><dd>{interaction.latency_ms == null ? "unknown" : `${interaction.latency_ms} ms`}</dd></div><div><dt>Flow</dt><dd><code>{interaction.flow_id}</code></dd></div></dl>{interaction.persistence_error ? <p>Persistence diagnostic: {interaction.persistence_error}</p> : null}{interaction.proposal_ids.length ? <p>Proposal refs: {interaction.proposal_ids.join(", ")}</p> : null}<p>Answers are advice: nothing in the project changes until you accept a proposal.</p></details>
+          <dl><div><dt>Responder</dt><dd>{viaAgent ? "Jarvis agent (Hermes)" : interaction.route_class ?? "Unknown"}</dd></div><div><dt>Model</dt><dd>{interaction.model_id ?? "Unknown"}</dd></div><div><dt>Provider</dt><dd>{interaction.provider_id ?? "Unknown"}</dd></div>{interaction.inputs ? <div><dt>Saw</dt><dd>{seenInputs(interaction.inputs) || (viaAgent ? "only the conversation" : "only your message")}</dd></div> : null}<div><dt>Run state</dt><dd>{interaction.flow_state}</dd></div><div><dt>Persistence</dt><dd>{interaction.persistence_state}</dd></div><div><dt>Attempts</dt><dd>{interaction.attempt_count}</dd></div><div><dt>Tokens</dt><dd>{interaction.input_tokens ?? "unknown"} in · {interaction.output_tokens ?? "unknown"} out</dd></div>{interaction.turn_usage ? <div><dt>Whole turn</dt><dd>{interaction.turn_usage.input_tokens} in · {interaction.turn_usage.output_tokens} out ({interaction.turn_usage.reasoning_tokens} thinking) · {interaction.turn_usage.steps} step{interaction.turn_usage.steps === 1 ? "" : "s"}</dd></div> : null}<div><dt>Cost</dt><dd>{interaction.cost_estimate_usd == null ? "unknown" : `$${interaction.cost_estimate_usd}`}</dd></div><div><dt>Latency</dt><dd>{interaction.latency_ms == null ? "unknown" : `${interaction.latency_ms} ms`}</dd></div><div><dt>Flow</dt><dd><code>{interaction.flow_id}</code></dd></div></dl>{interaction.persistence_error ? <p>Persistence diagnostic: {interaction.persistence_error}</p> : null}{interaction.proposal_ids.length ? <p>Proposal refs: {interaction.proposal_ids.join(", ")}</p> : null}<p>Answers are advice: nothing in the project changes until you accept a proposal.</p></details>
         </div> : null}
       </li>,
       ...followups,
@@ -1572,8 +1574,6 @@ export function useJarvisSidecar(
         <SidecarChromeActions />
       </div>
     </header>
-
-    <ChatHud model={isAgent || activeRoute?.execution_class === "local_compute" ? activeModel : null} live={live} last={lastUsage} />
 
     {workspaceId && threads.length ? <details className="jarvis-sidecar__history"><summary title="Conversations"><span>{currentTitle || "New conversation"}</span><small>{threads.length} conversation{threads.length === 1 ? "" : "s"}</small></summary>
       {threads.length > 6 ? <input type="search" aria-label="Search conversations" placeholder="Search conversations" value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} /> : null}
@@ -1667,6 +1667,7 @@ export function useJarvisSidecar(
       </div>
       <div className="jarvis-sidecar__composer-bar">
         <ResponderMenu items={optionItems} disabled={submitting || relayWorking}>{activeResponderName} ▾</ResponderMenu>
+        <ChatHud model={isAgent || activeRoute?.execution_class === "local_compute" ? activeModel : null} live={live} last={lastUsage} />
         {sendDisabledReason && !effectiveRouteAvailable && composerTarget === "jarvis" ? <small className="jarvis-sidecar__hint">{roleUnavailableReason ?? sendDisabledReason}</small> : null}
       </div>
     </form>
