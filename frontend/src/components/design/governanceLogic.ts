@@ -47,6 +47,19 @@ export const CHANGED_STATUS_LABEL: Record<ChangedNumber["status"], string> = {
   stale: "Obsoleto",
 };
 
+export const VERDICT_LABEL: Record<string, string> = {
+  met: "Soddisfatto",
+  at_limit: "Al limite",
+  violated: "Violato",
+  no_result: "Senza risultato",
+  unit_mismatch: "Unità cambiata",
+  removed: "Rimosso",
+};
+
+export function verdictLabel(verdict: string): string {
+  return VERDICT_LABEL[verdict] ?? verdict;
+}
+
 const DELTA_FMT = new Intl.NumberFormat("it-IT", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const NUM_FMT = new Intl.NumberFormat("it-IT", { maximumSignificantDigits: 4 });
 

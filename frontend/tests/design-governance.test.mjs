@@ -23,6 +23,7 @@ const {
   formatRelDelta,
   formatGovNumber,
   governanceChip,
+  verdictLabel,
 } = module.exports;
 
 assert.equal(CATEGORY_LABEL.geometry, "Geometria");
@@ -37,6 +38,9 @@ assert.equal(formatRelDelta(-0.105), "-10,5%");
 assert.equal(formatRelDelta(null), "—");
 assert.equal(formatGovNumber(12.345, "degC"), "12,35 °C");
 assert.equal(formatGovNumber(null, "Pa"), "—");
+assert.equal(verdictLabel("met"), "Soddisfatto");
+assert.equal(verdictLabel("violated"), "Violato");
+assert.equal(verdictLabel("removed"), "Rimosso");
 
 const chip = governanceChip({
   validation_level: { level: "L2_field_checked" },

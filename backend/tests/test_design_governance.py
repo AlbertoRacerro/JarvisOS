@@ -202,3 +202,51 @@ def test_validation_level_progression(client: TestClient, design: dict[str, obje
     # Violating a requirement drops back to L1_screening
     client.post(req_url, json={"key": "flow/Tubo/pressure_drop", "operator": "<=", "limit": 50.0, "unit": "Pa", "margin_percent": 0})
     assert client.get(gov_url).json()["validation_level"]["level"] == "L1_screening"
+
+
+def test_corrupt_store_does_not_wipe_on_write_and_blocks_l3(client: TestClient, design: dict[str, object]) -> None:
+    from app.modules.workspaces.design_governance import _governance_file
+
+    gov_url = str(design["gov_url"])
+    workspace = str(design["workspace"])
+    numbers: list[req_module.DesignNumber] = design["numbers"]  # type: ignore[assignment]
+    numbers.append(
+        req_module.DesignNumber(key="flow/Tubo/pressure_drop", source="flow", where="Tubo", label="Perdita di carico", value=80.0, unit="Pa")
+    )
+
+    path = _governance_file(workspace)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{corrupt json", encoding="utf-8")
+
+    # GET reports unreadable without crashing
+    body = client.get(gov_url).json()
+    assert "governance" in body["unreadable"]
+    assert body["validation_level"]["level"] == "L2_field_checked"
+
+    # Writes fail closed instead of silently overwriting corrupt file
+    assert client.post(f"{gov_url}/holds", json={"title": "Test", "category": "geometry"}).status_code == 500
+    assert path.read_text(encoding="utf-8") == "{corrupt json"
+
+
+def test_deleted_met_requirement_after_freeze_marks_regression(client: TestClient, design: dict[str, object]) -> None:
+    gov_url = str(design["gov_url"])
+    req_url = str(design["req_url"])
+    numbers: list[req_module.DesignNumber] = design["numbers"]  # type: ignore[assignment]
+
+    numbers.append(
+        req_module.DesignNumber(key="flow/Tubo/pressure_drop", source="flow", where="Tubo", label="Perdita di carico", value=80.0, unit="Pa")
+    )
+    created_req = client.post(
+        req_url, json={"key": "flow/Tubo/pressure_drop", "operator": "<=", "limit": 150.0, "unit": "Pa", "margin_percent": 10}
+    ).json()
+    req_id = created_req["requirements"][0]["id"]
+
+    client.post(f"{gov_url}/freeze", json={"label": "Baseline"})
+    assert client.get(gov_url).json()["validation_level"]["level"] == "L3_frozen_clean"
+
+    # Deactivating a requirement that was met at freeze time must mark a regression and drop L3 -> L2
+    assert client.put(f"{req_url}/{req_id}/active/false").status_code == 200
+    after = client.get(gov_url).json()
+    assert after["change_impact"]["impact_summary"] == "regressed"
+    assert after["change_impact"]["requirement_regressions"][0]["current_verdict"] == "removed"
+    assert after["validation_level"]["level"] == "L2_field_checked"

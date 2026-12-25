@@ -22,6 +22,7 @@ import {
   formatGovNumber,
   formatRelDelta,
   governanceChip,
+  verdictLabel,
 } from "./governanceLogic";
 import "./designGovernance.css";
 
@@ -71,7 +72,7 @@ export default function DesignGovernance({
         setError(null);
       }
     } catch (cause) {
-      if (open) setError(said(cause, "JarvisOS non risponde: riprovo da solo"));
+      if (mine === generation.current && open) setError(said(cause, "JarvisOS non risponde: riprovo da solo"));
     }
   };
 
@@ -90,6 +91,7 @@ export default function DesignGovernance({
     });
     return () => {
       live = false;
+      generation.current += 1;
       stopListen();
       if (timer) clearTimeout(timer);
     };
@@ -182,6 +184,12 @@ export default function DesignGovernance({
                 </p>
               ) : null}
 
+              {data && data.unreadable.length > 0 ? (
+                <p role="alert" className="design-governance__error">
+                  Fonti non leggibili: {data.unreadable.join(", ")}
+                </p>
+              ) : null}
+
               {!data ? (
                 <p className="design-governance__meta">Caricamento…</p>
               ) : (
@@ -261,13 +269,36 @@ export default function DesignGovernance({
                                 </tbody>
                               </table>
                             ) : null}
+                            {data.change_impact.new_numbers.length > 0 ? (
+                              <>
+                                <h4>Nuovi numeri dopo il congelamento</h4>
+                                <table className="design-governance__table" aria-label="Nuovi numeri">
+                                  <thead>
+                                    <tr>
+                                      <th>Grandezza</th>
+                                      <th>Valore</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {data.change_impact.new_numbers.map((row) => (
+                                      <tr key={row.key}>
+                                        <td>
+                                          {row.where} · {row.label}
+                                        </td>
+                                        <td>{formatGovNumber(row.current_value, row.unit)}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </>
+                            ) : null}
                             {data.change_impact.requirement_regressions.length > 0 ? (
                               <>
                                 <h4>Regressioni requisiti</h4>
                                 <ul className="design-governance__facts design-governance__blockers">
                                   {data.change_impact.requirement_regressions.map((reg) => (
                                     <li key={reg.id}>
-                                      {reg.label}: {reg.frozen_verdict} → {reg.current_verdict}
+                                      {reg.label}: {verdictLabel(reg.frozen_verdict)} → {verdictLabel(reg.current_verdict)}
                                     </li>
                                   ))}
                                 </ul>

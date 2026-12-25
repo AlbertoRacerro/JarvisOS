@@ -194,21 +194,37 @@ def _empty_store() -> dict[str, Any]:
     return {"holds": [], "freezes": {}, "freeze_history": []}
 
 
-def _load_store(project_id: str) -> dict[str, Any]:
+def _load_store(project_id: str, *, allow_corrupt_read: bool = False) -> tuple[dict[str, Any], bool]:
     path = _governance_file(project_id)
     if not path.exists():
-        return _empty_store()
+        return _empty_store(), False
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return _empty_store()
+    except (OSError, ValueError) as exc:
+        if allow_corrupt_read:
+            return _empty_store(), True
+        raise HTTPException(
+            500,
+            detail={
+                "code": "governance_store_corrupt",
+                "message": "Archivio governance illeggibile: operazione annullata per evitare perdita di dati.",
+            },
+        ) from exc
     if not isinstance(raw, dict):
-        return _empty_store()
+        if allow_corrupt_read:
+            return _empty_store(), True
+        raise HTTPException(
+            500,
+            detail={
+                "code": "governance_store_corrupt",
+                "message": "Archivio governance corrotto: operazione annullata per evitare perdita di dati.",
+            },
+        )
     return {
         "holds": list(raw.get("holds") or []),
         "freezes": dict(raw.get("freezes") or {}),
         "freeze_history": list(raw.get("freeze_history") or []),
-    }
+    }, False
 
 
 def _save_store(project_id: str, store: dict[str, Any]) -> None:
@@ -371,6 +387,14 @@ def _compute_change_impact(
     for req_id, frozen_verdict in sorted(snapshot.requirement_verdicts.items()):
         current_req = req_by_id.get(req_id)
         if current_req is None:
+            if frozen_verdict in {"met", "at_limit"}:
+                regressions.append(RequirementRegression(
+                    id=req_id,
+                    key=req_id,
+                    label=f"Requisito rimosso ({req_id})",
+                    frozen_verdict=frozen_verdict,
+                    current_verdict="removed",
+                ))
             continue
         cv = current_req.verdict
         if (frozen_verdict == "met" and cv != "met") or (
@@ -405,6 +429,7 @@ def _compute_validation_level(
     holds: list[HoldItem],
     freeze: FreezeSnapshot | None,
     change_impact: ChangeImpact | None,
+    unreadable: list[str] | None = None,
 ) -> ValidationLevelRead:
     if not numbers:
         return ValidationLevelRead(
@@ -436,9 +461,11 @@ def _compute_validation_level(
 
     open_holds = [item for item in holds if item.status == "open"]
     missing_reqs = [req for req in requirements if req.verdict in {"no_result", "unit_mismatch"}]
+    stale_reqs = [req for req in requirements if req.stale]
+    unreadable_sources = list(unreadable or [])
     is_frozen_clean = freeze is not None and change_impact is not None and change_impact.impact_summary == "clean"
 
-    if is_frozen_clean and not open_holds and not missing_reqs:
+    if is_frozen_clean and not open_holds and not missing_reqs and not stale_reqs and not unreadable_sources:
         return ValidationLevelRead(
             level="L3_frozen_clean",
             label=VALIDATION_LABELS["L3_frozen_clean"],
@@ -466,6 +493,11 @@ def _compute_validation_level(
     if missing_reqs:
         count = len(missing_reqs)
         blockers.append(f"{count} {'requisito senza risultato o con unità cambiata' if count == 1 else 'requisiti senza risultato o con unità cambiata'}")
+    if stale_reqs:
+        count = len(stale_reqs)
+        blockers.append(f"{count} {'requisito basato su un risultato obsoleto' if count == 1 else 'requisiti basati su risultati obsoleti'}")
+    if unreadable_sources:
+        blockers.append(f"Fonti non leggibili: {', '.join(unreadable_sources)}")
 
     return ValidationLevelRead(
         level="L2_field_checked",
@@ -480,9 +512,17 @@ def _build_response(
     project_id: str,
     version_id: str,
     store: dict[str, Any] | None = None,
+    *,
+    store_corrupt: bool = False,
 ) -> DesignGovernanceRead:
     req_data = design_requirements.read(connection, project_id, version_id)
-    loaded = store if store is not None else _load_store(project_id)
+    if store is None:
+        loaded, corrupt = _load_store(project_id, allow_corrupt_read=True)
+    else:
+        loaded, corrupt = store, store_corrupt
+    unreadable = list(req_data.unreadable)
+    if corrupt and "governance" not in unreadable:
+        unreadable.append("governance")
     holds = [HoldItem(**item) for item in loaded["holds"]]
     auto_holds = _derive_auto_holds(req_data.requirements)
 
@@ -491,7 +531,7 @@ def _build_response(
     change_impact = _compute_change_impact(freeze, req_data.numbers, req_data.requirements) if freeze else None
     freeze_history = [FreezeHistoryEntry(**entry) for entry in loaded["freeze_history"] if entry.get("version_id") == version_id]
     validation_level = _compute_validation_level(
-        req_data.numbers, req_data.requirements, holds, freeze, change_impact
+        req_data.numbers, req_data.requirements, holds, freeze, change_impact, unreadable=unreadable
     )
 
     return DesignGovernanceRead(
@@ -503,7 +543,7 @@ def _build_response(
         change_impact=change_impact,
         freeze_history=freeze_history,
         validation_level=validation_level,
-        unreadable=req_data.unreadable,
+        unreadable=unreadable,
     )
 
 
@@ -521,7 +561,7 @@ def read_governance(project_id: str, version_id: str) -> DesignGovernanceRead:
 def create_hold(project_id: str, version_id: str, payload: HoldCreate) -> DesignGovernanceRead:
     with open_sqlite_connection(read_only=True) as connection:
         _require_version(connection, project_id, version_id)
-        store = _load_store(project_id)
+        store, _ = _load_store(project_id)
         now = _now_iso()
         item = HoldItem(
             id=f"hold-{uuid.uuid4().hex[:12]}",
@@ -544,7 +584,7 @@ def create_hold(project_id: str, version_id: str, payload: HoldCreate) -> Design
 def update_hold(project_id: str, version_id: str, hold_id: str, payload: HoldUpdate) -> DesignGovernanceRead:
     with open_sqlite_connection(read_only=True) as connection:
         _require_version(connection, project_id, version_id)
-        store = _load_store(project_id)
+        store, _ = _load_store(project_id)
         idx = next((i for i, item in enumerate(store["holds"]) if item.get("id") == hold_id), None)
         if idx is None:
             raise HTTPException(404, detail={"code": "hold_not_found", "message": "Questo HOLD non esiste."})
@@ -574,7 +614,7 @@ def update_hold(project_id: str, version_id: str, hold_id: str, payload: HoldUpd
 def delete_hold(project_id: str, version_id: str, hold_id: str) -> DesignGovernanceRead:
     with open_sqlite_connection(read_only=True) as connection:
         _require_version(connection, project_id, version_id)
-        store = _load_store(project_id)
+        store, _ = _load_store(project_id)
         before = len(store["holds"])
         store["holds"] = [item for item in store["holds"] if item.get("id") != hold_id]
         if len(store["holds"]) == before:
@@ -588,7 +628,7 @@ def freeze_version(project_id: str, version_id: str, payload: FreezeRequest | No
     req = payload or FreezeRequest()
     with open_sqlite_connection(read_only=True) as connection:
         req_data = design_requirements.read(connection, project_id, version_id)
-        store = _load_store(project_id)
+        store, _ = _load_store(project_id)
         now = _now_iso()
         numbers = _snapshot_numbers(req_data.numbers)
         verdicts = {item.id: item.verdict for item in req_data.requirements}
@@ -623,7 +663,7 @@ def freeze_version(project_id: str, version_id: str, payload: FreezeRequest | No
 def unfreeze_version(project_id: str, version_id: str) -> DesignGovernanceRead:
     with open_sqlite_connection(read_only=True) as connection:
         _require_version(connection, project_id, version_id)
-        store = _load_store(project_id)
+        store, _ = _load_store(project_id)
         removed = store["freezes"].pop(version_id, None)
         if removed is not None:
             store["freeze_history"].append(FreezeHistoryEntry(
