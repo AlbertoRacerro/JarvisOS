@@ -324,7 +324,7 @@ def _stop_session(process: subprocess.Popen, grace: float) -> tuple[int, ...]:
     return tuple(left)
 
 
-def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limits: RunLimits, cancel: Event | None, on_stdout: Callable[[str], None] | None) -> ToolRunResult:
+def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limits: RunLimits, cancel: Event | None, on_stdout: Callable[[str], None] | None, lifeline: bool = False) -> ToolRunResult:
     """Run one tool in its own session under wall, memory, disk and output limits.
 
     Memory is the resident total of every process in the session; disk is the size of
@@ -334,7 +334,8 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
     file exactly there and the tool may then exit on its own write error. The first limit
     that fires, or a cancellation, stops the whole session and is reported with its
     measurement. ``usage["output_open"]`` is true when a process that left the session
-    still held the output pipes after the stop.
+    still held the output pipes after the stop. With ``lifeline`` the tool's stdin is a pipe
+    nothing is written to: it closes when this process dies, and a tool that watches it can stop.
     """
     if not Path("/proc/self/stat").exists() or not hasattr(os, "killpg"):
         raise ToolRegistryError("RUN_MONITOR_UNAVAILABLE", "Bounded tool runs need /proc and process groups")
@@ -342,7 +343,7 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
     started = time.monotonic()
     process = subprocess.Popen(  # noqa: S603 - registry-pinned and hash-verified.
         command, cwd=Path(cwd), env=env, shell=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        start_new_session=True,
+        stdin=subprocess.PIPE if lifeline else None, start_new_session=True,
     )
     # Set from outside rather than with preexec_fn, which can deadlock in a threaded server;
     # the polled directory size stays the primary disk check.
@@ -415,6 +416,8 @@ def _run_limited(command: list[str], cwd: str | Path, env: dict[str, str], limit
         time.sleep(0.02)
     stopped = state["limit"] is not None or state["callback_error"] is not None
     survivors = _stop_session(process, limits.term_grace_seconds if stopped else 0.0)
+    if process.stdin is not None:
+        process.stdin.close()
     for reader in readers:
         reader.join(timeout=5.0)  # a process that left the session can still hold the pipes
     if state["callback_error"] is not None:

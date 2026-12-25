@@ -24,7 +24,8 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/agents` | live | Hermes agent responder: isolated local agent process, session pool, governed broker and MCP bridge. Agent output is advisory. | 0 / 1 | `blocker_coverage_act`, `bluecad_act`, `bluecad_read`, `browser_page_read`, `calc_run`, `consult`, `consult_read`, `dev_read`, `economics_act`, `economics_read`, `freecad_params_act`, `freecad_params_read`, `frontier_ask`, `generic_cfd_act`, `generic_cfd_read`, `knowledge_read`, `materials_act`, `materials_read`, `paper_pdf_read`, `paper_search`, `patent_read`, `process_act`, `process_read`, `records_act`, `records_read`, `repo_read`, `structural_screening_read`, `studio_act`, `studio_read`, `take_back`, `turn_plan`, `versions_act`, `versions_read`, `web_search` (+6 through imports) | 38 / 2 / 2 | yes (98) | yes (3) | n/a | meets | 19700 |
 | `backend/app/modules/ai` | live | The AI execution spine: task runner, provider routing and gateway, budget and token guard, sensitivity labels and egress control, context packs, retrieval index, thread records and the ai_jobs ledger. | 38 / 47 | `retrieval_query` (+39 through imports) | 95 / 0 / 0 | yes (233) | yes (11) | n/a | meets | 35700 |
 | `backend/app/modules/bio_models` | live | Revisioned biological parameter sets, version-pinned growth model forms with their presentation cards, and the cylindrical Beer-Lambert light kernel. | 15 / 15 | — (+40 through imports) | 6 / 0 / 0 | yes (25) | yes (1) | validated | meets | 1700 |
-| `backend/app/modules/bluecad` | live | Physical design: typed GeometrySpec to build123d CAD with STEP/STL/GLB export, Gmsh meshing, OpenFOAM pipe CFD, validation and evidence. Static FEM with CalculiX (fem_*) is in development. | 36 / 41 | `bluecad_draft` (+39 through imports) | 69 / 0 / 15 | yes (103) | yes (6) | partial | partial | 27800 |
+| `backend/app/modules/bluecad` | live | Physical design: typed GeometrySpec to build123d CAD with STEP/STL/GLB export, Gmsh meshing, OpenFOAM pipe CFD, validation and evidence. Static FEM with CalculiX (fem_*) is in development. | 36 / 41 | `bluecad_draft` (+39 through imports) | 69 / 0 / 15 | yes (106) | yes (6) | partial | partial | 27800 |
+| `backend/app/modules/bluecad/freecad_fem` | in-development | Static structural FEM through a separately installed FreeCAD (Gmsh + CalculiX) driven by one fixed headless worker: typed settings contract with per-field source, run record, results and equilibrium check (spec 503). Backend only until the Design section and chat tools land. | 0 / 8 | — | 0 / 6 / 0 | yes (3) | no (0) | unvalidated | missing | 1600 |
 | `backend/app/modules/coding` | live | Coding workspace backend: repository and CI truth read from GitHub, the development pipeline state, relay monitor, provider quota, commitment register view, benchmark failure register and governed coding actions. | 26 / 26 | — (+40 through imports) | 14 / 0 / 0 | yes (39) | yes (2) | n/a | meets | 9100 |
 | `backend/app/modules/consult` | in-development | Expert consult (spec 380): maintainer-owned zone and mode config, the digest-approved pack brief, the deterministic zone-A gate over the text the local executor writes, and the append-only attempt ledger with ask/auto approval. | 9 / 9 | `frontier_ask`, `take_back` (+24 through imports) | 18 / 0 / 0 | yes (19) | yes (1) | n/a | partial | 5400 |
 | `backend/app/modules/development` | live | Roadmap items and calendar allocations for the Development workspace. | 10 / 16 | — (+23 through imports) | 6 / 0 / 0 | yes (8) | no (0) | n/a | meets | 1200 |
@@ -36,7 +37,7 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/flowsheet` | live | Record lineage graph: dependency, provenance and freshness between model specs, runs, artifacts, parameters, decisions, AI jobs and evidence. Not a process flowsheet; to be rethought. | 1 / 6 | — (+40 through imports) | 4 / 0 / 0 | yes (5) | no (0) | n/a | built_badly | 2100 |
 | `backend/app/modules/local_ai` | live | Local model runtime (llama.cpp, Ollama), advisory classification and the local-model selection and resource arbiter. | 4 / 5 | `decide` (+39 through imports) | 24 / 1 / 0 | yes (34) | no (0) | n/a | meets | 5500 |
 | `backend/app/modules/local_ai_eval` | in-development | Re-evaluation harnesses for local models (classification budget, fast intake, routing). Written for earlier model generations and to be improved; not reachable from the app. | 0 / 0 | — | 0 / 0 / 6 | yes (4) | no (0) | n/a | built_badly | 5500 |
-| `backend/app/modules/materials` | live | Extensible workspace-scoped engineering materials library with provenanced properties, missing-data tracking, and shared CAD/FEM/optics/economics adapters. | 7 / 7 | — (+26 through imports) | 5 / 0 / 0 | yes (3) | no (0) | n/a | meets | 1500 |
+| `backend/app/modules/materials` | live | Extensible workspace-scoped engineering materials library with provenanced properties, missing-data tracking, and shared CAD/FEM/optics/economics adapters. | 7 / 7 | — (+26 through imports) | 5 / 0 / 0 | yes (5) | no (0) | n/a | meets | 1500 |
 | `backend/app/modules/memory` | live | Proposal and promotion lifecycle for engineering records, literature records and search, and the Jarvis knowledge actions. | 22 / 24 | — (+40 through imports) | 18 / 0 / 0 | yes (33) | yes (9) | n/a | meets | 5500 |
 | `backend/app/modules/modeling` | live | Model specs, dossiers, assumptions, parameters (with lifecycle), requirements and decisions: the project's modeling records. | 16 / 19 | — (+40 through imports) | 10 / 0 / 0 | yes (50) | yes (4) | n/a | meets | 2700 |
 | `backend/app/modules/photobioreactor` | live | Generic photobioreactor engineering models: culture kinetics, light, axial oxygen, airlift and centrifugal-pump shear, and the evaluator over them. | 0 / 0 | — (+40 through imports) | 5 / 0 / 1 | yes (10) | no (0) | validated | meets | 1500 |
@@ -95,6 +96,14 @@ Each item is declared in its module's `[backend_only]` table; the reason is the 
 | `GET /workspaces/{workspace_id}/bluecad/candidates/{candidate_id}/freecad-references/{reference_id}/model.step` | none | reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal | — |
 | `GET /workspaces/{workspace_id}/bluecad/candidates/{candidate_id}/freecad-references/{reference_id}/model.stl` | none | reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal | — |
 | `GET /workspaces/{workspace_id}/bluecad/candidates/{candidate_id}/studio-references/{reference_id}/model.glb` | none | reached through a URL the backend returns in a response record (`*_url`), not through a frontend path literal | — |
+| `GET /workspaces/{workspace_id}/bluecad/freecad-fem/runs` | none | UI section and chat tools follow in spec 503 PR 2 | — |
+| `POST /workspaces/{workspace_id}/bluecad/freecad-fem/runs` | none | UI section and chat tools follow in spec 503 PR 2 | — |
+| `GET /workspaces/{workspace_id}/bluecad/freecad-fem/runs/{run_id}` | none | UI section and chat tools follow in spec 503 PR 2 | — |
+| `GET /workspaces/{workspace_id}/bluecad/freecad-fem/settings-contract` | none | UI section and chat tools follow in spec 503 PR 2 | — |
+| `GET /workspaces/{workspace_id}/bluecad/freecad-fem/setup` | none | UI section and chat tools follow in spec 503 PR 2 | — |
+| `PUT /workspaces/{workspace_id}/bluecad/freecad-fem/setup` | none | UI section and chat tools follow in spec 503 PR 2 | — |
+| `POST /workspaces/{workspace_id}/bluecad/freecad-fem/setup/inspect` | none | UI section and chat tools follow in spec 503 PR 2 | — |
+| `GET /workspaces/{workspace_id}/bluecad/freecad-fem/status` | none | UI section and chat tools follow in spec 503 PR 2 | — |
 | `GET /workspaces/{workspace_id}/flowsheet/graph` | none | pending maintainer decision (480) | — |
 | `GET /workspaces/{workspace_id}/flowsheet/nodes/{node_ref}` | none | pending maintainer decision (480) | — |
 | `GET /workspaces/{workspace_id}/flowsheet/nodes/{node_ref}/freshness` | none | pending maintainer decision (480) | — |
@@ -122,6 +131,12 @@ Each item is declared in its module's `[backend_only]` table; the reason is the 
 | `backend/app/modules/bluecad/fem_verification_parsers.py` | orphan | pending maintainer decision (480) | — |
 | `backend/app/modules/bluecad/fem_verification_runner.py` | orphan | pending maintainer decision (480) | — |
 | `backend/app/modules/bluecad/fem_verification_sampling.py` | orphan | pending maintainer decision (480) | — |
+| `backend/app/modules/bluecad/freecad_fem/deck_loads.py` | backend-only | reached through results of this module; frontend and chat tool follow in PR 2 | `route:GET /workspaces/{workspace_id}/bluecad/freecad-fem/runs` → `backend/app/modules/bluecad/freecad_fem/routes.py` → `backend/app/modules/bluecad/freecad_fem/service.py` → `backend/app/modules/bluecad/freecad_fem/results.py` → `backend/app/modules/bluecad/freecad_fem/deck_loads.py` |
+| `backend/app/modules/bluecad/freecad_fem/execution.py` | backend-only | UI section and chat tools follow in spec 503 PR 2 | `route:GET /workspaces/{workspace_id}/bluecad/freecad-fem/runs` → `backend/app/modules/bluecad/freecad_fem/routes.py` → `backend/app/modules/bluecad/freecad_fem/execution.py` |
+| `backend/app/modules/bluecad/freecad_fem/results.py` | backend-only | reached through service of this module; frontend and chat tool follow in PR 2 | `route:GET /workspaces/{workspace_id}/bluecad/freecad-fem/runs` → `backend/app/modules/bluecad/freecad_fem/routes.py` → `backend/app/modules/bluecad/freecad_fem/service.py` → `backend/app/modules/bluecad/freecad_fem/results.py` |
+| `backend/app/modules/bluecad/freecad_fem/routes.py` | backend-only | UI section and chat tools follow in spec 503 PR 2 | `route:GET /workspaces/{workspace_id}/bluecad/freecad-fem/runs` → `backend/app/modules/bluecad/freecad_fem/routes.py` |
+| `backend/app/modules/bluecad/freecad_fem/service.py` | backend-only | UI section and chat tools follow in spec 503 PR 2 | `route:GET /workspaces/{workspace_id}/bluecad/freecad-fem/runs` → `backend/app/modules/bluecad/freecad_fem/routes.py` → `backend/app/modules/bluecad/freecad_fem/service.py` |
+| `backend/app/modules/bluecad/freecad_fem/settings.py` | backend-only | reached through routes and service of this module; frontend and chat tool follow in PR 2 | `route:GET /workspaces/{workspace_id}/bluecad/freecad-fem/runs` → `backend/app/modules/bluecad/freecad_fem/routes.py` → `backend/app/modules/bluecad/freecad_fem/execution.py` → `backend/app/modules/bluecad/freecad_fem/settings.py` |
 | `backend/app/modules/engineering/process_basics.py` | orphan | pending maintainer decision (480) | — |
 | `backend/app/modules/local_ai/runtime/lifecycle.py` | backend-only | service started by backend/app/main.py at startup | `startup:backend/app/main.py` → `backend/app/main.py` → `backend/app/modules/local_ai/runtime/lifecycle.py` |
 | `backend/app/modules/local_ai_eval/__init__.py` | orphan | pending maintainer decision (480) | — |
@@ -138,6 +153,7 @@ Each item is declared in its module's `[backend_only]` table; the reason is the 
 ### Built badly
 
 - `backend/app/modules/bluecad` (`alpha_target=partial`, `public_case=partial`): Spec 491 Nu=0.47x Whitaker caveat on 42k-cell mesh, night convergence ladder owed; static FEM (fem_*) in development.
+- `backend/app/modules/bluecad/freecad_fem` (`alpha_target=missing`, `public_case=unvalidated`): Spec 503 Case A and Case B met their bands on FreeCAD 1.1.4 at f4249a19; later changes to reactions and meshing need them rerun on the exact head. The real tests are skipped in CI, which runs against a fake worker.
 - `backend/app/modules/flowsheet` (`alpha_target=built_badly`, `public_case=n/a`): Record lineage graph rather than a process flowsheet; marked to be rethought.
 - `backend/app/modules/local_ai_eval` (`alpha_target=built_badly`, `public_case=n/a`): Written for earlier model generations; all 6 files are orphans and not reachable from the app.
 - `backend/app/modules/process_stack` (`alpha_target=partial`, `public_case=partial`): C1-C9 generic unit reproduction and upstream solver integration still in progress; pbr_adapter.py is orphan.
@@ -149,6 +165,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 - `backend/app/modules/agents`: 1 non-UI route(s), 2 backend-only file(s), 2 orphan file(s)
 - `backend/app/modules/ai`: 9 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
 - `backend/app/modules/bluecad`: 5 non-UI route(s), 0 backend-only file(s), 15 orphan file(s)
+- `backend/app/modules/bluecad/freecad_fem`: 8 non-UI route(s), 6 backend-only file(s), 0 orphan file(s)
 - `backend/app/modules/development`: 6 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
 - `backend/app/modules/engineering`: 0 non-UI route(s), 0 backend-only file(s), 1 orphan file(s)
 - `backend/app/modules/flowsheet`: 5 non-UI route(s), 0 backend-only file(s), 0 orphan file(s)
@@ -174,6 +191,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 - `gap:measurement_model_fitting_loop` (`calibration`): Closed-loop measurement-to-model parameter fitting and uncertainty reduction across experimental campaigns.
 - `gap:semantic_night_resource_allocation` (`scheduling`): Semantic night resource allocation for prioritizing heavy solver convergence ladders and batch sweeps.
 - `backend/app/modules/bluecad` (`alpha_target=partial`): Spec 491 Nu=0.47x Whitaker caveat on 42k-cell mesh, night convergence ladder owed; static FEM (fem_*) in development.
+- `backend/app/modules/bluecad/freecad_fem` (`alpha_target=missing`): Spec 503 Case A and Case B met their bands on FreeCAD 1.1.4 at f4249a19; later changes to reactions and meshing need them rerun on the exact head. The real tests are skipped in CI, which runs against a fake worker.
 - `backend/app/modules/consult` (`alpha_target=partial`): In-development (Spec 380): zone/mode config, pack brief, zone-A gate, and attempt ledger.
 - `backend/app/modules/process_stack` (`alpha_target=partial`): C1-C9 generic unit reproduction and upstream solver integration still in progress; pbr_adapter.py is orphan.
 - `backend/app/modules/project_knowledge` (`alpha_target=partial`): Live project basis module marked to be rethought; 5 routes remain non-UI.
@@ -188,7 +206,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 - `backend/app/modules/environment` (`tested=yes (9)`, `e2e=yes (3)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/events` (`tested=yes (57)`, `e2e=yes (8)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/local_ai` (`tested=yes (34)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
-- `backend/app/modules/materials` (`tested=yes (3)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/materials` (`tested=yes (5)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/memory` (`tested=yes (33)`, `e2e=yes (9)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/modeling` (`tested=yes (50)`, `e2e=yes (4)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/process_kernel` (`tested=yes (2)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
@@ -209,7 +227,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `backend/app/api` | live | System routes: health check, system info and storage initialization. | `/health`, `/system/info`, `/system/initialize` | 400 |
 | `backend/app/core` | live | Configuration, data-root paths, the SQLite database with additive schema (one `*_schema.py` per owner), the project-pack loader, the optional private vault overlay, bootstrap, errors and static serving of the built frontend. | `database.py`, `schema.py`, `packs.py`, `paths.py`, `config.py`, `theme_loader.py`, `appearance_profiles.py` | 6000 |
 | `backend/app/schemas` | backlog-candidate | One shared dataclass (ServiceStatus) with no consumer in the app; delete it or give it a purpose. | `common.py` | <100 |
-| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 216500 |
+| `backend/tests` | live | Backend test suite (pytest): offline, fake providers, isolated data root, a fake project pack. | `conftest.py`, `scripts/test_backend_sharded.sh` | 218500 |
 | `configs` | live | Declarative configuration: AI provider catalog, cloud escalation and egress policy, architecture-enforcement rules, BLUECAD tool registry, relay gateway. | `ai_providers.yaml`, `ai_egress_policy.json`, `architecture_enforcement.json` | <100 |
 | `e2e` | in-development | End-to-end browser walks (Playwright) over the built frontend; the required check for UI-changing PRs. Seed suite, to be developed (shared runner, CI, generated app path map). | `README.md`, `design_discovery_walk.mjs`, `case_walk.mjs` | 23500 |
 | `eval` | in-development | Local-model re-evaluation: classification and intake quality, latency, llama.cpp qualification and the second-brain retrieval benchmark. Everything here is marked to improve. | `local/README.md`, `local/llamacpp_qualification.py` | 1000 |
@@ -245,4 +263,4 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 | `scripts/benchmarks/agent_eval` | in-development | Repeatable agent regression eval for the local default and the Hermes harness, driving chat interactions and scoring deterministic answers and Jarvis tool artifacts, with repeated, resumable, split and paired runs (pass^1, pass^k, standard errors); standard.py adds the bench-standard-v1 case sheet, outcome-only score, general two-stage (deterministic then recorded reviewer) grading with an invention rule, and the Italian per-cell report; reference_snapshot.py exports a deterministic public view snapshot that a sandboxed, read-only cloud reference arm may inspect. | `runner.py`, `standard.py`, `bench_standard_sample.json`, `bench_cases_v1.json`, `general_web_430.json`, `bench_cases_refs.py`, `long_chain_cases_v1.json`, `long_chain_refs.py`, `reference_shim.py`, `explorer.py`, `miner.py`, `example_tasks.json`, `new_functions_seed.py`, `new_functions_tasks.json`, `new_functions_report.py`, `reference_snapshot.py` | 7700 |
 | `tests` | live | Tests for the Relay supervisor's output parser and diagnostics (outside the backend suite). | `relay_reliability/` | 700 |
 
-Totals: 62 live, 6 in-development, 1 backlog-candidate.
+Totals: 62 live, 7 in-development, 1 backlog-candidate.
