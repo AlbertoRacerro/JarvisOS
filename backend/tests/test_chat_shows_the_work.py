@@ -265,3 +265,14 @@ def test_a_new_price_leaves_the_rest_of_the_item_as_it_was() -> None:
     changed = CapexItem.model_validate(_over([pump], {"id": "c1", "unit_cost": 120}))
     assert (changed.unit_cost, changed.quantity, changed.notes, changed.name) == (120, 3, "quoted in May", "Pump")
     assert _over([pump], {"id": "c2", "name": "Valve"}) == {"id": "c2", "name": "Valve"}
+
+
+def test_every_declared_field_is_one_the_tool_takes() -> None:
+    from app.modules.agents.hermes.economics_tool import CapexItem, EconomicsAssumptions, OpexItem
+    from app.modules.agents.hermes.supervisor import _tool_forms
+    from app.modules.materials.models import MaterialPropertyWrite
+
+    costs, cards = _tool_forms()["jarvis_economics_act"]["properties"], _tool_forms()["jarvis_materials_act"]["properties"]
+    for form, model in ((costs["capex_item"], CapexItem), (costs["opex_item"], OpexItem),
+                        (costs["assumptions"], EconomicsAssumptions), (cards["properties"]["items"], MaterialPropertyWrite)):
+        assert not set(form["properties"]) - set(model.model_fields), model.__name__
