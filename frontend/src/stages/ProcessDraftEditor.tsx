@@ -17,6 +17,8 @@ import { designViewHref, STAGE_NODE } from "../pages/designView";
 import ReactorKinetics from "../components/process/ReactorKinetics";
 import ReactorResults from "../components/process/ReactorResults";
 import QuantityInput from "../components/process/QuantityInput";
+import { BubuPointer } from "../components/bubu/BubuPointer";
+import { DRAWING_TARGET, fieldTarget, framePace, objectTarget, playbackFrames, type PlaybackFrame } from "../app/jarvisPlayback";
 import { ownerLabel, ownerShort } from "../components/process/processOwners";
 import { failureTouchesUnit } from "../components/process/pbrLogic";
 import ResultProperties from "../components/process/ResultProperties";
@@ -239,6 +241,18 @@ function quantitiesFrom(form: FormState, stored?: Record<string, StoredQuantity 
   return result;
 }
 
+/** What the boxes of an open object show before anything is typed in them. */
+function boxesOf(item: DraftObject | null | undefined, compounds: readonly string[] = []) {
+  const always = { rename: item?.tag ?? "", mode: item?.mode ?? "",
+    composition: Object.fromEntries(compounds.map((name) => [name, String(item?.spec?.composition?.[name] ?? "")])) };
+  return item?.kind !== "stream" ? always : { ...always,
+    flowBasis: item.spec?.molar_flow ? "molar_flow" as const : "mass_flow" as const,
+    stateBasis: item.spec?.vapor_fraction ? "vapor_fraction" as const : "temperature" as const,
+    compositionBasis: item.spec?.composition_basis ?? "mass" as const,
+    cultureEnabled: Boolean(item.spec?.culture),
+    cultureForm: Object.fromEntries(Object.entries(item.spec?.culture ?? {}).map(([key, value]) => [key, { text: String(value.value), unit: value.unit }])) as FormState };
+}
+
 export default function ProcessDraftEditor({ workspaceId, initialDraftId, navigate, dynamicLink = true, onOpenUnit, onSelectUnit }: Readonly<{
   workspaceId: string; initialDraftId?: string; navigate?: Navigate;
   /** The line pointing to Design › Dynamic; Design's own Plant stage has the stage button instead. */
@@ -253,7 +267,10 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   const [groupsOpen, setGroupsOpen] = useState(false);
   const [registry, setRegistry] = useState<DraftRegistry | null>(null);
   const [drafts, setDrafts] = useState<DraftSummary[]>([]);
-  const [draft, setDraft] = useState<DraftProjection | null>(null);
+  const [saved, setDraft] = useState<DraftProjection | null>(null);
+  // While Jarvis's changes are played back the page shows them one box at a time; `saved` is always the real flowsheet.
+  const [playback, setPlayback] = useState<{ frames: PlaybackFrame[]; index: number } | null>(null);
+  const draft = playback?.frames[playback.index]?.draft ?? saved;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState<"validate" | "run" | null>(null);
@@ -415,7 +432,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   // Setup (species and thermodynamics) opens by default only while the draft declares no compounds.
   const draftKey = draft?.draft_id;
   const hasCompounds = Boolean(draft?.compounds.length);
-  useEffect(() => { if (draftKey) setSetupOpen(!hasCompounds); }, [draftKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (draftKey && !playing.current) setSetupOpen(!hasCompounds); }, [draftKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // Spec 182: Setup is an overlay drawer opened from the toolbar; opening moves focus into it, closing returns it.
   const setupRef = useRef<HTMLElement | null>(null);
   const setupToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -527,17 +544,91 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     // An object the user has open stays open: it may hold values still being typed.
     setSelectedId((current) => current ?? (changed.find((item) => item.kind === "unit") ?? changed[0]).id);
   };
+  const playing = useRef(false);
+  playing.current = playback !== null;
+  const showFrame = (frames: PlaybackFrame[], index: number) => {
+    playing.current = true;
+    setPlayback({ frames, index });
+    setSelectedId(frames[index].selectedId);
+    setSetupOpen(frames[index].setup);
+  };
+  const endPlayback = () => {
+    if (!playback) return;
+    const frame = playback.frames[playback.index];
+    setPlayback(null);
+    if (frame.setup) setSetupOpen(false);
+  };
+  useEffect(() => {
+    if (!playback) return;
+    // The page stays still; only the panel holding the box scrolls, to its middle.
+    const box = document.querySelector(`[data-jarvis-target="${CSS.escape(playback.frames[playback.index].target)}"]`);
+    const panel = box?.closest(".draft-inspector, .draft-setup-drawer");
+    if (playback.index === 0) svgRef.current?.closest(".draft-body")?.scrollIntoView({ block: "nearest" });
+    if (box && panel) panel.scrollTop += box.getBoundingClientRect().top - panel.getBoundingClientRect().top - Math.min(panel.clientHeight, window.innerHeight - panel.getBoundingClientRect().top) / 2.5;
+    const timer = window.setTimeout(() => {
+      if (playback.index + 1 < playback.frames.length) showFrame(playback.frames, playback.index + 1);
+      else endPlayback();
+    }, framePace(playback.frames.length));
+    // The user's hand on the page comes first: a click or a key there shows the finished flowsheet at once.
+    const page = svgRef.current?.closest(".draft-editor");
+    page?.addEventListener("pointerdown", endPlayback, true);
+    page?.addEventListener("keydown", endPlayback, true);
+    return () => {
+      window.clearTimeout(timer);
+      page?.removeEventListener("pointerdown", endPlayback, true);
+      page?.removeEventListener("keydown", endPlayback, true);
+    };
+  }, [playback]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Values being typed, against what the boxes of the open object showed before this change.
+  const typing = (before: DraftProjection | null) => {
+    if (playback) return false; // a key or a click ends the show, so nothing is typed during it
+    if (Object.keys(form).length || Object.keys(optionForm).length || drag || routeDrag) return true;
+    const item = before?.objects.find((object) => object.id === selectedId);
+    const typed: Record<string, unknown> = { rename, mode, composition, flowBasis, stateBasis, compositionBasis, cultureEnabled, cultureForm };
+    return Boolean(item) && Object.entries(boxesOf(item, before?.compounds)).some(([name, shown]) => JSON.stringify(typed[name]) !== JSON.stringify(shown));
+  };
   const [jarvisWorking, setJarvisWorking] = useState(false);
   useEffect(() => listenForJarvisWorking(setJarvisWorking), []);
   const jarvisEdits = useRef(false);
   const drawnDraft = useRef<DraftProjection | null>(null);
-  useEffect(() => {
+  // Before the browser paints, so the finished flowsheet never flashes ahead of its own making.
+  useLayoutEffect(() => {
     const before = drawnDraft.current;
-    drawnDraft.current = draft;
-    if (!before || !draft || before.draft_id !== draft.draft_id || before.revision === draft.revision) return;
-    if (draft.revision !== ownRevision.current && (jarvisWorking || jarvisEdits.current)) showChanges(before, draft);
+    drawnDraft.current = saved;
+    const other = before && saved && before.draft_id !== saved.draft_id;
+    if (!saved || other || before?.revision === saved.revision) { if (!saved || other) setPlayback(null); return; }
+    const byJarvis = before ? saved.revision !== ownRevision.current && (jarvisWorking || jarvisEdits.current) : jarvisEdits.current;
     jarvisEdits.current = false;
-  }, [draft, jarvisWorking]);
+    if (!byJarvis) return;
+    if (before) showChanges(before, saved);
+    // Values being typed are never swept away by the show.
+    const frames = typing(before) ? [] : playbackFrames(before, saved);
+    if (!frames.length) return;
+    if (playback) setPlayback({ frames: [...playback.frames, ...frames], index: playback.index });
+    else showFrame(frames, 0);
+  }, [saved, jarvisWorking]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A project without a flowsheet: the one Jarvis creates opens by itself.
+  const empty = registry !== null && saved === null && !initialDraftId;
+  useEffect(() => {
+    if (!empty) return;
+    let live = true;
+    const look = () => void listDrafts(workspaceId).then(async (rows) => {
+      if (!live || !rows.length) return;
+      const next = await getDraft(workspaceId, rows[0].draft_id);
+      if (!live) return;
+      jarvisEdits.current = true;
+      setDrafts(rows);
+      accept(next);
+    }).catch(() => undefined);
+    const timer = jarvisWorking ? window.setInterval(look, 2000) : undefined;
+    const made = (event: Event) => {
+      const detail = (event as CustomEvent<{ workspaceId?: string; surface?: string }>).detail;
+      if (detail?.workspaceId === workspaceId && detail.surface === "process") look();
+    };
+    window.addEventListener("jarvis:workspace-action", made);
+    return () => { live = false; window.clearInterval(timer); window.removeEventListener("jarvis:workspace-action", made); };
+  }, [accept, empty, jarvisWorking, workspaceId]);
 
   useEffect(() => {
     const refresh = (event: Event) => {
@@ -579,20 +670,18 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     setForm({});
     setCultureForm({});
     setOptionForm({});
-    setRename(selected?.tag ?? "");
-    setMode(selected?.mode ?? "");
-    if (selected?.kind === "stream") {
-      setFlowBasis(selected.spec?.molar_flow ? "molar_flow" : "mass_flow");
-      setStateBasis(selected.spec?.vapor_fraction ? "vapor_fraction" : "temperature");
-      setCompositionBasis(selected.spec?.composition_basis ?? "mass");
-      setCultureEnabled(Boolean(selected.spec?.culture));
-      setCultureForm(Object.fromEntries(Object.entries(selected.spec?.culture ?? {}).map(([key, value]) =>
-        [key, { text: String(value.value), unit: value.unit }])));
+    const boxes = boxesOf(selected, draft?.compounds);
+    setRename(boxes.rename);
+    setMode(boxes.mode);
+    setComposition(boxes.composition);
+    if ("flowBasis" in boxes) {
+      setFlowBasis(boxes.flowBasis);
+      setStateBasis(boxes.stateBasis);
+      setCompositionBasis(boxes.compositionBasis);
+      setCultureEnabled(boxes.cultureEnabled);
+      setCultureForm(boxes.cultureForm);
     }
-    setComposition(
-      Object.fromEntries((draft?.compounds ?? []).map((name) => [name, String(selected?.spec?.composition?.[name] ?? "")])),
-    );
-  }, [selected?.id, draft?.revision]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selected?.id, draft?.revision, playback?.index]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setReactorTab("Setup"); }, [selected?.id]);
 
   const orientationItems: ContextMenuItem[] = contextUnit ? [
@@ -1033,6 +1122,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           onDoubleClick={() => { if (onOpenUnit) onOpenUnit(draft.draft_id, draft.revision, item); }} data-testid={`node-${item.tag}`}
           role="button" tabIndex={0} aria-label={`${spec?.label ?? item.type} ${item.tag}`}
           data-process-unit-id={item.id}
+          data-jarvis-target={objectTarget(item.id)}
           onContextMenu={(event) => { setContextUnitId(item.id); setSelectedId(item.id); unitMenu.targetProps.onContextMenu(event); }}
           onKeyDown={(event) => { if (onOpenUnit && (event.key === "Enter" || event.key === " ")) {
             event.preventDefault(); onOpenUnit(draft.draft_id, draft.revision, item);
@@ -1065,7 +1155,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     const feed = !item.source;
     const point = markerAt(item, routes.get(item.id) ?? null);
     return (
-      <g key={item.id} className={classes} onPointerDown={(event) => onPointerDown(event, item)} data-testid={`node-${item.tag}`}>
+      <g key={item.id} className={classes} onPointerDown={(event) => onPointerDown(event, item)} data-testid={`node-${item.tag}`} data-jarvis-target={objectTarget(item.id)}>
         <circle cx={point.x} cy={point.y} r={STREAM_R} className={feed ? "is-feed" : ""} />
         <text x={point.x} y={point.y + 20} textAnchor="middle" className="draft-node__tag">{item.tag}</text>
         {shown && (
@@ -1163,6 +1253,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             <fieldset className="draft-fieldset draft-inputs" aria-label="Inputs">
               <legend>Inputs</legend>
               <QuantityInput
+                target={fieldTarget("duty")}
                 label="Duty"
                 kind="power"
                 stored={stream.spec?.duty}
@@ -1198,6 +1289,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             {registry.stream_specs.filter((spec) => spec.key === "pressure" || spec.key === stateBasis || spec.key === flowBasis).map((spec) => (
               <QuantityInput
                 key={spec.key}
+                target={fieldTarget(spec.key)}
                 label={spec.label}
                 kind={spec.kind}
                 stored={stream.spec?.[spec.key as "temperature" | "pressure" | "mass_flow" | "molar_flow" | "vapor_fraction"]}
@@ -1222,7 +1314,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             <label className="draft-field"><span>Composition basis</span><select aria-label="Composition basis" value={compositionBasis} onChange={(event) => setCompositionBasis(event.target.value as typeof compositionBasis)}>
               <option value="mass">Mass fractions</option><option value="mole">Mole fractions</option>
             </select></label>
-            <table className="draft-composition" aria-label={`Composition (${compositionBasis} fractions)`}>
+            <table className="draft-composition" data-jarvis-target={fieldTarget("composition")} aria-label={`Composition (${compositionBasis} fractions)`}>
               <thead><tr><th>Compound</th><th>{compositionBasis === "mass" ? "Mass fraction" : "Mole fraction"}</th></tr></thead>
               <tbody>
                 {draft.compounds.map((name) => (
@@ -1333,7 +1425,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     const choices = param.options?.length ? param.options : boolOptions;
     const current = param.key in optionForm ? optionForm[param.key] : stored ?? (param.default as OptionValue | null) ?? undefined;
     return (
-      <label key={param.key} className="draft-field">
+      <label key={param.key} className="draft-field" data-jarvis-target={fieldTarget(param.key)}>
         <span>{param.label}</span>
         <select
           aria-label={param.label}
@@ -1408,7 +1500,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           <fieldset className="draft-fieldset draft-inputs" aria-label="Inputs">
             <legend>Inputs</legend>
             {modes.length > 0 && (
-              <label className="draft-field">
+              <label className="draft-field" data-jarvis-target={fieldTarget("mode")}>
                 <span>Mode</span>
                 <select aria-label="Unit mode" value={activeMode} onChange={(event) => { setMode(event.target.value); setForm({}); setOptionForm({}); }}>
                   {spec.modes.map((item) => (<option key={modeKey(item)} value={modeKey(item)}>{modeLabel(item)}</option>))}
@@ -1418,6 +1510,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             {quantities.map((param) => (
               <QuantityInput
                 key={param.key}
+                target={fieldTarget(param.key)}
                 label={param.label}
                 kind={param.kind}
                 stored={activeMode === (unit.mode ?? "") ? unit.params?.[param.key] : undefined}
@@ -1650,7 +1743,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   const thermoFieldset = (
     <fieldset className="draft-fieldset" aria-label="Thermo">
       <legend>Thermo</legend>
-      <label className="draft-field">
+      <label className="draft-field" data-jarvis-target={fieldTarget("property_package")}>
         <span>Property package</span>
         <select
           aria-label="Property package"
@@ -1661,7 +1754,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           {registry.property_packages.map((name) => (<option key={name} value={name}>{name}</option>))}
         </select>
       </label>
-      <div className="draft-compounds" role="group" aria-label="Compounds">
+      <div className="draft-compounds" role="group" aria-label="Compounds" data-jarvis-target={fieldTarget("compounds")}>
         {registry.compounds.map((name) => (
           <label key={name}>
             <input
@@ -1697,6 +1790,12 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
 
   return (
     <div className="draft-editor" onKeyDown={onEditorKeyDown}>
+      {playback && <>
+        <BubuPointer points={[{ id: playback.frames[playback.index].target, label: playback.frames[playback.index].label }]} />
+        <button type="button" className="draft-playback" data-testid="jarvis-playback" title="Show the finished flowsheet now" onClick={endPlayback}>
+          Jarvis is filling this in · {playback.index + 1} of {playback.frames.length} · Skip
+        </button>
+      </>}
       <div className="draft-toolbar" role="toolbar" aria-label="Process actions">
         <span className="draft-revision">revision {draft.seq}</span>
         <button type="button" onClick={() => setBiologyOpen((open) => !open)}>Biology models…</button>
@@ -1708,9 +1807,9 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
               ? "Running mixed solve (DWSIM + Jarvis)…" : "Running…"
             : "Run"}
         </button>
-        <span className="overnight-sleep-warning" role="note" data-testid="host-sleep-warning">
+        {(solve?.state === "running" || solve?.state === "stopping") && <span className="overnight-sleep-warning" role="note" data-testid="host-sleep-warning">
           Se il computer entra in sospensione o il backend si arresta, il solve si interrompe senza ripresa automatica (Attività → Rapporti).
-        </span>
+        </span>}
         <button type="button" className="draft-console-link" aria-controls="process-solver-console" aria-expanded={consoleFloating}
           onClick={() => { setConsoleFloating(true); window.requestAnimationFrame(() => showSolverConsole(true)); }}>
           {solve?.state === "running" || solve?.state === "stopping" ? "Live solver console" : "Solver console"}
@@ -1792,6 +1891,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             role="img"
             aria-label="Process flowsheet draft"
             data-testid="flowsheet-canvas"
+            data-jarvis-target={DRAWING_TARGET}
             viewBox={`${viewport.viewBox.x} ${viewport.viewBox.y} ${viewport.viewBox.w} ${viewport.viewBox.h}`}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
@@ -1848,7 +1948,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
             <button type="button" onClick={viewport.reset}>Reset</button>
           </div>
           {setupOpen && (
-            <section id="draft-setup-drawer" ref={setupRef} className="draft-setup-drawer" aria-labelledby="draft-setup-title" tabIndex={-1}>
+            <section id="draft-setup-drawer" ref={setupRef} className="draft-setup-drawer" data-jarvis-clear aria-labelledby="draft-setup-title" tabIndex={-1}>
               <header><h3 id="draft-setup-title">Setup · species and thermodynamics</h3>
                 <button type="button" onClick={closeSetup} aria-label="Close setup">Close</button></header>
               {thermoFieldset}
@@ -1859,7 +1959,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
           <ContextMenu label="Unit orientation" items={orientationItems} at={unitMenu.at} onClose={unitMenu.close} />
         </div>
         {selected ? (
-          <aside className="draft-inspector" aria-label="Inspector" data-testid="draft-inspector">
+          <aside className="draft-inspector" aria-label="Inspector" data-jarvis-clear data-testid="draft-inspector">
             <div className="draft-inspector__title"><h3>{selected.kind === "unit" ? specOf(selected)?.label : "Material stream"} {selected.tag}</h3>
               {selected.kind === "unit" && <MenuButton label={`Orientation for ${selected.tag}`} items={[
                 { id: "mirror-lr", label: selected.flip_x ? "Unmirror left ↔ right" : "Mirror left ↔ right", onSelect: () => void apply([{ op: "set_orientation", id: selected.id, flip_x: !selected.flip_x }]) },

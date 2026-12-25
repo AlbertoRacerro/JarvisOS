@@ -476,7 +476,7 @@ COMPOSITION_BASES: tuple[str, ...] = ("mass", "mole")
 class QuantitySource(BaseModel):
     model_config = {"extra": "forbid"}
 
-    kind: Literal["typed", "literature", "ingested", "result"]
+    kind: Literal["typed", "jarvis", "literature", "ingested", "result"]
     check_state: Literal["unchecked", "source_checked", "verified", "flagged", "stale"] | None = None
     ref_id: str | None = Field(default=None, max_length=128)
     label: str | None = Field(default=None, max_length=160)

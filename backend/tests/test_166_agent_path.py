@@ -221,7 +221,7 @@ def test_dispatch_submits_typed_action_to_workspace_executor(monkeypatch) -> Non
     captured = {}
 
     outcome = SimpleNamespace(state="proposed", summary="Move PFR", reason=None, changes=[],
-                              result_revision=None, child_candidate_id=None)
+                              result_revision=None, child_candidate_id=None, draft_id=None)
 
     def submit(workspace_id, request, origin):
         captured.update(workspace_id=workspace_id, request=request, origin=origin)
@@ -267,7 +267,7 @@ def test_dispatch_submits_typed_action_to_workspace_executor(monkeypatch) -> Non
     assert stale.result["summary"].startswith("Not applied:")
 
     duplicates["interaction-166"] = SimpleNamespace(state="proposed", summary="Move PFR", reason=None,
-                                                    result_revision=None, child_candidate_id=None)
+                                                    result_revision=None, child_candidate_id=None, draft_id=None)
     captured.clear()
     repeated = dispatch_tool(call, live_grants={grant.grant_id: grant}, interaction_id="interaction-166")
     assert captured == {}

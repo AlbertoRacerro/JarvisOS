@@ -3,7 +3,8 @@ import { ArrowsInLineHorizontal, ArrowsOutLineHorizontal, ArrowUp, ChatCircleDot
 
 import type { KnowledgeContextPreview } from "../../api/knowledgeActions";
 import { applyWorkspaceAction, dismissWorkspaceAction, getSurfaceBrief, getWorkspaceAction, undoWorkspaceAction, WorkspaceActionRequestError, type ActionOutcome, type SurfaceRef } from "../../api/workspaceActions";
-import { currentProcessSurface, listenForProcessSurface, publishJarvisWorking, publishWorkspaceAction } from "../../app/workspaceActionSurface";
+import { currentProcessSurface, listenForProcessSurface, publishJarvisChange, publishJarvisScreen, publishJarvisWorking, publishWorkspaceAction } from "../../app/workspaceActionSurface";
+import { followedScreen, mayFollow } from "../../app/jarvisPlayback";
 import { pushHistoryEntry } from "../../app/navHistory";
 import type { StageSelection } from "../../app/selection";
 import {
@@ -304,6 +305,15 @@ const FILE_CHARS_PER_WINDOW_TOKEN = 1.5; // files get half of the window, about 
 
 /** The user's words, not a command: the model hears that this way of working was not meant. */
 const dropWay = (threadId: string, way: string) => sendNote(threadId, `Risposta normale, senza «${way}».`).then((sent) => sent.accepted);
+
+const FOLLOWED_KEY = "jarvis-followed-pages";
+/** The pages already opened by themselves for this message. */
+function openedFor(id: string): string[] {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(FOLLOWED_KEY) ?? "null") as { id?: string; pages?: string[] } | null;
+    return kept?.id === id && Array.isArray(kept.pages) ? kept.pages : [];
+  } catch { return []; }
+}
 
 export function useJarvisSidecar(
   workspaceId: string | null,
@@ -1009,6 +1019,31 @@ export function useJarvisSidecar(
   const runningAgent = runningHere && (inFlightHere ? inFlight?.routeClass : runningInteraction?.route_class) === "hermes:agent";
   const runningTurn = runningAgent ? inFlight ? String(inFlight.startedAt) : runningInteraction?.id ?? null : null;
   useEffect(() => { publishJarvisWorking(Boolean(runningAgent)); return () => publishJarvisWorking(false); }, [runningAgent]);
+  // Asked to watch: open the page of the work, once each. Whoever goes elsewhere meanwhile stays there, also after a reload.
+  const watched = useRef(new Set<string>());
+  useEffect(() => {
+    if (runningInteraction) watched.current.add(runningInteraction.id);
+    for (const interaction of detail?.interactions ?? []) {
+      if (!watched.current.has(interaction.id) || !interaction.follow) continue;
+      const applied = (interaction.actions ?? []).filter((action) => action.state === "applied");
+      const href = followedScreen(interaction.follow, applied[applied.length - 1]?.surface ?? null);
+      const opened = openedFor(interaction.id);
+      if (!href || !mayFollow(href, opened, location.pathname + location.search)) continue;
+      try { sessionStorage.setItem(FOLLOWED_KEY, JSON.stringify({ id: interaction.id, pages: [...opened, href] })); } catch { /* private window: follows once more after a reload */ }
+      publishJarvisScreen(href);
+    }
+  }, [detail, runningInteraction]);
+  const changesSeen = useRef(new Map<string, number>());
+  useEffect(() => {
+    let grown = false;
+    for (const interaction of detail?.interactions ?? []) {
+      const now = interaction.changes ?? 0;
+      const before = changesSeen.current.get(interaction.id) ?? (interaction.id === runningInteraction?.id ? 0 : now);
+      changesSeen.current.set(interaction.id, now);
+      grown ||= now > before;
+    }
+    if (grown) publishJarvisChange();
+  }, [detail, runningInteraction]);
   const runningTurnRef = useRef<string | null>(null);
   runningTurnRef.current = runningTurn;
   const live = useLiveUsage(runningHere && isAgent, runningInteraction?.id ?? null);
@@ -1095,12 +1130,14 @@ export function useJarvisSidecar(
   // Bubu's speech bubble shows the tail of the same conversation through a tiny external store.
   const optimisticVisible = Boolean(showOptimistic);
   const optimisticPrompt = inFlight?.prompt ?? "";
+  const stopRef = useRef(stopAnswer);
+  stopRef.current = stopAnswer;
   const bubuTurns = useMemo<BubuTurn[]>(() => {
     const turns: BubuTurn[] = [];
     for (const interaction of detail?.interactions ?? []) {
       const text = interaction.assistant_text;
       turns.push({ id: `${interaction.id}-user`, role: "user", text: interaction.user_text });
-      if (!TERMINAL_FLOW_STATES.has(interaction.flow_state)) turns.push({ id: interaction.id, role: "jarvis", text: "", pending: true, ways: interaction.ways, dropWay: selectedThreadId && interaction.route_class === "hermes:agent" ? (way) => dropWay(selectedThreadId, way) : undefined });
+      if (!TERMINAL_FLOW_STATES.has(interaction.flow_state)) turns.push({ id: interaction.id, role: "jarvis", text: "", pending: true, ways: interaction.ways, dropWay: selectedThreadId && interaction.route_class === "hermes:agent" ? (way) => dropWay(selectedThreadId, way) : undefined, activity: interaction.activity ?? undefined, watching: interaction.follow != null, onStop: interaction.route_class === "hermes:agent" ? () => void stopRef.current() : undefined });
       else if (text) turns.push({ id: interaction.id, role: "jarvis", text: isToolCallShaped(text) ? "Jarvis could not turn this into a valid change, so nothing was changed. Try rephrasing." : productDisplayText(text), note: interaction.images_unsupported ? "This model can't see images; it read the page instead." : undefined, ways: interaction.ways, check: interaction.number_check });
       else { const notice = outcomeNotice(interaction); if (notice) turns.push({ id: interaction.id, role: "jarvis", text: notice, failed: true }); }
     }

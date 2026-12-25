@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listenForJarvisChange } from "../app/workspaceActionSurface";
 import {
   getComponentGenericCfdRun,
   getComponentGenericCfdRunEvents,
@@ -449,6 +450,11 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
   const [consoleError, setConsoleError] = useState<string | null>(null);
 
   const alive = useRef(true);
+  const shownFor = useRef("");
+  const jarvisChanged = useRef(false);
+  const dirtyRef = useRef(false);
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
   const listRequest = useRef(0);
   const cursorRef = useRef(0);
   useEffect(() => {
@@ -460,9 +466,14 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
 
   useEffect(() => {
     let active = true;
-    setSchema(null);
-    setSaved(null);
-    setDraft(null);
+    const byJarvis = jarvisChanged.current;
+    jarvisChanged.current = false;
+    if (shownFor.current !== `${projectId}/${versionId}/${componentId}`) {
+      setSchema(null);
+      setSaved(null);
+      setDraft(null);
+    }
+    shownFor.current = `${projectId}/${versionId}/${componentId}`;
     setLoadError(null);
     Promise.all([
       getComponentGenericCfdSchema(projectId, versionId, componentId),
@@ -474,6 +485,11 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
     ])
       .then(([loadedSchema, loadedSetup, loadedMeshRuns, loadedMeshSetup]) => {
         if (!active) return;
+        if (byJarvis && dirtyRef.current) {
+          if (JSON.stringify(loadedSetup) !== JSON.stringify(savedRef.current))
+            setEditNotice("Jarvis changed this setup while something here is still to be saved.");
+          return;
+        }
         setDomain(meshDomain(loadedMeshSetup));
         setSchema(loadedSchema);
         setSaved(loadedSetup);
@@ -586,6 +602,12 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
     [schema, saved, meshRuns],
   );
   const dirty = !!(saved && draft && savedDraft && schema && draftDiffers(draft, savedDraft, schema));
+  dirtyRef.current = dirty;
+  useEffect(() => listenForJarvisChange(() => {
+    void loadRuns();
+    jarvisChanged.current = true;
+    setReloads((count) => count + 1);
+  }), [loadRuns]);
   const problems = draft ? draftProblems(draft) : [];
   const effective = useMemo(
     () => (schema && draft ? effectiveValues(schema, draft) : {}),
@@ -941,7 +963,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
                 </tr>
               ) : (
                 runs.map((item) => (
-                  <tr key={item.run_id} title={item.run_id}>
+                  <tr key={item.run_id} title={item.run_id} data-runs-by-itself>
                     <td>{item.queued_at}</td>
                     <td>{item.solver_mode}</td>
                     <td>

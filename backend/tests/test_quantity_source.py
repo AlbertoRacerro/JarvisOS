@@ -194,9 +194,9 @@ def test_workspace_action_culture_keeps_source_of_untouched_fields() -> None:
         feed_after = next(item for item in draft.projection(wsid, state["draft_id"])["objects"] if item["tag"] == "Feed")
         culture_after = feed_after["spec"]["culture"]
 
-        # Touched field biomass was changed without source metadata -> no source
+        # The touched field says that Jarvis put it in, not that somebody typed it.
         assert culture_after["biomass"]["value"] == 2.5
-        assert "source" not in culture_after["biomass"]
+        assert culture_after["biomass"]["source"] == {"kind": "jarvis", "check_state": "unchecked"}
 
         # Untouched fields nitrogen and salinity preserved their source metadata!
         assert culture_after["nitrogen"]["source"] == {

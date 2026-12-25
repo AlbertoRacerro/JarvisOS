@@ -6,7 +6,7 @@ import math
 import re
 import sqlite3
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
@@ -15,7 +15,7 @@ from app.core.database import open_sqlite_connection
 from app.modules.agents.hermes.number_check import checked_block, data_of_answer, number_check, user_turn
 from app.modules.agents.hermes.number_check import schedule as schedule_number_check
 from app.modules.agents.hermes.take_back_tool import changes_to_take_back
-from app.modules.agents.hermes.ways import NEEDS, WAYS, interaction_ways
+from app.modules.agents.hermes.ways import NEEDS, WAYS, interaction_follow, interaction_ways
 from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS
 from app.modules.ai.context_builder import (
     ContextSelectionSpec,
@@ -1340,8 +1340,27 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
             issued_at=now, expires_at=now + lifetime,
         )
         calc_line = f"{calc_line} mcp__jarvis__jarvis_structural_screening_read grant_id={screening_grant_id}."
-    if brief.surface not in {"process", "bluecad", "studio", "versions"}:
-        return calc_line
+    pages = [brief] if brief.surface in {"process", "bluecad", "studio", "versions"} else []
+    if "flowsheet" in needs and brief.surface != "process":  # asked by its meaning, whatever page is open
+        from app.modules.workspace_actions.models import SurfaceRef
+
+        flowsheet_ref = SurfaceRef(route_id="design-process")
+        flowsheet = _derive_surface_brief(workspace_id, flowsheet_ref)
+        if flowsheet.surface == "process":
+            calc_line = "\n".join([calc_line, _page_grants(worker, workspace_id, thread_id, flowsheet_ref, flowsheet,
+                                                          compact=compact)])
+    return "\n".join([calc_line, *(_page_grants(worker, workspace_id, thread_id, surface_ref, page, compact=compact)
+                                   for page in pages)])
+
+
+def _page_grants(worker: HermesSupervisor, workspace_id: str, thread_id: str, surface_ref: Any, brief: Any,
+                 *, compact: bool) -> str:
+    """The read and change tools of one page, with the words that say how to use them."""
+    from datetime import UTC, datetime
+
+    from app.modules.ai.agent_contracts import CapabilityGrantRef, CapabilityScope
+    now = datetime.now(UTC)
+    lifetime = _grant_lifetime(worker)
     prefix = brief.surface
     capability_ids = [f"jarvis.{prefix}_read", f"jarvis.{prefix}_act"]
     if brief.surface == "process":
@@ -1364,7 +1383,7 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
     if brief.surface == "process":
         from app.modules.bio_models.forms import kinetics_explanation
         unsupported = (f"{kinetics_explanation()} A typed DWSIM reactor reaction can be set with set_reaction. "
-                       "Thermo stays in the editor. Never invent literature provenance or "
+                       "Never invent literature provenance or "
                        "substitute an unsupported rate law. ")
     elif brief.surface == "bluecad":
         unsupported = "State unsupported geometry requests plainly. "
@@ -1393,8 +1412,8 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
              "Treat the tool result as authoritative. For state proposed, say the change is prepared for approval and has NOT been applied; do not say it was changed or updated. "
              "Say a change was made only when state is applied and applied is true. Refused or stale means nothing was changed; state the returned reason."])
     if compact:
-        return "\n".join([calc_line, *lines[:3], *(lines[3:6] if brief.surface == "bluecad" else []), lines[-1]])
-    return "\n".join([calc_line, *lines])[:7000]
+        return "\n".join([*lines[:3], *(lines[3:6] if brief.surface == "bluecad" else []), lines[-1]])
+    return "\n".join(lines)
 
 
 def _surface_grant_constraints(surface_ref: Any, brief: Any) -> dict[str, str | int | float | bool]:
@@ -2282,11 +2301,27 @@ def interaction_number_provenance(
         return None
 
 
+def _is_recent(moment: str) -> bool:
+    try:
+        return datetime.now(UTC) - datetime.fromisoformat(moment) < timedelta(minutes=10)
+    except (TypeError, ValueError):
+        return True
+
+
+def interaction_changes(connection: sqlite3.Connection, interaction_id: str) -> int:
+    """How many changes this answer has made so far: the open page reads itself again when it grows."""
+    return int(connection.execute(
+        "SELECT COUNT(*) FROM events WHERE event_type = 'hermes.tool_result' AND json_extract(payload, '$.interaction_id') = ? "
+        "AND json_extract(payload, '$.status') = 'succeeded' AND json_extract(payload, '$.tool_name') LIKE '%\\_act' ESCAPE '\\'",
+        (interaction_id,),
+    ).fetchone()[0])
+
+
 def interaction_activity(connection: sqlite3.Connection, interaction_id: str) -> str:
     """Status of a running turn from its latest recorded tool or status event; never invented."""
     row = connection.execute(
         """
-        SELECT json_extract(payload, '$.status') AS custom_status,
+        SELECT event_type, json_extract(payload, '$.status') AS custom_status,
                json_extract(payload, '$.tool_name') AS tool_name
         FROM events
         WHERE event_type IN ('hermes.tool_started', 'hermes.tool_result', 'hermes.status')
@@ -2295,7 +2330,8 @@ def interaction_activity(connection: sqlite3.Connection, interaction_id: str) ->
         """,
         (interaction_id,),
     ).fetchone()
-    if row is None:
+    # Between one tool and the next the model is thinking; how the last tool ended is no news to who waits.
+    if row is None or row["event_type"] == "hermes.tool_result":
         return "Thinking…"
     if row["custom_status"]:
         return str(row["custom_status"])
@@ -2472,6 +2508,10 @@ def _interaction_from_row(
         verification_summary=verification_summary,
         number_provenance=number_provenance,
         ways=interaction_ways(connection, str(row["id"])) if connection is not None else [],
+        follow=interaction_follow(connection, str(row["id"])) if connection is not None else None,
+        # Only an answer still at work, or just finished, has changes the open page may not show yet.
+        changes=interaction_changes(connection, str(row["id"]))
+        if connection is not None and (completed_at is None or _is_recent(completed_at)) else 0,
         number_check=number_check(connection, str(row["id"])) if connection is not None else None,
         id=str(row["id"]),
         request_id=str(row["request_id"]),

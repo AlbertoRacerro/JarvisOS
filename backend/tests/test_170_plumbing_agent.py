@@ -237,7 +237,7 @@ def test_brief_stays_within_the_6000_character_cap_with_35_objects_and_keeps_its
     brief = surface_brief(workspace_id, SurfaceRef(route_id="design-process", draft_id=state["draft_id"],
                                                    process_selection=[{"kind": "unit", "tag": "PBR"}]))
     assert len(brief.text) <= 6000
-    assert brief.text.endswith("run=true in jarvis_process_act solves the flowsheet; Thermo is edited in the operator editor.")
+    assert brief.text.endswith("run=true in jarvis_process_act solves the flowsheet.")
     assert "Objects (" in brief.text and "set_unit_model" in brief.text and "(Photobioreactor)" in brief.text
     assert "Selected unit owner: jarvis_bio; culture rule: pbr." in brief.text
     assert "set_unit_model" in brief.actions

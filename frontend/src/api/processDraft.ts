@@ -3,7 +3,7 @@ import type { MathNode } from "./bioModels";
 
 // Spec 155: Jarvis-owned process draft. Quantities travel as value + unit; the server converts.
 export type QuantitySource = {
-  kind: "typed" | "literature" | "ingested" | "result";
+  kind: "typed" | "jarvis" | "literature" | "ingested" | "result";
   check_state?: "unchecked" | "source_checked" | "verified" | "flagged" | "stale" | null;
   ref_id?: string | null;
   label?: string | null;

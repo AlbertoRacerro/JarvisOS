@@ -503,7 +503,7 @@
 }
 .process-proposal {
   border-color: var(--color-status-warning-text);
-  background: var(--color-bg-surface);
+  background: var(--color-bg-surface-raised);
 }
 .process-proposal--stale {
   border-color: var(--color-border-default, var(--color-border-default));
@@ -648,7 +648,7 @@
   padding: 10px 12px;
   border: 1px solid var(--color-border-default);
   border-radius: 8px;
-  background: var(--color-bg-surface);
+  background: var(--color-bg-surface-raised);
 }
 .draft-solver-panel__head {
   display: flex;
@@ -681,7 +681,7 @@
   font-size: 12px;
   border: 1px solid var(--color-border-default);
   border-radius: 4px;
-  background: var(--color-bg-surface);
+  background: var(--color-bg-surface-raised);
   color: var(--color-text-primary);
   cursor: pointer;
 }
@@ -698,7 +698,7 @@
   padding: 12px;
   border: 1px solid var(--color-border-default);
   border-radius: 6px;
-  background: var(--color-bg-surface);
+  background: var(--color-bg-surface-raised);
 }
 .draft-group-panel__col {
   display: grid;
@@ -749,4 +749,18 @@
 }
 .draft-node--group.is-collapsed rect {
   stroke-dasharray: 4 2;
+}
+/* Jarvis filling the page in, one box at a time: always one click from the finished flowsheet. */
+.draft-playback {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  align-self: center;
+  padding: 4px 14px;
+  border: 1px solid var(--color-status-success-text);
+  border-radius: 999px;
+  background: var(--color-bg-surface-raised);
+  color: var(--color-text-primary);
+  font: inherit;
+  cursor: pointer;
 }

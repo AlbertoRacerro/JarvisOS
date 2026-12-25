@@ -6,9 +6,11 @@ import sqlite3
 from typing import Any
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.core.config import get_settings
 from app.core.database import open_sqlite_connection
+from app.modules.agents.hermes.refusals import note_refusal
 from app.modules.ai.agent_contracts import StructuredToolCall
 from app.modules.bluecad.cfd_pipe.generic_flow_settings import NO_INTERNAL_BODY, generic_flow_schema
 from app.modules.bluecad.cfd_pipe.mesh_limits import MeshLimitError, read_host
@@ -195,6 +197,7 @@ def dispatch_generic_cfd_read_tool(
             "run": run,
         }, error
     except HTTPException as exc:
+        note_refusal(call.call_id, exc)
         return None, _http_error_code(exc)
     except (ValueError, sqlite3.Error, OSError):
         return None, "generic_cfd_unavailable"
@@ -307,6 +310,10 @@ def dispatch_generic_cfd_act_tool(
             **stopped,
         }, error
     except HTTPException as exc:
+        note_refusal(call.call_id, exc)
         return None, _http_error_code(exc)
+    except ValidationError as exc:
+        note_refusal(call.call_id, exc)
+        return None, "invalid_arguments"
     except (ValueError, sqlite3.Error, OSError):
         return None, "generic_cfd_unavailable"

@@ -128,6 +128,18 @@ WAYS: dict[str, Way] = {
         "is decided, what is open, what is waiting for the user, and what comes next, most important first. "
         "Only what is recorded or said in this conversation; if the records are thin, say so.",
         ("records_read", "knowledge_read")),
+    "show": Way(
+        "Fammi vedere",
+        'wants to watch Jarvis fill in the screens and work the solvers in front of them ("fammi vedere design", '
+        '"compiliamo i solver", "mostrami mentre lo fai", "costruiamolo insieme sullo schermo")',
+        "The user is watching the screen while you work: every change you make with a tool appears there at once, on the "
+        "page it belongs to, box by box. So do the work instead of describing it. Read the page first, then make the "
+        "changes with its tool, in the order an engineer would fill it in, and start the calculation if they asked for one. "
+        "What the user has already settled is written down first, as they said it; checks come after. Use the numbers of the user or of the project; when a number is missing and a normal value exists, put it in and "
+        "say in the answer that it is yours; ask only for what nobody but the user can know. If a run fails, read why, "
+        "correct it and run again. Then answer briefly: what the calculation says, which numbers are assumptions, what "
+        "looks wrong and what you would change next. The page is already open in front of them: never point to it.",
+        ("records_read", "python")),
     "decide": Way(
         "Decidiamo",
         'wants to settle a choice of the project now and have it recorded ("decidiamo", "scegliamo", "fissiamo")',
@@ -186,6 +198,8 @@ NEEDS: dict[str, tuple[str, tuple[str, ...]]] = {
                    ("records_read", "records_act")),
     "costs": ("what the plant or a version of it costs, its economics", ("economics_read", "economics_act")),
     "materials": ("the material of a part, its data or its choice", ("materials_read", "materials_act")),
+    "flowsheet": ("the plant as a process scheme of pumps, tanks, valves, exchangers and streams: draw it, change a value "
+                  "in it, run it (DWSIM)", ("process_read", "process_act")),
     "flow_simulation": ("a flow or heat simulation (CFD): set up, start, stop or read", ("generic_cfd_read", "generic_cfd_act")),
     "strength": ("whether a part holds: stress, buckling, bending, waves, fatigue", ("structural_screening_read",)),
     "drawing": ("the shape of a part: draw it, change it, or read its sketch", ("cad_draft_read", "cad_draft")),
@@ -271,6 +285,17 @@ def interaction_ways(connection: sqlite3.Connection, interaction_id: str) -> lis
         return [WAYS[name].label for name in _ways(row["payload"])] if row else []
     except (sqlite3.OperationalError, ValueError):
         return []
+
+
+def interaction_follow(connection: sqlite3.Connection, interaction_id: str) -> list[str] | None:
+    """What this message is about, when the user asked to watch the work done on its page; None otherwise."""
+    try:
+        row = connection.execute("SELECT payload FROM events WHERE event_type = ? AND target_id = ? "
+                                 "ORDER BY rowid DESC LIMIT 1", (WAYS_EVENT, interaction_id)).fetchone()
+        found = json.loads(row["payload"]).get("ways", []) if row else []
+        return [name for name in found if name in NEEDS] if "show" in found else None
+    except (sqlite3.OperationalError, ValueError):
+        return None
 
 
 def previous_ways(connection: sqlite3.Connection, thread_id: str, interaction_id: str | None) -> list[str]:

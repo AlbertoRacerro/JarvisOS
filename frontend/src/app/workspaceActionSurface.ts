@@ -89,6 +89,23 @@ export function listenForJarvisWorking(listener: (working: boolean) => void): ()
   return () => window.removeEventListener(WORKING_EVENT, receive);
 }
 
+// "Let me see": the page Jarvis is working on opens by itself.
+const SCREEN_EVENT = "jarvis:screen";
+export function publishJarvisScreen(href: string): void { window.dispatchEvent(new CustomEvent(SCREEN_EVENT, { detail: href })); }
+export function listenForJarvisScreen(listener: (href: string) => void): () => void {
+  const receive = (event: Event) => listener((event as CustomEvent<string>).detail);
+  window.addEventListener(SCREEN_EVENT, receive);
+  return () => window.removeEventListener(SCREEN_EVENT, receive);
+}
+
+// Jarvis changed something of the project: an open page reads itself again, and the boxes that changed are pointed at.
+const CHANGE_EVENT = "jarvis:change";
+export function publishJarvisChange(): void { window.dispatchEvent(new Event(CHANGE_EVENT)); }
+export function listenForJarvisChange(listener: () => void): () => void {
+  window.addEventListener(CHANGE_EVENT, listener);
+  return () => window.removeEventListener(CHANGE_EVENT, listener);
+}
+
 export type WorkspaceActionEvent = {
   workspaceId: string; surface: "process" | "bluecad" | "studio" | "versions" | "environment" | "development" | "decisions"; state: "applied" | "undone";
   draftId?: string | null; resultRevision?: string | null; candidateId?: string | null; childCandidateId?: string | null;

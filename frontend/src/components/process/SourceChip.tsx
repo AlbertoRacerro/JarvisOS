@@ -2,6 +2,7 @@ import type { QuantitySource } from "../../api/processDraft";
 
 export const SOURCE_KIND_LABELS: Record<NonNullable<QuantitySource["kind"]>, string> = {
   typed: "Digitato",
+  jarvis: "Jarvis",
   literature: "Letteratura",
   ingested: "Estratto",
   result: "Risultato",

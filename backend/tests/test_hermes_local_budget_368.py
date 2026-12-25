@@ -80,12 +80,13 @@ def test_first_step_uses_real_broker_schemas_size_guard(surface: str) -> None:
     # Spec 430 adds web search as the seventh tool on every surface; Spec 471 adds set_quantity_limits + bio_models;
     # Specs 474, 475, and 479 add design_map, group/duplicate ops, and blocker_coverage view; Spec 469 adds set_unit_options;
     # Spec 472 adds version_primary_comparison view; directive b5fe: tokens never veto quality; `start` reads on through long pages, `run` solves the flowsheet.
-    assert len(prompt) <= 15750
+    # A plant is built from nothing in one call: fluid, feeds, products, ways of working and values (15,750 -> 17,250).
+    assert len(prompt) <= 17250
     if surface == "process":
         # Spec 416: views of other surfaces no longer count against the busiest surface (13,985 unscoped at 10448b04);
         # spec 430 web search -> 14,150; spec 471 set_quantity_limits + bio_models -> 14,321;
         # spec 475/474/479 group/duplicate/design_map/blocker_coverage + spec 469 set_unit_options + spec 472.
-        assert len(prompt) <= 15750
+        assert len(prompt) <= 17250
     session = {"jarvis_thread_id": "thread-1", "hermes_session_id": "session-1", "profile_id": "isaac",
                "workspace_id": "default", "generation": 1, "upstream_revision": "test"}
     frame = {"id": "relay-1", "session_ref": session, "messages": [{"role": "user", "content": "Hi"}],
