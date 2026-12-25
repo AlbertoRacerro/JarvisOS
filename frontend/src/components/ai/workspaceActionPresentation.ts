@@ -27,7 +27,7 @@ export function isToolCallShaped(text: string | null | undefined): boolean {
   const actionOps = new Set([
     "set_value", "set_unit_model", "set_reaction", "add_unit", "insert_unit_after", "connect", "disconnect", "mirror", "move",
     "rename", "delete", "duplicate_part", "set_part_param", "move_part", "delete_part", "set_kpi_preferences",
-    "add_roadmap_item", "add_reminder", "record_decision", "set_decision_state"
+    "add_roadmap_item", "add_reminder", "record_decision", "set_decision_state", "record_value", "open_question", "close_question"
   ]);
   const containsWorkspaceAction = (value: unknown): boolean => {
     if (Array.isArray(value)) return value.some(containsWorkspaceAction);

@@ -6,6 +6,8 @@ from collections import defaultdict
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
+from pydantic import BaseModel
+
 from app.core.database import open_retrieval_index_connection, open_sqlite_connection
 from app.modules.ai.context_builder import canonical_digest
 from app.modules.ai.jarvis_context_models import SourceRef
@@ -61,6 +63,7 @@ def canonical_owner_documents(owners: set[str] | None = None) -> Iterable[IndexD
                 ("model_spec", list_model_specs(wid)), ("decision", list_decisions(wid)),
                 ("assumption", list_assumptions(wid)), ("parameter", list_parameters(wid)),
                 ("requirement", list_requirements(wid)),
+                ("design_question", list_design_questions(wid)),
             ):
                 for record in records:
                     yield _model_document(kind, record, wid)
@@ -189,6 +192,11 @@ def resolve_owner_document(ref: SourceRef) -> IndexDocument | None:
         from app.modules.ai.document_intake import resolve_passage
 
         return resolve_passage(ref)
+    if ref.authority_owner == "modeling" and ref.object_type == "design_question":
+        from app.modules.ai.retrieval_index import _model_document
+
+        question = next((item for item in list_design_questions(wid) if item.id == ref.object_id), None)
+        return _model_document("design_question", question, wid) if question else None
     if ref.authority_owner == "project_knowledge" and ref.object_type == "snapshot":
         from app.modules.project_knowledge.service import get_snapshot
 
@@ -272,6 +280,24 @@ def resolve_owner_document(ref: SourceRef) -> IndexDocument | None:
     return None
 
 
+class DesignQuestion(BaseModel):
+    """An open choice of the project, as the search reads it."""
+
+    id: str
+    title: str
+    status: str
+    what_changes: str | None
+    updated_at: str
+
+
+def list_design_questions(workspace_id: str) -> list[DesignQuestion]:
+    from app.modules.engineering.guided_flow import list_questions
+
+    with open_sqlite_connection() as connection:
+        return [DesignQuestion(**{key: row[key] for key in DesignQuestion.model_fields})
+                for row in list_questions(connection, workspace_id)]
+
+
 def _manifest_key(ref: SourceRef) -> str:
     location = ref.location.model_dump(mode="json") if ref.location else None
     if ref.authority_owner == "workspace_documents":
@@ -287,7 +313,7 @@ def _owner_fingerprints() -> dict[str, str]:
         "development": ("roadmap_items", "calendar_allocations"),
         "ai_threads": ("ai_threads", "ai_thread_interactions"),
         "modeling": ("model_specs", "decisions", "assumptions", "parameters", "requirements",
-                     "model_versions", "simulation_runs"),
+                     "design_questions", "model_versions", "simulation_runs"),
         "bluecad": ("bluecad_candidates", "bluecad_attempts", "evidence_records"),
     }
     result: dict[str, str] = {}

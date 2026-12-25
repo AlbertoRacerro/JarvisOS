@@ -1046,7 +1046,7 @@ _BLOCKER_COVERAGE_ACT_TOOL = {
 }
 _RECORDS_READ_TOOL = {
     "name": "jarvis_records_read",
-    "description": "Read open roadmap items, upcoming reminders (next 30 days), and active project decisions with ledger state.",
+    "description": "Read open roadmap items, upcoming reminders (next 30 days), active project decisions with ledger state, values and open questions.",
     "inputSchema": {
         "type": "object",
         "properties": {"grant_id": {"type": "string", "maxLength": 128}},
@@ -1058,7 +1058,9 @@ _RECORDS_ACT_TOOL = {
     "name": "jarvis_records_act",
     "description": (
         "Write roadmap items, dated reminders, or project decisions immediately with Undo. "
-        "Submit one owner per call: development (add_roadmap_item, add_reminder) or decisions (record_decision, set_decision_state)."
+        "Submit one owner per call: development (add_roadmap_item, add_reminder) or decisions (the other operations). "
+        "Each thing the user settles goes in its own place: a choice is record_decision, a number is record_value (one per name; "
+        "the new one takes the place of the old), what stays undecided is open_question, closed when a decision answers it."
     ),
     "inputSchema": {
         "type": "object",
@@ -1150,6 +1152,42 @@ _RECORDS_ACT_TOOL = {
                                 "superseded_by": {"type": ["string", "integer"]},
                             },
                             "required": ["op", "decision_id", "expected_updated_at", "ledger_state"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "record_value"},
+                                "name": {"type": "string", "minLength": 1, "maxLength": 200},
+                                "value": {"type": "string", "minLength": 1, "maxLength": 64},
+                                "unit": {"type": "string", "minLength": 1, "maxLength": 40},
+                                "known_as": {
+                                    "type": "string",
+                                    "enum": ["candidate", "literature", "measured", "accepted"],
+                                },
+                                "source": {"type": "string", "maxLength": 500},
+                            },
+                            "required": ["op", "name", "value", "unit"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "open_question"},
+                                "title": {"type": "string", "minLength": 1, "maxLength": 300},
+                                "what_changes": {"type": "string", "maxLength": 1000},
+                            },
+                            "required": ["op", "title"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "close_question"},
+                                "question_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                                "decision": {"type": ["string", "integer"]},
+                            },
+                            "required": ["op", "question_id"],
                             "additionalProperties": False,
                         },
                     ]

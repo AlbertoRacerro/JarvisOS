@@ -574,6 +574,8 @@ def create_question(
     sensitivity: str | None = None,
     explore_skip_reason: str | None = None,
     linked_decision_id: str | None = None,
+    *,
+    commit: bool = True,
 ) -> dict[str, Any]:
     cleaned_title = title.strip()
     if not cleaned_title:
@@ -600,7 +602,8 @@ def create_question(
             now,
         ),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
     return get_question(connection, workspace_id, qid)  # type: ignore[return-value]
 
 
@@ -609,6 +612,8 @@ def update_question(
     workspace_id: str,
     question_id: str,
     updates: dict[str, Any],
+    *,
+    commit: bool = True,
 ) -> dict[str, Any]:
     existing = get_question(connection, workspace_id, question_id)
     if existing is None:
@@ -661,5 +666,6 @@ def update_question(
     params.extend([workspace_id, question_id])
     query = f"UPDATE design_questions SET {', '.join(fields)} WHERE workspace_id = ? AND id = ?"
     connection.execute(query, params)
-    connection.commit()
+    if commit:
+        connection.commit()
     return get_question(connection, workspace_id, question_id)  # type: ignore[return-value]

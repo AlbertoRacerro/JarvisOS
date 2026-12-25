@@ -118,27 +118,59 @@ class HashingEmbedder:
         return self.embed(text)
 
 
+_RECORD_FIELD = re.compile(r'"([a-z_]+)": (?:"((?:[^"\\]|\\.)*)|(-?[\d.]+))')
+_NOT_ITS_MEANING = re.compile(r"(?:^|_)(?:id|ids|at|status|state|origin|digest|sha256|revision|sha|kind|symbol)$")
+
+
+def plain_words(text: str) -> str:
+    """What a record says, without the machinery around it: meaning is compared on this."""
+    head, _, body = text.partition("\n")
+    if not body.startswith("{"):
+        return text
+    said = [head, *(f"{words or number}" for key, words, number in _RECORD_FIELD.findall(body)
+                    if not _NOT_ITS_MEANING.search(key))]
+    return "\n".join(dict.fromkeys(line.replace("\\n", " ").replace('\\"', '"') for line in said if line.strip()))
+
+
+@functools.lru_cache(maxsize=2)
+def _onnx_model(folder: str) -> tuple[Any, Any]:
+    import onnxruntime
+    from tokenizers import Tokenizer
+
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = 4
+    tokenizer = Tokenizer.from_file(f"{folder}/tokenizer.json")
+    tokenizer.enable_truncation(512)
+    return onnxruntime.InferenceSession(f"{folder}/model.onnx", options, providers=["CPUExecutionProvider"]), tokenizer
+
+
 class E5Embedder:
-    """Optional sentence-transformers adapter; import occurs only on explicit construction."""
+    """Multilingual E5 on the CPU: an Italian question finds an English record, and the other way round."""
 
-    def __init__(self, model_name: str = "intfloat/multilingual-e5-small") -> None:
-        from sentence_transformers import SentenceTransformer
-
-        self.model: object = SentenceTransformer(model_name)
-        self.identity = f"e5:{model_name}"
+    def __init__(self, folder: Path | None = None) -> None:
+        self.folder = folder or e5_folder()
+        self.model, self.tokenizer = _onnx_model(str(self.folder))
+        self.identity = "e5-small-onnx:plain.v1"
 
     def embed(self, text: str) -> tuple[float, ...]:
-        return self._encode("passage: " + text)
+        return self._encode("passage: " + plain_words(text))
 
     def embed_query(self, text: str) -> tuple[float, ...]:
-        # multilingual-e5 requires the "query: " prefix for queries and "passage: " for
-        # documents; using "passage: " for both degrades asymmetric retrieval quality.
+        # E5 tells questions and passages apart by these two words.
         return self._encode("query: " + text)
 
     def _encode(self, text: str) -> tuple[float, ...]:
+        import numpy
 
-        model: Any = self.model
-        return tuple(float(value) for value in model.encode(text, normalize_embeddings=True))
+        ids = numpy.array([self.tokenizer.encode(text).ids], dtype=numpy.int64)
+        vector = self.model.run(["embedding"], {"input_ids": ids, "attention_mask": numpy.ones_like(ids)})[0][0]
+        return tuple(float(value) for value in vector)
+
+
+def e5_folder() -> Path:
+    from app.core.paths import build_paths
+
+    return build_paths().data_root / "models" / "multilingual-e5-small"
 
 
 @functools.lru_cache(maxsize=8)
@@ -370,6 +402,11 @@ def default_embedder() -> Embedder:
         return FastEmbedEmbedder()
     if mode == "auto":
         try:
+            if (e5_folder() / "model.onnx").is_file():
+                return E5Embedder()
+        except Exception:  # noqa: BLE001 - a search by words alone is better than none
+            pass
+        try:
             import fastembed  # noqa: F401
 
             cache_dir = resolve_fastembed_cache_dir("BAAI/bge-small-en-v1.5")
@@ -388,6 +425,8 @@ def default_reranker() -> Reranker | None:
     if mode == "fastembed":
         return FastEmbedReranker()
     if mode == "auto":
+        if (e5_folder() / "model.onnx").is_file():  # that reranker reads English only: it undoes a multilingual order
+            return None
         try:
             import fastembed  # noqa: F401
 
@@ -398,6 +437,22 @@ def default_reranker() -> Reranker | None:
             pass
         return None
     raise ValueError(f"unsupported retrieval reranker: {mode}")
+
+
+# Words that say nothing of the subject: in "di che plastica sono i tubi" only two count.
+_SMALL_WORDS = frozenset(
+    "il lo la i gli le l un uno una di a da in con su per tra fra del dello della dei degli delle al allo alla ai agli alle dal "
+    "dallo dalla dai dagli dalle nel nello nella nei negli nelle sul sullo sulla sui sugli sulle e o ma se che chi cosa come "
+    "dove quando quanto quanta quanti quante quale quali perché perche è sono era siamo ha ho hanno abbiamo si ci mi ti vi ne "
+    "non più anche questo questa questi queste quello quella fa fare può posso possiamo "
+    "the a an of to in on at for with and or but if is are was be do does how what which where when who why it its this that "
+    "we our i you can could should".split())
+
+
+def _any_word(tokens: Sequence[str]) -> str:
+    """Any of the words that matter, whatever their ending: "tubi" also finds "tubo"."""
+    words = [token for token in tokens if token.lower() not in _SMALL_WORDS] or list(tokens)
+    return " OR ".join(f'"{word[:-1]}"*' if len(word) > 3 and word[-1] in "aeiou" else f'"{word}"' for word in words)
 
 
 def _key(ref: SourceRef) -> str:
@@ -715,7 +770,7 @@ _OWNER_RESOLVERS: dict[tuple[str, str], Callable[[SourceRef], IndexDocument | No
         ("literature", "entry"), ("project_knowledge", "revision"),
         ("project_knowledge", "snapshot"),
         ("development", "roadmap_item"), ("development", "calendar_allocation"),
-        ("modeling", "simulation_run"), ("engineering", "study_run"),
+        ("modeling", "simulation_run"), ("modeling", "design_question"), ("engineering", "study_run"),
         ("process_stack", "case_revision"),
         ("ai_threads", "thread"), ("ai_threads", "interaction"),
         ("workspace_documents", "passage"),
@@ -1537,7 +1592,7 @@ class SQLiteIndexStore:
         if query.strip().startswith('"') and query.strip().endswith('"'):
             expression = '"' + " ".join(tokens) + '"'
         else:
-            expression = " OR ".join('"' + token + '"' for token in tokens)
+            expression = _any_word(tokens)
         with self._open_connection() as db:
             rows = db.execute(
                 "SELECT d.*, bm25(docs_fts) AS score FROM docs_fts JOIN docs d ON d.key=docs_fts.key "
@@ -1651,8 +1706,9 @@ class SQLiteIndexStore:
         def ranked_score(key: str) -> float:
             # Hermes memory is useful operational context, but always ranks below canonical
             # JarvisOS and exact-revision repository sources when their retrieval evidence ties.
-            factor = 0.2 if ranked[key].source_ref.authority_owner == "hermes_operational_memory" else 1.0
-            return scores[key] * factor
+            # What was once said in a chat gives way to what was recorded on the same subject.
+            return scores[key] * {"hermes_operational_memory": 0.2, "ai_threads": 0.9}.get(
+                ranked[key].source_ref.authority_owner, 1.0)
 
         ordered = sorted(scores, key=lambda key: (-ranked_score(key), key))
         if not do_rerank:
@@ -1739,6 +1795,23 @@ class SQLiteIndexStore:
         resolver = _OWNER_RESOLVERS.get((ref.authority_owner, ref.object_type))
         return resolver(ref) if resolver else None
 
+    def _records_of(self, hits: list[RetrievalHit], asked: bool) -> list[RetrievalHit]:
+        """A record and its summary are one result: the record itself, at the better place of the two."""
+        if not asked:
+            return hits
+        found: dict[str, RetrievalHit] = {}
+        revision = self.revision
+        with self._open_connection() as db:
+            for hit in hits:
+                if hit.source_ref.authority_owner != "retrieval" or hit.source_ref.object_type != "document_summary":
+                    found.setdefault(_key(hit.source_ref), hit)
+                elif hit.source_ref.object_id not in found:
+                    row = db.execute("SELECT * FROM docs WHERE key=?", (hit.source_ref.object_id,)).fetchone()
+                    if row is not None:
+                        found[hit.source_ref.object_id] = self._hit(
+                            row, revision, lexical=hit.lexical_score, vector=hit.vector_score)
+        return self._fresh_hits(list(found.values()), self.freshness())
+
     def build_bundle(self, query: str, *, workspace_id: str | None, token_budget: int,
                      expansion_level: int = 0, limit: int = 12,
                      source_owners: frozenset[str] | None = None,
@@ -1765,7 +1838,8 @@ class SQLiteIndexStore:
                                       (expression, freshness.master_sha, freshness.master_sha, limit * 4)).fetchall()
                 stale_repository_hits = [self._hit(row, self.revision, lexical=-1.0) for row in rows]
         direct = [
-            hit for hit in self.search_hybrid(query, limit=limit * 4, workspace_id=workspace_id)
+            hit for hit in self._records_of(self.search_hybrid(query, limit=limit * 4, workspace_id=workspace_id),
+                                            source_owners is not None)
             if not (hit.source_ref.authority_owner == "retrieval"
                     and hit.source_ref.object_type == "group_summary")
             and (source_owners is None or hit.source_ref.authority_owner in source_owners)

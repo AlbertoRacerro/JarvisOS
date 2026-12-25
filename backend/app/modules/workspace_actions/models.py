@@ -452,7 +452,40 @@ class SetDecisionStateAction(BaseModel):
     superseded_by: str | int | None = None
 
 
-DecisionRecordAction = Annotated[RecordDecisionAction | SetDecisionStateAction, Field(discriminator="op")]
+class RecordValueAction(BaseModel):
+    """Write a value of the project, or change the one already recorded under that name."""
+
+    model_config = _STRICT
+    op: Literal["record_value"]
+    name: str = Field(min_length=1, max_length=200)
+    value: str = Field(min_length=1, max_length=64)
+    unit: str = Field(min_length=1, max_length=40)
+    known_as: Literal["candidate", "literature", "measured", "accepted"] = "candidate"
+    source: str | None = Field(default=None, max_length=500)
+
+
+class OpenQuestionAction(BaseModel):
+    """Write down something the project still has to decide."""
+
+    model_config = _STRICT
+    op: Literal["open_question"]
+    title: str = Field(min_length=1, max_length=300)
+    what_changes: str | None = Field(default=None, max_length=1000)
+
+
+class CloseQuestionAction(BaseModel):
+    """Close an open question, with the decision that answers it when there is one."""
+
+    model_config = _STRICT
+    op: Literal["close_question"]
+    question_id: str = Field(min_length=1, max_length=128)
+    decision: str | int | None = None
+
+
+DecisionRecordAction = Annotated[
+    RecordDecisionAction | SetDecisionStateAction | RecordValueAction | OpenQuestionAction | CloseQuestionAction,
+    Field(discriminator="op"),
+]
 
 
 # ---------------------------------------------------------------- requests and outcomes
@@ -488,7 +521,7 @@ class ActionRequest(BaseModel):
         }
         new_base_ops = {"render_sketch", "create_draft"}
         development_ops = {"add_roadmap_item", "add_reminder"}
-        decisions_ops = {"record_decision", "set_decision_state"}
+        decisions_ops = {"record_decision", "set_decision_state", "record_value", "open_question", "close_question"}
         if self.surface == "studio":
             if len(self.actions) != 1 or not isinstance(self.actions[0], StudioDraftAction):
                 raise ValueError("A Studio proposal contains exactly one studio_draft action.")

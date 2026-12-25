@@ -19,7 +19,7 @@ _DECISION_LIMIT = 100
 _MAX_READ_PAYLOAD_CHARS = 56_000
 
 _DEVELOPMENT_OPS = frozenset({"add_roadmap_item", "add_reminder"})
-_DECISION_OPS = frozenset({"record_decision", "set_decision_state"})
+_DECISION_OPS = frozenset({"record_decision", "set_decision_state", "record_value", "open_question", "close_question"})
 
 
 def _compact_record(row: dict[str, Any]) -> dict[str, Any]:
@@ -121,10 +121,19 @@ def dispatch_records_read_tool(
         ).fetchall()
         decisions = [_compact_record(dict(row)) for row in decision_rows]
 
+        values = [_compact_record(dict(row)) for row in connection.execute(
+            "SELECT name, value, value_min, value_max, unit, value_status, source_ref, updated_at FROM parameters "
+            "WHERE workspace_id = ? AND COALESCE(lifecycle_state, 'active') = 'active' AND status != 'proposed' "
+            "ORDER BY updated_at DESC, rowid DESC LIMIT ?", (workspace_id, _DECISION_LIMIT))]
+        questions = [_compact_record(dict(row)) for row in connection.execute(
+            "SELECT id, title, what_changes FROM design_questions WHERE workspace_id = ? AND status = 'open' "
+            "ORDER BY created_at, rowid LIMIT ?", (workspace_id, _DECISION_LIMIT))]
+
     # Decisions are the project's own words, like the project sheet: a route outside this computer never reads them.
     withheld = decisions_total if grant is not None and not is_local_route(grant=grant) else 0
     if withheld:
         decisions = []
+        values, questions = [], []
 
     roadmap_truncated = roadmap_total > _ROADMAP_LIMIT
     reminders_truncated = reminders_total > _REMINDER_LIMIT
@@ -157,6 +166,8 @@ def dispatch_records_read_tool(
                 "total": decisions_total,
                 "truncated": decisions_truncated,
             },
+            "values": values,
+            "open_questions": questions,
         }
 
     payload = _build_payload()
