@@ -209,7 +209,7 @@ function App() {
         content = <><FinalWorkspaceHeader group="coding" active="repository" navigate={navigate} /><CodingWorkbench mode="repository" workspaceId={workspaceId} /></>;
         break;
       case "coding-runtime":
-        content = <><FinalWorkspaceHeader group="coding" active="runtime" navigate={navigate} /><CodingWorkbench mode="runtime" workspaceId={workspaceId} /></>;
+        content = <><FinalWorkspaceHeader group="coding" active="runtime" navigate={navigate} /><CodingWorkbench mode="runtime" workspaceId={workspaceId} search={search} navigate={navigate} /></>;
         break;
       case "settings-appearance":
         content = <FinalSettingsSurface section="appearance" navigate={navigate} />;

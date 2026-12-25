@@ -368,3 +368,14 @@ html[data-panel-density="spacious"] {
   --space-4: 1.25rem;
   --space-5: 1.5rem;
 }
+
+/* The usage ring closes the rail: the tightest quota, one click from all of them. */
+.application-shell .shell-rail a.usage-ring:not(.shell-nav-link) { display: flex; align-items: center; gap: 8px; margin-top: auto; padding: 6px 4px; border-radius: 10px; color: var(--shell-rail-text, inherit); text-decoration: none; }
+.usage-ring svg { width: 38px; flex: none; }
+.usage-ring circle { fill: none; stroke-width: 4; }
+.usage-ring__track { stroke: currentColor; opacity: .2; }
+.usage-ring__value { stroke: var(--color-status-success-text, currentColor); stroke-linecap: round; }
+.usage-ring[data-state="low"] .usage-ring__value { stroke: var(--color-status-warning-text); }
+.usage-ring text { fill: currentColor; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.usage-ring span { display: grid; min-width: 0; font-size: 12px; line-height: 1.25; }
+.usage-ring small { font-size: 11px; opacity: .75; }

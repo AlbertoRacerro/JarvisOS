@@ -229,7 +229,7 @@ def parse_open_questions(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
                             "recommended": recommended, "consequence": clean(consequence, 240)})
         if misleading:
             options = []
-        prompt = clean(" ".join(prompt_lines), 300) if options else clean(str(entry.get("text") or ""), 300)
+        prompt = clean(" ".join(prompt_lines), 1200) if options else clean(str(entry.get("text") or ""), 1200)
         result.append({"id": qid, "at": entry.get("ts"), "prompt": prompt or "",
                        "options": options})
     return result
@@ -660,7 +660,7 @@ def spec_purpose(repo: Path, spec: str, run: Callable[..., tuple[int, str]] = de
     if "status" not in cache:
         code, out = run(["git", "show", "origin/master:docs/specs/STATUS.md"], cwd=repo, timeout=10)
         cache["status"] = out if code == 0 else ""
-    row = re.search(rf"^\|\s*{re.escape(spec)}\s*\|\s*([a-z_]+)\s*\|.*?\]\(([\w.-]+\.md)\)", cache["status"], re.M)
+    row = re.search(rf"^\|\s*{re.escape(spec)}\s*\|\s*([a-z_]+)\s*\|.*?\]\(([\w.-]+\.md)\)", cache["status"], re.MULTILINE)
     if row:
         state, name = row.group(1), row.group(2)
     else:  # a merged spec's row is pruned at reconciliation; its file stays
@@ -673,7 +673,7 @@ def spec_purpose(repo: Path, spec: str, run: Callable[..., tuple[int, str]] = de
         state = None
     if name not in cache:
         code, out = run(["git", "show", f"origin/master:docs/specs/{name}"], cwd=repo, timeout=10)
-        paragraph = re.search(r"^Per il maintainer:[ \t]*(.+?)(?:\n[ \t]*\n|\Z)", out, re.M | re.S) if code == 0 else None
+        paragraph = re.search(r"^Per il maintainer:[ \t]*(.+?)(?:\n[ \t]*\n|\Z)", out, re.MULTILINE | re.DOTALL) if code == 0 else None
         sentence = clean(paragraph.group(1), 200) if paragraph else None
         unsafe = sentence is None or machine_marker(sentence) or _ISSUE_REF_RE.search(sentence) \
             or _SPEC_TOKEN_RE.search(sentence)

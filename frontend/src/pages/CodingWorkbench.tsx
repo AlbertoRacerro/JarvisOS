@@ -1,3 +1,4 @@
+import AppLink, { type Navigate } from "../app/AppLink";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { FileText, Folder } from "@phosphor-icons/react";
@@ -43,10 +44,12 @@ import CommitmentsPanel from "../components/coding/CommitmentsPanel";
 import { pullRequestEvidenceSummary, runtimeDeltaSummary } from "../operatorSemantics";
 import "./CodingWorkbench.css";
 
-type Props = Readonly<{
-  mode: "repository" | "runtime";
-  workspaceId: string | null;
-}>;
+type Props = Readonly<{ workspaceId: string | null } & ({ mode: "repository" } | { mode: "runtime"; search: string; navigate: Navigate })>;
+
+// One thing at a time: each view fills the page, and its address can be linked (the usage ring opens "quote").
+const RUNTIME_VIEWS = [["adesso", "Adesso"], ["quote", "Quote"], ["supervisore", "Supervisore"], ["modello", "Modello locale"], ["sviluppo", "Sviluppo"]] as const;
+type RuntimeView = (typeof RUNTIME_VIEWS)[number][0];
+export const runtimeView = (search: string): RuntimeView => RUNTIME_VIEWS.find(([id]) => id === new URLSearchParams(search).get("view"))?.[0] ?? "adesso";
 
 type TreeEntry = Readonly<{ path?: string; type?: string; sha?: string | null; size?: number | null }>;
 type SearchMatch = Readonly<{ path?: string; line?: number; offset?: number }>;
@@ -711,7 +714,7 @@ function BenchFailures({ register }: Readonly<{ register: BenchFailureRegister |
   </section>;
 }
 
-function RuntimeSurface() {
+function RuntimeSurface({ view, navigate }: Readonly<{ view: RuntimeView; navigate: Navigate }>) {
   const [room, setRoom] = useState<ControlRoom | null>(null);
   const [prInput, setPrInput] = useState("");
   const [specId, setSpecId] = useState("");
@@ -762,9 +765,16 @@ function RuntimeSurface() {
   const recent = room?.recent_work;
   const short = (sha: string) => sha === "Unknown" ? "unknown" : sha.slice(0, 12);
 
-  return <div className="final-fusion__workbench final-fusion__workbench--coding" data-testid="coding-runtime-surface">
-    <Panel title="Runtime" status={loading ? "Loading" : runtimeError ? "Read error" : runtime?.observer_status ?? "Runtime unavailable"}>
+  return <div className={`final-fusion__workbench final-fusion__workbench--coding runtime-page runtime-page--${view}`} data-testid="coding-runtime-surface">
+    <Panel title="Runtime" status={view !== "sviluppo" ? undefined : loading ? "Leggo…" : runtimeError ? "Lettura non riuscita" : runtime?.observer_status ?? "empty"}>
+      <nav className="runtime-page__views" aria-label="Viste di Runtime">{RUNTIME_VIEWS.map(([id, label]) =>
+        <AppLink key={id} href={`/coding/runtime?view=${id}`} navigate={navigate} aria-current={id === view ? "page" : undefined}>{label}</AppLink>)}</nav>
       <div className="coding-control-room">
+      {view === "adesso" ? <NowPanel /> : null}
+      {view === "quote" ? <ProviderQuotaPanel /> : null}
+      {view === "supervisore" ? <><RelayMonitorPanel /><CommitmentsPanel /></> : null}
+      {view === "modello" ? <LocalModelPanel /> : null}
+      {view === "sviluppo" ? <>
       <section className="coding-control-runtime" aria-label="Runtime truth">
         <div className="coding-control-runtime__head"><div className="final-fusion__delta coding-alignment" data-alignment={semanticDelta.relation}><span>{semanticDelta.relationship}</span></div><span className="coding-control-meta">{CODING_REPOSITORY} · target {CODING_TARGET_REF}</span><button type="button" onClick={() => void refresh()} disabled={loading}>Refresh</button></div>
         <div className="coding-control-cards">
@@ -777,10 +787,6 @@ function RuntimeSurface() {
         {semanticDelta.files.length ? <details className="coding-changed-files"><summary>Show changed file names ({semanticDelta.files.length})</summary><ul>{semanticDelta.files.map((file) => <li key={file.name}><code>{file.name}</code> · {humanize(file.status, "Changed")}</li>)}</ul></details> : null}
         {runtimeError ? <div className="final-fusion__source-empty" role="status"><strong>Control room unavailable</strong><span>{readableReason(runtimeError)}</span></div> : null}
       </section>
-      <NowPanel />
-      <LocalModelPanel />
-      <CommitmentsPanel />
-      <div className="coding-relay-row"><RelayMonitorPanel /><ProviderQuotaPanel /></div>
       {room?.warnings.length ? <div className="final-fusion__context-note coding-control-warnings" role="status"><strong>Some evidence is incomplete</strong><ul>{room.warnings.map((code) => <li key={code}>{controlRoomWarning(code)}</li>)}</ul></div> : null}
       <BenchFailures register={room?.bench_failures} />
       <section className="coding-control-section" aria-label="Recent work">
@@ -797,19 +803,20 @@ function RuntimeSurface() {
           <UpcomingGroup label="Blocked" note="Blocked rows stay blocked until STATUS.md changes." items={upcoming.blocked} />
         </> : <p className="coding-control-note">{loading ? "Reading the registry…" : "The spec registry is unavailable."}</p>}
       </section>
+      </> : null}
       </div>
     </Panel>
-    <Panel title="Development pipeline" status={pipelineError ? "Projection error" : pipeline ? "Reported evidence" : "Unselected"}>
+    {view === "sviluppo" ? <Panel title="Development pipeline" status={pipelineError ? "Projection error" : pipeline ? "Reported evidence" : "Unselected"}>
       <details className="coding-proposal-tools"><summary>Inspect development pipeline</summary>
       <div className="final-fusion__toolbar-line"><input aria-label="Pipeline PR number" inputMode="numeric" value={prInput} onChange={(event) => { setPrInput(event.target.value); invalidatePipelineSelection(); }} placeholder="PR number"/><input aria-label="Pipeline spec id" value={specId} onChange={(event) => { setSpecId(event.target.value); invalidatePipelineSelection(); }} placeholder="Spec id"/><button type="button" onClick={() => void loadPipeline()} disabled={!prInput || !specId}>Load pipeline state</button></div>
       {pipelineError ? <div className="final-fusion__source-empty" role="status"><strong>Pipeline projection refused / unavailable</strong><span>{readableReason(pipelineError)}</span></div> : null}
       {pipeline ? <PipelineSummary value={pipeline} /> : <div className="final-fusion__source-empty"><strong>No pipeline selection</strong><span>No synthetic stages are shown.</span></div>}
       </details>
       <CapabilityProvenancePanel />
-    </Panel>
+    </Panel> : null}
   </div>;
 }
 
-export default function CodingWorkbench({ mode, workspaceId }: Props) {
-  return mode === "repository" ? <RepositorySurface workspaceId={workspaceId} /> : <RuntimeSurface />;
+export default function CodingWorkbench(props: Props) {
+  return props.mode === "repository" ? <RepositorySurface workspaceId={props.workspaceId} /> : <RuntimeSurface view={runtimeView(props.search)} navigate={props.navigate} />;
 }

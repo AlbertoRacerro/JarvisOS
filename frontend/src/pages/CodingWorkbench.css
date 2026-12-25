@@ -215,9 +215,6 @@
 .coding-relay-workers :is(span, details) { color: var(--fusion-muted); font-size: 12px; }
 .coding-relay-workers p { margin: 4px 0 0; }
 /* Spec 217: provider usage rings beside the Relay owner panel; stacked when narrow. */
-.coding-relay-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 460px); gap: 14px; align-items: start; }
-.coding-relay-row > * { min-width: 0; }
-@media (max-width: 900px) { .coding-relay-row { grid-template-columns: minmax(0, 1fr); } }
 .coding-quota-grid { display: grid; align-items: center; gap: 8px 10px; padding: 10px; border: 1px solid var(--fusion-line); border-radius: 5px; background: var(--fusion-panel); }
 .coding-quota-row { display: contents; }
 .coding-quota-pair { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 10px; }
@@ -285,3 +282,10 @@
 .coding-relay-launch-error { margin: 0 0 0.75rem; padding: 6px 10px; border: 1px solid var(--color-status-danger-text); border-radius: 5px; background: var(--color-bg-subtle); color: var(--color-status-danger-text); font-size: 12px; overflow-wrap: anywhere; }
 .coding-relay-questions { display: block; }
 .coding-relay-questions > div { margin-block: 0.75rem; }
+
+/* Runtime: five views, one at a time, across the whole page. */
+.application-shell .runtime-page:not(.runtime-page--sviluppo) { grid-template-columns: minmax(0, 1fr); }
+.runtime-page__views { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px 0; }
+.application-shell .runtime-page .runtime-page__views a:not(.shell-nav-link) { padding: 6px 14px; border-radius: 7px; color: var(--color-text-secondary); font-size: 14px; text-decoration: none; }
+.application-shell .runtime-page .runtime-page__views a[aria-current]:not(.shell-nav-link) { background: var(--color-bg-subtle); color: var(--color-text-primary); font-weight: 600; }
+.runtime-page .now-columns .activity-list { max-height: calc(100vh - 290px); overflow-y: auto; }
