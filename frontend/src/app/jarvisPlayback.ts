@@ -105,3 +105,8 @@ export function followedScreen(screens: readonly string[], lastSurface: string |
   const first = [...screens.filter((name) => name !== "write_down"), ...screens].map((name) => SCREENS[name]);
   return changed ?? first.find(Boolean) ?? null;
 }
+
+const screenOf = (href: string) => { const url = new URL(href, "http://x"); return `${url.pathname}?${url.searchParams.get("stage") ?? ""}`; };
+/** Open the page of the work only once, and only while the user is still where the last one left them. */
+export const mayFollow = (href: string, opened: readonly string[], here: string) =>
+  !opened.includes(href) && (!opened.length || screenOf(opened[opened.length - 1]) === screenOf(here));

@@ -4,7 +4,7 @@ import { ArrowsInLineHorizontal, ArrowsOutLineHorizontal, ArrowUp, ChatCircleDot
 import type { KnowledgeContextPreview } from "../../api/knowledgeActions";
 import { applyWorkspaceAction, dismissWorkspaceAction, getSurfaceBrief, getWorkspaceAction, undoWorkspaceAction, WorkspaceActionRequestError, type ActionOutcome, type SurfaceRef } from "../../api/workspaceActions";
 import { currentProcessSurface, listenForProcessSurface, publishJarvisChange, publishJarvisScreen, publishJarvisWorking, publishWorkspaceAction } from "../../app/workspaceActionSurface";
-import { followedScreen } from "../../app/jarvisPlayback";
+import { followedScreen, mayFollow } from "../../app/jarvisPlayback";
 import { pushHistoryEntry } from "../../app/navHistory";
 import type { StageSelection } from "../../app/selection";
 import {
@@ -305,6 +305,15 @@ const FILE_CHARS_PER_WINDOW_TOKEN = 1.5; // files get half of the window, about 
 
 /** The user's words, not a command: the model hears that this way of working was not meant. */
 const dropWay = (threadId: string, way: string) => sendNote(threadId, `Risposta normale, senza «${way}».`).then((sent) => sent.accepted);
+
+const FOLLOWED_KEY = "jarvis-followed-pages";
+/** The pages already opened by themselves for this message. */
+function openedFor(id: string): string[] {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(FOLLOWED_KEY) ?? "null") as { id?: string; pages?: string[] } | null;
+    return kept?.id === id && Array.isArray(kept.pages) ? kept.pages : [];
+  } catch { return []; }
+}
 
 export function useJarvisSidecar(
   workspaceId: string | null,
@@ -1010,17 +1019,17 @@ export function useJarvisSidecar(
   const runningAgent = runningHere && (inFlightHere ? inFlight?.routeClass : runningInteraction?.route_class) === "hermes:agent";
   const runningTurn = runningAgent ? inFlight ? String(inFlight.startedAt) : runningInteraction?.id ?? null : null;
   useEffect(() => { publishJarvisWorking(Boolean(runningAgent)); return () => publishJarvisWorking(false); }, [runningAgent]);
-  // Asked to watch: open the page of the work, once each, so leaving it stays the user's choice.
-  const followed = useRef(new Map<string, Set<string>>());
+  // Asked to watch: open the page of the work, once each. Whoever goes elsewhere meanwhile stays there, also after a reload.
+  const watched = useRef(new Set<string>());
   useEffect(() => {
-    if (runningInteraction && !followed.current.has(runningInteraction.id)) followed.current.set(runningInteraction.id, new Set());
+    if (runningInteraction) watched.current.add(runningInteraction.id);
     for (const interaction of detail?.interactions ?? []) {
-      const seen = followed.current.get(interaction.id);
-      if (!seen || !interaction.follow) continue;
+      if (!watched.current.has(interaction.id) || !interaction.follow) continue;
       const applied = (interaction.actions ?? []).filter((action) => action.state === "applied");
       const href = followedScreen(interaction.follow, applied[applied.length - 1]?.surface ?? null);
-      if (!href || seen.has(href)) continue;
-      seen.add(href);
+      const opened = openedFor(interaction.id);
+      if (!href || !mayFollow(href, opened, location.pathname + location.search)) continue;
+      try { sessionStorage.setItem(FOLLOWED_KEY, JSON.stringify({ id: interaction.id, pages: [...opened, href] })); } catch { /* private window: follows once more after a reload */ }
       publishJarvisScreen(href);
     }
   }, [detail, runningInteraction]);

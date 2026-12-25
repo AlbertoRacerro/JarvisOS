@@ -36,7 +36,7 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/flowsheet` | live | Record lineage graph: dependency, provenance and freshness between model specs, runs, artifacts, parameters, decisions, AI jobs and evidence. Not a process flowsheet; to be rethought. | 1 / 6 | — (+40 through imports) | 4 / 0 / 0 | yes (5) | no (0) | n/a | built_badly | 2100 |
 | `backend/app/modules/local_ai` | live | Local model runtime (llama.cpp, Ollama), advisory classification and the local-model selection and resource arbiter. | 4 / 5 | `decide` (+39 through imports) | 24 / 1 / 0 | yes (34) | no (0) | n/a | meets | 5500 |
 | `backend/app/modules/local_ai_eval` | in-development | Re-evaluation harnesses for local models (classification budget, fast intake, routing). Written for earlier model generations and to be improved; not reachable from the app. | 0 / 0 | — | 0 / 0 / 6 | yes (4) | no (0) | n/a | built_badly | 5500 |
-| `backend/app/modules/materials` | live | Extensible workspace-scoped engineering materials library with provenanced properties, missing-data tracking, and shared CAD/FEM/optics/economics adapters. | 7 / 7 | — (+26 through imports) | 5 / 0 / 0 | yes (2) | no (0) | n/a | meets | 1500 |
+| `backend/app/modules/materials` | live | Extensible workspace-scoped engineering materials library with provenanced properties, missing-data tracking, and shared CAD/FEM/optics/economics adapters. | 7 / 7 | — (+26 through imports) | 5 / 0 / 0 | yes (3) | no (0) | n/a | meets | 1500 |
 | `backend/app/modules/memory` | live | Proposal and promotion lifecycle for engineering records, literature records and search, and the Jarvis knowledge actions. | 22 / 24 | — (+40 through imports) | 18 / 0 / 0 | yes (33) | yes (9) | n/a | meets | 5500 |
 | `backend/app/modules/modeling` | live | Model specs, dossiers, assumptions, parameters (with lifecycle), requirements and decisions: the project's modeling records. | 16 / 19 | — (+40 through imports) | 10 / 0 / 0 | yes (49) | yes (4) | n/a | meets | 2700 |
 | `backend/app/modules/photobioreactor` | live | Generic photobioreactor engineering models: culture kinetics, light, axial oxygen, airlift and centrifugal-pump shear, and the evaluator over them. | 0 / 0 | — (+40 through imports) | 5 / 0 / 1 | yes (10) | no (0) | validated | meets | 1500 |
@@ -181,7 +181,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 - `backend/app/modules/environment` (`tested=yes (9)`, `e2e=yes (3)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/events` (`tested=yes (57)`, `e2e=yes (8)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/local_ai` (`tested=yes (34)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
-- `backend/app/modules/materials` (`tested=yes (2)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/materials` (`tested=yes (3)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/memory` (`tested=yes (33)`, `e2e=yes (9)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/modeling` (`tested=yes (49)`, `e2e=yes (4)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/process_kernel` (`tested=yes (2)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)

@@ -4,7 +4,7 @@ import { build } from "esbuild";
 import { clearOf } from "../src/components/bubu/bubblePlacement.ts";
 
 const { outputFiles } = await build({ entryPoints: ["src/app/jarvisPlayback.ts"], bundle: true, write: false, format: "esm", platform: "neutral", define: { "import.meta.env": "{}" } });
-const { playbackFrames, framePace, followedScreen, objectTarget, fieldTarget } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
+const { playbackFrames, framePace, followedScreen, mayFollow, objectTarget, fieldTarget } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
 
 const q = (value, unit) => ({ si: value, value, unit });
 const pump = { id: "u1", kind: "unit", type: "Pump", tag: "P-1", x: 0, y: 0, mode: "outlet_pressure", params: { outlet_pressure: q(3, "bar"), efficiency: q(75, "percent") } };
@@ -52,3 +52,10 @@ assert.equal(followedScreen(["write_down"], null), "/memory/project-basis");
 const { changedBoxes } = await import("../src/app/jarvisFills.ts");
 const box = (key, value) => ({ key, value, label: value });
 assert.deepEqual(changedBoxes([box("a", "1"), box("b", "2"), box("c", "3")], [box("a", "1"), box("b", "5"), box("c", ""), box("d", "new"), box("e", "")]).map((item) => item.key), ["b", "c", "d"]);
+
+// Whoever goes elsewhere while Jarvis works is not taken back.
+const costs = "/design/project?stage=costs", cards = "/design/project?stage=materials";
+assert.equal(mayFollow(costs, [], "/runs"), true);
+assert.equal(mayFollow(costs, [costs], "/runs"), false);
+assert.equal(mayFollow(costs, [cards], "/design/project?project=p&stage=materials"), true, "the work moved on, the user was watching");
+assert.equal(mayFollow(costs, [cards], "/runs"), false);
