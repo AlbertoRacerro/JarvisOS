@@ -36,12 +36,9 @@
     "test:467": "node tests/467-background-research-jobs.mjs",
     "test:478": "node tests/478-mesh-setup.mjs",
     "test:491": "node tests/491-generic-cfd-ui.mjs",
-<<<<<<< HEAD
-    "test:505": "node tests/505-cfd-process-link.mjs",
-=======
     "test:502": "node tests/502-euler-euler-ui.mjs",
     "test:502b": "node tests/502-temperature-limit-rows.mjs",
->>>>>>> origin/master
+    "test:505": "node tests/505-cfd-process-link.mjs",
     "test:506": "node tests/506-single-body-ui.mjs",
     "test:465": "node tests/465-records-writes.mjs",
     "test:483": "node tests/483-econ-ui.mjs",
