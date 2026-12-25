@@ -179,7 +179,7 @@ export function RelayMonitorView({ snapshot, items, error, connected, timelineRe
       {mission.label ? <><dt>Task</dt><dd>{mission.label}</dd></> : null}
       {showCommands && turn.turn ? <><dt>Turn</dt><dd>{turn.turn}{turn.status ? ` · ${words(turn.status)}` : turn.running ? " · in progress" : ""}</dd></> : null}
       {turn.next_step ? <><dt>Next step</dt><dd>{turn.next_step}</dd></> : null}
-      {snapshot?.question ? <><dt>Open question</dt><dd>{snapshot.question}</dd></> : null}
+      {snapshot?.question && !snapshot.open_questions?.length ? <><dt>Domanda aperta</dt><dd>{snapshot.question}</dd></> : null}
     </dl> : snapshot && state !== "unknown" ? <p className="coding-control-note">No mission is active{snapshot.roadmap?.enabled ? " · roadmap mode on" : ""}.</p> : null}
     {alerts.length ? <ul className="coding-relay-alerts">{alerts.map((code) => <li key={code}>{words(code)}</li>)}</ul> : null}
     {workers.length ? <ul className="coding-relay-workers" aria-label="Lavori in parallelo">{workers.map((worker) => <WorkerCard key={worker.id} worker={worker} at={snapshot?.at} />)}</ul> : null}
@@ -195,6 +195,9 @@ export function RelayMonitorView({ snapshot, items, error, connected, timelineRe
   </section>;
 }
 
+// A half-written answer survives a look at another view.
+let keptDrafts: Record<string, string> = {};
+
 export default function RelayMonitorPanel() {
   const [snapshot, setSnapshot] = useState<RelayMonitorSnapshot | null>(null);
   const [items, setItems] = useState<readonly RelayMonitorItem[]>([]);
@@ -202,7 +205,8 @@ export default function RelayMonitorPanel() {
   const [connected, setConnected] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
-  const [otherDrafts, setOtherDrafts] = useState<Record<string, string>>({});
+  const [otherDrafts, setOtherDrafts] = useState<Record<string, string>>(keptDrafts);
+  useEffect(() => { keptDrafts = otherDrafts; }, [otherDrafts]);
   const [showCommands, setShowCommands] = useState(false);
   const runAction = async (name: string, call: () => ReturnType<typeof controlRelaySupervisor>) => {
     setBusyAction(name); setActionFeedback(null);
