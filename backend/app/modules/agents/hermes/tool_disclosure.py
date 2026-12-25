@@ -30,7 +30,7 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
         "tools": ("jarvis_bench_read", "jarvis_bench_run"),
     },
     "cad_fem": {
-        "description": "BLUECAD geometry inspection, FreeCAD named-parameter spreadsheets, CAD/FEM candidate actions, and generic CFD flow/heat setup and runs.",
+        "description": "BLUECAD geometry inspection, FreeCAD named-parameter spreadsheets, CAD/FEM candidate actions, generic CFD flow/heat setup and runs, and static FEM through FreeCAD.",
         "tools": (
             "jarvis_bluecad_read",
             "jarvis_bluecad_act",
@@ -41,6 +41,8 @@ TOOL_AREAS: dict[str, dict[str, Any]] = {
             "jarvis_generic_cfd_read",
             "jarvis_generic_cfd_act",
             "jarvis_structural_screening_read",
+            "jarvis_freecad_fem_read",
+            "jarvis_freecad_fem_act",
         ),
     },
     "process": {

@@ -62,6 +62,7 @@ _READ_TOOL_NAMES = frozenset({
     "jarvis_materials_read",
     "jarvis_generic_cfd_read",
     "jarvis_structural_screening_read",
+    "jarvis_freecad_fem_read",
     "jarvis_records_read",
     "jarvis_bench_read", "jarvis_paper_search", "paper_search", "jarvis_patent_read", "patent_read",
     "jarvis_browser_page_read", "browser_page_read", "jarvis_paper_pdf_read", "paper_pdf_read",
@@ -76,7 +77,7 @@ _SAFE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}\Z")
 _METADATA_KEYS = frozenset({
     "id", "run_id", "source_id", "call_id", "tool_call_id", "doi", "url", "uri",
     "pub_no", "publication_number", "year", "created_at", "updated_at",
-    "timestamp", "date", "title", "key", "source_ref", "route_hint",
+    "timestamp", "date", "title", "key", "source_ref", "route_hint", "log",
 })
 
 _ISO_DATE_PATTERN = re.compile(
@@ -508,6 +509,10 @@ def derive_source_ref_and_route(
     # Structural screening tool -> /design/project
     if norm_name == "jarvis_structural_screening_read":
         return f"structural_screening:{call_id}"[:MAX_SOURCE_REF_LEN], "/design/project"
+
+    # Static FEM tools -> /design/project
+    if norm_name in {"jarvis_freecad_fem_read", "jarvis_freecad_fem_act"}:
+        return f"freecad_fem:{call_id}"[:MAX_SOURCE_REF_LEN], "/design/project"
 
     # Records tools -> /development/roadmap/timeline
     if norm_name in {"jarvis_records_read", "jarvis_records_act"}:

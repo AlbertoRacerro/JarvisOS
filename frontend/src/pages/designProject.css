@@ -299,6 +299,18 @@
 .structural-screening__gate-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .structural-screening__gate-meta { display: grid; gap: .1rem; color: var(--color-text-secondary); overflow-wrap: anywhere; }
 .structural-screening__formula-source { color: var(--color-text-secondary); }
+.fem-panel__field { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; font-size: var(--font-size-label); }
+.fem-panel__label { min-width: 12rem; font-weight: 600; }
+.fem-panel__range { font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.fem-panel__vector, .fem-panel__constraint { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.fem-panel__constraints, .fem-panel__overrides { display: grid; gap: .4rem; }
+.fem-panel__actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .5rem; }
+.fem-panel__faces, .fem-panel__results { font-size: var(--font-size-caption); }
+.fem-panel__results { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .75rem; margin: 0; }
+.fem-panel__results dd { margin: 0; overflow-wrap: anywhere; }
+.fem-panel__log { max-height: 20rem; overflow: auto; font-family: var(--font-mono); font-size: var(--font-size-caption); white-space: pre-wrap; }
+.fem-panel__proposal { border-color: var(--color-status-warning-text); }
+.fem-source--chat, .fem-source--local_model { font-style: italic; }
 
 /* The three spaces: one fixed frame, the page itself does not scroll. */
 .design-project { display: flex; flex-direction: column; gap: .75rem; height: var(--design-frame-height, calc(100dvh - 2 * var(--space-5, 1.25rem))); padding: .4rem .6rem; overflow: hidden; }
