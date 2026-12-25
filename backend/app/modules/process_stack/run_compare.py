@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,11 @@ from typing import Any
 SAME = 1e-5  # relative: two solutions of the same flowsheet differ by about this much
 LOOK_BACK = 20
 SHOWN = 40
+# How far the solver is from an exact answer says nothing about the plant.
+_SOLVER_NOISE = re.compile(r"residual|error|closure|imbalance", re.IGNORECASE)
+_LAYOUT = frozenset({"id", "kind", "type", "tag", "x", "y", "route", "flip_x", "flip_y", "params", "spec", "mode", "options",
+                     "source", "target"})
+_PAGE = frozenset({"schema_version", "name", "objects", "compounds", "property_package", "scan_settings", "groups"})
 
 
 def _computed(item: Any) -> bool:
@@ -56,8 +62,25 @@ def _settings(document: dict[str, Any]) -> dict[str, str]:
             unit = objects.get((item.get(end) or {}).get("unit"))
             if unit is not None:
                 said[f"{tag} {'from' if end == 'source' else 'to'}"] = unit["tag"]
+        for key, value in item.items():  # limits, model cards, pinned models, reactions of a reactor
+            if key not in _LAYOUT:
+                said.update(_leaves(f"{tag} {key.replace('_', ' ')}", value))
+    for key, value in document.items():  # kinetics, solver settings, controllers, schedules
+        if key not in _PAGE:
+            said.update(_leaves(key.replace("_", " "), value))
     return {**said, "property package": str(document.get("property_package")),
             "compounds": ", ".join(document.get("compounds") or [])}
+
+
+def _leaves(name: str, value: Any) -> Iterator[tuple[str, str]]:
+    """Every setting inside a nested one, by the words that lead to it."""
+    if isinstance(value, dict) and value and not ("si" in value and "value" in value):
+        for key, inner in value.items():
+            yield from _leaves(f"{name} {str(key).replace('_', ' ')}", inner)
+    elif isinstance(value, dict) and value:
+        yield name, f"{value['value']} {value.get('unit') or ''}".strip()
+    elif value not in (None, {}, [], ""):
+        yield name, str(value)[:120]
 
 
 def changes(before: dict[str, Any], now: dict[str, Any]) -> list[str]:
@@ -73,7 +96,7 @@ def compare(view: dict[str, Any], document: dict[str, Any], before: dict[str, An
     same = 0
     for name, item in _quantities(view):
         old = earlier.get(name)
-        if old is None or old.get("unit") != item.get("unit"):
+        if old is None or old.get("unit") != item.get("unit") or _SOLVER_NOISE.search(name):
             continue
         if not _moved(old["value"], item["value"]):
             same += 1
@@ -83,7 +106,8 @@ def compare(view: dict[str, Any], document: dict[str, Any], before: dict[str, An
         moved.append((size, f"{name}: {old['value']:.5g} → {item['value']:.5g} {item.get('unit') or ''}".strip()))
     moved.sort(key=lambda row: -row[0])
     warned = {(item.get("object"), item["message"]) for item in before["findings"]}
-    return {"run_id": before["run_id"], "changes": changes(before_document, document)[:SHOWN],
+    changed = changes(before_document, document)
+    return {"run_id": before["run_id"], "changes": changed[:SHOWN], "changes_count": len(changed),
             "moved": [text for _, text in moved[:SHOWN]], "moved_count": len(moved), "same_count": same,
             "new_warnings": [f"{item.get('object') or 'flowsheet'}: {item['message']}" for item in view["findings"]
                              if (item.get("object"), item["message"]) not in warned
@@ -97,7 +121,7 @@ def with_previous(directory: Path, run: dict[str, Any], view: dict[str, Any], do
 
     if view["label"] != "current":
         return view
-    meaning = draft.content_digest(document)
+    meaning = draft.content_digest({**document, "name": ""})  # another name is the same plant
     earlier = [row for row in draft.list_runs(directory) if row["started_at"] < run["started_at"]
                and row.get("action") == "run" and row["outcome"].get("results_available") == "converged"]
     for row in earlier[:LOOK_BACK]:
@@ -105,7 +129,7 @@ def with_previous(directory: Path, run: dict[str, Any], view: dict[str, Any], do
             before_document = draft.load_revision(directory, row["draft_revision"])["document"]
         except draft.DraftError:
             continue
-        if draft.content_digest(before_document) != meaning:
+        if draft.content_digest({**before_document, "name": ""}) != meaning:
             before = results_view.build(row, before_document, workspace_id=workspace_id)
             return {**view, "previous": compare(view, document, before, before_document)}
     return view
@@ -127,5 +151,6 @@ def for_the_model(view: dict[str, Any]) -> dict[str, Any]:
     row = view.get("previous")
     if not row:
         return {}
-    return {"against_the_run_before": {key: row[key] for key in ("changes", "moved", "same_count", "new_warnings")},
+    return {"against_the_run_before": {key: row[key] for key in ("changes", "changes_count", "moved", "moved_count", "same_count",
+                                                        "new_warnings")},
             "final_check": QUESTIONS}

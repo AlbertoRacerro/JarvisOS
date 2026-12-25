@@ -422,8 +422,8 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
             if (run_result.get("outcome") or {}).get("results_available") == "converged":
                 limit_checks = run_result.get("limit_checks") or []
         before = (run_result or {}).get("previous")
-        compared = (f"Against the run before: changed {'; '.join(before['changes'][:6]) or 'nothing'}. "
-                    f"Moved {'; '.join(before['moved'][:8]) or 'nothing'}.\n") if before else ""
+        compared = (f"Against the run before: changed {_first(before['changes'], before['changes_count'], 6)}. "
+                    f"Moved {_first(before['moved'], before['moved_count'], 8)}.\n") if before else ""
         shear_rows = _shear_brief_rows(workspace_id, draft_id, document, run_result)
         if shear_rows:
             selected_info.extend(shear_rows)
@@ -665,6 +665,12 @@ def _hydraulics_label(pin: dict | None) -> str:
         return "literature correlation"
     return (f"CFD reduced model {_safe_surface_label(pin.get('reduced_model_version_id'), 'unknown')} "
             f"(studio version {_safe_surface_label(pin.get('studio_version_id'), 'unknown')})")
+
+
+def _first(texts: list[str], count: int, shown: int) -> str:
+    """The first ones, and how many are left out."""
+    more = count - min(shown, len(texts))
+    return ("; ".join(texts[:shown]) or "nothing") + (f"; and {more} more" if more else "")
 
 
 def _pbr_brief_rows(workspace_id: str, pbr_units: list[dict], last_run: dict | None) -> list[str]:

@@ -82,3 +82,27 @@ def test_the_same_flowsheet_and_an_unsolved_run_have_nothing_beside_them(earlier
     unsolved = {**_view("r4", 4.0), "label": "last_iterate"}
     assert "previous" not in run_compare.with_previous(tmp_path, {"run_id": "r4", "started_at": "r4"}, unsolved, earlier["r4"], workspace_id="w")
     assert run_compare.for_the_model(unsolved) == {}
+
+
+def test_what_is_not_a_number_of_a_unit_is_said_too_and_a_new_name_is_not_a_change() -> None:
+    now = _document()
+    now["name"] = "Another name"
+    assert run_compare.changes(_document(), now) == []
+    now["solver"] = {"method": "wegstein"}
+    now["reactions"] = {"r1": {"rate_constant": {"value": 0.2, "unit": "1/s", "si": 0.2}}}
+    now["objects"]["p"]["limits"] = {"power": {"max": 100}}
+    assert run_compare.changes(_document(), now) == ["P-1 limits power max: none → 100", "solver method: none → wegstein",
+                                                     "reactions r1 rate constant: none → 0.2 1/s"]
+
+
+def test_the_error_of_the_solver_never_counts_as_a_change_of_the_plant() -> None:
+    now, before = _view("b", 4.0), _view("a", 4.0)
+    now["units"]["P-1"]["quantities"]["mass_flow_error"] = {"value": 4e-9, "unit": "kg/s"}
+    before["units"]["P-1"]["quantities"]["mass_flow_error"] = {"value": -1e-9, "unit": "kg/s"}
+    assert run_compare.compare(now, _document(), before, _document())["moved"] == []
+
+
+def test_a_long_list_says_how_much_is_left_out() -> None:
+    from app.modules.workspace_actions.service import _first
+
+    assert _first(["a", "b", "c"], 9, 2) == "a; b; and 7 more" and _first([], 0, 6) == "nothing"

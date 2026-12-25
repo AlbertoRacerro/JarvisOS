@@ -50,7 +50,7 @@ whatever its HTTP method, so `wired` can over-report; `orphan` must not. `python
 | `backend/app/modules/studio` | live | Studio: engineer-authored models (source, units, equations, geometry, procedures), derived documentation and example workspaces. | 24 / 24 | — (+40 through imports) | 13 / 0 / 0 | yes (13) | yes (1) | n/a | meets | 3500 |
 | `backend/app/modules/studio_runtime` | live | Isolated execution of explicitly submitted engineering Python (bubblewrap sandbox). | 1 / 2 | — (+40 through imports) | 4 / 0 / 0 | yes (15) | no (0) | n/a | meets | 600 |
 | `backend/app/modules/voice` | live | Speech to text for the chat, on this computer: started when the microphone is used and unloaded when idle. | 3 / 3 | — | 3 / 0 / 0 | yes (1) | no (0) | n/a | meets | 300 |
-| `backend/app/modules/workspace_actions` | live | Typed, governed assistant actions over Process and BLUECAD owners, with apply and undo. | 4 / 4 | `bluecad_act`, `bluecad_draft`, `bluecad_read`, `environment_fetch`, `process_act`, `process_read`, `studio_act`, `studio_read`, `versions_act`, `versions_read` (+13 through imports) | 6 / 0 / 0 | yes (34) | yes (5) | n/a | meets | 5700 |
+| `backend/app/modules/workspace_actions` | live | Typed, governed assistant actions over Process and BLUECAD owners, with apply and undo. | 4 / 4 | `bluecad_act`, `bluecad_draft`, `bluecad_read`, `environment_fetch`, `process_act`, `process_read`, `studio_act`, `studio_read`, `versions_act`, `versions_read` (+13 through imports) | 6 / 0 / 0 | yes (35) | yes (5) | n/a | meets | 5700 |
 | `backend/app/modules/workspaces` | live | Workspaces (create, archive, restore, rename), design versions (diff, Pareto ranking, scale similarity, evidence distance) and design components; seeds the default workspace. | 62 / 63 | — (+40 through imports) | 15 / 0 / 0 | yes (123) | yes (59) | n/a | meets | 6400 |
 
 ### Not wired: backend-only and orphan items
@@ -192,7 +192,7 @@ See `### Not wired: backend-only and orphan items` above for item-level details.
 - `backend/app/modules/studio` (`tested=yes (13)`, `e2e=yes (1)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/studio_runtime` (`tested=yes (15)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/voice` (`tested=yes (1)`, `e2e=no (0)`, `public_case=n/a`, `alpha_target=meets`)
-- `backend/app/modules/workspace_actions` (`tested=yes (34)`, `e2e=yes (5)`, `public_case=n/a`, `alpha_target=meets`)
+- `backend/app/modules/workspace_actions` (`tested=yes (35)`, `e2e=yes (5)`, `public_case=n/a`, `alpha_target=meets`)
 - `backend/app/modules/workspaces` (`tested=yes (123)`, `e2e=yes (59)`, `public_case=n/a`, `alpha_target=meets`)
 
 ## Other areas
