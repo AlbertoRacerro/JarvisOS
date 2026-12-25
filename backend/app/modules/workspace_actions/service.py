@@ -110,6 +110,17 @@ def _find_draft(workspace_id: str, revision: str | None = None, draft_id: str | 
 NEW_FLOWSHEET = "new"  # the base revision of a project that has no flowsheet yet
 
 
+def _first_flowsheet(workspace_id: str) -> tuple[str, dict] | None:
+    """The blank sheet a first flowsheet starts from; None when the project got one in the meantime."""
+    return None if draft.list_drafts(workspace_id) else ("", {"document": draft.empty_document("Process draft")})
+
+
+def _open_first_flowsheet(workspace_id: str, request: ActionRequest) -> ActionRequest:
+    """Only once the edits are known to be good and agreed to: nothing else leaves an empty flowsheet behind."""
+    created = draft.create_draft(workspace_id, "Process draft")
+    return request.model_copy(update={"base_revision": str(created["revision"]), "draft_id": str(created["draft_id"])})
+
+
 def flowsheet_catalogue() -> str:
     """What can be drawn and with which words: the names a request must use."""
     units = []
@@ -1755,7 +1766,7 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
         return _store(outcome, request, origin)
 
     first = request.base_revision == NEW_FLOWSHEET
-    found = ("", {"document": draft.empty_document("Process draft")}) if first else _find_draft(
+    found = _first_flowsheet(workspace_id) if first else _find_draft(
         workspace_id, revision=request.base_revision, draft_id=request.draft_id)
     if not found:
         return _store(
@@ -1826,12 +1837,11 @@ def submit(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> A
             request,
             origin,
         )
-    if first:  # only now that the edits are known to be good: a refused one leaves no empty flowsheet behind
-        created = draft.create_draft(workspace_id, "Process draft")
-        draft_id = str(created["draft_id"])
-        request = request.model_copy(update={"base_revision": str(created["revision"]), "draft_id": draft_id})
     # Every flowsheet edit is a draft revision with undo: only a cloud model's edits wait for a click.
     tier: Literal["immediate", "confirm"] = "confirm" if origin.kind == "relay" else "immediate"
+    if first and tier == "immediate":
+        request = _open_first_flowsheet(workspace_id, request)
+        draft_id = str(request.draft_id)
     result = _outcome(
         workspace_id,
         request,
@@ -2207,6 +2217,15 @@ def _port_index(unit_type: str, port_name: str | None, end: str) -> int:
     return ports.index(port_name)
 
 
+def _free_place(objects: dict) -> tuple[int, int]:
+    """After everything drawn; a plant longer than the drawing goes on in the row below."""
+    x, y = int(max((item["x"] for item in objects.values()), default=0)) + 280, 0
+    while x > 4700 and y < 4800:
+        y += 400
+        x = int(max((item["x"] for item in objects.values() if abs(item["y"] - y) < 200), default=-280)) + 280
+    return x, y
+
+
 def _next_id(objects: dict, prefix: str, ops: list | None = None) -> str:
     index = len(objects) + 1
     used = set(objects)
@@ -2281,13 +2300,21 @@ def _process_ops(document: dict, request: ActionRequest, workspace_id: str | Non
     return ops, changes
 
 
-def _outer_stream(document: dict, unit: dict, port: int, *, end: str, tag: str | None) -> tuple[str, str, list[DraftOp]]:
+def _outer_stream(document: dict, unit: dict, port_name: str | None, *, end: str,
+                  tag: str | None) -> tuple[str, str, list[DraftOp]]:
     """A stream that begins or ends the plant, drawn on the free side of its unit."""
     objects = document["objects"]
-    used = next((item for item in objects.values() if item["kind"] == "stream"
-                 and (item.get(end) or {}).get("unit") == unit["id"] and item[end].get("port") == port), None)
-    if used is not None:
-        raise ValueError(f"That side of {unit['tag']} is already taken by {used['tag']}.")
+    way = "inlet" if end == "target" else "outlet"
+    spec = draft.UNIT_REGISTRY[unit["type"]]
+    names = spec.inlets if way == "inlet" else spec.outlets
+    # Energy has its own ports, counted apart.
+    used = {item[end].get("port"): item["tag"] for item in objects.values() if item["kind"] == "stream"
+            and item["type"] != "EnergyStream" and (item.get(end) or {}).get("unit") == unit["id"]}
+    free = [index for index in range(len(names)) if index not in used]
+    port = _port_index(unit["type"], port_name, way) if port_name or not free else free[0]
+    if port in used:
+        raise ValueError(f"That {way} of {unit['tag']} is already taken by {used[port]}; free {way}s: "
+                         f"{', '.join(names[index] for index in free) or 'none'}.")
     stream_id, name = _next_id(objects, "s"), tag or _next_tag(objects, "FEED_" if end == "target" else "OUT_")
     side = -1 if end == "target" else 1
     return stream_id, name, [
@@ -2508,14 +2535,15 @@ def _step_ops(document: dict, request: ActionRequest, workspace_id: str | None =
             near = _target(document, action.near, "unit") if action.near else None
             tag = action.tag or _next_tag(objects, f"{action.type}_", ops)
             unit_id = _next_id(objects, "u", ops)
+            place = (near["x"] + 120, near["y"]) if near else _free_place(objects)
             ops.append(
                 AddUnit(
                     op="add_unit",
                     id=unit_id,
                     type=action.type,
                     tag=tag,
-                    x=(near or {"x": max((o["x"] for o in objects.values()), default=0) + 160})["x"] + 120,
-                    y=(near or {"y": 0})["y"],
+                    x=min(5000, place[0]),
+                    y=place[1],
                 )
             )
             changes.append(ChangeLine(label=f"{tag} — new {action.type}", after="added"))
@@ -2530,8 +2558,7 @@ def _step_ops(document: dict, request: ActionRequest, workspace_id: str | None =
                                           after=action.property_package))
         elif action.op == "add_feed":
             unit = _target(document, action.to, "unit")
-            stream_id, tag, made = _outer_stream(document, unit, _port_index(unit["type"], action.to_port, "inlet"),
-                                                 end="target", tag=action.tag)
+            stream_id, tag, made = _outer_stream(document, unit, action.to_port, end="target", tag=action.tag)
             ops.extend(made)
             changes.append(ChangeLine(label=f"{tag} — feed", after=f"→ {unit['tag']}"))
             if action.values or action.composition:
@@ -2544,8 +2571,7 @@ def _step_ops(document: dict, request: ActionRequest, workspace_id: str | None =
                     changes.append(ChangeLine(label=f"{tag} composition", after=str(action.composition)))
         elif action.op == "add_product":
             unit = _target(document, action.source, "unit")
-            _stream_id, tag, made = _outer_stream(document, unit, _port_index(unit["type"], action.source_port, "outlet"),
-                                                  end="source", tag=action.tag)
+            _stream_id, tag, made = _outer_stream(document, unit, action.source_port, end="source", tag=action.tag)
             ops.extend(made)
             changes.append(ChangeLine(label=f"{tag} — product", after=f"{unit['tag']} →"))
         elif action.op == "insert_unit_after":
@@ -2575,9 +2601,9 @@ def _step_ops(document: dict, request: ActionRequest, workspace_id: str | None =
             ops.extend(
                 [
                     AddUnit(
-                        op="add_unit", id=new_unit_id, type=action.type, tag=new_tag, x=near["x"] + 160, y=near["y"]
+                        op="add_unit", id=new_unit_id, type=action.type, tag=new_tag, x=min(5000, near["x"] + 160), y=near["y"]
                     ),
-                    AddStream(op="add_stream", id=stream_id, tag=stream_tag, x=near["x"] + 80, y=near["y"]),
+                    AddStream(op="add_stream", id=stream_id, tag=stream_tag, x=min(5000, near["x"] + 80), y=near["y"]),
                     Disconnect(op="disconnect", stream=outlet["id"], end="source"),
                     DraftConnect(
                         op="connect",
@@ -2867,7 +2893,9 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
             outcome.state, outcome.reason_code, outcome.reason = "refused", "build_failed", str(exc)
         _save_outcome(outcome)
         return outcome
-    found = _find_draft(workspace_id, revision=request.base_revision, draft_id=request.draft_id)
+    first = request.base_revision == NEW_FLOWSHEET
+    found = _first_flowsheet(workspace_id) if first else _find_draft(
+        workspace_id, revision=request.base_revision, draft_id=request.draft_id)
     if not found:
         outcome.state, outcome.reason_code, outcome.reason = "stale", "stale", "Process draft head has moved."
     else:
@@ -2885,6 +2913,9 @@ def apply(workspace_id: str, action_id: str) -> ActionOutcome:
                 outcome.reason = "The model card changed after this proposal; ask again to pin its current revision."
                 _save_outcome(outcome)
                 return outcome
+            if first:
+                request = _open_first_flowsheet(workspace_id, request)
+                draft_id, outcome.base_revision = str(request.draft_id), request.base_revision
             updated = draft.patch(
                 workspace_id,
                 draft_id,

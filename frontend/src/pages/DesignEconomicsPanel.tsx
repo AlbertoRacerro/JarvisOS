@@ -206,17 +206,24 @@ export default function DesignEconomicsPanel({
 
   // Jarvis changed the costs: read them again, unless something typed here is still to be saved.
   const typed = useRef(false);
+  const savedNow = useRef("");
+  savedNow.current = savedModel;
   typed.current = Boolean(evaluation) && JSON.stringify(model) !== savedModel;
-  const readAgain = async () => {
+  const readAgain = async (evenOverTyped: boolean) => {
     try {
       const res = await getWorkspaceEconomics(workspaceId);
+      if (typed.current && !evenOverTyped) {
+        const theirs = JSON.stringify({ ...res.model, production_drivers: res.model.production_drivers ?? DEFAULT_DRIVERS });
+        if (theirs !== savedNow.current) setChangedMeanwhile(true);
+        return;
+      }
       show(res);
       setIsPreview(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Impossibile caricare il modello economico.");
     }
   };
-  useEffect(() => listenForJarvisChange(() => { if (typed.current) setChangedMeanwhile(true); else void readAgain(); }), [workspaceId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => listenForJarvisChange(() => void readAgain(false)), [workspaceId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const updateAssumptions = <K extends keyof EconomicsAssumptions>(key: K, value: EconomicsAssumptions[K]) => {
     setModel((current) => ({
@@ -358,7 +365,7 @@ export default function DesignEconomicsPanel({
             {updatedAt ? `Ultimo salvataggio: ${updatedAt}` : "Modello non ancora salvato su questa versione."}
           </p>
           {changedMeanwhile && <p className="design-costs__meta" role="status">
-            Jarvis ha cambiato i costi mentre qui c'è qualcosa di scritto e non salvato. <button type="button" onClick={() => void readAgain()}>Mostra i suoi</button>
+            Jarvis ha cambiato i costi mentre qui c'è qualcosa di scritto e non salvato. <button type="button" onClick={() => void readAgain(true)}>Mostra i suoi</button>
           </p>}
         </div>
         <div className="design-costs__actions">

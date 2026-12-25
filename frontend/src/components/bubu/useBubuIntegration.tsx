@@ -60,9 +60,12 @@ export function useBubuIntegration(navigate: Navigate): { integration: BubuInteg
     try { setShot(await captureTab()); } catch (error) { setMediaError(captureErrorText(error)); }
   };
 
-  // The newest reply's directives stay on screen until the next reply (or Sleep) replaces them.
+  // The newest reply's directives stay on screen until the next reply (or Sleep) replaces them. An answer from before
+  // this page was opened points at nothing: whoever comes back did not just ask where something is.
   const reply = latestReply(conversation.turns);
-  useEffect(() => { setPoints(reply ? parsePointDirectives(reply.text).points : []); }, [reply?.id, reply?.text]);
+  const askedHere = useRef(false);
+  if (conversation.pending) askedHere.current = true;
+  useEffect(() => { setPoints(reply && askedHere.current ? parsePointDirectives(reply.text).points : []); }, [reply?.id, reply?.text]);
 
   const getExtras = async (): Promise<BubuExtras> => {
     let frame: string | null = null;

@@ -6,7 +6,7 @@ import math
 import re
 import sqlite3
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
@@ -2301,6 +2301,13 @@ def interaction_number_provenance(
         return None
 
 
+def _is_recent(moment: str) -> bool:
+    try:
+        return datetime.now(UTC) - datetime.fromisoformat(moment) < timedelta(minutes=10)
+    except (TypeError, ValueError):
+        return True
+
+
 def interaction_changes(connection: sqlite3.Connection, interaction_id: str) -> int:
     """How many changes this answer has made so far: the open page reads itself again when it grows."""
     return int(connection.execute(
@@ -2502,7 +2509,9 @@ def _interaction_from_row(
         number_provenance=number_provenance,
         ways=interaction_ways(connection, str(row["id"])) if connection is not None else [],
         follow=interaction_follow(connection, str(row["id"])) if connection is not None else None,
-        changes=interaction_changes(connection, str(row["id"])) if connection is not None else 0,
+        # Only an answer still at work, or just finished, has changes the open page may not show yet.
+        changes=interaction_changes(connection, str(row["id"]))
+        if connection is not None and (completed_at is None or _is_recent(completed_at)) else 0,
         number_check=number_check(connection, str(row["id"])) if connection is not None else None,
         id=str(row["id"]),
         request_id=str(row["request_id"]),

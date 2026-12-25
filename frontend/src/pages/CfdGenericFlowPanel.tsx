@@ -451,6 +451,10 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
 
   const alive = useRef(true);
   const shownFor = useRef("");
+  const jarvisChanged = useRef(false);
+  const dirtyRef = useRef(false);
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
   const listRequest = useRef(0);
   const cursorRef = useRef(0);
   useEffect(() => {
@@ -462,6 +466,8 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
 
   useEffect(() => {
     let active = true;
+    const byJarvis = jarvisChanged.current;
+    jarvisChanged.current = false;
     if (shownFor.current !== `${projectId}/${versionId}/${componentId}`) {
       setSchema(null);
       setSaved(null);
@@ -479,6 +485,11 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
     ])
       .then(([loadedSchema, loadedSetup, loadedMeshRuns, loadedMeshSetup]) => {
         if (!active) return;
+        if (byJarvis && dirtyRef.current) {
+          if (JSON.stringify(loadedSetup) !== JSON.stringify(savedRef.current))
+            setEditNotice("Jarvis changed this setup while something here is still to be saved.");
+          return;
+        }
         setDomain(meshDomain(loadedMeshSetup));
         setSchema(loadedSchema);
         setSaved(loadedSetup);
@@ -591,12 +602,11 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
     [schema, saved, meshRuns],
   );
   const dirty = !!(saved && draft && savedDraft && schema && draftDiffers(draft, savedDraft, schema));
-  const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   useEffect(() => listenForJarvisChange(() => {
     void loadRuns();
-    if (dirtyRef.current) setEditNotice("Jarvis changed this setup while something here is still to be saved.");
-    else setReloads((count) => count + 1);
+    jarvisChanged.current = true;
+    setReloads((count) => count + 1);
   }), [loadRuns]);
   const problems = draft ? draftProblems(draft) : [];
   const effective = useMemo(
@@ -953,7 +963,7 @@ export default function CfdGenericFlowPanel({ projectId, versionId, component, o
                 </tr>
               ) : (
                 runs.map((item) => (
-                  <tr key={item.run_id} title={item.run_id}>
+                  <tr key={item.run_id} title={item.run_id} data-runs-by-itself>
                     <td>{item.queued_at}</td>
                     <td>{item.solver_mode}</td>
                     <td>

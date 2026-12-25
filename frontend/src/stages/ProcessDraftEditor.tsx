@@ -241,6 +241,18 @@ function quantitiesFrom(form: FormState, stored?: Record<string, StoredQuantity 
   return result;
 }
 
+/** What the boxes of an open object show before anything is typed in them. */
+function boxesOf(item: DraftObject | null | undefined, compounds: readonly string[] = []) {
+  const always = { rename: item?.tag ?? "", mode: item?.mode ?? "",
+    composition: Object.fromEntries(compounds.map((name) => [name, String(item?.spec?.composition?.[name] ?? "")])) };
+  return item?.kind !== "stream" ? always : { ...always,
+    flowBasis: item.spec?.molar_flow ? "molar_flow" as const : "mass_flow" as const,
+    stateBasis: item.spec?.vapor_fraction ? "vapor_fraction" as const : "temperature" as const,
+    compositionBasis: item.spec?.composition_basis ?? "mass" as const,
+    cultureEnabled: Boolean(item.spec?.culture),
+    cultureForm: Object.fromEntries(Object.entries(item.spec?.culture ?? {}).map(([key, value]) => [key, { text: String(value.value), unit: value.unit }])) as FormState };
+}
+
 export default function ProcessDraftEditor({ workspaceId, initialDraftId, navigate, dynamicLink = true, onOpenUnit, onSelectUnit }: Readonly<{
   workspaceId: string; initialDraftId?: string; navigate?: Navigate;
   /** The line pointing to Design › Dynamic; Design's own Plant stage has the stage button instead. */
@@ -420,7 +432,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   // Setup (species and thermodynamics) opens by default only while the draft declares no compounds.
   const draftKey = draft?.draft_id;
   const hasCompounds = Boolean(draft?.compounds.length);
-  useEffect(() => { if (draftKey && !playback) setSetupOpen(!hasCompounds); }, [draftKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (draftKey && !playing.current) setSetupOpen(!hasCompounds); }, [draftKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // Spec 182: Setup is an overlay drawer opened from the toolbar; opening moves focus into it, closing returns it.
   const setupRef = useRef<HTMLElement | null>(null);
   const setupToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -532,7 +544,10 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     // An object the user has open stays open: it may hold values still being typed.
     setSelectedId((current) => current ?? (changed.find((item) => item.kind === "unit") ?? changed[0]).id);
   };
+  const playing = useRef(false);
+  playing.current = playback !== null;
   const showFrame = (frames: PlaybackFrame[], index: number) => {
+    playing.current = true;
     setPlayback({ frames, index });
     setSelectedId(frames[index].selectedId);
     setSetupOpen(frames[index].setup);
@@ -564,7 +579,14 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
       page?.removeEventListener("keydown", endPlayback, true);
     };
   }, [playback]); // eslint-disable-line react-hooks/exhaustive-deps
-  const typing = Object.keys(form).length > 0 || Object.keys(optionForm).length > 0 || drag !== null || routeDrag !== null;
+  // Values being typed, against what the boxes of the open object showed before this change.
+  const typing = (before: DraftProjection | null) => {
+    if (playback) return false; // a key or a click ends the show, so nothing is typed during it
+    if (Object.keys(form).length || Object.keys(optionForm).length || drag || routeDrag) return true;
+    const item = before?.objects.find((object) => object.id === selectedId);
+    const typed: Record<string, unknown> = { rename, mode, composition, flowBasis, stateBasis, compositionBasis, cultureEnabled, cultureForm };
+    return Boolean(item) && Object.entries(boxesOf(item, before?.compounds)).some(([name, shown]) => JSON.stringify(typed[name]) !== JSON.stringify(shown));
+  };
   const [jarvisWorking, setJarvisWorking] = useState(false);
   useEffect(() => listenForJarvisWorking(setJarvisWorking), []);
   const jarvisEdits = useRef(false);
@@ -574,13 +596,13 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     const before = drawnDraft.current;
     drawnDraft.current = saved;
     const other = before && saved && before.draft_id !== saved.draft_id;
-    if (!saved || other || before?.revision === saved.revision) { if (other) setPlayback(null); return; }
+    if (!saved || other || before?.revision === saved.revision) { if (!saved || other) setPlayback(null); return; }
     const byJarvis = before ? saved.revision !== ownRevision.current && (jarvisWorking || jarvisEdits.current) : jarvisEdits.current;
     jarvisEdits.current = false;
     if (!byJarvis) return;
     if (before) showChanges(before, saved);
     // Values being typed are never swept away by the show.
-    const frames = typing ? [] : playbackFrames(before, saved);
+    const frames = typing(before) ? [] : playbackFrames(before, saved);
     if (!frames.length) return;
     if (playback) setPlayback({ frames: [...playback.frames, ...frames], index: playback.index });
     else showFrame(frames, 0);
@@ -648,19 +670,17 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     setForm({});
     setCultureForm({});
     setOptionForm({});
-    setRename(selected?.tag ?? "");
-    setMode(selected?.mode ?? "");
-    if (selected?.kind === "stream") {
-      setFlowBasis(selected.spec?.molar_flow ? "molar_flow" : "mass_flow");
-      setStateBasis(selected.spec?.vapor_fraction ? "vapor_fraction" : "temperature");
-      setCompositionBasis(selected.spec?.composition_basis ?? "mass");
-      setCultureEnabled(Boolean(selected.spec?.culture));
-      setCultureForm(Object.fromEntries(Object.entries(selected.spec?.culture ?? {}).map(([key, value]) =>
-        [key, { text: String(value.value), unit: value.unit }])));
+    const boxes = boxesOf(selected, draft?.compounds);
+    setRename(boxes.rename);
+    setMode(boxes.mode);
+    setComposition(boxes.composition);
+    if ("flowBasis" in boxes) {
+      setFlowBasis(boxes.flowBasis);
+      setStateBasis(boxes.stateBasis);
+      setCompositionBasis(boxes.compositionBasis);
+      setCultureEnabled(boxes.cultureEnabled);
+      setCultureForm(boxes.cultureForm);
     }
-    setComposition(
-      Object.fromEntries((draft?.compounds ?? []).map((name) => [name, String(selected?.spec?.composition?.[name] ?? "")])),
-    );
   }, [selected?.id, draft?.revision, playback?.index]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setReactorTab("Setup"); }, [selected?.id]);
 
@@ -1772,7 +1792,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     <div className="draft-editor" onKeyDown={onEditorKeyDown}>
       {playback && <>
         <BubuPointer points={[{ id: playback.frames[playback.index].target, label: playback.frames[playback.index].label }]} />
-        <button type="button" className="draft-playback" data-testid="jarvis-playback" title="Show the finished flowsheet now">
+        <button type="button" className="draft-playback" data-testid="jarvis-playback" title="Show the finished flowsheet now" onClick={endPlayback}>
           Jarvis is filling this in · {playback.index + 1} of {playback.frames.length} · Skip
         </button>
       </>}

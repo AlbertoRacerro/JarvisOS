@@ -13,6 +13,7 @@ from app.modules.agents.hermes.ways import NEEDS, WAYS, WAYS_EVENT, interaction_
 from app.modules.ai.thread_service import _install_surface_grants, _turn_tools, interaction_activity
 from app.modules.events.service import log_event
 from app.modules.process_stack import draft
+from app.modules.process_stack.draft_models import AddStream, Connect
 from app.modules.workspace_actions.models import ActionOrigin, ActionOutcome, ActionRequest, SurfaceRef
 from app.modules.workspace_actions.service import apply, submit, surface_brief, undo
 from tests.plumbing_170_support import new_workspace
@@ -211,3 +212,56 @@ def test_a_list_written_as_text_is_read_as_a_list() -> None:
                         _tool_forms()["jarvis_economics_act"])["capex_item"]
     assert costs == {"id": "7", "name": "Pump", "unit_cost": 350, "quantity": "two"}  # what cannot be read is left to the tool
     assert as_declared({"anything": "[1]"}, None) == {"anything": "[1]"}
+
+
+def test_a_first_flowsheet_never_doubles_the_one_the_user_just_opened() -> None:
+    workspace_id = new_workspace()
+    mine = draft.create_draft(workspace_id, "Mine")
+    assert _submit(workspace_id, PLANT).state == "stale"
+    assert [row["draft_id"] for row in draft.list_drafts(workspace_id)] == [mine["draft_id"]]
+
+
+def test_a_first_flowsheet_of_a_cloud_model_exists_only_after_the_yes() -> None:
+    workspace_id = new_workspace()
+    request = ActionRequest.model_validate({"surface": "process", "base_revision": "new", "rationale": "test", "actions": PLANT})
+    origin = ActionOrigin(kind="relay", thread_id="t-relay", relay_run_id="r-1")
+    proposed = submit(workspace_id, request, origin)
+    assert proposed.state == "proposed", proposed.reason
+    assert draft.list_drafts(workspace_id) == []
+    done = apply(workspace_id, proposed.action_id)
+    assert done.state == "applied" and done.draft_id, done.reason
+    assert "P-1" in _by_tag(draft.projection(workspace_id, done.draft_id))
+    assert undo(workspace_id, proposed.action_id).state == "undone"
+    assert not draft.projection(workspace_id, done.draft_id)["objects"]
+
+
+def test_energy_takes_no_material_side_and_a_second_feed_finds_the_free_one() -> None:
+    workspace_id = new_workspace()
+    outcome = _submit(workspace_id, [{"op": "add_unit", "type": "Heater", "tag": "HX-1"}, {"op": "add_unit", "type": "Mixer", "tag": "M-1"}])
+    assert outcome.state == "applied" and outcome.draft_id
+    heater = _by_tag(draft.projection(workspace_id, outcome.draft_id))["HX-1"]
+    patched = draft.patch(workspace_id, outcome.draft_id, str(outcome.result_revision), [
+        AddStream(op="add_stream", id="e1", tag="E-1", stream_type="energy", x=0, y=200),
+        Connect(op="connect", stream="e1", end="target", unit=heater["id"], port=0)])
+    fed = _submit(workspace_id, [{"op": "add_feed", "to": "HX-1"}, {"op": "add_feed", "to": "M-1", "tag": "A"},
+                                 {"op": "add_feed", "to": "M-1", "tag": "B"}], patched["revision"], outcome.draft_id)
+    assert fed.state == "applied", fed.reason
+    items = _by_tag(draft.projection(workspace_id, outcome.draft_id))
+    assert items["A"]["target"]["port"] != items["B"]["target"]["port"]
+
+
+def test_a_long_plant_goes_on_in_the_row_below() -> None:
+    workspace_id = new_workspace()
+    outcome = _submit(workspace_id, [{"op": "add_unit", "type": "Valve", "tag": f"V-{n}"} for n in range(40)])
+    assert outcome.state == "applied" and outcome.draft_id, outcome.reason
+    places = {(item["x"], item["y"]) for item in draft.projection(workspace_id, outcome.draft_id)["objects"]}
+    assert len(places) == 40 and len({y for _x, y in places}) > 1
+
+
+def test_a_new_price_leaves_the_rest_of_the_item_as_it_was() -> None:
+    from app.modules.agents.hermes.economics_tool import CapexItem, _over
+
+    pump = CapexItem.model_validate({"id": "c1", "name": "Pump", "unit_cost": 100, "quantity": 3, "notes": "quoted in May"})
+    changed = CapexItem.model_validate(_over([pump], {"id": "c1", "unit_cost": 120}))
+    assert (changed.unit_cost, changed.quantity, changed.notes, changed.name) == (120, 3, "quoted in May", "Pump")
+    assert _over([pump], {"id": "c2", "name": "Valve"}) == {"id": "c2", "name": "Valve"}

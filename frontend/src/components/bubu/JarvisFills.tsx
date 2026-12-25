@@ -16,7 +16,7 @@ function readBoxes(kind: "boxes" | "rows"): Box[] {
   const root = document.querySelector("main") ?? document.body;
   const seen = new Map<string, number>();
   return [...root.querySelectorAll<HTMLElement>(kind === "boxes" ? "input, select, textarea" : "tbody tr, article, dl > div")]
-    .filter((element) => !isBubuUi(element) && (kind === "boxes" || !element.querySelector("input, select, textarea")))
+    .filter((element) => !isBubuUi(element) && !element.closest("[data-runs-by-itself]") && (kind === "boxes" || !element.querySelector("input, select, textarea")))
     .map((element) => {
       let name: string, value: string, label = "";
       if (kind === "boxes") {
@@ -47,28 +47,38 @@ export function JarvisFills() {
   useEffect(() => {
     let timer = 0;
     let waiting: { boxes: Box[]; rows: Box[] } | null = null; // the page before changes not shown yet
+    const typed = new Set<string>(); // boxes the user wrote in since then: theirs, not Jarvis's
+    const wrote = (event: Event) => { const key = (event.target as HTMLElement).dataset?.jarvisFill; if (key) typed.add(key); };
+    document.addEventListener("input", wrote, true);
+    document.addEventListener("change", wrote, true);
     const stop = listenForJarvisChange(() => {
       if (location.pathname === "/design/process") return;
       window.clearInterval(timer);
       const page = here(), since = Date.now();
+      if (!waiting) typed.clear();
       const before = waiting ?? { boxes: readBoxes("boxes"), rows: readBoxes("rows") };
       waiting = before;
       let last = "";
       timer = window.setInterval(() => {
         if (here() !== page || Date.now() - since > WAIT_MS) { window.clearInterval(timer); waiting = null; return; }
-        const boxes = changedBoxes(before.boxes, readBoxes("boxes"));
+        const boxes = changedBoxes(before.boxes, readBoxes("boxes")).filter((box) => !typed.has(box.key));
         const found = boxes.length ? boxes : changedBoxes(before.rows, readBoxes("rows")).filter((row) => row.value);
         const now = JSON.stringify(found);
         if (found.length && now === last) {
           window.clearInterval(timer);
           waiting = null;
           // Still pointing at the change before this one: this one comes after it.
-          setPlay((current) => (current ? { ...current, boxes: [...current.boxes, ...found] } : { boxes: found, index: 0, page }));
+          setPlay((current) => (current?.page === page ? { ...current, boxes: [...current.boxes, ...found] } : { boxes: found, index: 0, page }));
         }
         last = now;
       }, LOOK_MS);
     });
-    return () => { stop(); window.clearInterval(timer); };
+    return () => {
+      stop();
+      window.clearInterval(timer);
+      document.removeEventListener("input", wrote, true);
+      document.removeEventListener("change", wrote, true);
+    };
   }, []);
 
   useEffect(() => {

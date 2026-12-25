@@ -15,8 +15,8 @@ const draft = (objects, more = {}) => ({ draft_id: "d", revision: "2:b", compoun
 // From nothing: the fluid first, then the units, then what enters; the last frame is the saved flowsheet.
 const whole = draft([feed, pump]);
 const first = playbackFrames(null, whole);
-assert.deepEqual(first.map((f) => f.target), [fieldTarget("compounds"), fieldTarget("property_package"), objectTarget("u1"), fieldTarget("mode"),
-  fieldTarget("outlet_pressure"), fieldTarget("efficiency"), objectTarget("s1"), fieldTarget("pressure"), fieldTarget("composition")].filter((t) => first.some((f) => f.target === t)));
+assert.deepEqual(first.map((f) => f.target), [fieldTarget("compounds"), fieldTarget("property_package"), objectTarget("u1"), // a new unit comes with its way of working
+  fieldTarget("outlet_pressure"), fieldTarget("efficiency"), objectTarget("s1"), fieldTarget("pressure"), fieldTarget("composition")]);
 assert.equal(first[0].setup, true);
 const last = first.at(-1).draft;
 assert.deepEqual(Object.fromEntries(last.objects.map((o) => [o.id, { ...o }])).u1.params, pump.params);

@@ -611,7 +611,7 @@ _ECONOMICS_ACT_TOOL = {
                 "periodic_maintenance_pct": {"type": "number"}, "operating_hours_per_year": {"type": "number"},
             }, "additionalProperties": False},
             "capex_item": {"type": "object", "description": "For upsert_capex_item: something bought once. One call for each; "
-                           "an id already there is replaced.", "properties": {
+                           "with an id already there, only the fields given change.", "properties": {
                 "id": {"type": "string", "maxLength": 128}, "name": {"type": "string", "maxLength": 200},
                 "unit_cost": {"type": "number", "description": "price of one"}, "quantity": {"type": "number"},
                 "category": {"type": "string", "enum": ["equipment", "instrumentation", "piping", "civil", "installation", "other"]},

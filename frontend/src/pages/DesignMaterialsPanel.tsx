@@ -96,7 +96,9 @@ export default function DesignMaterialsPanel({ workspaceId }: { workspaceId: str
       const old = new Map((data?.materials ?? []).map((card) => [card.material_id, JSON.stringify(card)]));
       const written = res.materials.find((card) => old.get(card.material_id) !== JSON.stringify(card));
       setData(res);
-      if (written) setSelectedId(written.material_id);
+      // A value being typed belongs to the card it was started on.
+      const typing = JSON.stringify(propForm) !== JSON.stringify(EMPTY_PROP_FORM) || newName !== "" || newNotes !== "";
+      if (written && !typing) setSelectedId(written.material_id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load materials library.");
     }

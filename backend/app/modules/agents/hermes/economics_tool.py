@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from typing import Any
 
 from fastapi import HTTPException
@@ -40,6 +41,12 @@ _ACT_OPS = frozenset({
     "set_production_drivers",
 })
 _ACT_ALLOWED_KEYS = frozenset({"op", "assumptions", "capex_item", "opex_item", "item", "item_id", "model", "production_drivers"})
+
+
+def _over(items: Sequence[CapexItem | OpexItem], given: dict[str, Any]) -> dict[str, Any]:
+    """What was given, over the item already there: a new price does not wipe its quotation or its notes."""
+    known = next((item for item in items if item.id == given.get("id")), None)
+    return {**(known.model_dump(mode="json") if known else {}), **given}
 
 
 def dispatch_economics_read_tool(
@@ -147,7 +154,7 @@ def dispatch_economics_act_tool(
                 if unknown := unknown_fields(raw_item, CapexItem.model_fields, "a capex item"):
                     note_refusal(call.call_id, unknown)
                     return None, "invalid_arguments"
-                capex_item = CapexItem.model_validate(raw_item)
+                capex_item = CapexItem.model_validate(_over(current_model.capex_items, raw_item))
                 items = list(current_model.capex_items)
                 for idx, existing in enumerate(items):
                     if existing.id == capex_item.id:
@@ -172,7 +179,7 @@ def dispatch_economics_act_tool(
                 if unknown := unknown_fields(raw_item, OpexItem.model_fields, "an opex item"):
                     note_refusal(call.call_id, unknown)
                     return None, "invalid_arguments"
-                opex_item = OpexItem.model_validate(raw_item)
+                opex_item = OpexItem.model_validate(_over(current_model.opex_items, raw_item))
                 items_opex = list(current_model.opex_items)
                 for idx, existing_opex in enumerate(items_opex):
                     if existing_opex.id == opex_item.id:
