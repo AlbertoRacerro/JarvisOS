@@ -1,0 +1,730 @@
+"""Offline contract checks for Spec 507 — Bubble size: IATE on the Euler-Euler path.
+
+Base digests pinned at unmodified commit ``ee5d7116`` before any 507 settings edits:
+
+Command::
+
+    PYTHONPATH=backend backend/.venv/bin/python -c '
+    import json
+    from app.modules.bluecad.cfd_pipe.generic_flow_settings import admit_generic_flow_settings
+
+    cases = {
+        "constant_default": {"solver_mode": "twoPhaseEulerFoam"},
+        "constant_nondefault": {"solver_mode": "twoPhaseEulerFoam", "bubble_diameter_m": 0.005},
+        "isothermal_default": {"solver_mode": "twoPhaseEulerFoam", "diameter_model": "isothermal"},
+        "isothermal_nondefault": {"solver_mode": "twoPhaseEulerFoam", "diameter_model": "isothermal", "bubble_diameter_m": 0.003},
+    }
+    for name, vals in cases.items():
+        adm = admit_generic_flow_settings(vals, {k: "user" for k in vals})
+        print(name, adm.setup_digest)
+    '
+
+Output at ``ee5d7116``::
+
+    constant_default sha256:df07060b0cff0387822914b7a940819b6a02aaea3fbb0d9e57c60565be5e7f36
+    constant_nondefault sha256:6e74d59f5d08ba3d99271c6b793cc3d6458e074ad7c3b65c0965c857556c88aa
+    isothermal_default sha256:d83da815eb3fd5f03f2ed30921e1eafe17dbd784036d5280d787220463b1cb99
+    isothermal_nondefault sha256:659d2f39b54c68eac486b9150943bc4b696e9e86da089d8b353c75f01d41584b
+"""
+
+from __future__ import annotations
+
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.database import initialize_database
+from app.main import app
+from app.modules.agents.hermes import generic_cfd_tool
+from app.modules.agents.hermes.generic_cfd_tool import (
+    dispatch_generic_cfd_act_tool,
+    dispatch_generic_cfd_read_tool,
+)
+from app.modules.bluecad.cfd_pipe import case_runs
+from app.modules.bluecad.cfd_pipe.bubble_regime import bubble_regime
+from app.modules.bluecad.cfd_pipe.euler_euler_execution import (
+    compute_diameter_observables,
+    criterion2_expected_ratios,
+    criterion2_verdict,
+    euler_coverage,
+    euler_euler_dictionaries,
+    parse_euler_observables,
+)
+from app.modules.bluecad.cfd_pipe.generic_flow_settings import (
+    DEFERRED_SETTINGS,
+    EULER_FIELD_NAMES,
+    SETTING_FIELDS,
+    GenericFlowSettingError,
+    admit_generic_flow_settings,
+    generic_flow_schema,
+    generic_flow_setting_active,
+    recorded_defaults,
+)
+from app.modules.bluecad.cfd_pipe.mesh_reading import cell_geometry, face_geometry, read_polymesh
+from app.modules.workspaces import design_generic_cfd
+from tests.test_491_design_generic_cfd import (
+    HOST,
+    _put_generic_setup,
+    _setup_component_with_mesh,
+)
+from tests.test_491_generic_flow_execution import CUSTOM_PATCHES, _write_unit_cube_polymesh
+
+BASE_PINNED_COMMIT = "ee5d7116"
+PINNED_BASE_DIGESTS = {
+    "constant_default": (
+        {"solver_mode": "twoPhaseEulerFoam"},
+        "sha256:df07060b0cff0387822914b7a940819b6a02aaea3fbb0d9e57c60565be5e7f36",
+    ),
+    "constant_nondefault": (
+        {"solver_mode": "twoPhaseEulerFoam", "bubble_diameter_m": 0.005},
+        "sha256:6e74d59f5d08ba3d99271c6b793cc3d6458e074ad7c3b65c0965c857556c88aa",
+    ),
+    "isothermal_default": (
+        {"solver_mode": "twoPhaseEulerFoam", "diameter_model": "isothermal"},
+        "sha256:d83da815eb3fd5f03f2ed30921e1eafe17dbd784036d5280d787220463b1cb99",
+    ),
+    "isothermal_nondefault": (
+        {"solver_mode": "twoPhaseEulerFoam", "diameter_model": "isothermal", "bubble_diameter_m": 0.003},
+        "sha256:659d2f39b54c68eac486b9150943bc4b696e9e86da089d8b353c75f01d41584b",
+    ),
+}
+
+IATE_KEYS = (
+    "iate_d_max_m",
+    "iate_d_min_m",
+    "iate_residual_alpha",
+    "iate_source_wake_entrainment",
+    "iate_source_random_coalescence",
+    "iate_source_turbulent_breakup",
+    "iate_cwe",
+    "iate_crc",
+    "iate_c",
+    "iate_alpha_max",
+    "iate_cti",
+    "iate_we_cr",
+)
+
+
+def _admit_iate(**updates: object):
+    values: dict[str, object] = {"solver_mode": "twoPhaseEulerFoam", "diameter_model": "IATE", **updates}
+    return admit_generic_flow_settings(values, {key: "user" for key in values})
+
+
+def _write_column_polymesh(poly: Path, *, z_edges: list[float], nx: int = 1, ny: int = 1) -> None:
+    """Write a valid structured hexahedral column polyMesh with custom vertical cell edges."""
+    poly.mkdir(parents=True, exist_ok=True)
+    xs = np.linspace(0.0, 1.0, nx + 1)
+    ys = np.linspace(0.0, 1.0, ny + 1)
+    nz = len(z_edges) - 1
+
+    def pid(i: int, j: int, k: int) -> int:
+        return (k * (ny + 1) + j) * (nx + 1) + i
+
+    def cid(i: int, j: int, k: int) -> int:
+        return (k * ny + j) * nx + i
+
+    pts = [
+        f"({xs[i]:g} {ys[j]:g} {z_edges[k]:g})"
+        for k in range(nz + 1)
+        for j in range(ny + 1)
+        for i in range(nx + 1)
+    ]
+    (poly / "points").write_text(f"{len(pts)}\n(\n" + "\n".join(pts) + "\n)\n")
+
+    internal_faces: list[tuple[list[int], int, int]] = []
+    # X-internal faces
+    for k in range(nz):
+        for j in range(ny):
+            for i in range(1, nx):
+                verts = [pid(i, j, k), pid(i, j + 1, k), pid(i, j + 1, k + 1), pid(i, j, k + 1)]
+                internal_faces.append((verts, cid(i - 1, j, k), cid(i, j, k)))
+    # Y-internal faces
+    for k in range(nz):
+        for j in range(1, ny):
+            for i in range(nx):
+                verts = [pid(i, j, k), pid(i, j, k + 1), pid(i + 1, j, k + 1), pid(i + 1, j, k)]
+                internal_faces.append((verts, cid(i, j - 1, k), cid(i, j, k)))
+    # Z-internal faces
+    for k in range(1, nz):
+        for j in range(ny):
+            for i in range(nx):
+                verts = [pid(i, j, k), pid(i + 1, j, k), pid(i + 1, j + 1, k), pid(i, j + 1, k)]
+                internal_faces.append((verts, cid(i, j, k - 1), cid(i, j, k)))
+
+    inlet_faces: list[tuple[list[int], int]] = []
+    for j in range(ny):
+        for i in range(nx):
+            verts = [pid(i, j, 0), pid(i, j + 1, 0), pid(i + 1, j + 1, 0), pid(i + 1, j, 0)]
+            inlet_faces.append((verts, cid(i, j, 0)))
+
+    outlet_faces: list[tuple[list[int], int]] = []
+    for j in range(ny):
+        for i in range(nx):
+            verts = [pid(i, j, nz), pid(i + 1, j, nz), pid(i + 1, j + 1, nz), pid(i, j + 1, nz)]
+            outlet_faces.append((verts, cid(i, j, nz - 1)))
+
+    wall_faces: list[tuple[list[int], int]] = []
+    for k in range(nz):
+        for j in range(ny):
+            wall_faces.append(([pid(0, j, k), pid(0, j, k + 1), pid(0, j + 1, k + 1), pid(0, j + 1, k)], cid(0, j, k)))
+            wall_faces.append(([pid(nx, j, k), pid(nx, j + 1, k), pid(nx, j + 1, k + 1), pid(nx, j, k + 1)], cid(nx - 1, j, k)))
+        for i in range(nx):
+            wall_faces.append(([pid(i, 0, k), pid(i + 1, 0, k), pid(i + 1, 0, k + 1), pid(i, 0, k + 1)], cid(i, 0, k)))
+            wall_faces.append(([pid(i, ny, k), pid(i, ny, k + 1), pid(i + 1, ny, k + 1), pid(i + 1, ny, k)], cid(i, ny - 1, k)))
+
+    all_faces = [f for f, _, _ in internal_faces] + [f for f, _ in inlet_faces] + [f for f, _ in outlet_faces] + [f for f, _ in wall_faces]
+    owners = [o for _, o, _ in internal_faces] + [o for _, o in inlet_faces] + [o for _, o in outlet_faces] + [o for _, o in wall_faces]
+    neighbours = [n for _, _, n in internal_faces]
+
+    (poly / "faces").write_text(
+        f"{len(all_faces)}\n(\n" + "\n".join(f"{len(v)}({' '.join(map(str, v))})" for v in all_faces) + "\n)\n"
+    )
+    (poly / "owner").write_text(f"{len(owners)}\n(\n" + "\n".join(map(str, owners)) + "\n)\n")
+    (poly / "neighbour").write_text(f"{len(neighbours)}\n(\n" + "\n".join(map(str, neighbours)) + "\n)\n")
+    start_in = len(internal_faces)
+    start_out = start_in + len(inlet_faces)
+    start_wall = start_out + len(outlet_faces)
+    (poly / "boundary").write_text(
+        f"3\n(\n"
+        f"{CUSTOM_PATCHES['inlet']} {{ type patch; nFaces {len(inlet_faces)}; startFace {start_in}; }}\n"
+        f"{CUSTOM_PATCHES['outlet']} {{ type patch; nFaces {len(outlet_faces)}; startFace {start_out}; }}\n"
+        f"{CUSTOM_PATCHES['enclosure_wall']} {{ type wall; nFaces {len(wall_faces)}; startFace {start_wall}; }}\n"
+        f")\n"
+    )
+
+
+def test_iate_settings_admission_bounds_and_cross_rules() -> None:
+    adm = _admit_iate()
+    assert adm.values["diameter_model"] == "IATE"
+    assert adm.values["iate_d_max_m"] == 0.01
+    assert adm.values["iate_d_min_m"] == 1e-4
+    assert adm.values["iate_residual_alpha"] == 1e-6
+    assert adm.values["iate_source_wake_entrainment"] == "yes"
+    assert adm.values["iate_source_random_coalescence"] == "yes"
+    assert adm.values["iate_source_turbulent_breakup"] == "yes"
+    assert adm.values["iate_cwe"] == 0.002
+    assert adm.values["iate_crc"] == 0.04
+    assert adm.values["iate_c"] == 3.0
+    assert adm.values["iate_alpha_max"] == 0.75
+    assert adm.values["iate_cti"] == 0.085
+    assert adm.values["iate_we_cr"] == 6.0
+    for key in IATE_KEYS:
+        assert adm.sources[key] == "default"
+
+    # Source attribution and type/range checks
+    custom = admit_generic_flow_settings(
+        {"solver_mode": "twoPhaseEulerFoam", "diameter_model": "IATE", "iate_cwe": 0.01, "iate_source_turbulent_breakup": "no"},
+        {"solver_mode": "user", "diameter_model": "chat", "iate_cwe": "local_model", "iate_source_turbulent_breakup": "user"},
+    )
+    assert custom.sources["iate_cwe"] == "local_model"
+    assert custom.sources["iate_source_turbulent_breakup"] == "user"
+
+    bad_values = [
+        ("iate_d_max_m", 5e-4, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_d_max_m", 0.06, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_d_min_m", 1e-6, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_d_min_m", 0.02, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_residual_alpha", 1e-10, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_residual_alpha", 0.01, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_source_wake_entrainment", True, "SETTING_WRONG_TYPE"),
+        ("iate_source_wake_entrainment", "maybe", "SETTING_OUT_OF_DOMAIN"),
+        ("iate_cwe", -0.001, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_cwe", 0.2, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_crc", 1.1, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_c", 31.0, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_alpha_max", 0.05, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_alpha_max", 0.99, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_cti", 1.5, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_we_cr", 0.5, "SETTING_OUT_OF_DOMAIN"),
+        ("iate_we_cr", 101.0, "SETTING_OUT_OF_DOMAIN"),
+    ]
+    for field, bad_val, code in bad_values:
+        with pytest.raises(GenericFlowSettingError, match=code):
+            _admit_iate(**{field: bad_val})
+
+    # Cross-field validation: dMin >= dMax and bubble_diameter_m outside [dMin, dMax]
+    with pytest.raises(GenericFlowSettingError, match="must be less than iate_d_max_m"):
+        _admit_iate(iate_d_min_m=0.005, iate_d_max_m=0.005)
+    with pytest.raises(GenericFlowSettingError, match="must be less than iate_d_max_m"):
+        _admit_iate(iate_d_min_m=0.006, iate_d_max_m=0.005)
+    with pytest.raises(GenericFlowSettingError, match="must lie within \\[iate_d_min_m, iate_d_max_m\\]"):
+        _admit_iate(iate_d_min_m=0.002, iate_d_max_m=0.008, bubble_diameter_m=0.001)
+    with pytest.raises(GenericFlowSettingError, match="must lie within \\[iate_d_min_m, iate_d_max_m\\]"):
+        _admit_iate(iate_d_min_m=0.002, iate_d_max_m=0.008, bubble_diameter_m=0.01)
+
+    # Deferred refusals stay in place
+    for deferred_key in ("populationBalance", "velocityGroup", "coalescence", "breakup"):
+        with pytest.raises(GenericFlowSettingError, match="dedicated population-balance validation contract"):
+            admit_generic_flow_settings({"solver_mode": "twoPhaseEulerFoam", deferred_key: 1},
+                                        {"solver_mode": "user", deferred_key: "user"})
+    with pytest.raises(GenericFlowSettingError, match="Gas-liquid mass transfer"):
+        admit_generic_flow_settings({"solver_mode": "twoPhaseEulerFoam", "reactingTwoPhaseEulerFoam": 1},
+                                    {"solver_mode": "user", "reactingTwoPhaseEulerFoam": "user"})
+    with pytest.raises(GenericFlowSettingError, match="Wall lubrication and more than two phases"):
+        admit_generic_flow_settings({"solver_mode": "twoPhaseEulerFoam", "multiphaseEulerFoam": 1},
+                                    {"solver_mode": "user", "multiphaseEulerFoam": "user"})
+
+
+def test_iate_dictionary_rendering_and_non_iate_byte_identity(tmp_path: Path) -> None:
+    poly = tmp_path / "polyMesh"
+    _write_unit_cube_polymesh(poly)
+    mesh = read_polymesh(poly)
+    _centres, areas = face_geometry(mesh["points"], mesh["faces"])
+
+    # Constant and isothermal outputs have no kappai.air, no iate text, and match exact 502 layout
+    for model, expected_diam in (
+        ("constant", "diameterModel constant; constantCoeffs { d 0.004; }"),
+        ("isothermal", "diameterModel isothermal; isothermalCoeffs { d0 0.004; p0 1e5; }"),
+    ):
+        adm = admit_generic_flow_settings(
+            {"solver_mode": "twoPhaseEulerFoam", "diameter_model": model, "gravity_m_s2": [-9.81, 0, 0]},
+            {"solver_mode": "user", "diameter_model": "user", "gravity_m_s2": "user"},
+        )
+        files = euler_euler_dictionaries(adm, CUSTOM_PATCHES, mesh, areas)
+        assert "0/kappai.air" not in files
+        assert expected_diam in files["constant/phaseProperties"]
+        assert "IATE" not in files["constant/phaseProperties"]
+        assert "kappai" not in files["system/fvSchemes"]
+        assert '"U.*"' in files["system/fvSolution"]
+        assert "kappai" not in files["system/fvSolution"]
+        for name, text in files.items():
+            assert "iate_" not in text.lower(), name
+
+    # IATE rendering with all sources on
+    adm_on = _admit_iate(gravity_m_s2=[-9.81, 0, 0], bubble_diameter_m=0.003)
+    files_on = euler_euler_dictionaries(adm_on, CUSTOM_PATCHES, mesh, areas)
+    phase_props = files_on["constant/phaseProperties"]
+    assert "diameterModel IATE; IATECoeffs {" in phase_props
+    assert "dMax 0.01; dMin 0.0001; residualAlpha 1e-06;" in phase_props
+    assert "wakeEntrainmentCoalescence { Cwe 0.002; }" in phase_props
+    assert "randomCoalescence { Crc 0.04; C 3; alphaMax 0.75; }" in phase_props
+    assert "turbulentBreakUp { Cti 0.085; WeCr 6; }" in phase_props
+    assert phase_props.index("wakeEntrainmentCoalescence") < phase_props.index("randomCoalescence")
+    assert phase_props.index("randomCoalescence") < phase_props.index("turbulentBreakUp")
+
+    # 0/kappai.air equals 6 / 0.003 = 2000
+    kappai_text = " ".join(files_on["0/kappai.air"].split())
+    assert "dimensions [0 -1 0 0 0 0 0];" in kappai_text
+    assert "internalField uniform 2000;" in kappai_text
+    assert f"{CUSTOM_PATCHES['inlet']} {{ type fixedValue; value uniform 2000; }}" in kappai_text
+    assert f"{CUSTOM_PATCHES['outlet']} {{ type inletOutlet; phi phi.air; inletValue uniform 2000; value uniform 2000; }}" in kappai_text
+    assert f"{CUSTOM_PATCHES['enclosure_wall']} {{ type zeroGradient; }}" in kappai_text
+    assert f"{CUSTOM_PATCHES['solid_wall']} {{ type zeroGradient; }}" in kappai_text
+
+    assert "div(phi.air,kappai.air) Gauss vanLeer;" in files_on["system/fvSchemes"]
+    assert '"(U|kappai).*" { solver smoothSolver; smoother symGaussSeidel;' in files_on["system/fvSolution"]
+
+    # Partial sources omit disabled source
+    adm_partial = _admit_iate(gravity_m_s2=[-9.81, 0, 0], iate_source_random_coalescence="no")
+    partial_props = euler_euler_dictionaries(adm_partial, CUSTOM_PATCHES, mesh, areas)["constant/phaseProperties"]
+    assert "wakeEntrainmentCoalescence" in partial_props
+    assert "randomCoalescence" not in partial_props
+    assert "turbulentBreakUp" in partial_props
+
+    # All sources off -> sources (); by default, or zero-coeff fallback when enabled
+    adm_off = _admit_iate(
+        gravity_m_s2=[-9.81, 0, 0],
+        iate_source_wake_entrainment="no",
+        iate_source_random_coalescence="no",
+        iate_source_turbulent_breakup="no",
+    )
+    off_props = euler_euler_dictionaries(adm_off, CUSTOM_PATCHES, mesh, areas)["constant/phaseProperties"]
+    assert "sources ();" in off_props
+    fallback_props = euler_euler_dictionaries(
+        adm_off, CUSTOM_PATCHES, mesh, areas, iate_zero_coeff_fallback=True
+    )["constant/phaseProperties"]
+    assert "wakeEntrainmentCoalescence { Cwe 0; }" in fallback_props
+    assert "randomCoalescence { Crc 0; C 3; alphaMax 0.75; }" in fallback_props
+    assert "turbulentBreakUp { Cti 0; WeCr 6; }" in fallback_props
+
+
+def test_diameter_observables_exact_sauter_mean_errors_and_column_diagnostics(tmp_path: Path) -> None:
+    # 1. Synthetic column with unequal vertical cell heights, sparger high-gas zone, bubbly zone, and headspace.
+    # z edges: 0.0, 0.2, then 0.3 m steps up to 3.5 m -> D = 0.3 m, 12 cells.
+    # Bins of width D = 0.3: bin 0 [0,0.3] (centre 0.1), bin 1 [0.3,0.6] (0.35), ..., bin 10 [3.0,3.3] (3.05), bin 11 [3.3,3.6] (3.35)
+    poly = tmp_path / "col" / "polyMesh"
+    z_edges = [0.0, 0.2, 0.5, 0.8, 1.1, 1.4, 1.7, 2.0, 2.3, 2.6, 2.9, 3.2, 3.5]
+    _write_column_polymesh(poly, z_edges=z_edges, nx=1, ny=1)
+    mesh = read_polymesh(poly)
+    fc, fa = face_geometry(mesh["points"], mesh["faces"])
+    cc, vols = cell_geometry(mesh, fc, fa)
+    assert vols.tolist() == pytest.approx([0.2] + [0.3] * 11)
+
+    # Cell 0: sparger bin 0 [0, 0.3] -> alpha = 0.6 (> 0.5, skipped leading bin & excluded from bubbly region)
+    # Cells 1..9: bubbly zone (centres 0.35 .. 2.75)
+    # Cell 10: free surface bin 10 [3.0, 3.3] (centre 3.05) -> alpha = 0.7 (> 0.5) => z_fs = 3.0 m
+    # Cell 11: headspace (centre 3.35) -> alpha = 0.95
+    alpha = np.array([0.6, 0.1, 0.12, 0.14, 0.16, 0.18, 0.20, 0.22, 0.24, 0.25, 0.7, 0.95])
+    d_arr = np.array([0.0018, 0.002, 0.0024, 0.0028, 0.0032, 0.0036, 0.0040, 0.0044, 0.0048, 0.0050, 0.008, 0.009])
+    inlet_alpha = np.array([0.5])
+    inlet_d = np.array([0.004])
+
+    obs = compute_diameter_observables(
+        mesh, fc, fa, cc, vols, CUSTOM_PATCHES["inlet"], (0.0, 0.0, -9.81), 0.004,
+        [(alpha, d_arr, inlet_alpha, inlet_d)],
+    )
+    assert obs["slice_thickness_d_m"] == pytest.approx(0.3)
+    # z_fs = lower edge of bin 10 = 3.0 m
+    assert obs["free_surface_status"] == "detected"
+    assert obs["free_surface_height_m"] == pytest.approx(3.0)
+    # Bubbly cells below z_fs = cells 1..9
+    w_kept = alpha[1:10] * vols[1:10]
+    expected_d_k = float(np.sum(w_kept) / np.sum(w_kept / d_arr[1:10]))
+    assert obs["sauter_mean_diameter_m"] == pytest.approx(expected_d_k)
+    assert obs["bubble_diameter_min_m"] == pytest.approx(0.002)
+    assert obs["bubble_diameter_max_m"] == pytest.approx(0.005)
+    assert obs["bubble_diameter_cell_count"] == 9
+    hist = obs["bubble_diameter_histogram"]
+    assert hist is not None and sum(b["gas_volume_fraction"] for b in hist) == pytest.approx(1.0)
+
+    # Comparison slab: z_in = 0, H = 3.0, 0.1 H = 0.3 >= D = 0.3, z_slab = 3.0 - 0.3 = 2.7, within D/2 = 0.15 -> [2.55, 2.85] -> cell 9 (2.75)
+    assert obs["comparison_slab_status"] == "available"
+    assert obs["comparison_slab_cell_count"] == 1
+    assert obs["comparison_slab_d32_m"] == pytest.approx(0.005)
+
+    # Also verify 0.1 H < D reports comparison_slab as not available with reason
+    alpha_short = np.array([0.6, 0.1, 0.2, 0.15, 0.25, 0.7, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95])
+    obs_short = compute_diameter_observables(
+        mesh, fc, fa, cc, vols, CUSTOM_PATCHES["inlet"], (0.0, 0.0, -9.81), 0.004,
+        [(alpha_short, d_arr, inlet_alpha, inlet_d)],
+    )
+    assert obs_short["comparison_slab_d32_m"] is None
+    assert obs_short["comparison_slab_status"] == "not available: 0.1 H < D"
+
+    # Sparger exclusion identity: f = V_g_x / (V_g_k + V_g_x), bias = d_k/d_all - 1 = f * (d_k/d_x - 1)
+    v_g_x = float(alpha[0] * vols[0])
+    v_g_k = float(np.sum(w_kept))
+    d_x = float(d_arr[0])
+    d_all = float((v_g_k + v_g_x) / (np.sum(w_kept / d_arr[1:10]) + v_g_x / d_x))
+    assert obs["sparger_excluded_gas_share"] == pytest.approx(v_g_x / (v_g_k + v_g_x))
+    assert obs["sparger_excluded_d32_m"] == pytest.approx(d_x)
+    assert obs["sparger_exclusion_rel_bias"] == pytest.approx(expected_d_k / d_all - 1.0)
+    assert obs["sparger_exclusion_rel_bias"] == pytest.approx(
+        obs["sparger_excluded_gas_share"] * (expected_d_k / d_x - 1.0)
+    )
+
+    # Inlet mean equals bubble_diameter_m at inlet_alpha_gas 0.5 and 1.0
+    for a_in in (0.5, 1.0):
+        obs_in = compute_diameter_observables(
+            mesh, fc, fa, cc, vols, CUSTOM_PATCHES["inlet"], (0.0, 0.0, -9.81), 0.004,
+            [(alpha, d_arr, np.array([a_in]), np.array([0.004]))],
+        )
+        assert obs_in["inlet_sauter_diameter_m"] == pytest.approx(0.004)
+
+    # No headspace -> free surface "not detected", no slab, no sparger bias
+    alpha_full = np.full(12, 0.2)
+    obs_no_fs = compute_diameter_observables(
+        mesh, fc, fa, cc, vols, CUSTOM_PATCHES["inlet"], (0.0, 0.0, -9.81), 0.004,
+        [(alpha_full, d_arr, inlet_alpha, inlet_d)],
+    )
+    assert obs_no_fs["free_surface_status"] == "not detected"
+    assert obs_no_fs["free_surface_height_m"] is None
+    assert obs_no_fs["comparison_slab_d32_m"] is None
+    assert obs_no_fs["comparison_slab_status"].startswith("not available")
+    assert obs_no_fs["sparger_excluded_gas_share"] is None
+    assert obs_no_fs["sparger_exclusion_rel_bias"] is None
+
+    # End-to-end parse_euler_observables checks: missing and non-finite d.air produce named errors, never zero
+    case = tmp_path / "case"
+    (case / "constant").mkdir(parents=True)
+    (case / "constant/thermophysicalProperties.air").write_text("molWeight 28.9;\n")
+    three_patches = {k: v for k, v in CUSTOM_PATCHES.items() if k != "solid_wall"}
+    for t in (0, *range(5, 11)):
+        tdir = case / str(t)
+        tdir.mkdir(exist_ok=True)
+        (tdir / "alpha.air").write_text(
+            "internalField uniform 0;\n" if t == 0
+            else f"internalField nonuniform List<scalar> 12({' '.join(map(str, alpha))});\n"
+                 f"boundaryField {{ {three_patches['inlet']} {{ value uniform 0.5; }} "
+                 f"{three_patches['outlet']} {{ value uniform 0.95; }} }}\n"
+        )
+        (tdir / "U.water").write_text("internalField uniform (0 0 0.2);\n")
+        (tdir / "p_rgh").write_text("internalField uniform 100;\n")
+        if t > 0:
+            (tdir / "d.air").write_text(
+                f"internalField nonuniform List<scalar> 12({' '.join(map(str, d_arr))});\n"
+                f"boundaryField {{ {three_patches['inlet']} {{ value uniform 0.004; }} }}\n"
+            )
+            for name, inlet, outlet in (("phi.air", "-0.01", "0.01"), ("p", "101325", "101325"), ("T.air", "293.15", "293.15")):
+                (tdir / name).write_text(
+                    f"boundaryField {{ {three_patches['inlet']} {{ value uniform {inlet}; }} "
+                    f"{three_patches['outlet']} {{ value uniform {outlet}; }} }}\n"
+                )
+    for name, val in (("gasHoldup", 0.15), ("liquidSpeedAverage", 0.2), ("inletp_rgh", 110), ("outletp_rgh", 100)):
+        ddir = case / "postProcessing" / name / "0"
+        ddir.mkdir(parents=True)
+        fn = "volFieldValue.dat" if name in {"gasHoldup", "liquidSpeedAverage"} else "surfaceFieldValue.dat"
+        (ddir / fn).write_text("# Time value\n" + "".join(f"{t} {val}\n" for t in range(5, 11)))
+    log = "Time = 10\nCourant Number mean: 0.1 max: 0.4\nPhase-1 volume fraction = 0.1 Min(alpha.air) = 0 Max(alpha.air) = 0.95\nEnd\n"
+    adm = _admit_iate(temperature_limiter="none")
+    _final, parsed_obs, errors = parse_euler_observables(case, adm, three_patches, mesh, fa, log)
+    assert parsed_obs["sauter_mean_diameter_m"] == pytest.approx(expected_d_k)
+    assert parsed_obs["inlet_sauter_diameter_m"] == pytest.approx(0.004)
+    assert not any("d.air" in e or "diameter" in e for e in errors)
+
+    # Non-finite d.air -> named error, never zero
+    d7 = case / "7/d.air"
+    orig_d7 = d7.read_text()
+    d7.write_text(orig_d7.replace("0.0032", "nan"))
+    _final, bad_obs, bad_errors = parse_euler_observables(case, adm, three_patches, mesh, fa, log)
+    assert bad_obs.get("sauter_mean_diameter_m") is None
+    assert any("d.air" in e and "non-finite" in e for e in bad_errors)
+
+    # Missing d.air -> named error, never zero
+    d7.unlink()
+    _final, miss_obs, miss_errors = parse_euler_observables(case, adm, three_patches, mesh, fa, log)
+    assert miss_obs.get("sauter_mean_diameter_m") is None
+    assert any("d.air" in e and "missing" in e for e in miss_errors)
+
+
+def test_schema_consistency_and_deferred_boundary() -> None:
+    schema = generic_flow_schema()
+    assert schema["settings"]["diameter_model"]["choices"] == ["constant", "isothermal", "IATE"]
+
+    # IATE accepted for diameter_model and refused for every other enum
+    for name, spec in SETTING_FIELDS.items():
+        if spec.kind != "enum":
+            continue
+        if name == "diameter_model":
+            adm = _admit_iate()
+            assert adm.values["diameter_model"] == "IATE"
+        else:
+            mode = "twoPhaseEulerFoam" if name in EULER_FIELD_NAMES else "simpleFoam"
+            vals = {"solver_mode": mode, name: "IATE"}
+            if mode == "twoPhaseEulerFoam" and name.startswith("iate_"):
+                vals["diameter_model"] = "IATE"
+            with pytest.raises(GenericFlowSettingError, match="SETTING_OUT_OF_DOMAIN"):
+                admit_generic_flow_settings(vals, {k: "user" for k in vals})
+
+    # DEFERRED_SETTINGS agrees with exported deferred_settings and admission behavior
+    assert schema["deferred_settings"] == DEFERRED_SETTINGS
+    for key in ("populationBalance", "velocityGroup", "coalescence", "breakup"):
+        assert key in DEFERRED_SETTINGS and key in schema["deferred_settings"]
+        with pytest.raises(GenericFlowSettingError, match="SETTING_DEFERRED"):
+            admit_generic_flow_settings({"solver_mode": "twoPhaseEulerFoam", key: 1},
+                                        {"solver_mode": "user", key: "user"})
+    with pytest.raises(GenericFlowSettingError, match="SETTING_UNKNOWN"):
+        admit_generic_flow_settings({"solver_mode": "twoPhaseEulerFoam", "not_a_real_setting": 1},
+                                    {"solver_mode": "user", "not_a_real_setting": "user"})
+
+    # Every iate_* key is registered in EULER_FIELD_NAMES and schema with diameter_model: IATE
+    for key in IATE_KEYS:
+        assert key in EULER_FIELD_NAMES
+        entry = schema["settings"][key]
+        assert entry["applies_when"] == {"solver_mode": "twoPhaseEulerFoam", "diameter_model": "IATE"}
+    for switch in ("iate_source_wake_entrainment", "iate_source_random_coalescence", "iate_source_turbulent_breakup"):
+        assert schema["settings"][switch]["kind"] == "enum"
+        assert schema["settings"][switch]["choices"] == ["yes", "no"]
+
+
+def test_digest_stability_and_non_iate_inconsistency_refusal() -> None:
+    # Backward-compatible 2-arg generic_flow_setting_active and 3-arg IATE gating
+    assert generic_flow_setting_active("bubble_diameter_m", "twoPhaseEulerFoam") is True
+    assert generic_flow_setting_active("iate_cwe", "twoPhaseEulerFoam") is False
+    assert generic_flow_setting_active("iate_cwe", "twoPhaseEulerFoam", "constant") is False
+    assert generic_flow_setting_active("iate_cwe", "twoPhaseEulerFoam", "IATE") is True
+
+    # Pinned base digests from unmodified ee5d7116 MUST remain bit-for-bit identical
+    for name, (vals, pinned_digest) in PINNED_BASE_DIGESTS.items():
+        adm = admit_generic_flow_settings(vals, {k: "user" for k in vals})
+        assert adm.setup_digest == pinned_digest, f"{name} digest drifted from {BASE_PINNED_COMMIT}"
+        assert not any(k.startswith("iate_") for k in adm.values)
+        assert not any(k.startswith("iate_") for k in recorded_defaults({"values": adm.values, "sources": adm.sources}, "twoPhaseEulerFoam"))
+
+    # Explicitly supplying any iate_* key when diameter_model != "IATE" raises SETTING_INCONSISTENT
+    for non_iate_vals in (
+        {"solver_mode": "twoPhaseEulerFoam"},
+        {"solver_mode": "twoPhaseEulerFoam", "diameter_model": "constant"},
+        {"solver_mode": "twoPhaseEulerFoam", "diameter_model": "isothermal"},
+        {"solver_mode": "simpleFoam"},
+    ):
+        bad = {**non_iate_vals, "iate_cwe": 0.002}
+        with pytest.raises(GenericFlowSettingError, match="SETTING_INCONSISTENT"):
+            admit_generic_flow_settings(bad, {k: "user" for k in bad})
+
+    # With IATE, all iate_* keys are admitted and digest differs from non-IATE
+    iate_adm = _admit_iate()
+    for key in IATE_KEYS:
+        assert key in iate_adm.values
+    assert iate_adm.setup_digest != PINNED_BASE_DIGESTS["constant_default"][1]
+    assert iate_adm.setup_digest != PINNED_BASE_DIGESTS["isothermal_default"][1]
+
+
+def test_criterion2_arithmetic_and_verdict_separation() -> None:
+    # Synthetic input rho_in/rho_out = 1.141 -> 1.0222 (1/6) and 1.0449 (1/3)
+    ratios = criterion2_expected_ratios(1.141, 1.0)
+    assert ratios["installed_1_6"] == pytest.approx(1.0222, abs=5e-5)
+    assert ratios["textbook_1_3"] == pytest.approx(1.0449, abs=5e-5)
+    # Sizing example 1.1390 -> 1.0219 and 1.0443
+    sizing = criterion2_expected_ratios(1.1390, 1.0)
+    assert sizing["installed_1_6"] == pytest.approx(1.0219, abs=5e-5)
+    assert sizing["textbook_1_3"] == pytest.approx(1.0443, abs=5e-5)
+
+    v_pass = criterion2_verdict(1.0222, 1.141, 1.0, band_rel=0.004)
+    assert v_pass["passed"] is True and v_pass["attribution"] == "installed_1_6"
+    assert v_pass["distinguishing"] is True
+    assert v_pass["installed_effect_bands"] >= 5.0 and v_pass["exponent_gap_bands"] >= 5.0
+
+    v_missing = criterion2_verdict(1.0, 1.141, 1.0, band_rel=0.004)
+    assert v_missing["passed"] is False and v_missing["attribution"] == "missing_term_1_0"
+
+    v_textbook = criterion2_verdict(1.0449, 1.141, 1.0, band_rel=0.004)
+    assert v_textbook["passed"] is False and v_textbook["attribution"] == "textbook_1_3"
+
+    v_other = criterion2_verdict(1.08, 1.141, 1.0, band_rel=0.004)
+    assert v_other["passed"] is False and v_other["attribution"] == "none_matched"
+
+    v_weak = criterion2_verdict(1.005, 1.03, 1.0, band_rel=0.004)
+    assert v_weak["passed"] is False and v_weak["attribution"] == "not_distinguishing"
+
+
+def test_coverage_and_bubble_regime_for_iate() -> None:
+    iate_adm = _admit_iate()
+    regime = bubble_regime(iate_adm.values)
+    assert "inlet/initial size; local mean diameter varies via IATE" in regime["summary"]
+
+    cov_iate = euler_coverage(iate_adm, "mesh", {}, {}, CUSTOM_PATCHES)
+    validity_iate = next(e for e in cov_iate["entries"] if e["id"] == "validity_range")
+    assert validity_iate["status"] == "covered"
+    assert "one fixed bubble size" not in validity_iate["detail"]
+    assert "bubble break-up and coalescence are not modelled" not in validity_iate["detail"]
+    assert "IATE" in validity_iate["detail"] and "not a bubble size distribution" in validity_iate["detail"]
+    assert any(e["id"] == "unmodelled.population_balance_polydispersity" for e in cov_iate["entries"])
+
+    cov_const = euler_coverage(
+        admit_generic_flow_settings({"solver_mode": "twoPhaseEulerFoam"}, {"solver_mode": "user"}),
+        "mesh", {}, {}, CUSTOM_PATCHES,
+    )
+    validity_const = next(e for e in cov_const["entries"] if e["id"] == "validity_range")
+    assert "one fixed bubble size" in validity_const["detail"]
+    assert "bubble break-up and coalescence are not modelled (Spec 507)" in validity_const["detail"]
+
+
+def test_api_and_chat_tool_iate_lifecycle_with_undo(monkeypatch: pytest.MonkeyPatch) -> None:
+    initialize_database()
+    monkeypatch.setattr(design_generic_cfd, "read_host", lambda _root: HOST)
+    from app.modules.workspaces import design_mesh
+    monkeypatch.setattr(design_mesh, "read_host", lambda _root: HOST)
+    monkeypatch.setattr(case_runs, "read_host", lambda _root: HOST)
+
+    with TestClient(app) as client:
+        project_id, base, component_id, mesh_run_id = _setup_component_with_mesh(client, monkeypatch, "iate-api")
+        api_schema = client.get(f"{base}/{component_id}/generic-cfd-schema").json()
+        tool_schema, err = dispatch_generic_cfd_read_tool(
+            SimpleNamespace(arguments={"op": "get_schema", "component_id": component_id}),
+            project_id, "",
+        )
+        assert not err and tool_schema == api_schema
+        for key in IATE_KEYS:
+            assert key in api_schema["settings"]
+            assert api_schema["settings"][key]["unit"]
+
+        # Save initial constant setup
+        res_const = _put_generic_setup(
+            client, base, project_id, component_id, mesh_run_id,
+            values={"solver_mode": "twoPhaseEulerFoam"},
+            sources={"solver_mode": "user"},
+        )
+        assert res_const.status_code == 200, res_const.text
+
+        # Chat edits IATE settings with source "chat" and creates undo token
+        chat_res, err = dispatch_generic_cfd_act_tool(
+            SimpleNamespace(
+                call_id="call-507-set",
+                arguments={
+                    "op": "set_setup",
+                    "component_id": component_id,
+                    "settings": {"diameter_model": "IATE", "iate_cwe": 0.004},
+                },
+            ),
+            project_id, "", ai_job_id="job-507",
+        )
+        assert not err and chat_res is not None
+        assert chat_res["settings"]["values"]["diameter_model"] == "IATE"
+        assert chat_res["settings"]["values"]["iate_cwe"] == 0.004
+        assert chat_res["settings"]["sources"]["diameter_model"] == "chat"
+        assert chat_res["settings"]["sources"]["iate_cwe"] == "chat"
+        undo_token = chat_res["undo_token"]
+
+        # Read tool and GET API return identical setup
+        read_res, err = dispatch_generic_cfd_read_tool(
+            SimpleNamespace(arguments={"op": "get_setup", "component_id": component_id}),
+            project_id, "",
+        )
+        api_setup = client.get(f"{base}/{component_id}/generic-cfd-setup").json()
+        assert not err and read_res is not None
+        assert read_res["setup"]["settings"] == api_setup["settings"]
+
+        # Undo restores constant setup (with no iate_* keys)
+        undone = client.post(f"{base}/{component_id}/generic-cfd-setup/undo/{undo_token}")
+        assert undone.status_code == 200, undone.text
+        restored = undone.json()["setup"]
+        assert restored["settings"]["values"]["diameter_model"] == "constant"
+        assert not any(k.startswith("iate_") for k in restored["settings"]["values"])
+
+        # Re-apply IATE via chat, then switch back to constant without supplying iate_* -> drops iate_* cleanly
+        chat_2, err = dispatch_generic_cfd_act_tool(
+            SimpleNamespace(
+                call_id="call-507-set2",
+                arguments={
+                    "op": "set_setup",
+                    "component_id": component_id,
+                    "settings": {"diameter_model": "IATE", "iate_cwe": 0.006},
+                },
+            ),
+            project_id, "",
+        )
+        assert not err and chat_2 is not None and chat_2["settings"]["values"]["iate_cwe"] == 0.006
+
+        switched_back, err = dispatch_generic_cfd_act_tool(
+            SimpleNamespace(
+                call_id="call-507-switch-back",
+                arguments={
+                    "op": "set_setup",
+                    "component_id": component_id,
+                    "settings": {"diameter_model": "constant"},
+                },
+            ),
+            project_id, "",
+        )
+        assert not err and switched_back is not None
+        assert switched_back["settings"]["values"]["diameter_model"] == "constant"
+        assert not any(k.startswith("iate_") for k in switched_back["settings"]["values"])
+
+        # Explicitly supplying iate_* while switching to non-IATE raises SETTING_INCONSISTENT
+        bad_res, bad_err = dispatch_generic_cfd_act_tool(
+            SimpleNamespace(
+                call_id="call-507-bad",
+                arguments={
+                    "op": "set_setup",
+                    "component_id": component_id,
+                    "settings": {"diameter_model": "constant", "iate_cwe": 0.005},
+                },
+            ),
+            project_id, "",
+        )
+        assert bad_res is None and bad_err == "setting_inconsistent"
+
+    # Also verify get_run read tool exposes diameter observables and units identically to API
+    fake_run = {
+        "run_id": "run-507",
+        "observables": {
+            "sauter_mean_diameter_m": 0.0042,
+            "inlet_sauter_diameter_m": 0.004,
+            "bubble_diameter_units": {"sauter_mean_diameter_m": "m", "inlet_sauter_diameter_m": "m"},
+        },
+    }
+    monkeypatch.setattr(generic_cfd_tool, "open_sqlite_connection", lambda **_kw: nullcontext(object()))
+    monkeypatch.setattr(generic_cfd_tool, "_resolve_active_version", lambda *_a: ("project", "version"))
+    monkeypatch.setattr(generic_cfd_tool, "_resolve_component", lambda *_a: ("component", 1, None))
+    monkeypatch.setattr(generic_cfd_tool, "_tube_or_mesh_run", lambda args, _ws: args)
+    monkeypatch.setattr(generic_cfd_tool, "get_component_generic_cfd_run", lambda *_a: fake_run)
+    run_read, err = dispatch_generic_cfd_read_tool(
+        SimpleNamespace(arguments={"op": "get_run", "component_id": "component", "run_id": "run-507"}),
+        "project", "",
+    )
+    assert not err and run_read is not None and run_read["run"] == fake_run

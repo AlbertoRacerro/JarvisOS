@@ -6,7 +6,7 @@ import hashlib
 import math
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from threading import Event
 from typing import Any, overload
@@ -79,7 +79,8 @@ def _turbulence_properties(choice: str, phase: str) -> dict[str, Any]:
 
 
 def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: Mapping[str, str],
-                             mesh: Mapping[str, Any], face_areas: np.ndarray) -> dict[str, str]:
+                             mesh: Mapping[str, Any], face_areas: np.ndarray,
+                             *, iate_zero_coeff_fallback: bool = False) -> dict[str, str]:
     """Render the supported v2412 native controls, including arbitrary inlet orientation."""
     v = admission.values
     inward, _low, _high, _inlet_area = mesh_geometry(mesh, face_areas, patches["inlet"], v["gravity_m_s2"])
@@ -96,6 +97,12 @@ def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: M
         {"type": "fixedValue", "value": f"uniform {fmt_scalar(v['inlet_alpha_gas'])}"},
         {"type": "inletOutlet", "phi": "phi.air", "inletValue": "uniform 1", "value": "uniform 1"},
         {"type": "zeroGradient"})
+    if v["diameter_model"] == "IATE":
+        kappai = fmt_scalar(6.0 / float(v["bubble_diameter_m"]))
+        files["0/kappai.air"] = _foam_field("kappai.air", "[0 -1 0 0 0 0 0]", f"uniform {kappai}", patches,
+            {"type": "fixedValue", "value": f"uniform {kappai}"},
+            {"type": "inletOutlet", "phi": "phi.air", "inletValue": f"uniform {kappai}", "value": f"uniform {kappai}"},
+            {"type": "zeroGradient"})
     for phase, speed in (("air", v["inlet_gas_velocity_m_s"]), ("water", v["inlet_liquid_velocity_m_s"])):
         files[f"0/U.{phase}"] = _foam_field(f"U.{phase}", "[0 1 -1 0 0 0 0]", zero, patches,
             {"type": "fixedValue", "value": vec(speed)},
@@ -160,10 +167,10 @@ def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: M
     for phase in ("air", "water"):
         files[f"constant/turbulenceProperties.{phase}"] = render("dictionary", "constant", f"turbulenceProperties.{phase}",
                                                                  _turbulence_properties(v["two_phase_turbulence"], phase))
-    files["constant/phaseProperties"] = _phase_properties(v)
+    files["constant/phaseProperties"] = _phase_properties(v, iate_zero_coeff_fallback=iate_zero_coeff_fallback)
     if v["temperature_limiter"] == "limitTemperature":
         files["constant/fvOptions"] = _fv_options(v)
-    files["system/fvSchemes"] = _fv_schemes()
+    files["system/fvSchemes"] = _fv_schemes(v["diameter_model"])
     files["system/fvSolution"] = _fv_solution(v)
     files["system/controlDict"] = _control_dict(v)
     files["system/postProcessDict"] = _postprocess_dict(patches)
@@ -175,10 +182,47 @@ def euler_euler_dictionaries(admission: GenericFlowSettingsAdmission, patches: M
     return files
 
 
-def _phase_properties(v: Mapping[str, Any]) -> str:
-    diameter = (f"diameterModel constant; constantCoeffs {{ d {fmt_scalar(v['bubble_diameter_m'])}; }}" if
-                v["diameter_model"] == "constant" else
-                f"diameterModel isothermal; isothermalCoeffs {{ d0 {fmt_scalar(v['bubble_diameter_m'])}; p0 1e5; }}")
+def iate_sources_encoding(v: Mapping[str, Any], *, zero_coeff_fallback: bool = False) -> str:
+    """Describe which OpenFOAM sources encoding is used for an IATE setup."""
+    any_on = any(
+        v[key] == "yes"
+        for key in ("iate_source_wake_entrainment", "iate_source_random_coalescence", "iate_source_turbulent_breakup")
+    )
+    if any_on:
+        return "active_sources"
+    return "zero_coefficients" if zero_coeff_fallback else "empty_list"
+
+
+def _iate_diameter_entry(v: Mapping[str, Any], *, zero_coeff_fallback: bool = False) -> str:
+    sources: list[str] = []
+    all_off = iate_sources_encoding(v, zero_coeff_fallback=False) == "empty_list"
+    if v["iate_source_wake_entrainment"] == "yes" or (all_off and zero_coeff_fallback):
+        cwe = 0.0 if all_off and zero_coeff_fallback else v["iate_cwe"]
+        sources.append(f"wakeEntrainmentCoalescence {{ Cwe {fmt_scalar(cwe)}; }}")
+    if v["iate_source_random_coalescence"] == "yes" or (all_off and zero_coeff_fallback):
+        crc = 0.0 if all_off and zero_coeff_fallback else v["iate_crc"]
+        sources.append(
+            f"randomCoalescence {{ Crc {fmt_scalar(crc)}; C {fmt_scalar(v['iate_c'])}; "
+            f"alphaMax {fmt_scalar(v['iate_alpha_max'])}; }}"
+        )
+    if v["iate_source_turbulent_breakup"] == "yes" or (all_off and zero_coeff_fallback):
+        cti = 0.0 if all_off and zero_coeff_fallback else v["iate_cti"]
+        sources.append(f"turbulentBreakUp {{ Cti {fmt_scalar(cti)}; WeCr {fmt_scalar(v['iate_we_cr'])}; }}")
+    sources_text = "sources ( " + " ".join(sources) + " );" if sources else "sources ();"
+    return (
+        f"diameterModel IATE; IATECoeffs {{ dMax {fmt_scalar(v['iate_d_max_m'])}; "
+        f"dMin {fmt_scalar(v['iate_d_min_m'])}; residualAlpha {fmt_scalar(v['iate_residual_alpha'])}; "
+        f"{sources_text} }}"
+    )
+
+
+def _phase_properties(v: Mapping[str, Any], *, iate_zero_coeff_fallback: bool = False) -> str:
+    if v["diameter_model"] == "constant":
+        diameter = f"diameterModel constant; constantCoeffs {{ d {fmt_scalar(v['bubble_diameter_m'])}; }}"
+    elif v["diameter_model"] == "isothermal":
+        diameter = f"diameterModel isothermal; isothermalCoeffs {{ d0 {fmt_scalar(v['bubble_diameter_m'])}; p0 1e5; }}"
+    else:
+        diameter = _iate_diameter_entry(v, zero_coeff_fallback=iate_zero_coeff_fallback)
     drag = v["drag_model"]
     # v2412 TomiyamaCorrelated requires A; 24 is the slightly-contaminated-water form.
     drag_coeffs = f"type {drag};" + (" A 24;" if drag == "TomiyamaCorrelated" else "")
@@ -251,14 +295,15 @@ def temperature_limit_counts(text: str) -> dict[str, dict[str, Any]]:
     return counts
 
 
-def _fv_schemes() -> str:
-    # Expressions mirror the pinned v2412 RAS/bubbleColumn tutorial.
-    return render("dictionary", "system", "fvSchemes", {}) + r'''ddtSchemes { default Euler; }
-gradSchemes { default Gauss linear; }
-divSchemes {
+def _fv_schemes(diameter_model: str = "constant") -> str:
+    # Expressions mirror the pinned v2412 RAS/bubbleColumn tutorial (and bubbleColumnIATE for kappai.air).
+    kappai_div = "\n div(phi.air,kappai.air) Gauss vanLeer;" if diameter_model == "IATE" else ""
+    return render("dictionary", "system", "fvSchemes", {}) + rf'''ddtSchemes {{ default Euler; }}
+gradSchemes {{ default Gauss linear; }}
+divSchemes {{
  default none;
  div(phi,alpha.air) Gauss vanLeer;
- div(phir,alpha.air) Gauss vanLeer;
+ div(phir,alpha.air) Gauss vanLeer;{kappai_div}
  "div\(alphaRhoPhi.*,U.*\)" Gauss limitedLinearV 1;
  "div\(phi.*,U.*\)" Gauss limitedLinearV 1;
  "div\(alphaRhoPhi.*,(h|e).*\)" Gauss limitedLinear 1;
@@ -267,19 +312,20 @@ divSchemes {
  "div\(alphaRhoPhi.*,(k|epsilon).*\)" Gauss limitedLinear 1;
  "div\(phim,(k|epsilon)m\)" Gauss limitedLinear 1;
  "div\(\(\(\(alpha.*\*thermo:rho.*\)\*nuEff.*\)\*dev2\(T\(grad\(U.*\)\)\)\)\)" Gauss linear;
-}
-laplacianSchemes { default Gauss linear uncorrected; }
-interpolationSchemes { default linear; }
-snGradSchemes { default uncorrected; }
+}}
+laplacianSchemes {{ default Gauss linear uncorrected; }}
+interpolationSchemes {{ default linear; }}
+snGradSchemes {{ default uncorrected; }}
 '''
 
 
 def _fv_solution(v: Mapping[str, Any]) -> str:
+    u_pattern = '"(U|kappai).*"' if v["diameter_model"] == "IATE" else '"U.*"'
     return render("dictionary", "system", "fvSolution", {}) + f'''solvers {{
  alpha.air {{ nAlphaCorr 1; nAlphaSubCycles {v["n_alpha_subcycles"]}; nLimiterIter {v["n_limiter_iterations"]}; }}
  p_rgh {{ solver GAMG; smoother DIC; tolerance 1e-8; relTol 0; }}
  p_rghFinal {{ $p_rgh; relTol 0; }}
- "U.*" {{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-7; relTol 0; minIter 1; }}
+ {u_pattern} {{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-7; relTol 0; minIter 1; }}
  "e.*" {{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-7; relTol 0; minIter 1; }}
  "(k|epsilon|Theta).*" {{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-7; relTol 0; minIter 1; }}
 }}
@@ -540,9 +586,383 @@ def _gas_mass_samples(case_dir: Path, time_dirs: list[Path], patch: str, count: 
     return result
 
 
+def _window_time_weights(times: Sequence[float], start: float, end: float, interval: float) -> list[float] | None:
+    """Trapezoidal time weights matching ``_window_mean`` over ``[start, end]``."""
+    if len(times) < 2 or end <= start:
+        return None
+    tolerance = max(1e-8, end * 1e-8)
+    if (times[0] - start > interval + tolerance or end - times[-1] > interval + tolerance
+            or times[-1] - times[0] < 0.8 * (end - start) - tolerance
+            or any(b - a > interval + tolerance for a, b in zip(times, times[1:], strict=False))):
+        return None
+    span = end - start
+    weights = [0.0] * len(times)
+    weights[0] = ((times[0] - start) + 0.5 * (times[1] - times[0])) / span
+    for idx in range(1, len(times) - 1):
+        weights[idx] = 0.5 * (times[idx + 1] - times[idx - 1]) / span
+    weights[-1] = (0.5 * (times[-1] - times[-2]) + (end - times[-1])) / span
+    return weights
+
+
+def _cell_extent_along_axis(mesh: Mapping[str, Any], axis: np.ndarray, n_cells: int) -> float:
+    """Return the largest cell extent D along ``axis`` across all fluid cells."""
+    points = np.asarray(mesh["points"], dtype=float)
+    point_s = points @ axis
+    faces = mesh["faces"]
+    face_lens = np.fromiter((len(face) for face in faces), dtype=np.int64, count=len(faces))
+    flat_verts = np.fromiter((vertex for face in faces for vertex in face), dtype=np.int64, count=int(face_lens.sum()))
+    flat_face_ids = np.repeat(np.arange(len(faces), dtype=np.int64), face_lens)
+    face_s_min = np.full(len(faces), math.inf, dtype=float)
+    face_s_max = np.full(len(faces), -math.inf, dtype=float)
+    np.minimum.at(face_s_min, flat_face_ids, point_s[flat_verts])
+    np.maximum.at(face_s_max, flat_face_ids, point_s[flat_verts])
+    owner = np.asarray(mesh["owner"], dtype=np.int64)
+    neighbour = np.asarray(mesh["neighbour"], dtype=np.int64)
+    cell_s_min = np.full(n_cells, math.inf, dtype=float)
+    cell_s_max = np.full(n_cells, -math.inf, dtype=float)
+    np.minimum.at(cell_s_min, owner, face_s_min)
+    np.maximum.at(cell_s_max, owner, face_s_max)
+    if len(neighbour):
+        np.minimum.at(cell_s_min, neighbour, face_s_min[:len(neighbour)])
+        np.maximum.at(cell_s_max, neighbour, face_s_max[:len(neighbour)])
+    extents = cell_s_max - cell_s_min
+    if not np.isfinite(extents).all() or (extents <= 0).any():
+        raise ValueError("mesh cell extent along gravity axis is non-positive or non-finite")
+    return float(np.max(extents))
+
+
+BUBBLY_ALPHA_MIN = 1e-3
+BUBBLY_ALPHA_MAX = 0.5
+
+
+def compute_diameter_observables(
+    mesh: Mapping[str, Any],
+    face_centres: np.ndarray,
+    face_areas: np.ndarray,
+    cell_centres: np.ndarray,
+    volumes: np.ndarray,
+    inlet_patch: str,
+    gravity: tuple[float, float, float] | Sequence[float],
+    bubble_diameter_m: float,
+    samples: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+    *,
+    time_weights: Sequence[float] | None = None,
+) -> dict[str, Any]:
+    """Compute Spec 507 IATE diameter observables from written ``alpha.air`` and ``d.air`` samples."""
+    if not samples:
+        raise ValueError("d.air samples are missing")
+    n_cells = len(volumes)
+    inlet_start, inlet_count = mesh["patches"][inlet_patch]
+    if inlet_count <= 0:
+        raise ValueError(f"inlet patch {inlet_patch!r} has no faces")
+    weights_t = (
+        [1.0 / len(samples)] * len(samples)
+        if time_weights is None
+        else list(time_weights)
+    )
+    if len(weights_t) != len(samples) or any(not math.isfinite(w) or w <= 0 for w in weights_t):
+        raise ValueError("invalid time weights for diameter observables")
+
+    g = np.asarray(gravity, dtype=float)
+    g_norm = float(np.linalg.norm(g))
+    if not np.isfinite(g_norm) or g_norm <= 0:
+        raise ValueError("gravity_m_s2 must be finite and non-zero")
+    axis = -g / g_norm
+
+    points = np.asarray(mesh["points"], dtype=float)
+    point_s = points @ axis
+    cell_s = cell_centres @ axis
+    s_min_mesh = float(np.min(point_s))
+    d_slice = _cell_extent_along_axis(mesh, axis, n_cells)
+
+    inlet_verts = sorted({vertex for face in mesh["faces"][inlet_start:inlet_start + inlet_count] for vertex in face})
+    s_inlet_max = float(np.max(point_s[inlet_verts]))
+    inlet_face_s = face_centres[inlet_start:inlet_start + inlet_count] @ axis
+    inlet_face_area_mag = np.linalg.norm(face_areas[inlet_start:inlet_start + inlet_count], axis=1)
+    z_in = float(np.sum(inlet_face_s * inlet_face_area_mag) / np.sum(inlet_face_area_mag))
+
+    mean_alpha = np.zeros(n_cells, dtype=float)
+    total_w = float(sum(weights_t))
+    for w_t, (alpha_k, d_k, inlet_alpha_k, inlet_d_k) in zip(weights_t, samples, strict=True):
+        if alpha_k.shape != (n_cells,) or d_k.shape != (n_cells,):
+            raise ValueError("d.air or alpha.air internalField cell count mismatch")
+        if inlet_alpha_k.shape != (inlet_count,) or inlet_d_k.shape != (inlet_count,):
+            raise ValueError("d.air or alpha.air inlet patch face count mismatch")
+        if not np.isfinite(d_k).all() or (d_k <= 0).any():
+            raise ValueError("d.air internalField contains non-finite or non-positive values")
+        if not np.isfinite(inlet_d_k).all() or (inlet_d_k <= 0).any():
+            raise ValueError("d.air inlet patch contains non-finite or non-positive values")
+        if not np.isfinite(alpha_k).all() or not np.isfinite(inlet_alpha_k).all():
+            raise ValueError("alpha.air contains non-finite values")
+        mean_alpha += (w_t / total_w) * alpha_k
+
+    # Free-surface detection on equal-width slices D starting wholly above the highest inlet point.
+    bin_idx = np.maximum(0, np.floor((cell_s - s_min_mesh) / d_slice).astype(np.int64))
+    max_bin = int(bin_idx.max())
+    bin_vol = np.bincount(bin_idx, weights=volumes, minlength=max_bin + 1)
+    bin_alpha_vol = np.bincount(bin_idx, weights=mean_alpha * volumes, minlength=max_bin + 1)
+    b_start = max(0, math.ceil((s_inlet_max - s_min_mesh - 1e-9 * max(d_slice, 1e-12)) / d_slice))
+    z_fs: float | None = None
+    saw_bubbly = False
+    for b in range(b_start, max_bin + 1):
+        if bin_vol[b] <= 0:
+            continue
+        slice_mean = float(bin_alpha_vol[b] / bin_vol[b])
+        if not saw_bubbly:
+            if slice_mean > BUBBLY_ALPHA_MAX:
+                continue  # skip leading high-gas sparger bins
+            saw_bubbly = True
+        elif slice_mean > BUBBLY_ALPHA_MAX:
+            z_fs = float(s_min_mesh + b * d_slice)
+            break
+
+    below_fs = np.ones(n_cells, dtype=bool) if z_fs is None else (cell_s < z_fs)
+
+    # Pooled bubbly-region observables, inlet Sauter mean, comparison slab, and sparger exclusion.
+    bubbly_weights: list[np.ndarray] = []
+    bubbly_d: list[np.ndarray] = []
+    any_bubbly = np.zeros(n_cells, dtype=bool)
+
+    inlet_gas_vol = 0.0
+    inlet_inv_d_sum = 0.0
+
+    slab_cell_mask: np.ndarray | None = None
+    slab_status: str
+    if z_fs is None:
+        slab_status = "not available: no free surface detected"
+    else:
+        aerated_h = z_fs - z_in
+        if aerated_h <= 0 or 0.1 * aerated_h < d_slice:
+            slab_status = "not available: 0.1 H < D"
+        else:
+            z_slab = z_fs - 0.1 * aerated_h
+            slab_cell_mask = np.abs(cell_s - z_slab) <= 0.5 * d_slice + 1e-12
+            slab_status = "available"
+
+    slab_gas_vol = 0.0
+    slab_inv_d_sum = 0.0
+    any_slab = np.zeros(n_cells, dtype=bool)
+
+    excluded_gas_vol = 0.0
+    excluded_inv_d_sum = 0.0
+
+    for w_t, (alpha_k, d_k, inlet_alpha_k, inlet_d_k) in zip(weights_t, samples, strict=True):
+        bubbly_k = (alpha_k >= BUBBLY_ALPHA_MIN) & (alpha_k <= BUBBLY_ALPHA_MAX) & below_fs
+        if bubbly_k.any():
+            any_bubbly |= bubbly_k
+            w_k = w_t * alpha_k[bubbly_k] * volumes[bubbly_k]
+            bubbly_weights.append(w_k)
+            bubbly_d.append(d_k[bubbly_k])
+        if slab_cell_mask is not None:
+            slab_k = bubbly_k & slab_cell_mask
+            if slab_k.any():
+                any_slab |= slab_k
+                w_slab = w_t * alpha_k[slab_k] * volumes[slab_k]
+                slab_gas_vol += float(np.sum(w_slab))
+                slab_inv_d_sum += float(np.sum(w_slab / d_k[slab_k]))
+        if z_fs is not None:
+            excluded_k = (alpha_k > BUBBLY_ALPHA_MAX) & below_fs
+            if excluded_k.any():
+                w_ex = w_t * alpha_k[excluded_k] * volumes[excluded_k]
+                excluded_gas_vol += float(np.sum(w_ex))
+                excluded_inv_d_sum += float(np.sum(w_ex / d_k[excluded_k]))
+        w_in = w_t * inlet_alpha_k * inlet_face_area_mag
+        inlet_gas_vol += float(np.sum(w_in))
+        inlet_inv_d_sum += float(np.sum(w_in / inlet_d_k))
+
+    inlet_d32 = float(inlet_gas_vol / inlet_inv_d_sum) if inlet_gas_vol > 0 and inlet_inv_d_sum > 0 else None
+
+    if bubbly_weights:
+        all_w = np.concatenate(bubbly_weights)
+        all_d = np.concatenate(bubbly_d)
+        kept_gas_vol = float(np.sum(all_w))
+        kept_inv_d_sum = float(np.sum(all_w / all_d))
+        d32 = float(kept_gas_vol / kept_inv_d_sum)
+        d_min = float(np.min(all_d))
+        d_max = float(np.max(all_d))
+        if d_max > d_min:
+            counts, edges = np.histogram(all_d, bins=10, range=(d_min, d_max), weights=all_w)
+            histogram = [
+                {
+                    "low_m": float(edges[i]),
+                    "high_m": float(edges[i + 1]),
+                    "gas_volume_fraction": float(counts[i] / kept_gas_vol),
+                }
+                for i in range(len(counts))
+            ]
+        else:
+            histogram = [{"low_m": d_min, "high_m": d_max, "gas_volume_fraction": 1.0}]
+    else:
+        kept_gas_vol = 0.0
+        d32 = d_min = d_max = None
+        histogram = None
+
+    if slab_cell_mask is not None:
+        if slab_gas_vol > 0 and slab_inv_d_sum > 0:
+            slab_d32: float | None = float(slab_gas_vol / slab_inv_d_sum)
+            slab_cells = int(np.count_nonzero(any_slab))
+        else:
+            slab_d32 = None
+            slab_cells = 0
+            slab_status = "not available: no bubbly-region cells in slab"
+    else:
+        slab_d32 = None
+        slab_cells = 0
+
+    sparger_f: float | None = None
+    sparger_d_x: float | None = None
+    sparger_bias: float | None = None
+    if z_fs is not None and (kept_gas_vol + excluded_gas_vol) > 0:
+        sparger_f = float(excluded_gas_vol / (kept_gas_vol + excluded_gas_vol))
+        if excluded_gas_vol > 0 and excluded_inv_d_sum > 0 and d32 is not None:
+            sparger_d_x = float(excluded_gas_vol / excluded_inv_d_sum)
+            sparger_bias = float(sparger_f * (d32 / sparger_d_x - 1.0))
+        elif d32 is not None:
+            sparger_bias = 0.0
+
+    free_surface_status = "detected" if z_fs is not None else "not detected"
+    return {
+        "sauter_mean_diameter_m": d32,
+        "bubble_diameter_min_m": d_min,
+        "bubble_diameter_max_m": d_max,
+        "bubble_diameter_histogram": histogram,
+        "bubble_diameter_cell_count": int(np.count_nonzero(any_bubbly)),
+        "slice_thickness_d_m": d_slice,
+        "free_surface_height_m": z_fs,
+        "free_surface_status": free_surface_status,
+        "comparison_slab_d32_m": slab_d32,
+        "comparison_slab_status": slab_status,
+        "comparison_slab_cell_count": slab_cells,
+        "inlet_sauter_diameter_m": inlet_d32,
+        "inlet_kappai_m_inv": 6.0 / float(bubble_diameter_m),
+        "sparger_excluded_gas_share": sparger_f,
+        "sparger_excluded_d32_m": sparger_d_x,
+        "sparger_exclusion_rel_bias": sparger_bias,
+        "bubble_diameter_basis": (
+            f"Bubbly-region mask {BUBBLY_ALPHA_MIN:g} <= alpha.air <= {BUBBLY_ALPHA_MAX:g}"
+            + (f" and cell centre < {z_fs:g} m (free surface {free_surface_status})"
+               if z_fs is not None else " (free surface not detected; alpha bounds only)")
+            + ". IATE tracks one mean bubble diameter per cell (not a bubble size distribution)."
+        ),
+        "bubble_diameter_units": {
+            "sauter_mean_diameter_m": "m",
+            "bubble_diameter_min_m": "m",
+            "bubble_diameter_max_m": "m",
+            "bubble_diameter_cell_count": "cells",
+            "slice_thickness_d_m": "m",
+            "free_surface_height_m": "m",
+            "comparison_slab_d32_m": "m",
+            "comparison_slab_cell_count": "cells",
+            "inlet_sauter_diameter_m": "m",
+            "inlet_kappai_m_inv": "1/m",
+            "sparger_excluded_gas_share": "fraction",
+            "sparger_excluded_d32_m": "m",
+            "sparger_exclusion_rel_bias": "fraction",
+        },
+    }
+
+
+def criterion2_expected_ratios(rho_in: float, rho_out: float) -> dict[str, float]:
+    """Pure Spec 507 Criterion 2 ratios from measured gas densities ``rho_in`` and ``rho_out``."""
+    if not (math.isfinite(rho_in) and rho_in > 0 and math.isfinite(rho_out) and rho_out > 0):
+        raise ValueError("rho_in and rho_out must be positive finite numbers")
+    density_ratio = float(rho_in) / float(rho_out)
+    return {
+        "density_ratio": density_ratio,
+        "no_term": 1.0,
+        "installed_1_6": density_ratio ** (1.0 / 6.0),
+        "textbook_1_3": density_ratio ** (1.0 / 3.0),
+    }
+
+
+def criterion2_verdict(
+    observed_ratio: float,
+    rho_in: float,
+    rho_out: float,
+    *,
+    band_rel: float = 0.004,
+) -> dict[str, Any]:
+    """Judge Criterion 2 against missing term (1.0), installed (1/6), and textbook (1/3) hypotheses."""
+    if not math.isfinite(observed_ratio) or observed_ratio <= 0:
+        raise ValueError("observed_ratio must be positive and finite")
+    if not math.isfinite(band_rel) or band_rel <= 0:
+        raise ValueError("band_rel must be positive and finite")
+    expected = criterion2_expected_ratios(rho_in, rho_out)
+    installed = expected["installed_1_6"]
+    textbook = expected["textbook_1_3"]
+    no_term = expected["no_term"]
+    band_abs = band_rel * installed
+    installed_effect = installed - no_term
+    exponent_gap = textbook - installed
+    distinguishing = (installed_effect >= 5.0 * band_abs) and (exponent_gap >= 5.0 * band_abs)
+
+    matches_installed = abs(observed_ratio - installed) <= band_abs
+    matches_no_term = abs(observed_ratio - no_term) <= band_abs
+    matches_textbook = abs(observed_ratio - textbook) <= band_abs
+
+    if not distinguishing:
+        attribution = "not_distinguishing"
+        passed = False
+    elif matches_installed and not matches_no_term and not matches_textbook:
+        attribution = "installed_1_6"
+        passed = True
+    elif matches_no_term and not matches_installed:
+        attribution = "missing_term_1_0"
+        passed = False
+    elif matches_textbook and not matches_installed:
+        attribution = "textbook_1_3"
+        passed = False
+    else:
+        attribution = "none_matched"
+        passed = False
+
+    return {
+        **expected,
+        "observed_ratio": float(observed_ratio),
+        "band_rel": float(band_rel),
+        "band_abs": float(band_abs),
+        "distinguishing": distinguishing,
+        "installed_effect_bands": float(installed_effect / band_abs),
+        "exponent_gap_bands": float(exponent_gap / band_abs),
+        "attribution": attribution,
+        "passed": passed,
+    }
+
+
+def _read_patch_scalar_or_fallback(
+    directory: Path,
+    field_name: str,
+    patch: str,
+    count: int,
+    t: float,
+    *,
+    fallback_kappai_bounds: tuple[float, float] | None = None,
+) -> np.ndarray:
+    parsed = parse_foam_field((directory / field_name).read_text(encoding="utf-8"))
+    entry = parsed["boundaryField"].get(patch, {})
+    if "value" in entry:
+        kind, data = entry["value"]
+        values = np.full(count, data, dtype=float) if kind == "uniform" else np.asarray(data, dtype=float)
+        if values.shape != (count,) or not np.isfinite(values).all():
+            raise ValueError(f"{field_name} has invalid {patch} patch values at time {t}")
+        return values
+    if fallback_kappai_bounds is not None and (directory / "kappai.air").is_file():
+        k_parsed = parse_foam_field((directory / "kappai.air").read_text(encoding="utf-8"))
+        k_entry = k_parsed["boundaryField"].get(patch, {})
+        if "value" in k_entry:
+            kind, data = k_entry["value"]
+            k_vals = np.full(count, data, dtype=float) if kind == "uniform" else np.asarray(data, dtype=float)
+            if k_vals.shape != (count,) or not np.isfinite(k_vals).all() or (k_vals <= 0).any():
+                raise ValueError(f"kappai.air has invalid {patch} patch values at time {t}")
+            d_min, d_max = fallback_kappai_bounds
+            return np.maximum(np.minimum(6.0 / k_vals, d_max), d_min)
+    raise ValueError(f"{field_name} lacks {patch} patch values at time {t}")
+
+
 def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmission,
                             patches: Mapping[str, str], mesh: Mapping[str, Any],
-                            face_areas: np.ndarray, log_text: str) -> tuple[str | None, dict[str, Any], tuple[str, ...]]:
+                            face_areas: np.ndarray, log_text: str,
+                            *, iate_zero_coeff_fallback: bool = False) -> tuple[str | None, dict[str, Any], tuple[str, ...]]:
     v = admission.values
     final_time, max_co, min_alpha, max_alpha, _rows, _complete = parse_euler_log(log_text)
     keys = ("mean_gas_holdup", "max_gas_holdup", "superficial_gas_velocity_m_s",
@@ -689,6 +1109,42 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
         initial_liquid = float(np.dot(volumes, 1 - initial))
         if initial_liquid > 0:
             obs["liquid_volume_drift_rel"] = float((liquid_weight.sum() - initial_liquid) / initial_liquid)
+        if v["diameter_model"] == "IATE":
+            try:
+                inlet_patch = patches["inlet"]
+                inlet_count = mesh["patches"][inlet_patch][1]
+                window_dirs = [
+                    (t, directory)
+                    for directory in time_dirs
+                    if (t := _numeric_dir(directory)) is not None and start <= t <= end
+                ]
+                d_dirs = [(t, d_dir) for t, d_dir in window_dirs if t > 0 or (d_dir / "d.air").is_file()]
+                if not d_dirs:
+                    raise ValueError("d.air is missing in the averaging window")
+                for t_val, d_dir in d_dirs:
+                    if not (d_dir / "d.air").is_file():
+                        raise ValueError(f"d.air is missing at written time {t_val:g}")
+                time_weights = _window_time_weights([t_val for t_val, _ in d_dirs], start, end, interval)
+                if time_weights is None:
+                    raise ValueError("d.air written fields have insufficient averaging-window coverage")
+                d_samples = []
+                d_bounds = (float(v["iate_d_min_m"]), float(v["iate_d_max_m"]))
+                for t_val, d_dir in d_dirs:
+                    alpha_k = field("alpha.air", base=d_dir)
+                    d_k = field("d.air", base=d_dir)
+                    inlet_alpha_k = _read_patch_scalar_or_fallback(d_dir, "alpha.air", inlet_patch, inlet_count, t_val)
+                    inlet_d_k = _read_patch_scalar_or_fallback(
+                        d_dir, "d.air", inlet_patch, inlet_count, t_val, fallback_kappai_bounds=d_bounds
+                    )
+                    d_samples.append((alpha_k, d_k, inlet_alpha_k, inlet_d_k))
+                obs.update(compute_diameter_observables(
+                    mesh, centres, areas, _cells, volumes, inlet_patch,
+                    v["gravity_m_s2"], float(v["bubble_diameter_m"]), d_samples,
+                    time_weights=time_weights,
+                ))
+                obs["iate_sources_encoding"] = iate_sources_encoding(v, zero_coeff_fallback=iate_zero_coeff_fallback)
+            except (OSError, ValueError, KeyError) as exc:
+                errors.append(f"diameter observables unavailable (d.air): {exc}")
     except (OSError, ValueError, KeyError) as exc:
         errors.append(f"volume-field observables unavailable: {exc}")
     try:
@@ -724,8 +1180,10 @@ def parse_euler_observables(case_dir: Path, admission: GenericFlowSettingsAdmiss
                 "max_liquid_velocity_m_s", "gas_mass_flow_in_kg_s", "gas_mass_flow_out_kg_s",
                 "gas_mass_imbalance_rel", "liquid_volume_drift_rel", "pressure_drop_pa",
                 "final_time_s", "max_courant_number")
+    if v["diameter_model"] == "IATE":
+        required = (*required, "inlet_sauter_diameter_m")
     for key in required:
-        value = obs[key]
+        value = obs.get(key)
         if value is None or not math.isfinite(value):
             errors.append(f"required measurement {key} is missing or non-finite")
     return str(final_time), obs, tuple(errors)
@@ -757,7 +1215,7 @@ def euler_coverage(admission: GenericFlowSettingsAdmission, mesh_run_id: str,
               "cells": (mesh_run_record.get("mesh") or {}).get("cells"), "patches": dict(patches),
               "enclosure_id": mapping.get("enclosure_id"), "solid_id": mapping.get("solid_id")}
     modelled = ("transient Euler-Euler air-water flow with isothermal initial and boundary temperatures; "
-                f"drag={v['drag_model']}, virtual mass Cvm={v['virtual_mass_coeff']}, "
+                f"diameter_model={v['diameter_model']}, drag={v['drag_model']}, virtual mass Cvm={v['virtual_mass_coeff']}, "
                 f"lift={v['lift_model']}, turbulent dispersion={v['turbulent_dispersion_model']}, "
                 f"turbulence={v['two_phase_turbulence']}{_native_turbulence(v['two_phase_turbulence'])}; phase heat transfer is not validated; "
                 + (f"phase temperatures bounded by limitTemperature to [{temperature_limits(v)[0]:g}, "
@@ -768,8 +1226,17 @@ def euler_coverage(admission: GenericFlowSettingsAdmission, mesh_run_id: str,
     outside = any(item["status"] == "outside" for item in closures.values())
     ranges = " ".join(f"{name.removesuffix('_model').replace('_', ' ')} {item['model']}: {item['status']} "
                       f"(range: {item['range']})." for name, item in closures.items())
-    validity = ("two Newtonian phases; one fixed bubble size; bubble break-up and coalescence are not modelled "
-                f"(Spec 507); no validated interphase heat or mass transfer. {regime['summary']} {ranges}").strip()
+    if v["diameter_model"] == "IATE":
+        size_clause = (
+            "interfacial area transport (IATE) tracks one local Sauter-mean bubble diameter per cell "
+            "(not a bubble size distribution); bubble size validation against measured column data is unvalidated"
+        )
+    else:
+        size_clause = "one fixed bubble size; bubble break-up and coalescence are not modelled (Spec 507)"
+    validity = (
+        f"two Newtonian phases; {size_clause}; no validated interphase heat or mass transfer. "
+        f"{regime['summary']} {ranges}"
+    ).strip()
     entries = [
         {"id": "solved_domain", "category": "solved_domain", "label": "solved domain", "state": "known",
          "status": "covered", "detail": f"checked Spec 478 mesh {mesh_run_id}{body}; patches {dict(patches)}",
@@ -810,6 +1277,7 @@ def execute_euler_euler(
     on_log: Callable[[str, str], None] | None = None,
     on_residual: Callable[[IterationResiduals], None] | None = None,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
+    iate_zero_coeff_fallback: bool = False,
 ) -> GenericFlowExecution:
     """Use the Spec 491 mesh trust boundary and shared limits for every pinned tool."""
     case_dir = Path(case_dir).resolve()
@@ -828,7 +1296,9 @@ def execute_euler_euler(
             mesh_run_record, mesh_setup, mesh_case_dir,
             current_candidate_digest=current_candidate_digest,
             current_mesh_setup_digest=current_mesh_setup_digest)
-        dictionaries = euler_euler_dictionaries(admission, patches, mesh, face_areas)
+        dictionaries = euler_euler_dictionaries(
+            admission, patches, mesh, face_areas, iate_zero_coeff_fallback=iate_zero_coeff_fallback
+        )
     except ValueError as exc:
         return refused(str(exc))
     coverage = euler_coverage(admission, mesh_run_id, mesh_run_record, mesh_setup, patches)
@@ -955,7 +1425,10 @@ def execute_euler_euler(
     except TimeoutError as exc:
         return refused(str(exc), **{**common, "tool_runs": tuple(tool_runs),
                                     "limit": {"name": "wall_seconds", "value": wall}})
-    final_label, obs, errors = parse_euler_observables(case_dir, admission, patches, mesh, face_areas, log_text)
+    final_label, obs, errors = parse_euler_observables(
+        case_dir, admission, patches, mesh, face_areas, log_text,
+        iate_zero_coeff_fallback=iate_zero_coeff_fallback,
+    )
     if max_co is not None:
         obs["max_courant_number"] = max_co
     if errors:

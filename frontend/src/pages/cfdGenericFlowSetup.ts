@@ -150,8 +150,16 @@ export function appliesWhenMet(field: GenericCfdFieldSchema, effective: Record<s
     Array.isArray(expected) ? expected.includes(effective[key]) : effective[key] === expected);
 }
 
-/** Keep the editor focused on settings actually consumed by the selected solver. */
-export function visibleForSolver(name: string, field: GenericCfdFieldSchema, solverMode: unknown): boolean {
+/** Keep the editor focused on settings actually consumed by the selected solver and diameter model. */
+export function visibleForSolver(
+  name: string,
+  field: GenericCfdFieldSchema,
+  solverMode: unknown,
+  diameterModel?: unknown,
+): boolean {
+  if (name.startsWith("iate_")) {
+    return solverMode === "twoPhaseEulerFoam" && diameterModel === "IATE";
+  }
   const eulerSections = new Set(["phases", "interphase", "two_phase_bc", "transient_numerics"]);
   if (solverMode === "twoPhaseEulerFoam") {
     return eulerSections.has(field.section) || ["log_mb", "solver_mode", "gravity_m_s2", "outlet_pressure_pa",
@@ -206,10 +214,12 @@ export function resetSetting(draft: GenericFlowDraft, name: string): GenericFlow
 export function setupPayload(draft: GenericFlowDraft, schema: GenericCfdSchema): { mesh_run_id: string; settings: Sourced } {
   const values: Record<string, unknown> = {};
   const sources: Record<string, string> = {};
-  const solverMode = effectiveValues(schema, draft).solver_mode;
+  const effective = effectiveValues(schema, draft);
+  const solverMode = effective.solver_mode;
+  const diameterModel = effective.diameter_model;
   for (const [name, entry] of Object.entries(draft.settings)) {
     if (entry.source === "default" || entry.text.trim() === "") continue;
-    if (schema.settings[name] && !visibleForSolver(name, schema.settings[name], solverMode)) continue;
+    if (schema.settings[name] && !visibleForSolver(name, schema.settings[name], solverMode, diameterModel)) continue;
     const kind = schema.settings[name]?.kind ?? "real";
     values[name] = parseSettingValue(entry.text, kind);
     sources[name] = entry.source;
@@ -289,14 +299,15 @@ export function groupedSchemaSections(schema: GenericCfdSchema): { id: string; t
   return ordered;
 }
 
-export function sectionsForSolver(schema: GenericCfdSchema, solverMode: unknown):
+export function sectionsForSolver(schema: GenericCfdSchema, solverMode: unknown, diameterModel?: unknown):
   { id: string; title: string; fields: [string, GenericCfdFieldSchema][] }[] {
   const grouped = groupedSchemaSections(schema);
   if (solverMode !== "twoPhaseEulerFoam") {
     return grouped.map((section) => ({ ...section, fields: section.fields.filter(([name, field]) =>
-      visibleForSolver(name, field, solverMode)) })).filter((section) => section.fields.length > 0);
+      visibleForSolver(name, field, solverMode, diameterModel)) })).filter((section) => section.fields.length > 0);
   }
-  const fields = Object.entries(schema.settings).filter(([name, field]) => visibleForSolver(name, field, solverMode));
+  const fields = Object.entries(schema.settings).filter(([name, field]) =>
+    visibleForSolver(name, field, solverMode, diameterModel));
   const remap = (name: string, field: GenericCfdFieldSchema) =>
     name === "gravity_m_s2" ? "phases" : name === "outlet_pressure_pa" ? "two_phase_bc" : field.section;
   const order = ["solver", "phases", "interphase", "two_phase_bc", "transient_numerics", "limits"];
@@ -342,6 +353,16 @@ export function meshDomain(setup: { stale: boolean; mapping: { solid_id: string 
 export const NOT_APPLICABLE_NO_BODY = `not applicable: ${NO_INTERNAL_BODY_REASON}`;
 export const SOLID_WALL_SECTION = "solid_wall";
 
+export function isIateObservables(obs: GenericCfdObservables | undefined): boolean {
+  if (!obs) return false;
+  return (
+    "sauter_mean_diameter_m" in obs ||
+    "inlet_sauter_diameter_m" in obs ||
+    "bubble_diameter_cell_count" in obs ||
+    "bubble_diameter_basis" in obs
+  );
+}
+
 /** Build ordered observable rows with honest units and pressure-drop distinction (static vs piezometric). */
 export function observableRows(obs: GenericCfdObservables | undefined, solverMode: string, hasBody = true): ObservableRow[] {
   if (!obs) return [];
@@ -363,6 +384,56 @@ export function observableRows(obs: GenericCfdObservables | undefined, solverMod
       ["max_courant_number", "Maximum Courant number", "dimensionless"],
     ];
     const rows = definitions.map(([key, label, unit]) => ({ key, label, unit, value: formatObservableValue(obs[key]) }));
+    if (isIateObservables(obs)) {
+      rows.push(
+        { key: "sauter_mean_diameter_m", label: "Sauter mean diameter d32 (bubbly region)", unit: "m",
+          value: formatObservableValue(obs.sauter_mean_diameter_m) },
+        { key: "bubble_diameter_min_m", label: "Minimum bubble diameter d.air (bubbly region)", unit: "m",
+          value: formatObservableValue(obs.bubble_diameter_min_m) },
+        { key: "bubble_diameter_max_m", label: "Maximum bubble diameter d.air (bubbly region)", unit: "m",
+          value: formatObservableValue(obs.bubble_diameter_max_m) },
+        { key: "inlet_sauter_diameter_m", label: "Inlet Sauter mean diameter (unmasked)", unit: "m",
+          value: formatObservableValue(obs.inlet_sauter_diameter_m) },
+        { key: "inlet_kappai_m_inv", label: "Inlet interfacial area density kappai.air (6/d)", unit: "1/m",
+          value: formatObservableValue(obs.inlet_kappai_m_inv) },
+        obs.comparison_slab_d32_m != null
+          ? { key: "comparison_slab_d32_m", label: "Comparison slab Sauter mean diameter", unit: "m",
+              value: formatObservableValue(obs.comparison_slab_d32_m) }
+          : { key: "comparison_slab_d32_m", label: "Comparison slab Sauter mean diameter", unit: "",
+              value: String(obs.comparison_slab_status ?? "not available") },
+      );
+      if (obs.comparison_slab_d32_m != null && obs.comparison_slab_cell_count != null) {
+        rows.push({ key: "comparison_slab_cell_count", label: "Comparison slab bubbly cell count", unit: "cells",
+          value: formatObservableValue(obs.comparison_slab_cell_count) });
+      }
+      rows.push(
+        obs.free_surface_height_m != null
+          ? { key: "free_surface_height_m", label: "Free-surface height", unit: "m",
+              value: formatObservableValue(obs.free_surface_height_m) }
+          : { key: "free_surface_height_m", label: "Free-surface height", unit: "",
+              value: String(obs.free_surface_status ?? "not detected") },
+        { key: "slice_thickness_d_m", label: "Slice thickness D (max cell extent along -g/|g|)", unit: "m",
+          value: formatObservableValue(obs.slice_thickness_d_m) },
+        { key: "bubble_diameter_cell_count", label: "Bubbly-region cell count", unit: "cells",
+          value: formatObservableValue(obs.bubble_diameter_cell_count) },
+      );
+      if (obs.sparger_excluded_gas_share != null) {
+        rows.push({ key: "sparger_excluded_gas_share", label: "Excluded high-gas share below free surface f", unit: "fraction",
+          value: formatObservableValue(obs.sparger_excluded_gas_share) });
+      }
+      if (obs.sparger_excluded_d32_m != null) {
+        rows.push({ key: "sparger_excluded_d32_m", label: "Excluded high-gas Sauter mean diameter d_x", unit: "m",
+          value: formatObservableValue(obs.sparger_excluded_d32_m) });
+      }
+      if (obs.sparger_exclusion_rel_bias != null) {
+        rows.push({ key: "sparger_exclusion_rel_bias", label: "Sparger exclusion relative bias f(d_k/d_x - 1)", unit: "fraction",
+          value: formatObservableValue(obs.sparger_exclusion_rel_bias) });
+      }
+      if (obs.iate_sources_encoding) {
+        rows.push({ key: "iate_sources_encoding", label: "IATE sources encoding", unit: "",
+          value: String(obs.iate_sources_encoding) });
+      }
+    }
     const limit = (obs as { temperature_limit?: TemperatureLimit }).temperature_limit;
     if (limit) {
       rows.push({ key: "temperature_limit_bounds", label: "limitTemperature bounds", unit: "K",
