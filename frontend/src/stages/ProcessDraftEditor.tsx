@@ -532,9 +532,9 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     }
   };
   useEffect(() => {
-    publishProcessSurface({ draft_id: draft?.draft_id ?? null, revision: draft?.revision ?? null,
+    publishProcessSurface({ workspace_id: workspaceId, draft_id: draft?.draft_id ?? null, revision: draft?.revision ?? null,
       process_selection: selected ? [{ kind: selected.kind, id: selected.id, tag: selected.tag }] : [] });
-  }, [draft?.draft_id, draft?.revision, selected?.id, selected?.kind, selected?.tag]);
+  }, [workspaceId, draft?.draft_id, draft?.revision, selected?.id, selected?.kind, selected?.tag]);
   useEffect(() => () => publishProcessSurface({ draft_id: null, revision: null, process_selection: [] }), []);
 
   // What Jarvis changed lights up, and the first changed object opens so its new values can be read.

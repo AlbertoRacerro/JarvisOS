@@ -153,7 +153,6 @@ const { placeBubble } = await import("../src/components/bubu/bubblePlacement.ts"
   const expand = /const expandJarvis = \(\) => \{[\s\S]*?\n  \};/.exec(layout)?.[0] ?? "";
   assert.match(expand, /setSidecarOpen\(true\)/, "Expand opens the Sidecar");
   assert.match(expand, /setBubbleOpen\(false\)/, "Expand closes the bubble");
-  assert.match(expand, /getElementById\("jarvis-prompt"\)/, "pages that own their chat keep focusing the in-page composer");
   assert.match(layout, /<BubuBubble open=\{bubbleOpen\}[\s\S]*?onExpand=\{expandJarvis\}[\s\S]*?onSleep=\{sleepBubu\}/);
   assert.match(layout, /const sleepBubu = \(\) => \{ setBubbleOpen\(false\); setAsleep\(true\);/);
   assert.match(layout, /bubu\?\.listening/, "the integrator can show the listening pose");

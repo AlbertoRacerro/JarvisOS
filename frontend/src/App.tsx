@@ -42,7 +42,6 @@ import { PRIMARY_STAGES, type ShellRegion, type ShellRegionContributions } from 
 type ShellRegionRequest = Readonly<{ region: ShellRegion; nonce: number }>;
 const PROJECT_BASIS_RECORD_KINDS = new Set(["requirement", "parameter", "assumption", "decision"]);
 const KNOWLEDGE_ROUTES = new Set(["memory-project-basis", "memory-models", "memory-literature"]);
-// 161: these routes render the Jarvis conversation in-page; the shell Sidecar must not offer a second copy.
 const WORKSPACE_OPTIONAL_ROUTES = new Set(["settings-appearance", "settings-ai", "settings-system", "coding-runtime", "development-readiness"]);
 type WorkspaceLoadState = "loading" | "ready" | "empty" | "error";
 

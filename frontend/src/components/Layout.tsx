@@ -65,7 +65,10 @@ function Layout({ route, navigate, selection, propertiesContent, shellRegions, s
     setNavigatorOpen(route.id === "design-bluecad");
     setDockOpen(false);
     document.title = `${route.title} · JarvisOS`;
-    const frame = window.requestAnimationFrame(() => mainRef.current?.focus());
+    const frame = window.requestAnimationFrame(() => {
+      // Who is writing to Jarvis while the page changes goes on writing.
+      if (!document.activeElement?.closest("#shell-sidecar")) mainRef.current?.focus();
+    });
     return () => window.cancelAnimationFrame(frame);
   }, [route.id, route.path, route.title]);
   useEffect(() => {
@@ -99,15 +102,6 @@ function Layout({ route, navigate, selection, propertiesContent, shellRegions, s
   const expandJarvis = () => {
     writeChatShape("side");
     setBubbleOpen(false);
-    // Some existing pages own their conversation in-page. Reveal that same composer.
-    if (!shellRegions.sidecar) {
-      const composer = document.getElementById("jarvis-prompt");
-      if (composer) {
-        composer.scrollIntoView({ block: "center", inline: "nearest" });
-        composer.focus({ preventScroll: true });
-        return;
-      }
-    }
     setSidecarOpen(true);
   };
   // Spec 242: a running guided tour lives in the bubble, so the bubble stays open while it runs.

@@ -32,6 +32,22 @@ def test_open_component_and_its_result_reach_the_chat(tmp_path: Path, monkeypatc
             assert shown in brief.text
         other = surface_brief(project, SurfaceRef(route_id="design-versions", component_id="not-here", stage="cfd"))
         assert "On screen now" not in other.text
+        variant = surface_brief(project, SurfaceRef(route_id="design-versions", stage="variant-plant"))
+        assert "cannot read or change it yet" in variant.text
+        monkeypatch.setattr(case_runs, "list_runs", lambda workspace, component, limit=20: [{**RUN, "measurement": {"status": "measured"}}])
+        damaged = surface_brief(project, SurfaceRef(route_id="design-versions", component_id=made.json()["id"], stage="cfd"))
+        assert "result unreadable" in damaged.text
+
+
+def test_the_read_tool_sees_the_same_component_as_the_page() -> None:
+    from types import SimpleNamespace
+
+    from app.modules.agents.hermes.supervisor import _surface_ref_from_constraints
+    from app.modules.ai.thread_service import _surface_grant_constraints
+
+    ref = SurfaceRef(route_id="design-versions", component_id="c1", stage="cfd")
+    brief = SimpleNamespace(surface="versions", route_id="design-versions", base_revision="none", draft_id=None, candidate_id=None)
+    assert _surface_ref_from_constraints(_surface_grant_constraints(ref, brief)) == ref
 
 
 def test_laminar_run_is_compared_with_the_exact_solution() -> None:

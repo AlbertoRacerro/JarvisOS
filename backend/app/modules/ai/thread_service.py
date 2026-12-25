@@ -1426,6 +1426,9 @@ def _surface_grant_constraints(surface_ref: Any, brief: Any) -> dict[str, str | 
         if isinstance(value, str):
             constraints[key] = value
     ref = surface_ref.model_dump(mode="json") if surface_ref is not None else {}
+    for key in ("component_id", "stage"):
+        if isinstance(ref.get(key), str):
+            constraints[key] = ref[key]
     selections = ref.get("process_selection", [])
     if isinstance(selections, list) and len(selections) <= 8:
         constraints["process_selection_count"] = len(selections)

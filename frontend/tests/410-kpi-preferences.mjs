@@ -43,3 +43,7 @@ assert.deepEqual(buildSurfaceRef("design-project", null, { draft_id: null, proce
   { route_id: "design-versions", component_id: "c1", stage: "cfd" });
 assert.deepEqual(buildSurfaceRef("design-project", null, { draft_id: "d1", process_selection: [] }, null, ""),
   { route_id: "design-process", draft_id: "d1", process_selection: [] });
+// A variant keeps its plant elsewhere with the same draft ids: the chat must never edit the first version's plant instead.
+assert.deepEqual(buildSurfaceRef("design-project", null, { draft_id: "d1", process_selection: [], workspace_id: "variant" }, null, "", "project"),
+  { route_id: "design-versions", stage: "variant-plant" });
+assert.equal(buildSurfaceRef("design-project", null, { draft_id: "d1", process_selection: [], workspace_id: "project" }, null, "", "project").route_id, "design-process");

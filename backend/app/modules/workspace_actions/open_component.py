@@ -6,6 +6,7 @@ from typing import Any
 from app.modules.bluecad.cfd_pipe import case_runs
 
 RUNS_SHOWN = 4
+VARIANT_PLANT = "variant-plant"
 # How the page itself calls its sections.
 SECTIONS = {"cad": "Geometria", "materials": "Materiali", "cfd": "Fluido", "mechanics": "Strutture e moto", "optics": "Luce",
             "reduced-model": "Modello ridotto", "costs": "Costi", "dynamic": "Nel tempo", "plant": "Impianto"}
@@ -49,7 +50,9 @@ def open_component(connection: sqlite3.Connection, project_id: str, component_id
                              (project_id, component_id)).fetchone()
     if row is None:
         return None
-    name = str(row["name"])[:80]
+    from .service import _safe_surface_label
+
+    name = _safe_surface_label(row["name"], "component")
     lines = [f"On screen now: component \"{name}\" (component_id {row['id']}, version_id {row['version_id']})"
              + (f", section {SECTIONS.get(stage, stage)}." if stage else ".")]
     runs = case_runs.list_runs(row["data_workspace_id"], row["id"], limit=RUNS_SHOWN)
@@ -60,5 +63,8 @@ def open_component(connection: sqlite3.Connection, project_id: str, component_id
             contract = case_runs.read_run_contract(row["data_workspace_id"], row["id"], record["run_id"])
         except case_runs.CaseRunError:
             contract = None
-        lines.append(_run_line(record, contract))
+        try:
+            lines.append(_run_line(record, contract))
+        except (AttributeError, KeyError, TypeError, ValueError):  # a damaged record must not stop the question
+            lines.append(f"- run {record.get('run_id')}: result unreadable")
     return name, "\n".join(lines) + "\n"

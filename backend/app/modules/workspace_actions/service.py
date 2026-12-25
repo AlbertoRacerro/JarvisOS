@@ -232,7 +232,7 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
     from app.modules.workspaces import kpi_preferences
     from app.modules.workspaces.version_pareto import pareto_for_project
 
-    from .open_component import SECTIONS, open_component
+    from .open_component import SECTIONS, VARIANT_PLANT, open_component
 
     with open_sqlite_connection(read_only=True) as connection:
         try:
@@ -242,6 +242,9 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
         curr = kpi_preferences.current(project_id, connection=connection)
         pareto_info = pareto_for_project(connection, project_id, None, [])
         opened = open_component(connection, project_id, ref.component_id, ref.stage)
+    if ref.stage == VARIANT_PLANT:
+        opened = "Impianto di una variante", ("On screen now: the plant of another design version. The chat cannot read or change it "
+                                              "yet, only the first version's plant: say so if asked about it.\n")
 
     available_kpis = pareto_info.get("available_kpis") or []
     version_count = int(pareto_info.get("version_count") or 0)

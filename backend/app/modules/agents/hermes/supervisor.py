@@ -2029,7 +2029,8 @@ def _surface_ref_from_constraints(constraints: dict[str, Any]) -> Any:
     return SurfaceRef(route_id=route_id, draft_id=constraints.get("draft_id") or None,
                       studio_model_id=constraints.get("draft_id") if constraints.get("surface") == "studio" else None,
                       candidate_id=constraints.get("candidate_id") or None, process_selection=selection,
-                      bluecad_part_ids=part_ids)
+                      bluecad_part_ids=part_ids, component_id=constraints.get("component_id") or None,
+                      stage=constraints.get("stage") or None)
 
 
 def _decision_evidence(result: dict[str, Any] | None, supervisor: HermesSupervisor,
