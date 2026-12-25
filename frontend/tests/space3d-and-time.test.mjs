@@ -6,7 +6,7 @@ import { build } from "esbuild";
 
 const dir = mkdtempSync(join(tmpdir(), "space3d-")), entry = join(dir, "entry.ts"), out = join(dir, "out.mjs");
 const src = new URL("../src/", import.meta.url).pathname;
-writeFileSync(entry, `export * from "${src}components/space3d/space3dLogic"; export * as time from "${src}components/dynamic/timeBarLogic"; export * as view from "${src}pages/designView";`);
+writeFileSync(entry, `export * from "${src}components/space3d/space3dLogic"; export * as time from "${src}components/dynamic/timeBarLogic"; export * as view from "${src}pages/designView"; export * as fluid from "${src}components/space3d/fluidRunLogic"; export * as next from "${src}components/dynamic/newTimeRunLogic";`);
 await build({ entryPoints: [entry], outfile: out, bundle: true, format: "esm", platform: "node", jsx: "automatic", nodePaths: [new URL("../node_modules", import.meta.url).pathname], logLevel: "error" });
 const m = await import(out);
 
@@ -72,3 +72,36 @@ assert.deepEqual(m.view.SPACES.flatMap((space) => space.stages).sort(), [...m.vi
 assert.equal(m.view.spaceOf({ stage: "Plant", componentId: null }), "plant");
 assert.equal(m.view.spaceOf({ stage: "Plant", componentId: "c" }), "model", "an old link to a component's parameters opens the 3D model");
 console.log("space3d and time ok");
+
+// ---- A run being computed: the events make the curves, the curves say how long is left ----
+const f = m.fluid, start = Date.parse("2026-01-01T00:00:00Z");
+const row = (i, value) => ({ kind: "residual", seq: i, iteration: i, initial: { Ux: value, p: value / 10, k: value / 2 }, final: {}, max_normalized_residual: value, emitted_at: new Date(start + i * 100).toISOString() });
+const page = (id, events) => ({ run_id: id, events, cursor: events.at(-1)?.seq ?? 0, live: true });
+const falling = (n, per) => f.follow(f.noFollow("a"), page("a", Array.from({ length: n }, (_, i) => row(i + 1, 10 ** (-(i + 1) / per)))));
+const long = falling(100, 50);
+assert.equal(long.points.length, 100);
+assert.equal(f.follow(long, page("a", [row(100, 1)])), long, "a page read twice adds nothing");
+assert.equal(f.follow(long, page("b", [row(101, 1)])), long, "another run's page changes nothing");
+const left = f.timeLeft(long.points, 1e-4, 400);
+assert.ok(Math.abs(left.seconds - 10) < 0.2 && Math.abs(left.reaches - 200) <= 1, "the time runs to the iteration that meets the target");
+assert.deepEqual(f.timeLeft(long.points, 1e-4, 150), { seconds: 5, reaches: null }, "too few iterations for the target: the time runs to the last one");
+assert.equal(f.timeLeft(long.points, 1e-1, 400).reaches, 100, "already under the target");
+assert.equal(f.timeLeft(falling(10, 50).points, 1e-4, 400), null, "too early to say");
+assert.deepEqual(f.residualSeries(long.points).map((line) => line.id), ["flow", "pressure", "turbulence"]);
+assert.deepEqual([500, 3000, 9000].map(f.regimeFor), ["laminar", null, "turbulent_rans"]);
+assert.match(f.entranceProblem("laminar", 1500, { length_m: 2, inner_diameter_m: 0.05 }), /corto/);
+assert.equal(f.entranceProblem("turbulent_rans", 18000, { length_m: 2.6, inner_diameter_m: 0.046 }), null);
+assert.deepEqual(f.changed({ a: "0.40", b: "x" }, { a: "0.4", b: "y" }, ["a", "b"]), ["b"], "the same number written otherwise is not a change");
+assert.match(f.failureText({ state: "failed", message: "TOOL_TIMEOUT" }).text, /tempo massimo/);
+
+// ---- A new run over time starts from a saved one; a change never rewrites the scenario earlier runs read their dates from ----
+const weather = { profile_id: "w", digest: "d", start: "2026-01-01T00:00:00Z", end: "2026-02-01T00:00:00Z" };
+const scenario = { id: "uno", profiles: [{ profile_id: "w", digest: "d" }], start_utc: "2026-01-02T06:00:00Z", end_utc: "2026-01-09T06:00:00Z", feed_flows: { F: 1 } };
+const plan = (wanted, taken = ["uno"]) => m.next.planScenario(scenario, { profile: weather, start: "2026-01-02", days: 7, ...wanted }, taken);
+assert.deepEqual(plan({}), { scenario, save: false, why: null }, "nothing changed: the saved one runs as it is");
+const moved = plan({ start: "2026-01-10", days: 2 });
+assert.deepEqual([moved.scenario.id, moved.scenario.start_utc, moved.scenario.end_utc, moved.scenario.feed_flows, moved.save], ["prova-2", "2026-01-10T06:00:00Z", "2026-01-12T06:00:00Z", { F: 1 }, true]);
+assert.match(plan({ days: 60 }).why, /Questo meteo va dal/);
+assert.equal(plan({ days: 0 }).scenario, null);
+assert.equal(plan({}, []).save, true, "a first scenario is saved before it runs");
+assert.equal(m.next.runLeft(0.25, 10), 30);

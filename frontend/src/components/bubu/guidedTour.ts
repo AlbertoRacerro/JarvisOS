@@ -63,8 +63,8 @@ export const TOUR_STOPS: readonly TourStop[] = [
     absent: "the three spaces are not on this page"
   },
   {
-    route: "/design/project?stage=cfd", target: "design.field.run", title: "Compare runs", needs: "component", node: "design.tree.node.results",
-    text: "On Risultati, Compare runs lists every stored run of the component. The first checked run is painted on the part; Sezione e confronto stacks every checked run with its field slice.",
+    route: "/design/project?stage=cfd", target: "design.field.run", title: "Prova mostrata", needs: "component", node: "design.tree.node.results",
+    text: "On Risultati, Sul pezzo chooses the run painted on the part and Confronta con the one before. Below, change a setting and press Avvia la simulazione: residuals and time left show under the part.",
     absent: "no component with a Results node could be opened here"
   },
   {

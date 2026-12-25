@@ -17,7 +17,7 @@ const stops = [...tour.matchAll(/route: "([^"]+)", target: "([^"]+)", title: "([
 assert.ok(stops.length >= 12 && stops.length <= 18, `roughly 12-18 stops, found ${stops.length}`);
 assert.deepEqual(stops.map((s) => s.title), [
   "The left rail", "Project picker", "The three spaces", "Components tree", "Component nodes", "Geometry node", "Feature inspector",
-  "Fluido", "Compare runs", "The field on the part", "Plant", "Nel tempo", "More Design tools", "Memory", "Development", "Coding", "Settings"
+  "Fluido", "Prova mostrata", "The field on the part", "Plant", "Nel tempo", "More Design tools", "Memory", "Development", "Coding", "Settings"
 ]);
 assert.deepEqual(stops.map((s) => s.route.split("?")[0]).filter((r, i, all) => r !== all[i - 1]),
   ["/design/project", "/memory/project-basis", "/development/roadmap/timeline", "/coding/repository", "/settings/appearance"]);

@@ -253,10 +253,12 @@ function boxesOf(item: DraftObject | null | undefined, compounds: readonly strin
     cultureForm: Object.fromEntries(Object.entries(item.spec?.culture ?? {}).map(([key, value]) => [key, { text: String(value.value), unit: value.unit }])) as FormState };
 }
 
-export default function ProcessDraftEditor({ workspaceId, initialDraftId, navigate, dynamicLink = true, onOpenUnit, onSelectUnit, onDraft, unitValues }: Readonly<{
+export default function ProcessDraftEditor({ workspaceId, initialDraftId, navigate, dynamicLink = true, overTime = false, onOpenUnit, onSelectUnit, onDraft, unitValues }: Readonly<{
   workspaceId: string; initialDraftId?: string; navigate?: Navigate;
   /** The line pointing to Design › Dynamic; Design's own Plant stage has the stage button instead. */
   dynamicLink?: boolean;
+  /** Beside a time simulation the flowsheet has no steady-state solve of its own: one way to start a run per screen. */
+  overTime?: boolean;
   onOpenUnit?: (draftId: string, revision: string, unit: DraftObject) => void;
   /** Reports the unit selected on the flowsheet (null when nothing, or a stream, is selected). */
   onSelectUnit?: (selection: { draftId: string; revision: string; unit: DraftObject } | null) => void;
@@ -656,6 +658,11 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   const shownFindings = useMemo(() => visibleFindings(draft?.findings ?? []), [draft]);
   const shownBlockerCount = shownFindings.filter((item) => item.severity === "blocker").length;
   const shownWarningCount = shownFindings.length - shownBlockerCount;
+  // The first thing that stops the run, opened where it is filled in: the unit's own inspector, or the substances.
+  const completeFirst = () => {
+    const missing = shownFindings.find((item) => item.severity === "blocker" && (draft?.objects ?? []).some((object) => object.tag === item.object)), object = draft?.objects.find((item) => item.tag === missing?.object);
+    if (!object || shownFindings.some((item) => item.severity === "blocker" && !item.object)) openSetup(); else setSelectedId(object.id);
+  };
   const countLabel = `${shownBlockerCount ? `${shownBlockerCount} blocker${shownBlockerCount === 1 ? "" : "s"}` : "no blockers"}, ${shownWarningCount} warning${shownWarningCount === 1 ? "" : "s"}`;
   const pending = (draft?.proposals ?? []).filter((item) => item.state === "pending");
   const proposalTargets = useMemo(() => {
@@ -1815,33 +1822,34 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
         </button>
       </>}
       <div className="draft-toolbar" role="toolbar" aria-label="Process actions">
-        <span className="draft-revision">revision {draft.seq}</span>
-        <button type="button" onClick={() => setBiologyOpen((open) => !open)}>Biology models…</button>
-        <button type="button" ref={setupToggleRef} className="draft-setup-toggle" aria-expanded={setupOpen} aria-controls="draft-setup-drawer"
-          onClick={() => (setupOpen ? closeSetup() : openSetup())}>{setupOpen ? "Close setup" : "Setup"}</button>
-        <button type="button" className="draft-run-button" disabled={busy !== null || blockers.length > 0} onClick={() => void act("run")}>
+        {overTime ? null : <button type="button" className="draft-run-button" disabled={busy !== null} onClick={() => (blockers.length ? completeFirst() : void act("run"))}>
           {busy === "run"
             ? registry.units.some((unit) => unit.owner === "jarvis_bio") && objects.some((item) => item.kind === "unit" && specOf(item)?.owner === "jarvis_bio")
-              ? "Running mixed solve (DWSIM + Jarvis)…" : "Running…"
-            : "Run"}
-        </button>
+              ? "Calcolo (DWSIM + Jarvis)…" : "Calcolo…"
+            : blockers.length ? `Completa i dati (${shownBlockerCount})` : "Calcola il regime"}
+        </button>}
+        <button type="button" ref={setupToggleRef} className="draft-setup-toggle" aria-expanded={setupOpen} aria-controls="draft-setup-drawer"
+          onClick={() => (setupOpen ? closeSetup() : openSetup())}>{setupOpen ? "Chiudi le sostanze" : "Sostanze e termodinamica"}</button>
         {(solve?.state === "running" || solve?.state === "stopping") && <span className="overnight-sleep-warning" role="note" data-testid="host-sleep-warning">
           Se il computer entra in sospensione o il backend si arresta, il solve si interrompe senza ripresa automatica (Attività → Rapporti).
         </span>}
-        <button type="button" className="draft-console-link" aria-controls="process-solver-console" aria-expanded={consoleFloating}
-          onClick={() => { setConsoleFloating(true); window.requestAnimationFrame(() => showSolverConsole(true)); }}>
-          {solve?.state === "running" || solve?.state === "stopping" ? "Live solver console" : "Solver console"}
-        </button>
-        <RunStateIndicator blockerCount={shownBlockerCount} reason={outcomeHere ? outcomeHere.reason : null}
-          state={runState(busy, blockers.length, outcomeHere, Boolean(outcomeHere))} />
-        <span className={`draft-readiness ${blockers.length ? "has-blockers" : "is-ready"}`} data-testid="readiness-chip">
-          {blockers.length ? `${shownBlockerCount} blocker${shownBlockerCount === 1 ? "" : "s"}` : "No blockers"} · {shownWarningCount} warning{shownWarningCount === 1 ? "" : "s"}
-        </span>
-        <span className={`draft-state draft-state--${results.state}`} data-testid="results-state">
+        {overTime ? null : <>
+          <button type="button" className="draft-console-link" aria-controls="process-solver-console" aria-expanded={consoleFloating}
+            onClick={() => { setConsoleFloating(true); window.requestAnimationFrame(() => showSolverConsole(true)); }}>
+            {solve?.state === "running" || solve?.state === "stopping" ? "Segui il calcolo" : "Console del solutore"}
+          </button>
+          {/* What is missing is on the button; once nothing is, this says how the last solve went. */}
+          {blockers.length ? null : <RunStateIndicator blockerCount={shownBlockerCount} reason={outcomeHere ? outcomeHere.reason : null}
+            state={runState(busy, blockers.length, outcomeHere, Boolean(outcomeHere))} />}
+          {shownWarningCount ? <span className="draft-readiness is-ready" data-testid="readiness-chip">{shownWarningCount === 1 ? "1 avviso" : `${shownWarningCount} avvisi`}</span> : null}
           {/* Spec 229: names its subsystem, so it is never read as the Dynamic Studio prediction. */}
-          Steady-state solve · {results.state === "none" ? "No results" : results.state === "current" ? "Results current" : `Results stale (${results.edits_since} edits)`}
-        </span>
-        <details className="draft-secondary"><summary>More controls</summary>
+          {results.state === "none" ? null : <span className={`draft-state draft-state--${results.state}`} data-testid="results-state">
+            Regime · {results.state === "current" ? "risultati aggiornati" : `risultati di ${results.edits_since} modifiche fa`}
+          </span>}
+        </>}
+        <details className="draft-secondary"><summary>Altro</summary>
+          <span className="draft-revision">revisione {draft.seq}</span>
+          <button type="button" onClick={() => setBiologyOpen((open) => !open)}>Biology models…</button>
           <label className="draft-field draft-field--inline"><span>Draft</span><select aria-label="Process draft" value={draft.draft_id} onChange={(event) => {
             setSolve(null);
             setSolveEvents([]);

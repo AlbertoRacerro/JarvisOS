@@ -42,22 +42,24 @@ _DESIGN = (
 _DESIGN_STAGES = {
     "cfd": (
         "CFD results: Fluido (design.stage.cfd), then the component row in the tree, then "
-        "Risultati (design.tree.node.results; opens by itself in Fluido). The Inspector lists every run under "
-        "\"Compare runs\" (design.field.run). The first checked run is painted on the part "
-        "(design.panel.cfd-field-3d), the tube opened along its axis, by speed or pressure; click a point to read it. "
-        "A quarter is computed, the rest is its symmetry mirror image, not computed. \"Sezione e confronto\" stacks "
-        "the checked runs with their field slice. Fold \"Dati e avvio della simulazione\": record and start runs. "
+        "Risultati (design.tree.node.results; opens by itself in Fluido). In the Inspector \"Sul pezzo\" "
+        "(design.field.run) chooses the run painted on the part (design.panel.cfd-field-3d), \"Confronta con\" the one "
+        "before; click a point to read it. A quarter is computed, the rest is its symmetry mirror image. To start a new "
+        "simulation change the settings below (design.fluid.setup) and press \"Avvia la simulazione\": residuals, time "
+        "left and \"Ferma\" show under the part. "
         "Mesh settings: node Mesh (design.tree.node.mesh). Physics models: node Fisica."
     ),
     "plant": (
         "Regime (design.panel.plant) is the process flowsheet at steady state: click a unit to select it, double-click "
-        "to open it in Modello 3D. Its toolbar has Setup, Run and Solver console (live solver output); Meteo e mare... "
+        "to open it in Modello 3D. Its toolbar has \"Calcola il regime\" (\"Completa i dati (n)\" opens what is missing), "
+        "substances, Solver console (\"Console del solutore\"); Meteo e mare... "
         "is design.link.environment; the full editor is design.link.process-editor."
     ),
     "dynamic": (
         "Nel tempo (design.panel.dynamic) is the same flowsheet run over time. The time line under it moves the instant "
-        "(or plays it) and every unit shows the chosen quantity there. \"Meteo, programmi e prove\" opens the draft "
-        "choice (design.dynamic.draft) and the four steps in design.dynamic.steps: 1 Scenario, 2 Schedule & "
+        "(or plays it) and every unit shows the chosen quantity there. \"Nuova prova\" (design.time.setup): weather, "
+        "first day, length, then \"Avvia la simulazione\"; its fold \"Tutte le impostazioni\" has the draft choice "
+        "(design.dynamic.draft) and the four steps in design.dynamic.steps: 1 Scenario, 2 Schedule & "
         "controllers (optional), 3 Run, 4 Results & compare."
     ),
     "mechanics": (
@@ -96,8 +98,8 @@ _AREAS: tuple[tuple[str, str], ...] = (
     )),
     ("/design/process", (
         "Process editor: the same flowsheet as Design > Plant. Add streams and units from the palette, click an "
-        "object to open its inspector. Toolbar \"Process actions\": Setup, Run, Solver console (live solver output), "
-        "More controls (draft picker, New draft, Validate, History). The status line says whether the steady-state "
+        "object to open its inspector. Toolbar \"Process actions\": \"Calcola il regime\", substances, Solver console "
+        "(\"Console del solutore\"), Altro (draft picker, New draft, Validate, History). The status line says whether the steady-state "
         "results are current or stale."
     )),
     ("/design/project", _DESIGN),

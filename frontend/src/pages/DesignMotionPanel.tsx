@@ -13,6 +13,7 @@ import {
 import { environmentApi } from "../components/environment/api";
 import type { Profile, ProfileValues } from "../components/environment/types";
 import type { DesignComponent } from "../api/designProject";
+import { number } from "../components/space3d/space3dLogic";
 import NumericInput from "../components/ui/NumericInput";
 import { DesignStatus } from "../components/design/DesignStatus";
 import StructuralScreeningSection from "../components/design/StructuralScreeningSection";
@@ -21,6 +22,7 @@ import {
   type MotionDefaults,
   type ProvenanceSource,
 } from "../components/design/physicsHandoff";
+import "./fluidSetup.css";
 
 export interface DesignMotionPanelProps {
   workspaceId: string;
@@ -42,6 +44,9 @@ const VERDICT_WORD: Readonly<Record<string, string>> = { usable: "utilizzabile",
 const CHECK_NAME: Readonly<Record<string, string>> = { FINITE_RESPONSE: "Risultati finiti", POSITIVE_STIFFNESS: "Torna in equilibrio da sola" };
 const CHECK_WORD: Readonly<Record<string, string>> = { pass: "a posto", fail: "non a posto", warn: "avviso", not_evaluated: "non provato" };
 
+const runText = (run: BenchRunRow) => [run.completed_at ? new Date(run.completed_at).toLocaleString("it-IT", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "in corso",
+  run.verdict === "usable" ? "" : VERDICT_WORD[run.verdict] ?? run.verdict].filter(Boolean).join(" · ");
+
 export default function DesignMotionPanel({
   workspaceId,
   selectedComponent,
@@ -62,6 +67,9 @@ export default function DesignMotionPanel({
   const [loading, setLoading] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  /** The run on screen gives the starting data, until a sea condition is chosen instead. */
+  const [fromSea, setFromSea] = useState(false);
 
   const initialAutoSelectDone = useRef(false);
   const current = useRef(workspaceId);
@@ -155,7 +163,7 @@ export default function DesignMotionPanel({
     try {
       const inputs: Record<string, number> = {};
       for (const [k, item] of Object.entries(defaults)) {
-        inputs[k] = edits[k as keyof MotionDefaults] ?? item.value;
+        inputs[k] = formValue(k as keyof MotionDefaults) ?? item.value;
       }
       const result = await createBenchRun(workspaceId, {
         card_id: EVALUATOR_ID,
@@ -175,21 +183,26 @@ export default function DesignMotionPanel({
   const selectRun = async (runId: string) => {
     try {
       const detail = await getBenchRun(workspaceId, runId);
-      if (current.current === workspaceId) setActiveRun(detail);
+      if (current.current === workspaceId) { setActiveRun(detail); setEdits({}); setFromSea(false); }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load run details.");
     }
   };
 
   const used = activeRun ? motionInputs(activeRun.outputs) : null;
-  const formValue = (key: keyof MotionDefaults) => edits[key] ?? defaults[key].value;
   const mine = ranWith && activeRun?.run_id === ranWith.id ? ranWith.inputs : null;
-  const differs = mine ? (Object.keys(defaults) as (keyof MotionDefaults)[]).some((key) => formValue(key) !== mine[key]) : used ? ([["wave_amplitude_m", used.wave], ["wave_period_s", used.period], ["mooring_kx_n_m", used.stiffness]] as const)
-    .some(([key, value]) => Math.abs(value - formValue(key)) > 1e-3 * Math.max(Math.abs(value), 1e-6)) || Object.keys(edits).length > 0 : false;
+  const round = (value: number) => Number(value.toPrecision(4));
+  // A saved run gives back the wave, its period and the mooring; one started here gives back everything.
+  const known: Partial<Record<string, number>> = mine ?? (used ? { wave_amplitude_m: round(used.wave), wave_period_s: round(used.period), mooring_kx_n_m: round(used.stiffness) } : {});
+  function formValue(key: keyof MotionDefaults): number { return edits[key] ?? (fromSea ? undefined : known[key]) ?? defaults[key].value; }
+  const changed = (key: keyof MotionDefaults) => known[key] !== undefined && Math.abs(formValue(key) - known[key]!) > 1e-6 * Math.max(Math.abs(known[key]!), 1);
+  const differs = FIELDS.some(([key]) => changed(key)) || Object.keys(edits).some((key) => known[key] === undefined);
 
-  const provenanceBadge = (source: ProvenanceSource) => (
-    <span className={`design-project__provenance design-project__provenance--${source.toLowerCase().replace(/ /g, "-")}`}>{SOURCE_WORD[source]}</span>
-  );
+  const field = ([key, label, unit, min, max]: (typeof FIELDS)[number]) => <div className="fluid-setup__field" key={key} data-changed={changed(key) || undefined}>
+    <label htmlFor={`motion-${key}`}>{label}</label>
+    <span className="fluid-setup__number"><NumericInput id={`motion-${key}`} value={String(formValue(key))} min={min} max={max} onValueChange={(value) => handleFieldChange(key, Number(value))} /><small>{unit}</small></span>
+    {changed(key) ? <p>prima {number(known[key]!)}</p> : edits[key] === undefined && (fromSea || known[key] === undefined) && defaults[key].source !== "manual" ? <p>{SOURCE_WORD[defaults[key].source]}</p> : null}
+  </div>;
 
   return (
     <section className="design-project__panel design-project__main design-project__motion" aria-label="Strutture e moto" {...designTarget("design.panel.mechanics")}>
@@ -199,24 +212,30 @@ export default function DesignMotionPanel({
       </div>
       {error ? <p role="alert" className="design-project__error">{error}</p> : null}
 
-      <form className="design-project__motion-form" onSubmit={(event) => { event.preventDefault(); void handleRun(); }}>
-        <div className="design-field-row">
-          <label htmlFor="motion-env-profile">Condizioni del mare</label>
-          <select id="motion-env-profile" value={selectedProfile?.digest ?? ""}
-            onChange={(event) => setSelectedProfile(envProfiles.find((item) => item.digest === event.target.value) ?? null)}>
-            {envProfiles.length === 0 ? <option value="">Nessun profilo ambientale</option>
-              : envProfiles.map((profile) => <option key={profile.digest} value={profile.digest}>{profile.name}</option>)}
+      <form className="fluid-setup" onSubmit={(event) => { event.preventDefault(); void handleRun(); }}>
+        {runs.length ? <div className="fluid-setup__runs" role="group" aria-label="Prove salvate">
+          <label htmlFor="motion-run">Sul pezzo</label>
+          <select id="motion-run" value={activeRun?.run_id ?? ""} onChange={(event) => void selectRun(event.target.value)}>
+            {activeRun ? null : <option value="">Scegli…</option>}{runs.map((run) => <option key={run.run_id} value={run.run_id}>{runText(run)}</option>)}</select>
+        </div> : loading ? <p role="status">Cerco le prove…</p> : null}
+        <h4>{runs.length ? "Nuova prova" : "Prima prova"}</h4>
+        {envProfiles.length ? <div className="fluid-setup__field">
+          <label htmlFor="motion-env-profile">Mare</label>
+          <select id="motion-env-profile" value={fromSea || !Object.keys(known).length ? selectedProfile?.digest ?? "" : ""}
+            onChange={(event) => { setSelectedProfile(envProfiles.find((item) => item.digest === event.target.value) ?? null); setFromSea(true); setEdits(({ wave_amplitude_m: _a, wave_period_s: _p, ...rest }) => rest); }}>
+            {fromSea || !Object.keys(known).length ? null : <option value="">Onda di questa prova</option>}
+            {envProfiles.map((profile) => <option key={profile.digest} value={profile.digest}>{profile.name}</option>)}
           </select>
+        </div> : null}
+        {FIELDS.slice(0, 2).map(field)}
+        {field(FIELDS.find(([key]) => key === "mooring_kx_n_m")!)}
+        <details className="fluid-setup__more"><summary><span>Struttura</span><small>{number(formValue("mass_kg") / 1000)} t</small></summary>
+          {FIELDS.filter(([key]) => ["mass_kg", "waterplane_area_m2", "gm_pitch_m", "pitch_inertia_kg_m2"].includes(key)).map(field)}</details>
+        <details className="fluid-setup__more"><summary><span>Smorzamento</span></summary>{FIELDS.filter(([key]) => key.startsWith("damping_")).map(field)}</details>
+        <div className="fluid-setup__start">
+          {differs ? <p>Sul pezzo vedi ancora la prova di prima.</p> : null}
+          <button type="submit" className="fluid-setup__go" disabled={running}>{running ? "Calcolo il moto…" : differs || !activeRun ? "Calcola il moto" : "Rifai uguale"}</button>
         </div>
-        {FIELDS.map(([key, label, unit, min, max]) => (
-          <div className="design-field-row design-field-row--inline" key={key}>
-            <label htmlFor={`motion-${key}`}>{label} <small>{unit}</small></label>
-            <NumericInput id={`motion-${key}`} value={String(defaults[key].value)} min={min} max={max} onValueChange={(value) => handleFieldChange(key, Number(value))} />
-            {provenanceBadge(defaults[key].source)}
-          </div>
-        ))}
-        <button type="submit" className="ui-button ui-button--primary" disabled={running}>{running ? "Calcolo il moto…" : "Calcola il moto"}</button>
-      {differs ? <p className="design-project__hint">Sul pezzo vedi una prova fatta con altri dati: ricalcola per vedere questi.</p> : null}
       </form>
 
       {activeRun?.checks?.length ? <div className="design-project__motion-checks">
@@ -224,16 +243,6 @@ export default function DesignMotionPanel({
         <ul>{activeRun.checks.map((check: BenchCheck) => <li key={check.id} title={check.hint || (check.limit != null ? `limite ${check.limit}` : undefined)}>
           <span>{CHECK_NAME[check.id] ?? check.id.replace(/_/g, " ")}</span><span className={`check-badge check-badge--${check.status}`}>{CHECK_WORD[check.status] ?? check.status}</span></li>)}</ul>
       </div> : null}
-
-      <div className="design-project__motion-history">
-        <h4>Prove salvate ({runs.length})</h4>
-        {loading && !runs.length ? <p role="status">Cerco le prove…</p> : null}
-        <ul className="design-project__runs-list">{runs.map((run) => <li key={run.run_id}>
-          <button type="button" title={run.run_id} aria-pressed={activeRun?.run_id === run.run_id} className={`design-project__run-item${activeRun?.run_id === run.run_id ? " is-active" : ""}`} onClick={() => void selectRun(run.run_id)}>
-            <span>{run.completed_at ? new Date(run.completed_at).toLocaleString("it-IT", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "in corso"}</span>
-            <span>{VERDICT_WORD[run.verdict] ?? run.verdict}</span>
-          </button></li>)}</ul>
-      </div>
 
       <details className="design-project__fold"><summary>Resistenza e fatica</summary>
         <StructuralScreeningSection workspaceId={workspaceId} />

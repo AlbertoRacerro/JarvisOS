@@ -25,7 +25,7 @@ export function CfdRunPicker({ runs, chosen, onChoose }: Readonly<{ runs: CfdRun
   const list = Array.isArray(runs) ? newestFirst(runs) : [];
   const shown = new Set(Array.isArray(runs) ? comparedRuns(runs, chosen).map((run) => run.run_id) : []);
   const badge = readBadge(runs);
-  return <fieldset className="design-project__compare" {...designTarget("design.field.run")}>
+  return <fieldset className="design-project__compare" {...designTarget("design.field.compare")}>
     <legend>Compare runs</legend>
     {list.length ? <ul>{list.map((run) => { const status = runBadge(run); return <li key={run.run_id}>
       <label title={run.run_id}><input type="checkbox" checked={shown.has(run.run_id)}
