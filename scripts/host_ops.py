@@ -672,15 +672,16 @@ def op_service_control(ctx: Context) -> dict[str, Any]:
                 raise Refused("unit stopped by maintainer; ask before restarting")
 
     proc = _systemctl(ctx, action, unit)
-    want = "inactive" if action == "stop" else "active"
+    # A crashed unit (out of memory, for example) stays "failed" after stop: its process is gone all the same.
+    want = ("inactive", "failed") if action == "stop" else ("active",)
     state: dict[str, str] = {}
     for _ in range(10):
         state = _unit_state(ctx, unit)
-        if state.get("ActiveState") == want:
+        if state.get("ActiveState") in want:
             break
         time.sleep(1)
     detail = {"unit": unit, "action": action, "returncode": proc.returncode, "state": state}
-    if proc.returncode != 0 or state.get("ActiveState") != want:
+    if proc.returncode != 0 or state.get("ActiveState") not in want:
         raise Failed(f"{unit} is {state.get('ActiveState')} after {action}", detail)
 
     if is_model:

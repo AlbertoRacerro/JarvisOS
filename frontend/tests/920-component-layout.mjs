@@ -12,8 +12,8 @@ const css = read("src/pages/designProject.css");
 
 const header = page.split("<header")[1]?.split("</header>")[0] ?? fail("header missing");
 if (!header.includes('id="design-version"')) fail("version selector must be in the header");
-if (!header.includes('aria-label="Design stages"') || !header.includes("STAGES.map")) fail("stage bar must be inside the header");
-if (page.split("</header>")[1].includes('aria-label="Design stages"')) fail("stage bar must not remain in the body");
+if (!header.includes('aria-label="Sezioni del progetto"') || !header.includes("SPACES.map")) fail("stage bar must be inside the header");
+if (page.split("</header>")[1].includes('aria-label="Sezioni del progetto"')) fail("stage bar must not remain in the body");
 if (header.includes("(placeholder)")) fail("Motion/Mechanics must not be marked as placeholder");
 
 for (const token of ['role="tree"', 'role="treeitem"', "aria-level=", "aria-expanded=", "aria-selected=", "tabIndex={row.id === stop ? 0 : -1}"]) {
@@ -28,7 +28,7 @@ if (page.includes("design-project__nodes") || css.includes("design-project__node
 const viewport = page.split('aria-label="Component viewport"')[1]?.split("</section>")[0] ?? fail("viewport region missing");
 if (!viewport.includes("<BluecadGlbViewer")) fail("viewport must render BluecadGlbViewer");
 if (!viewport.includes("key={glbUrl}")) fail("viewer key must be stable on the artifact URL");
-if (!viewport.includes("No geometry attached to")) fail("viewport empty state missing");
+if (!viewport.includes("<DesignPartView")) fail("viewport must render the shared part view");
 const inspector = page.split('aria-label="Inspector"')[1] ?? fail("inspector region missing");
 if (inspector.includes("<BluecadGlbViewer")) fail("inspector must not render the viewer");
 for (const id of ["design-edit-name", "design-edit-parent", "design-node-model", "design-geometry-candidate", "design-geometry-wall"]) if (!inspector.includes(`"${id}"`)) fail(`inspector missing ${id}`);

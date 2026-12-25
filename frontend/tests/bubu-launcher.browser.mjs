@@ -32,9 +32,8 @@ try {
   }
   assert.equal(await page.getByText("Workspace service unavailable", { exact: true }).count(), 0);
   const bubu = page.getByRole("button", { name: /^Bubu —/ });
-  // BUBU-2: Bubu opens the speech bubble; Expand opens the full Jarvis panel (the previous Bubu click).
-  const expandButton = page.getByRole("button", { name: "Expand", exact: true });
-  const openPanel = async () => { await bubu.click(); await expandButton.click(); };
+  // A click opens the chat itself; the bubble is one click away from there.
+  const openPanel = async () => { await bubu.click(); };
   const main = page.getByRole("main");
   const primary = page.getByRole("navigation", { name: "Primary navigation", exact: true });
   const box = () => bubu.boundingBox();
@@ -58,14 +57,12 @@ try {
   assert.ok((await main.boundingBox()).width < closedWidth - 200);
   assert.ok((await box()).x + (await box()).width < (await page.locator("#shell-sidecar").boundingBox()).x, "Bubu must not cover the open desktop composer");
   await page.screenshot({ path: join(out, "design-open.png") });
-  await page.getByRole("button", { name: "Close Jarvis", exact: true }).click();
+  await page.getByRole("button", { name: "Chiudi Jarvis", exact: true }).click();
   await page.waitForFunction(() => document.activeElement?.id === "bubu-launcher");
   await bubu.press("Enter");
-  await expandButton.click();
   assert.equal(await composer.inputValue(), "Unsent Bubu draft — keep this text");
   await composer.press("Escape");
   await bubu.press("Space");
-  await expandButton.click();
   await composer.waitFor();
   await bubu.click();
   await composer.waitFor({ state: "hidden" });
@@ -171,7 +168,6 @@ try {
   await touchPage.waitForFunction(() => document.getElementById("bubu-launcher").getBoundingClientRect().x < 150);
   assert.equal(await touchPage.locator("#shell-sidecar").count(), 0);
   await touchBubu.tap();
-  await touchPage.getByRole("button", { name: "Expand", exact: true }).click();
   await touchPage.getByRole("textbox", { name: "Message", exact: true }).waitFor();
   await touchContext.close();
   record("touch drag distinct from tap");

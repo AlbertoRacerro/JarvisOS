@@ -15,6 +15,7 @@ from app.modules.agents.hermes.roles import get_role_instructions
 from app.modules.agents.hermes.supervisor import (
     RELAY_TOOL_PROTOCOL,
     HermesSupervisor,
+    _local_tool_prompt_param,
     compact_tool_schemas,
     infer_envelope,
     run_governed_inference,
@@ -38,6 +39,26 @@ if str(REPO_ROOT) not in sys.path:
 from scripts.benchmarks.agent_eval.runner import build_parser, main, read_job_metrics  # noqa: E402
 
 
+def _operations(schema: object) -> list[str]:
+    if isinstance(schema, list):
+        return [name for item in schema for name in _operations(item)]
+    if not isinstance(schema, dict):
+        return []
+    own = schema.get("properties", {}).get("op", {}).get("const") if isinstance(schema.get("properties"), dict) else None
+    return ([own] if own else []) + [name for item in schema.values() for name in _operations(item)]
+
+
+def test_the_form_of_a_tool_says_its_operations_their_fields_and_what_may_be_left_out() -> None:
+    shape = _local_tool_prompt_param({"type": "array", "items": {"oneOf": [
+        {"type": "object", "properties": {"op": {"const": "record_value"}, "value": {"type": "string", "maxLength": 9},
+                                          "source": {"type": ["string", "null"]}}, "required": ["op", "value"]},
+        {"type": "object", "properties": {"op": {"const": "close"}, "how": {"enum": ["a", "b"]}}, "required": ["op"]}]}})
+    assert shape == [{"one of": [{"op": "record_value", "value": "string", "source?": "string|null"},
+                                 {"op": "close", "how?": "a|b"}]}]
+    assert _local_tool_prompt_param({"anyOf": [{"type": "string"}, {"type": "integer"}]}) == "string|integer"
+    assert _local_tool_prompt_param({"type": "array"}) == "array" and _local_tool_prompt_param(True) == "object"
+
+
 @pytest.mark.parametrize("surface", ["none", "process", "bluecad", "studio", "versions"])
 def test_first_step_uses_real_broker_schemas_size_guard(surface: str) -> None:
     question = "What is the result?"
@@ -58,13 +79,14 @@ def test_first_step_uses_real_broker_schemas_size_guard(surface: str) -> None:
     # Size regression guard for spec 368's ceil(chars/3.5) estimate (about 4,050), not a model token count.
     # Spec 430 adds web search as the seventh tool on every surface; Spec 471 adds set_quantity_limits + bio_models;
     # Specs 474, 475, and 479 add design_map, group/duplicate ops, and blocker_coverage view; Spec 469 adds set_unit_options;
-    # Spec 472 adds version_primary_comparison view; directive b5fe: tokens never veto quality.
-    assert len(prompt) <= 15550
+    # Spec 472 adds version_primary_comparison view; directive b5fe: tokens never veto quality; `start` reads on through long pages, `run` solves the flowsheet.
+    # A plant is built from nothing in one call: fluid, feeds, products, ways of working and values (15,750 -> 17,250).
+    assert len(prompt) <= 17250
     if surface == "process":
         # Spec 416: views of other surfaces no longer count against the busiest surface (13,985 unscoped at 10448b04);
         # spec 430 web search -> 14,150; spec 471 set_quantity_limits + bio_models -> 14,321;
         # spec 475/474/479 group/duplicate/design_map/blocker_coverage + spec 469 set_unit_options + spec 472.
-        assert len(prompt) <= 15550
+        assert len(prompt) <= 17250
     session = {"jarvis_thread_id": "thread-1", "hermes_session_id": "session-1", "profile_id": "isaac",
                "workspace_id": "default", "generation": 1, "upstream_revision": "test"}
     frame = {"id": "relay-1", "session_ref": session, "messages": [{"role": "user", "content": "Hi"}],
@@ -76,12 +98,12 @@ def test_first_step_uses_real_broker_schemas_size_guard(surface: str) -> None:
         schema = function["parameters"]
         assert prompted == {
             "name": function["name"], "description": function["description"],
-            "parameters": {
-                name: "|".join(str(v) for v in prop["enum"]) if prop.get("enum") else prop.get("type", "object")
-                for name, prop in schema["properties"].items()
-            },
+            "parameters": {name: _local_tool_prompt_param(prop) for name, prop in schema["properties"].items()},
             "required": schema.get("required", []),
         }
+    for tool in compact:  # a form shown only as "array" was filled by trial and error
+        for operation in _operations(tool["function"]["parameters"]):
+            assert json.dumps(operation) in json.dumps(payload["tools"])
     assert "maxLength" not in json.dumps(payload["tools"])
     assert "additionalProperties" not in json.dumps(payload["tools"])
     first_step = frame | {"messages": [
@@ -89,7 +111,7 @@ def test_first_step_uses_real_broker_schemas_size_guard(surface: str) -> None:
         {"role": "user", "content": "What is the result?\n\n" + "x" * 2500},
     ]}
     # Character guard for the real local prompt shape, not an actual model token count.
-    assert len(infer_envelope(first_step, route_class="local:llamacpp").prompt) < 6500
+    assert len(infer_envelope(first_step, route_class="local:llamacpp").prompt) < 9500  # with the operations of the page's own tool written out
     cloud_envelope = infer_envelope(frame, route_class="external:cheap")
     cloud_payload = json.loads(cloud_envelope.prompt.removesuffix(RELAY_TOOL_PROTOCOL))
     assert cloud_payload["tools"] == compact

@@ -221,6 +221,17 @@
   stroke: var(--color-status-info-text);
   stroke-width: 2.5;
 }
+.draft-node.is-jarvis-change rect,
+.draft-node.is-jarvis-change circle {
+  stroke: var(--color-status-success-text);
+  stroke-width: 4;
+  animation: draft-jarvis-change 1s ease-in-out 3 alternate;
+}
+@keyframes draft-jarvis-change { from { stroke-opacity: 0.25; } to { stroke-opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .draft-node.is-jarvis-change rect,
+  .draft-node.is-jarvis-change circle { animation: none; }
+}
 .draft-node.has-findings rect,
 .draft-node.has-findings circle {
   stroke-dasharray: 4 3;
@@ -492,7 +503,7 @@
 }
 .process-proposal {
   border-color: var(--color-status-warning-text);
-  background: var(--color-bg-surface);
+  background: var(--color-bg-surface-raised);
 }
 .process-proposal--stale {
   border-color: var(--color-border-default, var(--color-border-default));
@@ -637,7 +648,7 @@
   padding: 10px 12px;
   border: 1px solid var(--color-border-default);
   border-radius: 8px;
-  background: var(--color-bg-surface);
+  background: var(--color-bg-surface-raised);
 }
 .draft-solver-panel__head {
   display: flex;
@@ -670,7 +681,7 @@
   font-size: 12px;
   border: 1px solid var(--color-border-default);
   border-radius: 4px;
-  background: var(--color-bg-surface);
+  background: var(--color-bg-surface-raised);
   color: var(--color-text-primary);
   cursor: pointer;
 }
@@ -687,7 +698,7 @@
   padding: 12px;
   border: 1px solid var(--color-border-default);
   border-radius: 6px;
-  background: var(--color-bg-surface);
+  background: var(--color-bg-surface-raised);
 }
 .draft-group-panel__col {
   display: grid;
@@ -739,7 +750,6 @@
 .draft-node--group.is-collapsed rect {
   stroke-dasharray: 4 2;
 }
-
 /* Spec 505: a parameter linked to a CFD result. */
 .draft-cfd-link,
 .draft-cfd-link__picker,
@@ -753,3 +763,23 @@
 .draft-cfd-link__reasons,
 .draft-cfd-link__warning { color: var(--color-status-warning-text); }
 .draft-cfd-link__runs li { display: grid; gap: 2px; justify-items: start; margin-bottom: 6px; }
+
+/* Jarvis filling the page in, one box at a time: always one click from the finished flowsheet. */
+.draft-playback {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  align-self: center;
+  padding: 4px 14px;
+  border: 1px solid var(--color-status-success-text);
+  border-radius: 999px;
+  background: var(--color-bg-surface-raised);
+  color: var(--color-text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+/* What a time simulation gives on this unit at the chosen instant. */
+.draft-unit-value { pointer-events: none; }
+.draft-unit-value rect { fill: var(--color-bg-surface); stroke: var(--color-accent-primary); }
+.draft-unit-value text { fill: var(--color-text-primary); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.draft-unit-value rect { stroke-dasharray: none; stroke-width: 1; }

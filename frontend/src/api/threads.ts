@@ -79,6 +79,7 @@ export type ConsultBlock = {
     total_swap_s?: number;
   } | null;
   feedback_verdict?: "accepted" | "rejected" | null;
+  reason?: string | null;
 };
 
 export type ThreadSummary = {
@@ -126,6 +127,13 @@ export type ThreadInteraction = {
   live_steps?: LiveStep[];
   verification_summary?: { status: "passed" | "warnings" | "not_verified"; warning_count: number; checks: { kind: string; severity: string; summary: string }[]; error?: string } | null;
   number_provenance?: NumberProvenance | null;
+  /** Ways of working understood from the message, as the chat names them. */
+  ways?: string[];
+  /** What the message is about, when the user asked to watch the work on its page. */
+  follow?: string[] | null;
+  /** Changes made so far by this answer: the open page reads itself again when it grows. */
+  changes?: number;
+  number_check?: NumberCheck | null;
   surface_summary?: string | null;
   surface_digest?: string | null;
   actions?: ActionOutcome[];
@@ -136,6 +144,12 @@ export type ThreadInteraction = {
   proposals_truncated: boolean;
   created_at: string;
   updated_at: string;
+};
+
+/** Estimates of an answer recalculated with Python once it was written. */
+export type NumberCheck = {
+  state: "running" | "done" | "failed" | "stopped"; conclusion_holds: boolean | null; summary: string;
+  findings: { said: string; found: string; why: string }[]; script: string; output: string;
 };
 
 export type ThreadDetail = ThreadSummary & {

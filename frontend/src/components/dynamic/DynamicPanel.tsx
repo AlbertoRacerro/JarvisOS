@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { patchDraft, type DraftProjection, type DraftOp } from "../../api/processDraft";
+import { announceDraftChanged, patchDraft, type DraftProjection, type DraftOp } from "../../api/processDraft";
 import { contentOf, dynamicSteps, suggestedTab, type DynamicTab, type LinkInfo } from "./dynamicLogic";
 import { failureText, listDraftLinks, listEnvProfiles, listRunLinks, type EnvProfile } from "./dynamicApi";
 import { type OnPatch } from "./fields";
@@ -14,13 +14,15 @@ import DynamicSteps from "./DynamicSteps";
 import "./DynamicPanel.css";
 
 /** `guided` (Design › Dynamic): numbered steps replace the section tabs and, until the operator picks one, open the step still to do. */
-export default function DynamicPanel({ workspaceId, draft, onUpdated, guided = false }: { workspaceId: string; draft: DraftProjection; onUpdated(next: DraftProjection): void; guided?: boolean }) {
+export default function DynamicPanel({ workspaceId, draft, onUpdated, guided = false, runsRead }: { workspaceId: string; draft: DraftProjection; onUpdated(next: DraftProjection): void; guided?: boolean;
+  /** The runs of this draft, read once by the owner of the screen: the time line beside this panel shows the same ones. */
+  runsRead: ReturnType<typeof useDynamicRuns> }) {
   const [profiles, setProfiles] = useState<EnvProfile[]>([]);
   const [links, setLinks] = useState<LinkInfo[]>([]);
   const [runLinks, setRunLinks] = useState<Record<string, LinkInfo>>({});
   const [problem, setProblem] = useState<{ code: string | null; message: string } | null>(null);
   const [tab, setTab] = useState<DynamicTab | null>(guided ? null : "plant");
-  const { runs, refresh, loaded, problem: runProblem } = useDynamicRuns(workspaceId, draft.draft_id, draft.revision);
+  const { runs, refresh, loaded, problem: runProblem } = runsRead;
   const refreshProfiles = useCallback(() => { void listEnvProfiles(workspaceId).then((next) => { setProfiles(next); setProblem(null); }).catch((cause) => setProblem(failureText(cause))); }, [workspaceId]);
   const reloadLinks = useCallback(() => { void Promise.all([listDraftLinks(workspaceId, draft.draft_id), listRunLinks(workspaceId, draft.draft_id)])
     .then(([nextLinks, nextRuns]) => { setLinks(nextLinks); setRunLinks(nextRuns); }).catch((cause) => setProblem(failureText(cause))); }, [workspaceId, draft.draft_id]);
@@ -28,7 +30,7 @@ export default function DynamicPanel({ workspaceId, draft, onUpdated, guided = f
   const onPatch: OnPatch = async (ops) => {
     try {
       const next = await patchDraft(workspaceId, draft.draft_id, draft.revision, ops as DraftOp[]);
-      onUpdated(next); reloadLinks(); return { ok: true, seq: next.seq };
+      onUpdated(next); announceDraftChanged(draft.draft_id); reloadLinks(); return { ok: true, seq: next.seq };
     } catch (cause) { return { ok: false, ...failureText(cause) }; }
   };
   const content = contentOf(draft.dynamic as Parameters<typeof contentOf>[0]);

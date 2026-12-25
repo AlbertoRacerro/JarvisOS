@@ -1,0 +1,23 @@
+.time-bar { display: grid; gap: .35rem; min-width: 0; }
+.time-bar__controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1.2rem; }
+.time-bar__controls output { min-width: 11rem; font-size: 1.05rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.time-bar__controls label { display: inline-flex; align-items: center; gap: .5rem; font-size: .85rem; color: var(--color-text-secondary); }
+.time-bar__controls select { min-height: 1.9rem; padding: .15rem .4rem; }
+.application-shell .design-project button.time-bar__play[type="button"] { display: grid; place-items: center; width: 2.2rem; height: 2.2rem; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: var(--color-accent-primary); box-shadow: none; color: var(--color-bg-surface); font-size: .8rem; }
+.time-bar__stale { color: var(--color-status-warning-text); font-size: .85rem; }
+.time-bar__track { position: relative; height: 3.75rem; }
+.time-bar__track svg { display: block; width: 100%; height: 100%; border-radius: .4rem; background: var(--color-bg-subtle); }
+.time-bar__track svg * { vector-effect: non-scaling-stroke; }
+.time-bar__track input[type="range"] { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; opacity: 0; cursor: ew-resize; }
+.time-bar__track:focus-within svg { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+.time-bar__light { fill: var(--color-status-warning-bg); }
+.time-bar__line { fill: none; stroke-width: 2; }
+.time-bar__line--0 { stroke: var(--color-accent-primary); } .time-bar__line--1 { stroke: var(--color-status-info-text); }
+.time-bar__line--2 { stroke: var(--color-text-secondary); } .time-bar__line--3 { stroke: var(--color-status-warning-text); }
+.time-bar__cursor { stroke: var(--color-text-primary); stroke-width: 1.5; }
+.time-bar__names { display: flex; flex-wrap: wrap; gap: .2rem 1rem; margin: 0; padding: 0; font-size: .78rem; color: var(--color-text-secondary); list-style: none; }
+.time-bar__names li { display: inline-flex; align-items: center; gap: .35rem; margin: 0; }
+.time-bar__names li::before { content: ""; width: .9rem; height: .15rem; background: var(--color-accent-primary); }
+.time-bar__names .time-bar__name--1::before { background: var(--color-status-info-text); } .time-bar__names .time-bar__name--2::before { background: var(--color-text-secondary); }
+.time-bar__names .time-bar__name--3::before { background: var(--color-status-warning-text); }
+.time-bar__names .time-bar__name--light::before { height: .6rem; background: var(--color-status-warning-bg); }

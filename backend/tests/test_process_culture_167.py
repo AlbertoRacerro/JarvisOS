@@ -109,9 +109,9 @@ def test_registry_owners_and_rules_cover_all_existing_units() -> None:
     projection = draft.registry_projection()
     dwsim_units = [item for item in projection["units"] if item["owner"] == "dwsim"]
     assert len(dwsim_units) == 12
-    assert len(projection["units"]) == 16
+    assert len(projection["units"]) == 17
     assert {item["type"] for item in projection["units"] if item["owner"] == "jarvis_bio"} == {
-        "SpecifiedSeparator", "PhotobioreactorT1", "HoldupTank", "ShearExposure",
+        "SpecifiedSeparator", "PhotobioreactorT1", "HoldupTank", "ShearExposure", "Pipe",
     }
     assert {item["owner"] for item in projection["units"]} == {"dwsim", "jarvis_bio"}
     assert {item["type"]: item["culture_rule"] for item in projection["units"]}["Mixer"] == "mixer"
@@ -272,7 +272,7 @@ def test_workspace_action_sets_single_culture_field_confirm_tier_and_brief_refus
                 "salinity": draft.DraftQuantity(value=35, unit="g/kg"),
             }),
         ])
-        origin = ActionOrigin(kind="local", thread_id="culture", interaction_id="167")
+        origin = ActionOrigin(kind="relay", thread_id="culture", relay_run_id="167")
         request = ActionRequest.model_validate({"surface": "process", "base_revision": state["revision"],
             "draft_id": state["draft_id"], "actions": [{"op": "set_value", "target": "Feed",
             "property": "biomass", "value": {"value": 1.5, "unit": "g/L"}}]})
@@ -313,7 +313,7 @@ def test_workspace_action_configures_separator_and_brief_explains_168_contract()
                 "salinity": draft.DraftQuantity(value=35, unit="g/kg"),
             }),
         ])
-        origin = ActionOrigin(kind="local", thread_id="mixed", interaction_id="168")
+        origin = ActionOrigin(kind="relay", thread_id="mixed", relay_run_id="168")
         request = ActionRequest.model_validate({"surface": "process", "base_revision": state["revision"],
             "draft_id": state["draft_id"], "actions": [{"op": "set_value", "target": "Separator",
             "property": "concentration_factor", "value": {"value": 20, "unit": "dimensionless"}}]})

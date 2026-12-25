@@ -15,7 +15,7 @@ from app.modules.workspace_actions.models import ActionOrigin, ActionRequest, Su
 from app.modules.workspace_actions.service import apply, submit, surface_brief
 from tests.test_216_process_pin_from_design import _put, _setup, _unit_hydraulics, water  # noqa: F401
 
-ORIGIN = ActionOrigin(kind="local", thread_id="thread-216", interaction_id="interaction-216")
+ORIGIN = ActionOrigin(kind="relay", thread_id="thread-216", relay_run_id="interaction-216")
 
 
 def _request(ctx: dict[str, Any], **action: Any) -> ActionRequest:
@@ -46,8 +46,19 @@ def test_agent_proposal_is_confirm_tier_and_apply_pins_with_agent_history() -> N
         pin = _unit_hydraulics(ctx)
         assert pin["studio_version_id"] == "reduced-v1" and pin["out_of_range"] == "refuse"
         (event,) = _events()
-        assert event["actor"].startswith("agent:local:thread-216") and event["unit_id"] == "pbr"
+        assert event["actor"].startswith("agent:relay:interaction-216") and event["unit_id"] == "pbr"
         assert event["model_version_id"] == "reduced-v1" and event["draft_id"] == ctx["draft_id"]
+
+
+def test_a_pin_by_the_local_agent_applies_at_once_with_its_history() -> None:
+    initialize_database()
+    with TestClient(app) as client:
+        ctx = _setup(client, "agent-local-pin")
+        done = submit(ctx["project_id"], _request(ctx, reduced_model="reduced-v1"),
+                      ActionOrigin(kind="local", thread_id="thread-216", interaction_id="interaction-216"))
+        assert done.state == "applied" and done.undo_available, done.reason
+        (event,) = _events()
+        assert event["actor"].startswith("agent:local:thread-216") and event["draft_id"] == ctx["draft_id"]
 
 
 def test_obsolete_model_is_refused_at_proposal_and_at_apply() -> None:

@@ -18,7 +18,7 @@ from app.modules.modeling.project_knowledge_owner import create_decision_in_tran
 KEPT_SOURCE = "jarvis:kept-answers"
 MAX_KEPT_PER_TURN = 6
 MAX_KEPT_CHARS = 600
-_NOTE = "chat-answer:"
+NOTE_PREFIX = "chat-answer:"
 # Discarding, parking or superseding a decision changes its ledger state only: it stops travelling all the same.
 _ACTIVE = ("workspace_id = ? AND notes LIKE 'chat-answer:%' AND COALESCE(basis_lifecycle_state, 'active') = 'active' "
            "AND COALESCE(ledger_state, '') NOT IN ('discarded', 'parked', 'superseded')")
@@ -59,10 +59,11 @@ class TurnInputsRead(BaseModel):
     kept: list[str] = Field(default_factory=list)
     records: bool = False
     images: int = 0
+    project: bool = False  # the sheet with the state of the project
 
 
 def _read(row: sqlite3.Row) -> KeptAnswerRead:
-    return KeptAnswerRead(id=row["id"], interaction_id=str(row["notes"])[len(_NOTE):], title=row["title"],
+    return KeptAnswerRead(id=row["id"], interaction_id=str(row["notes"])[len(NOTE_PREFIX):], title=row["title"],
                           text=row["decision_text"], source=row["rationale"] or "", created_at=row["created_at"])
 
 
@@ -83,13 +84,13 @@ def keep_answer(workspace_id: str, thread_id: str, interaction_id: str, payload:
         if answer is None or not answer["assistant_text"]:
             raise KeptAnswerError("This answer was not found.", 404)
         if connection.execute(f"SELECT 1 FROM decisions WHERE {_ACTIVE} AND notes = ?",
-                              (workspace_id, f"{_NOTE}{interaction_id}")).fetchone():
+                              (workspace_id, f"{NOTE_PREFIX}{interaction_id}")).fetchone():
             raise KeptAnswerError("This answer is already kept.", 409)
         title = answer["title"] or "Untitled conversation"
         source = f"Chat “{title}”, {str(answer['created_at'])[:10]}. Question: {' '.join(answer['user_text'].split())[:300]}"
         row = create_decision_in_transaction(connection, workspace_id, DecisionCreate(
             title=payload.title, decision_text=payload.text, rationale=source, status="accepted",
-            notes=f"{_NOTE}{interaction_id}"))
+            notes=f"{NOTE_PREFIX}{interaction_id}"))
         connection.commit()
     return _read(row)
 
@@ -134,5 +135,6 @@ def turn_inputs(connection: sqlite3.Connection, interaction_id: str) -> TurnInpu
         return None
 
 
-__all__ = ["KEPT_SOURCE", "MAX_KEPT_PER_TURN", "KeepAnswer", "KeptAnswerError", "KeptAnswerRead", "TurnInputsRead",
+__all__ = ["KEPT_SOURCE", "MAX_KEPT_PER_TURN", "KeepAnswer", "KeptAnswerError", "KeptAnswerRead", "NOTE_PREFIX",
+           "TurnInputsRead",
            "drop_kept", "keep_answer", "kept_block", "kept_for_turn", "list_kept", "record_turn_inputs", "turn_inputs"]

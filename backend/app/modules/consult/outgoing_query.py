@@ -1,0 +1,349 @@
+"""Before a search leaves for a public engine: the local model makes it generic, then fixed rules check the numbers.
+
+A search is made safer instead of refused, so the work goes on. The one refusal of its own is when the local model,
+which alone can tell whether a sentence gives the project away, does not answer.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import sqlite3
+import urllib.parse
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from app.core import packs, paths
+from app.core.database import open_sqlite_connection
+from app.modules.ai.execution import run_ai_task
+from app.modules.ai.project_sheet import MAX_SHEET_CHARS, project_sheet
+
+logger = logging.getLogger(__name__)
+
+NOT_CHECKED = "outgoing_check_unavailable"
+NOT_CHECKED_MESSAGE = (
+    "The local model that checks what leaves this computer did not answer, so nothing was searched. "
+    "Try once more; if it happens again, go on without the web and say so."
+)
+_LOCAL_ROUTE = "local:llamacpp"
+_EARLIER = 15
+_SEARCH_FIELDS = frozenset({"q", "query", "search", "s", "k", "keyword", "keywords", "text", "term", "searchterm"})
+_SEARCH_PATH = re.compile(r"/(?:search|s|cerca|ricerca|suche|find|wholesale)/([^?]*[^\W\d_]{3,}[^?]*)", re.I)
+_INSTRUCTIONS = (
+    "A private engineering project needs a web search. The query goes to outside companies, which keep it. Say which pieces "
+    "of the query must be cut or widened so that it stays useful for the search and tells nothing about the project.\n"
+    "- An ordinary query needs no change: a product, a material, a species, a medium such as seawater, a published method, a standard, a patent, brand or "
+    "model number, the climate of a town. Neither does one idea with its field, species or material (\"magnetic brush for "
+    "cleaning pipes\"), even if the project uses it too: thousands of people search for that. Most queries are like "
+    "this: then `changes` is empty.\n"
+    "- Several fields, phenomena, materials and parts named together in general words are fine too (\"pump choice, wave loads "
+    "and fouling in floating pipes\"): that only shows which kind of work this is, and it may be known.\n"
+    "- What must not leave is the design itself: how the parts of this project are arranged, joined or driven, the solution it "
+    "chose or invented told in enough detail to draw it. Widen it to the general problem or the general kind of device.\n"
+    "- Numbers of the design become a class or a wide range, as in a catalogue: 4.2 L/min becomes 1-10 L/min, 127 mm becomes "
+    "100-150 mm. The same for the conditions it works in. One standard commercial size may stay when the search is for that "
+    "very item. Cut a second dimension, a number of parts, a result obtained.\n"
+    "- Cut every name of the project, of its people, of where it is tested, or that it gave to its own parts, and who asks or why (\"for our prototype\").\n"
+    "- Look at the queries already sent: cut only a detail of the design that would complete its picture, never a field.\n"
+    "`cut`: the exact words of the query to take away. `put`: what goes in their place, usually empty; a wider range, or a "
+    "more general word. Never add anything the query does not say."
+)
+_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {"changes": {"type": "array", "maxItems": 16, "items": {
+        "type": "object", "properties": {"cut": {"type": "string"}, "put": {"type": "string"}},
+        "required": ["cut", "put"], "additionalProperties": False}}},
+    "required": ["changes"], "additionalProperties": False,
+}
+_QUESTION_INSTRUCTIONS = (
+    "A private engineering project asks outside experts a general question. It goes to outside companies, which keep it. "
+    "They may know the field, all of it: the kind of plant and where it works (a closed loop, at sea, floating, in waves), "
+    "every phenomenon, the materials, the kinds of parts, several together, what is hard and what is wanted. Leave all "
+    "that as it is, and `changes` is empty: the experts need it.\n"
+    "They must not know the design itself. Change only:\n"
+    "- its numbers: sizes, flows, pressures, working conditions, results become a wide range (4.2 L/min becomes 1-10 L/min); "
+    "how many pieces it has becomes \"several\" or nothing;\n"
+    "- how its own parts are arranged, joined or driven, and the particular solution it invented, when told in detail: put "
+    "the general kind of device or the function in its place (\"a robot with an inner ring, slanted wheels and bristles\" "
+    "becomes \"a mechanical cleaner\"; \"with the pump in the same node as the valve\" becomes nothing);\n"
+    "- names of the project, its people, its places, or that it gave to its parts.\n"
+    "If none of this is in the question, `changes` is empty: that is the usual case.\n"
+    "`cut`: the exact words of the question to take away, as few as possible. `put`: what goes there so that the sentence still reads well, "
+    "in the same language. Never add anything the question does not say."
+)
+_WORD = re.compile(r"[^\W\d_]{3,}")
+_N = r"\d+(?:[.,]\d+)*(?:/\d+)?"
+_START = r"(?:(?<![\w.,])|(?<=Ø)|(?<=\bOD)|(?<=\bID))"
+_LONG_UNIT = r"(?:milli|centi|deci|[kc]h?ilo)?met(?:ri|ro|ers?|res?)"
+_LINK = r"\s*(?:-|–|x|×|\*|by|per|to|a)\s*"
+_SIZE = re.compile(
+    rf"(?:Ø\s*)?{_START}(?:{_N}{_LINK})*(?:{_N}\s*(?:mm|cm|dm|µm|um|km|m|inch(?:es)?|ft|{_LONG_UNIT})(?:\^?[23]|[²³])?(?![\w/·*²³^])"
+    rf"|(?:\d+/\d+|\d+[.,]\d+)\s*in\b|{_N}\s*in\b(?!\s+\w))", re.I)
+_MEASURE = re.compile(  # quantities of a design; not volts or gigabytes, and "505L" is a model, "505 L" a volume
+    rf"(?:{_START}|(?<=\d-)|(?<=\d–))(\d+(?:[.,]\d+)*)(?=(?:{_LINK}{_N})?"
+    rf"(?:\s*(?:°\s?[CF]|(?:[mµ]?m|cm|km|m[lL]|cl|dl|l|k?Pa|m?bar|k?W|k?Wh|k?N|N\s?m|k?g|rpm|K|h|min|s|{_LONG_UNIT}"
+    r"|lit(?:ri|ro|ers?|res?))(?:[23²³])?(?:/\w{1,4})?(?![\w])|L/\w)|\s+L\b))")
+# Units a design is told in. Single letters keep their case: "da 10 a 20" is not ampere, "316L" is a steel.
+_QUANTITY = (
+    r"(?:°\s?[CF]\b|°|[\"″](?!\w)|%|(?:(?i:mm|cm|dm|km|µm|um|inch(?:es)?|ft|ml|cl|dl|lt|mc|mq|lpm|gpm|[khmg]?pa|m?bar|psi|atm"
+    r"|[km]?wh|[km]w|kn|nm|[kmµu]g|rpm|[km]?hz|mv|kv|ma|ms|min|gradi|degrees|litri|litro|lit(?:er|re)s?|gall?ons?|giri|[mµu]mol"
+    r"|(?:milli|centi|deci|[kc]h?ilo)?met(?:ri|ro|ers?|res?))|N\s?m|[mglLWNVAKhst])(?:\^?[23]|[²³])?"
+    r"(?:\s?[/·]\s?[a-zA-Zµ]{1,5}(?:\^?-?[1-3]|[²³])?)*(?!\w))"
+)
+_AND = r"\s*(?:,\s|;|\be\b|\bo\b|\band\b|\bor\b)\s*"
+_POINT = re.compile(rf"(?:(?<![\w.,^/])|(?<=[Øø])|(?<=DN))(-(?=\d))?((?:{_N}{_AND})*)(?:({_N})\s*(?:-|–|÷|\bto\b|\ba\b)\s*)?({_N})(\s*)({_QUANTITY})")
+_BARE_SIZE = re.compile(rf"([Øø]\s*|\bDN\s*)({_N})(?![-–\d]|\s*[-–])")
+_PH = re.compile(rf"\bpH\s*(?:di\s|of\s|=\s*)?({_N})(?:\s*[-–]\s*({_N}))?")
+_COUNT = re.compile(r"(?<![\w.,/^×*+-])(\d{1,2})\s+(?=[^\W\d_]{3,})(?!(?:mil|bil|volte|times|anni|years|mesi|months|giorni|days|cicli|cycles)\w*)", re.I)
+_GRADE = re.compile(r"(?:\b[A-Z][A-Z\d]+|\b(?:nylon|type|tipo|grade|grado|class|classe|schedule|shore|versione?|step|fase))\s$", re.I | re.A)
+_TIMES = re.compile(rf"(?:{_N}\s*(?:x|×|\*)\s*)+(?={_N})")
+_UNIT = re.compile(r"[^\d\s.,x×*/-]+[²³]?$")
+_STEEL = re.compile(r"\s*L\b(?!/)", re.I)
+_TOKEN = re.compile(r"[^\W_]+")
+
+
+@dataclass(frozen=True)
+class OutgoingQuery:
+    """`text` is None when it could not be checked, and then nothing may leave."""
+
+    text: str | None
+    removed: str = ""
+
+
+def _round(number: str) -> str:
+    """Two figures at most, written as before: 127.4 says which design it is, 130 only which class."""
+    digits = re.sub(r"\D", "", number)
+    figures = digits.lstrip("0")
+    if len(figures.rstrip("0")) <= 2:
+        return number
+    step = 10 ** (len(figures) - 2)
+    left = list(str((int(digits) + step // 2) // step * step).zfill(len(digits)))
+    written = "".join(left.pop() if char.isdigit() else char for char in reversed(number))[::-1]
+    written = "".join(left) + written
+    whole, separator, decimals = written.rpartition("," if "," in written else ".")
+    if separator and (len(decimals) != 3 or not whole.strip("0")):  # 1,250 may be a thousand: its zeros stay
+        written = f"{whole}{separator}{decimals.rstrip('0')}".rstrip(".,")
+    return written
+
+
+def loosen_numbers(query: str) -> str:
+    """At most one size, and no measure finer than two figures. Steel grades and model numbers are not measures."""
+    seen = False
+
+    def one_size(match: re.Match[str]) -> str:
+        nonlocal seen
+        if seen:
+            return ""
+        seen = True
+        text = match.group(0)
+        if re.search(r"[x×*]|\bby\b|\bper\b", text):  # 100 x 5 x 2000 mm: the first is the one that finds the item
+            number, unit = re.search(_N, text), _UNIT.search(text)
+            text = f"{number.group(0)} {unit.group(0)}" if number and unit else ""
+        return text
+
+    def rounded(match: re.Match[str]) -> str:
+        if match.group(1) in ("304", "316", "310", "317") and _STEEL.match(match.string, match.end()):
+            return match.group(0)
+        return _round(match.group(1))
+
+    return " ".join(_MEASURE.sub(rounded, _SIZE.sub(one_size, query)).split())
+
+
+def _value(number: str) -> float:
+    if "/" in number:
+        over, _, under = number.partition("/")
+        return _value(over) / (float(under) or 1)
+    whole = re.fullmatch(r"[1-9]\d{0,2}(?:[.,]\d{3})+", number)
+    return float(re.sub(r"[.,]", "", number) if whole else number.replace(",", "."))
+
+
+def _figure(value: float) -> str:
+    return f"{float(f'{value:.1g}'):.10g}"
+
+
+def _around(low: float, high: float) -> str:
+    return f"{_figure(low / 2)}-{_figure(high * 2)}"
+
+
+def _plain(number: str) -> str:
+    return _figure(_value(number)) if re.search(r"[.,/]", number) else _round(number)
+
+
+def widen_numbers(question: str) -> str:
+    """In a question a measure becomes the class it belongs to: 4.2 L/min is "2-8 L/min". A wide range stays."""
+
+    def widened(match: re.Match[str]) -> str:
+        minus, listed, low, high, gap, unit = match.groups()
+        before = ""
+        if low and re.fullmatch(r"(?:19|20)\d\d", low):  # "in 2026 a 3 m": a year, not the other end
+            before, low = match.group(0)[: match.start(4) - match.start()], None
+        values = [_value(number) for number in re.findall(_N, listed or "")]
+        top = _value(high)
+        if (unit == "L" and not gap and top >= 100) or (unit == "h" and top == 24):  # 316L; round the clock
+            return match.group(0)
+        if unit.startswith("°") and unit != "°" or unit == "K":
+            ends = [*values, *([_value(low)] if low else []), top]
+            if minus:  # "-5 a 30": the minus belongs to the first number only
+                ends[0] = -ends[0]
+            margin = 0 if len(ends) > 1 else 2.5
+            return (f"{before}{int((min(ends) - margin) // 5 * 5)}-{int(-(-(max(ends) + margin) // 5) * 5)}{gap}{unit}")
+        if low and not values and _value(low) and top / _value(low) >= 1.5:
+            return f"{_plain(low)}-{_plain(high)}{gap}{unit}"
+        ends = [*values, *([_value(low)] if low else []), top]
+        if unit == "%" and max(ends) <= 100:
+            return f"{_figure(min(ends) / 2)}-{_figure(min(100, max(ends) * 2))}{gap}{unit}"
+        return f"{before}{_around(min(ends), max(ends))}{gap}{unit}" if top else match.group(0)
+
+    def acid(match: re.Match[str]) -> str:
+        ends = [_value(number) for number in match.groups() if number]
+        return f"pH {int(min(ends)) - 1}-{int(max(ends)) + 2}"
+
+    def counted(match: re.Match[str]) -> str:
+        return match.group(0) if _GRADE.search(match.string[: match.start()][-14:]) else ""
+
+    text = _POINT.sub(widened, _TIMES.sub("", question))
+    text = _BARE_SIZE.sub(lambda found: f"{found.group(1)}{_around(_value(found.group(2)), _value(found.group(2)))}", text)
+    text = _COUNT.sub(counted, _PH.sub(acid, text))
+    text = re.sub(r"\s+([,.;:?!])", r"\1", text)
+    return re.sub(r"([,;:])[,;:]+", r"\1", text)  # what a cut leaves behind
+
+
+def _piece(text: str) -> re.Pattern[str] | None:
+    """The same words however they are joined: "4,2 L/min" finds "4.2 l/min", "water jets" finds "water-jets"."""
+    words = r"[\W_]*".join(map(re.escape, _TOKEN.findall(text)))
+    # "4" is not the beginning of "4.2".
+    return re.compile(rf"(?<![^\W_])(?<!\d[.,]){words}(?![^\W_])(?![.,]\d)", re.I) if words else None
+
+
+def _apply(query: str, changes: list[dict[str, str]], private: str) -> tuple[str, list[str]]:
+    """Cut and widen. What stands only in the private sheet never enters: the check must not tell what it protects."""
+    original = query
+    known = {word.lower() for word in _TOKEN.findall(query)}
+    secret = {word.lower() for word in _TOKEN.findall(private)} - known
+    done: list[str] = []
+    for change in changes:
+        cut, put = " ".join(change["cut"].split()), " ".join(change["put"].split())
+        piece = _piece(cut)
+        if piece is None or cut.lower() in put.lower():  # nothing taken away
+            continue
+        numbers = [number for number in re.findall(_N, put) if number not in original]
+        if numbers and not re.search(rf"{_N}{_LINK}{_N}", put) and any(number in private for number in numbers):
+            put = ""
+        put = " ".join(word for word in put.split() if not any(
+            part.lower() in secret for part in _TOKEN.findall(word) if _WORD.search(part)))
+        if piece.search(query):
+            query = piece.sub(lambda _found, new=put: new, query)  # type: ignore[misc]
+        elif not piece.search(original):  # told in other words: what it names goes, one by one
+            words = _TOKEN.findall(cut)
+            if sum(word.lower() in known for word in words) < 0.6 * len(words):  # taken from the sheet, not from here
+                continue
+            named = [word for word in words if word.lower() in known and (len(word) > 3 or word.isdigit())]
+            for word in named:
+                query = re.sub(rf"(?<![^\W_])(?<!\d[.,]){re.escape(word)}(?![^\W_])(?![.,]\d)", "", query, flags=re.I)
+            if not named:
+                continue
+            cut = " ".join(named)  # only what the text itself said is told back
+        done.append(f"{cut} → {put}" if put else cut)
+    return " ".join(query.split()), done
+
+
+def _already_sent(connection: sqlite3.Connection) -> list[str]:
+    try:
+        rows = connection.execute(
+            "SELECT query_text FROM zone_c_query_history WHERE decision = 'allowed' AND kind IN ('web_search', 'paper_search') "
+            "AND created_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day') ORDER BY created_at DESC LIMIT ?",
+            (_EARLIER,)).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return list(dict.fromkeys(str(row[0]) for row in rows))
+
+
+def search_words_in(url: str) -> str:
+    """What a page address asks a site to search for: a search too, by another door."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        asked = urllib.parse.parse_qsl(parts.query, max_num_fields=64)
+    except ValueError:
+        return url
+    found = [value for name, value in asked if not name.lower().startswith("utm_")
+             and (len(_WORD.findall(value)) > 1 or name.lower() in _SEARCH_FIELDS and _WORD.search(value))]
+    in_path = _SEARCH_PATH.search(urllib.parse.unquote_plus(parts.path))
+    return " ".join(" ".join([*found, *([in_path.group(1)] if in_path else [])]).split())
+
+
+def _private_sheets(workspace_id: str | None) -> str:
+    """The sheet of this project; when the caller does not say which, the sheets of all."""
+    if workspace_id:
+        return project_sheet(workspace_id) or ""
+    with open_sqlite_connection(read_only=True) as connection:
+        try:
+            known = [str(row[0]) for row in connection.execute("SELECT id FROM workspaces ORDER BY created_at DESC")]
+        except sqlite3.OperationalError:
+            return ""
+    return "\n\n".join(sheet for sheet in map(project_sheet, known) if sheet)[:MAX_SHEET_CHARS]
+
+
+def _decoded(text: str) -> str:
+    """%7A read as the letter it is, or a private word would pass unseen; "30%CaCO3" stays as written."""
+    for _ in range(3):
+        decoded = urllib.parse.unquote(text)
+        if "\ufffd" in decoded:
+            break
+        text = decoded
+    return text
+
+
+def prepare_outgoing_question(question: str, workspace_id: str | None, *,
+                              runner: Callable[..., Any] | None = None) -> OutgoingQuery:
+    """A question to outside experts: longer than a search, so its numbers are widened and not taken away.
+
+    Judged on its own words: beside the project sheet, the model also cut the field ("a closed loop at sea"), which may
+    be known and without which nobody can advise.
+    """
+    return prepare_outgoing_query(question, workspace_id, runner=runner, instructions=_QUESTION_INSTRUCTIONS,
+                                  soften=widen_numbers, answer_tokens=1500, show_sheet=False)
+
+
+def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Callable[..., Any] | None = None,
+                           instructions: str = _INSTRUCTIONS, soften: Callable[[str], str] = loosen_numbers,
+                           answer_tokens: int = 300, show_sheet: bool = True) -> OutgoingQuery:
+    """The query that may leave. Without a project recorded and without private words there is nothing to protect."""
+    query = " ".join(_decoded(query).split())
+    try:
+        recorded = paths.build_paths().database_file.exists()
+        sheet = _private_sheets(workspace_id) if recorded else ""
+        private_words = packs.sensitivity_terms()
+        if show_sheet and not sheet and not private_words:
+            return OutgoingQuery(query)
+        earlier: list[str] = []
+        if recorded:
+            with open_sqlite_connection(read_only=True) as connection:
+                earlier = _already_sent(connection)
+    except Exception as exc:  # noqa: BLE001 - what cannot be read cannot be protected
+        logger.warning("Outgoing query not prepared: %s", type(exc).__name__)
+        return OutgoingQuery(None)
+    prompt = "\n\n".join([
+        instructions,
+        *([f"The project, private, only to recognise its design; never cut from here:\n{sheet}"] if sheet and show_sheet else []),
+        *([f"Words that never leave: {', '.join(private_words)}"] if private_words else []),
+        "Queries already sent in the last day:\n" + ("\n".join(f"- {text}" for text in earlier) or "- none"),
+        f"Query to prepare:\n{query}",
+    ])
+    for _attempt in range(2):
+        try:
+            outcome = (runner or run_ai_task)(user_prompt=prompt, task_kind="general", route_class=_LOCAL_ROUTE, workspace_id=workspace_id,
+                             max_output_tokens=answer_tokens, temperature=0.0, structured_output_schema=_SCHEMA,
+                             metadata={"reasoning_effort": "none", "session": "jarvis-outgoing-query"})
+            response = outcome.response
+            answer = json.loads(response.text or "" if response is not None else "")
+            text, done = _apply(query, answer["changes"], f"{sheet} {' '.join(private_words)}")
+        except Exception as exc:  # noqa: BLE001 - asked once more, then nothing leaves
+            logger.warning("Outgoing query not checked: %s", type(exc).__name__)
+            continue
+        safe = soften(text)
+        if safe != text:
+            done.append("numbers made less precise")
+        return OutgoingQuery(safe if _TOKEN.search(safe) else None, "; ".join(done))
+    return OutgoingQuery(None)

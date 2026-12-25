@@ -395,6 +395,10 @@ def fingerprint(document: dict[str, Any], partition_value: dict[str, Any], works
 
     if linked := cfd_binding.currency(document, workspace_id):  # absent without a binding
         payload["cfd_bindings"] = linked
+    if any(item["kind"] == "unit" and item["type"] == "Pipe" for item in meaning["objects"].values()):
+        from app.modules.process_stack import pipe_unit
+
+        payload["evaluators"]["Pipe"] = {"id": pipe_unit.EVALUATOR_ID, "version": pipe_unit.MODEL_VERSION}
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
 

@@ -192,6 +192,7 @@ def test_select_best_attempt_handles_failures_and_tie_breaks() -> None:
 def _make_stub_supervisor() -> HermesSupervisor:
     supervisor = HermesSupervisor(sys.executable)
     supervisor.session = SimpleNamespace(  # type: ignore[assignment]
+        jarvis_thread_id="thread-1",
         hermes_session_id="hermes-sess-1",
         workspace_id="ws-1",
         profile_id="default",

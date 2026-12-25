@@ -4,16 +4,22 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from app.modules.ai.record_chooser import choose_records
 from app.modules.ai.retrieval_contracts import ContextBundle, context_bundle_digest
 from app.modules.ai.retrieval_index import SQLiteIndexStore
 
 MAX_QUERY_CHARS = 2_000
 MAX_LIMIT = 32
-MAX_TOKEN_BUDGET = 8_192
-MAX_RETRIEVAL_RESULT_CHARS = 12_000
+MAX_TOKEN_BUDGET = 24_000
+MAX_RETRIEVAL_RESULT_CHARS = 120_000
+REFERENCE_CHARS = 12_000
+# What an agent gets unless it asks otherwise: nine whole pages held the answer to every question of the 488 bench.
+DEFAULT_PASSAGES = 9
+DEFAULT_PASSAGE_TOKENS = 12_000
 SCHEMA_VERSION = "retrieval-query.v1"
 # Canonical owners indexed with a workspace identity and reread from their owner.
 # Repository documents have no workspace identity and are intentionally excluded.
@@ -37,8 +43,11 @@ def query_context(
     grant: Any = None,
     is_local: bool | None = None,
     temporal_graph: bool | None = None,
+    ask: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
-    """Return current, owner-validated evidence; index contents remain candidates only."""
+    """Return current, owner-validated evidence; index contents remain candidates only.
+
+    `ask` puts a question to the model on this computer, which then chooses among the project's records."""
     if not query.strip() or len(query) > MAX_QUERY_CHARS:
         raise ValueError("query must be nonempty and at most 2000 characters")
     if not 1 <= limit <= MAX_LIMIT or not 1 <= token_budget <= MAX_TOKEN_BUDGET:
@@ -50,8 +59,11 @@ def query_context(
         raise ValueError("invalid source scope")
     index = store or SQLiteIndexStore(repository_root=repository_root, master_ref=master_ref)
     freshness = index.freshness()
-    bundle = index.build_bundle(query, workspace_id=workspace_id, token_budget=token_budget,
-                                limit=limit, source_owners=owners, source_refs=allowed_refs)
+    choice = None
+    if ask is not None and workspace_id is not None and owners is not None:
+        choice = choose_records(query, store=index, workspace_id=workspace_id, owners=owners, refs=allowed_refs, ask=ask)
+    bundle = index.build_bundle(query, workspace_id=workspace_id, token_budget=token_budget, limit=limit,
+                                source_owners=owners, source_refs=allowed_refs, first=choice.keys if choice else ())
     evidence = []
     full_contents: list[str] = []
     # Excerpts share the caller's token budget (about four characters per token), bounded by MAX_RETRIEVAL_RESULT_CHARS.
@@ -67,7 +79,7 @@ def query_context(
             truncated = True
             break
         content = resolution.content or ""
-        max_item_chars = min(2_000, remaining_chars)
+        max_item_chars = min(max(2_000, token_budget * 4 // limit), remaining_chars)
         excerpt = content[:max_item_chars]
         if len(content) > max_item_chars:
             truncated = True
@@ -146,6 +158,8 @@ def query_context(
         "evidence": evidence,
         "truncated": truncated,
     }
+    if choice is not None and not choice.answered:
+        result["note"] = "Nothing recorded says exactly this; these are the nearest records."
     if is_local:
         embedder = getattr(index, "embedder", None)
         reranker = getattr(index, "reranker", None)
@@ -185,20 +199,22 @@ def query_context(
         # Bundle refs and manifest entries can describe withheld sources.
         result["bundle"] = {"items": []}
         result["freshness"] = {}
-    while evidence and len(json.dumps(result, ensure_ascii=False)) > MAX_RETRIEVAL_RESULT_CHARS:
+    # The passages asked for, and their references beside them.
+    room = min(MAX_RETRIEVAL_RESULT_CHARS, token_budget * 4 + REFERENCE_CHARS)
+    while evidence and len(json.dumps(result, ensure_ascii=False)) > room:
         result["truncated"] = True
         last = evidence[-1]
-        overhead = len(json.dumps(result, ensure_ascii=False)) - MAX_RETRIEVAL_RESULT_CHARS
+        overhead = len(json.dumps(result, ensure_ascii=False)) - room
         last_excerpt = str(last.get("excerpt") or "")
         if len(last_excerpt) > overhead:
             last["excerpt"] = last_excerpt[:-overhead]
         else:
             evidence.pop()
-    if is_local and len(json.dumps(result, ensure_ascii=False)) > MAX_RETRIEVAL_RESULT_CHARS:
+    if is_local and len(json.dumps(result, ensure_ascii=False)) > room:
         items_list = list(bundle.items)
         manifest_list = list(bundle.evidence_manifest)
         bundle_modified = False
-        while len(json.dumps(result, ensure_ascii=False)) > MAX_RETRIEVAL_RESULT_CHARS:
+        while len(json.dumps(result, ensure_ascii=False)) > room:
             non_included_idx = next(
                 (idx for idx in range(len(manifest_list) - 1, -1, -1) if manifest_list[idx].outcome != "included"),
                 None,

@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from app.modules.agents.hermes.supervisor import HermesSupervisor
-from app.modules.ai.live_usage import abort_request, chat_session
+from app.modules.ai.live_usage import abort_request, chat_session, side_session
 
 
 class HermesSessionPool:
@@ -63,14 +63,22 @@ class HermesSessionPool:
             worker.stopped_turns.add(worker.active_interaction_id)
             process.kill()
         abort_request(chat_session(thread_id))
+        abort_request(side_session(chat_session(thread_id)))
         return True
 
+    def add_note(self, thread_id: str, text: str) -> bool:
+        """Hand the user's words to the answer being written; False when there is none to hear them."""
+        with self._guard:
+            worker = self._items.get(thread_id)
+        return worker is not None and worker.add_note(text)
+
     def answer_now(self, thread_id: str) -> None:
-        """The rest of this turn thinks as little as possible."""
+        """The step being written ends its reasoning; the next one is the answer, without tools."""
         with self._guard:
             worker = self._items.get(thread_id)
             if worker is not None and worker.active_interaction_id is not None:
                 worker.active_turn_effort = "low"
+                worker.answer_now_turn = worker.active_interaction_id
 
     def schedule_idle_stop(self, thread_id: str) -> None:
         with self._guard:

@@ -281,7 +281,7 @@ def control_dict(contract: PipeStudyContract, *, stop_now: bool = False) -> str:
                 # Interpolate to the probe point; the default cell-centre value biases the
                 # radial profile by up to half a cell's velocity change.
                 "interpolationScheme": "cellPoint",
-                "writeControl": "timeStep", "writeInterval": contract.solver.max_iterations,
+                "writeControl": "writeTime",  # with the fields: at the last iteration, or at an earlier safe stop
                 "fields": ("p", "U"),
                 "probeLocations": probe_locations(contract),
             },
@@ -293,7 +293,7 @@ def control_dict(contract: PipeStudyContract, *, stop_now: bool = False) -> str:
                 "surfaceFormat": "vtk",
                 "formatOptions": {"vtk": {"legacy": "true", "format": "ascii"}},
                 "interpolationScheme": "cellPoint", "interpolate": "true",
-                "writeControl": "timeStep", "writeInterval": contract.solver.max_iterations,
+                "writeControl": "writeTime",  # with the fields: at the last iteration, or at an earlier safe stop
                 "fields": ("p", "U"),
                 "surfaces": [{FIELD_SURFACE: {"type": "patch", "patches": (FIELD_SURFACE,)}}],
             },
@@ -302,7 +302,7 @@ def control_dict(contract: PipeStudyContract, *, stop_now: bool = False) -> str:
                 "surfaceFormat": "vtk",
                 "formatOptions": {"vtk": {"legacy": "true", "format": "ascii"}},
                 "interpolationScheme": "cellPoint",
-                "writeControl": "timeStep", "writeInterval": contract.solver.max_iterations,
+                "writeControl": "writeTime",  # with the fields: at the last iteration, or at an earlier safe stop
                 "fields": ("p", "U"),
                 "surfaces": [
                     *[{name: {"type": "patch", "patches": (name,), "interpolate": "true"}}

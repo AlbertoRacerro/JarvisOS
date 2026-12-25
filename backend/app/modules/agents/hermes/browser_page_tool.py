@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import glob
 import html
+import http.client
 import ipaddress
 import os
 import re
@@ -26,6 +27,7 @@ from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any
 
 from app.core import packs
@@ -38,7 +40,7 @@ from app.modules.ai.agent_contracts import CapabilityGrantRef, StructuredToolCal
 
 MAX_URL_LENGTH = 1024
 MAX_SEARCH_TERM_LENGTH = 160
-MAX_TEXT_CHARS = 8000
+MAX_TEXT_CHARS = 40_000  # one reading; the page goes on from next_start
 MAX_STDOUT_BYTES = 2 * 1024 * 1024  # 2 MB cap
 CHROMIUM_TIMEOUT_SECONDS = 20.0
 
@@ -696,14 +698,31 @@ def _process_text_and_search_term(
     return excerpt, is_truncated
 
 
+def _pdf_text(url: str, folder: str, dns_resolver: Callable[[str], list[str]]) -> str | None:
+    """The words of a catalogue or datasheet, page by page; None when it is not a PDF that can be read."""
+    from app.modules.agents.hermes.paper_pdf_tool import download_pdf
+    from app.modules.memory.pdf_text import PdfTextError, read_pdf_pages
+
+    target = Path(folder) / "document.pdf"
+    try:
+        if not download_pdf(urllib.parse.quote(url, safe="%/:?#[]@!$&'()*+,;=-._~"), target, dns_resolver=dns_resolver)[0]:
+            return None
+        pages = read_pdf_pages(target)
+    except (PdfTextError, ValueError, http.client.HTTPException):
+        return None
+    return "\n\n".join(f"[page {number}]\n{text.strip()}" for number, text in enumerate(pages, 1) if text.strip()) or None
+
+
 def execute_browser_page_read(
     url: str,
     *,
     search_term: str | None = None,
+    start: int = 0,
     runner: Callable[[list[str], float], tuple[int, str, str]] | None = None,
     dns_resolver: Callable[[str], list[str]] | None = None,
     blocked_tokens: Iterable[str] | None = None,
     upstream_connector: Callable[[str, int], socket.socket] | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Perform pre-flight safety checks and execute headless Chromium page read."""
     now_iso = datetime.now(UTC).isoformat()
@@ -777,6 +796,17 @@ def execute_browser_page_read(
         if len(clean_search_term) > MAX_SEARCH_TERM_LENGTH:
             return {"error": "invalid_arguments", "status": "error"}
 
+    from app.modules.consult.outgoing_query import prepare_outgoing_query, search_words_in
+
+    asked = search_words_in(url)  # the search box of a site, reached through its address
+    if asked and prepare_outgoing_query(asked, workspace_id).text != " ".join(asked.split()):
+        return {
+            "error": "egress_blocked_private_content",
+            "status": "error",
+            "reason_code": "address_searches_too_much",
+            "message": "This address searches for something too close to the project. Use jarvis_web_search, or general words.",
+        }
+
     # Zone-C unified egress guard (spec 382)
     from app.modules.consult.zone_c_guard import evaluate_zone_c_request
     decision = evaluate_zone_c_request("read_page", clean_search_term or "", target_url=url)
@@ -847,6 +877,19 @@ def execute_browser_page_read(
     proxy_server.start()
     temp_dir = tempfile.mkdtemp(prefix="jarvis_browser_")
     try:
+        # Datasheets and catalogues are PDFs, which the browser only shows as a picture.
+        pdf = _pdf_text(clean_url, temp_dir, resolver) if parsed.path.lower().endswith(".pdf") else None
+        if pdf is not None:
+            final_text, is_truncated = _process_text_and_search_term(pdf[start:], clean_search_term)
+            return {
+                "status": "succeeded",
+                "url": clean_url,
+                "title": urllib.parse.unquote(parsed.path.rsplit("/", 1)[-1]),
+                "text": final_text,
+                "truncated": is_truncated,
+                **({"next_start": start + len(final_text)} if is_truncated and not clean_search_term else {}),
+                "observed_at": now_iso,
+            }
         argv = [
             chromium_bin,
             "--headless=new",
@@ -930,13 +973,23 @@ def execute_browser_page_read(
                 "observed_at": now_iso,
             }
 
-        final_text, is_truncated = _process_text_and_search_term(clean_text, clean_search_term)
+        if not clean_text.strip() and parsed.path.lower().endswith(".pdf"):
+            return {
+                "status": "error",
+                "error": "pdf_not_readable",
+                "message": "This PDF could not be read here: too large, scanned or refused. Give its link to the user.",
+                "url": clean_url,
+                "observed_at": now_iso,
+            }
+        final_text, is_truncated = _process_text_and_search_term(clean_text[start:], clean_search_term)
+        read_to = start + len(final_text)
         return {
             "status": "succeeded",
             "url": clean_url,
             "title": title,
             "text": final_text,
             "truncated": is_truncated,
+            **({"next_start": read_to} if is_truncated and not clean_search_term else {}),
             "observed_at": now_iso,
         }
     finally:
@@ -964,6 +1017,9 @@ def dispatch_browser_page_tool(
     if not isinstance(url, str) or not url.strip() or len(url.strip()) > MAX_URL_LENGTH:
         return None, "invalid_arguments"
 
+    start = raw_args.get("start", 0)
+    if not isinstance(start, int) or isinstance(start, bool) or start < 0:
+        return None, "invalid_arguments"
     search_term = raw_args.get("search_term")
     if search_term is not None and (
         not isinstance(search_term, str) or len(search_term.strip()) > MAX_SEARCH_TERM_LENGTH
@@ -995,10 +1051,12 @@ def dispatch_browser_page_tool(
     result = execute_browser_page_read(
         url,
         search_term=search_term,
+        start=start,
         runner=runner,
         dns_resolver=dns_resolver,
         blocked_tokens=blocked_tokens,
         upstream_connector=upstream_connector,
+        workspace_id=workspace_id,
     )
 
     if result.get("error"):

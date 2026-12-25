@@ -181,13 +181,13 @@ def test_interaction_read_exposes_recorded_usage_and_tool_activity() -> None:
         connection.execute("UPDATE ai_flows SET state = 'running' WHERE id = ?", (flow_id,))
         connection.execute(
             "INSERT INTO events (id, workspace_id, event_type, actor, target_type, payload, created_at) "
-            "VALUES (?, ?, 'hermes.tool_result', 'jarvis', 'agent_tool_call', ?, ?)",
+            "VALUES (?, ?, 'hermes.tool_started', 'jarvis', 'agent_tool_call', ?, ?)",
             (str(uuid4()), workspace_id,
              '{"interaction_id":"' + interaction_id + '","tool_name":"jarvis_process_read"}', utc_now()),
         )
         connection.commit()
     running = get_thread(workspace_id=workspace_id, thread_id=thread_id).interactions[0]
-    assert running.activity == "Reading flowsheet…"
+    assert running.activity == "Leggo lo schema di impianto…"
     assert running.elapsed_ms is None
 
 

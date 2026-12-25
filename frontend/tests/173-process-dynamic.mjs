@@ -393,7 +393,7 @@ for (const name of ["import(\"uplot\")", "Values table", "tabIndex={0}", "ArrowL
 // Dynamic Studio is reached as Design › Dynamic (guided), still from Optics' prediction, and the standalone Process editor points there.
 const designDynamic = read("src/pages/DesignDynamicPanel.tsx");
 assert.ok(designDynamic.includes("<DynamicPanel") && /<DynamicPanel[^>]*\bguided\b/.test(designDynamic), "Design › Dynamic renders the guided panel");
-assert.ok(read("src/pages/DesignOpticsPanel.tsx").includes("<DynamicPanel"), "the Optics prediction keeps the panel");
+assert.ok(/onOpenTime\(draft\.draft_id\)/.test(read("src/pages/DesignOpticsPanel.tsx")), "the light panel opens the prediction on the flowsheet");
 const processEditor = read("src/stages/ProcessDraftEditor.tsx");
 assert.ok(!processEditor.includes("<DynamicPanel") && !processEditor.includes("draft-dynamic-studio"), "no Dynamic Studio fold at the bottom of the Process editor");
 assert.ok(processEditor.includes('stage: "Dynamic"') && processEditor.includes("draftId: draft.draft_id") && processEditor.includes("Design › Dynamic</AppLink>"), "the Process editor links to Design › Dynamic with its draft");

@@ -11,7 +11,6 @@ import {
 } from "../api/modelDossier";
 
 type Props = Readonly<{
-  jarvis?: React.ReactNode;
   revisionPanel?: React.ReactNode;
   workspaceId: string | null;
   onWorkspaceChange: (workspaceId: string) => void;
@@ -43,7 +42,7 @@ function TechnicalDetails({ children }: Readonly<{ children: React.ReactNode }>)
   return <details><summary>Technical details</summary>{children}</details>;
 }
 
-export default function ModelDossier({ jarvis, revisionPanel, workspaceId, onWorkspaceChange, requestedModelVersionId = null, onModelVersionSelectionChange }: Props) {
+export default function ModelDossier({ revisionPanel, workspaceId, onWorkspaceChange, requestedModelVersionId = null, onModelVersionSelectionChange }: Props) {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [query, setQuery] = useState("");
   const [selectedSpecId, setSelectedSpecId] = useState<string | null>(null);
@@ -225,6 +224,5 @@ export default function ModelDossier({ jarvis, revisionPanel, workspaceId, onWor
       <div className="final-fusion__context-strip">Browsing is context-neutral. Add a selected version to Jarvis explicitly when you need to discuss it; draft creation is available from the model list.</div>
     </section>
 
-    <section className="final-fusion__panel final-fusion__jarvis" aria-label="Jarvis">{jarvis}</section>
   </div>;
 }

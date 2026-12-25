@@ -1,0 +1,4 @@
+purpose = "One 3D space per part: geometry with each physics' computed result painted on it, and its charts."
+status = "live"
+entrypoints = ["SpaceCanvas.tsx", "FluidDock.tsx"]
+owner = "maintainer"

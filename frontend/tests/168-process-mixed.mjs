@@ -6,7 +6,7 @@ const contract = fs.readFileSync(new URL("../src/api/processDraft.ts", import.me
 const css = fs.readFileSync(new URL("../src/stages/ProcessDraftEditor.css", import.meta.url), "utf8");
 
 for (const text of [
-  "Jarvis units", "separator-derived-split", "Running mixed solve (DWSIM + Jarvis)…",
+  "Jarvis units", "separator-derived-split", "Calcolo (DWSIM + Jarvis)…",
   "Converged in", "Not converged (", "Convergence ·", "max_normalized_residual",
   "draft-convergence-table", "Owner and segment listing", "Results · Jarvis",
   "jarvis_bio", "SpecifiedSeparator",

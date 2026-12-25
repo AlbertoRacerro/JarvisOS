@@ -398,6 +398,24 @@ UNIT_REGISTRY: dict[str, UnitSpec] = {
             OptionSpec("pump_catalog_rpm", "Pump catalog curve", "enum", ("none", "1450", "2950"), "none", ("evaluate",)),
         ),
     ),
+    "Pipe": UnitSpec(
+        type="Pipe", label="Pipe", dwsim_type=None, native_types=(),
+        inlets=("inlet",), outlets=("outlet",), required_inlets=1,
+        modes={"evaluate": "evaluate"}, owner="jarvis_bio", culture_rule="pass_through",
+        params=(
+            ParamSpec("inner_diameter", "Inner diameter", "length", "", ("evaluate",),
+                      minimum_si=0.0, exclusive_minimum=True),
+            ParamSpec("length", "Length", "length", "", ("evaluate",), minimum_si=0.0, exclusive_minimum=True),
+            ParamSpec("parallel_pipes", "Pipes in parallel", "dimensionless", "", ("evaluate",),
+                      default=1.0, minimum_si=1.0),
+            ParamSpec("elevation_change", "Outlet height above inlet", "length", "", ("evaluate",), default=0.0),
+            ParamSpec("roughness", "Wall roughness", "length", "", ("evaluate",), default=1.5e-6, minimum_si=0.0),
+            ParamSpec("k_minor", "Fittings loss coefficient K (sum)", "dimensionless", "", ("evaluate",),
+                      default=0.0, minimum_si=0.0),
+            ParamSpec("fluid_viscosity", "Fluid viscosity (empty: water)", "dynamic_viscosity", "", ("evaluate",),
+                      minimum_si=0.0, exclusive_minimum=True),
+        ),
+    ),
 }
 
 def pbr_temperature_invalid(params: dict[str, dict]) -> bool:
@@ -476,7 +494,7 @@ COMPOSITION_BASES: tuple[str, ...] = ("mass", "mole")
 class QuantitySource(BaseModel):
     model_config = {"extra": "forbid"}
 
-    kind: Literal["typed", "literature", "ingested", "result"]
+    kind: Literal["typed", "jarvis", "literature", "ingested", "result"]
     check_state: Literal["unchecked", "source_checked", "verified", "flagged", "stale"] | None = None
     ref_id: str | None = Field(default=None, max_length=128)
     label: str | None = Field(default=None, max_length=160)

@@ -12,7 +12,13 @@ from app.modules.ai.context_builder import canonical_digest
 from app.modules.ai.jarvis_context_models import SourceRef
 from app.modules.ai.retrieval_contracts import IndexDocument
 from app.modules.ai.retrieval_index import SQLiteIndexStore, repository_file_documents
-from app.modules.ai.retrieval_query import MAX_LIMIT, MAX_TOKEN_BUDGET, query_context
+from app.modules.ai.retrieval_query import (
+    DEFAULT_PASSAGE_TOKENS,
+    DEFAULT_PASSAGES,
+    MAX_LIMIT,
+    MAX_TOKEN_BUDGET,
+    query_context,
+)
 
 
 @pytest.fixture
@@ -146,3 +152,16 @@ def test_cli_json_shape_is_stable(query_store, monkeypatch: pytest.MonkeyPatch, 
     assert set(payload) == {"schema_version", "query", "workspace_id", "source_scope", "evidence_role",
                             "freshness", "bundle", "evidence", "truncated",
                             "embedder_identity", "reranker_identity"}
+
+
+def test_an_agent_gets_nine_whole_pages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JARVISOS_DATA_ROOT", str(tmp_path / "data"))
+    get_settings.cache_clear()
+    pages = {f"p{n}": _document(f"p{n}", "decision_fixture", f"pump page {n} " + "flow loss text " * 280, "w1")
+             for n in range(12)}
+    store = SQLiteIndexStore(documents=lambda: list(pages.values()), resolver=lambda ref: pages.get(ref.object_id))
+    store.rebuild()
+    result = query_context("pump page", workspace_id="w1", source_scope=("decision_fixture",), limit=DEFAULT_PASSAGES,
+                           token_budget=DEFAULT_PASSAGE_TOKENS, store=store)
+    assert len(result["evidence"]) == 9
+    assert all(len(item["excerpt"]) > 4_000 for item in result["evidence"])

@@ -11,7 +11,7 @@ import { bluecadArtifactContentUrl, getBluecadCandidateAggregate, listBluecadCan
   type BluecadCandidate, type Workspace, type BluecadCandidateAggregateRead } from "../api/client";
 import {
   activateDesignVersion, attachDesignGeometry, attachDesignModel, COMPONENT_NODE_OF_CATEGORY, createDesignComponent, createDesignVersion, updateDesignVersion, deepenDesignGeometry,
-  editDesignComponent, getComponentReducedModels, getProcessGeometryMapping, listComponentCfdRuns, listComponentStudyTemplates,
+  editDesignComponent, getComponentGenericCfdSetup, getComponentMeshSetup, getComponentReducedModels, getProcessGeometryMapping, listComponentCfdRuns, listComponentStudyTemplates,
   listDesignComponents, listDesignVersions, openDesignUnit, readComponentFmea, runRegulationImpact,
   type CfdRun, type DesignComponent, type DesignVersion, type DesignVersionSet, type ProcessGeometryMapping,
   type ComponentFmeaRead, type RegulationImpactRead
@@ -20,7 +20,7 @@ import { listStudioLibrary, type StudioLibraryEntry } from "../api/studio";
 import ProcessDraftEditor from "../stages/ProcessDraftEditor";
 import Studio from "./Studio";
 import type { EngineeringPropertiesController } from "../components/engineering/EngineeringProperties";
-import type { DraftObject } from "../api/processDraft";
+import { getDraft, listDrafts, type DraftObject, type DraftProjection } from "../api/processDraft";
 import { cfdLinksFor, cfdNote } from "../components/process/cfdBindingLogic";
 import { useLinkedVersion } from "./useLinkedVersion";
 import { useProcessSource } from "./useProcessSource";
@@ -28,11 +28,14 @@ import ReducedModelsPanel from "./ReducedModelsPanel";
 import { CfdResultBlocks, CfdRunPicker, type CfdRunsRead } from "./CfdResultsCompare";
 import CfdGenericFlowPanel from "./CfdGenericFlowPanel";
 import CfdMeshPanel from "./CfdMeshPanel";
+import { listenForJarvisChange } from "../app/workspaceActionSurface";
+import FluidSetup from "./FluidSetup";
+import { useFluidRuns } from "./useFluidRuns";
 import StudyTemplatesPanel from "./StudyTemplatesPanel";
 import DesignFeatureInspector, { type PlacementMarker } from "./DesignFeatureInspector";
 import BluecadGlbViewer from "../components/BluecadGlbViewer";
 import NumericInput from "../components/ui/NumericInput";
-import DesignComponentTree, { componentNodeStatus, type DesignNode } from "../components/design/DesignComponentTree";
+import DesignComponentTree, { componentNodeStatus, NODE_LABEL, type DesignNode } from "../components/design/DesignComponentTree";
 import { cfdNodeStatus, type CfdOwnerRead, type NodeBadge } from "../components/design/designNodeStatus";
 import { DesignStatus, Empty } from "../components/design/DesignStatus";
 import EvidenceDistance from "../components/design/EvidenceDistance";
@@ -40,6 +43,7 @@ import VersionSimilarity from "../components/design/VersionSimilarity";
 import { readableKey, readableProse } from "../components/design/designText";
 import { libraryLabel } from "../components/design/libraryLabel";
 import DesignOpticsPanel from "./DesignOpticsPanel";
+import GuidedFlowBar from "../components/design/GuidedFlowBar";
 import DesignDynamicPanel from "./DesignDynamicPanel";
 import DesignMotionPanel from "./DesignMotionPanel";
 import DesignEconomicsPanel from "./DesignEconomicsPanel";
@@ -47,13 +51,15 @@ import DesignMaterialsPanel from "./DesignMaterialsPanel";
 import { listBenchRuns, type BenchRunRow } from "../api/benchRuns";
 import { buildVariantStageSummary, isTubularUnit } from "../components/design/physicsHandoff";
 import DesignSplitter, { clampDesignWidth, type DesignPanelBounds } from "../components/design/DesignSplitter";
-import GuidedFlowBar from "../components/design/GuidedFlowBar";
-import { designViewHref, readDesignView, STAGE_NODE, STAGES, type DesignView, type Stage } from "./designView";
+import DesignPartView from "./DesignPartView";
+import { comparedRuns } from "./cfdResultsCompare";
+import { motionOf, type Lens, type Motion } from "../components/space3d/space3dLogic";
+import { designViewHref, readDesignView, spaceOf, SPACES, STAGE_LABEL, STAGE_NODE, type DesignView, type Space, type Stage } from "./designView";
 import "./designProject.css";
 
 const LEFT_BOUNDS: DesignPanelBounds = { min: 200, max: 480, fallback: 270 };
-const RIGHT_BOUNDS: DesignPanelBounds = { min: 260, max: 640, fallback: 360 };
-const WIDTH_KEY = "jarvisos:design-panels:v1";
+const RIGHT_BOUNDS: DesignPanelBounds = { min: 260, max: 640, fallback: 320 };
+const WIDTH_KEY = "jarvisos:design-panels:v2";
 function readWidths(): { left: number; right: number } {
   try {
     const parsed = JSON.parse(window.localStorage.getItem(WIDTH_KEY) ?? "{}") as Record<string, unknown>;
@@ -61,10 +67,12 @@ function readWidths(): { left: number; right: number } {
       right: clampDesignWidth(RIGHT_BOUNDS, typeof parsed.right === "number" ? parsed.right : RIGHT_BOUNDS.fallback) };
   } catch { return { left: LEFT_BOUNDS.fallback, right: RIGHT_BOUNDS.fallback }; }
 }
-const STAGE_TARGET: Record<Stage, DesignTargetId> = {
+const STAGE_TARGET: Record<Exclude<Stage, "Costi">, DesignTargetId> = {
   Plant: "design.stage.plant", Dynamic: "design.stage.dynamic", Materials: "design.stage.materials", CAD: "design.stage.cad", "Motion/Mechanics": "design.stage.mechanics",
-  CFD: "design.stage.cfd", Optics: "design.stage.optics", "Reduced model": "design.stage.reduced-model", Costi: "design.stage.costs"
+  CFD: "design.stage.cfd", Optics: "design.stage.optics", "Reduced model": "design.stage.reduced-model"
 };
+const SPACE_TARGET: Record<Space, DesignTargetId> = { plant: "design.space.plant", model: "design.space.model", costs: "design.stage.costs" };
+const STAGE_LENS: Partial<Record<Stage, Lens>> = { Materials: "materials", CFD: "fluid", "Motion/Mechanics": "structure", Optics: "light", "Reduced model": "reduced" };
 const ATTACH_MODEL: DesignTargetId = "design.node.attach-model";
 const EnvironmentPanel = lazy(() => import("../stages/EnvironmentPanel"));
 const cfdPanelState = (read: CfdOwnerRead, count: (ready: Extract<CfdOwnerRead, { state: "ready" }>) => number): DesignPanelState =>
@@ -181,6 +189,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const [geometryCandidates, setGeometryCandidates] = useState<BluecadCandidate[]>([]);
   const [geometrySelection, setGeometrySelection] = useState("");
   const [geometryAggregate, setGeometryAggregate] = useState<BluecadCandidateAggregateRead | null>(null);
+  const [geometryFailed, setGeometryFailed] = useState(false);
   const [geometryMapping, setGeometryMapping] = useState<ProcessGeometryMapping | null>(null);
   const [wallMm, setWallMm] = useState("3");
   const [modelSelection, setModelSelection] = useState("");
@@ -200,6 +209,17 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const [error, setError] = useState<string | null>(null);
   const [fieldSlice, setFieldSlice] = useState<{ key: string; state: DesignPanelState } | null>(null);
   const [benchRuns, setBenchRuns] = useState<BenchRunRow[]>([]);
+  // The motion result shown on the part, and the component to come back to when the operator returns to the 3D model.
+  const [motion, setMotion] = useState<Motion | null>(null);
+  const lastPart = useRef<string | null>(null);
+  const [flow, setFlow] = useState<{ draftId: string; revision: string } | null>(null);
+  const [timeValues, setTimeValues] = useState<ReadonlyMap<string, string> | null>(null);
+  const reportFlow = useCallback((draft: DraftProjection) => setFlow((current) => current?.draftId === draft.draft_id && current.revision === draft.revision
+    ? current : { draftId: draft.draft_id, revision: draft.revision }), []);
+  /** Each click asks again: the panel may have been closed since. */
+  const [axialAsk, setAxialAsk] = useState<{ count: number; draftId: string | null }>({ count: view.axial ? 1 : 0, draftId: view.draftId ?? null });
+  // Fluid shows the field on the part; the section and the side by side comparison are one click away.
+  const [flat, setFlat] = useState(false);
 
   const reload = useCallback(async () => {
     if (!projectId) return;
@@ -212,6 +232,34 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     ]);
     setVersions(next); setComponents(tree); setLibrary(published);
   }, [projectId]);
+
+  // Jarvis worked on a part of this version: the page reads the parts again and, on the CFD stage, opens the one it worked on.
+  const [byJarvis, setByJarvis] = useState(false);
+  const [recordsOpen, setRecordsOpen] = useState(false);
+  useEffect(() => { setRecordsOpen(false); }, [selectedId]);
+  const writing = useRef(false);
+  useEffect(() => { writing.current = false; }, [stage, selectedId, selectedNode]);
+  const onJarvisChange = useRef<() => Promise<void>>(async () => undefined);
+  onJarvisChange.current = async () => {
+    const versionId = versions?.active_version_id;
+    if (!projectId || !versionId) return;
+    const before = new Map(components.map((item) => [item.id, item.revision]));
+    const tree = await listDesignComponents(projectId, versionId);
+    const changed = tree.filter((item) => before.has(item.id) && before.get(item.id) !== item.revision);
+    if (!changed.length) return;
+    setComponents(tree);
+    // Never away from something being written here: it would be lost.
+    if (stage !== "CFD" || changed.length !== 1 || writing.current) return;
+    const [studies, mesh, flow] = await Promise.all([listComponentStudyTemplates(projectId, versionId, changed[0].id),
+      getComponentMeshSetup(projectId, versionId, changed[0].id).catch(() => null),
+      getComponentGenericCfdSetup(projectId, versionId, changed[0].id).catch(() => null)]);
+    if (writing.current) return;
+    const [node] = ([["Results", studies.map((item) => item.updated_at).sort().pop()], ["Mesh", mesh?.updated_at], ["Physics", flow?.updated_at]] as const)
+      .reduce((last, next) => (next[1] ?? "") > (last[1] ?? "") ? next : last);
+    setByJarvis(true);
+    showView({ stage, componentId: changed[0].id, node }, true);
+  };
+  useEffect(() => listenForJarvisChange(() => { void onJarvisChange.current().catch(() => undefined); }), []);
 
   useEffect(() => {
     let live = true;
@@ -253,6 +301,22 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   }, [active?.data_workspace_id]);
   const plantDraftIds = [...new Set(components.map((item) => item.source_draft_id).filter((id): id is string => Boolean(id)))];
   const plantDraftId = plantDraftIds.length === 1 ? plantDraftIds[0] : undefined;
+  useEffect(() => { setFlow(null); }, [active?.id]);
+  // A flowsheet in the address that this version does not have (another version's, an old link) gives way to the version's own.
+  useEffect(() => {
+    if (view.stage !== "Plant" || !view.draftId || !active) return;
+    let live = true;
+    void listDrafts(active.data_workspace_id).then((rows) => {
+      if (live && !rows.some((row) => row.draft_id === view.draftId)) showView({ stage: "Plant", componentId: null, node: STAGE_NODE.Plant }, true);
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [view.stage, view.draftId, active?.data_workspace_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (view.stage !== "Dynamic") setAxialAsk({ count: 0, draftId: null }); }, [view.stage, active?.id]);
+  // Another flowsheet picked in the editor while time is on: the time line follows it, never the one left behind.
+  useEffect(() => {
+    const shown = view.draftId ?? plantDraftId;
+    if (view.stage === "Dynamic" && flow && shown && flow.draftId !== shown) showView({ ...view, draftId: flow.draftId }, true);
+  }, [flow]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setWorkshop(null); }, [active?.id]);
   const selected = components.find((item) => item.id === selectedId);
   const { unit: sourceUnit, revision: sourceRevision, links: sourceLinks, error: sourceError } = useProcessSource({
@@ -305,11 +369,11 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   }, [projectId, active?.id, sameProject, selected?.id, selected?.source_unit_id, selected?.revision, selectedNode, sourceRevision]);
   useEffect(() => {
     let live = true;
-    setGeometryAggregate(null);
+    setGeometryAggregate(null); setGeometryFailed(false);
     if (active && selected?.geometry_candidate_id) {
       void getBluecadCandidateAggregate(selected.geometry_workspace_id ?? active.data_workspace_id, selected.geometry_candidate_id).then((item) => {
         if (live) setGeometryAggregate(item);
-      }).catch((cause: unknown) => { if (live) setError(cause instanceof Error ? cause.message : "Attached geometry is unavailable."); });
+      }).catch((cause: unknown) => { if (live) { setGeometryFailed(true); setError(cause instanceof Error ? cause.message : "Attached geometry is unavailable."); } });
     }
     return () => { live = false; };
   }, [active?.data_workspace_id, selected?.geometry_candidate_id, selected?.geometry_workspace_id]);
@@ -340,7 +404,10 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     setCfdRuns(runs);
     setCfdRead((read) => read.state === "ready" ? { ...read, runs } : read);
   }, [selectedComponentId]);
+  const fluidRuns = useFluidRuns(sameProject ? projectId : null, active?.id ?? null, selectedComponentId ?? null, Array.isArray(cfdRuns) ? cfdRuns : null, onRunsChange);
+  const showMotion = useCallback((outputs: Parameters<typeof motionOf>[0] | null) => setMotion(outputs ? motionOf(outputs) : null), []);
   const nodeStatus = useCallback((node: DesignNode) => cfdNodeStatus(cfdRead, node), [cfdRead]);
+  if (selected) lastPart.current = selected.id;
   const nodeModels = selected?.models.filter((item) => item.node === selectedNode) ?? [];
   const libraryNames = new Map(library.map((item) => [item.id, `${item.name} · ${item.version_label}`]));
   const compatibleModels = library.filter((item) => COMPONENT_NODE_OF_CATEGORY[item.category ?? "calculation"] === selectedNode
@@ -363,11 +430,11 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
         cfd_runs: !selected ? "not_checked" : cfdPanelState(cfdRead, (read) => read.runs.length),
         cfd_fields: !selected ? "not_checked" : cfdPanelState(cfdRead, (read) => read.runs.filter((run) => run.state === "finished").length),
         reduced_models: !selected ? "not_checked" : cfdPanelState(cfdRead, (read) => read.reduced.length),
-        cfd_field_slice: selected && selectedNode === "Results" ? (fieldSlice?.key === fieldSliceKey ? fieldSlice.state : "loading") : "not_checked"
+        cfd_field_slice: selected && selectedNode === "Results" && flat ? (fieldSlice?.key === fieldSliceKey ? fieldSlice.state : "loading") : "not_checked"
       },
       disabled: attachDisabled ? { [ATTACH_MODEL]: attachDisabled } : {}
     } : null);
-  }, [projectId, projectWorkspace, active?.id, active?.label, stage, workshop, selected, selectedNode, versions, components.length, plantDraftId, plantDraftIds.length, cfdRead, fieldSlice, fieldSliceKey, attachDisabled]);
+  }, [projectId, projectWorkspace, active?.id, active?.label, stage, workshop, selected, selectedNode, versions, components.length, plantDraftId, plantDraftIds.length, cfdRead, fieldSlice, fieldSliceKey, flat, attachDisabled]);
   useEffect(() => () => publishDesignSurface(null), []);
   const parameterEntries = Object.entries(sourceUnit?.params ?? {});
   const deepenable = geometryMapping?.supported ? geometryMapping : null;
@@ -391,10 +458,10 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     try { window.localStorage.setItem(WIDTH_KEY, JSON.stringify(next)); } catch { /* best-effort visual preference */ }
   };
   const selectNode = (node: DesignNode) => showView({ componentId: selectedId, node,
-    stage: node === "Geometry" ? "CAD" : node === "Reduced model" ? "Reduced model" : ["Physics", "Mesh", "Results"].includes(node) ? "CFD" : "Plant" });
-  const selectComponent = (item: DesignComponent) => showView({ stage, componentId: item.id, node: stage === "CFD" ? "Results" : "Parameters" });
+    stage: node === "Materials" ? "Materials" : node === "Reduced model" ? "Reduced model" : ["Physics", "Mesh", "Results"].includes(node) ? "CFD" : "CAD" });
+  const selectComponent = (item: DesignComponent) => showView({ stage: stage === "Plant" ? "CAD" : stage, componentId: item.id, node: stage === "CFD" ? "Results" : stage === "CAD" || stage === "Plant" ? "Parameters" : STAGE_NODE[stage] });
   // Opening a unit reuses its component when one already exists for this version; it is a new entry, so Back returns to Plant.
-  const openUnit = async (draftId: string, revision: string, unit: DraftObject, target: "CAD" | "CFD" | "Reduced model" = "CAD") => {
+  const openUnit = async (draftId: string, revision: string, unit: DraftObject, target: Stage = "CAD") => {
     if (!projectId || !active) return;
     setBusy(true); setError(null);
     try {
@@ -406,11 +473,10 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   };
 
   if (!projectId) return <p>Select a project to open Design.</p>;
-  const plantMode = stage === "Plant" && !selected;
-  const opticsMode = stage === "Optics";
   const dynamicMode = stage === "Dynamic";
-  const materialsMode = stage === "Materials";
-  const motionMode = stage === "Motion/Mechanics";
+  // The flowsheet stays put when time is switched on: same draft, same place, one mode more.
+  const plantMode = dynamicMode || (stage === "Plant" && !selected);
+  const flowDraftId = view.draftId ?? plantDraftId;
   const costsMode = stage === "Costi";
   // The older surfaces read the app workspace, which is this project's first version's data context.
   const firstVersion = active?.id === projectId;
@@ -444,45 +510,52 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
   const glbArtifactId = active && selected?.geometry_candidate_id && geometryAggregate?.candidate.id === selected.geometry_candidate_id
     ? geometryAggregate.candidate.glb_artifact_id : null;
   const glbUrl = active && selected && glbArtifactId ? bluecadArtifactContentUrl(selected.geometry_workspace_id ?? active.data_workspace_id, glbArtifactId) : null;
-  const currentProject = projectWorkspace?.id === projectId;
-  const currentVersion = active?.project_id === projectId;
-  const currentComponent = currentVersion && selected?.project_id === projectId ? selected : null;
-  const location = `${currentProject ? projectName : "Project loading"} · ${currentVersion ? active.label : "Version loading"} · ${stage}${currentComponent ? ` · ${currentComponent.name} / ${selectedNode}` : selectedId ? " · Component loading" : " · No component selected"}`;
-  const stageHelp = error ? "Design data could not be loaded. Check the error above and try again."
-    : !currentVersion ? "Loading the active version and its Design state…"
-    : stage === "Plant" ? "Plant shows the Process flowsheet. Select a unit there, then choose CAD, CFD or Reduced model."
-    : stage === "Dynamic" ? "Dynamic works with this version's Process drafts. Choose a draft in this stage to inspect its dynamic setup."
-    : stage === "Materials" ? "Materials manages this workspace's engineering material cards, sources, missing data ('manca il dato'), and assistant undo."
-    : stage === "Optics" ? "Optics shows available Process-unit optics inputs and runs for this version. Check the panel below for availability."
-    : stage === "Motion/Mechanics" ? "Motion/Mechanics evaluates wave-induced motion and quasi-static mooring tension for the floating structure."
-    : stage === "Costi" ? "Costi edits this version's CAPEX, OPEX and economic assumptions, runs dry-run TEA previews, and shows cost hotspots and missing items."
-    : !currentComponent ? stage === "CAD" ? "Select a component in the model tree, or open a unit from Plant, to inspect or attach geometry."
-      : stage === "CFD" ? "Select a component in the model tree, or open a unit from Plant, to inspect its CFD runs. Selection does not imply a result exists."
-      : "Select a component in the model tree, or open a unit from Plant, to inspect its reduced models."
-    : stage === "CAD" ? "Inspect this component's Geometry node. Attach or generate geometry there if none is available."
-    : stage === "CFD" ? "Inspect this component's Results and run status below; an empty result means no finished run is available."
-    : "Inspect this component's Reduced model node for available models and their status.";
+  const geometryState = !selected?.geometry_candidate_id ? "none" as const : glbUrl ? "ready" as const : geometryFailed ? "failed" as const
+    : geometryAggregate?.candidate.id === selected.geometry_candidate_id ? "undrawn" as const : "loading" as const;
+  const space = spaceOf(view);
+  const lens = STAGE_LENS[stage] ?? "geometry";
+  // The first run chosen is the one on the part, whichever is newer.
+  const partRuns = !Array.isArray(cfdRuns) || !sameProject ? [] : compareIds ? compareIds.flatMap((id) => cfdRuns.find((run) => run.run_id === id) ?? []) : comparedRuns(cfdRuns, null);
+  const paintedId = useRef<string | null>(null);
+  paintedId.current = partRuns.find((run) => run.state === "finished")?.run_id ?? null;
+  // A run that starts, here or from the chat, takes the screen; the one before stays as its comparison.
+  const startedId = fluidRuns.active?.run_id ?? null;
+  useEffect(() => { if (startedId) setCompareIds([startedId, ...(paintedId.current ? [paintedId.current] : [])]); }, [startedId]);
+  /** The 3D model opens on the unit selected on the flowsheet, else on the part last worked on, else on one that has a geometry. */
+  const openStage = (item: Stage) => {
+    setWorkshop(null);
+    const model = spaceOf({ stage: item, componentId: null }) === "model";
+    if (plantUnit && space === "plant" && model) { void openUnit(plantUnit.draftId, plantUnit.revision, plantUnit.unit, item); return; }
+    const part = selectedId ?? (components.find((entry) => entry.id === lastPart.current) ?? components.find((entry) => entry.geometry_candidate_id) ?? components[0])?.id ?? null;
+    const kept = space === "plant" && !model && flow && flow.draftId !== plantDraftId ? { draftId: flow.draftId } : {};
+    showView({ ...kept, stage: item, componentId: model ? part : item === "Costi" ? selectedId : null, node: STAGE_NODE[item] });
+  };
+  const openSpace = (next: Space) => { if (next !== space || workshop) openStage(SPACES.find((item) => item.id === next)!.stages[0]); };
 
   const leftPane = <aside id="design-pane-tree" className="design-project__panel design-project__left" aria-label="Model tree">
-    <h2>Components</h2>
+    <h2>Componenti</h2>
     <DesignComponentTree components={components} selectedId={selectedId} selectedNode={selectedNode}
       onSelectComponent={selectComponent} onSelectNode={selectNode} nodeStatus={nodeStatus} />
     <form onSubmit={(event) => { event.preventDefault(); if (!active || !newComponent.trim()) return; void perform(async () => { await createDesignComponent(projectId, active.id, newComponent.trim(), selectedId); setNewComponent(""); }); }}>
-      <label htmlFor="design-component-name">{selected ? `Add within ${selected.name}` : "Add a component"}</label>
+      <label htmlFor="design-component-name">{selected ? `Aggiungi dentro ${selected.name}` : "Aggiungi un componente"}</label>
       <input id="design-component-name" value={newComponent} maxLength={120} onChange={(event) => setNewComponent(event.target.value)} />
-      <button type="submit" disabled={!active || busy || !newComponent.trim()}>Add</button>
+      <button type="submit" disabled={!active || busy || !newComponent.trim()}>Aggiungi</button>
     </form>
     <details className="design-project__fold">
-      <summary>Library</summary>
+      <summary>Libreria dei modelli</summary>
       {library.length ? <ul className="design-library">{library.map((item) => { const label = libraryLabel(item); return <li key={item.id}>
         <button type="button" className="design-library__row" title={label.full} onClick={() => setWorkshop({ modelId: item.model_spec_id, key: Date.now() })}>
           {label.kind ? <span className="design-library__kind">{label.kind}</span> : null}<span className="design-library__name">{label.name}</span><span className="design-library__version">{label.version}</span>
         </button></li>; })}</ul> : <p className="design-empty">empty</p>}
-      <button type="button" disabled={!active} onClick={() => setWorkshop({ modelId: null, key: Date.now() })}>Generate new in Workshop</button>
-      {firstVersion ? <AppLink href="/design/studio" navigate={navigate} {...designTarget("design.link.studio")}>Open Studio</AppLink> : null}
+      <button type="button" disabled={!active} onClick={() => setWorkshop({ modelId: null, key: Date.now() })}>Nuovo modello</button>
+      {firstVersion ? <AppLink href="/design/studio" navigate={navigate} {...designTarget("design.link.studio")}>Apri Studio</AppLink> : null}
     </details>
     <details className="design-project__fold">
-      <summary>Versions</summary>
+      <summary>Percorso guidato</summary>
+      <GuidedFlowBar workspaceId={active?.data_workspace_id ?? projectId} navigate={navigate} />
+    </details>
+    <details className="design-project__fold">
+      <summary>Versioni</summary>
       <div className="design-project__variant-summary variant-verdicts-summary">
         <h4>Variant stage verdicts</h4>
         <ul className="design-project__stage-verdicts">
@@ -517,8 +590,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
     </details>
   </aside>;
 
-  return <div className="design-project">
-    <GuidedFlowBar workspaceId={active?.data_workspace_id ?? projectId} navigate={navigate} />
+  return <div className="design-project" onInput={(event) => { if ((event.target as HTMLInputElement).type !== "checkbox") writing.current = true; }}>
     <header className="design-project__header" aria-label="Design top bar">
       <div className="design-project__title"><p className="eyebrow">Design</p><h1>{projectName || "Project"}<ExampleBadge workspace={projectWorkspace} /></h1></div>
       <div className="design-project__version">
@@ -537,101 +609,84 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
           </> : null}
         </select>
       </div>
-      <nav className="design-project__stages" aria-label="Design stages" {...designTarget("design.stages")}>
-        {STAGES.map((item) => <button key={item} type="button" aria-current={stage === item ? "step" : undefined} {...designTarget(STAGE_TARGET[item])}
-          title={item === "Motion/Mechanics" ? "Motion and mooring calculations" : undefined} onClick={() => {
-          setWorkshop(null);
-          if (plantMode && plantUnit && (item === "CAD" || item === "CFD" || item === "Reduced model")) {
-            void openUnit(plantUnit.draftId, plantUnit.revision, plantUnit.unit, item);
-            return;
-          }
-          showView({ stage: item, componentId: item === "Plant" ? null : selectedId, node: STAGE_NODE[item] });
-        }}>{item}</button>)}
+      <nav className="design-project__stages" aria-label="Sezioni del progetto" {...designTarget("design.stages")}>
+        <div className="design-project__spaces">{SPACES.map((item) => <button key={item.id} type="button" aria-current={space === item.id ? "page" : undefined}
+          {...designTarget(SPACE_TARGET[item.id])} onClick={() => openSpace(item.id)}>{item.label}</button>)}</div>
+        {SPACES.filter((item) => item.id === space && item.stages.length > 1).map((item) => <div key={item.id} className="design-project__lenses" role="group" aria-label={item.label}>
+          {item.stages.map((entry) => <button key={entry} type="button" aria-current={stage === entry || (space === "model" && stage === "Plant" && entry === "CAD") ? "step" : undefined}
+            {...designTarget(STAGE_TARGET[entry as Exclude<Stage, "Costi">])} onClick={() => openStage(entry)}>{STAGE_LABEL[entry]}</button>)}</div>)}
       </nav>
     </header>
     {error ? <p role="alert" className="design-project__error">{error}</p> : null}
-    <section className="design-project__orientation" aria-label="Current Design location and stage help">
-      <p><strong>Current location:</strong> {location}</p>
-      <p>{stageHelp}</p>
-    </section>
     {offerExample ? <p className="design-project__example-offer">This project has no Design components yet. Open a Process unit from the Plant flowsheet or add a component to start, or explore the worked case study:{" "}
       <button type="button" onClick={() => switchProject(offerExample.id)} {...designTarget("design.example-open")}>Open case study C1</button></p> : null}
     {workshop && active ? <section className="design-project__workshop" aria-label="Workshop">
       <Studio key={`${active.data_workspace_id}:${workshop.key}`} workspaceId={active.data_workspace_id} navigate={navigate}
         engineeringProperties={engineeringProperties} requestedModelId={workshop.modelId} startWizard={!workshop.modelId} embedded contextLabel={`Design · ${active.label}`}
         onExit={() => { setWorkshop(null); void reload(); }} />
-    </section> : opticsMode ? <div className="design-project__body design-project__body--plant">
-      {leftPane}
-      {active ? <DesignOpticsPanel workspaceId={active.data_workspace_id} plantDraftId={plantDraftId} /> : <p>Loading the active version…</p>}
-    </div> : dynamicMode ? <div className="design-project__body design-project__body--plant">
-      {active ? <DesignDynamicPanel key={active.id} workspaceId={active.data_workspace_id} plantDraftIds={plantDraftIds} requestedDraftId={view.draftId ?? null} openAxial={view.axial ?? false}
-        onChooseDraft={(draftId, replace) => showView({ ...view, draftId }, replace)} onOpenPlant={() => showView({ stage: "Plant", componentId: null, node: STAGE_NODE.Plant })} />
-        : <p>Loading the active version…</p>}
-    </div> : materialsMode ? <div className="design-project__body design-project__body--plant">
-      {active ? <DesignMaterialsPanel key={active.id} workspaceId={active.data_workspace_id} /> : <p>Loading the active version…</p>}
-    </div> : motionMode ? <div className="design-project__body design-project__body--plant">
-      {leftPane}
-      {active ? <DesignMotionPanel workspaceId={active.data_workspace_id} selectedComponent={selected} /> : <p>Loading the active version…</p>}
-    </div> : costsMode ? <div className="design-project__body design-project__body--plant">
+    </section> : costsMode ? <div className="design-project__body design-project__body--plant">
       {active && versions ? <DesignEconomicsPanel key={active.id} workspaceId={active.data_workspace_id} components={components}
         projectId={projectId} version={active} versions={versions.versions}
         onRoleChange={async (role) => { await perform(() => updateDesignVersion(projectId, active.id, versions.active_version_id, role)); }} /> : <p>Loading the active version…</p>}
-    </div> : plantMode ? <div className="design-project__body design-project__body--plant">
-      <section className="design-project__panel design-project__main" aria-label="Plant" {...designTarget("design.panel.plant")}>
-        <h2>Plant</h2>
-        <p className="design-project__plant-hint" role="status">{plantUnit
-          ? <>Selected <strong>{plantUnit.unit.tag}</strong>. Choose CAD, CFD or Reduced model above to work on it.
-            {isTubularUnit(plantUnit.unit) ? <>{" "}<button type="button" onClick={() => showView({ stage: "Dynamic", draftId: plantUnit.draftId, axial: true, componentId: null, node: STAGE_NODE.Dynamic })}>Axial O₂ (tube)</button></> : null}
-          </>
-          : "Click a unit in the flowsheet to select it, then choose CAD, CFD or Reduced model above to work on it."}</p>
+    </div> : plantMode ? <div className={`design-project__body design-project__flow${dynamicMode ? " design-project__flow--time" : ""}`}>
+      <section className="design-project__flowsheet" aria-label="Impianto" {...designTarget("design.panel.plant")}>
         {active ? <>
-          <details className="design-project__about"><summary>About Plant</summary><p>This is the plant flowsheet: the same one you see in the Process editor. Double-click a unit to open it as a component and work on its geometry, CFD and reduced model.</p></details>
           <div className="design-project__context-links">
-            <button type="button" onClick={() => setEnvironmentOpen(true)} {...designTarget("design.link.environment")}>Environment…</button>
-            {firstVersion ? <AppLink href="/design/process" navigate={navigate} {...designTarget("design.link.process-editor")}>Open full Process editor</AppLink> : null}          </div>
-          <ProcessDraftEditor key={`${active.id}:${plantDraftId ?? "unbound"}`} workspaceId={active.data_workspace_id} initialDraftId={plantDraftId} navigate={navigate} dynamicLink={false} onOpenUnit={(draftId, revision, unit) => void openUnit(draftId, revision, unit)} onSelectUnit={setPlantUnit} />
-          {environmentOpen ? <Suspense fallback={<p role="status">Loading environment profiles…</p>}><EnvironmentPanel workspaceId={active.data_workspace_id} onClose={() => setEnvironmentOpen(false)} /></Suspense> : null}
-        </> : <p>Loading the active version…</p>}
+            {plantUnit ? <>
+              <strong>{plantUnit.unit.tag}</strong>
+              <button type="button" onClick={() => openStage("CAD")}>Apri in 3D</button>
+              {isTubularUnit(plantUnit.unit) ? <button type="button" onClick={() => { setAxialAsk((value) => ({ count: value.count + 1, draftId: plantUnit.draftId })); showView({ stage: "Dynamic", draftId: plantUnit.draftId, axial: true, componentId: null, node: STAGE_NODE.Dynamic }); }}>Ossigeno lungo il tubo</button> : null}
+            </> : <span>Clic per scegliere un'unità, doppio clic per aprirla in 3D</span>}
+            <button type="button" className="design-project__context-end" onClick={() => setEnvironmentOpen(true)} {...designTarget("design.link.environment")}>Meteo e mare…</button>
+            {firstVersion ? <AppLink href="/design/process" navigate={navigate} {...designTarget("design.link.process-editor")}>Editor completo</AppLink> : null}
+          </div>
+          <ProcessDraftEditor key={`${active.id}:${flowDraftId ?? "unbound"}`} workspaceId={active.data_workspace_id} initialDraftId={flowDraftId} navigate={navigate} dynamicLink={false} overTime={dynamicMode}
+            onOpenUnit={(draftId, revision, unit) => void openUnit(draftId, revision, unit)} onSelectUnit={setPlantUnit} onDraft={reportFlow} unitValues={dynamicMode ? timeValues : null} />
+          {environmentOpen ? <Suspense fallback={<p role="status">Apro i profili ambientali…</p>}><EnvironmentPanel workspaceId={active.data_workspace_id} onClose={() => setEnvironmentOpen(false)} /></Suspense> : null}
+        </> : <p>Apro la versione…</p>}
       </section>
-    </div> : <div className={`design-project__body design-project__body--components${selectedNode === "Results" && fieldExpanded ? " design-project__body--field" : ""}`}
+      {active && dynamicMode ? <DesignDynamicPanel key={active.id} workspaceId={active.data_workspace_id} plantDraftIds={plantDraftIds} requestedDraftId={view.draftId ?? null} axialAsk={!axialAsk.draftId || axialAsk.draftId === flowDraftId ? axialAsk.count : 0}
+        flow={flow} onValues={setTimeValues} onChooseDraft={(draftId, replace) => showView({ ...view, draftId }, replace)} onOpenPlant={() => showView({ stage: "Plant", componentId: null, node: STAGE_NODE.Plant })} /> : null}
+    </div> : <div className={`design-project__body design-project__body--components${fieldExpanded ? " design-project__body--field" : ""}`}
       style={{ "--design-left": `${widths.left}px`, "--design-right": `${widths.right}px` } as CSSProperties}>
       {leftPane}
       <DesignSplitter label="Resize model tree" controls="design-pane-tree" bounds={LEFT_BOUNDS} side="start" width={widths.left}
         onResize={(left) => setWidths((current) => ({ ...current, left }))} onCommit={(left) => commitWidths({ ...widths, left })}
         onReset={() => commitWidths({ ...widths, left: LEFT_BOUNDS.fallback })} />
       <section id="design-pane-viewport" className="design-project__panel design-project__viewport" aria-label="Component viewport" {...designTarget("design.panel.viewport")}>
-        <div className="design-project__viewport-heading"><h2>{selected && selectedNode === "Results" ? `${selected.name} · CFD results` : selected ? `${selected.name} · 3D viewport` : "3D viewport"}</h2>
-          {selected && selectedNode === "Results" ? <button type="button" aria-pressed={fieldExpanded} onClick={() => setFieldExpanded((current) => !current)} {...designTarget("design.field.expand")}>{fieldExpanded ? "Show inspector" : "Expand field"}</button> : null}
+        <div className="design-project__viewport-heading"><h2>{selected?.name ?? "Modello 3D"}</h2>
+          {selected && selectedNode === "Results" ? <div className="space3d__switch" role="group" aria-label="Come vedere i risultati">
+            <button type="button" aria-pressed={!flat} onClick={() => setFlat(false)}>Sul pezzo</button>
+            <button type="button" aria-pressed={flat} onClick={() => setFlat(true)} {...designTarget("design.field.section")}>Sezione e confronto</button>
+          </div> : null}
+          <button type="button" className="design-project__hide" aria-pressed={fieldExpanded} onClick={() => setFieldExpanded((current) => !current)} {...designTarget("design.field.expand")}>{fieldExpanded ? "Mostra il pannello" : "Nascondi il pannello"}</button>
         </div>
-        {active && selected && selectedNode === "Results" ? <CfdResultBlocks projectId={projectId} versionId={active.id} componentId={selected.id}
-          runs={cfdRuns} chosen={compareIds} onFieldState={reportFieldSlice} /> : null}
-        {selected && selectedNode === "Results" ? null
-          : glbUrl ? <BluecadGlbViewer key={glbUrl} artifactUrl={glbUrl} placementMarker={selectedNode === "Geometry" ? placementMarker : null} />
-          : <div className="design-project__viewport-empty" role="status" aria-label={selected?.geometry_candidate_id ? "Geometry preview" : selected ? `No geometry attached to ${selected.name}` : "No component selected"}>
-            {selected?.geometry_candidate_id ? geometryAggregate?.candidate.id === selected.geometry_candidate_id
-              ? <DesignStatus state="empty" title="This geometry has no 3D preview" /> : <DesignStatus state="checking" />
-              : selected ? <DesignStatus state="empty" title="Attach or generate it from the Geometry node" />
-              : <span className="design-empty">No component selected</span>}
-          </div>}
+        {active && selected && selectedNode === "Results" && flat ? <CfdResultBlocks projectId={projectId} versionId={active.id} componentId={selected.id}
+          runs={cfdRuns} chosen={compareIds} onFieldState={reportFieldSlice} />
+          : glbUrl && placementMarker && selectedNode === "Geometry" ? <BluecadGlbViewer key={glbUrl} artifactUrl={glbUrl} placementMarker={placementMarker} />
+          : active && selected && sameProject ? <DesignPartView projectId={projectId} versionId={active.id} componentId={selected.id} geometryUrl={glbUrl} geometryState={geometryState} lens={lens} runs={partRuns} runsRead={!sameProject || cfdRuns === null ? "loading" : cfdRuns === "unavailable" ? "failed" : "ready"} motion={motion}
+            follow={fluidRuns.follow} past={fluidRuns.past} problem={fluidRuns.problem} onStop={fluidRuns.stop} onLook={fluidRuns.look} />
+          : <div className="design-project__viewport-empty" role="status">{components.length ? "Scegli un componente a sinistra" : "Apri un'unità dal flowsheet per disegnarla qui"}</div>}
       </section>
       <DesignSplitter label="Resize inspector" controls="design-pane-inspector" bounds={RIGHT_BOUNDS} side="end" width={widths.right}
         onResize={(right) => setWidths((current) => ({ ...current, right }))} onCommit={(right) => commitWidths({ ...widths, right })}
         onReset={() => commitWidths({ ...widths, right: RIGHT_BOUNDS.fallback })} />
       <aside id="design-pane-inspector" className="design-project__panel design-project__inspector" aria-label="Inspector" {...designTarget("design.panel.inspector")}>
-        <h2>{selected ? `${selected.name} · ${selectedNode}` : stage}</h2>
-        {selected && active && projectId ? <FmeaRegulationsFold projectId={projectId}
-          versionId={active.id} component={selected} /> : null}
-        {selected?.source_unit_id ? <details className="design-project__about"><summary>Process unit</summary><p>Calculated by the plant flowsheet (0D/1D). Geometry, CFD and reduced models are separate.</p></details> : null}
-        {selected ? <>
+        {active && stage === "Materials" ? <DesignMaterialsPanel key={active.id} workspaceId={active.data_workspace_id} /> : null}
+        {active && stage === "Motion/Mechanics" ? <DesignMotionPanel workspaceId={active.data_workspace_id} selectedComponent={selected} onResult={showMotion} /> : null}
+        {active && stage === "Optics" ? <DesignOpticsPanel workspaceId={active.data_workspace_id} plantDraftId={plantDraftId}
+          onOpenTime={(draftId) => showView({ stage: "Dynamic", componentId: null, node: STAGE_NODE.Dynamic, draftId })} /> : null}
+        {selected?.source_unit_id && selectedNode === "Parameters" ? <details className="design-project__about"><summary>Process unit</summary><p>Calculated by the plant flowsheet (0D/1D). Geometry, CFD and reduced models are separate.</p></details> : null}
+        {selected && stage !== "Motion/Mechanics" && stage !== "Optics" ? <>
           <section aria-label={`${selectedNode} details`}>
-            <div className="design-project__node-head"><h3>{selectedNode}</h3>{inspectorBadge ? <DesignStatus state={inspectorBadge.state} title={inspectorBadge.detail} /> : null}</div>
+            <div className="design-project__node-head"><h3>{NODE_LABEL[selectedNode]}</h3>{inspectorBadge ? <DesignStatus state={inspectorBadge.state} title={inspectorBadge.detail} /> : null}</div>
             {selectedNode === "Geometry" ? <>
               <dl className="design-project__fields">
                 <div><dt>BlueCad geometry</dt><dd>{!selected.geometry_candidate_id ? <Empty />
                   : geometryAggregate?.candidate.id === selected.geometry_candidate_id ? (geometryAggregate.candidate.brief_text.slice(0, 80) || "Attached") : "Attached"}</dd></div>
               </dl>
-              {selected.geometry_candidate_id ? <details className="design-project__about"><summary>Details</summary><code>{selected.geometry_candidate_id}</code>{selected.geometry_source_draft_revision ? <p>Process source revision: {selected.geometry_source_draft_revision.slice(0, 12)}</p> : null}<p>No CFD run or reduced model is implied.</p></details> : null}
-              {firstVersion && selected.geometry_candidate_id ? <AppLink href="/design/bluecad" navigate={navigate} {...designTarget("design.link.bluecad")}>Open BlueCad workbench</AppLink> : null}
+              {selected.geometry_candidate_id ? <details className="design-project__about"><summary>Dettagli</summary><code>{selected.geometry_candidate_id}</code>{selected.geometry_source_draft_revision ? <p>Process source revision: {selected.geometry_source_draft_revision.slice(0, 12)}</p> : null}<p>No CFD run or reduced model is implied.</p></details> : null}
+              {firstVersion && selected.geometry_candidate_id ? <AppLink href="/design/bluecad" navigate={navigate} {...designTarget("design.link.bluecad")}>Apri il banco CAD</AppLink> : null}
             </> : selectedNode === "Parameters" ? <>
               <dl className="design-project__fields">
                 <div><dt>Source</dt><dd title={selected.source_unit_id ? "Read from this version's Process draft" : undefined}>{selected.source_unit_id ? "Process" : <Empty />}</dd></div>
@@ -643,17 +698,18 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
             </> : selectedNode === "Mesh" && active ? <CfdMeshPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} />
               : selectedNode === "Physics" && active ? <CfdGenericFlowPanel key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} onChanged={reload} initialRunId={view.runId} />
               : selectedNode === "Results" ? <>
-                <CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />
-                <details className="design-project__about"><summary>Details</summary><p>Checked runs are shown one below the other in the viewport. Study templates define the CFD inputs; they are recorded and run in the Study templates fold below.</p></details>
-                {firstVersion ? <AppLink href="/design/studies" navigate={navigate} {...designTarget("design.link.studies")}>Open engineering Studies</AppLink> : null}</>
+                {flat ? <CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />
+                  : active ? <FluidSetup key={`${active.id}:${selected.id}`} projectId={projectId} versionId={active.id} component={selected} runs={Array.isArray(cfdRuns) ? cfdRuns : cfdRuns === "unavailable" ? [] : null}
+                    shown={partRuns[0]} compared={partRuns[1]} onChoose={setCompareIds} onSaved={reload} onStarted={fluidRuns.refresh} onOpenNode={selectNode} /> : null}
+                {firstVersion ? <AppLink href="/design/studies" navigate={navigate} {...designTarget("design.link.studies")}>Apri gli studi</AppLink> : null}</>
               : null}
           </section>
           {active && selectedNode === "Reduced model" ? <ReducedModelsPanel projectId={projectId} versionId={active.id} component={selected}
             draftRevision={selected.source_draft_id ? sourceRevision : null}
             onChanged={reload} /> : null}
-          {active && selectedNode === "Results" ? <details className="design-project__fold"><summary>Study templates</summary>
-            <StudyTemplatesPanel projectId={projectId} versionId={active.id} component={selected}
-              onChanged={async () => { await reload(); }} onRunsChange={onRunsChange} /></details> : null}
+          {active && selectedNode === "Results" ? <details key={selected.id} className="design-project__fold" onToggle={(event) => setRecordsOpen(event.currentTarget.open)}><summary>Registro completo e modello ridotto</summary>
+            {recordsOpen ? <StudyTemplatesPanel projectId={projectId} versionId={active.id} component={selected}
+              onChanged={async () => { await reload(); }} onRunsChange={onRunsChange} /> : null}</details> : null}
           {active && (selectedNode === "Physics" || selectedNode === "Geometry" || selectedNode === "Materials") ? <section aria-label={`${selectedNode} Studio models`}>
             <h4>Studio models</h4>
             {nodeModels.length ? <ul>{nodeModels.map((item) => <li key={item.model_version_id} title={`Studio ${item.category} · source ${item.source_sha256.slice(0, 12)}`}>
@@ -670,7 +726,7 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
                 {compatibleModels.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.version_label}</option>)}
               </select>
               <button type="submit" disabled={busy || !modelSelection} title={compatibleModels.length ? undefined : "No compatible model in this version's Library"} {...designTarget(ATTACH_MODEL)}>Attach model</button>
-              <details className="design-project__about"><summary>Details</summary><p>Published Studio models of this node's kind attach here. Process unit models and procedures attach to Plant through Process.</p></details>
+              <details className="design-project__about"><summary>Dettagli</summary><p>Published Studio models of this node's kind attach here. Process unit models and procedures attach to Plant through Process.</p></details>
             </form>
           </section> : null}
           {selectedNode === "Geometry" && active ? <DesignFeatureInspector projectId={projectId} versionId={active.id} component={selected}
@@ -712,11 +768,11 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
             <NumericInput id="design-geometry-wall" min={0.5} max={100} value={wallMm} onValueChange={setWallMm} />
             <button type="submit" disabled={busy || !deepenable || !(Number(wallMm) > 0)}
               title={deepenable ? undefined : "This Process unit has no BlueCad template"}>Generate and attach geometry</button>
-            {geometryMapping ? <details className="design-project__about"><summary>Details</summary>
+            {geometryMapping ? <details className="design-project__about"><summary>Dettagli</summary>
               <p>{geometryMapping.unit_type} → BlueCad {geometryMapping.template ?? "(none)"} template. {readableProse(geometryMapping.basis)}</p>
               {geometryMapping.supported ? <p>Wall thickness is not a Process parameter.</p> : null}</details> : null}
           </form> : null}
-          {active ? <form onSubmit={(event) => { event.preventDefault(); if (!editName.trim()) return;
+          {active && selectedNode === "Parameters" ? <form onSubmit={(event) => { event.preventDefault(); if (!editName.trim()) return;
             void perform(() => editDesignComponent(projectId, active.id, selected, editName.trim(), editParent || null));
           }}>
             <h3>Edit {selected.name}</h3>
@@ -732,7 +788,9 @@ export default function DesignProject({ projectId, onProjectChange, search, navi
               (editName.trim() === selected.name && editParent === (selected.parent_id ?? ""))}>Save component</button>
           </form> : null}
         </> : null}
-        {!selected ? <p className="design-empty">Select a component</p> : null}
+        {selected && active && projectId && selectedNode === "Parameters" ? <FmeaRegulationsFold projectId={projectId}
+          versionId={active.id} component={selected} /> : null}
+        {!selected && !["Materials", "Motion/Mechanics", "Optics"].includes(stage) ? <p className="design-empty">Scegli un componente a sinistra</p> : null}
       </aside>
     </div>}
   </div>;

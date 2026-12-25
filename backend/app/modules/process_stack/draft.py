@@ -176,6 +176,9 @@ SHEAR_OPTIONAL_PARAM_KEYS = frozenset({
 })
 
 
+PIPE_OPTIONAL_PARAM_KEYS = frozenset({"fluid_viscosity"})
+
+
 def _setting_source_for(actor: str, provenance: dict[str, Any] | None = None, source_hint: str | None = None) -> str:
     if isinstance(provenance, dict) and provenance.get("setting_source") in {"default", "user", "chat", "local_model"}:
         return str(provenance["setting_source"])
@@ -303,6 +306,8 @@ def required_unit_params(unit: dict[str, Any]) -> tuple[ParamSpec, ...]:
         return ()
     spec = _unit_spec(unit)
     required_params = spec.params_for(unit.get("mode"))
+    if unit.get("type") == "Pipe":
+        return tuple(item for item in required_params if item.key not in PIPE_OPTIONAL_PARAM_KEYS)
     if unit.get("type") == "PhotobioreactorT1" and (unit.get("options") or {}).get("optics_model") == "t2":
         required_params += tuple(item for item in PBR_T2_SPECS if item.key not in PBR_T2_OPTIONAL_KEYS)
     return required_params
@@ -684,6 +689,9 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
                     unit["params"].pop(key, None)
                     if isinstance(unit.get("setting_sources"), dict):
                         unit["setting_sources"].pop(key, None)
+            elif unit["type"] == "Pipe" and set(op.unset) <= PIPE_OPTIONAL_PARAM_KEYS:
+                for key in op.unset:
+                    unit["params"].pop(key, None)
             else:
                 bad = sorted({key for key in op.unset if key not in PBR_T2_OPTIONAL_KEYS})
                 if unit["type"] != "PhotobioreactorT1" or bad:
@@ -1529,8 +1537,11 @@ def results_state(head: dict[str, Any], runs: list[dict[str, Any]], document: di
                 current = fingerprint(process, dwsim_version=solved["dwsim_version"],
                                       mcp_sha256=solved["mcp_sha256"]) == solved["process_fingerprint"]
         else:  # runs recorded before spec 162 carry only the full materialization fingerprint
-            current = fingerprint(expected(document), dwsim_version=solved["dwsim_version"],
-                                  mcp_sha256=solved["mcp_sha256"]) == solved["materialization_fingerprint"]
+            try:
+                current = fingerprint(expected(document), dwsim_version=solved["dwsim_version"],
+                                      mcp_sha256=solved["mcp_sha256"]) == solved["materialization_fingerprint"]
+            except (DraftError, KeyError, TypeError, ValueError):
+                current = False
     if (last is not solved and last is not None and last.get("action") == "run"
             and _outcome(last)["state"] in {"non_converged", "failed"} and _same_process(last, solved, head)):
         # A later non-converged or failed Run of the same process never leaves an older converged
@@ -2236,12 +2247,13 @@ def run_summaries(workspace_id: str, draft_id: str) -> list[dict[str, Any]]:
 
 def run_results(workspace_id: str, draft_id: str, run_id: str) -> dict[str, Any]:
     """Results view of one run against the draft document at the run's own revision (spec 181)."""
-    from app.modules.process_stack import results_view, segment_profiles
+    from app.modules.process_stack import results_view, run_compare, segment_profiles
 
     directory = draft_dir(workspace_id, draft_id)
     run = get_run(workspace_id, draft_id, run_id)
     document = load_revision(directory, run["draft_revision"])["document"]
     view = {**results_view.build(run, document, workspace_id=workspace_id),
             "profiles": segment_profiles.build_segment_profiles(run, document)}
+    view = run_compare.with_previous(directory, run, view, document, workspace_id=workspace_id)
     studio = studio_unit.run_provenance(run, document, workspace_id)
     return {**view, "studio_units": studio} if studio else view
