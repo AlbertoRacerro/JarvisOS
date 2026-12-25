@@ -67,8 +67,10 @@ export function resolveOverlaps(
   marginX = FLOWSHEET_MARGIN_X,
   marginY = FLOWSHEET_MARGIN_Y,
 ): Record<string, { x: number; y: number }> {
-  const working = nodes.map((node) => ({ ...node }));
-  for (let pass = 0; pass < 80; pass += 1) {
+  if (!nodes.length) return {};
+  const working = nodes.map((node, index) => ({ ...node, _idx: index }));
+  // Relax without wall clamping so clusters near the origin never oscillate against a boundary.
+  for (let pass = 0; pass < 200; pass += 1) {
     let moved = false;
     for (let i = 0; i < working.length; i += 1) {
       for (let j = i + 1; j < working.length; j += 1) {
@@ -83,23 +85,38 @@ export function resolveOverlaps(
         if (overlapX <= 0 || overlapY <= 0) continue;
         moved = true;
         if (overlapX <= overlapY) {
-          const dir = dx === 0 ? 1 : Math.sign(dx);
+          const dir = dx === 0 ? ((i + j) % 2 === 0 ? 1 : -1) : Math.sign(dx);
           const shift = Math.ceil(overlapX / 2) + 1;
-          a.x = Math.max(Math.ceil(a.w / 2 + 16), a.x - dir * shift);
-          b.x = Math.max(Math.ceil(b.w / 2 + 16), b.x + dir * shift);
-          if (Math.abs(b.x - a.x) < reqX) b.x = a.x + reqX;
+          a.x -= dir * shift;
+          b.x += dir * shift;
         } else {
-          const dir = dy === 0 ? 1 : Math.sign(dy);
+          const dir = dy === 0 ? ((i + j) % 2 === 0 ? 1 : -1) : Math.sign(dy);
           const shift = Math.ceil(overlapY / 2) + 1;
-          a.y = Math.max(Math.ceil(a.h / 2 + 16), a.y - dir * shift);
-          b.y = Math.max(Math.ceil(b.h / 2 + 16), b.y + dir * shift);
-          if (Math.abs(b.y - a.y) < reqY) b.y = a.y + reqY;
+          a.y -= dir * shift;
+          b.y += dir * shift;
         }
       }
     }
     if (!moved) break;
   }
-  return Object.fromEntries(working.map((node) => [node.id, { x: Math.round(node.x), y: Math.round(node.y) }]));
+  // Deterministic fallback if a dense cluster still has any overlap after relaxation.
+  const accepted: LayoutBox[] = [];
+  for (const node of working) {
+    if (accepted.some((other) => boxesOverlap(node, other, marginX, marginY))) {
+      const spot = findNonOverlappingSpot(accepted, { w: node.w, h: node.h }, FLOWSHEET_GRID_ORIGIN_Y, marginX, marginY);
+      node.x = spot.x;
+      node.y = spot.y;
+    }
+    accepted.push({ x: node.x, y: node.y, w: node.w, h: node.h });
+  }
+  // Shift the whole layout into positive coordinates once after convergence (preserves all pairwise clearances).
+  const minLeft = Math.min(...working.map((n) => n.x - n.w / 2));
+  const minTop = Math.min(...working.map((n) => n.y - n.h / 2));
+  const shiftX = minLeft < 24 ? Math.ceil(24 - minLeft) : 0;
+  const shiftY = minTop < 24 ? Math.ceil(24 - minTop) : 0;
+  return Object.fromEntries(
+    working.map((node) => [node.id, { x: Math.round(node.x + shiftX), y: Math.round(node.y + shiftY) }]),
+  );
 }
 
 /** Computes a clean left-to-right non-overlapping layout for all flowsheet nodes. */
@@ -113,6 +130,7 @@ export function autoLayoutFlowsheet(
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const outgoing = new Map<string, string[]>();
   const indegree = new Map<string, number>(nodes.map((n) => [n.id, 0]));
+  let validEdgeCount = 0;
   for (const edge of edges) {
     if (!byId.has(edge.sourceId) || !byId.has(edge.targetId) || edge.sourceId === edge.targetId) continue;
     const list = outgoing.get(edge.sourceId) ?? [];
@@ -120,34 +138,55 @@ export function autoLayoutFlowsheet(
       list.push(edge.targetId);
       outgoing.set(edge.sourceId, list);
       indegree.set(edge.targetId, (indegree.get(edge.targetId) ?? 0) + 1);
+      validEdgeCount += 1;
     }
   }
 
   const layer = new Map<string, number>();
-  const queue = nodes
-    .filter((n) => (indegree.get(n.id) ?? 0) === 0)
-    .sort((a, b) => a.x - b.x || a.y - b.y)
-    .map((n) => n.id);
-  for (const id of queue) layer.set(id, 0);
+  if (validEdgeCount === 0) {
+    // Disconnected flowsheet: wrap nodes into a clean multi-column grid rather than one vertical stack.
+    const sorted = [...nodes].sort((a, b) => a.y - b.y || a.x - b.x);
+    sorted.forEach((node, index) => {
+      layer.set(node.id, index % FLOWSHEET_GRID_COLS);
+    });
+  } else {
+    const queue = nodes
+      .filter((n) => (indegree.get(n.id) ?? 0) === 0)
+      .sort((a, b) => a.x - b.x || a.y - b.y)
+      .map((n) => n.id);
+    for (const id of queue) layer.set(id, 0);
 
-  let head = 0;
-  while (head < queue.length) {
-    const id = queue[head++];
-    const currentLayer = layer.get(id) ?? 0;
-    for (const nextId of outgoing.get(id) ?? []) {
-      layer.set(nextId, Math.max(layer.get(nextId) ?? 0, currentLayer + 1));
-      const nextDeg = (indegree.get(nextId) ?? 1) - 1;
-      indegree.set(nextId, nextDeg);
-      if (nextDeg <= 0) queue.push(nextId);
+    let head = 0;
+    while (head < queue.length) {
+      const id = queue[head++];
+      const currentLayer = layer.get(id) ?? 0;
+      for (const nextId of outgoing.get(id) ?? []) {
+        layer.set(nextId, Math.max(layer.get(nextId) ?? 0, currentLayer + 1));
+        const nextDeg = (indegree.get(nextId) ?? 1) - 1;
+        indegree.set(nextId, nextDeg);
+        if (nextDeg <= 0) queue.push(nextId);
+      }
     }
-  }
 
-  // Assign any remaining nodes (e.g. cycles) to sequential layers after the placed ones.
-  let fallbackLayer = layer.size ? Math.max(...layer.values()) + 1 : 0;
-  for (const node of nodes) {
-    if (!layer.has(node.id)) {
-      layer.set(node.id, fallbackLayer);
-      if (edges.length === 0) fallbackLayer = Math.floor(nodes.indexOf(node) / FLOWSHEET_GRID_COLS);
+    // Assign any remaining cycle nodes sequentially across columns and propagate to their downstream targets (e.g. products).
+    let nextCol = layer.size ? Math.max(...layer.values()) + 1 : 0;
+    const unplaced = nodes.filter((n) => !layer.has(n.id)).sort((a, b) => a.x - b.x || a.y - b.y);
+    for (const node of unplaced) {
+      if (layer.has(node.id)) continue;
+      // Walk forward along outgoing edges to give cycle members sequential left-to-right columns.
+      const cycleQueue: string[] = [node.id];
+      layer.set(node.id, nextCol++);
+      while (cycleQueue.length) {
+        const cur = cycleQueue.shift()!;
+        const curCol = layer.get(cur)!;
+        for (const nextId of outgoing.get(cur) ?? []) {
+          if (!layer.has(nextId)) {
+            layer.set(nextId, curCol + 1);
+            nextCol = Math.max(nextCol, curCol + 2);
+            cycleQueue.push(nextId);
+          }
+        }
+      }
     }
   }
 

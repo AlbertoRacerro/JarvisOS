@@ -32,6 +32,7 @@ import { GroupDuplicatePanel } from "../components/process/GroupDuplicatePanel";
 import { LimitingScanPanel } from "../components/process/LimitingScanPanel";
 import {
   autoLayoutFlowsheet,
+  boxesOverlap,
   findNonOverlappingSpot,
   FLOWSHEET_MARGIN_X,
   FLOWSHEET_MARGIN_Y,
@@ -761,7 +762,19 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [objects, registry],
   );
-  const nudgedPositions = useMemo(() => resolveOverlaps(layoutNodes, 16, 16), [layoutNodes]);
+  const nudgedPositions = useMemo(() => {
+    // Only separate nodes on render when saved bounding boxes actually overlap; never fight manual drag placement.
+    let hasHardOverlap = false;
+    for (let i = 0; i < layoutNodes.length && !hasHardOverlap; i += 1) {
+      for (let j = i + 1; j < layoutNodes.length; j += 1) {
+        if (boxesOverlap(layoutNodes[i], layoutNodes[j], 0, 0)) {
+          hasHardOverlap = true;
+          break;
+        }
+      }
+    }
+    return hasHardOverlap ? resolveOverlaps(layoutNodes, 12, 12) : {};
+  }, [layoutNodes]);
   const position = (item: DraftObject): Point => overrides[item.id] ?? nudgedPositions[item.id] ?? { x: item.x, y: item.y };
   const toSvg = (event: { clientX: number; clientY: number }): Point => {
     const svg = svgRef.current;
@@ -853,7 +866,7 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
   };
   // Route edits are layout-only: one set_route op, optimistic, never Validate/Run.
   const saveRoute = (streamId: string, points: Point[] | null) => {
-    if (!points) return setNotice({ tone: "danger", text: "A route holds at most 12 bends." });
+    if (!points) return setNotice({ tone: "danger", text: "Un percorso può avere al massimo 12 pieghe." });
     setRouteOverrides((current) => ({ ...current, [streamId]: points }));
     void apply(routeEditOps(streamId, points));
   };
@@ -925,9 +938,17 @@ export default function ProcessDraftEditor({ workspaceId, initialDraftId, naviga
     void apply([{ op: "add_stream", id, tag, stream_type: streamType, ...spot }]).then(() => setSelectedId(id));
   };
   const runAutoLayout = () => {
-    const edges: LayoutEdge[] = objects
-      .filter((item) => item.kind === "stream" && item.source && item.target)
-      .map((item) => ({ sourceId: item.source!.unit, targetId: item.target!.unit }));
+    const edges: LayoutEdge[] = [];
+    for (const item of objects) {
+      if (item.kind !== "stream") continue;
+      if (item.source && item.target) {
+        edges.push({ sourceId: item.source.unit, targetId: item.target.unit });
+      } else if (!item.source && item.target) {
+        edges.push({ sourceId: item.id, targetId: item.target.unit });
+      } else if (item.source && !item.target) {
+        edges.push({ sourceId: item.source.unit, targetId: item.id });
+      }
+    }
     const nextPositions = autoLayoutFlowsheet(layoutNodes, edges, FLOWSHEET_MARGIN_X, FLOWSHEET_MARGIN_Y);
     const ops: DraftOp[] = [];
     for (const node of layoutNodes) {

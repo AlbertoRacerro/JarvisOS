@@ -112,4 +112,47 @@ for (let i = 0; i < autoBoxes.length; i += 1) {
   }
 }
 
+// Dense cluster near origin (20 stacked nodes) still converges with zero overlaps and positive coordinates.
+const denseStack = Array.from({ length: 20 }, (_, i) => ({
+  id: `d${i}`, kind: "unit", x: 50, y: 50, w: 140, h: FLOWSHEET_UNIT_H,
+}));
+const resolvedDense = resolveOverlaps(denseStack, FLOWSHEET_MARGIN_X, FLOWSHEET_MARGIN_Y);
+const denseBoxes = denseStack.map((n) => ({ ...n, ...resolvedDense[n.id] }));
+for (let i = 0; i < denseBoxes.length; i += 1) {
+  assert.ok(denseBoxes[i].x - denseBoxes[i].w / 2 >= 0 && denseBoxes[i].y - denseBoxes[i].h / 2 >= 0, "positive coordinates");
+  for (let j = i + 1; j < denseBoxes.length; j += 1) {
+    assert.equal(
+      boxesOverlap(denseBoxes[i], denseBoxes[j], FLOWSHEET_MARGIN_X - 1, FLOWSHEET_MARGIN_Y - 1),
+      false,
+      `dense cluster nodes ${denseBoxes[i].id} and ${denseBoxes[j].id} must not overlap`,
+    );
+  }
+}
+
+// Recycle cycle with feed & product places feed on the left, cycle sequentially, and product on the right.
+const cycleNodes = [
+  { id: "s_feed", kind: "stream", x: 100, y: 100, w: 56, h: 44 },
+  { id: "mixer", kind: "unit", x: 100, y: 100, w: 100, h: 44 },
+  { id: "reactor", kind: "unit", x: 100, y: 100, w: 120, h: 44 },
+  { id: "flash", kind: "unit", x: 100, y: 100, w: 100, h: 44 },
+  { id: "s_prod", kind: "stream", x: 100, y: 100, w: 56, h: 44 },
+];
+const cyclePos = autoLayoutFlowsheet(cycleNodes, [
+  { sourceId: "s_feed", targetId: "mixer" },
+  { sourceId: "mixer", targetId: "reactor" },
+  { sourceId: "reactor", targetId: "flash" },
+  { sourceId: "flash", targetId: "mixer" },
+  { sourceId: "flash", targetId: "s_prod" },
+]);
+assert.ok(cyclePos.s_feed.x < cyclePos.mixer.x, "feed sits left of mixer");
+assert.ok(cyclePos.mixer.x < cyclePos.reactor.x && cyclePos.reactor.x < cyclePos.flash.x, "cycle members spread left-to-right");
+assert.ok(cyclePos.flash.x < cyclePos.s_prod.x, "product sits right of flash");
+
+// Disconnected units spread across multiple columns instead of stacking in one vertical column.
+const disconnected = Array.from({ length: 6 }, (_, i) => ({
+  id: `u${i}`, kind: "unit", x: 100, y: 100 + i * 10, w: 120, h: 44,
+}));
+const discPos = autoLayoutFlowsheet(disconnected, []);
+assert.ok(new Set(Object.values(discPos).map((p) => p.x)).size >= 3, "disconnected units span multiple columns");
+
 console.log("182 process layout: ok");
