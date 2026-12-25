@@ -174,6 +174,9 @@ SHEAR_OPTIONAL_PARAM_KEYS = frozenset({
 })
 
 
+PIPE_OPTIONAL_PARAM_KEYS = frozenset({"fluid_viscosity"})
+
+
 def _setting_source_for(actor: str, provenance: dict[str, Any] | None = None, source_hint: str | None = None) -> str:
     if isinstance(provenance, dict) and provenance.get("setting_source") in {"default", "user", "chat", "local_model"}:
         return str(provenance["setting_source"])
@@ -301,6 +304,8 @@ def required_unit_params(unit: dict[str, Any]) -> tuple[ParamSpec, ...]:
         return ()
     spec = _unit_spec(unit)
     required_params = spec.params_for(unit.get("mode"))
+    if unit.get("type") == "Pipe":
+        return tuple(item for item in required_params if item.key not in PIPE_OPTIONAL_PARAM_KEYS)
     if unit.get("type") == "PhotobioreactorT1" and (unit.get("options") or {}).get("optics_model") == "t2":
         required_params += tuple(item for item in PBR_T2_SPECS if item.key not in PBR_T2_OPTIONAL_KEYS)
     return required_params
@@ -655,6 +660,9 @@ def apply_op(document: dict[str, Any], op: Any, resolve: studio_unit.Resolver | 
                     unit["params"].pop(key, None)
                     if isinstance(unit.get("setting_sources"), dict):
                         unit["setting_sources"].pop(key, None)
+            elif unit["type"] == "Pipe" and set(op.unset) <= PIPE_OPTIONAL_PARAM_KEYS:
+                for key in op.unset:
+                    unit["params"].pop(key, None)
             else:
                 bad = sorted({key for key in op.unset if key not in PBR_T2_OPTIONAL_KEYS})
                 if unit["type"] != "PhotobioreactorT1" or bad:
