@@ -41,7 +41,7 @@ const PRETTY_UNITS: Readonly<Record<string, string>> = {
 };
 function prettyUnit(unit: string): string {
   const trimmed = unit.trim();
-  if (!trimmed || trimmed === "1" || trimmed === "-" || trimmed === "unknown" || trimmed === "unit not recorded") return "";
+  if (!trimmed || trimmed === "1" || trimmed === "-" || trimmed === "pH" || trimmed === "unknown" || trimmed === "unit not recorded") return "";
   return PRETTY_UNITS[trimmed] ?? trimmed;
 }
 /** Totals and means of a whole culture loop: the engine files them under its first reactor's tag, but they are not that reactor's. */
@@ -60,14 +60,13 @@ export function quantitiesOf(channels: Readonly<Record<string, string>>, tags: r
   }
   // When the run computes the temperature, the profile it was given is only what surrounds the unit.
   const known = KNOWN.filter((item) => found.has(item.id)).map((item) => {
-    const rawUnit = found.get(item.id) ?? "";
-    const resolvedUnit = item.offset !== undefined || item.factor !== undefined
-      ? item.unit
-      : (rawUnit ? prettyUnit(rawUnit) : item.unit);
-    if (item.id === "temperature" && found.has("T_K")) {
-      return { ...item, label: "Temperatura imposta dal meteo", unit: resolvedUnit };
-    }
-    return { ...item, unit: resolvedUnit };
+    const rawUnit = (found.get(item.id) ?? "").trim();
+    const applyKelvinOffset = item.offset === -273.15 && rawUnit === "K";
+    const applyMgFactor = item.factor === 1000 && (rawUnit === "kg/m3" || rawUnit === "g/L");
+    const label = item.id === "temperature" && found.has("T_K") ? "Temperatura imposta dal meteo" : item.label;
+    if (applyKelvinOffset) return { id: item.id, label, unit: "°C", offset: -273.15 };
+    if (applyMgFactor) return { id: item.id, label, unit: "mg/L", factor: 1000 };
+    return { id: item.id, label, unit: rawUnit ? prettyUnit(rawUnit) : item.unit };
   });
   const rest = [...found].filter(([id]) => !KNOWN.some((item) => item.id === id)).sort(([a], [b]) => a.localeCompare(b))
     .map(([id, unit]) => ({ id, label: id.replace(/_/g, " "), unit: prettyUnit(unit) }));

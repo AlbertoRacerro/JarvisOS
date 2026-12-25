@@ -64,13 +64,20 @@ assert.deepEqual(heated.map((item) => [item.id, item.label]), [["T_K", "Temperat
 const list = quantitiesOf({ PBR_temperature: "K", PBR_2_temperature: "K", PBR_foo_bar: "1", par: "x", t_s: "s" }, ["PBR", "PBR_2"]);
 assert.deepEqual(list.map((item) => item.id), ["temperature", "foo_bar"], "PBR_2 is a unit, not a quantity of PBR; plant channels stay out");
 assert.equal(shownText(298.15, list[0]), "25 °C");
-const readable = quantitiesOf({ PBR_co2_aq_mol_m3: "mol/m3", PBR_par_eq_umol_m2_s: "umol/(m2*s)", PBR_V_m3: "m3", PBR_pH: "1" }, ["PBR"]);
+const readable = quantitiesOf({ PBR_co2_aq_mol_m3: "mol/m3", PBR_par_eq_umol_m2_s: "umol/(m2*s)", PBR_V_m3: "m3", PBR_pH: "pH" }, ["PBR"]);
 assert.deepEqual(readable.map((item) => [item.id, item.label, item.unit]), [
   ["pH", "pH", ""],
   ["co2_aq_mol_m3", "CO₂ disciolta", "mol/m³"],
   ["V_m3", "Volume", "m³"],
   ["par_eq_umol_m2_s", "Irradianza PAR equivalente", "µmol/(m²·s)"],
 ], "TimeBar maps internal channel suffixes to readable Italian labels and Unicode units");
+// Unit conversion guards: never convert O2 if already mg/L or temperature if already °C.
+const alreadyScaled = quantitiesOf({ PBR_O2: "mg/L", PBR_temperature: "°C" }, ["PBR"]);
+assert.equal(shownText(8, alreadyScaled.find((q) => q.id === "O2")), "8 mg/L");
+assert.equal(shownText(25, alreadyScaled.find((q) => q.id === "temperature")), "25 °C");
+const fromSi = quantitiesOf({ PBR_O2: "kg/m3", PBR_T_K: "K" }, ["PBR"]);
+assert.equal(shownText(0.008, fromSi.find((q) => q.id === "O2")), "8 mg/L");
+assert.equal(shownText(298.15, fromSi.find((q) => q.id === "T_K")), "25 °C");
 assert.deepEqual([0, 9, 10, 29, 99].map((t) => sampleAt([0, 10, 20, 30], t)), [0, 0, 1, 2, 3], "the saved sample at or before the instant");
 assert.equal(instantText(90000, undefined), "giorno 2, 01:00");
 

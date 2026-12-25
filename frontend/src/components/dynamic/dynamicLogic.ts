@@ -667,7 +667,7 @@ const DISPLAY_UNIT_MAP: Record<string, string> = {
 
 function formatChannelUnit(unit: string | undefined): string | null {
   const trimmed = (unit ?? "").trim();
-  if (!trimmed || trimmed === "1" || trimmed === "-" || trimmed === "unknown" || trimmed === "unit not recorded") {
+  if (!trimmed || trimmed === "1" || trimmed === "-" || trimmed === "pH" || trimmed === "unknown" || trimmed === "unit not recorded") {
     return null;
   }
   return DISPLAY_UNIT_MAP[trimmed] ?? trimmed;
