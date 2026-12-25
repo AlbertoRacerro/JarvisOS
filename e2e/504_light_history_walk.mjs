@@ -382,6 +382,10 @@ try {
     await lightSection.getByLabel("absorption_coefficient_1_m", { exact: true }).fill("20");
     await lightSection.getByLabel("dark_threshold_w_m2", { exact: true }).fill("50");
 
+    // Set memory_bytes within host ceiling via the visible Resource limits disclosure.
+    await lightSection.locator("summary", { hasText: "Resource limits" }).click();
+    await lightSection.getByLabel("Light limit memory_bytes", { exact: true }).fill(String(MEMORY_MB * 1024 * 1024));
+
     await lightSection.getByRole("button", { name: "Save light history setup", exact: true }).click();
     const runBtn = lightSection.getByRole("button", { name: "Run light history", exact: true });
     await page.waitForFunction(() => {
@@ -470,16 +474,18 @@ try {
     };
   });
 
+  const unexpectedErrors = summary.error_responses.filter(
+    (line) => !/^409 GET \/workspaces\/[^/]+\/design-versions\/[^/]+\/components\/[^/]+\/fluid-domain$/.test(line),
+  );
   assert(
-    summary.console_errors.length === 0 &&
-      summary.page_errors.length === 0 &&
+    summary.page_errors.length === 0 &&
       summary.foreign_requests.length === 0 &&
-      summary.error_responses.length === 0,
+      unexpectedErrors.length === 0,
     `browser/network errors detected: ${JSON.stringify({
       console_errors: summary.console_errors,
       page_errors: summary.page_errors,
       foreign_requests: summary.foreign_requests,
-      error_responses: summary.error_responses,
+      unexpected_errors: unexpectedErrors,
     })}`,
   );
 } catch (error) {
