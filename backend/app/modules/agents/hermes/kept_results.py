@@ -16,6 +16,8 @@ from typing import Any
 ROOM = 0.35  # of the window: what the turn in progress may keep; past it Hermes shortens it like the rest
 CHARS_PER_TOKEN = 3.5
 READ_CHARS = 16_000
+HOW_TO_READ = " (only shortened: jarvis_consult_read opens it, id = that file)"
+_POINTER = re.compile(r"full result: \S+$")
 _NAME = re.compile(r"[A-Za-z0-9._-]{1,240}\.(?:txt|json)")
 
 
@@ -35,6 +37,12 @@ def _whole(messages: list[dict[str, Any]], shortened: list[dict[str, Any]], wind
     return [*shortened[:start], *messages[start:]], changed
 
 
+def _readable(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A result cut to one line says how to read the rest of it: short enough that Hermes still knows the line as its own."""
+    return [{**row, "content": row["content"] + HOW_TO_READ} if row.get("role") == "tool" and isinstance(row.get("content"), str)
+            and len(row["content"]) < 330 and _POINTER.search(row["content"]) else row for row in messages]
+
+
 def keep_running_turn(compressor: Any) -> None:
     """Both places where Hermes shortens results during a summary spare the turn in progress."""
     if getattr(compressor, "_jarvis_keeps_the_turn", False):
@@ -44,10 +52,10 @@ def keep_running_turn(compressor: Any) -> None:
     def pruned(messages: list[dict[str, Any]], *args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], int]:
         shortened, count = prune(messages, *args, **kwargs)
         kept, restored = _whole(messages, shortened, compressor.context_length)
-        return kept, max(0, count - restored)
+        return _readable(kept), max(0, count - restored)
 
     def demoted(messages: list[dict[str, Any]], tail_start: int) -> list[dict[str, Any]]:
-        return _whole(messages, demote(messages, tail_start), compressor.context_length)[0]
+        return _readable(_whole(messages, demote(messages, tail_start), compressor.context_length)[0])
 
     compressor._prune_old_tool_results, compressor._demote_stale_tail_tools = pruned, demoted
     compressor._jarvis_keeps_the_turn = True

@@ -263,8 +263,7 @@ FINAL_TOOL_RESULT_RULES = (
     "Copy every number exactly from tool results. Fix and retry refused or failed calls; neither means data is missing. "
     "If data is missing but a reasonable engineering default fits, use it, say why, estimate with its reliability, "
     "and name the datum needed for rigor. Otherwise name the missing datum, why no default fits, and concrete options; "
-    "ask how to proceed. A result cut to one line ending in \"full result: <file>\" was only shortened: open it with "
-    "jarvis_consult_read, id = that file, before saying what it held."
+    "ask how to proceed."
 )
 EARLIER_RESULTS_RULE = "Results from earlier questions show how things were then: read again what may have changed."
 RESEARCH_BUDGET_NOTICE = (

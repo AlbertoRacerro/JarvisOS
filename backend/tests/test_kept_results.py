@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from app.modules.agents.hermes.kept_results import is_shortened_file, keep_running_turn, read_shortened
+from app.modules.agents.hermes.kept_results import HOW_TO_READ, is_shortened_file, keep_running_turn, read_shortened
 
 STUB = "[jarvis_frontier_ask] (29,341 chars result) — full result: ~/cache/pruned/s1_20261225T052605Z_jarvis_frontier_ask_ab12.txt"
 
@@ -33,7 +33,8 @@ def test_the_turn_in_progress_stays_whole_and_the_older_ones_are_shortened() -> 
     keep_running_turn(compressor)
     keep_running_turn(compressor)  # the same conversation, its next message
     rows, count = compressor._prune_old_tool_results(_turns("advice " * 4000), protect_tail_count=2)
-    assert rows[1]["content"] == STUB and rows[5]["content"].startswith("advice") and count == 1
+    assert rows[1]["content"] == STUB + HOW_TO_READ and rows[5]["content"].startswith("advice") and count == 1
+    assert compressor._prune_old_tool_results(rows)[0][1]["content"] == STUB + HOW_TO_READ, "said once"
     assert compressor._demote_stale_tail_tools(_turns("advice"), 3)[5]["content"] == "advice"
 
 
@@ -41,7 +42,7 @@ def test_a_turn_too_large_for_the_window_is_shortened_like_the_rest() -> None:
     compressor: Any = Compressor()
     keep_running_turn(compressor)
     rows, count = compressor._prune_old_tool_results(_turns("x" * 200_000))
-    assert rows[5]["content"] == STUB and count == 2
+    assert rows[5]["content"] == STUB + HOW_TO_READ and count == 2
 
 
 @pytest.fixture
