@@ -255,7 +255,19 @@ const channels = { t_s: "s", PBR_X: "kg/m3", PBR_N: "kg/m3", T1_V_m3: "m3", harv
 assert.deepEqual(L.groupChannelsByUnit(channels).map((g) => g.unit), ["K", "kg", "kg/m3", "m3"]);
 assert.deepEqual(L.groupChannelsByUnit(channels).find((g) => g.unit === "kg/m3").names, ["PBR_N", "PBR_X"]);
 assert.deepEqual(L.defaultChannels(channels), ["PBR_X", "harvest_X_kg", "T1_V_m3"]);
-assert.equal(L.channelLabel("X", undefined), "X [unit not recorded]");
+assert.equal(L.channelLabel("X", undefined), "Biomassa");
+assert.equal(L.channelLabel("PBR1_X", "g/L"), "PBR1 · Biomassa [g/L]");
+assert.equal(L.channelLabel("PBR1.X", "kg/m3"), "PBR1 · Biomassa [kg/m³]");
+assert.equal(L.channelLabel("unit1.T_water_K", "K"), "unit1 · Temperatura acqua [K]");
+assert.equal(L.channelLabel("unit1.T_water_K", "unit not recorded"), "unit1 · Temperatura acqua");
+assert.equal(L.channelLabel("par", "umol/(m2*s)"), "Irradianza PAR [µmol/(m²·s)]");
+assert.equal(L.channelLabel("PBR1_O2", "mg/L"), "PBR1 · Ossigeno disciolto [mg/L]");
+assert.equal(L.channelLabel("PBR1_CO2", "mol/m3"), "PBR1 · CO₂ disciolta [mol/m³]");
+assert.equal(L.channelLabel("PBR1_pH", ""), "PBR1 · pH");
+assert.equal(L.channelLabel("PBR1_mu", "1/d"), "PBR1 · Tasso di crescita μ [1/d]");
+assert.equal(L.channelLabel("PBR1_reynolds_number", "1"), "PBR1 · Numero di Reynolds");
+assert.equal(L.channelLabel("custom_probe", "-"), "custom probe");
+assert.equal(L.channelLabel("PBR1.custom_metric", "bar"), "PBR1 · custom metric [bar]");
 
 // Series paging and CSV: a run above 5000 points exports every row, with rows at a repeated time kept (acceptance 4).
 function backend(rows) {
