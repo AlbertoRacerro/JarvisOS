@@ -16,9 +16,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import tempfile
 import time
+from collections import deque
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from threading import Event
@@ -47,7 +49,7 @@ from app.modules.bluecad.cfd_pipe.residuals import (
 )
 from app.modules.bluecad.cfd_pipe.snappy_execution import FINAL_TIME, POLYMESH_FILES
 from app.modules.bluecad.cfd_pipe.snappy_settings import ENCLOSURE_ONLY_ROLES, PATCH_ROLES
-from app.modules.bluecad.cfd_pipe.solver_execution import PARALLEL_TOOLS, mpi_solver_args
+from app.modules.bluecad.cfd_pipe.solver_execution import PARALLEL_TOOLS, STOP_WINDOW, mpi_solver_args
 from app.modules.bluecad.cfd_pipe.streamline_case import VelocityError, velocity_record
 from app.modules.bluecad.registry import ToolRegistryError, resolve_tool, run_tool
 
@@ -1394,6 +1396,30 @@ def generic_flow_coverage(
     }
 
 
+def _ask_safe_stop(
+    admission: GenericFlowSettingsAdmission,
+    patches: Mapping[str, str],
+    inlet_area_m2: float,
+    case_dir: Path,
+) -> None:
+    """Ask OpenFOAM to write fields and stop cleanly between iterations.
+
+    OpenFOAM ignores a controlDict whose mtime is within ``fileModificationSkew`` (10 s) of the
+    last read, so the rewrite is dated +3600 s forward and atomically swapped in. A failed rewrite
+    only lets the run continue to ``endTime``.
+    """
+    path = case_dir / "system" / "controlDict"
+    rewrite = path.with_suffix(".stop")
+    try:
+        stop_dict = generic_flow_dictionaries(admission, patches, inlet_area_m2, stop_now=True)["system/controlDict"]
+        rewrite.write_text(stop_dict, encoding="utf-8")
+        later = path.stat().st_mtime + 3600
+        os.utime(rewrite, (later, later))
+        os.replace(rewrite, path)
+    except OSError:
+        pass
+
+
 def execute_generic_flow(
     admission: GenericFlowSettingsAdmission,
     *,
@@ -1512,6 +1538,8 @@ def execute_generic_flow(
     wall = float(v["wall_seconds"])
     started = time.monotonic()
     tool_runs: list[dict[str, Any]] = []
+    req_fields = required_fields(_turbulence_fields(v), solver_mode=solver_mode)
+    residual_target = float(v["residual_target"])
 
     def remaining_wall() -> float:
         return wall - (time.monotonic() - started)
@@ -1521,20 +1549,27 @@ def execute_generic_flow(
         if rem <= 0:
             return None, [], "wall_seconds: the run limit was reached between tools"
         stream = ResidualStream() if parse_residuals else None
+        recent: deque[IterationResiduals] = deque(maxlen=STOP_WINDOW)
+        stop_asked = False
         live_parse_failed = False
 
         def handle_stdout(chunk: str) -> None:
-            nonlocal live_parse_failed
+            nonlocal live_parse_failed, stop_asked
             if on_log is not None:
                 on_log(tool_id, chunk)
-            if stream is not None and on_residual is not None and not live_parse_failed:
+            if stream is not None and not live_parse_failed:
                 try:
                     for row in stream.feed(chunk):
-                        on_residual(row)
+                        if on_residual is not None:
+                            on_residual(row)
+                        recent.append(row)
+                        if not stop_asked and converged(recent, req_fields, residual_target, window=STOP_WINDOW):
+                            _ask_safe_stop(admission, patches, inlet_area_m2, case_dir)
+                            stop_asked = True
                 except LogParseError:
                     live_parse_failed = True
 
-        cb = handle_stdout if (on_log is not None or (parse_residuals and on_residual is not None)) else None
+        cb = handle_stdout if (on_log is not None or parse_residuals) else None
         result = run_tool(
             tool_id, args, case_dir, rem, registry_path,
             cancel=cancel, on_stdout=cb, limits=generic_flow_run_limits(admission, case_dir, rem),
@@ -1648,8 +1683,7 @@ def execute_generic_flow(
                 files=files, iterations=rows, coverage=coverage,
             )
 
-    req_fields = required_fields(_turbulence_fields(v), solver_mode=solver_mode)
-    passed = converged(rows, req_fields, float(v["residual_target"]))
+    passed = converged(rows, req_fields, residual_target)
     final_time, observables, obs_errors = parse_generic_flow_observables(
         case_dir, admission, patches, mesh, face_areas=face_areas
     )
