@@ -420,6 +420,7 @@ def _perform_generic_flow(
                 cancel=stop,
                 on_log=events.log,
                 on_residual=events.residual,
+                on_progress=lambda values: events.emit("progress", **values),
             )
             payload = _finite(execution.model_dump(mode="json"))
             state = "stopped" if stop.is_set() else ("finished" if execution.status == "finished" else "failed")

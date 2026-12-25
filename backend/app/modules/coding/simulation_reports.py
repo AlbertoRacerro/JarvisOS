@@ -23,6 +23,7 @@ from pydantic import BaseModel
 
 from app.core.paths import build_paths
 from app.modules.bluecad.cfd_pipe import case_runs
+from app.modules.bluecad.cfd_pipe.generic_flow_execution import judged_complete
 from app.modules.events.service import redact_event_payload
 from app.modules.process_stack import draft, dynamic_jobs, solve_jobs
 from app.modules.workspaces import service as workspace_service
@@ -780,7 +781,8 @@ def _assemble_generic_cfd(workspace_id: str, entry: dict[str, Any], *, include_d
         outputs = _scrub_value({
             **observables,
             "iterations": len(record.get("iterations") or []),
-            "residual_converged": bool(record.get("residual_converged")),
+            "residual_converged": record.get("residual_converged"),
+            "completion_checks_passed": judged_complete(record),
             "solver_mode": record.get("solver_mode"),
             "tool_versions": record.get("tool_versions"),
         })
@@ -792,7 +794,7 @@ def _assemble_generic_cfd(workspace_id: str, entry: dict[str, Any], *, include_d
     if is_running:
         validity_status: Literal["valid", "limited", "invalid", "unavailable", "running"] = "running"
         validity_label = "In corso"
-    elif norm_state == "finished" and outputs_status == "available" and record.get("residual_converged"):
+    elif norm_state == "finished" and outputs_status == "available" and judged_complete(record):
         validity_status = "limited"
         validity_label = "Evidenza CFD flusso/calore (non qualifica la pubblicazione)"
     elif norm_state == "finished":
@@ -1309,7 +1311,8 @@ def classify_cause(report: SimulationReportDetail) -> tuple[CauseClass, str]:
     if state == "finished":
         outputs = report.outputs
         converged = (
-            outputs.get("residual_converged") is True if report.kind in {"cfd_pipe", "cfd_generic_flow"}
+            judged_complete(outputs) if report.kind == "cfd_generic_flow"
+            else outputs.get("residual_converged") is True if report.kind == "cfd_pipe"
             else outputs.get("status") == "converged" if report.kind == "process_steady"
             else True
         )

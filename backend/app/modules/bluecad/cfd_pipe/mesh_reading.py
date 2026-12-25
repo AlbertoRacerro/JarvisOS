@@ -201,8 +201,9 @@ def read_mesh_against_cad(region: CheckedRegion, polymesh: Path,
     record["patches"] = {}
     for role in mapping.roles:
         patch = getattr(mapping, role)
-        source = region.solid if role == "solid_wall" and region.solid is not None else region.enclosure
-        cad_area = sum(float(region.faces[identity].area) for identity in patch.faces) * metres_per_unit(source.units) ** 2
+        cad_area = sum(float(region.faces[identity].area)
+                       * metres_per_unit(region.face_sources[identity].units) ** 2
+                       for identity in patch.faces)
         start, count = mesh["patches"].get(patch.name, (0, 0))
         area = float(magnitudes[start:start + count].sum())
         error = abs(area - cad_area) / cad_area if cad_area > 0 else math.inf

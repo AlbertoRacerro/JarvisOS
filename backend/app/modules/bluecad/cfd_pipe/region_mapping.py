@@ -85,6 +85,7 @@ class CheckedRegion:
     enclosure: NativeCadSolid
     solid: NativeCadSolid | None  # None: no internal body, the fluid is the enclosure interior
     faces: dict[str, Any]
+    face_sources: dict[str, NativeCadSolid]
     tolerance_m: float
     clearance_m: float | None  # None without an internal body: no containment check applies
     fluid_volume_m3: float
@@ -177,9 +178,12 @@ def check_region(mapping: RegionMapping, enclosure: NativeCadSolid, solid: Nativ
     enclosure_faces = face_catalogue(enclosure)
     solid_faces = face_catalogue(solid)
     all_faces = {**enclosure_faces, **solid_faces}
+    face_sources = {**{identity: enclosure for identity in enclosure_faces},
+                    **{identity: solid for identity in solid_faces}}
     assert mapping.solid_wall is not None  # the model pairs it with solid_id
+    # Inlet and outlet may sit on either part (a sparger or nozzle on an internal body); walls stay on their own part.
     _check_assignment((mapping.inlet, mapping.outlet, mapping.enclosure_wall, mapping.solid_wall),
-                      (enclosure_faces, enclosure_faces, enclosure_faces, solid_faces), all_faces)
+                      (all_faces, all_faces, enclosure_faces, solid_faces), all_faces)
 
     scale = metres_per_unit(enclosure.units)
     other_scale = metres_per_unit(solid.units)
@@ -202,7 +206,7 @@ def check_region(mapping: RegionMapping, enclosure: NativeCadSolid, solid: Nativ
         raise RegionMappingError("containment_unverified", [enclosure.part_id, solid.part_id], "Solid intersects or is too close to enclosure")
     if not connected:
         raise RegionMappingError("disconnected_fluid", [enclosure.part_id, solid.part_id], "Fluid is not one connected region")
-    return CheckedRegion(mapping, enclosure, solid, all_faces, tolerance, clearance,
+    return CheckedRegion(mapping, enclosure, solid, all_faces, face_sources, tolerance, clearance,
                          float(fluid.volume), getattr(bd, "__version__", "unknown"))
 
 
@@ -255,7 +259,7 @@ def _check_enclosure_only(mapping: RegionMapping, enclosure: NativeCadSolid, bd:
         raise RegionMappingError("kernel_unverified", [enclosure.part_id], "Fluid check unavailable") from exc
     if not connected:
         raise RegionMappingError("disconnected_fluid", [enclosure.part_id], "Fluid is not one connected region")
-    return CheckedRegion(mapping, enclosure, None, faces, tolerance, None,
+    return CheckedRegion(mapping, enclosure, None, faces, {identity: enclosure for identity in faces}, tolerance, None,
                          float(fluid.volume), getattr(bd, "__version__", "unknown"))
 
 
