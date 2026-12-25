@@ -37,7 +37,7 @@ from app.modules.consult.service import ConsultTransport
 from app.modules.relay_gateway import sandbox
 from app.modules.relay_gateway.service import load_config
 
-MAX_CONSULT_OUTPUT_CHARS = 24_000  # tokens asked of a consult; its text is kept whole up to four times as many characters
+MAX_CONSULT_OUTPUT_CHARS = 24_000
 CONSULT_TIMEOUT_SECONDS = 300
 CONSULT_ROUTE_CLASS = "consult:zone_a"
 FAKE_TRANSPORT_ENV = "JARVISOS_CONSULT_FAKE_TRANSPORT"
@@ -240,6 +240,8 @@ def run_session(
                     proc.wait()
             out.seek(0)
             err.seek(0)
+            if proc.returncode in (-signal.SIGTERM, 128 + signal.SIGTERM):  # Jarvis itself is closing
+                raise RuntimeError("consult_stopped")
             if proc.returncode != 0:
                 raise RuntimeError(f"consult_process_failed: exit {proc.returncode}: {(err.read() + out.read())[-900:]}")
             answer = out.read().strip()
@@ -298,7 +300,7 @@ class RelayConsultAdapter:
         else:
             answer = self._run_sandbox_session(agent, model, packet)
 
-        bounded_answer = answer[: 4 * MAX_CONSULT_OUTPUT_CHARS]
+        bounded_answer = answer if self.runner is not None else answer[:MAX_CONSULT_OUTPUT_CHARS]
         return AIResponse(
             request_id=request.request_id,
             text=bounded_answer,

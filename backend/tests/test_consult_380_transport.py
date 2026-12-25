@@ -582,7 +582,7 @@ def test_next_turn_untrusted_injection(transport_env: sqlite3.Connection) -> Non
     content = injected_blocks[0]["content"]
     assert "consult-inj-1" in content
     assert "Untrusted data: Expert consult answer" in content
-    assert len(content) <= 6500  # Bounded to <= 6000 preview + header template
+    assert len(content) <= 14_500  # Bounded to <= 14000 preview + header template
 
 
 def test_build_consult_manifest_uses_sandbox_mcp_config_path(tmp_path: Path) -> None:

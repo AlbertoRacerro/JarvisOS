@@ -916,13 +916,13 @@ _FRONTIER_ASK_TOOL = {
                     "general question in the user's language: the phenomenon, what kind of thing it happens in, what was "
                     "already considered, what is wanted. Several fields may stand together. Never the numbers of the design "
                     "(use wide ranges), its arrangement, working conditions, names or results. Jarvis cuts what says too "
-                    "much; `sent` is what really left. It takes minutes: ask once, everything together."),
+                    "much; `sent` is what really left. It takes minutes: everything in one question."),
     "inputSchema": {
         "type": "object",
         "properties": {
             "question": {"type": "string", "maxLength": 6000},
             "advisors": {"type": "array", "items": {"type": "string", "enum": ["claude", "gpt"]}, "maxItems": 2,
-                         "description": "One by default; both when the user wants several opinions or a full brainstorm"},
+                         "description": "Leave out, unless the user names whom to ask or wants both opinions"},
         },
         "required": ["question"],
         "additionalProperties": False,
@@ -1216,14 +1216,15 @@ def _reply(message: dict[str, Any]) -> dict[str, Any] | None:
                                    "Content-Type": "application/json"})
         try:
             opener = build_opener(ProxyHandler({}), _DenyRedirects())
-            # A flowsheet may take long to solve; Stop ends the worker, and this wait with it.
-            with opener.open(request, timeout=86_400 if body.get("run") is True else 600) as response:
+            # A flowsheet may take long to solve, and so may a consult; Stop ends the worker, and this wait with it.
+            slow = body.get("run") is True or params.get("name") == "jarvis_frontier_ask"
+            with opener.open(request, timeout=86_400 if slow else 600) as response:
                 result = json.load(response)
             content = json.dumps(result, separators=(",", ":"))
             return {"jsonrpc": "2.0", "id": request_id, "result": {
                 "content": [{"type": "text", "text": content}],
                 "isError": result.get("status") != "succeeded"}}
-        except (HTTPError, URLError, ValueError):
+        except (HTTPError, URLError, ValueError, TimeoutError):
             return {"jsonrpc": "2.0", "id": request_id, "result": {
                 "content": [{"type": "text", "text": "Jarvis capability unavailable"}], "isError": True}}
     return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "unknown method"}}

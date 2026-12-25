@@ -85,10 +85,20 @@ _MEASURE = re.compile(  # quantities of a design; not volts or gigabytes, and "5
     rf"(?:{_START}|(?<=\d-)|(?<=\d–))(\d+(?:[.,]\d+)*)(?=(?:{_LINK}{_N})?"
     rf"(?:\s*(?:°\s?[CF]|(?:[mµ]?m|cm|km|m[lL]|cl|dl|l|k?Pa|m?bar|k?W|k?Wh|k?N|N\s?m|k?g|rpm|K|h|min|s|{_LONG_UNIT}"
     r"|lit(?:ri|ro|ers?|res?))(?:[23²³])?(?:/\w{1,4})?(?![\w])|L/\w)|\s+L\b))")
-_POINT = re.compile(  # a measure, with the other end when it is already a range
-    rf"{_START}(?:({_N})\s*(?:-|–|to|a|e|and)\s*)?({_N})(\s*)(°\s?[CF]|(?:[mµ]?m|cm|km|inch(?:es)?|ft|m[lL]|cl|dl|l|k?Pa|m?bar|k?W|k?Wh"
-    rf"|k?N|N\s?m|k?g|rpm|{_LONG_UNIT}|lit(?:ri|ro|ers?|res?))(?:\^?[23]|[²³])?(?:/\w{{1,4}}[²³]?)?(?!\w)|L/\w+|L\b(?!/))")
-_TIMES = re.compile(rf"(?:{_N}\s*(?:x|×|\*)\s*)+(?={_N})", re.I)
+# Units a design is told in. Single letters keep their case: "da 10 a 20" is not ampere, "316L" is a steel.
+_QUANTITY = (
+    r"(?:°\s?[CF]\b|°|[\"″](?!\w)|%|(?:(?i:mm|cm|dm|km|µm|um|inch(?:es)?|ft|ml|cl|dl|lt|mc|mq|lpm|gpm|[khmg]?pa|m?bar|psi|atm"
+    r"|[km]?wh|[km]w|kn|nm|[kmµu]g|rpm|[km]?hz|mv|kv|ma|ms|min|gradi|degrees|litri|litro|lit(?:er|re)s?|gall?ons?|giri|[mµu]mol"
+    r"|(?:milli|centi|deci|[kc]h?ilo)?met(?:ri|ro|ers?|res?))|N\s?m|[mglLWNVAKhst])(?:\^?[23]|[²³])?"
+    r"(?:\s?[/·]\s?[a-zA-Zµ]{1,5}(?:\^?-?[1-3]|[²³])?)*(?!\w))"
+)
+_AND = r"\s*(?:,\s|;|\be\b|\bo\b|\band\b|\bor\b)\s*"
+_POINT = re.compile(rf"(?:(?<![\w.,^/])|(?<=[Øø])|(?<=DN))(-(?=\d))?((?:{_N}{_AND})*)(?:({_N})\s*(?:-|–|÷|\bto\b|\ba\b)\s*)?({_N})(\s*)({_QUANTITY})")
+_BARE_SIZE = re.compile(rf"([Øø]\s*|\bDN\s*)({_N})(?![-–\d]|\s*[-–])")
+_PH = re.compile(rf"\bpH\s*(?:di\s|of\s|=\s*)?({_N})(?:\s*[-–]\s*({_N}))?")
+_COUNT = re.compile(r"(?<![\w.,/^×*+-])(\d{1,2})\s+(?=[^\W\d_]{3,})(?!(?:mil|bil|volte|times|anni|years|mesi|months|giorni|days|cicli|cycles)\w*)", re.I)
+_GRADE = re.compile(r"(?:\b[A-Z][A-Z\d]+|\b(?:nylon|type|tipo|grade|grado|class|classe|schedule|shore|versione?|step|fase))\s$", re.I | re.A)
+_TIMES = re.compile(rf"(?:{_N}\s*(?:x|×|\*)\s*)+(?={_N})")
 _UNIT = re.compile(r"[^\d\s.,x×*/-]+[²³]?$")
 _STEEL = re.compile(r"\s*L\b(?!/)", re.I)
 _TOKEN = re.compile(r"[^\W_]+")
@@ -142,35 +152,61 @@ def loosen_numbers(query: str) -> str:
 
 
 def _value(number: str) -> float:
+    if "/" in number:
+        over, _, under = number.partition("/")
+        return _value(over) / (float(under) or 1)
     whole = re.fullmatch(r"[1-9]\d{0,2}(?:[.,]\d{3})+", number)
-    return float(re.sub(r"[.,]", "", number) if whole else number.replace(",", ".").split("/")[0])
+    return float(re.sub(r"[.,]", "", number) if whole else number.replace(",", "."))
 
 
 def _figure(value: float) -> str:
     return f"{float(f'{value:.1g}'):.10g}"
 
 
+def _around(low: float, high: float) -> str:
+    return f"{_figure(low / 2)}-{_figure(high * 2)}"
+
+
+def _plain(number: str) -> str:
+    return _figure(_value(number)) if re.search(r"[.,/]", number) else _round(number)
+
+
 def widen_numbers(question: str) -> str:
     """In a question a measure becomes the class it belongs to: 4.2 L/min is "2-8 L/min". A wide range stays."""
 
     def widened(match: re.Match[str]) -> str:
-        low, high, gap, unit = match.groups()
-        if not gap and unit == "L":  # 316L
+        minus, listed, low, high, gap, unit = match.groups()
+        before = ""
+        if low and re.fullmatch(r"(?:19|20)\d\d", low):  # "in 2026 a 3 m": a year, not the other end
+            before, low = match.group(0)[: match.start(4) - match.start()], None
+        values = [_value(number) for number in re.findall(_N, listed or "")]
+        top = _value(high)
+        if (unit == "L" and not gap and top >= 100) or (unit == "h" and top == 24):  # 316L; round the clock
             return match.group(0)
-        try:
-            top = _value(high)
-            bottom = _value(low) if low else top
-        except ValueError:
-            return unit
-        if unit.startswith("°"):
-            if low and top - bottom >= 5:
-                return match.group(0)
-            return f"{int(bottom // 10 * 10)}-{int(top // 10 * 10 + 10)}{gap}{unit}"
-        if low and bottom and top / bottom >= 1.5:
-            return f"{_round(low)}-{_round(high)}{gap}{unit}"
-        return f"{_figure(bottom / 2)}-{_figure(top * 2)}{gap}{unit}" if top else match.group(0)
+        if unit.startswith("°") and unit != "°" or unit == "K":
+            ends = [*values, *([_value(low)] if low else []), top]
+            if minus:  # "-5 a 30": the minus belongs to the first number only
+                ends[0] = -ends[0]
+            margin = 0 if len(ends) > 1 else 2.5
+            return (f"{before}{int((min(ends) - margin) // 5 * 5)}-{int(-(-(max(ends) + margin) // 5) * 5)}{gap}{unit}")
+        if low and not values and _value(low) and top / _value(low) >= 1.5:
+            return f"{_plain(low)}-{_plain(high)}{gap}{unit}"
+        ends = [*values, *([_value(low)] if low else []), top]
+        if unit == "%" and max(ends) <= 100:
+            return f"{_figure(min(ends) / 2)}-{_figure(min(100, max(ends) * 2))}{gap}{unit}"
+        return f"{before}{_around(min(ends), max(ends))}{gap}{unit}" if top else match.group(0)
 
-    text = re.sub(r"\s+([,.;:?!])", r"\1", _POINT.sub(widened, _TIMES.sub("", question)))
+    def acid(match: re.Match[str]) -> str:
+        ends = [_value(number) for number in match.groups() if number]
+        return f"pH {int(min(ends)) - 1}-{int(max(ends)) + 2}"
+
+    def counted(match: re.Match[str]) -> str:
+        return match.group(0) if _GRADE.search(match.string[: match.start()][-14:]) else ""
+
+    text = _POINT.sub(widened, _TIMES.sub("", question))
+    text = _BARE_SIZE.sub(lambda found: f"{found.group(1)}{_around(_value(found.group(2)), _value(found.group(2)))}", text)
+    text = _COUNT.sub(counted, _PH.sub(acid, text))
+    text = re.sub(r"\s+([,.;:?!])", r"\1", text)
     return re.sub(r"([,;:])[,;:]+", r"\1", text)  # what a cut leaves behind
 
 
@@ -207,6 +243,7 @@ def _apply(query: str, changes: list[dict[str, str]], private: str) -> tuple[str
                 query = re.sub(rf"(?<![^\W_]){re.escape(word)}(?![^\W_])", "", query, flags=re.I)
             if not named:
                 continue
+            cut = " ".join(named)  # only what the text itself said is told back
         done.append(f"{cut} → {put}" if put else cut)
     return " ".join(query.split()), done
 
@@ -277,7 +314,7 @@ def prepare_outgoing_query(query: str, workspace_id: str | None, *, runner: Call
         recorded = paths.build_paths().database_file.exists()
         sheet = _private_sheets(workspace_id) if recorded else ""
         private_words = packs.sensitivity_terms()
-        if not sheet and not private_words:
+        if show_sheet and not sheet and not private_words:
             return OutgoingQuery(query)
         earlier: list[str] = []
         if recorded:

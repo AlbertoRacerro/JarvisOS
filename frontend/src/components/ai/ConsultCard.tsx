@@ -11,6 +11,11 @@ import {
 import JarvisMessageText from "./JarvisMessageText";
 import { modelDisplayName } from "./modelDisplayName";
 
+// What each outside model was asked to bring.
+const FRONTIER_PARTS: Record<string, string> = {
+  advice: "Parere", far: "Idee da lontano", practice: "Esperienza di mestiere", research: "Ricerca"
+};
+
 export type ConsultCardProps = {
   block: ConsultBlock;
   onAction?: () => void;
@@ -247,11 +252,11 @@ export default function ConsultCard({ block, onAction }: ConsultCardProps) {
       }
     }
     const modelName = block.model_id ? modelDisplayName(block.model_id) : "Consulente";
-    if (block.kind === "advice" || block.kind === "research") {
+    if (block.kind in FRONTIER_PARTS) {
       return (
         <details className="consult-card consult-card--answered" data-consult-card={block.consult_id} data-consult-state="sent">
           <summary className="consult-card__author">
-            {block.kind === "research" ? "Ricerca" : "Parere"} di {modelName} · {timeStr}
+            {FRONTIER_PARTS[block.kind]} · {modelName} · {timeStr}
           </summary>
           <JarvisMessageText text={verifiedAnswer || "Nessuna risposta disponibile."} />
           <details className="consult-card__details">
@@ -327,11 +332,14 @@ export default function ConsultCard({ block, onAction }: ConsultCardProps) {
     );
   }
 
-  if (block.state === "failed" && (block.kind === "advice" || block.kind === "research")) {
+  if (block.kind in FRONTIER_PARTS) {
+    const name = block.model_id ? modelDisplayName(block.model_id) : "Il consulente";
     return (
-      <p className="consult-card__meta" data-consult-card={block.consult_id} data-consult-state="failed">
-        {block.model_id ? modelDisplayName(block.model_id) : "Il consulente"} non ha risposto.
-      </p>
+      <details className="consult-card consult-card--rejected" data-consult-card={block.consult_id} data-consult-state={block.state}>
+        <summary>{name} {block.state === "approved" ? "sta rispondendo" : "non ha risposto"}</summary>
+        {block.reason && <p className="consult-card__meta">{block.reason}</p>}
+        <pre>{block.packet_text}</pre>
+      </details>
     );
   }
 

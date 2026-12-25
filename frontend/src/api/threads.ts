@@ -79,6 +79,7 @@ export type ConsultBlock = {
     total_swap_s?: number;
   } | null;
   feedback_verdict?: "accepted" | "rejected" | null;
+  reason?: string | null;
 };
 
 export type ThreadSummary = {

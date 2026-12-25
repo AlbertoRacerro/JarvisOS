@@ -85,21 +85,36 @@ WAYS: dict[str, Way] = {
         "\"not readable here\", with its link; a "
         "price that you only remember is a rough guess and is called so. Never invent a model, a link or a price.",
         ("web_search", "browser_page_read", "records_read", "knowledge_read")),
+    "brainstorm": Way(
+        "Brainstorming completo",
+        'wants a full brainstorm ("brainstorming completo", "facciamo brainstorming con i frontier"), or says yes to '
+        "Jarvis offering it",
+        "The user wants a full brainstorm: you and outside minds together, to find what nobody in the field would say. "
+        "First find by yourself what physically must happen and three ideas of your own, one of them absurd. Then call "
+        "jarvis_frontier_ask. The question decides what they give, so write it as an inventor's brief: the function wanted "
+        "in the words of physics and not the names of the solutions; why it is hard, with orders of magnitude; what "
+        "everybody already does and why it is not enough, so that they do not repeat it; which constraints may be broken; "
+        "the ideas you had, to be beaten and not improved; two or three distant fields where you suspect the same problem. "
+        "Then judge and breed: cross their ideas with yours and with what the project already has, look for the pair in "
+        "which one cures the defect of the other, and calculate with jarvis_python the number that decides each survivor. "
+        "Answer with the few ideas worth pursuing, each with how it works, its number, what kills it and the cheapest test; "
+        "then the strangest one you would still try, and the ones discarded with the reason. Say whose each idea is.",
+        ("frontier_ask", "records_read", "knowledge_read", "python")),
     "advice": Way(
         "Consultiamo i frontier",
-        'wants outside opinions from frontier models, advisers or experts ("consultati con gli esperti", "senti i '
-        'frontier", "chiedi a Claude", "facciamo brainstorming completo"), or says yes to Jarvis offering it',
-        "The user wants outside opinions. Think first: what the difficulty is and what you would do. Then call "
-        "jarvis_frontier_ask once, with everything you want to know in one general question: they are strong at ideas, "
-        "mechanisms and what others tried; you know the project. For a full brainstorm or several opinions ask both "
-        "advisers. Then answer yourself: what they brought that you had missed, what does not hold here and why, "
-        "recalculating with jarvis_python the numbers that decide, and your recommendation joining the pieces. Say "
-        "who said what. If somebody was not available, say it in one line.",
+        'tells Jarvis to go and ask frontier models, advisers or experts ("consultati con gli esperti", "senti i frontier", '
+        '"chiedi a Claude"), or says yes to Jarvis offering it; asking what experts normally do is not this',
+        "The user wants an outside opinion. Think first: what the difficulty is, what you would do, where you are unsure. "
+        "Then call jarvis_frontier_ask once. Ask what you cannot answer well yourself: say what was considered and why it "
+        "does not convince, and ask what you are not seeing, not for a summary of the field. They are strong at mechanisms, "
+        "ideas and what others tried; you know the project. Then answer yourself: what they brought that you had missed, "
+        "what does not hold here and why, recalculating with jarvis_python the numbers that decide, and your "
+        "recommendation joining the pieces. Say who said what. If somebody was not available, say it in one line.",
         ("frontier_ask", "records_read", "knowledge_read", "python")),
     "deep_research": Way(
         "Ricerca approfondita",
-        'wants a frontier model to research a subject in depth ("deep research", "ricerca approfondita con i frontier"), '
-        "or says yes to Jarvis offering it",
+        'wants a frontier model to research a subject in depth ("frontier deep research", "deep research", "ricerca '
+        'approfondita con i frontier"), or says yes to Jarvis offering it; a search without naming them is state_of_art',
         "The user wants a deep research done by a frontier model. Write in one call of jarvis_frontier_ask the general "
         "question with all its sides: what must be known, which alternatives to compare, which figures are wanted, "
         "what would count as a good source. Then bring it home: what it means for this project, which numbers hold at its "
@@ -184,7 +199,7 @@ def recognise_ways(question: str, previous: Sequence[str], *, closing: str = "",
     before = (f"The previous message asked for: {', '.join(previous)}. Asking for more of the same means it again.\n\n"
               if previous else "")
     if closing.strip():  # "yes, do it" says nothing without what was offered
-        before += f"Jarvis's previous answer ended with:\n{closing.strip()[-400:]}\n\n"
+        before += f"Jarvis's previous answer ended with:\n{closing.strip()[-400:]}\n(\"Thanks\" is not a yes.)\n\n"
     try:
         outcome = runner(user_prompt=f"{_REQUEST}\n\n{before}Message:\n{question}", task_kind="general",
                          route_class=route_class, workspace_id=workspace_id, max_output_tokens=60, temperature=0.0,

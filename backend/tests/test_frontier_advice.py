@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -11,7 +12,7 @@ import pytest
 from app.core.database import initialize_database, open_sqlite_connection
 from app.modules.agents.hermes import ways as ways_module
 from app.modules.ai.agent_contracts import AgentSessionRef, StructuredToolCall
-from app.modules.consult import frontier, outgoing_query
+from app.modules.consult import frontier, mcp_server, outgoing_query
 from app.modules.consult.render import render_consult_blocks
 from app.modules.consult.transport import build_consult_manifest
 
@@ -44,8 +45,8 @@ def test_only_the_users_word_opens_it(store, monkeypatch):
     for ways, expected in (((), "needs_the_user"), (("explore",), "needs_the_user"), (("advice",), "answered")):
         result, error = frontier.dispatch_frontier_tool(call(question=QUESTION), turn_id="x", ways=ways)
         assert (result["status"], error) == (expected, "")
-    result, _ = frontier.dispatch_frontier_tool(call(question=QUESTION), turn_id="x", ways=("deep_research",))
-    assert result["kind"] == "research"
+    for way, kind in (("deep_research", "research"), ("brainstorm", "brainstorm")):
+        assert frontier.dispatch_frontier_tool(call(question=QUESTION), turn_id="x", ways=(way,))[0]["kind"] == kind
     for wrong in ({}, {"question": " "}, {"question": QUESTION, "advisors": ["other"]}):
         assert frontier.dispatch_frontier_tool(call(**wrong), turn_id="x", ways=("advice",)) == (None, "invalid_arguments")
 
@@ -80,6 +81,23 @@ def test_who_has_no_quota_does_not_stop_the_other(store):
     assert result["answers"][1] == {"from": "GPT", "not_available": "its quota is used up until Dec 27th, 2026 1:23 AM"}
     alone = ask(session, advisors=("gpt",), turn="turn-2")
     assert [("answer" in item) for item in alone["answers"]] == [False, True]  # the other one answers instead
+
+
+def test_a_brainstorm_is_two_minds_with_different_parts_and_at_most_two_rounds(store):
+    seen = []
+
+    def session(agent, _model, packet, **_options):
+        seen.append((agent, "strange ideas; you bring" in packet, "second round" in packet))
+        if agent == "codex":
+            raise RuntimeError("usage limit")
+        return "An answer."
+
+    result = ask(session, kind="brainstorm", advisors=("claude", "gpt"))
+    assert [item["part"] for item in result["answers"] if "answer" in item] == ["far", "practice"]
+    assert sorted(seen) == [("claude", False, False), ("claude", True, False), ("codex", True, False)]
+    assert ask(session, kind="brainstorm", question="And if the joint is a rope?")["status"] == "answered"
+    assert seen[-1][2]
+    assert ask(session, kind="brainstorm", question="And if it is a net?")["status"] == "already_asked"
 
 
 def test_nobody_answers_and_stop_asks_nobody_else(store):
@@ -145,3 +163,48 @@ def test_gpt_sees_only_its_own_program_folder(tmp_path, monkeypatch):
     manifest = build_consult_manifest({"agents": {"codex": {"command": "codex"}}}, "codex", folder / "w", folder / "h",
                                       folder / "c", folder / "r", session_args=["exec"])
     assert manifest["agents"]["codex"]["tool_roots"] == [str(release.resolve())]
+
+
+def test_a_record_that_fails_does_not_lose_the_other_answer(store, monkeypatch):
+    recorded = frontier._record
+
+    def record(*args, **options):
+        if "gpt" in str(args).lower() + str(options).lower():
+            raise sqlite3.OperationalError("database is locked")
+        return recorded(*args, **options)
+
+    monkeypatch.setattr(frontier, "_record", record)
+    result = ask(lambda *_a, **_o: "An answer.", advisors=("claude", "gpt"))
+    assert [("answer" in item) for item in result["answers"]] == [True, False]
+
+
+def test_a_second_call_does_not_open_a_second_session_while_the_first_works(store):
+    inner = []
+
+    def session(*_args, **_options):
+        inner.append(ask(session)["status"])
+        return "An answer."
+
+    assert ask(session)["status"] == "answered"
+    assert inner == ["being_asked"]
+
+
+def test_a_consult_left_open_by_a_restart_is_closed(store):
+    def session(*_args, **_options):
+        raise SystemExit  # Jarvis goes away while the adviser works
+
+    with pytest.raises(SystemExit):
+        ask(session)
+    frontier.recover_interrupted()
+    with open_sqlite_connection() as connection:
+        assert connection.execute("SELECT state, result_code FROM consult_attempts").fetchone()[:] == (
+            "failed", "Jarvis was restarted")
+
+
+def test_an_adviser_is_not_told_which_words_were_cut():
+    assert "secret" not in mcp_server._told({"results": [], "removed": ["secret"]})
+
+
+@pytest.mark.parametrize("message", ["You've hit your limit · resets 3pm", "5-hour limit reached"])
+def test_every_way_of_saying_no_quota_is_understood(message):
+    assert frontier._why(RuntimeError(message)).startswith("its quota is used up")
