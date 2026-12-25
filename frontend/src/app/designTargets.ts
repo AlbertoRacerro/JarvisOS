@@ -33,6 +33,7 @@ export const DESIGN_TARGETS = {
   "design.version-picker": { role: "combobox", name: "Project version", surface: "design" },
   "design.example-open": { role: "button", name: "Open case study C1", surface: "design", when: "project without Design content while the C1 case study (Example workspace) exists" },
   "design.stages": { role: "navigation", name: "Sezioni del progetto", surface: "design" },
+  "design.requirements": { role: "button", name: "Requisiti", surface: "design" },
   "design.space.plant": { role: "button", name: "Impianto", surface: "design" },
   "design.space.model": { role: "button", name: "Modello 3D", surface: "design" },
   "design.stage.costs": { role: "button", name: "Costi", surface: "design" },
