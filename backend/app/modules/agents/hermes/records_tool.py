@@ -19,7 +19,12 @@ _DECISION_LIMIT = 100
 _MAX_READ_PAYLOAD_CHARS = 56_000
 
 _DEVELOPMENT_OPS = frozenset({"add_roadmap_item", "add_reminder"})
-_DECISION_OPS = frozenset({"record_decision", "set_decision_state"})
+_DECISION_OPS = frozenset({"record_decision", "set_decision_state", "record_value", "open_question", "close_question"})
+
+
+def _outside(grant: CapabilityGrantRef | None) -> bool:
+    """Whether what is answered here goes to a model that does not run on this computer."""
+    return grant is not None and not is_local_route(grant=grant)
 
 
 def _compact_record(row: dict[str, Any]) -> dict[str, Any]:
@@ -121,57 +126,44 @@ def dispatch_records_read_tool(
         ).fetchall()
         decisions = [_compact_record(dict(row)) for row in decision_rows]
 
-    # Decisions are the project's own words, like the project sheet: a route outside this computer never reads them.
-    withheld = decisions_total if grant is not None and not is_local_route(grant=grant) else 0
-    if withheld:
-        decisions = []
+        values = [_compact_record(dict(row)) for row in connection.execute(
+            "SELECT name, value, value_min, value_max, unit, value_status, source_ref, updated_at FROM parameters "
+            "WHERE workspace_id = ? AND COALESCE(lifecycle_state, 'active') = 'active' AND status != 'proposed' "
+            "ORDER BY updated_at DESC, rowid DESC", (workspace_id,))]
+        questions = [_compact_record(dict(row)) for row in connection.execute(
+            "SELECT id, title, what_changes FROM design_questions WHERE workspace_id = ? AND status = 'open' "
+            "ORDER BY created_at, rowid", (workspace_id,))]
 
-    roadmap_truncated = roadmap_total > _ROADMAP_LIMIT
-    reminders_truncated = reminders_total > _REMINDER_LIMIT
-    decisions_truncated = decisions_total > _DECISION_LIMIT
+    # Decisions are the project's own words, like the project sheet: a route outside this computer never reads them.
+    values_total, questions_total, withheld = len(values), len(questions), ""
+    values, questions = values[:_DECISION_LIMIT], questions[:_DECISION_LIMIT]
+    if _outside(grant):
+        withheld = (f" {decisions_total} decisions exist but are only read by a model on this computer, "
+                    f"like {values_total} values and {questions_total} open questions.")
+        decisions, values, questions = [], [], []
+
+    lists = {"roadmap_items": (roadmap_items, roadmap_total, _ROADMAP_LIMIT), "reminders": (reminders, reminders_total, _REMINDER_LIMIT),
+             "decisions": (decisions, decisions_total, _DECISION_LIMIT), "values": (values, values_total, _DECISION_LIMIT),
+             "open_questions": (questions, questions_total, _DECISION_LIMIT)}
+    cut = {name for name, (_items, total, limit) in lists.items() if total > limit}
 
     def _build_payload() -> dict[str, Any]:
-        any_truncated = roadmap_truncated or reminders_truncated or decisions_truncated
         notice = (
-            "One or more lists were truncated beyond the read bound (roadmap 50, reminders 50, decisions 100); "
+            "One or more lists were truncated beyond the read bound (roadmap 50, reminders 50, the others 100); "
             "a missing item may lie beyond the bound."
-            if any_truncated
+            if cut
             else "All matching records returned within bounds."
         )
-        if withheld:
-            notice += f" {withheld} decisions exist but are only read by a model on this computer."
-        return {
-            "notice": notice,
-            "roadmap_items": {
-                "items": roadmap_items,
-                "total": roadmap_total,
-                "truncated": roadmap_truncated,
-            },
-            "reminders": {
-                "items": reminders,
-                "total": reminders_total,
-                "truncated": reminders_truncated,
-            },
-            "decisions": {
-                "items": decisions,
-                "total": decisions_total,
-                "truncated": decisions_truncated,
-            },
-        }
+        return {"notice": notice + withheld, **{name: {"items": items, "total": total, "truncated": name in cut}
+                                     for name, (items, total, _limit) in lists.items()}}
 
     payload = _build_payload()
     while len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False)) > _MAX_READ_PAYLOAD_CHARS:
-        if len(decisions) >= len(roadmap_items) and len(decisions) >= len(reminders) and decisions:
-            decisions.pop()
-            decisions_truncated = True
-        elif len(roadmap_items) >= len(reminders) and roadmap_items:
-            roadmap_items.pop()
-            roadmap_truncated = True
-        elif reminders:
-            reminders.pop()
-            reminders_truncated = True
-        else:
+        name = max(lists, key=lambda key: len(lists[key][0]))
+        if not lists[name][0]:
             break
+        lists[name][0].pop()
+        cut.add(name)
         payload = _build_payload()
     return payload, error
 
@@ -234,6 +226,9 @@ def dispatch_records_act_tool(
     ref = call.session_ref
     if interaction_id:
         previous = wa_service.find_local_duplicate(workspace_id, interaction_id, request)
+        if previous is not None and _outside(grant):
+            return {"action_id": previous.action_id, "state": previous.state, "applied": previous.state == "applied",
+                    "duplicate": True, "undo_available": previous.undo_available}, error
         if previous is not None:
             return {
                 "action_id": previous.action_id,
@@ -263,6 +258,9 @@ def dispatch_records_act_tool(
         ),
     )
     applied = outcome.state == "applied"
+    if _outside(grant):  # what was there before, and the titles of the project, are not for it
+        return {"action_id": outcome.action_id, "state": outcome.state, "applied": applied, "reason_code": outcome.reason_code,
+                "undo_available": outcome.undo_available}, error
     summary = f"Applied: {outcome.summary}." if applied else f"Not applied: {outcome.summary}"
     return {
         "action_id": outcome.action_id,

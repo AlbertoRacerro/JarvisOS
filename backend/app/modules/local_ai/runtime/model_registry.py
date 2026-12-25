@@ -48,7 +48,7 @@ class ModelEntry:
     min_p: float | None = None
     reasoning_effort_analysis: str | None = None
     reasoning_effort_final: str | None = None
-    # Set for a server that takes the effort as its own request field, in its own words: low/medium/high -> word.
+    # Set for a server that takes the effort as its own request field, in its own words: low/medium/high -> word (and none, if it has no such thing).
     effort_words: dict[str, str] | None = None
     vision: bool | None = None
     # The server reads the request's `tools` and reports the calls the model makes in the format it was trained on.
@@ -337,7 +337,7 @@ def read_registry() -> tuple[list[ModelEntry], bool]:
             effort_words = row.get("effort_words")
             if effort_words is not None and (
                 not isinstance(effort_words, dict)
-                or set(effort_words) != {"low", "medium", "high"}
+                or set(effort_words) - {"none"} != {"low", "medium", "high"}
                 or not all(isinstance(word, str) and _ID.fullmatch(word) for word in effort_words.values())
             ):
                 raise ValueError("invalid effort_words")

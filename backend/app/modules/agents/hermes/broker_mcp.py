@@ -928,6 +928,13 @@ _FRONTIER_ASK_TOOL = {
         "additionalProperties": False,
     },
 }
+_TAKE_BACK_TOOL = {
+    "name": "jarvis_take_back",
+    "description": ("Only when the user asks to go back: undo all that the latest answer with changes did, or the `last` "
+                    "N changes of this chat, newest first. Records, values, flowsheet, geometry."),
+    "inputSchema": {"type": "object", "properties": {"last": {"type": "integer", "minimum": 1, "maximum": 20}},
+                    "required": [], "additionalProperties": False},
+}
 _TOOL_DISCOVER_TOOL = {
     "name": "jarvis_tool_discover",
     "description": "Discover and unlock specialized tools for the current turn by area, query, or exact names.",
@@ -1046,7 +1053,7 @@ _BLOCKER_COVERAGE_ACT_TOOL = {
 }
 _RECORDS_READ_TOOL = {
     "name": "jarvis_records_read",
-    "description": "Read open roadmap items, upcoming reminders (next 30 days), and active project decisions with ledger state.",
+    "description": "Read open roadmap items, upcoming reminders (next 30 days), active project decisions with ledger state, values and open questions.",
     "inputSchema": {
         "type": "object",
         "properties": {"grant_id": {"type": "string", "maxLength": 128}},
@@ -1057,8 +1064,10 @@ _RECORDS_READ_TOOL = {
 _RECORDS_ACT_TOOL = {
     "name": "jarvis_records_act",
     "description": (
-        "Write roadmap items, dated reminders, or project decisions immediately with Undo. "
-        "Submit one owner per call: development (add_roadmap_item, add_reminder) or decisions (record_decision, set_decision_state)."
+        "Save at once, with Undo: a choice, a number (one per name), a question left open or now closed, a step, a reminder; "
+        "a value is one plain number, dot for decimals. Submit one owner per call: development (add_roadmap_item, add_reminder) or decisions (the other operations). "
+        "Each thing the user settles goes in its own place: a choice is record_decision, a number is record_value (one per name; "
+        "the new one takes the place of the old), what stays undecided is open_question, closed when a decision answers it."
     ),
     "inputSchema": {
         "type": "object",
@@ -1152,6 +1161,42 @@ _RECORDS_ACT_TOOL = {
                             "required": ["op", "decision_id", "expected_updated_at", "ledger_state"],
                             "additionalProperties": False,
                         },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "record_value"},
+                                "name": {"type": "string", "minLength": 1, "maxLength": 200},
+                                "value": {"type": "string", "minLength": 1, "maxLength": 64},
+                                "unit": {"type": "string", "minLength": 1, "maxLength": 40},
+                                "known_as": {
+                                    "type": "string",
+                                    "enum": ["candidate", "literature", "measured", "accepted"],
+                                },
+                                "source": {"type": "string", "maxLength": 500},
+                            },
+                            "required": ["op", "name", "value", "unit"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "open_question"},
+                                "title": {"type": "string", "minLength": 1, "maxLength": 300},
+                                "what_changes": {"type": "string", "maxLength": 1000},
+                            },
+                            "required": ["op", "title"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "op": {"const": "close_question"},
+                                "question_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                                "decision": {"type": ["string", "integer"]},
+                            },
+                            "required": ["op", "question_id"],
+                            "additionalProperties": False,
+                        },
                     ]
                 },
             },
@@ -1173,7 +1218,7 @@ _TOOLS = [_TOOL, _RETRIEVAL_TOOL, _DECISION_TOOL, _DEV_READ_TOOL, _REPO_READ_TOO
           _BLOCKER_COVERAGE_ACT_TOOL, _ENVIRONMENT_FETCH_TOOL,
           _BENCH_READ_TOOL, _BENCH_RUN_TOOL, _PYTHON_TOOL,
           _JARVIS_PAPER_SEARCH_TOOL, _JARVIS_PATENT_READ_TOOL, _JARVIS_WEB_SEARCH_TOOL, _JARVIS_BROWSER_PAGE_TOOL, _JARVIS_PAPER_PDF_READ_TOOL,
-          _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL, _FRONTIER_ASK_TOOL]
+          _TURN_PLAN_TOOL, _CONSULT_TOOL, _CONSULT_READ_TOOL, _FRONTIER_ASK_TOOL, _TAKE_BACK_TOOL]
 _NAMED = ({tool["name"] for tool in _TOOLS if tool is not _TOOL}
           | {"paper_search", "patent_read", "browser_page_read", "paper_pdf_read", "turn_plan", "jarvis_tool_discover"})
 

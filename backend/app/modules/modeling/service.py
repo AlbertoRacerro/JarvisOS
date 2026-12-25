@@ -320,56 +320,62 @@ def list_assumptions(workspace_id: str) -> list[AssumptionRead]:
     return rows_to_models(rows, AssumptionRead)
 
 
-def create_parameter(workspace_id: str, payload: ParameterCreate) -> ParameterRead:
+def create_parameter(
+    workspace_id: str, payload: ParameterCreate, connection: sqlite3.Connection | None = None
+) -> ParameterRead:
+    """With a connection it is one step of the caller's transaction."""
+    if connection is None:
+        with open_sqlite_connection() as own:
+            created = create_parameter(workspace_id, payload, own)
+            own.commit()
+        return created
     now = utc_now()
     record_id = str(uuid4())
-    with open_sqlite_connection() as connection:
-        _require_workspace(connection, workspace_id)
-        validate_parameter_replacement_proposal(
-            connection,
-            workspace_id=workspace_id,
-            supersedes_parameter_id=payload.supersedes_parameter_id,
-            replacement_parameter_id=record_id,
-            unit=payload.unit,
-            value=payload.value,
-        )
-        connection.execute(
-            """
-            INSERT INTO parameters (
-                id, workspace_id, name, symbol, value, unit, value_status, value_min,
-                value_max, source_ref, confidence, status, created_at, updated_at, notes,
-                supersedes_parameter_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                record_id,
-                workspace_id,
-                payload.name,
-                payload.symbol,
-                payload.value,
-                payload.unit,
-                payload.value_status,
-                payload.value_min,
-                payload.value_max,
-                payload.source_ref,
-                payload.confidence,
-                payload.status,
-                now,
-                now,
-                payload.notes,
-                payload.supersedes_parameter_id,
-            ),
-        )
-        _log_creation(
-            connection,
-            event_type="ParameterCreated",
-            target_type="Parameter",
-            target_id=record_id,
-            workspace_id=workspace_id,
-            payload={"name": payload.name, "symbol": payload.symbol, "unit": payload.unit},
-        )
-        connection.commit()
-        row = connection.execute("SELECT * FROM parameters WHERE id = ?", (record_id,)).fetchone()
+    _require_workspace(connection, workspace_id)
+    validate_parameter_replacement_proposal(
+        connection,
+        workspace_id=workspace_id,
+        supersedes_parameter_id=payload.supersedes_parameter_id,
+        replacement_parameter_id=record_id,
+        unit=payload.unit,
+        value=payload.value,
+    )
+    connection.execute(
+        """
+        INSERT INTO parameters (
+            id, workspace_id, name, symbol, value, unit, value_status, value_min,
+            value_max, source_ref, confidence, status, created_at, updated_at, notes,
+            supersedes_parameter_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            record_id,
+            workspace_id,
+            payload.name,
+            payload.symbol,
+            payload.value,
+            payload.unit,
+            payload.value_status,
+            payload.value_min,
+            payload.value_max,
+            payload.source_ref,
+            payload.confidence,
+            payload.status,
+            now,
+            now,
+            payload.notes,
+            payload.supersedes_parameter_id,
+        ),
+    )
+    _log_creation(
+        connection,
+        event_type="ParameterCreated",
+        target_type="Parameter",
+        target_id=record_id,
+        workspace_id=workspace_id,
+        payload={"name": payload.name, "symbol": payload.symbol, "unit": payload.unit},
+    )
+    row = connection.execute("SELECT * FROM parameters WHERE id = ?", (record_id,)).fetchone()
     return row_to_model(row, ParameterRead)
 
 

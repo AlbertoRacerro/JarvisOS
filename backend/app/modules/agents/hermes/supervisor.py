@@ -177,6 +177,7 @@ HERMES_TOOL_ALLOWLIST = frozenset({"mcp__jarvis__jarvis_context_preview",
                                   "mcp__jarvis__jarvis_consult", "mcp__jarvis__jarvis_consult_read",
                                   "jarvis_consult", "jarvis_consult_read",
                                   "mcp__jarvis__jarvis_frontier_ask", "jarvis_frontier_ask",
+                                  "mcp__jarvis__jarvis_take_back", "jarvis_take_back",
                                   "mcp__jarvis__jarvis_tool_discover", "jarvis_tool_discover",
                                   "memory", "session_search"})
 # "--die-with-parent" follows the thread that starts the worker, not the whole server: started from a request's
@@ -357,6 +358,8 @@ _TOOL_CAPABILITIES = {
     "mcp__jarvis__jarvis_consult_read": "jarvis.consult_read",
     "jarvis_frontier_ask": "jarvis.frontier_ask",  # opened by the user's word, read in the turn's ways
     "mcp__jarvis__jarvis_frontier_ask": "jarvis.frontier_ask",
+    "jarvis_take_back": "jarvis.take_back",
+    "mcp__jarvis__jarvis_take_back": "jarvis.take_back",
     "jarvis_tool_discover": "jarvis.tool_discover",
     "mcp__jarvis__jarvis_tool_discover": "jarvis.tool_discover",
     "jarvis_process_read": "jarvis.process_read",
@@ -670,7 +673,9 @@ CONTINUATION_REQUEST = (
 CONVERSATION_CONTINUATION = "Continue. If you need a tool, call it now in this message; otherwise give the final answer."
 MAX_CONTINUATIONS = 2  # per turn, on local routes (spec 372 item 3)
 ANNOUNCEMENT_CHARS = 400
-_ANNOUNCE_STARTS_IT = ("ora ", "adesso ", "procedo", "passo a", "calcolo ", "eseguo", "lancio", "verifico", "cerco ",
+# "Ora calcolo la portata" is about to do something; "Ora puoi pensarci" is an answer.
+_ANNOUNCE_NOW_IT = re.compile(r"(?:ora|adesso)\s+(?:(?:lo|la|li|le|ne|ti|ci|vi|mi)\s+)?(?!sono\b)\w+o\b")
+_ANNOUNCE_STARTS_IT = ("procedo", "passo a", "calcolo ", "eseguo", "lancio", "verifico", "cerco ",
                        "controllo ora", "devo ora", "then i", "next i")
 _CONTINUATION_REPLY_CHARS = 2000  # echo of the unfinished reply, kept short for the step budget
 _WAITS_FOR_THE_USER = re.compile(
@@ -765,7 +770,8 @@ def is_unlabelled_answer(text: str, *, conversation: bool = False) -> bool:
     last = re.split(r"(?<=[.!?:])\s+|\n+", text.strip())[-1].lstrip("*_#>- ").lower()
     if last.startswith("let me know") or _WAITS_FOR_THE_USER.search(last):  # an offer, not something about to be done
         return True
-    return not last.endswith((":", "…", "...")) and not last.startswith((*_ANNOUNCE_STARTS, *_ANNOUNCE_STARTS_IT))
+    return (not last.endswith((":", "…", "...")) and not last.startswith((*_ANNOUNCE_STARTS, *_ANNOUNCE_STARTS_IT))
+            and not _ANNOUNCE_NOW_IT.match(last))
 
 
 def _tool_call_proposal(text: str) -> dict[str, Any] | None:
@@ -850,13 +856,31 @@ def compact_tool_schemas(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [compact(tool) for tool in tools]
 
 
-def _local_tool_prompt_param(schema: Any) -> str:
-    if isinstance(schema, dict):
-        enum_values = schema.get("enum")
-        if isinstance(enum_values, list) and enum_values:
-            return "|".join(str(value) for value in enum_values)
-        return str(schema.get("type", "object"))
-    return "object"
+def _local_tool_prompt_param(schema: Any) -> Any:
+    """The shape of an argument in the fewest words that still let the model fill it: "?" marks what may be left out."""
+    if not isinstance(schema, dict):
+        return "object"
+    if "const" in schema:
+        return "null" if schema["const"] is None else schema["const"]
+    enum_values = schema.get("enum")
+    if isinstance(enum_values, list) and enum_values:
+        return "|".join(str(value) for value in enum_values)
+    branches = schema.get("oneOf") or schema.get("anyOf")
+    if isinstance(branches, list) and branches:
+        shapes = [_local_tool_prompt_param(branch) for branch in branches]
+        if all(isinstance(shape, str) for shape in shapes):
+            return "|".join(dict.fromkeys(shapes))
+        return {"one of": shapes}
+    kind = schema.get("type", "object")
+    if kind == "array" and isinstance(schema.get("items"), dict):
+        return [_local_tool_prompt_param(schema["items"])]
+    properties = schema.get("properties")
+    if kind == "object" and isinstance(properties, dict) and properties:
+        required = schema.get("required", [])
+        return {name if name in required else f"{name}?": _local_tool_prompt_param(item) for name, item in properties.items()}
+    if kind == "object" and isinstance(schema.get("additionalProperties"), dict):
+        return {"<name>": _local_tool_prompt_param(schema["additionalProperties"])}
+    return "|".join(str(item) for item in kind) if isinstance(kind, list) else str(kind)
 
 
 def _local_tool_prompt(tool: dict[str, Any]) -> dict[str, Any]:
@@ -1339,10 +1363,14 @@ def dispatch_tool(
             result=result, error_code=None if result is not None else error,
             completed_at=now,
         )
-    if call.capability_id == "jarvis.frontier_ask":
+    if call.capability_id in {"jarvis.frontier_ask", "jarvis.take_back"}:
+        from app.modules.agents.hermes.take_back_tool import dispatch_take_back_tool
         from app.modules.consult.frontier import dispatch_frontier_tool
 
-        result, error = dispatch_frontier_tool(call, turn_id=interaction_id, ways=ways, stopped=stopped)
+        if call.capability_id == "jarvis.take_back":
+            result, error = dispatch_take_back_tool(call, error)
+        else:
+            result, error = dispatch_frontier_tool(call, turn_id=interaction_id, ways=ways, stopped=stopped)
         return StructuredToolResult(
             call_id=call.call_id, capability_id=call.capability_id,
             status="succeeded" if result is not None else "refused",
@@ -2582,7 +2610,7 @@ class HermesSupervisor:
             grant_id = (
                 arguments.pop("grant_id", None) or "session-turn"
                 if capability_id in {"jarvis.turn_plan", "jarvis.consult", "jarvis.consult_read", "jarvis.frontier_ask",
-                                     "jarvis.tool_discover"}
+                                     "jarvis.take_back", "jarvis.tool_discover"}
                 else arguments.pop("grant_id")
             )
             call = StructuredToolCall(

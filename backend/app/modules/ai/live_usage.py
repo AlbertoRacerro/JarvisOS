@@ -96,6 +96,11 @@ class RunningRequest:
                 delta = choice.get("delta") or {}
                 if delta.get("reasoning_content"):
                     self.thinking.append(delta["reasoning_content"])
+                    if len(self.thinking) % 200 == 0 and (whole := before_the_loop("".join(self.thinking))) is not None:
+                        # The same words again and again are no longer thinking: it concludes from what came before.
+                        self.thinking = [whole]
+                        message = {"role": "assistant", "content": "", "reasoning_content": whole}
+                        return {**body, "choices": [{"index": 0, "message": message, "finish_reason": "length"}]}
                 if delta.get("content"):
                     content.append(delta["content"])
                 for part in delta.get("tool_calls") or []:
@@ -189,6 +194,14 @@ class ThinkingRead(BaseModel):
     end: int
     text: str
     repeating: bool = False
+
+
+def before_the_loop(text: str) -> str | None:
+    """The reasoning without its endless part, when the last lines were already written word for word four times."""
+    tail, recent = text[-240:], text[-16_000:]
+    if len(set(tail.split())) < 15 or recent.count(tail) < 4:
+        return None
+    return text[:text.index(tail) + len(tail)]
 
 
 def _repeats(text: str) -> bool:

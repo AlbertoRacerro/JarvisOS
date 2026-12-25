@@ -213,7 +213,8 @@ def widen_numbers(question: str) -> str:
 def _piece(text: str) -> re.Pattern[str] | None:
     """The same words however they are joined: "4,2 L/min" finds "4.2 l/min", "water jets" finds "water-jets"."""
     words = r"[\W_]*".join(map(re.escape, _TOKEN.findall(text)))
-    return re.compile(rf"(?<![^\W_]){words}(?![^\W_])", re.I) if words else None
+    # "4" is not the beginning of "4.2".
+    return re.compile(rf"(?<![^\W_])(?<!\d[.,]){words}(?![^\W_])(?![.,]\d)", re.I) if words else None
 
 
 def _apply(query: str, changes: list[dict[str, str]], private: str) -> tuple[str, list[str]]:
@@ -240,7 +241,7 @@ def _apply(query: str, changes: list[dict[str, str]], private: str) -> tuple[str
                 continue
             named = [word for word in words if word.lower() in known and (len(word) > 3 or word.isdigit())]
             for word in named:
-                query = re.sub(rf"(?<![^\W_]){re.escape(word)}(?![^\W_])", "", query, flags=re.I)
+                query = re.sub(rf"(?<![^\W_])(?<!\d[.,]){re.escape(word)}(?![^\W_])(?![.,]\d)", "", query, flags=re.I)
             if not named:
                 continue
             cut = " ".join(named)  # only what the text itself said is told back
