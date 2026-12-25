@@ -40,6 +40,8 @@ export type LightBeamDraft = {
   fluxText: string;
 };
 
+export const LIGHT_LIMIT_KEYS = ["wall_seconds", "memory_bytes", "tmp_bytes", "cpus"] as const;
+
 export type LightHistoryDraft = {
   flowRunId: string;
   seedsText: string;
@@ -53,7 +55,7 @@ export type LightHistoryDraft = {
   beamsSource: string;
   absorptionK: DraftValue;
   darkThreshold: DraftValue;
-  memoryBytes: DraftValue;
+  limits: Record<string, DraftValue>;
 };
 
 /** Finished, converged, non-stale single-phase Spec 491 flow runs with an authenticated U digest. */
@@ -164,6 +166,15 @@ export function lightDraftFrom(
     ? (light?.values?.window_patches as string[])
     : [];
 
+  const limitKeys = new Set<string>(LIGHT_LIMIT_KEYS);
+  if (limits?.values) {
+    for (const k of Object.keys(limits.values)) limitKeys.add(k);
+  }
+  const draftLimits: Record<string, DraftValue> = {};
+  for (const k of limitKeys) {
+    draftLimits[k] = sourcedEntry(limits, k);
+  }
+
   return {
     flowRunId,
     seedsText: formatSeedsText(tracks?.values?.seeds),
@@ -177,7 +188,7 @@ export function lightDraftFrom(
     beamsSource: light?.sources?.beams ?? "default",
     absorptionK: sourcedEntry(light, "absorption_coefficient_1_m"),
     darkThreshold: sourcedEntry(exposure, "dark_threshold_w_m2"),
-    memoryBytes: sourcedEntry(limits, "memory_bytes"),
+    limits: draftLimits,
   };
 }
 
@@ -297,10 +308,12 @@ export function lightSetupPayload(
 
   const limVals: Record<string, unknown> = {};
   const limSrcs: Record<string, string> = {};
-  if (draft.memoryBytes.source !== "default" && draft.memoryBytes.text.trim() !== "") {
-    const n = Number(draft.memoryBytes.text);
-    limVals.memory_bytes = Number.isInteger(n) ? n : draft.memoryBytes.text;
-    limSrcs.memory_bytes = draft.memoryBytes.source;
+  for (const [key, entry] of Object.entries(draft.limits)) {
+    if (entry.source !== "default" && entry.text.trim() !== "") {
+      const n = Number(entry.text);
+      limVals[key] = Number.isFinite(n) ? n : entry.text.trim();
+      limSrcs[key] = entry.source;
+    }
   }
 
   void schema;

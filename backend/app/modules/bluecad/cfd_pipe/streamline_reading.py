@@ -175,7 +175,7 @@ def assemble_tracks(raw: RawTracks, seeds: Sequence[Sequence[float]], boundary: 
             "end": end, "end_patch": end_patch, "complete": complete, "samples": samples,
             "points": points, "speeds": speeds, "times": times,
         })
-    tracks.sort(key=lambda item: item["seed_index"])
+    tracks.sort(key=lambda item: int(item["seed_index"]))  # type: ignore[call-overload]
     dropped = sorted(set(range(len(seeds))) - set(matched))
     return {"tracks": tracks, "dropped_seeds": [{"seed_index": i, "seed": [float(v) for v in seeds[i]]}
                                                 for i in dropped],

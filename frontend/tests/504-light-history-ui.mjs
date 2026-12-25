@@ -92,6 +92,11 @@ const edited = {
   beamsSource: "user",
   absorptionK: { text: "20", source: "user" },
   darkThreshold: { text: "15", source: "user" },
+  limits: {
+    ...initial.limits,
+    wall_seconds: { text: "180", source: "chat" },
+    cpus: { text: "2", source: "user" },
+  },
 };
 assert.deepEqual(lightDraftProblems(edited), []);
 const payload = lightSetupPayload(edited, schema);
@@ -102,6 +107,8 @@ assert.deepEqual(payload.light.values, {
   absorption_coefficient_1_m: 20,
 });
 assert.deepEqual(payload.exposure.values, { dark_threshold_w_m2: 15 });
+assert.deepEqual(payload.limits.values, { wall_seconds: 180, cpus: 2 });
+assert.deepEqual(payload.limits.sources, { wall_seconds: "chat", cpus: "user" });
 
 const saved = {
   component_id: "c1",

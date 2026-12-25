@@ -19,6 +19,7 @@ false); publication is gated elsewhere, from these server records only.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -583,7 +584,7 @@ def light_history_coverage(
                 )
                 + (
                     "; linear-in-time radiant exposure and dark-spell threshold"
-                    if exposure_admission is not None
+                    if light_admission is not None and exposure_admission is not None
                     else ""
                 )
             ),
@@ -638,7 +639,7 @@ def light_history_coverage(
                 "algorithm": light_settings.ALGORITHM,
                 "tracks": True,
                 "collimated_light": light_admission is not None,
-                "exposure": exposure_admission is not None,
+                "exposure": light_admission is not None and exposure_admission is not None,
             },
         },
         "entries": entries,
@@ -1181,11 +1182,23 @@ def rerun_light_history_threshold(
             **dict(parent.get("settings") or {}),
             "exposure": {"values": dict(exposure_admission.values), "sources": dict(exposure_admission.sources)},
         }
+        updated_coverage = copy.deepcopy(parent.get("coverage")) if isinstance(parent.get("coverage"), dict) else None
+        if isinstance(updated_coverage, dict):
+            scope = updated_coverage.get("scope")
+            if isinstance(scope, dict) and isinstance(scope.get("physics"), dict):
+                scope["physics"]["exposure"] = True
+            entries = updated_coverage.get("entries")
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict) and entry.get("id") == "modelled_physics":
+                        detail = str(entry.get("detail") or "")
+                        if "dark-spell threshold" not in detail:
+                            entry["detail"] = detail + "; linear-in-time radiant exposure and dark-spell threshold"
         record = {
             **{k: v for k, v in parent.items() if k not in {
                 "run_id", "queued_at", "started_at", "finished_at", "events", "events_truncated",
                 "threshold_rerun_of", "exposure_digest", "setup_digest", "settings", "track_summaries",
-                "distribution", "source", "live",
+                "distribution", "source", "live", "coverage",
             }},
             "run_id": run_id,
             "threshold_rerun_of": parent_run_id,
@@ -1194,6 +1207,7 @@ def rerun_light_history_threshold(
             "settings": _finite(new_settings),
             "track_summaries": new_summary_tracks,
             "distribution": dist,
+            "coverage": updated_coverage,
             "source": source if source in {"user", "agent"} else "unknown",
             "queued_at": now,
             "started_at": now,

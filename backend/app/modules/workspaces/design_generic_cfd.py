@@ -842,7 +842,7 @@ class LightHistorySetupSet(BaseModel):
 
 class LightThresholdRerunRequest(BaseModel):
     model_config = {"extra": "forbid"}
-    dark_threshold_w_m2: float | None = None
+    dark_threshold_w_m2: Any = None
     source: str = "user"
 
 
@@ -964,7 +964,8 @@ def _verify_flow_run_for_light(
                 "message": "Referenced flow run is stale against the current geometry or mesh setup.",
             },
         )
-    mesh_info = mesh_run.get("mesh") if isinstance(mesh_run.get("mesh"), dict) else {}
+    raw_mesh_info = mesh_run.get("mesh")
+    mesh_info: dict[str, Any] = raw_mesh_info if isinstance(raw_mesh_info, dict) else {}
     if (
         mesh_run.get("state") != "finished"
         or mesh_info.get("status") != "meshed"
@@ -1037,17 +1038,18 @@ def _light_setup_staleness(
         reasons.append("flow_setup_changed")
 
     try:
-        mesh_run = case_runs.read_mesh_run(workspace_id, component_id, mesh_run_id)
+        loaded_mesh_run: dict[str, Any] | None = case_runs.read_mesh_run(workspace_id, component_id, mesh_run_id)
     except case_runs.CaseRunError:
         reasons.append("mesh_run_missing")
-        mesh_run = None
-    else:
-        mesh_info = mesh_run.get("mesh") if isinstance(mesh_run.get("mesh"), dict) else {}
-        if mesh_run.get("state") != "finished" or mesh_info.get("status") != "meshed":
+        loaded_mesh_run = None
+    if loaded_mesh_run is not None:
+        raw_m_info = loaded_mesh_run.get("mesh")
+        m_info: dict[str, Any] = raw_m_info if isinstance(raw_m_info, dict) else {}
+        if loaded_mesh_run.get("state") != "finished" or m_info.get("status") != "meshed":
             reasons.append("mesh_run_not_meshed")
         elif (
-            (current_candidate_digest is not None and mesh_run.get("candidate_digest") != current_candidate_digest)
-            or mesh_run.get("setup_digest") != saved_mesh_setup_digest
+            (current_candidate_digest is not None and loaded_mesh_run.get("candidate_digest") != current_candidate_digest)
+            or loaded_mesh_run.get("setup_digest") != saved_mesh_setup_digest
         ):
             reasons.append("mesh_run_stale")
 
@@ -1058,10 +1060,10 @@ def _light_setup_staleness(
     else:
         if flow_run.get("setup_digest") != saved_flow_setup_digest:
             reasons.append("flow_run_stale")
-        if mesh_run is not None:
+        if loaded_mesh_run is not None:
             flow_case_dir = case_runs._run_dir(workspace_id, component_id, flow_run_id) / "case"
             try:
-                _, vel = read_source_velocity(flow_run, flow_case_dir, mesh_run)
+                _, vel = read_source_velocity(flow_run, flow_case_dir, loaded_mesh_run)
                 if vel.get("sha256") != saved_velocity.get("sha256"):
                     reasons.append("velocity_changed")
             except VelocityError as exc:
@@ -1722,8 +1724,11 @@ def perform_light_history_threshold_rerun(
     payload: LightThresholdRerunRequest | None = None,
     *,
     actor: str = "local-user",
+    create_undo: bool = False,
 ) -> dict[str, Any]:
     """Recompute only exposure & dark spells for a new threshold, keeping tracks and G intact."""
+    with open_sqlite_connection() as connection:
+        _active_version(connection, project_id, version_id, version_id)
     workspace_id, current = _light_run_context(project_id, version_id, component_id)
     try:
         parent = case_runs.read_light_history_run(workspace_id, component_id, run_id, include_results=False)
@@ -1792,7 +1797,69 @@ def perform_light_history_threshold_rerun(
         )
     except case_runs.CaseRunError as error:
         raise HTTPException(error.status, detail={"code": error.code, "message": error.message}) from error
-    return _with_light_run_staleness(rerun, current)
+
+    undo_token: str | None = None
+    if req.dark_threshold_w_m2 is not None:
+        now = utc_now()
+        with open_sqlite_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            comp = _component(connection, project_id, version_id, component_id)
+            existing = connection.execute(
+                "SELECT * FROM design_component_light_setups WHERE component_id = ?",
+                (component_id,),
+            ).fetchone()
+            if existing is not None:
+                saved_settings = json.loads(existing["settings_json"])
+                saved_settings["exposure"] = {
+                    "values": dict(exposure_adm.values),
+                    "sources": dict(exposure_adm.sources),
+                }
+                saved_limits = (saved_settings.get("limits") or {}).get("values") or {}
+                updated_digest = _light_setup_digest(
+                    str(existing["flow_run_id"]),
+                    str(existing["tracks_digest"]),
+                    existing["light_digest"],
+                    exposure_adm.digest,
+                    dict(saved_limits),
+                )
+                if create_undo:
+                    undo_token = uuid4().hex
+                    connection.execute(
+                        "INSERT INTO design_component_light_undo "
+                        "(undo_token, component_id, previous_row_json, created_revision, created_setup_digest, "
+                        "created_at, consumed_at) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                        (
+                            undo_token,
+                            component_id,
+                            json.dumps(dict(existing), sort_keys=True, separators=(",", ":"), allow_nan=False),
+                            int(comp["revision"]) + 1,
+                            updated_digest,
+                            now,
+                        ),
+                    )
+                connection.execute(
+                    "UPDATE design_component_light_setups SET settings_json = ?, setup_digest = ?, "
+                    "exposure_digest = ?, updated_at = ?, updated_by = ? WHERE component_id = ?",
+                    (
+                        json.dumps(saved_settings, sort_keys=True, separators=(",", ":"), allow_nan=False),
+                        updated_digest,
+                        exposure_adm.digest,
+                        now,
+                        actor,
+                        component_id,
+                    ),
+                )
+                connection.execute(
+                    "UPDATE design_components SET revision = revision + 1, updated_at = ? WHERE id = ?",
+                    (now, component_id),
+                )
+                connection.commit()
+        _, current = _light_run_context(project_id, version_id, component_id)
+
+    result = _with_light_run_staleness(rerun, current)
+    if undo_token is not None:
+        result["undo_token"] = undo_token
+    return result
 
 
 @router.post("/{component_id}/light-history-runs/{run_id}/threshold-rerun", status_code=201)

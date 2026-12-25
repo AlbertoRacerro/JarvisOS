@@ -484,9 +484,18 @@ def test_light_history_routes_lifecycle_threshold_rerun_and_staleness(monkeypatc
         assert calls == []  # zero OpenFOAM calls!
         rerun = rerun_resp.json()
         assert rerun["threshold_rerun_of"] == f_run_id
+        assert rerun["stale"] is False
+        assert rerun["stage_stale"] == {"tracks": False, "light": False, "exposure": False}
+        assert rerun["coverage"]["scope"]["physics"]["exposure"] is True
         assert rerun["tracks_digest"] == detail["tracks_digest"]
         assert rerun["light_digest"] == detail["light_digest"]
         assert rerun["exposure_digest"] != detail["exposure_digest"]
+        # Bool threshold must be rejected (not coerced to 1.0)
+        bool_resp = client.post(
+            f"{base}/{component_id}/light-history-runs/{f_run_id}/threshold-rerun",
+            json={"dark_threshold_w_m2": True, "source": "user"},
+        )
+        assert bool_resp.status_code == 422
         assert [t["g_w_m2"] for t in rerun["results"]["tracks"]] == [t["g_w_m2"] for t in detail["results"]["tracks"]]
         assert [t["points"] for t in rerun["results"]["tracks"]] == [t["points"] for t in detail["results"]["tracks"]]
         assert [t["exposure"]["dose_j_m2"] for t in rerun["results"]["tracks"]] == [
@@ -642,9 +651,15 @@ def test_hermes_light_history_tools_parity_chat_attribution_and_undo(monkeypatch
         assert a_rerun.result["source"] == "agent"
         assert a_rerun.result["settings"]["exposure"]["sources"]["dark_threshold_w_m2"] == "chat"
 
-        # Undo restores tracks-only user setup
-        undo_resp = client.post(f"{base}/{component_id}/light-history-setup/undo/{a_chat.result['undo_token']}")
+        # Threshold rerun updated the saved setup with its own undo token, superseding a_chat's token
+        assert a_rerun.result["undo_token"]
+        superseded_resp = client.post(f"{base}/{component_id}/light-history-setup/undo/{a_chat.result['undo_token']}")
+        assert superseded_resp.status_code == 409
+        assert superseded_resp.json()["detail"]["code"] == "undo_superseded"
+
+        # Undoing a_rerun restores the pre-rerun setup (dark_threshold_w_m2=10.0, user seeds intact)
+        undo_resp = client.post(f"{base}/{component_id}/light-history-setup/undo/{a_rerun.result['undo_token']}")
         assert undo_resp.status_code == 200
         restored = undo_resp.json()["setup"]
-        assert restored["settings"]["light"] is None
+        assert restored["settings"]["exposure"]["values"]["dark_threshold_w_m2"] == 10.0
         assert restored["settings"]["tracks"]["sources"]["seeds"] == "user"

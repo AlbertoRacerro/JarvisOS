@@ -537,16 +537,16 @@ def dispatch_generic_cfd_act_tool(
 
             by_group = {"tracks": (t_vals, t_srcs), "light": (l_vals, l_srcs), "exposure": (e_vals, e_srcs)}
             for group_name, raw_group in (("tracks", raw_tracks), ("light", raw_light), ("exposure", raw_exposure)):
-                if raw_group:
+                if isinstance(raw_group, dict) and raw_group:
                     g_vals, g_srcs = by_group[group_name]
                     for key, val in raw_group.items():
                         g_vals[key] = val
                         g_srcs[key] = "chat"
-            if raw_limits:
+            if isinstance(raw_limits, dict) and raw_limits:
                 for key, val in raw_limits.items():
                     lim_vals[key] = val
                     lim_srcs[key] = "chat"
-            if raw_settings:
+            if isinstance(raw_settings, dict) and raw_settings:
                 for key, val in raw_settings.items():
                     spec = light_settings.EDITABLE_FIELDS.get(key)
                     group_name = spec.group if spec is not None else "tracks"
@@ -554,7 +554,7 @@ def dispatch_generic_cfd_act_tool(
                     g_vals[key] = val
                     g_srcs[key] = "chat"
 
-            payload = LightHistorySetupSet(
+            light_payload = LightHistorySetupSet(
                 flow_run_id=target_flow_run_id,
                 tracks=SourcedValues(values=t_vals, sources=t_srcs),
                 light=SourcedValues(values=l_vals, sources=l_srcs),
@@ -568,7 +568,7 @@ def dispatch_generic_cfd_act_tool(
                 project_id,
                 version_id,
                 component_id,
-                payload,
+                light_payload,
                 actor=actor,
                 create_undo=True,
             )
@@ -602,14 +602,18 @@ def dispatch_generic_cfd_act_tool(
             }, error
 
         if op == "rerun_light_threshold":
+            if any(k in args for k in ("mesh_run_id", "flow_run_id", "tracks", "light", "limits")):
+                return None, "invalid_arguments"
             req_run_id = args.get("run_id")
             if not isinstance(req_run_id, str) or not req_run_id.strip():
                 return None, "invalid_arguments"
-            threshold = args.get("dark_threshold_w_m2")
-            if threshold is None and isinstance(args.get("exposure"), dict):
-                threshold = args["exposure"].get("dark_threshold_w_m2")
-            if threshold is None and isinstance(args.get("settings"), dict):
-                threshold = args["settings"].get("dark_threshold_w_m2")
+            threshold: Any = args.get("dark_threshold_w_m2")
+            raw_exp_arg = args.get("exposure")
+            if threshold is None and isinstance(raw_exp_arg, dict):
+                threshold = raw_exp_arg.get("dark_threshold_w_m2")
+            raw_set_arg = args.get("settings")
+            if threshold is None and isinstance(raw_set_arg, dict):
+                threshold = raw_set_arg.get("dark_threshold_w_m2")
             actor = f"agent:local:{ai_job_id}" if isinstance(ai_job_id, str) and ai_job_id.strip() else "agent:local:hermes"
             rerun = perform_light_history_threshold_rerun(
                 project_id,
@@ -618,6 +622,7 @@ def dispatch_generic_cfd_act_tool(
                 req_run_id.strip(),
                 LightThresholdRerunRequest(dark_threshold_w_m2=threshold, source="chat"),
                 actor=actor,
+                create_undo=threshold is not None,
             )
             return {
                 "project_id": project_id,

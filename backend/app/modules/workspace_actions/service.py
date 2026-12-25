@@ -228,6 +228,23 @@ def _studio_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
     return SurfaceBrief.model_validate({**payload, "digest": _digest(payload)})
 
 
+def _requirements_text(connection: sqlite3.Connection, project_id: str) -> str:
+    from app.modules.workspaces.design_requirements import describe
+
+    try:
+        return describe(connection, project_id)
+    except Exception:  # the chat must open even when a stored result is damaged
+        logging.getLogger(__name__).exception("Requirements not read for the chat")
+        return "The project's requirements could not be read: say so if they matter for the answer.\n"
+
+
+def _whole_lines(text: str, room: int) -> str:
+    """As many whole lines as fit: half a requirement would say something else."""
+    if len(text) <= room:
+        return text
+    return text[:room].rsplit("\n", 1)[0] + "\n" if "\n" in text[:max(room, 0)] else ""
+
+
 def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
     from app.modules.workspaces import kpi_preferences
     from app.modules.workspaces.version_pareto import pareto_for_project
@@ -242,6 +259,7 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
         curr = kpi_preferences.current(project_id, connection=connection)
         pareto_info = pareto_for_project(connection, project_id, None, [])
         opened = open_component(connection, project_id, ref.component_id, ref.stage)
+        requirements = _requirements_text(connection, project_id)
     if ref.stage == VARIANT_PLANT:
         opened = "Impianto di una variante", ("On screen now: the plant of another design version. The chat cannot read or change it "
                                               "yet, only the first version's plant: say so if asked about it.\n")
@@ -280,7 +298,6 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
     if opened:
         summary = opened[0] + (f" · {SECTIONS.get(ref.stage, ref.stage)}" if ref.stage else "")
     text = (
-        (opened[1] if opened else "") +
         f"Design project {project_id}; versions={version_count}; base_revision={base_revision} "
         "(copy exactly into jarvis_versions_act).\n"
         f"{current_line}"
@@ -290,7 +307,11 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
         '"note":"optional short note"}.\n'
         "Limits: 1-8 objectives; sense is minimize or maximize; weights >= 0 with at least one > 0; "
         "no duplicate KPI names; note <= 200 chars without secrets or paths."
-    )[:6000]
+    )
+    # The instructions always stay whole; the open component keeps at least what the requirements leave.
+    room = BRIEF_TEXT_LIMIT - len(text)
+    requirements = _whole_lines(requirements, min(2500, room))
+    text = ((_whole_lines(opened[1], room - len(requirements)) if opened else "") + requirements + text)[:BRIEF_TEXT_LIMIT]
     actions = ["set_kpi_preferences"]
     limits = [
         "1-8 objectives; sense minimize or maximize; weights >= 0 with at least one > 0",
@@ -310,6 +331,15 @@ def _versions_brief(workspace_id: str, ref: SurfaceRef) -> SurfaceBrief:
         "limits": limits,
     }
     return SurfaceBrief.model_validate({**payload, "digest": _digest(payload)})
+
+
+def _plant_requirements(workspace_id: str) -> str:
+    """The same lines on the plant page, shorter: its brief also carries the whole action vocabulary."""
+    with open_sqlite_connection(read_only=True) as connection:
+        row = connection.execute("SELECT project_id FROM design_project_versions WHERE data_workspace_id = ? AND active = 1",
+                                 (workspace_id,)).fetchone()
+        text = _requirements_text(connection, row["project_id"]) if row else ""
+    return _whole_lines(text, 900)
 
 
 def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
@@ -501,7 +531,7 @@ def surface_brief(workspace_id: str, ref: SurfaceRef | None) -> SurfaceBrief:
         )
         text = _fit_process_brief(
             header=(f"Process workspace {workspace_id}; draft {draft_id}; head revision {record['revision']}\n"
-                    f"Results: {projection['results']['state']}\n"),
+                    f"Results: {projection['results']['state']}\n{_plant_requirements(workspace_id)}"),
             objects=objects, document=document, selected_line=f"Selected: {selected_names or 'none'}\n",
             pbr_rows=pbr_rows, reaction_rows=reaction_rows, run_summary=run_summary,
             selected_context=selected_context, limit_summary=compared + limit_summary, tail=tail)

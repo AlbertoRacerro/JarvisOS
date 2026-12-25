@@ -79,7 +79,11 @@ function LightIrradiancePlot({
   const tMin = times[0];
   const tMax = times[n - 1];
   const dt = Math.max(tMax - tMin, 1e-12);
-  const gMax = Math.max(...g, threshold ?? 0, 1e-6);
+  let peakG = 0;
+  for (let i = 0; i < g.length; i++) {
+    if (g[i] > peakG) peakG = g[i];
+  }
+  const gMax = Math.max(peakG, threshold ?? 0, 1e-6);
   const w = 420;
   const h = 130;
   const pad = 16;
@@ -109,7 +113,7 @@ function LightIrradiancePlot({
       </svg>
       <figcaption className="draft-hint">
         G(t) from t = {formatObservableValue(tMin)} s to {formatObservableValue(tMax)} s (peak{" "}
-        {formatObservableValue(Math.max(...g))} W/m²
+        {formatObservableValue(peakG)} W/m²
         {threshold != null ? `; dark threshold ${formatObservableValue(threshold)} W/m² dashed` : ""}).
       </figcaption>
     </figure>
@@ -202,8 +206,10 @@ function LightHistoryRunEvidence({
       ? String(run.settings.exposure.values.dark_threshold_w_m2)
       : "10";
   const [rerunThreshold, setRerunThreshold] = useState<string>(currentThreshold);
+  const [thresholdError, setThresholdError] = useState<string | null>(null);
   useEffect(() => {
     setRerunThreshold(currentThreshold);
+    setThresholdError(null);
     setSelectedSeedIdx(tracks[0]?.seed_index ?? summaryTracks[0]?.seed_index ?? null);
   }, [run.run_id, currentThreshold]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -250,19 +256,33 @@ function LightHistoryRunEvidence({
             id={`light-threshold-rerun-${run.run_id}`}
             aria-label="New dark threshold (W/m2)"
             value={rerunThreshold}
-            onChange={(e) => setRerunThreshold(e.target.value)}
+            onChange={(e) => {
+              setRerunThreshold(e.target.value);
+              setThresholdError(null);
+            }}
             style={{ width: "8rem" }}
           />{" "}
           <button
             type="button"
             disabled={busy || run.stage_stale.tracks || run.stage_stale.light}
             onClick={() => {
-              const val = Number(rerunThreshold);
-              if (Number.isFinite(val)) void onThresholdRerun(run.run_id, val);
+              const trimmed = rerunThreshold.trim();
+              const val = Number(trimmed);
+              if (!trimmed || !Number.isFinite(val) || val < 0) {
+                setThresholdError("Enter a finite non-negative dark threshold (W/m²).");
+                return;
+              }
+              setThresholdError(null);
+              void onThresholdRerun(run.run_id, val);
             }}
           >
             Rerun threshold only
           </button>
+          {thresholdError ? (
+            <p role="alert" className="design-project__error">
+              {thresholdError}
+            </p>
+          ) : null}
           <p className="draft-hint">
             Recomputes dose, dark time, longest dark spell, and transitions while keeping tracks and G(t) untouched.
           </p>
@@ -465,6 +485,7 @@ function LightHistoryRunEvidence({
       <SourcedGroupSummary title="Tracker settings used" part={run.settings?.tracks} />
       <SourcedGroupSummary title="Light settings used" part={run.settings?.light} />
       <SourcedGroupSummary title="Exposure settings used" part={run.settings?.exposure} />
+      <SourcedGroupSummary title="Resource limits used" part={run.settings?.limits} />
 
       <details>
         <summary>Tool versions, runs &amp; generated files · {run.tool_runs?.length ?? 0} tool runs</summary>
@@ -520,13 +541,29 @@ export default function CfdLightHistorySection({
   const [consoleError, setConsoleError] = useState<string | null>(null);
 
   const alive = useRef(true);
+  const scopeRef = useRef(0);
   const cursorRef = useRef(0);
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
+      scopeRef.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    scopeRef.current += 1;
+    setSelectedRunId(null);
+    setRunDetail(null);
+    setLogRunId(null);
+    setRuns([]);
+    setRunError(null);
+    setSaveError(null);
+    setUndoNotice(null);
+    setEditNotice(null);
+    setConsoleError(null);
+    setConsoleState(emptyConsole(null));
+  }, [projectId, versionId, componentId]);
 
   useEffect(() => {
     let active = true;
@@ -550,12 +587,15 @@ export default function CfdLightHistorySection({
   }, [projectId, versionId, componentId, reloads]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadRuns = useCallback(() => {
+    const scope = scopeRef.current;
     return listComponentLightHistoryRuns(projectId, versionId, componentId)
       .then((items) => {
-        if (alive.current) setRuns(items);
+        if (alive.current && scopeRef.current === scope) setRuns(items);
       })
       .catch((cause: unknown) => {
-        if (alive.current) setRunError(errorText(cause, "Light history runs are unavailable."));
+        if (alive.current && scopeRef.current === scope) {
+          setRunError(errorText(cause, "Light history runs are unavailable."));
+        }
       });
   }, [projectId, versionId, componentId]);
 
@@ -637,6 +677,10 @@ export default function CfdLightHistorySection({
   );
 
   const eligibleFlows = useMemo(() => eligibleFlowRunsForLight(flowRuns), [flowRuns]);
+  useEffect(() => {
+    if (!eligibleFlows.length) return;
+    setDraft((prev) => (prev && !prev.flowRunId ? { ...prev, flowRunId: eligibleFlows[0].run_id } : prev));
+  }, [eligibleFlows]);
   const selectedFlow = useMemo(
     () => flowRuns.find((r) => r.run_id === draft?.flowRunId),
     [flowRuns, draft?.flowRunId],
@@ -735,7 +779,9 @@ export default function CfdLightHistorySection({
       if (!alive.current) return;
       setSelectedRunId(rerun.run_id);
       setRunDetail(rerun);
+      setReloads((c) => c + 1);
       void loadRuns();
+      await onChanged?.();
     } catch (cause) {
       if (alive.current) setRunError(errorText(cause, "Threshold-only rerun was refused."));
     } finally {
@@ -1156,6 +1202,74 @@ export default function CfdLightHistorySection({
               </table>
             </div>
           </div>
+
+          {Object.keys(schema.limits ?? {}).length ? (
+            <details className="design-project__fold" aria-label="Light history resource limits">
+              <summary>Resource limits ({Object.keys(schema.limits).length})</summary>
+              <table className="design-project__table">
+                <thead>
+                  <tr>
+                    <th>Limit</th>
+                    <th>Value</th>
+                    <th>Unit</th>
+                    <th>Bounds / host ceiling</th>
+                    <th>Source</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(schema.limits).map(([key, info]) => {
+                    const entry = draft.limits[key] ?? { text: "", source: "default" };
+                    const ceiling = schema.host_ceilings?.[key];
+                    return (
+                      <tr key={key}>
+                        <td>{key}</td>
+                        <td>
+                          <input
+                            aria-label={`Light limit ${key}`}
+                            placeholder={`default ${valueText(info.default)}`}
+                            value={entry.text}
+                            onChange={(e) =>
+                              setDraft({
+                                ...draft,
+                                limits: {
+                                  ...draft.limits,
+                                  [key]: {
+                                    text: e.target.value,
+                                    source: e.target.value.trim() ? "user" : "default",
+                                  },
+                                },
+                              })
+                            }
+                          />
+                        </td>
+                        <td>{info.unit}</td>
+                        <td>
+                          {info.minimum} to {info.maximum}
+                          {ceiling != null ? ` (host ${ceiling})` : ""}
+                        </td>
+                        <td>{entry.source}</td>
+                        <td>
+                          <button
+                            type="button"
+                            disabled={entry.source === "default" && !entry.text}
+                            onClick={() =>
+                              setDraft({
+                                ...draft,
+                                limits: { ...draft.limits, [key]: { text: "", source: "default" } },
+                              })
+                            }
+                          >
+                            Reset
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </details>
+          ) : null}
 
           <details className="design-project__fold" aria-label="Read-only ray and tracker settings">
             <summary>

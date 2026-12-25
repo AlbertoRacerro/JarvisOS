@@ -56,7 +56,9 @@ SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_ID = "0047_assistant_records_writes"
 SCHEMA_ASSISTANT_RECORDS_WRITES_MIGRATION_NAME = "Decision ledger state and reopen metadata"
 SCHEMA_DESIGN_GENERIC_CFD_SETUPS_MIGRATION_ID = "0048_design_component_generic_cfd_setups"
 SCHEMA_DESIGN_GENERIC_CFD_SETUPS_MIGRATION_NAME = "Design component generic CFD setups and undo snapshots"
-SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_ID = "0049_design_component_light_setups"
+SCHEMA_RESULT_REQUIREMENTS_MIGRATION_ID = "0049_requirements_on_results"
+SCHEMA_RESULT_REQUIREMENTS_MIGRATION_NAME = "Requirement margin and the calculated result it was set on"
+SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_ID = "0050_design_component_light_setups"
 SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_NAME = "Design component light history setups and undo snapshots"
 CURRENT_SCHEMA_MIGRATION_ID = SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_ID
 CURRENT_SCHEMA_MIGRATION_NAME = SCHEMA_DESIGN_LIGHT_SETUPS_MIGRATION_NAME
@@ -185,6 +187,11 @@ SCHEMA_MIGRATION_RECORDS = [
     {
         "migration_id": SCHEMA_DESIGN_GENERIC_CFD_SETUPS_MIGRATION_ID,
         "name": SCHEMA_DESIGN_GENERIC_CFD_SETUPS_MIGRATION_NAME,
+        "checksum": None,
+    },
+    {
+        "migration_id": SCHEMA_RESULT_REQUIREMENTS_MIGRATION_ID,
+        "name": SCHEMA_RESULT_REQUIREMENTS_MIGRATION_NAME,
         "checksum": None,
     },
     {
@@ -452,6 +459,8 @@ SCHEMA_STATEMENTS = [
         schema_version INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
+        margin_percent REAL,
+        origin_json TEXT,
         FOREIGN KEY (workspace_id) REFERENCES workspaces(id)
     )
     """,

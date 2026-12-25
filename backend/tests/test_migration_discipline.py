@@ -64,7 +64,7 @@ LEGACY_CREATE_ONLY_COLUMNS: dict[tuple[str, str], str] = {}
 # Reviewed for spec 491: design_component_generic_cfd_setups and design_component_generic_cfd_undo
 # are new CREATE IF NOT EXISTS tables (migration 0048).
 # Reviewed for spec 504: design_component_light_setups and design_component_light_undo
-# are new CREATE IF NOT EXISTS tables (migration 0049).
+# are new CREATE IF NOT EXISTS tables (migration 0050).
 BASE_CREATE_ONLY_SHA256 = "63a3646c276a2ea39a176767bd713c70e4445e17a4b9ec1529d11b4e64f3c764"
 
 # KNOWN DRIFT (spec 028, recorded not fixed): columns added by a migration
