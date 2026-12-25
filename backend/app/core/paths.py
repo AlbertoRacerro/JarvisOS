@@ -59,6 +59,10 @@ class JarvisPaths:
     def bluecad_freecad_source_file(self, workspace_id: str, file_sha256: str) -> Path:
         return self.data_root / "bluecad" / "freecad" / workspace_id / file_sha256 / "source.FCStd"
 
+    def bluecad_freecad_fem_dir(self, workspace_id: str) -> Path:
+        """Per-workspace root of static FEM setups and run directories (spec 503); JSON files, no SQLite."""
+        return self.data_root / "bluecad" / "freecad_fem" / workspace_id
+
     def bluecad_freecad_export_dir(self, workspace_id: str, file_sha256: str, object_name_digest: str) -> Path:
         return (
             self.data_root
