@@ -930,8 +930,8 @@ _FRONTIER_ASK_TOOL = {
 }
 _TAKE_BACK_TOOL = {
     "name": "jarvis_take_back",
-    "description": ("Only when the user asks to go back: undo what this chat changed in the project, newest first: records, values, flowsheet, geometry. Without "
-                    "`last`, everything the latest answer that changed something did; with it, that many changes."),
+    "description": ("Only when the user asks to go back: undo all that the latest answer with changes did, or the `last` "
+                    "N changes of this chat, newest first. Records, values, flowsheet, geometry."),
     "inputSchema": {"type": "object", "properties": {"last": {"type": "integer", "minimum": 1, "maximum": 20}},
                     "required": [], "additionalProperties": False},
 }
@@ -1064,8 +1064,8 @@ _RECORDS_READ_TOOL = {
 _RECORDS_ACT_TOOL = {
     "name": "jarvis_records_act",
     "description": (
-        "Write roadmap items, dated reminders, or project decisions immediately with Undo. "
-        "Submit one owner per call: development (add_roadmap_item, add_reminder) or decisions (the other operations). "
+        "Save at once, with Undo: a choice, a number (one per name), a question left open or now closed, a step, a reminder; "
+        "a value is one plain number, dot for decimals. Submit one owner per call: development (add_roadmap_item, add_reminder) or decisions (the other operations). "
         "Each thing the user settles goes in its own place: a choice is record_decision, a number is record_value (one per name; "
         "the new one takes the place of the old), what stays undecided is open_question, closed when a decision answers it."
     ),

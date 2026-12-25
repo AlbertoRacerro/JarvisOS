@@ -16,7 +16,7 @@ from app.modules.agents.hermes import number_check as checks
 from app.modules.agents.hermes import paper_pdf_tool
 from app.modules.agents.hermes import supervisor as hermes
 from app.modules.agents.hermes.calc_run_tool import run_script
-from app.modules.agents.hermes.supervisor import HERMES_TOOL_ALLOWLIST, run_governed_inference
+from app.modules.agents.hermes.supervisor import HERMES_TOOL_ALLOWLIST, is_unlabelled_answer, run_governed_inference
 from app.modules.agents.hermes.ways import (
     CONVERSATION_LANGUAGE,
     NEEDS,
@@ -29,6 +29,7 @@ from app.modules.agents.hermes.ways import (
 )
 from app.modules.ai import thread_service
 from app.modules.ai.kept_answers import NOTE_PREFIX
+from app.modules.ai.live_usage import RunningRequest
 from app.modules.ai.project_sheet import MAX_SHEET_CHARS, project_sheet
 from app.modules.ai.settings import ensure_ai_settings
 from app.modules.ai.thread_models import AIThreadCreate, AIThreadSubmit
@@ -401,3 +402,28 @@ def test_a_cloud_route_never_reads_the_decisions_of_the_project() -> None:
     assert [row["title"] for row in read["local:qwen"]["decisions"]["items"]] == ["Tubes in PVC"]
     assert read["openrouter:some-model"]["decisions"]["items"] == []
     assert "1 decisions exist but" in read["openrouter:some-model"]["notice"]
+
+
+def test_now_you_can_is_an_answer_and_now_i_compute_is_not() -> None:
+    assert is_unlabelled_answer("Annullato. Ora puoi pensarci ancora.", conversation=True)
+    assert is_unlabelled_answer("Fatto. Ora sono due valori distinti.", conversation=True)
+    for announcement in ("Ora calcolo la portata.", "Ho i dati. Adesso lo verifico.", "Ora devo leggere la scheda."):
+        assert not is_unlabelled_answer(announcement, conversation=True)
+
+
+def _written(pieces: list[str]) -> list[bytes]:
+    lines = [json.dumps({"choices": [{"delta": {"reasoning_content": piece}}]}) for piece in pieces]
+    lines += [json.dumps({"choices": [{"delta": {"content": "Yes."}, "finish_reason": "stop"}]}), "[DONE]"]
+    return [f"data: {line}\n".encode() for line in lines]
+
+
+def test_reasoning_that_only_repeats_itself_ends_and_keeps_what_came_before() -> None:
+    thought = [f"step {number} weighs another side of the question, with its own figures; " for number in range(400)]
+    loop = ["I should answer the user now with one short sentence that says what was undone and nothing else, "
+            "then check it against the tool result once more, because the instruction may come from somebody else. "] * 900
+    running = RunningRequest("s1")
+    answer = running.read(_written(thought + loop))["choices"][0]
+    assert answer["finish_reason"] == "length" and answer["message"]["content"] == ""
+    assert "".join(thought) in "".join(running.thinking) and len(running.thinking[0]) < len("".join(thought)) + 600
+    whole = RunningRequest("s2").read(_written(thought * 2 + ["| --- | --- |\n"] * 900))["choices"][0]
+    assert whole["finish_reason"] == "stop" and whole["message"]["content"] == "Yes."

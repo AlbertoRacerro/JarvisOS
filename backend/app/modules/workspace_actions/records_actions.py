@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal
@@ -39,6 +40,7 @@ from app.modules.modeling.project_knowledge_owner import (
     update_decision_in_transaction,
 )
 from app.modules.modeling.service import create_parameter
+from app.modules.process_kernel.units import unit_registry
 from app.modules.workspace_actions.models import (
     ActionOrigin,
     ActionOutcome,
@@ -626,28 +628,62 @@ def submit_development(workspace_id: str, request: ActionRequest, origin: Action
     return wa_service._store(fallback, request, origin)
 
 
+def _plain_number(text: str) -> str:
+    """"5,5" is five and a half; "10,000" may be ten or ten thousand, and a wrong guess is a factor of a thousand."""
+    if not re.fullmatch(r"[+-]?\d+([.,]\d+)?([eE][+-]?\d+)?", text):
+        raise _RefusalError("invalid_value", "value must be one plain number, with a dot for the decimals and nothing else: "
+                                             "a range or a doubt goes in the source or in an open question.")
+    if re.match(r"[+-]?[1-9]\d{0,2},\d{3}($|[eE])", text):
+        raise _RefusalError("ambiguous_value", f"\"{text}\" can be read in two ways: write it with a dot for the decimals and "
+                                               "no separator for the thousands.")
+    return text.replace(",", ".")
+
+
+def _same_kind(unit: str, other: str) -> bool:
+    if unit == other:
+        return True
+    try:
+        return unit_registry().Unit(unit).dimensionality == unit_registry().Unit(other).dimensionality
+    except Exception:  # noqa: BLE001 - a unit Pint does not know is no reason to refuse
+        return True
+
+
 def _write_value(connection: sqlite3.Connection, workspace_id: str, action: RecordValueAction) -> tuple[dict[str, Any], ChangeLine]:
     """One value per name: a new figure takes the place of the old one, which stays in the history and in Undo."""
     name, unit = _require_non_empty(action.name, "name"), _require_non_empty(action.unit, "unit")
-    value = _require_non_empty(action.value, "value").replace(",", ".")
-    source = _clean_optional_text(action.source)
-    prior = connection.execute(
-        "SELECT * FROM parameters WHERE workspace_id = ? AND LOWER(TRIM(name)) = LOWER(?) "
-        "AND COALESCE(lifecycle_state, 'active') = 'active' AND status != 'proposed' ORDER BY updated_at DESC, rowid DESC LIMIT 1",
-        (workspace_id, name)).fetchone()
+    value = _plain_number(_require_non_empty(action.value, "value"))
+    source, known_as = _clean_optional_text(action.source), action.known_as
+    active = connection.execute(
+        "SELECT * FROM parameters WHERE workspace_id = ? AND COALESCE(lifecycle_state, 'active') = 'active' "
+        "AND status != 'proposed'", (workspace_id,)).fetchall()
+    found = [row for row in active if str(row["name"]).strip().casefold() == name.casefold()]
+    if len(found) != 1:
+        found = [row for row in active if row["symbol"] and row["symbol"] == name] or found
+    if len(found) > 1:
+        kept = "; ".join(f"{row['symbol'] or '-'} = {row['value']} {row['unit']}" for row in found)
+        raise _RefusalError("ambiguous_name", f"More than one value is called \"{name}\" ({kept}): give the symbol as the name.")
+    prior = found[0] if found else None
+    if prior is not None and not _same_kind(unit, str(prior["unit"])):
+        raise _RefusalError("another_quantity", f"\"{prior['name']}\" is {prior['value']} {prior['unit']}: a quantity in {unit} "
+                                                "is another one and needs its own name.")
+    if prior is not None and (value, unit) == (prior["value"], prior["unit"]):  # the same figure: what is not said stays
+        source, known_as = source or prior["source_ref"], known_as or prior["value_status"]
+    source, known_as = source or f"said in the chat, {datetime.now().date().isoformat()}", known_as or "candidate"
+    after = f"{value} {unit} ({known_as})"
     if prior is None:
         created = create_parameter(workspace_id, ParameterCreate(
-            name=name, value=value, unit=unit, value_status=action.known_as, source_ref=source), connection)
+            name=name, value=value, unit=unit, value_status=known_as, source_ref=source), connection)
         return ({"kind": "value_created", "id": created.id, "expected_updated_at": created.updated_at},
-                ChangeLine(label=f"Value: {name}", before=None, after=f"{value} {unit} ({action.known_as})"))
-    fields: dict[str, Any] = {"value": value, "unit": unit, "value_status": action.known_as, "source_ref": source,
-              "value_min": None, "value_max": None}  # the old bounds belonged to the old figure
+                ChangeLine(label=f"Value: {name}", before=None, after=after))
+    fields: dict[str, Any] = {"value": value, "unit": unit, "value_status": known_as, "source_ref": source}
+    if (value, unit) != (prior["value"], prior["unit"]):
+        fields.update(value_min=None, value_max=None)  # the old bounds belonged to the old figure
     updated = update_parameter_in_transaction(connection, prior["id"], ParameterUpdate(
         workspace_id=workspace_id, expected_updated_at=prior["updated_at"], **fields))
     return ({"kind": "value_changed", "id": prior["id"], "expected_updated_at": updated.updated_at,
-             "prior": {key: prior[key] for key in fields}},
+             "prior_updated_at": prior["updated_at"], "prior": {key: prior[key] for key in fields}},
             ChangeLine(label=f"Value: {prior['name']}", before=f"{prior['value']} {prior['unit']} ({prior['value_status']})",
-                       after=f"{value} {unit} ({action.known_as})"))
+                       after=after))
 
 
 def _write_question(
@@ -656,9 +692,9 @@ def _write_question(
 ) -> tuple[dict[str, Any], ChangeLine]:
     if isinstance(action, OpenQuestionAction):
         title = _require_non_empty(action.title, "title")
-        asked = connection.execute("SELECT 1 FROM design_questions WHERE workspace_id = ? AND status = 'open' "
-                                   "AND LOWER(TRIM(title)) = LOWER(?)", (workspace_id, title)).fetchone()
-        if asked is not None:
+        asked = connection.execute("SELECT title FROM design_questions WHERE workspace_id = ? AND status = 'open'",
+                                   (workspace_id,)).fetchall()
+        if title.casefold() in {str(row["title"]).strip().casefold() for row in asked}:
             raise _RefusalError("question_already_open", "This question is already open.")
         created = create_question(connection, workspace_id, title, _clean_optional_text(action.what_changes), commit=False)
         return ({"kind": "question_opened", "id": created["id"], "expected_updated_at": created["updated_at"]},
@@ -678,7 +714,7 @@ def _write_question(
     closed = update_question(connection, workspace_id, prior["id"], {
         "status": "closed", **({"linked_decision_id": decision_id} if decision_id else {})}, commit=False)
     return ({"kind": "question_closed", "id": prior["id"], "expected_updated_at": closed["updated_at"],
-             "prior": {"linked_decision_id": prior["linked_decision_id"]}},
+             "prior_updated_at": prior["updated_at"], "prior": {"linked_decision_id": prior["linked_decision_id"]}},
             ChangeLine(label=f"Question: {prior['title']}", before="open",
                        after="closed" + (f" by {_decision_title(connection, workspace_id, decision_id)}" if decision_id else "")))
 
@@ -690,13 +726,14 @@ def _undo_value_or_question(connection: sqlite3.Connection, workspace_id: str, o
             expected_updated_at=op["expected_updated_at"], reason="undone"))
     elif op["kind"] == "value_changed":
         update_parameter_in_transaction(connection, op["id"], ParameterUpdate(
-            workspace_id=workspace_id, expected_updated_at=op["expected_updated_at"], **op["prior"]))
+            workspace_id=workspace_id, expected_updated_at=op["expected_updated_at"], **op["prior"]),
+            restore_updated_at=op["prior_updated_at"])  # so the change before this one can be taken back too
     else:
         current = get_question(connection, workspace_id, op["id"])
         if current is None or current["updated_at"] != op["expected_updated_at"]:
             raise ParameterLifecycleError("question_stale", "The question changed after this action.")
         update_question(connection, workspace_id, op["id"], {"status": "closed"} if op["kind"] == "question_opened"
-                        else {"status": "open", **op["prior"]}, commit=False)
+                        else {"status": "open", **op["prior"]}, commit=False, restore_updated_at=op.get("prior_updated_at"))
 
 
 def submit_decisions(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:

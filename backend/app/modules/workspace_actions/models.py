@@ -460,7 +460,7 @@ class RecordValueAction(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     value: str = Field(min_length=1, max_length=64)
     unit: str = Field(min_length=1, max_length=40)
-    known_as: Literal["candidate", "literature", "measured", "accepted"] = "candidate"
+    known_as: Literal["candidate", "literature", "measured", "accepted"] | None = None
     source: str | None = Field(default=None, max_length=500)
 
 

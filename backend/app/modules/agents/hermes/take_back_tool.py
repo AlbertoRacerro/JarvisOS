@@ -18,13 +18,13 @@ def changes_to_take_back(workspace_id: str, thread_id: str) -> list[dict[str, An
     """What this chat changed and can still be taken back, newest first."""
     with open_sqlite_connection(read_only=True) as connection:
         rows = connection.execute(
-            "SELECT id, interaction_id, outcome_json FROM workspace_actions WHERE workspace_id = ? AND thread_id = ? "
-            "AND state = 'applied' ORDER BY rowid DESC LIMIT 60", (workspace_id, thread_id)).fetchall()
+            "SELECT id, COALESCE(interaction_id, relay_run_id, id) AS message, outcome_json FROM workspace_actions WHERE workspace_id = ? AND thread_id = ? "
+            "AND state = 'applied' ORDER BY updated_at DESC, rowid DESC LIMIT 60", (workspace_id, thread_id)).fetchall()
     found = []
     for row in rows:
         outcome = json.loads(row["outcome_json"])
         if outcome.get("undo_available"):
-            found.append({"id": row["id"], "message": row["interaction_id"], "summary": outcome.get("summary", "")})
+            found.append({"id": row["id"], "message": row["message"], "summary": outcome.get("summary", "")})
     return found
 
 

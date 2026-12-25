@@ -614,6 +614,7 @@ def update_question(
     updates: dict[str, Any],
     *,
     commit: bool = True,
+    restore_updated_at: str | None = None,
 ) -> dict[str, Any]:
     existing = get_question(connection, workspace_id, question_id)
     if existing is None:
@@ -659,7 +660,7 @@ def update_question(
     if not fields:
         return existing
 
-    now = utc_now()
+    now = restore_updated_at or utc_now()
     fields.append("updated_at = ?")
     params.append(now)
 

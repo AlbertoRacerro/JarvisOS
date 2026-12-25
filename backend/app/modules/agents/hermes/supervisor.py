@@ -673,7 +673,9 @@ CONTINUATION_REQUEST = (
 CONVERSATION_CONTINUATION = "Continue. If you need a tool, call it now in this message; otherwise give the final answer."
 MAX_CONTINUATIONS = 2  # per turn, on local routes (spec 372 item 3)
 ANNOUNCEMENT_CHARS = 400
-_ANNOUNCE_STARTS_IT = ("ora ", "adesso ", "procedo", "passo a", "calcolo ", "eseguo", "lancio", "verifico", "cerco ",
+# "Ora calcolo la portata" is about to do something; "Ora puoi pensarci" is an answer.
+_ANNOUNCE_NOW_IT = re.compile(r"(?:ora|adesso)\s+(?:(?:lo|la|li|le|ne|ti|ci|vi|mi)\s+)?(?!sono\b)\w+o\b")
+_ANNOUNCE_STARTS_IT = ("procedo", "passo a", "calcolo ", "eseguo", "lancio", "verifico", "cerco ",
                        "controllo ora", "devo ora", "then i", "next i")
 _CONTINUATION_REPLY_CHARS = 2000  # echo of the unfinished reply, kept short for the step budget
 _WAITS_FOR_THE_USER = re.compile(
@@ -768,7 +770,8 @@ def is_unlabelled_answer(text: str, *, conversation: bool = False) -> bool:
     last = re.split(r"(?<=[.!?:])\s+|\n+", text.strip())[-1].lstrip("*_#>- ").lower()
     if last.startswith("let me know") or _WAITS_FOR_THE_USER.search(last):  # an offer, not something about to be done
         return True
-    return not last.endswith((":", "…", "...")) and not last.startswith((*_ANNOUNCE_STARTS, *_ANNOUNCE_STARTS_IT))
+    return (not last.endswith((":", "…", "...")) and not last.startswith((*_ANNOUNCE_STARTS, *_ANNOUNCE_STARTS_IT))
+            and not _ANNOUNCE_NOW_IT.match(last))
 
 
 def _tool_call_proposal(text: str) -> dict[str, Any] | None:
@@ -858,7 +861,7 @@ def _local_tool_prompt_param(schema: Any) -> Any:
     if not isinstance(schema, dict):
         return "object"
     if "const" in schema:
-        return schema["const"]
+        return "null" if schema["const"] is None else schema["const"]
     enum_values = schema.get("enum")
     if isinstance(enum_values, list) and enum_values:
         return "|".join(str(value) for value in enum_values)
@@ -875,6 +878,8 @@ def _local_tool_prompt_param(schema: Any) -> Any:
     if kind == "object" and isinstance(properties, dict) and properties:
         required = schema.get("required", [])
         return {name if name in required else f"{name}?": _local_tool_prompt_param(item) for name, item in properties.items()}
+    if kind == "object" and isinstance(schema.get("additionalProperties"), dict):
+        return {"<name>": _local_tool_prompt_param(schema["additionalProperties"])}
     return "|".join(str(item) for item in kind) if isinstance(kind, list) else str(kind)
 
 

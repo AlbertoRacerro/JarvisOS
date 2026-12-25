@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections import defaultdict
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
@@ -357,8 +358,16 @@ def _owner_fingerprints() -> dict[str, str]:
     return result
 
 
+_ONE_AT_A_TIME = threading.RLock()
+
+
 def owner_catch_up(store: SQLiteIndexStore) -> dict[str, dict[str, int]]:
     """Synchronize canonical-owner projections atomically; unchanged records are not embedded."""
+    with _ONE_AT_A_TIME:  # a second search waits for the first to finish, instead of doing the work again or failing
+        return _owner_catch_up(store)
+
+
+def _owner_catch_up(store: SQLiteIndexStore) -> dict[str, dict[str, int]]:
     store._last_owner_changes = []
     fingerprints = _owner_fingerprints()
     with open_sqlite_connection() as canonical_db:
@@ -369,23 +378,22 @@ def owner_catch_up(store: SQLiteIndexStore) -> dict[str, dict[str, int]]:
     reembedded_by_owner: dict[str, int] = defaultdict(int)
     if not store.read_only and not store.has_compatible_embedder():
         with store._open_connection() as db:
+            rows = [(str(row[0]), str(row[1]), str(row[2])) for row in db.execute("SELECT key, text, ref FROM docs")]
+        # The long part, done before anything is locked: other searches and writings go on meanwhile.
+        vectors = [(json.dumps(store.embedder.embed(text)), key, text) for key, text, _ref in rows]
+        for *_, ref_json in rows:
+            try:
+                owner = SourceRef.model_validate_json(ref_json).authority_owner
+            except ValueError:
+                owner = "unknown"
+            reembedded_by_owner[owner] += 1
+        with store._open_connection() as db:
             db.execute("BEGIN IMMEDIATE")
             if store.use_sqlite_vec:
                 from app.modules.ai.retrieval_index import _load_vector_extension
 
                 _load_vector_extension(db)
-            rows = db.execute("SELECT key, text, ref FROM docs").fetchall()
-            for row in rows:
-                k, txt, ref_json = str(row[0]), str(row[1]), str(row[2])
-                try:
-                    ref = SourceRef.model_validate_json(ref_json)
-                    owner = ref.authority_owner
-                except Exception:
-                    owner = "unknown"
-                vector = store.embedder.embed(txt)
-                vector_json = json.dumps(vector)
-                db.execute("UPDATE docs SET vector=? WHERE key=?", (vector_json, k))
-                reembedded_by_owner[owner] += 1
+            db.executemany("UPDATE docs SET vector=? WHERE key=? AND text=?", vectors)
             db.execute("INSERT OR REPLACE INTO meta VALUES ('embedder_identity', ?)", (store._embedder_identity(),))
             if store.use_sqlite_vec:
                 store._sync_vector_table(db)

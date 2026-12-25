@@ -1240,7 +1240,7 @@ def _install_surface_grants(worker: HermesSupervisor, workspace_id: str, thread_
     records_act_grant_id = str(uuid4())
     worker.live_grants[records_act_grant_id] = CapabilityGrantRef(
         grant_id=records_act_grant_id, capability_id="jarvis.records_act", issuer="jarvis_policy",
-        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id),
+        scope=CapabilityScope(workspace_id=workspace_id, jarvis_thread_id=thread_id), constraints=_turn_route(worker),
         issued_at=now, expires_at=now + lifetime,
     )
     freecad_params_read_grant_id = str(uuid4())

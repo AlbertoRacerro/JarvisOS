@@ -5,6 +5,7 @@ import ast
 import functools
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -54,6 +55,7 @@ INDEX_SCHEMA_VERSION = "retrieval-index.v5"
 _REPOSITORY_EXTRACTOR_ID = "repository-file-symbols.v1"
 _SQLITE_VEC_CHUNK_SIZE = 8
 _TOKEN = re.compile(r"\w+", re.UNICODE)
+_LOGGER = logging.getLogger(__name__)
 _HERMES_MEMORY_MAX_ENTRIES = 128
 _HERMES_MEMORY_MAX_BYTES = 256_000
 _HERMES_MEMORY_MAX_AGE = timedelta(days=365)
@@ -404,8 +406,8 @@ def default_embedder() -> Embedder:
         try:
             if (e5_folder() / "model.onnx").is_file():
                 return E5Embedder()
-        except Exception:  # noqa: BLE001 - a search by words alone is better than none
-            pass
+        except Exception as exc:  # noqa: BLE001 - a search by words alone is better than none
+            _LOGGER.warning("The search model could not be read, going on without it: %s", type(exc).__name__)
         try:
             import fastembed  # noqa: F401
 
@@ -418,14 +420,14 @@ def default_embedder() -> Embedder:
     raise ValueError(f"unsupported retrieval embedder: {mode}")
 
 
-def default_reranker() -> Reranker | None:
+def default_reranker(embedder: Embedder | None = None) -> Reranker | None:
     mode = os.environ.get("JARVISOS_RETRIEVAL_RERANKER", "auto").strip().lower()
     if mode in {"none", ""}:
         return None
     if mode == "fastembed":
         return FastEmbedReranker()
     if mode == "auto":
-        if (e5_folder() / "model.onnx").is_file():  # that reranker reads English only: it undoes a multilingual order
+        if isinstance(embedder, E5Embedder):  # that reranker reads English only: it undoes a multilingual order
             return None
         try:
             import fastembed  # noqa: F401
@@ -812,7 +814,7 @@ class SQLiteIndexStore:
         if reranker is not _SENTINEL_RERANKER:
             self.reranker = reranker  # type: ignore[assignment]
         else:
-            self.reranker = default_reranker()
+            self.reranker = default_reranker(self.embedder)
         self.documents = documents
         self.resolver = resolver
         self.repository_root = repository_root
@@ -1795,7 +1797,7 @@ class SQLiteIndexStore:
         resolver = _OWNER_RESOLVERS.get((ref.authority_owner, ref.object_type))
         return resolver(ref) if resolver else None
 
-    def _records_of(self, hits: list[RetrievalHit], asked: bool) -> list[RetrievalHit]:
+    def _records_of(self, hits: list[RetrievalHit], asked: bool, freshness: IndexFreshness) -> list[RetrievalHit]:
         """A record and its summary are one result: the record itself, at the better place of the two."""
         if not asked:
             return hits
@@ -1810,7 +1812,7 @@ class SQLiteIndexStore:
                     if row is not None:
                         found[hit.source_ref.object_id] = self._hit(
                             row, revision, lexical=hit.lexical_score, vector=hit.vector_score)
-        return self._fresh_hits(list(found.values()), self.freshness())
+        return self._fresh_hits(list(found.values()), freshness)
 
     def build_bundle(self, query: str, *, workspace_id: str | None, token_budget: int,
                      expansion_level: int = 0, limit: int = 12,
@@ -1839,7 +1841,7 @@ class SQLiteIndexStore:
                 stale_repository_hits = [self._hit(row, self.revision, lexical=-1.0) for row in rows]
         direct = [
             hit for hit in self._records_of(self.search_hybrid(query, limit=limit * 4, workspace_id=workspace_id),
-                                            source_owners is not None)
+                                            source_owners is not None, freshness)
             if not (hit.source_ref.authority_owner == "retrieval"
                     and hit.source_ref.object_type == "group_summary")
             and (source_owners is None or hit.source_ref.authority_owner in source_owners)
