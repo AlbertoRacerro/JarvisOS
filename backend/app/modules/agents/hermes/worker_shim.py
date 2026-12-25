@@ -1240,9 +1240,13 @@ class Worker:
             return
         from agent.agent_init import set_config_context_length
 
+        from app.modules.agents.hermes.kept_results import keep_running_turn
+
         set_config_context_length(self.agent, window)
         compressor.update_model(compressor.model, window, compressor.base_url, compressor.api_key,
                                 compressor.provider, compressor.api_mode)
+        if hasattr(compressor, "_prune_old_tool_results"):
+            keep_running_turn(compressor)
 
     def _converse(self, prompt: str) -> dict[str, Any]:
         """One message through Hermes. When it finds nothing to summarise (a few very long messages) it would end the
