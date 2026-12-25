@@ -389,3 +389,6 @@
 .design-project__fold .guided-flow-bar__path-bar, .design-project__fold .guided-flow-bar__questions-list { display: grid; grid-template-columns: minmax(0, 1fr); overflow: visible; }
 .design-project__fold .guided-flow-bar__path-bar > *, .design-project__fold .guided-flow-bar__question-card { min-width: 0; max-width: none; width: 100%; }
 .design-project__fold .guided-flow-bar__next-card { display: grid; }
+.design-project__viewport-heading .design-project__hide { margin-inline-start: auto; }
+.application-shell .design-project button.design-project__hide[type="button"] { min-height: 1.9rem; padding: .2rem .5rem; border: 0; background: transparent; box-shadow: none; color: var(--color-text-secondary); font-size: .85rem; font-weight: 500; }
+.application-shell .design-project button.design-project__hide[type="button"]:hover { color: var(--color-text-primary); }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -439,4 +440,7 @@ def run_card(workspace_id: str, payload: CreateBenchRunRequest) -> dict[str, Any
     root = bench_runs_view.bench_root(workspace_id)
     out_dir = root / run_id
     bench.run_evaluation(card.evaluator_id, request.model_dump(mode="json"), out_dir=out_dir, root=root)
+    # The result does not carry its inputs; without them a saved run could be neither repeated nor compared.
+    (out_dir / bench_runs_view.INPUTS_FILE).write_text(
+        json.dumps({item.name: item.value.value for item in inputs}, sort_keys=True) + "\n", encoding="utf-8")
     return bench_runs_view.show(workspace_id, run_id)

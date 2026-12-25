@@ -4,6 +4,7 @@ import { getDraft, listDrafts, type DraftProjection, type DraftSummary } from ".
 import DynamicPanel from "../components/dynamic/DynamicPanel";
 import { isTerminal } from "../components/dynamic/dynamicLogic";
 import { useDynamicRuns } from "../components/dynamic/RunsPanel";
+import NewTimeRun, { TimeRunLive } from "../components/dynamic/NewTimeRun";
 import TimeBar from "../components/dynamic/TimeBar";
 import AxialOxygenPanel from "../components/design/AxialOxygenPanel";
 
@@ -13,7 +14,9 @@ type DynamicPanelProps = Readonly<{ workspaceId: string; draft: DraftProjection;
 function TimeDock({ workspaceId, draft, onUpdated, onValues, setup, axialAsk }: DynamicPanelProps) {
   const read = useDynamicRuns(workspaceId, draft.draft_id, draft.revision);
   const [choice, setChoice] = useState<boolean | null>(axialAsk > 0 || null);
-  useEffect(() => { if (axialAsk) setChoice(true); }, [axialAsk]);
+  // The full settings are read only once asked for.
+  const [all, setAll] = useState(axialAsk > 0);
+  useEffect(() => { if (axialAsk) { setChoice(true); setAll(true); } }, [axialAsk]);
   const finished = read.runs.some((run) => run.status === "succeeded"), running = read.runs.some((run) => !isTerminal(run.status));
   // Without a run to read, the only useful thing here is preparing one.
   // Once open it stays open: a run finishing meanwhile must not throw away what is being edited.
@@ -22,11 +25,15 @@ function TimeDock({ workspaceId, draft, onUpdated, onValues, setup, axialAsk }: 
   return <>
     <div className="design-time__head">
       {finished ? <TimeBar workspaceId={workspaceId} draft={draft} runs={read.runs} onValues={onValues} />
-        : <p role="status">{!read.loaded ? "Cerco le prove nel tempo…" : running ? "Prova in corso…" : "Nessuna prova nel tempo: scegli meteo e durata, poi avviala."}</p>}
-      <button type="button" aria-expanded={open} onClick={() => setChoice(!open)} {...designTarget("design.time.setup")}>{open ? "Chiudi" : "Meteo, programmi e prove"}</button>
+        : <p role="status">{!read.loaded ? "Cerco le prove nel tempo…" : running ? "La prima prova è in corso." : "Nessuna prova nel tempo: scegli meteo e durata, poi avviala."}</p>}
+      <button type="button" className={open ? undefined : "primary-button"} aria-expanded={open} onClick={() => setChoice(!open)} {...designTarget("design.time.setup")}>{open ? "Chiudi" : "Nuova prova"}</button>
     </div>
-    {open ? <div className="design-time__setup">{setup}
-      <DynamicPanel key={draft.draft_id} workspaceId={workspaceId} draft={draft} guided onUpdated={onUpdated} runsRead={read} /></div> : null}
+    <TimeRunLive workspaceId={workspaceId} draftId={draft.draft_id} runs={read.runs} refresh={read.refresh} />
+    {open ? <div className="design-time__setup">
+      <NewTimeRun key={draft.draft_id} workspaceId={workspaceId} draft={draft} runs={read.runs} onUpdated={onUpdated} refresh={read.refresh} onStarted={() => setChoice(false)} />
+      <details className="design-project__fold" open={all} onToggle={(event) => setAll(event.currentTarget.open)}><summary>Tutte le impostazioni, programmi e confronti</summary>
+        {all ? <>{setup}<DynamicPanel key={draft.draft_id} workspaceId={workspaceId} draft={draft} guided onUpdated={onUpdated} runsRead={read} /></> : null}</details>
+    </div> : null}
   </>;
 }
 

@@ -54,16 +54,18 @@ export const DESIGN_TARGETS = {
   "design.tree.node.reduced-model": { role: "treeitem", name: "^Modello ridotto", surface: "design", when: "component selected" },
   "design.panel.plant": { role: "region", name: "Impianto", surface: "design", when: "Impianto space" },
   "design.panel.mechanics": { role: "region", name: "Strutture e moto", surface: "design", when: "Motion/Mechanics stage" },
-  "design.panel.axial-o2": { role: "group", name: "Axial O2 (tube)", surface: "design", when: "Nel tempo with Meteo, programmi e prove open" },
+  "design.panel.axial-o2": { role: "group", name: "Axial O2 (tube)", surface: "design", when: "Nel tempo with Nuova prova and Tutte le impostazioni open" },
   "design.panel.viewport": { role: "region", name: "Component viewport", surface: "design", when: "component stages" },
   "design.panel.inspector": { role: "complementary", name: "Inspector", surface: "design", when: "component stages" },
   "design.panel.feature-inspector": { role: "region", name: "Feature inspector", surface: "design", when: "Geometry node" },
   "design.node.attach-model": { role: "button", name: "Attach model", surface: "design", when: "Physics or Geometry node" },
-  "design.panel.cfd-studies": { role: "region", name: "CFD study templates", surface: "design", when: "Results node, Study templates expanded" },
-  "design.panel.cfd-runs": { role: "region", name: "CFD runs", surface: "design", when: "Results node, Study templates expanded" },
+  "design.fluid.setup": { role: "form", name: "Nuova simulazione", surface: "design", when: "Fluido, Risultati node, a straight tube" },
+  "design.panel.cfd-studies": { role: "region", name: "CFD study templates", surface: "design", when: "Fluido, Registro completo e modello ridotto expanded" },
+  "design.panel.cfd-runs": { role: "region", name: "CFD runs", surface: "design", when: "Fluido, Registro completo e modello ridotto expanded" },
   "design.panel.cfd-field-3d": { role: "region", name: "Pezzo in 3D", surface: "design", when: "Fluido, a finished run painted on the part" },
   "design.panel.cfd-field": { role: "region", name: "CFD field slice", surface: "design", when: "Fluido, Sezione e confronto (the first compared run)" },
-  "design.field.run": { role: "group", name: "Compare runs", surface: "design", when: "Results node with the inspector shown" },
+  "design.field.run": { role: "group", name: "Prova mostrata", surface: "design", when: "Fluido, Risultati node, at least one run" },
+  "design.field.compare": { role: "group", name: "Compare runs", surface: "design", when: "Fluido, Sezione e confronto" },
   "design.field.section": { role: "button", name: "Sezione e confronto", surface: "design", when: "Fluido, Risultati node" },
   "design.field.pressure": { role: "button", name: "p", surface: "design", when: "Fluido, Sezione e confronto, field available" },
   "design.field.velocity": { role: "button", name: "|U|", surface: "design", when: "Fluido, Sezione e confronto, field available" },
@@ -85,9 +87,9 @@ export const DESIGN_TARGETS = {
   "design.panel.optics-inputs": { role: "region", name: "Dati ottici", surface: "design", when: "Optics stage" },
   "design.panel.prediction": { role: "region", name: "Previsione nel tempo", surface: "design", when: "Optics stage" },
   "design.panel.dynamic": { role: "region", name: "Nel tempo", surface: "design", when: "Dynamic stage" },
-  "design.dynamic.draft": { role: "combobox", name: "Flowsheet da simulare", surface: "design", when: "Nel tempo with Meteo, programmi e prove open, version with several Process drafts" },
-  "design.time.setup": { role: "button", name: "Meteo, programmi e prove", surface: "design", when: "Nel tempo with a flowsheet; named Chiudi while open" },
-  "design.dynamic.steps": { role: "navigation", name: "Dynamic simulation steps", surface: "design", when: "Nel tempo with Meteo, programmi e prove open" },
+  "design.dynamic.draft": { role: "combobox", name: "Flowsheet da simulare", surface: "design", when: "Nel tempo with Nuova prova and Tutte le impostazioni open, version with several Process drafts" },
+  "design.time.setup": { role: "button", name: "Nuova prova", surface: "design", when: "Nel tempo with a flowsheet; named Chiudi while open" },
+  "design.dynamic.steps": { role: "navigation", name: "Dynamic simulation steps", surface: "design", when: "Nel tempo with Nuova prova and Tutte le impostazioni open" },
   "design.link.process-editor": { role: "link", name: "Editor completo", surface: "design", when: "Impianto space, first version" },
   "design.link.environment": { role: "button", name: "Meteo e mare…", surface: "design", when: "Impianto space" },
   "design.link.bluecad": { role: "link", name: "Apri il banco CAD", surface: "design", when: "Geometry node, first version" },
@@ -129,7 +131,7 @@ export const DESIGN_STAGE_POSTCONDITIONS: Readonly<Record<DesignStageName, reado
   ],
   Dynamic: [
     { target: "design.panel.dynamic", holds: "the time line of the last finished run is under the flowsheet, or the panel to prepare the first one is open" },
-    { target: "design.dynamic.steps", holds: "with Meteo, programmi e prove open, the numbered steps Scenario, Schedule & controllers, Run, Results & compare each show the chosen draft's state and open their section" }
+    { target: "design.dynamic.steps", holds: "with Nuova prova and Tutte le impostazioni open, the numbered steps Scenario, Schedule & controllers, Run, Results & compare each show the chosen draft's state and open their section" }
   ],
   Materials: [
     { target: "design.panel.materials", holds: "workspace material cards, missing canonical properties ('manca il dato'), sources, and assistant undo are shown" }
@@ -143,10 +145,11 @@ export const DESIGN_STAGE_POSTCONDITIONS: Readonly<Record<DesignStageName, reado
   ],
   CFD: [
     { target: "design.panel.cfd-field-3d", holds: "the first checked finished run is painted on the part while it still matches the geometry" },
-    { target: "design.field.run", holds: "every stored run is listed with its state; the latest finished run is checked by default" },
+    { target: "design.field.run", holds: "Sul pezzo lists every stored run with its state, the latest finished one chosen by default; Confronta con picks the one before" },
     { target: "design.panel.cfd-field", holds: "with Sezione e confronto on, each checked run's field slice renders with legend and units, stacked one below the other" },
-    { target: "design.panel.cfd-studies", holds: "with Dati e avvio della simulazione expanded, the toolchain line and study templates are shown" },
-    { target: "design.panel.cfd-runs", holds: "with Dati e avvio della simulazione expanded, the runs list shows every stored run with its state" }
+    { target: "design.fluid.setup", holds: "the settings of the shown run are filled in, a change is marked against it, and Avvia la simulazione saves them and starts a run whose residuals and time left show under the part" },
+    { target: "design.panel.cfd-studies", holds: "with Registro completo e modello ridotto expanded, the toolchain line and study templates are shown" },
+    { target: "design.panel.cfd-runs", holds: "with Registro completo e modello ridotto expanded, the runs list shows every stored run with its state" }
   ],
   Optics: [
     { target: "design.panel.optics-inputs", holds: "every photobioreactor unit's optics inputs are listed, unset values as not set" },

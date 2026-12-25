@@ -37,6 +37,8 @@
 .space3d-dock__checks li[data-status="fail"]::before { background: var(--color-status-danger-text); }
 .application-shell .design-project button.space3d-dock__toggle[type="button"] { min-height: 1.9rem; padding: .2rem .4rem; border: 0; background: transparent; box-shadow: none; color: var(--color-text-secondary); font: inherit; font-size: .85rem; text-decoration: underline; text-underline-offset: .2em; cursor: pointer; }
 .space3d-dock__charts { flex: 1 1 100%; display: grid; min-width: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.4rem; }
+.space3d-dock__charts[data-one] { grid-template-columns: minmax(0, 1fr); }
+.space3d-dock__switch { flex: none; margin-inline-start: auto; }
 .space3d-profile { min-width: 0; margin: 0; }
 .space3d-profile figcaption { display: flex; justify-content: space-between; font-size: .85rem; color: var(--color-text-secondary); }
 .space3d-profile figcaption strong { color: var(--color-text-primary); font-variant-numeric: tabular-nums; }
@@ -51,3 +53,34 @@
 .space3d-dock__note { flex: 1 1 100%; margin: 0; color: var(--color-text-secondary); font-size: .82rem; }
 .space3d__mirror { position: absolute; inset: calc(100% + .1rem) .2rem auto auto; color: var(--color-text-secondary); font-size: .76rem; white-space: nowrap; }
 .space3d__probe[data-flip] { transform: translate(calc(-100% - .9rem), -50%); }
+
+/* A run being computed: what it is doing, how long is left, the residuals falling to their target. */
+.space3d-live { align-items: start; }
+.space3d-live__head { display: flex; flex: 1 1 100%; align-items: center; gap: .8rem; }
+.space3d-live__head > span { color: var(--color-text-secondary); font-size: .88rem; }
+.application-shell .design-project button.space3d-live__stop[type="button"] { min-height: 2rem; margin-inline-start: auto; padding: .25rem 1rem; }
+.space3d-live__bar { flex: 1 1 100%; height: .4rem; overflow: hidden; border-radius: .2rem; background: var(--color-bg-subtle); }
+.space3d-live__bar i { display: block; height: 100%; border-radius: inherit; background: var(--color-accent-primary); transition: width .6s linear; }
+.space3d-live__bar[data-waiting] i { opacity: .35; }
+.space3d-live__why { flex: 1 1 100%; margin: 0; }
+.space3d-live__why small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.space3d-live.space3d-dock .space3d-dock__figures { flex: 0 1 auto; }
+.space3d-live > .space3d-residuals { flex: 1 1 22rem; }
+.space3d-residuals { min-width: 0; margin: 0; --series-flow: #257de0; --series-pressure: #f47230; --series-turbulence: #00b894; }
+.space3d-residuals figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .1rem .8rem; font-size: .82rem; color: var(--color-text-secondary); }
+.space3d-residuals ul { display: flex; flex-wrap: wrap; gap: .1rem .8rem; margin: 0; padding: 0; list-style: none; }
+.space3d-residuals li { display: inline-flex; align-items: center; gap: .3rem; margin: 0; font-variant-numeric: tabular-nums; }
+.space3d-residuals li strong { color: var(--color-text-primary); }
+.space3d-residuals li::before { content: ""; width: .8rem; height: .2rem; border-radius: .1rem; background: var(--series); }
+.space3d-residuals [data-series="flow"] { --series: var(--series-flow); }
+.space3d-residuals [data-series="pressure"] { --series: var(--series-pressure); }
+.space3d-residuals [data-series="turbulence"] { --series: var(--series-turbulence); }
+.space3d-residuals__plot { position: relative; padding-inline-start: 2.6rem; }
+.space3d-residuals__scale { position: absolute; inset: 0 auto 0 0; width: 2.4rem; font-size: .74rem; color: var(--color-text-secondary); text-align: end; }
+.space3d-residuals__scale span { position: absolute; inset-inline-end: 0; transform: translateY(-50%); }
+.space3d-residuals svg { display: block; width: 100%; height: 5.4rem; }
+.space3d-residuals svg * { fill: none; vector-effect: non-scaling-stroke; }
+.space3d-residuals path { stroke: var(--series); stroke-width: 2; stroke-linejoin: round; }
+.space3d-residuals__target { stroke: var(--color-text-secondary); stroke-width: 1; stroke-dasharray: 5 4; }
+.space3d-residuals__cursor { stroke: var(--color-text-primary); stroke-width: 1; }
+.space3d-residuals .space3d-profile__axis { padding-inline-start: 2.6rem; }

@@ -86,10 +86,10 @@ assert.ok(read("src/pages/DesignPartView.tsx").includes("scope={finished[0] ? co
 assert.ok(read("src/pages/CfdRunsPanel.tsx").includes('<details aria-label="Physical coverage" open>'), "run detail shows the full coverage manifest");
 assert.ok(page.includes("<CfdResultBlocks") && page.includes("<CfdRunPicker runs={cfdRuns} chosen={compareIds} onChoose={setCompareIds} />"), "Results shows the blocks and the picker");
 assert.ok(page.includes('node: stage === "CFD" ? "Results" :'), "selecting a component on CFD opens Results");
-assert.ok(/<summary>Dati e avvio della simulazione<\/summary>\s*<StudyTemplatesPanel/.test(page), "study templates are folded under the comparison");
+assert.ok(/<summary>Registro completo e modello ridotto<\/summary>\s*\{recordsOpen \? <StudyTemplatesPanel/.test(page), "the full record is folded under the new run");
 assert.ok(!page.includes('selectedNode === "Studies"'), "no separate Studies screen");
 assert.ok(page.includes('designTarget("design.field.expand")'), "the Expand field toggle stays on Results");
-assert.ok(blocks.includes('type="checkbox"') && blocks.includes('<legend>Compare runs</legend>') && blocks.includes('designTarget("design.field.run")'), "each run has a compare checkbox");
+assert.ok(blocks.includes('type="checkbox"') && blocks.includes('<legend>Compare runs</legend>') && blocks.includes('designTarget("design.field.compare")'), "each run has a compare checkbox");
 assert.ok(blocks.includes("shown.map((run, index)") && blocks.includes("primary={index === 0}"), "one block per compared run, only the first carries the stable targets");
 assert.ok(blocks.includes('<DesignStatus state={badge.state}'), "without a run the same block reads empty with a status dot");
 assert.ok(slice.includes("run: CfdRun | null") && !slice.includes("listComponentCfdRuns"), "the field section renders the run it is given");

@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { CfdRun } from "../../api/designProject";
+import type { Follow } from "./fluidRunLogic";
+import { ResidualChart } from "./LiveRun";
 import { axialProfile, checkWord, fieldBounds, fieldUnit, number, valueOnProfile, type AvailableField, type FieldName, type Motion, type ProfilePoint } from "./space3dLogic";
 
 type Shown = Readonly<{ run: CfdRun; field: AvailableField; density: number | null }>;
@@ -42,12 +44,16 @@ function Figure({ label, value, unit, note, alert }: Readonly<{ label: string; v
 }
 
 /** Below the part: the few numbers that decide, the run's checks, and the values along the tube tied to the 3D view. */
-export default function FluidDock({ run, previous, shown, before, station, onStation }: Readonly<{
+export default function FluidDock({ run, previous, shown, before, station, onStation, follow = null, failed = false, target = null, onLook }: Readonly<{
   /** The chosen run and the one it is compared with; their numbers do not depend on a 3D field being there. */
   run: CfdRun | undefined; previous: CfdRun | undefined;
   shown: Shown | null; before: Shown | null; station: number | null; onStation(x: number): void;
+  /** The residuals read so far, when they belong to this run; `onLook` asks for them. */
+  follow?: Follow | null; failed?: boolean; target?: number | null; onLook?(runId: string): void;
 }>) {
-  const [open, setOpen] = useState(true);
+  const [charts, setCharts] = useState<"tube" | "residuals" | null>("tube");
+  const runId = run?.run_id, known = follow?.runId === runId;
+  useEffect(() => { if (charts === "residuals" && runId && !known) onLook?.(runId); }, [charts, runId, known, onLook]);
   if (!run) return null;
   const measured = run.measurement?.status === "measured" ? run.measurement : null;
   const old = previous?.measurement?.status === "measured" ? previous.measurement : null;
@@ -57,6 +63,7 @@ export default function FluidDock({ run, previous, shown, before, station, onSta
   const change = typeof drop === "number" && typeof old?.pressure_gradient_pa_m === "number" && old.pressure_gradient_pa_m
     ? (drop / old.pressure_gradient_pa_m - 1) * 100 : null;
   const signed = (value: number) => `${value > 0 ? "+" : ""}${number(value, 2)}%`;
+  const curves = follow?.runId === run.run_id && follow.points.length ? follow.points : null;
   return <section className="space3d-dock" aria-label="Risultati lungo il tubo">
     <dl className="space3d-dock__figures">
       {typeof drop === "number" ? <Figure label="Caduta di pressione" value={number(drop)} unit="Pa/m" alert={typeof error === "number" && Math.abs(error) > 0.1}
@@ -67,11 +74,16 @@ export default function FluidDock({ run, previous, shown, before, station, onSta
     </dl>
     <ul className="space3d-dock__checks" aria-label="Controlli della simulazione">{run.quality?.checks.map((check) =>
       <li key={check.id} data-status={check.status} title={check.detail}>{checkWord(check.id)}<span className="visually-hidden">: {check.status === "pass" ? "a posto" : check.status === "fail" ? "non a posto" : "non provata"}</span></li>)}</ul>
-    {shown ? <button type="button" className="space3d-dock__toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>{open ? "Chiudi i grafici" : "Lungo il tubo"}</button> : null}
-    {shown && open ? <div className="space3d-dock__charts">
+    <div className="space3d__switch space3d-dock__switch" role="group" aria-label="Grafici">
+      {shown ? <button type="button" aria-pressed={charts === "tube"} onClick={() => setCharts(charts === "tube" ? null : "tube")}>Lungo il tubo</button> : null}
+      {curves || onLook ? <button type="button" aria-pressed={charts === "residuals"} onClick={() => setCharts(charts === "residuals" ? null : "residuals")}>Residui</button> : null}
+    </div>
+    {shown && charts === "tube" ? <div className="space3d-dock__charts">
       <Profile title="Pressione alla parete" name="p" {...{ shown, before, station, onStation }} />
       <Profile title="Velocità sull'asse" name="U" {...{ shown, before, station, onStation }} />
     </div> : null}
+    {charts === "residuals" ? curves ? <div className="space3d-dock__charts" data-one><ResidualChart points={curves} target={target} /></div>
+      : <p className="space3d-dock__note" role="status">{known && failed ? "I residui di questa prova non si sono letti." : known ? "Di questa prova non ci sono residui registrati." : "Leggo i residui…"}</p> : null}
   </section>;
 }
 export type { Shown };
