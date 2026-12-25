@@ -8,7 +8,9 @@ export type EngineUsage = {
   state: string; reading_tokens: number; prompt_tokens: number; generated_tokens: number;
   tokens_per_second: number | null; context_window: number | null;
 };
-export type LiveUsage = { engine: EngineUsage | null; turn: TurnUsage | null };
+/** The model's reasoning in this turn. The server sends the part from `start` on; `end` is where to ask from next. */
+export type Thinking = { start: number; end: number; text: string; repeating: boolean };
+export type LiveUsage = { engine: EngineUsage | null; turn: TurnUsage | null; thinking: Thinking | null; effort: Effort | null };
 export type ExtractedFile = { name: string; text: string; pages: number | null; truncated: boolean };
 export type VoiceStatus = { state: "unavailable" | "idle" | "loading" | "ready" };
 
@@ -21,10 +23,13 @@ async function read<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export const getLiveUsage = (interactionId: string | null) =>
-  read<LiveUsage>(`/ai/threads/live-usage${interactionId ? `?interaction_id=${encodeURIComponent(interactionId)}` : ""}`);
+export const getLiveUsage = (interactionId: string | null, thinkingFrom = 0) =>
+  read<LiveUsage>(`/ai/threads/live-usage${interactionId ? `?interaction_id=${encodeURIComponent(interactionId)}&thinking_from=${thinkingFrom}` : ""}`);
 export const stopThread = (threadId: string) =>
   read<{ accepted: boolean }>(`/ai/threads/${encodeURIComponent(threadId)}/stop`, { method: "POST" });
+/** Words for the answer being written; `accepted` is false when none is running to hear them. */
+export const sendNote = (threadId: string, text: string) =>
+  read<{ accepted: boolean }>(`/ai/threads/${encodeURIComponent(threadId)}/note`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
 export const answerNow = (threadId: string) =>
   read<{ accepted: boolean }>(`/ai/threads/${encodeURIComponent(threadId)}/answer-now`, { method: "POST" });
 /** Text of a PDF, Word, Excel or text file, read on this computer. */
@@ -38,7 +43,7 @@ export const transcribeVoice = (audio: Blob) => read<{ text: string }>("/voice/t
 /** An answer the user kept: a decision of the project, with the conversation it came from. */
 export type KeptAnswer = { id: string; interaction_id: string; title: string; text: string; source: string; created_at: string };
 /** What a message carried besides its own text. */
-export type TurnInputs = { page: string | null; files: string[]; kept: string[]; records: boolean; images: number };
+export type TurnInputs = { page: string | null; files: string[]; kept: string[]; records: boolean; images: number; project?: boolean };
 export const listKept = (workspaceId: string) => read<KeptAnswer[]>(`/ai/threads/kept?workspace_id=${encodeURIComponent(workspaceId)}`);
 export const keepAnswer = (workspaceId: string, threadId: string, interactionId: string, title: string, text: string) =>
   read<KeptAnswer>(`/ai/threads/${encodeURIComponent(threadId)}/interactions/${encodeURIComponent(interactionId)}/keep?workspace_id=${encodeURIComponent(workspaceId)}`,

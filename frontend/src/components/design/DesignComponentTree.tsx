@@ -14,6 +14,10 @@ const NODE_TARGET: Record<DesignNode, DesignTargetId> = {
   Results: "design.tree.node.results", "Reduced model": "design.tree.node.reduced-model"
 };
 
+/** What the operator reads; the names above stay the identifiers of links, targets and stored models. */
+export const NODE_LABEL: Record<DesignNode, string> = { Parameters: "Parametri", Geometry: "Geometria", Materials: "Materiali", Physics: "Fisica", Mesh: "Mesh", Results: "Risultati", "Reduced model": "Modello ridotto" };
+const STATE_WORD: Record<NodeBadge["state"], string> = { empty: "vuoto", ready: "pronto", running: "in corso", checking: "controllo", stale: "da rifare", failed: "fallito", unknown: "non letto" };
+
 type Row = { id: string; level: number; label: string; meta?: NodeBadge; target?: string; facts?: string; expandable: boolean; expanded: boolean; selected: boolean; parentId: string | null; activate(): void };
 
 type Props = Readonly<{
@@ -69,7 +73,7 @@ function DesignComponentTree({ components, selectedId, selectedNode, onSelectCom
         out.push({ id, level, label: item.name, target: componentTargetId(item.name, taken), facts: componentFacts(item, isSelected, isSelected ? nodeStatus?.("Results") : undefined), expandable, expanded, selected: isSelected, parentId: parentRow, activate: () => onSelectComponent(item) });
         if (expanded) {
           if (isSelected) for (const node of DESIGN_NODES) {
-            out.push({ id: `n:${item.id}:${node}`, level: level + 1, label: node, meta: nodeStatus?.(node) ?? componentNodeStatus(item, node), target: NODE_TARGET[node], expandable: false, expanded: false,
+            out.push({ id: `n:${item.id}:${node}`, level: level + 1, label: NODE_LABEL[node], meta: nodeStatus?.(node) ?? componentNodeStatus(item, node), target: NODE_TARGET[node], expandable: false, expanded: false,
               selected: selectedNode === node, parentId: id, activate: () => onSelectNode(node) });
           }
           visit(item.id, level + 1, id);
@@ -104,7 +108,7 @@ function DesignComponentTree({ components, selectedId, selectedNode, onSelectCom
       default:
     }
   };
-  if (!rows.length) return <p className="design-empty">empty</p>;
+  if (!rows.length) return <p className="design-empty">nessun componente</p>;
   return <ul className="design-tree" role="tree" aria-label="Component model tree" {...designTarget("design.tree")}>
     {rows.map((row, index) => <li key={row.id} role="none">
       <div className={`design-tree__item${row.selected ? " is-selected" : ""}`} role="treeitem" aria-level={row.level}
@@ -116,7 +120,7 @@ function DesignComponentTree({ components, selectedId, selectedNode, onSelectCom
         onKeyDown={(event) => onKeyDown(event, row, index)}>
         <span className="design-tree__twisty" aria-hidden="true">{row.expandable ? (row.expanded ? "▾" : "▸") : ""}</span>
         <span className="design-tree__label">{row.label}</span>
-        {row.meta ? <span className="design-tree__meta" data-tone={row.meta.state} title={row.meta.detail}>{row.meta.state}</span> : null}
+        {row.meta ? <span className="design-tree__meta" data-tone={row.meta.state} title={row.meta.detail}>{STATE_WORD[row.meta.state]}</span> : null}
       </div>
     </li>)}
   </ul>;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal
@@ -19,13 +20,27 @@ from app.modules.development.service import (
     delete_roadmap_item_in_transaction,
 )
 from app.modules.development.time import DevelopmentTimeError, resolve_interval
-from app.modules.modeling.models import DecisionCreate, DecisionProjectUpdate
+from app.modules.engineering.guided_flow import create_question, get_question, update_question
+from app.modules.modeling.models import (
+    DecisionCreate,
+    DecisionProjectUpdate,
+    ParameterCreate,
+    ParameterLifecycleCommand,
+    ParameterUpdate,
+)
+from app.modules.modeling.parameter_lifecycle import (
+    ParameterLifecycleError,
+    transition_parameter_in_transaction,
+    update_parameter_in_transaction,
+)
 from app.modules.modeling.project_knowledge_owner import (
     ProjectKnowledgeOwnerError,
     create_decision_in_transaction,
     retire_decision_in_transaction,
     update_decision_in_transaction,
 )
+from app.modules.modeling.service import create_parameter
+from app.modules.process_kernel.units import unit_registry
 from app.modules.workspace_actions.models import (
     ActionOrigin,
     ActionOutcome,
@@ -33,7 +48,10 @@ from app.modules.workspace_actions.models import (
     AddReminderAction,
     AddRoadmapItemAction,
     ChangeLine,
+    CloseQuestionAction,
+    OpenQuestionAction,
     RecordDecisionAction,
+    RecordValueAction,
     SetDecisionStateAction,
 )
 
@@ -105,6 +123,9 @@ def _redact_action(action: Any) -> Any:
                 "superseded_by": "[redacted]" if isinstance(action.superseded_by, str) else action.superseded_by,
             }
         )
+    if isinstance(action, (RecordValueAction, OpenQuestionAction, CloseQuestionAction)):
+        return action.model_copy(update={
+            key: "[redacted]" for key, value in action if isinstance(value, str) and key not in ("op", "known_as")})
     return action
 
 
@@ -383,6 +404,8 @@ def _validate_decision_actions(request: ActionRequest) -> list[dict[str, Any]]:
                     "sup_value": sup_value,
                 }
             )
+        elif isinstance(action, (RecordValueAction, OpenQuestionAction, CloseQuestionAction)):
+            prepared.append({"kind": action.op, "action": action, "sup_mode": "none"})
         else:
             raise _RefusalError("invalid_action", f"Unsupported decisions action: {action.op}")
     return prepared
@@ -605,6 +628,114 @@ def submit_development(workspace_id: str, request: ActionRequest, origin: Action
     return wa_service._store(fallback, request, origin)
 
 
+def _plain_number(text: str) -> str:
+    """"5,5" is five and a half; "10,000" may be ten or ten thousand, and a wrong guess is a factor of a thousand."""
+    if not re.fullmatch(r"[+-]?\d+([.,]\d+)?([eE][+-]?\d+)?", text):
+        raise _RefusalError("invalid_value", "value must be one plain number, with a dot for the decimals and nothing else: "
+                                             "a range or a doubt goes in the source or in an open question.")
+    if re.match(r"[+-]?[1-9]\d{0,2},\d{3}($|[eE])", text):
+        raise _RefusalError("ambiguous_value", f"\"{text}\" can be read in two ways: write it with a dot for the decimals and "
+                                               "no separator for the thousands.")
+    return text.replace(",", ".")
+
+
+def _same_kind(unit: str, other: str) -> bool:
+    if unit == other:
+        return True
+    try:
+        return unit_registry().Unit(unit).dimensionality == unit_registry().Unit(other).dimensionality
+    except Exception:  # noqa: BLE001 - a unit Pint does not know is no reason to refuse
+        return True
+
+
+def _write_value(connection: sqlite3.Connection, workspace_id: str, action: RecordValueAction) -> tuple[dict[str, Any], ChangeLine]:
+    """One value per name: a new figure takes the place of the old one, which stays in the history and in Undo."""
+    name, unit = _require_non_empty(action.name, "name"), _require_non_empty(action.unit, "unit")
+    value = _plain_number(_require_non_empty(action.value, "value"))
+    source, known_as = _clean_optional_text(action.source), action.known_as
+    active = connection.execute(
+        "SELECT * FROM parameters WHERE workspace_id = ? AND COALESCE(lifecycle_state, 'active') = 'active' "
+        "AND status != 'proposed'", (workspace_id,)).fetchall()
+    found = [row for row in active if str(row["name"]).strip().casefold() == name.casefold()]
+    if len(found) != 1:
+        found = [row for row in active if row["symbol"] and row["symbol"] == name] or found
+    if len(found) > 1:
+        kept = "; ".join(f"{row['symbol'] or '-'} = {row['value']} {row['unit']}" for row in found)
+        raise _RefusalError("ambiguous_name", f"More than one value is called \"{name}\" ({kept}): give the symbol as the name.")
+    prior = found[0] if found else None
+    if prior is not None and not _same_kind(unit, str(prior["unit"])):
+        raise _RefusalError("another_quantity", f"\"{prior['name']}\" is {prior['value']} {prior['unit']}: a quantity in {unit} "
+                                                "is another one and needs its own name.")
+    if prior is not None and (value, unit) == (prior["value"], prior["unit"]):  # the same figure: what is not said stays
+        source, known_as = source or prior["source_ref"], known_as or prior["value_status"]
+    source, known_as = source or f"said in the chat, {datetime.now().date().isoformat()}", known_as or "candidate"
+    after = f"{value} {unit} ({known_as})"
+    if prior is None:
+        created = create_parameter(workspace_id, ParameterCreate(
+            name=name, value=value, unit=unit, value_status=known_as, source_ref=source), connection)
+        return ({"kind": "value_created", "id": created.id, "expected_updated_at": created.updated_at},
+                ChangeLine(label=f"Value: {name}", before=None, after=after))
+    fields: dict[str, Any] = {"value": value, "unit": unit, "value_status": known_as, "source_ref": source}
+    if (value, unit) != (prior["value"], prior["unit"]):
+        fields.update(value_min=None, value_max=None)  # the old bounds belonged to the old figure
+    updated = update_parameter_in_transaction(connection, prior["id"], ParameterUpdate(
+        workspace_id=workspace_id, expected_updated_at=prior["updated_at"], **fields))
+    return ({"kind": "value_changed", "id": prior["id"], "expected_updated_at": updated.updated_at,
+             "prior_updated_at": prior["updated_at"], "prior": {key: prior[key] for key in fields}},
+            ChangeLine(label=f"Value: {prior['name']}", before=f"{prior['value']} {prior['unit']} ({prior['value_status']})",
+                       after=after))
+
+
+def _write_question(
+    connection: sqlite3.Connection, workspace_id: str, action: OpenQuestionAction | CloseQuestionAction,
+    decisions: dict[int, sqlite3.Row],
+) -> tuple[dict[str, Any], ChangeLine]:
+    if isinstance(action, OpenQuestionAction):
+        title = _require_non_empty(action.title, "title")
+        asked = connection.execute("SELECT title FROM design_questions WHERE workspace_id = ? AND status = 'open'",
+                                   (workspace_id,)).fetchall()
+        if title.casefold() in {str(row["title"]).strip().casefold() for row in asked}:
+            raise _RefusalError("question_already_open", "This question is already open.")
+        created = create_question(connection, workspace_id, title, _clean_optional_text(action.what_changes), commit=False)
+        return ({"kind": "question_opened", "id": created["id"], "expected_updated_at": created["updated_at"]},
+                ChangeLine(label="Open question", before=None, after=title))
+    prior = get_question(connection, workspace_id, action.question_id.strip())
+    if prior is None or prior["status"] != "open":
+        raise _RefusalError("question_not_open", "No open question has this id: read them with jarvis_records_read.")
+    decision_id: str | None = None
+    if isinstance(action.decision, int) and not isinstance(action.decision, bool):
+        if action.decision not in decisions:
+            raise _RefusalError("invalid_decision", "decision must point to an earlier record_decision of the same request.")
+        decision_id = str(decisions[action.decision]["id"])
+    elif isinstance(action.decision, str) and action.decision.strip():
+        decision_id = action.decision.strip()
+        if connection.execute("SELECT 1 FROM decisions WHERE workspace_id = ? AND id = ?", (workspace_id, decision_id)).fetchone() is None:
+            raise _RefusalError("invalid_decision", "The decision that answers the question was not found.")
+    closed = update_question(connection, workspace_id, prior["id"], {
+        "status": "closed", **({"linked_decision_id": decision_id} if decision_id else {})}, commit=False)
+    return ({"kind": "question_closed", "id": prior["id"], "expected_updated_at": closed["updated_at"],
+             "prior_updated_at": prior["updated_at"], "prior": {"linked_decision_id": prior["linked_decision_id"]}},
+            ChangeLine(label=f"Question: {prior['title']}", before="open",
+                       after="closed" + (f" by {_decision_title(connection, workspace_id, decision_id)}" if decision_id else "")))
+
+
+def _undo_value_or_question(connection: sqlite3.Connection, workspace_id: str, op: dict[str, Any]) -> None:
+    if op["kind"] == "value_created":
+        transition_parameter_in_transaction(connection, op["id"], ParameterLifecycleCommand(
+            workspace_id=workspace_id, action="delete", expected_lifecycle_state="active",
+            expected_updated_at=op["expected_updated_at"], reason="undone"))
+    elif op["kind"] == "value_changed":
+        update_parameter_in_transaction(connection, op["id"], ParameterUpdate(
+            workspace_id=workspace_id, expected_updated_at=op["expected_updated_at"], **op["prior"]),
+            restore_updated_at=op["prior_updated_at"])  # so the change before this one can be taken back too
+    else:
+        current = get_question(connection, workspace_id, op["id"])
+        if current is None or current["updated_at"] != op["expected_updated_at"]:
+            raise ParameterLifecycleError("question_stale", "The question changed after this action.")
+        update_question(connection, workspace_id, op["id"], {"status": "closed"} if op["kind"] == "question_opened"
+                        else {"status": "open", **op["prior"]}, commit=False, restore_updated_at=op.get("prior_updated_at"))
+
+
 def submit_decisions(workspace_id: str, request: ActionRequest, origin: ActionOrigin) -> ActionOutcome:
     from app.modules.workspace_actions import service as wa_service
 
@@ -656,6 +787,15 @@ def submit_decisions(workspace_id: str, request: ActionRequest, origin: ActionOr
             summaries: list[str] = []
 
             for idx, item in enumerate(prepared):
+                if "action" in item:
+                    if item["kind"] == "record_value":
+                        undo, change = _write_value(connection, workspace_id, item["action"])
+                    else:
+                        undo, change = _write_question(connection, workspace_id, item["action"], created_by_idx)
+                    undo_ops.append(undo)
+                    changes.append(change)
+                    summaries.append(f"{change.label}: {change.after}")
+                    continue
                 sup_id: str | None = None
                 if item["sup_mode"] == "index":
                     sup_id = str(created_by_idx[int(item["sup_value"])]["id"])
@@ -843,6 +983,12 @@ def submit_decisions(workspace_id: str, request: ActionRequest, origin: ActionOr
                 reason=exc.message,
                 reason_code="stale",
             )
+        except ParameterLifecycleError as exc:
+            connection.rollback()
+            reason = ("Computed results use this value: replace it from Project, where they are marked to be reviewed."
+                      if "dependents" in exc.code else exc.message)
+            fallback = wa_service._outcome(workspace_id, request, origin, "refused", "none", "Value not changed.",
+                                           reason=reason, reason_code=exc.code)
         except _RefusalError as exc:
             connection.rollback()
             fallback = wa_service._outcome(
@@ -954,6 +1100,9 @@ def undo_decisions(workspace_id: str, outcome: ActionOutcome, row: sqlite3.Row) 
                 connection.rollback()
                 raise wa_service.ActionError("undo_unavailable", "This action is already being undone.", 409)
             for op in reversed(ops):
+                if "decision_id" not in op:
+                    _undo_value_or_question(connection, workspace_id, op)
+                    continue
                 decision_id = str(op["decision_id"])
                 expected_updated_at = str(op["expected_updated_at"])
                 if op["kind"] == "updated":
@@ -1003,9 +1152,9 @@ def undo_decisions(workspace_id: str, outcome: ActionOutcome, row: sqlite3.Row) 
             return outcome
         except wa_service.ActionError:
             raise
-        except ProjectKnowledgeOwnerError as exc:
+        except (ProjectKnowledgeOwnerError, ParameterLifecycleError) as exc:
             connection.rollback()
-            if exc.code in {"owner_stale", "owner_not_found", "decision_not_active"}:
+            if exc.code in {"owner_stale", "owner_not_found", "decision_not_active", "parameter_stale", "question_stale"}:
                 wa_service._finalize_stale_undo(outcome, exc.message)
                 raise wa_service.ActionError("stale", exc.message, 409) from exc
             raise wa_service.ActionError("undo_conflict", exc.message, 409) from exc

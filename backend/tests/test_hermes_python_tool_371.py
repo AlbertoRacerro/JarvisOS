@@ -134,8 +134,8 @@ def test_nothing_printed_error_and_limit_text(monkeypatch: pytest.MonkeyPatch, w
 
 
 def test_output_is_capped_and_carries_no_host_path(monkeypatch: pytest.MonkeyPatch, workspace_id: str) -> None:
-    _install(monkeypatch, _record(stdout="9" * 9000))
-    assert len(_call(workspace_id, {"code": "print(1)"})[0].result["text"]) == 4000
+    _install(monkeypatch, _record(stdout="9" * 20_000))
+    assert len(_call(workspace_id, {"code": "print(1)"})[0].result["text"]) == calc_run_tool.MAX_TEXT_CHARS
     venv = str(Path(os.sys.prefix).resolve())
     leak = (f'File "{venv}/lib/python3/site-packages/x.py", line 1\n'
             'File "/home/example/private/a.py"\nFile "/usr/lib/example.py"\nBoom')
@@ -162,7 +162,7 @@ def test_scrub_preserves_units_and_removes_host_paths(printed: str, expected: st
 
 
 def test_scrub_applies_to_stdout_and_stderr_before_output_cap() -> None:
-    record = _record("error", stdout="velocity = 2 /s\n" + "7" * 5000 + " /tmp/private/result.py",
+    record = _record("error", stdout="velocity = 2 /s\n" + "7" * 20_000 + " /tmp/private/result.py",
                      stderr="pressure 3 kg /m^3\nfile:///tmp/private/error.txt")
     text = calc_run_tool._result_text(record)
     assert len(text) == calc_run_tool.MAX_TEXT_CHARS
@@ -172,12 +172,12 @@ def test_scrub_applies_to_stdout_and_stderr_before_output_cap() -> None:
 
 
 def test_output_cap_preserves_error_and_limit(monkeypatch: pytest.MonkeyPatch, workspace_id: str) -> None:
-    _install(monkeypatch, _record("error", stdout="x" * 9000, stderr="final error"))
+    _install(monkeypatch, _record("error", stdout="x" * 20_000, stderr="final error"))
     text = _call(workspace_id, {"code": "print(1)"})[0].result["text"]
-    assert len(text) == 4000 and text.endswith("[stderr]\nfinal error")
-    _install(monkeypatch, _record("timeout", stdout="x" * 9000, limit="wall_seconds", limit_value=15))
+    assert len(text) == calc_run_tool.MAX_TEXT_CHARS and text.endswith("[stderr]\nfinal error")
+    _install(monkeypatch, _record("timeout", stdout="x" * 20_000, limit="wall_seconds", limit_value=15))
     text = _call(workspace_id, {"code": "print(1)"})[0].result["text"]
-    assert len(text) == 4000 and text.endswith("error: wall_seconds limit reached (wall 15 s)")
+    assert len(text) == calc_run_tool.MAX_TEXT_CHARS and text.endswith("error: wall_seconds limit reached (wall 15 s)")
 
 
 @pytest.mark.parametrize("classification", ["disabled", "unavailable"])

@@ -247,12 +247,12 @@ with open_sqlite_connection() as conn:
   assert(await unverifiedBadge.isVisible(), 'unverified count badge not visible in summary');
   assert((await unverifiedBadge.innerText()).includes('1 non verificato'), 'unverified count text mismatch');
 
-  const verificationWarning = jarvis.locator('.jarvis-verification-warning').filter({ hasText: 'verification warning' });
+  const verificationWarning = jarvis.locator('.jarvis-verification-warning').filter({ hasText: 'da controllare' });
   assert(await verificationWarning.isVisible(), 'spec 366 verification warning badge not visible');
-  assert((await verificationWarning.innerText()).includes('1 verification warning'), 'verification warning text mismatch');
+  assert((await verificationWarning.innerText()).includes('1 cosa da controllare'), 'verification warning text mismatch');
   summary.checks.push('spec 366 verification warning badge renders "1 verification warning" under the answer');
 
-  const notVerified = jarvis.locator('.jarvis-verification-warning').filter({ hasText: 'Answer not verified' });
+  const notVerified = jarvis.locator('.jarvis-verification-warning').filter({ hasText: 'Risposta non controllata' });
   await notVerified.waitFor({ timeout: 5000 });
   assert(await notVerified.count() === 1, 'exactly one answer should show "Answer not verified"');
   summary.checks.push('an answer whose automatic check could not run shows "Answer not verified", not a pass');

@@ -567,7 +567,9 @@ def test_orientation_round_trips_as_revisioned_layout_without_staling_results(wo
     assert next_state["results"]["edits_since"] == 0
 
 
-def test_incomplete_equipment_after_run_projects_stale_results_instead_of_failing(workspace_draft: Any) -> None:
+@pytest.mark.parametrize("recorded_before_162", [False, True])
+def test_incomplete_equipment_after_run_projects_stale_results_instead_of_failing(
+        workspace_draft: Any, recorded_before_162: bool) -> None:
     _client, workspace_id, state = workspace_draft
     state = _patched(workspace_id, state, *_reactive_train_ops())
     directory = draft.draft_dir(workspace_id, state["draft_id"])
@@ -578,8 +580,8 @@ def test_incomplete_equipment_after_run_projects_stale_results_instead_of_failin
         "dwsim_version": "10.2.9", "mcp_sha256": "a" * 64,
         "materialization_fingerprint": draft_compiler.fingerprint(expected, dwsim_version="10.2.9",
                                                                     mcp_sha256="a" * 64),
-        "process_fingerprint": draft_compiler.fingerprint(draft_compiler.process_view(expected),
-            dwsim_version="10.2.9", mcp_sha256="a" * 64)})
+        **({} if recorded_before_162 else {"process_fingerprint": draft_compiler.fingerprint(
+            draft_compiler.process_view(expected), dwsim_version="10.2.9", mcp_sha256="a" * 64)})})
     edited = _patched(workspace_id, state, {"op": "add_unit", "id": "newpfr", "type": "PFR", "tag": "PFR2",
                                             "x": 300, "y": 300})
     assert edited["results"]["state"] == "stale"

@@ -934,6 +934,7 @@ SCHEMA_INDEX_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_studio_procedure_runs_draft ON studio_procedure_runs(workspace_id, draft_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_studio_procedure_links_draft ON studio_procedure_links(workspace_id, draft_id)",
     "CREATE INDEX IF NOT EXISTS idx_events_workspace_created_at ON events(workspace_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_events_target_type ON events(target_id, event_type)",
     "CREATE INDEX IF NOT EXISTS idx_artifacts_workspace_created_at ON artifacts(workspace_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_run_artifacts_workspace_run ON run_artifacts(workspace_id, simulation_run_id)",
     "CREATE INDEX IF NOT EXISTS idx_simulation_runs_workspace_created_at ON simulation_runs(workspace_id, created_at)",

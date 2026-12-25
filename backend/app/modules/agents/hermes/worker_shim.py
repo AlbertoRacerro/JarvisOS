@@ -99,6 +99,9 @@ def repair_proposal(text: str) -> Any:
     return {"tool_calls": calls}
 
 
+MAX_CALLS_PER_STEP = 32  # a fault stop: a model that calls tools in its own format may ask for many at once
+
+
 def completion_message(text: str, tools: Any) -> dict[str, Any]:
     """Promote a bounded text proposal into the one broker tool OpenAI shape."""
     if not isinstance(tools, list) or not tools:
@@ -116,7 +119,7 @@ def completion_message(text: str, tools: Any) -> dict[str, Any]:
     if not isinstance(proposal, dict) or set(proposal) != {"tool_calls"}:
         return {"role": "assistant", "content": text}
     calls = proposal["tool_calls"]
-    if not isinstance(calls, list) or not 1 <= len(calls) <= 4:
+    if not isinstance(calls, list) or not 1 <= len(calls) <= MAX_CALLS_PER_STEP:
         return {"role": "assistant", "content": text}
     permitted = {tool.get("function", {}).get("name") for tool in tools if isinstance(tool, dict)}
     promoted = []
@@ -203,6 +206,8 @@ ADMITTED_TOOLS = frozenset({"mcp__jarvis__jarvis_context_preview",
                             "mcp__jarvis__jarvis_turn_plan", "jarvis_turn_plan", "turn_plan",
                             "mcp__jarvis__jarvis_consult", "mcp__jarvis__jarvis_consult_read",
                             "jarvis_consult", "jarvis_consult_read",
+                            "mcp__jarvis__jarvis_frontier_ask", "jarvis_frontier_ask",
+                            "mcp__jarvis__jarvis_take_back", "jarvis_take_back",
                             "mcp__jarvis__jarvis_tool_discover", "jarvis_tool_discover",
                             "memory", "session_search"})
 
@@ -223,10 +228,13 @@ RESEARCH_TOOLS = frozenset({
     "session_search",
 })
 DEFAULT_RESEARCH_BUDGET: int | None = None
-RUNAWAY_TURN_CEILING = 64
+RUNAWAY_TURN_CEILING = 1000
 DEFAULT_TURN_CAP = RUNAWAY_TURN_CEILING
 NO_PROGRESS_STALL_THRESHOLD = 3
 DEFAULT_LOCAL_OUTPUT_CAP = 8192
+HERMES_MIN_WINDOW = 64_000  # Hermes refuses to plan its compaction for less; a smaller model keeps the short history
+# A local model that thinks at length is not stuck: its server is watched piece by piece, and the user can end it.
+LOCAL_STEP_SECONDS = 86_400  # a silent engine ends a step after its own timeout; the clock does not
 DEAD_TURN_NUDGE = (
     "No tool call or final answer was received. Please provide your next tool call "
     "or conclude with your final answer."
@@ -234,7 +242,7 @@ DEAD_TURN_NUDGE = (
 TURN_CAP_REACHED_MESSAGE = "Turn cap reached."
 ANSWER_FORMAT_TEXT = (
     "a final answer without tool calls: `Answer:` first (1-3 sentences), "
-    "then `Numbers:`, `Sources:` and `Caveats:`"
+    "then `Numbers:`, `Sources:` and `Caveats:`; a length or form the user asks for wins"
 )
 COMPACT_METHODOLOGY = (
     "Do not calculate numbers mentally. Get every number and check from jarvis_python; print results. "
@@ -257,6 +265,7 @@ FINAL_TOOL_RESULT_RULES = (
     "and name the datum needed for rigor. Otherwise name the missing datum, why no default fits, and concrete options; "
     "ask how to proceed."
 )
+EARLIER_RESULTS_RULE = "Results from earlier questions show how things were then: read again what may have changed."
 RESEARCH_BUDGET_NOTICE = (
     "Research budget used up ({budget} searches/reads). Do not search again: answer now with what you have, "
     "and say clearly what is unconfirmed."
@@ -376,7 +385,7 @@ def bench_preserve_context_enabled() -> bool:
 
 
 # One tool result as the model first sees it. Fitting the whole step to the chosen model is the supervisor's job.
-TOOL_RESULT_CONTEXT_BYTES = 24_000
+TOOL_RESULT_CONTEXT_BYTES = 400_000
 
 
 def tool_payload_for_context(payload: Any) -> Any:
@@ -396,7 +405,7 @@ def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
     lines = [_PLAN_HEADER]
     if steps:
         lines.append("Steps:")
-        for step in steps if preserve else steps[:10]:
+        for step in steps:
             if not isinstance(step, dict):
                 continue
             s_id = str(step.get("id", "")) if preserve else str(step.get("id", ""))[:32]
@@ -407,7 +416,7 @@ def format_turn_plan_summary(plan: dict[str, Any] | None, max_len: int = 2400,
             lines.append(f"- [{status}] {s_id}: {title}{note_part}")
     if findings:
         lines.append("Findings:")
-        for f in findings if preserve else findings[:24]:
+        for f in findings:
             if not isinstance(f, dict):
                 continue
             k = str(f.get("key", "")) if preserve else str(f.get("key", ""))[:64]
@@ -700,11 +709,60 @@ def compact_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         content = message.get("content")
         if not isinstance(content, str) or not content.strip():
             continue
-        if message.get("role") == "user":
+        if message.get("_compressed_summary"):  # what Hermes kept of the oldest part, on whatever message it stands
+            compact.append({key: message[key] for key in message if key not in {"tool_calls", "reasoning_content"}})
+        elif message.get("role") == "user":
             compact.append({"role": "user", "content": content.split(_CONTEXT_MARKER, 1)[0]})
         elif message.get("role") == "assistant" and not message.get("tool_calls"):
             compact.append({"role": "assistant", "content": content})
     return compact
+
+
+def carried_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The whole conversation for the next question: what was read and calculated stays known.
+
+    Only what expires with a question goes: the surface brief, and the grants in its calls. Hermes summarises the
+    oldest part when the model's window fills up.
+    """
+    carried: list[dict[str, Any]] = []
+    for message in messages:
+        content = message.get("content")
+        if message.get("role") == "user":
+            if isinstance(content, str) and content.strip():
+                carried.append({**message, "content": content.split(_CONTEXT_MARKER, 1)[0]})
+        elif message.get("role") == "assistant" and message.get("tool_calls"):
+            carried.append({**message, "tool_calls": [_without_grant(call) for call in message["tool_calls"]]})
+        elif message.get("role") == "tool" or (message.get("role") == "assistant" and content):
+            carried.append(message)
+    return carried
+
+
+def _asks_for_a_summary(messages: Any) -> bool:
+    first = messages[0] if isinstance(messages, list) and messages and isinstance(messages[0], dict) else {}
+    return str(first.get("content") or "").startswith("You are a summarization agent")
+
+
+def _without_grant(call: dict[str, Any]) -> dict[str, Any]:
+    function = call.get("function") or {}
+    try:
+        arguments = json.loads(function.get("arguments") or "")
+    except ValueError:
+        return call
+    if not isinstance(arguments, dict) or "grant_id" not in arguments:
+        return call
+    arguments.pop("grant_id")
+    return {**call, "function": {**function, "arguments": json.dumps(arguments, separators=(",", ":"))}}
+
+
+def with_notes_kept(history: list[dict[str, Any]], notes: list[str]) -> list[dict[str, Any]]:
+    """What the user added while the answer was written belongs to that question in later turns too."""
+    if not notes:
+        return history
+    last = max((i for i, message in enumerate(history) if message.get("role") == "user"), default=None)
+    if last is None:
+        return history
+    question = {**history[last], "content": "\n\n".join([str(history[last].get("content") or ""), *notes])}
+    return [*history[:last], question, *history[last + 1:]]
 
 
 def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[str, Any]:
@@ -723,8 +781,13 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
         "model": {**{key: value for key, value in route.items() if key != "model"}, "default": "jarvis-relay"},
         "providers": {}, "custom_providers": [],
         "auxiliary": {name: {**route, "base_url": base_url + "/aux/" + name,
-                              **({"model_upgrade_enabled": False} if name == "title_generation" else {})}
+                              **({"model_upgrade_enabled": False} if name == "title_generation" else {}),
+                              # A summary written on this computer takes the time it takes.
+                              **({"timeout": LOCAL_STEP_SECONDS, "no_progress_timeout": LOCAL_STEP_SECONDS}
+                                 if name == "compression" else {})}
                       for name in AUXILIARY_TASKS},
+        # A summary that fails must not cost the oldest part of the conversation: Jarvis then shortens the request.
+        "compression": {"context_timeout_seconds": 0, "abort_on_summary_failure": True},
         "delegation": {**route, "base_url": base_url + "/delegation", "fallback_providers": [],
                        "max_spawn_depth": 1, "orchestrator_enabled": False, "max_concurrent_children": 2,
                        "subagent_auto_approve": False, "inherit_mcp_toolsets": True},
@@ -738,6 +801,7 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
             "command": python or sys.executable,
             # Script path, not ``-m``: Hermes gives MCP children a filtered env without PYTHONPATH.
             "args": [str(Path(__file__).with_name("broker_mcp.py"))],
+            "timeout": LOCAL_STEP_SECONDS,
             "env": mcp_env,
             "tools": {"include": ["jarvis_context_preview", "jarvis_retrieval_query", "jarvis_decide",
                                   "jarvis_dev_read", "jarvis_repo_read", "jarvis_knowledge_read",
@@ -756,8 +820,8 @@ def pinned_config(base_url: str, token: str, python: str | None = None) -> dict[
                                   "jarvis_bench_read", "jarvis_bench_run", "jarvis_python",
                                   "jarvis_paper_search", "jarvis_patent_read", "jarvis_web_search",
                                   "jarvis_browser_page_read", "jarvis_paper_pdf_read",
-                                  "jarvis_turn_plan", "jarvis_consult", "jarvis_consult_read",
-                                  "jarvis_tool_discover"]},
+                                  "jarvis_turn_plan", "jarvis_consult", "jarvis_consult_read", "jarvis_frontier_ask",
+                                  "jarvis_take_back", "jarvis_tool_discover"]},
         }},
         "model_catalog": {"enabled": False}, "updates": {"check": False},
         "telemetry": {"enabled": False, "send": False},
@@ -781,6 +845,8 @@ def withhold_tools(agent: Any) -> list[str]:
 
 
 class Worker:
+    context_window: int | None = None  # tokens the loaded model can hold, when it is enough for the whole conversation
+
     def __init__(self) -> None:
         self.token = secrets.token_urlsafe(32)
         self.protocol_output = sys.stdout
@@ -802,6 +868,8 @@ class Worker:
         self.consecutive_repeat_calls: int = 0
         self.last_no_progress_tool: str | None = None
         self.consecutive_empty_tool_calls: int = 0
+        self.last_refused_step: tuple[str, int] | None = None
+        self.turn_notes: list[str] = []
         # Per turn, call key -> {"done": Event, "text": stored result}; the one owner of the repeated-call rule.
         self.tool_results: dict[str, dict[str, Any]] = {}
         self.tool_results_lock = threading.Lock()
@@ -853,14 +921,32 @@ class Worker:
             self.tool_results[call_key] = claim
             return "run", claim
 
+    def flowsheet_touched(self, tool_name: str, call_key: str, tool_res: Any) -> None:
+        """After an edit or a run the flowsheet may be read again, and a run that found it busy may be asked again."""
+        if tool_name.removeprefix("mcp__jarvis__") != "jarvis_process_act":
+            return
+        result = tool_res.get("result") if isinstance(tool_res, dict) else None
+        result = result if isinstance(result, dict) else {}
+        run = result.get("run")
+        with self.tool_results_lock:
+            for key in [key for key in self.tool_results if "jarvis_process_read" in key.partition("{")[0]]:
+                del self.tool_results[key]
+            if isinstance(run, dict) and run.get("state") == "not_run" and result.get("applied") is not False:
+                self.tool_results.pop(call_key, None)
+
     def record_tool_outcome(self, tool_name: str, tool_res: Any, *, is_read_plan: bool = False) -> None:
         if is_read_plan:
             return
         norm_tool = tool_name.removeprefix("mcp__jarvis__")
         with self.tool_results_lock:
             if is_empty_or_failed_tool_result(tool_res):
+                # Calls refused together were all written before any reason was read: one mistake, not many.
+                refused = isinstance(tool_res, dict) and tool_res.get("error_code") == "invalid_arguments"
+                again = refused and self.last_refused_step == (norm_tool, self.turn_step_count)
+                if refused:
+                    self.last_refused_step = (norm_tool, self.turn_step_count)
                 if norm_tool == self.last_no_progress_tool:
-                    self.consecutive_empty_tool_calls += 1
+                    self.consecutive_empty_tool_calls += not again
                 else:
                     self.last_no_progress_tool = norm_tool
                     self.consecutive_empty_tool_calls = 1
@@ -971,6 +1057,7 @@ class Worker:
                             if claim is not None:
                                 claim["text"] = stored
                                 claim["done"].set()
+                                worker.flowsheet_touched(tool_name, call_key, claim.get("result"))
                         self._send_json(tool_res)
                         return
                     if not isinstance(body, dict) or "base_url" in body or "provider" in body:
@@ -978,20 +1065,23 @@ class Worker:
                     if worker.session is None:
                         raise ValueError("no active session")
                     messages = body.get("messages")
-                    if isinstance(messages, list):
+                    if task_kind == "general" and _asks_for_a_summary(messages):
+                        task_kind = "compression"  # Hermes repeats a failed summary on the main route
+                    aside = task_kind in AUXILIARY_TASKS  # not a step of the answer
+                    if isinstance(messages, list) and not aside:
                         if worker.active_turn_plan and (
                             worker.active_turn_plan.get("steps") or worker.active_turn_plan.get("findings")
                         ):
                             messages = inject_saved_plan(messages, worker.active_turn_plan,
                                                          preserve=bench_preserve_context_enabled())
-                    worker.turn_step_count += 1
+                    worker.turn_step_count += not aside
                     tools = body.get("tools")
                     metadata = dict(body.get("metadata") or {})
                     allowed_tools: list[str] | None
                     is_repeat_stalled = getattr(worker, "consecutive_repeat_calls", 0) >= NO_PROGRESS_STALL_THRESHOLD
                     is_empty_tool_stalled = getattr(worker, "consecutive_empty_tool_calls", 0) >= NO_PROGRESS_STALL_THRESHOLD
-                    is_stalled = is_repeat_stalled or is_empty_tool_stalled
-                    is_runaway_capped = worker.turn_step_count >= worker.turn_cap
+                    is_stalled = not aside and (is_repeat_stalled or is_empty_tool_stalled)
+                    is_runaway_capped = not aside and worker.turn_step_count >= worker.turn_cap
                     if is_runaway_capped or is_stalled:
                         tools = []
                         allowed_tools = []
@@ -1061,6 +1151,10 @@ class Worker:
                         finish_reason = "tool_calls" if "tool_calls" in message else (
                             "length" if result.get("finish_reason") == "length" else "stop"
                         )
+                    usage = result.get("usage")
+                    if result.get("reasoning"):
+                        # Hermes sends it back with the next step, so the model goes on from what it already thought.
+                        message["reasoning_content"] = result["reasoning"]
                     if body.get("stream") is True:
                         delta: dict[str, Any] = dict(message)
                         if "tool_calls" in delta:
@@ -1073,7 +1167,8 @@ class Worker:
                             {"id": request_id, "object": "chat.completion.chunk", "model": "jarvis",
                              "choices": [{"index": 0,
                                           "finish_reason": finish_reason,
-                                          "delta": {}}]},
+                                          "delta": {}}],
+                             **({"usage": usage} if usage else {})},
                         ]
                         encoded = ("".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
                                    + "data: [DONE]\n\n").encode()
@@ -1082,7 +1177,8 @@ class Worker:
                         payload = {"id": request_id, "object": "chat.completion", "model": "jarvis",
                                    "choices": [{"index": 0,
                                                 "finish_reason": finish_reason,
-                                                "message": message}]}
+                                                "message": message}],
+                                   **({"usage": usage} if usage else {})}
                         encoded = json.dumps(payload).encode()
                         content_type = "application/json"
                     self.send_response(200)
@@ -1137,6 +1233,36 @@ class Worker:
         self.tool_names = withhold_tools(agent)
         return agent
 
+    def _size_compaction(self, window: int) -> None:
+        """Tell Hermes how much the loaded model can hold, so its own compaction starts before the window is full."""
+        compressor = getattr(self.agent, "context_compressor", None)
+        if compressor is None or compressor.context_length == window:
+            return
+        from agent.agent_init import set_config_context_length
+
+        from app.modules.agents.hermes.kept_results import keep_running_turn
+
+        set_config_context_length(self.agent, window)
+        compressor.update_model(compressor.model, window, compressor.base_url, compressor.api_key,
+                                compressor.provider, compressor.api_mode)
+        if hasattr(compressor, "_prune_old_tool_results"):
+            keep_running_turn(compressor)
+
+    def _converse(self, prompt: str) -> dict[str, Any]:
+        """One message through Hermes. When it finds nothing to summarise (a few very long messages) it would end the
+        conversation there: the message then goes as it is, and Jarvis shortens the oldest part to fit."""
+        for summarise in (True, False):
+            before = getattr(self.agent, "compression_enabled", False)
+            self.agent.compression_enabled = before and summarise
+            try:
+                result: dict[str, Any] = self.agent.run_conversation(
+                    user_message=prompt, conversation_history=list(self.history), task_id=self.session_id())
+            finally:
+                self.agent.compression_enabled = before
+            if result.get("turn_exit_reason") != "context_compression_timeout" or result.get("api_calls"):
+                break
+        return result
+
     def run_turn(self, request_id: str, prompt: str, allowed_tools: list[str] | None = None,
                  sheldon_mode: bool = False, ephemeral_attempt: bool = False) -> None:
         if not self.turn_lock.acquire(blocking=False):
@@ -1145,6 +1271,7 @@ class Worker:
         self.event("turn.started", request_id)
         try:
             self.turn_step_count = 0
+            self.turn_notes = getattr(self, "turn_notes", [])
             self.turn_research_count = 0
             self.consecutive_repeat_calls = 0
             self.last_no_progress_tool = None
@@ -1170,10 +1297,13 @@ class Worker:
             )
             if hasattr(self.agent, "ephemeral_system_prompt"):
                 self.agent.ephemeral_system_prompt = instructions
-            result = self.agent.run_conversation(
-                user_message=prompt, conversation_history=list(self.history), task_id=self.session_id())
+            if self.context_window:
+                self._size_compaction(self.context_window)
+            result = self._converse(prompt)
             next_history = (list(result.get("messages") or self.history) if bench_preserve_context_enabled()
-                            else compact_history(result.get("messages") or self.history))
+                            else (carried_history if self.context_window else compact_history)(
+                                result.get("messages") or self.history))
+            next_history = with_notes_kept(next_history, self.turn_notes)
             if ephemeral_attempt:
                 candidate_histories = getattr(self, "candidate_histories", None)
                 if candidate_histories is None:
@@ -1207,6 +1337,7 @@ class Worker:
                        "error": type(exc).__name__})
         finally:
             self.active_turn_tools = None
+            self.turn_notes = []  # here and not at the start: a note may arrive before its turn
             self.turn_lock.release()
 
     def handle_frame(self, frame: dict[str, Any]) -> bool:
@@ -1250,7 +1381,9 @@ class Worker:
                 raise ValueError("invalid per-turn tools")
             sheldon_mode = bool(frame.get("sheldon_mode", False))
             ephemeral_attempt = bool(frame.get("ephemeral_attempt", False))
-            self.step_deadline_seconds = max(120, min(900, int(frame.get("step_deadline_seconds", 240))))
+            self.step_deadline_seconds = max(120, min(LOCAL_STEP_SECONDS, int(frame.get("step_deadline_seconds", 240))))
+            window = frame.get("context_window")
+            self.context_window = window if isinstance(window, int) and window >= HERMES_MIN_WINDOW else None
             self.general_output_cap = max(1, min(8192, int(frame.get("general_output_cap", DEFAULT_LOCAL_OUTPUT_CAP))))
             threading.Thread(target=self.run_turn,
                              args=(frame["id"], frame["prompt"], allowed_tools, sheldon_mode, ephemeral_attempt),
@@ -1266,6 +1399,8 @@ class Worker:
                 if isinstance(candidate_histories, dict):
                     candidate_histories.clear()
                 self.send({"type": "ack", "id": frame["id"], "history_messages": len(self.history)})
+        elif kind == "note":
+            self.turn_notes.append(str(frame["text"]))
         elif kind == "interrupt":
             if self.agent is not None:
                 self.agent.interrupt(hard_cancel=True)

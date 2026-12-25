@@ -1,12 +1,16 @@
 .guided-flow-bar {
-  background: var(--surface-panel, #1e222b);
-  border-bottom: 1px solid var(--border-subtle, #2d3340);
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
   padding: 12px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
   font-family: inherit;
-  color: var(--text-normal, #e0e4eb);
+  color: var(--color-text-primary);
 }
 
 .guided-flow-bar__header {
@@ -19,16 +23,16 @@
 
 .guided-flow-bar__mode-toggle {
   display: inline-flex;
-  background: var(--surface-raised, #161920);
+  background: var(--color-bg-surface-raised);
   border-radius: 6px;
   padding: 2px;
-  border: 1px solid var(--border-subtle, #333a48);
+  border: 1px solid var(--color-border-default);
 }
 
 .guided-flow-bar__mode-btn {
   background: transparent;
   border: none;
-  color: var(--text-muted, #949eb0);
+  color: var(--color-text-secondary);
   padding: 4px 12px;
   font-size: 0.85rem;
   font-weight: 500;
@@ -38,12 +42,12 @@
 }
 
 .guided-flow-bar__mode-btn:hover {
-  color: var(--text-normal, #e0e4eb);
+  color: var(--color-text-primary);
 }
 
 .guided-flow-bar__mode-btn--active {
-  background: var(--accent-primary, #2563eb);
-  color: #ffffff;
+  background: var(--color-accent-primary);
+  color: var(--color-accent-on);
   font-weight: 600;
 }
 
@@ -64,15 +68,15 @@
   margin: 0;
   font-size: 0.9rem;
   font-weight: 600;
-  color: var(--text-normal, #e0e4eb);
+  color: var(--color-text-primary);
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
 
 .guided-flow-bar__new-btn {
   background: transparent;
-  border: 1px dashed var(--border-subtle, #4b5563);
-  color: var(--text-muted, #9ca3af);
+  border: 1px dashed var(--color-border-default);
+  color: var(--color-text-secondary);
   padding: 2px 8px;
   font-size: 0.8rem;
   border-radius: 4px;
@@ -80,24 +84,24 @@
 }
 
 .guided-flow-bar__new-btn:hover {
-  border-color: var(--accent-primary, #3b82f6);
-  color: var(--accent-primary, #3b82f6);
+  border-color: var(--color-accent-primary);
+  color: var(--color-accent-primary);
 }
 
 .guided-flow-bar__create-form {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  background: var(--surface-raised, #141820);
+  background: var(--color-bg-surface-raised);
   padding: 10px;
   border-radius: 6px;
-  border: 1px solid var(--border-subtle, #2e3542);
+  border: 1px solid var(--color-border-default);
 }
 
 .guided-flow-bar__create-form input {
-  background: var(--surface-input, #0f1218);
-  border: 1px solid var(--border-subtle, #374151);
-  color: var(--text-normal, #f3f4f6);
+  background: var(--color-bg-surface-raised);
+  border: 1px solid var(--color-border-default);
+  color: var(--color-text-primary);
   padding: 6px 10px;
   border-radius: 4px;
   font-size: 0.85rem;
@@ -126,8 +130,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  background: var(--surface-raised, #161922);
-  border: 1px solid var(--border-subtle, #2a313d);
+  background: var(--color-bg-surface-raised);
+  border: 1px solid var(--color-border-default);
   padding: 6px 10px;
   border-radius: 6px;
   font-size: 0.85rem;
@@ -136,8 +140,8 @@
 }
 
 .guided-flow-bar__question-card--selected {
-  border-color: var(--accent-primary, #3b82f6);
-  background: var(--surface-selected, #1d2538);
+  border-color: var(--color-accent-primary);
+  background: var(--color-accent-subtle);
 }
 
 .guided-flow-bar__question-card--closed {
@@ -150,8 +154,8 @@
 
 .guided-flow-bar__question-change {
   font-size: 0.75rem;
-  color: var(--text-muted, #9ca3af);
-  background: var(--surface-pill, #232936);
+  color: var(--color-text-secondary);
+  background: var(--color-bg-subtle);
   padding: 2px 6px;
   border-radius: 4px;
 }
@@ -164,19 +168,19 @@
 }
 
 .guided-flow-bar__status-badge--open {
-  background: rgba(34, 197, 94, 0.15);
-  color: #4ade80;
+  background: var(--color-status-success-bg);
+  color: var(--color-status-success-text);
 }
 
 .guided-flow-bar__status-badge--closed {
-  background: rgba(156, 163, 175, 0.15);
-  color: #9ca3af;
+  background: var(--color-bg-subtle);
+  color: var(--color-text-secondary);
 }
 
 .guided-flow-bar__question-toggle-btn {
   background: transparent;
   border: none;
-  color: var(--text-muted, #9ca3af);
+  color: var(--color-text-secondary);
   cursor: pointer;
   padding: 2px 4px;
   font-size: 0.75rem;
@@ -188,15 +192,15 @@
   align-items: center;
   gap: 8px;
   font-size: 0.8rem;
-  background: var(--surface-raised, #161922);
+  background: var(--color-bg-surface-raised);
   padding: 6px 10px;
   border-radius: 4px;
 }
 
 .guided-flow-bar__skip-reason-box input {
-  background: var(--surface-input, #0f1218);
-  border: 1px solid var(--border-subtle, #374151);
-  color: var(--text-normal, #f3f4f6);
+  background: var(--color-bg-surface-raised);
+  border: 1px solid var(--color-border-default);
+  color: var(--color-text-primary);
   padding: 4px 8px;
   border-radius: 4px;
   font-size: 0.8rem;
@@ -207,10 +211,10 @@
   display: flex;
   gap: 4px;
   align-items: stretch;
-  background: var(--surface-raised, #161920);
+  background: var(--color-bg-surface-raised);
   border-radius: 8px;
   padding: 4px;
-  border: 1px solid var(--border-subtle, #29303d);
+  border: 1px solid var(--color-border-default);
   overflow-x: auto;
 }
 
@@ -231,7 +235,7 @@
 }
 
 .guided-flow-bar__step-node:hover {
-  background: var(--surface-hover, #202632);
+  background: var(--color-accent-subtle);
 }
 
 .guided-flow-bar__step-top {
@@ -254,37 +258,37 @@
 }
 
 .guided-flow-bar__state-badge--done {
-  background: rgba(34, 197, 94, 0.2);
-  color: #4ade80;
+  background: var(--color-status-success-bg);
+  color: var(--color-status-success-text);
 }
 
 .guided-flow-bar__state-badge--blocked {
-  background: rgba(239, 68, 68, 0.2);
-  color: #f87171;
+  background: var(--color-status-danger-bg);
+  color: var(--color-status-danger-text);
 }
 
 .guided-flow-bar__state-badge--in_progress {
-  background: rgba(59, 130, 246, 0.2);
-  color: #60a5fa;
+  background: var(--color-status-info-bg);
+  color: var(--color-status-info-text);
 }
 
 .guided-flow-bar__state-badge--not_started {
-  background: rgba(156, 163, 175, 0.15);
-  color: #9ca3af;
+  background: var(--color-bg-subtle);
+  color: var(--color-text-secondary);
 }
 
 .guided-flow-bar__step-blocked-hint {
   font-size: 0.7rem;
-  color: #f87171;
+  color: var(--color-status-danger-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .guided-flow-bar__next-card {
-  background: var(--surface-raised, #181d26);
-  border: 1px solid var(--border-subtle, #2f3747);
-  border-left: 4px solid var(--accent-primary, #3b82f6);
+  background: var(--color-bg-surface-raised);
+  border: 1px solid var(--color-border-default);
+  border-left: 4px solid var(--color-accent-primary);
   border-radius: 6px;
   padding: 10px 14px;
   display: flex;
@@ -305,24 +309,24 @@
   text-transform: uppercase;
   letter-spacing: 0.05em;
   font-weight: 700;
-  color: var(--accent-primary, #60a5fa);
+  color: var(--color-accent-primary);
 }
 
 .guided-flow-bar__next-title {
   font-size: 0.95rem;
   font-weight: 600;
-  color: var(--text-normal, #f3f4f6);
+  color: var(--color-text-primary);
 }
 
 .guided-flow-bar__next-reason {
   font-size: 0.8rem;
-  color: var(--text-muted, #9ca3af);
+  color: var(--color-text-secondary);
   margin: 0;
 }
 
 .guided-flow-bar__next-btn {
-  background: var(--accent-primary, #2563eb);
-  color: #ffffff;
+  background: var(--color-accent-primary);
+  color: var(--color-accent-on);
   border: none;
   padding: 8px 16px;
   border-radius: 5px;
@@ -334,5 +338,5 @@
 }
 
 .guided-flow-bar__next-btn:hover {
-  background: #1d4ed8;
+  background: var(--color-accent-hover);
 }

@@ -29,7 +29,8 @@ AgentContractsVersion = Literal["agent_contracts.v1"]
 
 MAX_REFS = 32
 MAX_JSON_PAYLOAD_CHARS = 65_536
-MAX_PROMPT_CHARS = 128_000
+MAX_PROMPT_CHARS = 400_000  # above what a 64k-token window holds: the window is the limit, not this
+MAX_USER_PROMPT_CHARS = 200_000  # about the whole memory of the local models
 
 TaskKind = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")]
 RouteClass = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$")]

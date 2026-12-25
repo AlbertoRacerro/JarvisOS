@@ -90,24 +90,28 @@ def test_untraced_and_own_constant_calculation_numbers_are_flagged() -> None:
     )
     assert constants == ("15.3",)
     calculation_evidence = NumericEvidence(
-        value=15.3,
+        value=114.3,
         source_ref="tool:calc-1",
         tool_name="jarvis_python",
         tool_call_id="calc-1",
         own_constants=constants,
     )
     findings = pre_answer_findings(
-        "The output is 15.3; another unsupported value is 777.",
+        "The output is 114.3; another unsupported value is 777.",
         [*prompt_evidence, calculation_evidence],
         [],
     )
     assert findings == [
-        {"kind": "own_constant_calculation", "raw": "15.3", "own_constants": ["15.3"]},
+        {"kind": "own_constant_calculation", "raw": "114.3", "own_constants": ["15.3"]},
         {"kind": "untraced_number", "raw": "777"},
     ]
-    assert pre_answer_repair_items(findings) == ["15.3", "777"]
+    assert pre_answer_repair_items(findings) == [
+        "114.3: calculated with values the answer does not mention (15.3)",
+        "777: not in the prompt nor in a tool result",
+    ]
+    assert pre_answer_findings("The output is 114.3, assuming 15.3.", [*prompt_evidence, calculation_evidence], []) == []
     annotation = compute_number_provenance(
-        "The output is 15.3.",
+        "The output is 114.3.",
         [calculation_evidence],
         interaction_id="interaction-428",
         workspace_id="workspace-428",
@@ -191,7 +195,7 @@ def test_governed_inference_repairs_once_with_tools_still_offered() -> None:
     tool_outcomes: list[dict[str, Any]] = []
     calls: list[dict[str, Any]] = []
     guards: list[tuple[str, bool | None]] = []
-    answers = iter(['{"answer":"The result is 999."}', "partial second reply"])
+    answers = iter(['{"answer":"The result is 999."}', "Answer: partial second reply"])
 
     def runner(**kwargs: Any):
         calls.append(kwargs)
@@ -213,7 +217,7 @@ def test_governed_inference_repairs_once_with_tools_still_offered() -> None:
         pre_answer_check=check,
         on_guard=lambda kind, parsed: guards.append((kind, parsed)),
     )
-    assert result["text"] == "partial second reply"
+    assert result["text"] == "Answer: partial second reply"
     assert len(calls) == 2
     assert all(call["structured_output_schema"] == schema for call in calls)
     assert "999" in calls[1]["user_prompt"]
@@ -299,3 +303,17 @@ def test_turn_uses_assembled_prompt_evidence_and_returns_repair_annotation(
     assert all(item.source_ref == "prompt" for item in response["evidence_ledger"])
     assert supervisor.turn_number_repair_used is False
     connection.close()
+
+
+def test_a_correction_changes_the_draft_and_an_ok_keeps_it() -> None:
+    draft = "Answer: The result is 999. The rest stays."
+    for reply, expected in (("The result is 999 => The result is 42", "Answer: The result is 42. The rest stays."),
+                            ("OK, all the numbers are supported.", draft), ("I checked and 999 is right.", draft), ("", draft)):
+        answers = iter([draft, reply])
+        result = run_governed_inference(
+            _envelope(),
+            runner=lambda **_: _outcome(next(answers)),  # noqa: B023
+            structured_output_schema=tool_response_schema([TOOL]),
+            pre_answer_check=lambda _: "Check 999",
+        )
+        assert result["text"] == expected

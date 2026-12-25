@@ -3,13 +3,15 @@ import type { StageSelection } from "../../app/selection";
 import Button from "../ui/Button";
 import InlineNotice from "../ui/InlineNotice";
 
-export type SidecarChromeValue = Readonly<{ close(): void; propertiesOpen: boolean; toggleProperties(): void }>;
+export type SidecarChromeValue = Readonly<{ close(): void; shrink?(): void; propertiesOpen: boolean; toggleProperties(): void }>;
 /** Shell-owned Sidecar controls (Close, Properties) offered to the conversation header. */
 export const SidecarChrome = createContext<SidecarChromeValue | null>(null);
 type ContextualSidecarProps = Readonly<{
   open: boolean;
   selection: StageSelection | null;
   onClose(): void;
+  /** Back to the small bubble over the page. */
+  onShrink?(): void;
   content?: ReactNode;
   propertiesContent?: ReactNode;
 }>;
@@ -46,10 +48,10 @@ function PropertiesFallback({ selection }: { selection: StageSelection | null })
   return <div className="shell-properties__selection"><strong>Engineering record selection</strong><p>No editable model-contract Properties are available for this context yet. Current machine identity remains inspectable below.</p><details><summary>Technical details</summary><dl className="details"><div><dt>Resource</dt><dd>{selection.ref.resource}</dd></div><div><dt>Workspace</dt><dd>{selection.ref.workspaceId}</dd></div><div><dt>Record</dt><dd>{selection.ref.recordId}</dd></div></dl></details></div>;
 }
 
-function ContextualSidecar({ open, selection, onClose, content, propertiesContent }: ContextualSidecarProps) {
+function ContextualSidecar({ open, selection, onClose, onShrink, content, propertiesContent }: ContextualSidecarProps) {
   const panelRef = useRef<HTMLElement | null>(null);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
-  useEffect(() => { if (open) panelRef.current?.querySelector<HTMLElement>("[data-sidecar-focus]")?.focus(); }, [open]);
+  useEffect(() => { if (open) (panelRef.current?.querySelector<HTMLElement>("#jarvis-prompt") ?? panelRef.current?.querySelector<HTMLElement>("[data-sidecar-focus]"))?.focus(); }, [open]);
   const onPanelKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
     if (event.target instanceof HTMLElement && event.target.closest('[role="menu"]')) return;
@@ -58,9 +60,10 @@ function ContextualSidecar({ open, selection, onClose, content, propertiesConten
   };
   const chrome = useMemo<SidecarChromeValue>(() => ({
     close: onClose,
+    shrink: onShrink,
     propertiesOpen,
     toggleProperties: () => setPropertiesOpen((current) => !current)
-  }), [onClose, propertiesOpen]);
+  }), [onClose, onShrink, propertiesOpen]);
   const semanticTarget = selection?.kind === "bluecad-part"
     ? <div className="shell-properties__selection"><strong>{selection.partId}</strong><p>{selection.partKind ? `${selection.partKind} · selected BlueCad part` : "Selected BlueCad part"}</p><details><summary>Technical details</summary><dl className="details"><div><dt>Workspace</dt><dd>{selection.workspaceId}</dd></div><div><dt>Candidate</dt><dd>{selection.candidateId}</dd></div><div><dt>Artifact</dt><dd>{selection.artifactId}</dd></div><div><dt>Viewer session</dt><dd>{selection.viewerSessionId}</dd></div><div><dt>Mesh inspection key</dt><dd>{selection.meshKey}</dd></div><div><dt>Semantic key</dt><dd>{selection.semanticKey}</dd></div></dl></details></div>
     : selection?.kind === "bluecad-binding-status"

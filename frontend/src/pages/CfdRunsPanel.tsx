@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listenForJarvisChange } from "../app/workspaceActionSurface";
 import { designTarget } from "../app/designTargets";
 import { getComponentCfdRun, getComponentCfdRunEvents, listComponentCfdRuns, startComponentCfdRun, stopComponentCfdRun,
   type CfdRun, type PipeStudyContract, type StudyTemplate } from "../api/designProject";
@@ -29,11 +30,21 @@ export default function CfdRunsPanel({ projectId, versionId, componentId, templa
   const cursor = useRef(0);
   const scope = `${projectId}/${versionId}/${componentId}`;
 
+  const runsRef = useRef<CfdRun[] | null>(null);
+  runsRef.current = runs;
   const refresh = useCallback(async () => {
     try { const list = await listComponentCfdRuns(projectId, versionId, componentId); setRuns(list); heard.current?.(list); }
     catch (cause) { setRuns((current) => current ?? []); setError(message(cause, "CFD runs are unavailable.")); }
   }, [projectId, versionId, componentId]);
   useEffect(() => { setRuns(null); setSelectedId(null); setError(null); void refresh(); }, [scope, refresh]);
+  useEffect(() => listenForJarvisChange(() => {
+    void listComponentCfdRuns(projectId, versionId, componentId).then((list) => {
+      const known = new Set(runsRef.current?.map((run) => run.run_id) ?? []);
+      setRuns(list); heard.current?.(list);
+      const started = list.find((run) => !known.has(run.run_id));
+      if (started) setSelectedId(started.run_id);
+    }).catch(() => undefined);
+  }), [projectId, versionId, componentId]);
   useEffect(() => { if (runs && !selectedId && runs.length) setSelectedId(runs[0]!.run_id); }, [runs, selectedId]);
 
   const selected = runs?.find((run) => run.run_id === selectedId) ?? null;

@@ -41,7 +41,7 @@ def test_process_propose_apply_undo_and_refuse() -> None:
     with TestClient(app) as client:
         workspace_id = _workspace(client)
         state = _draft(workspace_id)
-        origin = ActionOrigin(kind="local", thread_id="thread-1", interaction_id="interaction-1")
+        origin = ActionOrigin(kind="relay", thread_id="thread-1", relay_run_id="interaction-1")
         request = ActionRequest.model_validate(
             {
                 "surface": "process",
@@ -105,13 +105,12 @@ def test_identical_local_request_in_one_turn_is_idempotent() -> None:
         turn = ActionOrigin(kind="local", thread_id="thread-dup", interaction_id="interaction-dup")
         first = submit(workspace_id, request, turn)
         repeated = submit(workspace_id, request, turn)
-        assert first.state == "proposed" and repeated.action_id == first.action_id
-        from app.modules.workspace_actions.service import apply, find_local_duplicate, list_for
+        assert first.state == "applied" and first.undo_available and repeated.action_id == first.action_id
+        from app.modules.workspace_actions.service import find_local_duplicate, list_for
 
         assert [item.action_id for item in list_for(workspace_id, thread_id="thread-dup")] == [first.action_id]
-        applied = apply(workspace_id, first.action_id)
         again = find_local_duplicate(workspace_id, "interaction-dup", request)
-        assert again is not None and again.state == applied.state == "applied"
+        assert again is not None and again.state == "applied"
         next_turn = ActionOrigin(kind="local", thread_id="thread-dup", interaction_id="interaction-dup-2")
         later = submit(workspace_id, request, next_turn)
         assert later.action_id != first.action_id
@@ -157,7 +156,7 @@ def test_brief_and_http_actions_routes() -> None:
         proposal = submit(
             workspace_id,
             request,
-            ActionOrigin(kind="local", thread_id="thread-http", interaction_id="interaction-http"),
+            ActionOrigin(kind="relay", thread_id="thread-http", relay_run_id="interaction-http"),
         )
         applied = client.post(f"/workspaces/{workspace_id}/actions/{proposal.action_id}/apply")
         assert applied.status_code == 200, applied.text
@@ -174,7 +173,7 @@ def test_brief_and_http_actions_routes() -> None:
         )
         pending = submit(
             workspace_id, dismiss_request,
-            ActionOrigin(kind="local", thread_id="thread-dismiss", interaction_id="interaction-dismiss"),
+            ActionOrigin(kind="relay", thread_id="thread-dismiss", relay_run_id="interaction-dismiss"),
         )
         dismissed = client.post(f"/workspaces/{workspace_id}/actions/{pending.action_id}/dismiss")
         assert dismissed.status_code == 200 and dismissed.json()["state"] == "dismissed"
@@ -237,7 +236,7 @@ def test_identical_draft_revisions_require_draft_binding() -> None:
         first = draft.create_draft(workspace_id, "Same name")
         second = draft.create_draft(workspace_id, "Same name")
         assert first["revision"] == second["revision"]
-        origin = ActionOrigin(kind="local", thread_id="thread-collision", interaction_id="interaction-collision")
+        origin = ActionOrigin(kind="relay", thread_id="thread-collision", relay_run_id="interaction-collision")
         action = [{"op": "add_unit", "type": "Pump", "tag": "P1"}]
         ambiguous = ActionRequest.model_validate(
             {"surface": "process", "base_revision": first["revision"], "actions": action}
@@ -272,7 +271,7 @@ def test_process_insert_connect_and_delete_validation() -> None:
                 draft.Connect(op="connect", stream="s1", end="target", unit="u2", port=0),
             ],
         )
-        origin = ActionOrigin(kind="local", thread_id="thread-topology", interaction_id="interaction-topology")
+        origin = ActionOrigin(kind="relay", thread_id="thread-topology", relay_run_id="interaction-topology")
         insert = ActionRequest.model_validate(
             {
                 "surface": "process",

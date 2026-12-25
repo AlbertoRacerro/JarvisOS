@@ -2,6 +2,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.modules.agents.hermes.number_check import NumberCheckRead
+from app.modules.ai.agent_contracts import MAX_USER_PROMPT_CHARS
 from app.modules.ai.jarvis_context_models import JarvisContextRequest
 from app.modules.ai.kept_answers import MAX_KEPT_PER_TURN, TurnInputsRead
 from app.modules.ai.live_usage import TurnUsageRead
@@ -67,9 +69,13 @@ class AIConversationOptions(BaseModel):
     roles: list[HermesRoleOption] = Field(default_factory=list)
 
 
+class AIThreadNote(BaseModel):
+    text: str = Field(min_length=1, max_length=MAX_USER_PROMPT_CHARS)
+
+
 class AIThreadSubmit(BaseModel):
     request_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
-    prompt: str = Field(min_length=1, max_length=12000)
+    prompt: str = Field(min_length=1, max_length=MAX_USER_PROMPT_CHARS)
     task_kind: str = Field(default="general", pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
     route_class: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$")
     role_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,63}$")
@@ -145,8 +151,8 @@ class TurnPlanFinding(BaseModel):
 
 
 class TurnPlanRead(BaseModel):
-    steps: list[TurnPlanStep] = Field(default_factory=list, max_length=10)
-    findings: list[TurnPlanFinding] = Field(default_factory=list, max_length=24)
+    steps: list[TurnPlanStep] = Field(default_factory=list, max_length=100)
+    findings: list[TurnPlanFinding] = Field(default_factory=list, max_length=200)
 
 
 class LiveStepRead(BaseModel):
@@ -210,6 +216,14 @@ class AIThreadInteractionRead(BaseModel):
     activity: str | None = None
     turn_plan: TurnPlanRead | None = None
     live_steps: list[LiveStepRead] = Field(default_factory=list)
+    # The ways of working understood from the message, as the chat names them.
+    ways: list[str] = Field(default_factory=list)
+    # What the message is about, when the user asked to watch the work on its page.
+    follow: list[str] | None = None
+    # Changes made so far by the tools of this answer.
+    changes: int = 0
+    # Estimates recalculated with Python after the answer.
+    number_check: NumberCheckRead | None = None
     verification_summary: dict[str, Any] | None = None
     number_provenance: NumberProvenanceRead | None = None
     surface_summary: str | None = None

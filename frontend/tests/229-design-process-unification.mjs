@@ -131,9 +131,9 @@ for (const node of ["Mesh", "Results", "Reduced model"]) {
 }
 for (const node of ["Parameters", "Geometry", "Materials", "Physics"]) assert.equal(cfdNodeStatus(ready, node), undefined, `${node} keeps its own badge`);
 const processEditor = read("src/stages/ProcessDraftEditor.tsx");
-assert.ok(processEditor.includes("Steady-state solve · {results.state === \"none\" ? \"No results\""), "the Process result chip names its subsystem");
+assert.ok(processEditor.includes("Regime · {results.state === \"current\" ? \"risultati aggiornati\""), "the Process result chip names its subsystem");
 assert.ok(read("src/components/process/PbrInspector.tsx").includes("<dt>Steady-state results</dt>"));
-assert.ok(read("src/pages/DesignOpticsPanel.tsx").includes("<h3>Prediction · Dynamic Studio</h3>"), "the prediction names its subsystem");
+assert.ok(read("src/pages/DesignOpticsPanel.tsx").includes("<h3>Previsione nel tempo</h3>"), "the prediction says it is one over time");
 
 // ---- Acceptance 5: legible field slice with the stretch declared; data unchanged ----
 const slice = load("src/pages/cfdFieldSlice.ts");

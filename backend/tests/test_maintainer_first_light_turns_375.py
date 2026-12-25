@@ -284,11 +284,11 @@ _TOOLS = [{"type": "function", "function": {"name": _TOOL, "description": "Run p
 
 def test_light_relay_has_no_tools_and_asks_for_low_effort(monkeypatch: pytest.MonkeyPatch) -> None:
     light = _relay_metadata(monkeypatch, light=True, tools=_TOOLS, allowed=[])
-    assert light["kwargs"]["metadata"] == {"reasoning_effort": "low", "session": "jarvis-thread-375"}
+    assert light["kwargs"]["metadata"] == {"reasoning_effort": "low", "session": "jarvis-thread-375", "agent_step": "true"}
     assert "tools" not in light["kwargs"]["user_prompt"] and _TOOL not in light["kwargs"]["user_prompt"]
     assert light["sent"].get("admitted_tools") is None
     work = _relay_metadata(monkeypatch, light=False, tools=_TOOLS, allowed=[_TOOL])
-    assert work["kwargs"]["metadata"] == {"session": "jarvis-thread-375"}  # a work turn's request is unchanged
+    assert work["kwargs"]["metadata"] == {"session": "jarvis-thread-375", "agent_step": "true"}
     assert _TOOL in work["kwargs"]["user_prompt"]
 
 
@@ -328,6 +328,19 @@ def test_a_server_with_its_own_effort_words_gets_them_as_a_field(monkeypatch: py
         adapter.complete(AIRequest(task_type=AITaskType.synthesis, prompt="p", metadata={"reasoning_effort": effort}))
     assert [p["reasoning_effort"] for p in payloads] == ["low", "high", "max"]
     assert not any("reasoning_effort" in p.get("chat_template_kwargs", {}) for p in payloads)
+
+
+def test_the_final_step_offers_no_tools_to_a_model_with_its_own_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(model_registry, "get_active_model_entry", lambda: _entry(native_tools=True))
+    payloads: list[dict[str, Any]] = []
+    adapter = _adapter(payloads)
+    prompt = json.dumps({"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}],
+                         "tools": [{"name": "calc", "description": "d", "parameters": {}, "required": []}]})
+    for schema in ({"type": "object", "oneOf": []}, None):
+        adapter.complete(AIRequest(task_type=AITaskType.synthesis, prompt=prompt, metadata={"agent_step": "true"},
+                                   structured_output_schema=schema))
+    assert [(p["tools"][0]["function"]["name"], p.get("tool_choice"), "response_format" in p) for p in payloads] == [
+        ("calc", None, False), ("calc", "none", False)]
 
 
 def _ui() -> dict:

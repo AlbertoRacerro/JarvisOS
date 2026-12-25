@@ -7,6 +7,8 @@ export type SurfaceRef = {
   candidate_id?: string | null;
   bluecad_part_ids?: string[];
   studio_model_id?: string | null;
+  component_id?: string | null;
+  stage?: string | null;
 };
 
 export type SurfaceBrief = {

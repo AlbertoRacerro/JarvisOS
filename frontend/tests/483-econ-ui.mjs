@@ -20,7 +20,7 @@ assert.match(targets, /Costi:\s*\[/);
 
 const designProject = read("src/pages/DesignProject.tsx");
 assert.match(designProject, /import DesignEconomicsPanel from "\.\/DesignEconomicsPanel"/);
-assert.match(designProject, /Costi:\s*"design\.stage\.costs"/);
+assert.match(designProject, /costs:\s*"design\.stage\.costs"/);
 assert.match(designProject, /<DesignEconomicsPanel\s+key=\{active\.id\}\s+workspaceId=\{active\.data_workspace_id\}\s+components=\{components\}/);
 
 const economicsApi = read("src/api/economics.ts");
